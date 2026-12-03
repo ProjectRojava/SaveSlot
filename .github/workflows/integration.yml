@@ -30,6 +30,18 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Generate dev certificates
+        run: ./dev/certs/generate.sh
+      - name: Start TLS PostgreSQL and secure CockroachDB
+        run: |
+          docker run -d --name pg-tls -p 54321:5432 -v "$PWD/dev/certs:/certs:ro" \
+            -e POSTGRES_USER=saveslot -e POSTGRES_PASSWORD=saveslot -e POSTGRES_DB=saveslot \
+            --entrypoint bash postgres:${{ matrix.pg }} -c \
+            'cp /certs/server.crt /certs/server.key /var/lib/postgresql/ && chown postgres:postgres /var/lib/postgresql/server.* && chmod 600 /var/lib/postgresql/server.key && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/var/lib/postgresql/server.crt -c ssl_key_file=/var/lib/postgresql/server.key'
+          docker run -d --name crdb-secure -p 26259:26257 -v "$PWD/dev/certs:/certs:ro" \
+            cockroachdb/cockroach:${{ matrix.crdb }} start-single-node --certs-dir=/certs
+          for i in $(seq 1 60); do docker exec crdb-secure ./cockroach sql --certs-dir=/certs -e 'select 1' && break || sleep 2; done
+          for i in $(seq 1 30); do docker exec pg-tls pg_isready -U saveslot && break || sleep 2; done
       - name: Start CockroachDB
         run: |
           docker run -d --name crdb -p 26258:26257 cockroachdb/cockroach:${{ matrix.crdb }} \
@@ -46,4 +58,6 @@ jobs:
         env:
           SAVESLOT_TEST_PG_URL: postgresql://saveslot:saveslot@localhost:54320/saveslot
           SAVESLOT_TEST_CRDB_URL: postgresql://root@localhost:26258/defaultdb?sslmode=disable
+          SAVESLOT_TEST_PG_TLS_URL: postgresql://saveslot:saveslot@localhost:54321/saveslot
+          SAVESLOT_TEST_CRDB_TLS_URL: postgresql://root@localhost:26259/defaultdb
         run: cargo test -p saveslot-pg -- --nocapture

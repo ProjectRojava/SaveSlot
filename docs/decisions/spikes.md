@@ -9,7 +9,7 @@ Throwaway code lives in `spikes/` (excluded from the workspace). Environment: Ub
 | S2 | Column origin | **Pass**. `table_oid()` + `column_id()` from `prepare()` on both |
 | S3 | Bounded fetch | **Pass with a rule:** cursor + `FETCH n`. Stream-and-drop wedges the connection |
 | S4 | Cancel | **Pass.** pgwire cancel works on both; `CANCEL QUERY` fallback also works |
-| S5 | TLS (rustls) | **Not done**, deferred to Phase 1 (needs the TLS connector + cert fixtures) |
+| S5 | TLS (rustls) | **Pass** (done in Phase 1): PG `verify-full` with a self-signed CA, secure CRDB with client certs, wrong CA classified. See [ADR-005](ADR-005-connections-and-tls.md) |
 | S6 | `DataTable` fitness | **Pass (go)**, with gaps below |
 | S7 | Runtime bridge | **Pass** |
 | S8 | Editor | **Partially assessed** (API only); visual checks deferred to Phase 4 start |

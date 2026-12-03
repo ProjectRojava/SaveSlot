@@ -7,7 +7,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use saveslot_core::CoreError;
-use saveslot_pg::{DriverRuntime, SessionHandle};
+use saveslot_pg::DriverRuntime;
 
 struct Unpark(std::thread::Thread);
 impl Wake for Unpark {
@@ -31,7 +31,7 @@ fn block_on<F: Future>(f: F) -> F::Output {
 fn cancel_stops_pg_sleep(url: Option<String>) {
     let Some(url) = url else { return };
     let rt = Arc::new(DriverRuntime::with_defaults().unwrap());
-    let s = block_on(SessionHandle::connect(&rt, &url)).unwrap();
+    let s = block_on(common::connect_url(&rt, &url)).unwrap();
     let s2 = s.clone();
     let started = Instant::now();
     let q = std::thread::spawn(move || block_on(s2.query("select pg_sleep(30)", 10)));

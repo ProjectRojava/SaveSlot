@@ -7,7 +7,7 @@
 | **Size** | M |
 | **Design refs** | [§5 Architecture](../design.md#5-architecture), [§5.4 Why GPUI](../design.md#54-why-gpui--gpui-kit), [§6 Runtime](../design.md#6-runtime-and-concurrency-model), [§15 Testing](../design.md#15-testing-strategy), [§17 Risks](../design.md#17-risks-and-open-questions) |
 
-## Status: Complete (4 items carried forward)
+## Status: Complete (3 items carried forward; S5 closed in Phase 1)
 
 Implemented 2026-12-03. Verified locally on Ubuntu/Wayland with Rust 1.100.1, PostgreSQL 18.7 and CockroachDB v26.4.0:
 `cargo fmt`, `cargo clippy -D warnings`, `cargo test --workspace` (incl. DB integration and the GPUI test-harness example), the
@@ -15,7 +15,7 @@ dependency-rule script, a forced-panic crash file plus next-launch handling, and
 [`docs/decisions/`](../decisions/) (ADR-001..004, `spikes.md`).
 
 **Carried forward (unchecked below):**
-1. **S5 TLS** → Phase 1 entry task.
+1. ~~S5 TLS~~ closed in Phase 1.
 2. **S8 editor** visual/performance checks → start of Phase 4.
 3. **S9 platforms** (macOS, Windows, X11, software Vulkan) and acceptance criterion 2 on all three OSes: workflows are written
    but have not run. The "CI badge green on `main`" part of the definition of done is pending the first push.
@@ -101,7 +101,7 @@ Replace the iced counter demo with a structured, tested, CI-backed workspace and
 - [x] **S2 column origin:** confirm `prepare()` returns column type OIDs and (if available) table OID / column number. Note the minimum `tokio-postgres` version.
 - [x] **S3 bounded fetch:** confirm a way to stop after N rows of an arbitrary user `SELECT` without buffering everything. Candidates: streaming raw simple query + cancel, or `BEGIN; DECLARE c NO SCROLL CURSOR FOR …; FETCH n FROM c`. Test on both PG and CRDB.
 - [x] **S4 cancel:** `CancelToken::cancel_query` against PG and CRDB for `SELECT pg_sleep(30)`. Also confirm the CRDB `CANCEL QUERY` fallback via `crdb_internal.cluster_queries` / `SHOW QUERIES`.
-- [ ] **S5 TLS:** connect with rustls to (a) local PG with a self-signed CA in `verify-full`, and (b) a local secure CRDB node with client certs. **Carried to Phase 1** (no TLS connector yet; cert fixtures and compose profile are ready).
+- [x] **S5 TLS:** connect with rustls to (a) local PG with a self-signed CA in `verify-full`, and (b) a local secure CRDB node with client certs. *Done in Phase 1: `crates/saveslot-pg/tests/connect_matrix.rs`, ADR-005.*
 - [x] **S6 `DataTable` fitness (go/no-go for the grid).** A GPUI Kit `DataTable` with a delegate over synthetic data, measured in a release build:
   - 100k rows × 30 columns: scroll frame time (target 60 fps), memory, and how `render_td` cost scales.
   - **150 columns:** are columns virtualized, or does horizontal scrolling slow down?

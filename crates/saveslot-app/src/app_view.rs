@@ -4,16 +4,18 @@
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::{
     AnyView, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, Window, div,
+    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, div,
 };
+use saveslot_core::{ConnectionProfile, Secret};
+use saveslot_pg::SessionHandle;
+use saveslot_store::WindowState;
 
 use crate::actions::*;
-use crate::connection_manager::ConnectionManager;
+use crate::connection_manager::{ConnectionManager, ManagerEvent};
 use crate::notify::{Notice, Severity, notify};
 use crate::state::AppState;
 use crate::theme;
-use crate::workspace::Workspace;
-use saveslot_store::WindowState;
+use crate::workspace::{ProfileConnections, ProfileEvent, Workspace, WorkspaceEvent};
 
 pub enum Screen {
     Connections,
@@ -23,14 +25,15 @@ pub enum Screen {
 pub struct AppView {
     pub screen: Screen,
     pub connections: Entity<ConnectionManager>,
-    workspace: Entity<Workspace>,
+    pub workspace: Option<Entity<Workspace>>,
     focus: FocusHandle,
+    _subs: Vec<Subscription>,
+    workspace_subs: Vec<Subscription>,
 }
 
 impl AppView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
-        window.focus(&focus, cx);
         // Persist geometry whenever the window moves or resizes.
         cx.observe_window_bounds(window, |_, window, cx| {
             let b = window.bounds();
@@ -42,11 +45,17 @@ impl AppView {
             });
         })
         .detach();
+        let connections = cx.new(ConnectionManager::new);
+        let sub = cx.subscribe_in(&connections, window, Self::on_manager_event);
+        let manager_focus = connections.read(cx).focus_handle(cx);
+        window.focus(&manager_focus, cx);
         Self {
             screen: Screen::Connections,
-            connections: cx.new(|_| ConnectionManager::new()),
-            workspace: cx.new(|_| Workspace),
+            connections,
+            workspace: None,
             focus,
+            _subs: vec![sub],
+            workspace_subs: Vec::new(),
         }
     }
 
@@ -62,10 +71,87 @@ impl AppView {
         );
     }
 
+    fn on_manager_event(
+        &mut self,
+        _: &Entity<ConnectionManager>,
+        ev: &ManagerEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            ManagerEvent::Opened {
+                profile,
+                password,
+                session,
+            } => {
+                self.open_workspace(
+                    profile.clone(),
+                    password.clone(),
+                    session.clone(),
+                    window,
+                    cx,
+                );
+            }
+        }
+    }
+
+    /// Bootstrap: create the `ProfileConnections` entity and switch to the workspace.
+    pub fn open_workspace(
+        &mut self,
+        profile: ConnectionProfile,
+        password: Option<Secret>,
+        session: SessionHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let conns = cx.new(|cx| ProfileConnections::new(profile, password, session, cx));
+        let ws = cx.new(|cx| Workspace::new(conns.clone(), window, cx));
+        let s1 = cx.subscribe_in(
+            &ws,
+            window,
+            |this, _, ev: &WorkspaceEvent, window, cx| match ev {
+                WorkspaceEvent::Closed => this.close_workspace(window, cx),
+            },
+        );
+        let s2 = cx.subscribe_in(
+            &conns,
+            window,
+            |_, _, ev: &ProfileEvent, window, cx| match ev {
+                ProfileEvent::ConnectionLost => notify(
+                    window,
+                    cx,
+                    Notice::new(
+                        Severity::Error,
+                        "Connection lost",
+                        "The database connection was closed. Use Reconnect.",
+                    ),
+                ),
+                ProfileEvent::Reconnected => notify(
+                    window,
+                    cx,
+                    Notice::new(Severity::Success, "Reconnected", "The connection is back."),
+                ),
+            },
+        );
+        self.workspace_subs = vec![s1, s2];
+        self.workspace = Some(ws);
+        self.screen = Screen::Workspace;
+        cx.notify();
+    }
+
+    pub fn close_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace = None;
+        self.workspace_subs.clear();
+        self.screen = Screen::Connections;
+        let f = self.connections.read(cx).focus_handle(cx);
+        window.focus(&f, cx);
+        cx.notify();
+    }
+
     fn current_view(&self) -> AnyView {
-        match self.screen {
-            Screen::Connections => self.connections.clone().into(),
-            Screen::Workspace => self.workspace.clone().into(),
+        match (&self.screen, &self.workspace) {
+            (Screen::Workspace, Some(ws)) => ws.clone().into(),
+            _ => self.connections.clone().into(),
         }
     }
 }
@@ -103,111 +189,9 @@ impl Render for AppView {
                     ),
                 );
             }))
-            .on_action(cx.listener(|_, _: &NewConnection, window, cx| {
-                notify(
-                    window,
-                    cx,
-                    Notice::new(
-                        Severity::Info,
-                        "New connection",
-                        "The connection form arrives in Phase 1.",
-                    ),
-                );
-            }))
-            .on_action(cx.listener(|this, _: &RunAsyncDemo, _, cx| {
-                this.connections.update(cx, |c, cx| c.run_async_demo(cx));
-            }))
-            .on_action(cx.listener(|this, _: &OpenWorkspace, _, cx| {
-                this.screen = Screen::Workspace;
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &BackToConnections, _, cx| {
-                this.screen = Screen::Connections;
-                cx.notify();
-            }))
             .on_action(cx.listener(|_, _: &ForcePanic, _, _| {
                 panic!("forced panic (Phase 0 crash-handler check)");
             }))
             .child(self.current_view())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use gpui_kit::TestAppContext;
-    use saveslot_pg::{DriverRuntime, SessionHandle};
-    use saveslot_store::Store;
-
-    use super::*;
-    use crate::state::Settings;
-
-    fn setup(cx: &mut TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("saveslot-ui-test-{}", std::process::id()));
-        let runtime = Arc::new(DriverRuntime::new(1).unwrap());
-        let session = SessionHandle::fake(&runtime);
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            cx.set_global(AppState {
-                store: Store::new(dir.join("cfg"), dir.join("data")),
-                settings: Settings::default(),
-                runtime,
-                demo_session: session,
-            });
-        });
-    }
-
-    /// Proves the GPUI test harness works in CI: dispatching `ToggleTheme` flips the theme.
-    #[gpui_kit::test]
-    fn toggle_theme_action_flips_the_theme(cx: &mut TestAppContext) {
-        setup(cx);
-        let window = cx.add_window(AppView::new);
-        cx.update(|cx| theme::set_dark(false, cx));
-        assert!(!cx.update(|cx| theme::is_dark(cx)));
-
-        cx.dispatch_action(window.into(), ToggleTheme);
-        assert!(cx.update(|cx| theme::is_dark(cx)));
-        cx.dispatch_action(window.into(), ToggleTheme);
-        assert!(!cx.update(|cx| theme::is_dark(cx)));
-    }
-
-    #[gpui_kit::test]
-    fn open_workspace_then_escape_returns(cx: &mut TestAppContext) {
-        setup(cx);
-        let window = cx.add_window(AppView::new);
-        cx.dispatch_action(window.into(), OpenWorkspace);
-        let on_ws = window
-            .read_with(cx, |v, _| matches!(v.screen, Screen::Workspace))
-            .unwrap();
-        assert!(on_ws);
-        cx.dispatch_action(window.into(), BackToConnections);
-        let on_cm = window
-            .read_with(cx, |v, _| matches!(v.screen, Screen::Connections))
-            .unwrap();
-        assert!(on_cm);
-    }
-
-    /// Design §6.1: the async demo awaits a driver-runtime actor and updates via WeakEntity.
-    #[gpui_kit::test]
-    fn async_demo_completes_through_driver_runtime(cx: &mut TestAppContext) {
-        setup(cx);
-        let window = cx.add_window(AppView::new);
-        cx.dispatch_action(window.into(), RunAsyncDemo);
-        let conns = window.read_with(cx, |v, _| v.connections.clone()).unwrap();
-        assert_eq!(
-            conns.read_with(cx, |c, _| c.demo_status.clone()),
-            "running…"
-        );
-        // The fake session runs on a real tokio thread; wait for the reply.
-        for _ in 0..100 {
-            cx.executor().allow_parking();
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            cx.run_until_parked();
-            if conns.read_with(cx, |c, _| c.demo_status.starts_with("done")) {
-                return;
-            }
-        }
-        panic!("async demo did not finish");
     }
 }

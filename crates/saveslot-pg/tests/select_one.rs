@@ -1,13 +1,13 @@
 mod common;
 
-use saveslot_pg::{DriverRuntime, SessionHandle};
+use saveslot_pg::DriverRuntime;
 
 fn select_one(url: Option<String>) {
     let Some(url) = url else { return };
     let rt = DriverRuntime::with_defaults().unwrap();
     // Poll the handle's futures WITHOUT a tokio reactor to prove executor-agnosticism.
     let rs = futures_lite_block_on(async {
-        let s = SessionHandle::connect(&rt, &url).await.unwrap();
+        let s = common::connect_url(&rt, &url).await.unwrap();
         s.query("select 1", 10).await.unwrap()
     });
     assert_eq!(rs.rows[0][0].as_str(), Some("1"));

@@ -1,8 +1,12 @@
 //! PostgreSQL / CockroachDB driver. Owns the tokio runtime (design §6.2): every socket and
 //! session actor runs on [`DriverRuntime`]; the UI only awaits `tokio::sync` channels.
 
+mod classify;
 mod runtime;
 mod session;
+mod tls;
 
+pub use classify::{classify, classify_sqlstate, connect_error};
 pub use runtime::DriverRuntime;
-pub use session::{SessionHandle, SessionState};
+pub use session::{SessionHandle, SessionState, parse_crdb_version, parse_pg_version};
+pub use tls::client_config;

@@ -27,6 +27,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(m!("alt-t"), ToggleTheme, None),
         KeyBinding::new(m!("n"), NewConnection, Some(CTX_CONNECTION_MANAGER)),
         KeyBinding::new(m!("shift-n"), ShowTestNotification, None),
-        KeyBinding::new("escape", BackToConnections, Some(CTX_WORKSPACE)),
+        KeyBinding::new("enter", Connect, Some(CTX_CONNECTION_MANAGER)),
+        KeyBinding::new(m!("e"), EditConnection, Some(CTX_CONNECTION_MANAGER)),
+        KeyBinding::new(m!("d"), DuplicateConnection, Some(CTX_CONNECTION_MANAGER)),
+        KeyBinding::new("delete", DeleteConnection, Some(CTX_CONNECTION_MANAGER)),
+        KeyBinding::new("escape", CancelConnect, Some(CTX_CONNECTION_MANAGER)),
+        KeyBinding::new(m!("w"), Disconnect, Some(CTX_WORKSPACE)),
+        KeyBinding::new(m!("r"), Reconnect, Some(CTX_WORKSPACE)),
     ]);
 }

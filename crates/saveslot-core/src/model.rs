@@ -6,33 +6,10 @@ use serde::{Deserialize, Serialize};
 
 /// Which server family a session talks to. Detected on connect from `version()`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ServerFlavor {
     Postgres,
     Cockroach,
-}
-
-/// Environment tag shown as a colour on connections (none/dev/staging/prod).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum EnvironmentTag {
-    #[default]
-    None,
-    Dev,
-    Staging,
-    Prod,
-}
-
-/// A saved connection. Secrets are never stored here (they live in the OS keychain).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConnectionProfile {
-    pub id: String,
-    pub name: String,
-    pub host: String,
-    pub port: u16,
-    pub database: String,
-    pub user: String,
-    pub flavor: Option<ServerFlavor>,
-    pub environment: EnvironmentTag,
-    pub read_only: bool,
 }
 
 /// Facts about a connected server.
@@ -41,7 +18,22 @@ pub struct ServerInfo {
     pub flavor: ServerFlavor,
     /// Raw `version()` output.
     pub version_string: String,
+    /// Short version, e.g. `18.7` or `v26.4.0`.
+    pub server_version: String,
+    pub current_user: String,
     pub current_database: String,
+    /// Whether the connection is encrypted, and whether the chain was verified.
+    pub tls: TlsState,
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsState {
+    Off,
+    /// Encrypted without certificate verification.
+    Unverified,
+    /// Chain verified (and hostname, for `verify-full`).
+    Verified,
 }
 
 /// A fully qualified object (table, view, ...).
