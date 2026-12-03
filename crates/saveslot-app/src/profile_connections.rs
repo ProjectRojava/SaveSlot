@@ -448,7 +448,6 @@ impl ProfileConnections {
     }
 
     /// `RowsChanged { table }` (Phase 6): only the row estimate is affected.
-    #[allow(dead_code)] // emitted by the editing code in Phase 6
     pub fn rows_changed(&mut self, db: &str, schema: &str, cx: &mut Context<Self>) {
         self.cache.mark_estimate_stale(db, schema);
         cx.notify();

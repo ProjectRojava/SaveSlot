@@ -111,7 +111,7 @@ impl Workspace {
                     this.open_relation(target.clone(), *sub, window, cx)
                 }
                 SidebarEvent::SelectStar(t) => {
-                    let sql = format!("SELECT * FROM {} LIMIT 100;", t.qualified());
+                    let sql = t.select_star_sql(100);
                     this.new_query_tab(t.database.clone(), Some(sql), window, cx);
                 }
             },
