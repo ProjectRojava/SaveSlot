@@ -2,6 +2,8 @@
 //! session actor runs on [`DriverRuntime`]; the UI only awaits `tokio::sync` channels.
 
 mod classify;
+pub mod dialect;
+mod introspect;
 mod runtime;
 mod session;
 mod tls;

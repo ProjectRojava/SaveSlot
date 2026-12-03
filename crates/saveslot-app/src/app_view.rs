@@ -13,9 +13,10 @@ use saveslot_store::WindowState;
 use crate::actions::*;
 use crate::connection_manager::{ConnectionManager, ManagerEvent};
 use crate::notify::{Notice, Severity, notify};
+use crate::profile_connections::{ProfileConnections, ProfileEvent};
 use crate::state::AppState;
 use crate::theme;
-use crate::workspace::{ProfileConnections, ProfileEvent, Workspace, WorkspaceEvent};
+use crate::workspace::{Workspace, WorkspaceEvent};
 
 pub enum Screen {
     Connections,
@@ -111,6 +112,11 @@ impl AppView {
             window,
             |this, _, ev: &WorkspaceEvent, window, cx| match ev {
                 WorkspaceEvent::Closed => this.close_workspace(window, cx),
+                WorkspaceEvent::Notice(m) => notify(
+                    window,
+                    cx,
+                    Notice::new(Severity::Info, "Not yet", m.to_string()),
+                ),
             },
         );
         let s2 = cx.subscribe_in(
@@ -125,6 +131,11 @@ impl AppView {
                         "Connection lost",
                         "The database connection was closed. Use Reconnect.",
                     ),
+                ),
+                ProfileEvent::Notice(m) => notify(
+                    window,
+                    cx,
+                    Notice::new(Severity::Warning, "Session limit", m.to_string()),
                 ),
                 ProfileEvent::Reconnected => notify(
                     window,

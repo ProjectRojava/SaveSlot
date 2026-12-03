@@ -60,6 +60,9 @@ pub struct AppStateFile {
     /// Profile id -> unix seconds of the last successful connect (list sort order).
     #[serde(default)]
     pub last_used: std::collections::BTreeMap<String, u64>,
+    /// Width of the schema sidebar in logical pixels.
+    #[serde(default)]
+    pub sidebar_width: Option<f32>,
 }
 
 /// Rooted at a config dir and a data dir (separate on Linux, same on some platforms).
@@ -182,6 +185,7 @@ mod tests {
             }),
             dark_mode: Some(true),
             last_used: Default::default(),
+            sidebar_width: Some(300.0),
         };
         s.save_state(&st).unwrap();
         assert_eq!(s.load_state(), st);

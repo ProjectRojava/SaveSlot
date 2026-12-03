@@ -318,3 +318,346 @@ fn pasting_a_url_fills_the_form_and_saving_persists(cx: &mut TestAppContext) {
             .is_some()
     );
 }
+
+// ---- Phase 2: schema browser ---------------------------------------------------------------
+
+use gpui_kit::{AnyWindowHandle, Entity};
+use saveslot_core::{
+    Load, RelationKind, RelationRef, RowKind, TreeRow, db_id, group_id, schema_id,
+};
+
+use crate::profile_connections::ProfileConnections;
+use crate::sidebar::SchemaSidebar;
+use crate::tabs::SubView;
+use crate::workspace::Workspace;
+
+fn profile_from(var: &str) -> Option<(ConnectionProfile, Option<Secret>)> {
+    let url = std::env::var(var).ok()?;
+    let (mut p, pw) = ConnectionProfile::from_url(&url).ok()?;
+    p.tls.mode = TlsMode::Prefer;
+    p.name = "test".into();
+    Some((p, pw.map(Secret::new)))
+}
+
+struct Connected {
+    window: AnyWindowHandle,
+    ws: Entity<Workspace>,
+    sidebar: Entity<SchemaSidebar>,
+    conns: Entity<ProfileConnections>,
+}
+
+fn connect_workspace(cx: &mut TestAppContext, var: &str) -> Option<Connected> {
+    let (profile, pw) = profile_from(var)?;
+    setup(cx);
+    let (window, view) = open(cx);
+    let manager = view.read_with(cx, |v, _| v.connections.clone());
+    manager.update(cx, |c, cx| c.connect_with(profile, pw, cx));
+    wait_for(cx, "workspace", |cx| {
+        view.read_with(cx, |v, _| matches!(v.screen, Screen::Workspace))
+    });
+    let ws = view.read_with(cx, |v, _| v.workspace.clone().unwrap());
+    let sidebar = ws.read_with(cx, |w, _| w.sidebar.clone());
+    let conns = ws.read_with(cx, |w, _| w.conns.clone());
+    Some(Connected {
+        window,
+        ws,
+        sidebar,
+        conns,
+    })
+}
+
+fn rows(cx: &mut TestAppContext, c: &Connected) -> Vec<TreeRow> {
+    c.sidebar.read_with(cx, |s, _| s.rows.as_ref().clone())
+}
+
+fn has_label(rows: &[TreeRow], l: &str) -> bool {
+    rows.iter().any(|r| r.label == l)
+}
+
+#[gpui_kit::test]
+fn postgres_default_database_expands_to_schema_contents(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    wait_for(cx, "tables listed", |cx| {
+        has_label(&rows(cx, &c), "types_demo")
+    });
+    let r = rows(cx, &c);
+    let db = c.conns.read_with(cx, |p, _| p.primary_database());
+    assert!(
+        r.iter()
+            .any(|x| x.id == db_id(&db) && x.expanded == Some(true))
+    );
+    assert!(r.iter().any(|x| x.id == schema_id(&db, "public")));
+    // Fixture objects: table, partitioned table (collapsed, partitions nested), view and matview groups.
+    assert!(has_label(&r, "Tables") && has_label(&r, "events"));
+    let events = r.iter().find(|x| x.label == "events").unwrap();
+    assert_eq!(
+        events.kind,
+        RowKind::Relation(RelationKind::PartitionedTable)
+    );
+    assert_eq!(events.expanded, Some(false));
+    assert!(!has_label(&r, "events_2024"));
+    // System objects are folded away.
+    assert!(has_label(&r, "System"));
+    assert!(!has_label(&r, "pg_catalog") && !has_label(&r, "template1"));
+    // Views / materialized views have their own groups (expand them).
+    c.sidebar.update(cx, |s, cx| {
+        s.toggle(
+            &group_id(&db, "public", saveslot_core::RelationGroup::Views),
+            cx,
+        );
+        s.toggle(
+            &group_id(
+                &db,
+                "public",
+                saveslot_core::RelationGroup::MaterializedViews,
+            ),
+            cx,
+        );
+        s.toggle(&format!("db:{db}/schema:public/rel:events"), cx);
+    });
+    let r = rows(cx, &c);
+    assert!(
+        has_label(&r, "types_view")
+            && has_label(&r, "types_matview")
+            && has_label(&r, "events_2024")
+    );
+}
+
+#[gpui_kit::test]
+fn cockroach_hides_internal_schemas_and_system_database(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_CRDB_URL") else {
+        return;
+    };
+    wait_for(cx, "tables listed", |cx| {
+        has_label(&rows(cx, &c), "types_demo")
+    });
+    let r = rows(cx, &c);
+    assert!(has_label(&r, "System"));
+    assert!(
+        !has_label(&r, "crdb_internal") && !has_label(&r, "system") && !has_label(&r, "pg_catalog")
+    );
+    // Expanding the System folders reveals them.
+    let db = c.conns.read_with(cx, |p, _| p.primary_database());
+    c.sidebar.update(cx, |s, cx| {
+        s.toggle(saveslot_core::SYSTEM_DBS_ID, cx);
+        s.toggle(&saveslot_core::system_schemas_id(&db), cx);
+    });
+    let r = rows(cx, &c);
+    assert!(
+        has_label(&r, "crdb_internal") && has_label(&r, "system"),
+        "{:?}",
+        r.iter().map(|x| &x.label).collect::<Vec<_>>()
+    );
+}
+
+#[gpui_kit::test]
+fn expanding_a_second_database_opens_a_second_session(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    wait_for(cx, "database list", |cx| {
+        has_label(&rows(cx, &c), "saveslot_two")
+    });
+    assert_eq!(c.conns.read_with(cx, |p, _| p.session_count()), 1);
+    c.sidebar
+        .update(cx, |s, cx| s.toggle(&db_id("saveslot_two"), cx));
+    wait_for(cx, "second session", |cx| {
+        c.conns.read_with(cx, |p, _| p.session_count()) == 2
+    });
+    wait_for(cx, "second tree loaded", |cx| {
+        c.conns.read_with(cx, |p, _| {
+            p.cache
+                .per_db
+                .get("saveslot_two")
+                .is_some_and(|d| d.schemas.data().is_some())
+        })
+    });
+    assert!(
+        rows(cx, &c)
+            .iter()
+            .any(|r| r.id == schema_id("saveslot_two", "public"))
+    );
+    let primary = c.conns.read_with(cx, |p, _| p.primary_database());
+    let mut expect = vec![primary, "saveslot_two".to_owned()];
+    expect.sort();
+    assert_eq!(c.conns.read_with(cx, |p, _| p.session_databases()), expect);
+}
+
+#[gpui_kit::test]
+fn filtering_500_tables_is_fast_and_auto_expands(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let db = c.conns.read_with(cx, |p, _| p.primary_database());
+    c.sidebar.update(cx, |s, cx| {
+        s.toggle(&schema_id(&db, "many"), cx);
+    });
+    wait_for(cx, "many loaded", |cx| {
+        c.conns.read_with(cx, |p, _| {
+            p.cache
+                .relations(&db, "many")
+                .and_then(|l| l.data())
+                .is_some_and(|d| d.len() >= 502)
+        })
+    });
+    let t = std::time::Instant::now();
+    cx.update_window(c.window, |_, w, cx| {
+        c.sidebar.update(cx, |s, cx| s.set_filter("ord", w, cx))
+    })
+    .unwrap();
+    let took = t.elapsed();
+    eprintln!("filter over 502 tables took {took:?}");
+    let budget = if cfg!(debug_assertions) {
+        Duration::from_millis(500)
+    } else {
+        Duration::from_millis(50)
+    };
+    assert!(took < budget, "{took:?}");
+    let r = rows(cx, &c);
+    let l: Vec<&str> = r.iter().map(|x| x.label.as_str()).collect();
+    assert!(l.contains(&"orders") && l.contains(&"order_items"), "{l:?}");
+    assert!(!l.contains(&"tbl_0001"));
+    // Matching ancestors were opened without the user expanding them.
+    assert!(l.contains(&"many") && l.contains(&"Tables"));
+    let o = r.iter().find(|x| x.label == "orders").unwrap();
+    assert_eq!(o.highlight, vec![0..3]);
+    // Clearing the filter restores the unfiltered tree.
+    cx.update_window(c.window, |_, w, cx| {
+        c.sidebar.update(cx, |s, cx| s.set_filter("", w, cx))
+    })
+    .unwrap();
+    assert!(!rows(cx, &c).iter().any(|x| x.kind == RowKind::Hint));
+}
+
+#[gpui_kit::test]
+fn refresh_and_ddl_events_pick_up_externally_created_tables(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    wait_for(cx, "tables listed", |cx| {
+        has_label(&rows(cx, &c), "types_demo")
+    });
+    let db = c.conns.read_with(cx, |p, _| p.primary_database());
+    let (profile, pw) = profile_from("SAVESLOT_TEST_PG_URL").unwrap();
+    let rt = cx.update(|cx| cx.global::<AppState>().runtime.clone());
+    let run = |cx: &mut TestAppContext, sql: &'static str| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (rt2, p, pw) = (rt.clone(), profile.clone(), pw.clone());
+        rt.spawn(async move {
+            let s = SessionHandle::connect(&rt2, &p, pw).await.unwrap();
+            s.query(sql, 1).await.unwrap();
+            let _ = tx.send(());
+        });
+        wait_for(cx, sql, |_| rx.try_recv().is_ok());
+    };
+    run(cx, "drop table if exists public.phase2_probe");
+    run(cx, "create table public.phase2_probe (a int)");
+    // Not visible until refreshed: the cache has no time-based auto-refresh.
+    assert!(!has_label(&rows(cx, &c), "phase2_probe"));
+    // F5 with the `public` schema selected reloads just that schema.
+    c.sidebar.update(cx, |s, cx| {
+        s.select(&schema_id(&db, "public"), cx);
+        s.refresh(cx);
+    });
+    wait_for(cx, "probe visible", |cx| {
+        has_label(&rows(cx, &c), "phase2_probe")
+    });
+
+    // DdlExecuted marks the database stale and expanded nodes reload by themselves.
+    run(cx, "create table public.phase2_probe2 (a int)");
+    c.conns.update(cx, |p, cx| p.ddl_executed(&db, cx));
+    wait_for(cx, "probe2 visible", |cx| {
+        has_label(&rows(cx, &c), "phase2_probe2")
+    });
+    run(cx, "drop table public.phase2_probe, public.phase2_probe2");
+}
+
+#[gpui_kit::test]
+fn opening_the_same_relation_twice_focuses_the_existing_tab(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let db = c.conns.read_with(cx, |p, _| p.primary_database());
+    let r = |n: &str| RelationRef {
+        database: db.clone(),
+        schema: "public".into(),
+        name: n.into(),
+        kind: RelationKind::Table,
+    };
+    let open_rel = |cx: &mut TestAppContext, n: &str, sub| {
+        let t = r(n);
+        cx.update_window(c.window, |_, w, cx| {
+            c.ws.update(cx, |ws, cx| ws.open_relation(t, sub, w, cx))
+        })
+        .unwrap();
+    };
+    open_rel(cx, "types_demo", SubView::Data);
+    open_rel(cx, "no_pk", SubView::Data);
+    open_rel(cx, "types_demo", SubView::Structure);
+    let (n, active) = c.ws.read_with(cx, |w, _| (w.tabs.len(), w.active));
+    assert_eq!(
+        (n, active),
+        (2, Some(0)),
+        "no duplicate tab; the existing one is focused"
+    );
+    // Tab state survives switching (same entity), sub-view was updated.
+    let sub = c.ws.read_with(cx, |w, cx| w.tabs[0].view.read(cx).sub);
+    assert_eq!(sub, SubView::Structure);
+    // Reorder, close.
+    c.ws.update(cx, |w, cx| w.move_active_tab(1, cx));
+    assert_eq!(
+        c.ws.read_with(cx, |w, _| (w.tabs[1].object.name.clone(), w.active)),
+        ("types_demo".to_owned(), Some(1))
+    );
+    c.ws.update(cx, |w, cx| w.close_active_tab(cx));
+    assert_eq!(
+        c.ws.read_with(cx, |w, _| (w.tabs.len(), w.active)),
+        (1, Some(0))
+    );
+    c.ws.update(cx, |w, cx| w.close_tab(0, cx));
+    assert_eq!(
+        c.ws.read_with(cx, |w, _| (w.tabs.len(), w.active)),
+        (0, None)
+    );
+}
+
+#[gpui_kit::test]
+fn an_introspection_error_shows_inline_and_other_nodes_still_work(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    wait_for(cx, "database list", |cx| {
+        has_label(&rows(cx, &c), "saveslot_two")
+    });
+    // Break the primary database's session: its nodes fail, but another database has its own session.
+    c.conns.update(cx, |p, cx| {
+        p.session.close();
+        cx.notify();
+    });
+    let db = c.conns.read_with(cx, |p, _| p.primary_database());
+    cx.run_until_parked();
+    c.conns
+        .update(cx, |p, cx| p.load_relations(&db, "public", true, cx));
+    wait_for(cx, "inline error", |cx| {
+        rows(cx, &c)
+            .iter()
+            .any(|r| matches!(r.kind, RowKind::Error { .. }))
+    });
+    c.sidebar
+        .update(cx, |s, cx| s.toggle(&db_id("saveslot_two"), cx));
+    wait_for(cx, "other database loads", |cx| {
+        c.conns.read_with(cx, |p, _| {
+            p.cache
+                .per_db
+                .get("saveslot_two")
+                .is_some_and(|d| matches!(d.schemas, Load::Loaded { .. }))
+        })
+    });
+    assert!(
+        rows(cx, &c)
+            .iter()
+            .any(|r| r.id == schema_id("saveslot_two", "public"))
+    );
+}
