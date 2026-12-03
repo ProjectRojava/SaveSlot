@@ -23,7 +23,9 @@ pub struct SchemaInfo {
     pub is_system: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum RelationKind {
     Table,
     PartitionedTable,
@@ -235,6 +237,25 @@ impl SchemaCache {
         }
     }
 
+    /// Record whether a relation can be edited (from `describe_table`), for the sidebar lock badge.
+    /// Returns whether anything changed.
+    pub fn set_row_identity(&mut self, db: &str, schema: &str, name: &str, editable: bool) -> bool {
+        let Some(Load::Loaded { data, .. }) = self
+            .per_db
+            .get_mut(db)
+            .and_then(|d| d.relations.get_mut(schema))
+        else {
+            return false;
+        };
+        match data.iter_mut().find(|r| r.name == name) {
+            Some(r) if r.has_row_identity != Some(editable) => {
+                r.has_row_identity = Some(editable);
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn mark_all_stale(&mut self) {
         self.databases.mark_stale();
         let names: Vec<String> = self.per_db.keys().cloned().collect();
@@ -288,6 +309,8 @@ pub struct TreeRow {
     /// Database / schema this row belongs to (for refresh and expand-to-load).
     pub db: Option<String>,
     pub schema: Option<String>,
+    /// Known not to be editable (no usable row identity): the sidebar shows a lock.
+    pub lock: bool,
 }
 
 impl TreeRow {
@@ -390,6 +413,7 @@ pub fn build_rows(cache: &SchemaCache, opts: &TreeOptions<'_>) -> Vec<TreeRow> {
                 target: None,
                 db: None,
                 schema: None,
+                lock: false,
             });
             if expanded {
                 rows.extend(sub);
@@ -408,6 +432,7 @@ pub fn build_rows(cache: &SchemaCache, opts: &TreeOptions<'_>) -> Vec<TreeRow> {
             target: None,
             db: None,
             schema: None,
+            lock: false,
         });
     }
     rows
@@ -425,6 +450,7 @@ fn spinner(id: &str, depth: usize) -> TreeRow {
         target: None,
         db: None,
         schema: None,
+        lock: false,
     }
 }
 
@@ -442,6 +468,7 @@ fn error_row(id: &str, depth: usize, msg: &str, retry_of: &str) -> TreeRow {
         target: None,
         db: None,
         schema: None,
+        lock: false,
     }
 }
 
@@ -518,6 +545,7 @@ fn emit_database(
                                 target: None,
                                 db: None,
                                 schema: None,
+                                lock: false,
                             }
                             .scoped(&d.name, None),
                         );
@@ -551,6 +579,7 @@ fn emit_database(
             target: None,
             db: None,
             schema: None,
+            lock: false,
         }
         .scoped(&d.name, None),
     );
@@ -609,6 +638,7 @@ fn emit_schema(
             target: None,
             db: None,
             schema: None,
+            lock: false,
         }
         .scoped(db, Some(&s.name)),
     );
@@ -680,6 +710,7 @@ fn emit_relations(
                 target: None,
                 db: None,
                 schema: None,
+                lock: false,
             }
             .scoped(db, Some(schema)),
         );
@@ -733,6 +764,7 @@ fn emit_relation(
                 target: Some(target(p)),
                 db: None,
                 schema: None,
+                lock: p.has_row_identity == Some(false),
             }
             .scoped(db, Some(schema)),
         );
@@ -760,6 +792,7 @@ fn emit_relation(
             target: Some(target(r)),
             db: None,
             schema: None,
+            lock: r.has_row_identity == Some(false),
         }
         .scoped(db, Some(schema)),
     );
@@ -1066,6 +1099,33 @@ mod tests {
         assert!(c.relations("app", "public").unwrap().needs_load());
         assert!(!c.per_db["app"].schemas.needs_load());
         assert!(!Load::<()>::Failed("x".into()).needs_load());
+    }
+
+    #[test]
+    fn the_lock_follows_the_recorded_row_identity() {
+        let mut c = cache();
+        let ex = [
+            "db:app",
+            "db:app/schema:public",
+            "db:app/schema:public/group:tables",
+        ];
+        let lock = |c: &SchemaCache, n: &str| {
+            rows(c, &ex, "", false)
+                .iter()
+                .find(|r| r.label == n)
+                .unwrap()
+                .lock
+        };
+        assert!(!lock(&c, "orders"), "unknown identity shows no lock");
+        assert!(c.set_row_identity("app", "public", "orders", false));
+        assert!(lock(&c, "orders"));
+        assert!(
+            !c.set_row_identity("app", "public", "orders", false),
+            "no change"
+        );
+        assert!(c.set_row_identity("app", "public", "orders", true));
+        assert!(!lock(&c, "orders"));
+        assert!(!c.set_row_identity("app", "nope", "orders", true));
     }
 
     #[test]

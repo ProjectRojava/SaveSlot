@@ -1,0 +1,167 @@
+{
+  "description": {
+    "checks": [
+      {
+        "definition": "CHECK ((qty >= 0))",
+        "name": "s5_parent_qty_check"
+      }
+    ],
+    "columns": [
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "IdentityAlways",
+        "hidden": false,
+        "name": "id",
+        "nullable": false,
+        "ordinal": 1,
+        "type_name": "integer",
+        "type_oid": 23
+      },
+      {
+        "collation": null,
+        "comment": "Business code",
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "code",
+        "nullable": false,
+        "ordinal": 2,
+        "type_name": "text",
+        "type_oid": 25
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": "'n/a'::text",
+        "generated": "None",
+        "hidden": false,
+        "name": "note",
+        "nullable": true,
+        "ordinal": 3,
+        "type_name": "text",
+        "type_oid": 25
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": "now()",
+        "generated": "None",
+        "hidden": false,
+        "name": "created",
+        "nullable": false,
+        "ordinal": 4,
+        "type_name": "timestamp with time zone",
+        "type_oid": 1184
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": "0",
+        "generated": "None",
+        "hidden": false,
+        "name": "qty",
+        "nullable": false,
+        "ordinal": 5,
+        "type_name": "integer",
+        "type_oid": 23
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": {
+          "Stored": "(qty * 2)"
+        },
+        "hidden": false,
+        "name": "total",
+        "nullable": true,
+        "ordinal": 6,
+        "type_name": "integer",
+        "type_oid": 23
+      }
+    ],
+    "comment": "Parent rows",
+    "foreign_keys": [],
+    "indexes": [
+      {
+        "columns": [
+          "code"
+        ],
+        "definition": "CREATE UNIQUE INDEX s5_parent_code_key ON public.s5_parent USING btree (code)",
+        "include": [],
+        "is_constraint": true,
+        "method": "btree",
+        "name": "s5_parent_code_key",
+        "predicate": null,
+        "primary": false,
+        "size_bytes": null,
+        "unique": true
+      },
+      {
+        "columns": [
+          "id"
+        ],
+        "definition": "CREATE UNIQUE INDEX s5_parent_pkey ON public.s5_parent USING btree (id)",
+        "include": [],
+        "is_constraint": true,
+        "method": "btree",
+        "name": "s5_parent_pkey",
+        "predicate": null,
+        "primary": true,
+        "size_bytes": null,
+        "unique": true
+      }
+    ],
+    "kind": "Table",
+    "object": {
+      "database": "db",
+      "name": "s5_parent",
+      "schema": "public"
+    },
+    "partition": null,
+    "partition_of": null,
+    "primary_key": {
+      "columns": [
+        "id"
+      ],
+      "definition": "PRIMARY KEY (id)",
+      "name": "s5_parent_pkey"
+    },
+    "referenced_by": [
+      {
+        "columns": [
+          "parent_id"
+        ],
+        "definition": "FOREIGN KEY (parent_id) REFERENCES s5_parent(id) ON DELETE CASCADE",
+        "name": "s5_child_parent_id_fkey",
+        "on_delete": "CASCADE",
+        "on_update": "NO ACTION",
+        "ref_columns": [
+          "id"
+        ],
+        "ref_schema": "public",
+        "ref_table": "s5_parent",
+        "schema": "public",
+        "table": "s5_child"
+      }
+    ],
+    "row_identity": {
+      "PrimaryKey": [
+        "id"
+      ]
+    },
+    "unique_keys": [
+      {
+        "columns": [
+          "code"
+        ],
+        "definition": "UNIQUE (code)",
+        "name": "s5_parent_code_key"
+      }
+    ],
+    "view_definition": null
+  },
+  "server_major": "18"
+}

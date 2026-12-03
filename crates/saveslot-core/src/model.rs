@@ -37,7 +37,7 @@ pub enum TlsState {
 }
 
 /// A fully qualified object (table, view, ...).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ObjectRef {
     pub database: String,
     pub schema: String,

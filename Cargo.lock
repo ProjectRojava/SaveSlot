@@ -6548,6 +6548,7 @@ dependencies = [
  "rustls-native-certs",
  "rustls-pemfile",
  "saveslot-core",
+ "serde_json",
  "tokio",
  "tokio-postgres",
  "tokio-rustls",

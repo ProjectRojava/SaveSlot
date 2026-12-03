@@ -14,15 +14,28 @@ pub enum QueryId {
     EstimateRows,
     /// `$1` = schema name, `$2` = table name.
     TableColumns,
+    /// `$1` = schema, `$2` = relation (all `Describe*`, `ViewDefinition`).
+    DescribeRelation,
+    DescribeColumns,
+    DescribeConstraints,
+    DescribeIndexes,
+    DescribeChildren,
+    ViewDefinition,
 }
 
 impl QueryId {
-    pub const ALL: [QueryId; 5] = [
+    pub const ALL: [QueryId; 11] = [
         QueryId::ListDatabases,
         QueryId::ListSchemas,
         QueryId::ListRelations,
         QueryId::EstimateRows,
         QueryId::TableColumns,
+        QueryId::DescribeRelation,
+        QueryId::DescribeColumns,
+        QueryId::DescribeConstraints,
+        QueryId::DescribeIndexes,
+        QueryId::DescribeChildren,
+        QueryId::ViewDefinition,
     ];
 
     /// Number of bind parameters the query expects.
@@ -30,7 +43,7 @@ impl QueryId {
         match self {
             QueryId::ListDatabases | QueryId::ListSchemas => 0,
             QueryId::ListRelations => 1,
-            QueryId::EstimateRows | QueryId::TableColumns => 2,
+            _ => 2,
         }
     }
 }
@@ -72,6 +85,12 @@ pub fn pg_sql(id: QueryId) -> &'static str {
         QueryId::ListRelations => include_str!("queries/pg/list_relations.sql"),
         QueryId::EstimateRows => include_str!("queries/pg/estimate_rows.sql"),
         QueryId::TableColumns => include_str!("queries/pg/table_columns.sql"),
+        QueryId::DescribeRelation => include_str!("queries/pg/describe_relation.sql"),
+        QueryId::DescribeColumns => include_str!("queries/pg/describe_columns.sql"),
+        QueryId::DescribeConstraints => include_str!("queries/pg/describe_constraints.sql"),
+        QueryId::DescribeIndexes => include_str!("queries/pg/describe_indexes.sql"),
+        QueryId::DescribeChildren => include_str!("queries/pg/describe_children.sql"),
+        QueryId::ViewDefinition => include_str!("queries/pg/view_definition.sql"),
     }
 }
 
@@ -82,6 +101,12 @@ pub fn crdb_sql(id: QueryId) -> Option<&'static str> {
         QueryId::ListRelations => include_str!("queries/crdb/list_relations.sql"),
         QueryId::EstimateRows => include_str!("queries/crdb/estimate_rows.sql"),
         QueryId::TableColumns => include_str!("queries/crdb/table_columns.sql"),
+        QueryId::DescribeRelation => include_str!("queries/crdb/describe_relation.sql"),
+        QueryId::DescribeColumns => include_str!("queries/crdb/describe_columns.sql"),
+        QueryId::DescribeChildren => include_str!("queries/crdb/describe_children.sql"),
+        QueryId::DescribeConstraints | QueryId::DescribeIndexes | QueryId::ViewDefinition => {
+            return None;
+        }
         QueryId::ListSchemas => return None,
     })
 }

@@ -1,18 +1,18 @@
-//! Workspace tab contents. Table tabs have Data | Structure | DDL sub-views; Structure and DDL are
-//! placeholders until Phase 5.
+//! Workspace tab contents: table tabs with Data | Structure | DDL sub-views.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, AnyView, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-    Styled as _, Window, div, px,
+    AnyElement, AnyView, AppContext as _, Context, Entity, EventEmitter, IntoElement,
+    ParentElement as _, Render, Styled as _, Subscription, Window, div,
 };
 use saveslot_core::RelationRef;
 
 use crate::data_tab::DataTab;
 use crate::profile_connections::ProfileConnections;
+use crate::structure::{Mode, StructureEvent, StructureTab};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubView {
@@ -31,16 +31,19 @@ impl SubView {
             SubView::Ddl => "DDL",
         }
     }
-
-    /// The phase that fills this view in.
-    pub fn phase(self) -> u8 {
-        match self {
-            SubView::Data => 3,
-            SubView::Structure => 5,
-            SubView::Ddl => 5,
-        }
-    }
 }
+
+/// What a table tab asks the workspace to do.
+pub enum TableTabEvent {
+    /// Open (or focus) another table, e.g. a foreign key target.
+    Open(RelationRef),
+    OpenQuery {
+        database: String,
+        sql: String,
+    },
+}
+
+impl EventEmitter<TableTabEvent> for TableTab {}
 
 /// A tab showing one table/view. Its entity (and the data grid inside it) lives as long as the
 /// tab, so scroll position, selection and filter survive tab switches.
@@ -48,6 +51,8 @@ pub struct TableTab {
     pub object: RelationRef,
     pub sub: SubView,
     pub data: Entity<DataTab>,
+    pub structure: Entity<StructureTab>,
+    _sub: Subscription,
 }
 
 impl TableTab {
@@ -59,14 +64,29 @@ impl TableTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let data = cx.new(|cx| DataTab::new(conns, tab_id, object.clone(), window, cx));
-        Self { object, sub, data }
+        let data = cx.new(|cx| DataTab::new(conns.clone(), tab_id, object.clone(), window, cx));
+        let structure = cx.new(|_| StructureTab::new(conns, object.clone()));
+        // The description is cheap and also feeds the sidebar's lock badge, so load it right away.
+        structure.update(cx, |s, cx| s.ensure_loaded(cx));
+        let sub_handle = cx.subscribe(&structure, |_, _, ev: &StructureEvent, cx| match ev {
+            StructureEvent::Open(r) => cx.emit(TableTabEvent::Open(r.clone())),
+            StructureEvent::OpenQuery { database, sql } => cx.emit(TableTabEvent::OpenQuery {
+                database: database.clone(),
+                sql: sql.clone(),
+            }),
+        });
+        Self {
+            object,
+            sub,
+            data,
+            structure,
+            _sub: sub_handle,
+        }
     }
 }
 
 impl Render for TableTab {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
         let current = self.sub;
         let buttons = SubView::ALL.iter().map(|sv| {
             let sv = *sv;
@@ -81,20 +101,21 @@ impl Render for TableTab {
                 cx.notify();
             }))
         });
+        let buttons: Vec<_> = buttons.collect();
         let body: AnyElement = match current {
             SubView::Data => AnyView::from(self.data.clone()).into_any_element(),
-            other => div()
-                .p_4()
-                .child(
-                    Label::new(format!(
-                        "{} arrives in Phase {}.",
-                        other.label(),
-                        other.phase()
-                    ))
-                    .text_color(muted)
-                    .text_size(px(13.)),
-                )
-                .into_any_element(),
+            other => {
+                let mode = if other == SubView::Ddl {
+                    Mode::Ddl
+                } else {
+                    Mode::Structure
+                };
+                self.structure.update(cx, |s, cx| {
+                    s.mode = mode;
+                    s.ensure_loaded(cx);
+                });
+                AnyView::from(self.structure.clone()).into_any_element()
+            }
         };
         v_flex()
             .size_full()
