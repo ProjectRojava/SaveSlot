@@ -300,7 +300,9 @@ A generic client must display *any* type (arrays, ranges, `inet`, `jsonb`, PostG
 - Writes send values **as text parameters with explicit casts**, e.g. `UPDATE t SET c = $1::text::<column_type> WHERE pk = $2::text::<pk_type>`. The server parses the text exactly as it would a literal, which keeps a lossless round-trip with what was displayed and avoids SQL injection entirely.
 - Display formatting (right-aligned numbers, truncated long text, `NULL` badge, bytea preview, JSON pretty-print in the cell inspector) is decided from `type_name`. Only the *display* changes, never the stored text.
 
-> **Phase 0 spike:** confirm the exact `tokio-postgres` APIs available (`simple_query` / `simple_query_raw` streaming, `Column::table_oid()` / `column_id()`, `CancelToken`) and that CockroachDB returns the same text formats. If a gap appears, the fallback is a `DECLARE … CURSOR` + `FETCH n` approach, which both databases support.
+> **Phase 0 outcome (ADR-003):** confirmed. Text values via `simple_query`; bounded fetches **must** use `DECLARE … NO SCROLL CURSOR` + `FETCH n` (dropping an extended-protocol stream wedges the connection on both servers); `Column::table_oid()/column_id()` available from `prepare()`; pgwire cancel works on PG and CRDB. Simple-query rows carry no type OIDs, so metadata comes from a separate `prepare()`.
+>
+> *Original spike brief:* confirm the exact `tokio-postgres` APIs available (`simple_query` / `simple_query_raw` streaming, `Column::table_oid()` / `column_id()`, `CancelToken`) and that CockroachDB returns the same text formats. If a gap appears, the fallback is a `DECLARE … CURSOR` + `FETCH n` approach, which both databases support.
 
 ### 7.3 Introspection
 
@@ -376,6 +378,8 @@ Every executed statement is appended to `history.jsonl` with these fields: times
 ### 9.3 Grid: GPUI Kit `DataTable` + SaveSlot delegates
 
 The grid is GPUI Kit's **`DataTable`**, driven by SaveSlot's own `TableDelegate` implementations. SaveSlot does not build a grid widget from scratch. The table renders only the visible rows and supports fixed, resizable, and movable columns, row/column/cell selection modes, a context menu per row, sorting callbacks, and incremental loading.
+
+> **Phase 0 outcome (spike S6, see decisions/spikes.md):** go. Frame cost is flat in rows and columns (both axes virtualized); a real 100k×30 window scrolled at p50 12 ms / p95 14 ms in release on Linux/Wayland. Gaps: no rectangular multi-cell selection (the delegate tracks its own range and paints it in `render_td`); inline `Input` focus/Enter/Esc/Tab handling is unverified until Phase 6.
 
 Two delegates live in `saveslot-app::grid`:
 

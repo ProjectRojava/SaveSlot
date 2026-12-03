@@ -1,0 +1,40 @@
+
+================ PostgreSQL ================
+S1 ok      SET application_name = 'SaveSlot'
+S1 ok      SET DateStyle = 'ISO, YMD'
+S1 ok      SET IntervalStyle = 'iso_8601'
+S1 ok      SET extra_float_digits = 3
+S1 ok      SET bytea_output = 'hex'
+S1 ok      SET TimeZone = 'UTC'
+S1 row [Some("1"), Some("42"), Some("12345.678901"), Some("0.1"), Some("t"), Some("hello"), Some("\\xdeadbeef"), Some("2024-02-29 12:34:56.789+00"), Some("P1DT2H3M4S"), Some("{\"a\": [1, 2, {\"b\": null}]}"), Some("123e4567-e89b-12d3-a456-426614174000"), Some("{1,2,NULL,4}"), Some("192.168.0.1/24"), Some("[\"2024-01-01 00:00:00\",\"2024-02-01 00:00:00\")")]
+S1 row [Some("2"), None, None, None, None, None, None, None, None, None, None, None, None, None]
+S1 row [Some("3"), Some("-1"), Some("-0.000001"), Some("1e+308"), Some("f"), Some(""), Some("\\x"), Some("infinity"), Some("P-1Y-2M"), Some("[]"), Some("00000000-0000-0000-0000-000000000000"), Some("{}"), Some("::1"), Some("empty")]
+S1 row [Some("4"), Some("0"), Some("0.000000"), Some("NaN"), Some("t"), Some("unicode: héllo 表 😀"), Some("\\xababababababab"), Some("1999-12-31 18:29:59+00"), Some("PT0S"), Some("\"str\""), Some("ffffffff-ffff-ffff-ffff-ffffffffffff"), Some("{{1,2},{3,4}}"), Some("10.0.0.0/8"), Some("(,)")]
+S1 row [Some("5"), Some("1"), Some("1.000000"), Some("1"), Some("t"), Some("long text long text "), None, Some("2026-12-03 09:17:40.434293+00"), Some("P100Y"), Some("{}"), Some("467673c3-f1d7-4197-941c-b7815032326b"), Some("{NULL}"), Some("127.0.0.1"), Some("(,\"2020-01-01 00:00:00\")")]
+S1 floats/interval: [[Some("0.1"), Some("1e+22"), Some("P1DT2H"), Some("t")]]
+S2 col id type=int8 oid=20 table_oid=Some(16385) column_id=Some(1)
+S2 col t type=text oid=25 table_oid=Some(16385) column_id=Some(6)
+S3a cursor+FETCH: 1000 rows in 289.750966ms
+S3b query_raw stream+drop: 1000 rows, connection reusable within 5s=false, in 5.28762223s
+S4 cancel_query -> Ok(()); query result after 503.225067ms: Ok(Err(Some("57014")))
+
+================ CockroachDB ================
+S1 ok      SET application_name = 'SaveSlot'
+S1 ok      SET DateStyle = 'ISO, YMD'
+S1 ok      SET IntervalStyle = 'iso_8601'
+S1 ok      SET extra_float_digits = 3
+S1 ok      SET bytea_output = 'hex'
+S1 ok      SET TimeZone = 'UTC'
+S1 row [Some("1"), Some("42"), Some("12345.678901"), Some("0.1"), Some("t"), Some("hello"), Some("\\xdeadbeef"), Some("2024-02-29 12:34:56.789+00"), Some("P1DT2H3M4S"), Some("{\"a\": [1, 2, {\"b\": null}]}"), Some("123e4567-e89b-12d3-a456-426614174000"), Some("{1,2,NULL,4}"), Some("192.168.0.1/24")]
+S1 row [Some("2"), None, None, None, None, None, None, None, None, None, None, None, None]
+S1 row [Some("3"), Some("-1"), Some("-0.000001"), Some("1e+308"), Some("f"), Some(""), Some("\\x"), Some("1999-12-31 18:29:59+00"), Some("P-1Y-2M"), Some("[]"), Some("00000000-0000-0000-0000-000000000000"), Some("{}"), Some("::1")]
+S1 row [Some("4"), Some("0"), Some("0.000000"), Some("NaN"), Some("t"), Some("unicode: héllo 表 😀"), Some("\\xab"), Some("2000-01-01 00:00:00+00"), Some("PT0S"), Some("\"str\""), Some("ffffffff-ffff-ffff-ffff-ffffffffffff"), Some("{1,2}"), Some("10.0.0.0/8")]
+S1 floats/interval: [[Some("0.1"), Some("1e+22"), Some("P1DT2H"), Some("t")]]
+S2 col id type=int8 oid=20 table_oid=Some(104) column_id=Some(1)
+S2 col t type=text oid=25 table_oid=Some(104) column_id=Some(6)
+S3a cursor+FETCH: 1000 rows in 6.607295ms
+S3b query_raw stream+drop: 1000 rows, connection reusable within 5s=false, in 5.008856081s
+S4 cancel_query -> Ok(()); query result after 502.334678ms: Ok(Err(Some("57014")))
+S4 crdb queries found: [[Some("18edb43b25038e4c0000000000000001")]]
+S4 CANCEL QUERY -> Ok(())
+S4 victim -> Ok(Err(Some("57014")))
