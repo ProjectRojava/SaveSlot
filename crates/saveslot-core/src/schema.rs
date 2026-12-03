@@ -121,6 +121,11 @@ impl RelationRef {
         let q = |s: &str| crate::sql::quote_ident(s).unwrap_or_else(|_| s.to_owned());
         format!("{}.{}", q(&self.schema), q(&self.name))
     }
+
+    /// `SELECT * FROM "schema"."name" LIMIT n;` for the sidebar's "Select top rows".
+    pub fn select_star_sql(&self, limit: u32) -> String {
+        format!("SELECT * FROM {} LIMIT {limit};", self.qualified())
+    }
 }
 
 pub fn is_system_database(flavor: ServerFlavor, name: &str) -> bool {
@@ -1166,5 +1171,9 @@ mod tests {
             kind: Kind::T,
         };
         assert_eq!(r.qualified(), "\"My Schema\".\"t\"\"x\"");
+        assert_eq!(
+            r.select_star_sql(5),
+            "SELECT * FROM \"My Schema\".\"t\"\"x\" LIMIT 5;"
+        );
     }
 }

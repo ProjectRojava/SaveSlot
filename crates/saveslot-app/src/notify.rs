@@ -5,7 +5,6 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, Window};
 
-#[allow(dead_code)] // Success/Error are used by Phase 1+ call sites
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
     Info,
@@ -24,8 +23,6 @@ pub struct Notice {
     pub severity: Severity,
     pub title: String,
     pub body: String,
-    /// Extra diagnostic text (SQLSTATE, hint, ...), appended below the body.
-    pub details: Option<String>,
 }
 
 impl Notice {
@@ -34,22 +31,12 @@ impl Notice {
             severity,
             title: title.into(),
             body: body.into(),
-            details: None,
         }
-    }
-
-    #[allow(dead_code)]
-    pub fn with_details(mut self, details: impl Into<String>) -> Self {
-        self.details = Some(details.into());
-        self
     }
 }
 
 pub fn notify(window: &mut Window, cx: &mut App, notice: Notice) {
-    let message = match &notice.details {
-        Some(d) => format!("{}\n{}", notice.body, d),
-        None => notice.body.clone(),
-    };
+    let message = notice.body.clone();
     let n = match notice.severity {
         Severity::Info => Notification::info(message),
         Severity::Success => Notification::success(message),

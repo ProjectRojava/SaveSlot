@@ -1,6 +1,5 @@
 //! `ResultSetDelegate`: a grid over one in-memory result set, sorted client-side.
 //! Used by query results (Phase 4) and structure tables (Phase 5); unit-tested here.
-#![allow(dead_code)]
 
 use std::sync::Arc;
 
@@ -38,6 +37,7 @@ impl ResultSetDelegate {
     }
 
     /// True when the result was capped (a "truncated" footer is shown).
+    #[cfg(test)]
     pub fn truncated(&self) -> bool {
         self.rs.truncated
     }
@@ -78,6 +78,7 @@ impl ResultSetDelegate {
     }
 
     /// Row indices in display order (for tests).
+    #[cfg(test)]
     pub fn display_order(&self) -> &[usize] {
         &self.order
     }

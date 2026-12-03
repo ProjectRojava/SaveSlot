@@ -226,7 +226,9 @@ impl Render for AppView {
                 );
             }))
             .on_action(cx.listener(|_, _: &ForcePanic, _, _| {
-                panic!("forced panic (Phase 0 crash-handler check)");
+                // Debug-only hook to exercise the crash handler; release builds ignore the action.
+                #[cfg(debug_assertions)]
+                panic!("forced panic (crash-handler check)");
             }))
             .child(self.current_view())
     }

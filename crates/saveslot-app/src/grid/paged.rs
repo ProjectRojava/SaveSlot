@@ -272,7 +272,10 @@ impl PagedTableDelegate {
         match res {
             Ok((rs, elapsed)) => {
                 if staged_match {
-                    let st = self.staged.take().expect("checked");
+                    let st = self
+                        .staged
+                        .take()
+                        .expect("staged is Some: `staged_match` was computed from it above");
                     self.generation = st.generation;
                     self.filter = st.filter;
                     self.order = st.order;

@@ -338,7 +338,9 @@ impl DataTab {
         let (desc, changes) = {
             let d = table.read(cx).delegate();
             (
-                d.description().cloned().expect("planned"),
+                d.description()
+                    .cloned()
+                    .expect("a plan exists only for a described table, so the description is set"),
                 d.changes().clone(),
             )
         };
