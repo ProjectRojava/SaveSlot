@@ -13,7 +13,7 @@ use crate::app_view::{AppView, Screen};
 use crate::state::{AppState, Settings};
 use crate::theme;
 
-fn setup(cx: &mut TestAppContext) -> Store {
+pub(crate) fn setup(cx: &mut TestAppContext) -> Store {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!("saveslot-ui-test-{}-{n}", std::process::id()));
@@ -38,7 +38,9 @@ fn setup(cx: &mut TestAppContext) -> Store {
 }
 
 /// A window with `Root` (required for notifications) around the app view.
-fn open(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<AppView>) {
+pub(crate) fn open(
+    cx: &mut TestAppContext,
+) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<AppView>) {
     let mut view = None;
     let win = cx.add_window(|window, cx| {
         let v = cx.new(|cx| AppView::new(window, cx));
@@ -49,7 +51,7 @@ fn open(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity
 }
 
 /// Run the executors until `cond` holds (the driver runtime lives on real threads).
-fn wait_for(
+pub(crate) fn wait_for(
     cx: &mut TestAppContext,
     what: &str,
     mut cond: impl FnMut(&mut TestAppContext) -> bool,
@@ -331,7 +333,7 @@ use crate::sidebar::SchemaSidebar;
 use crate::tabs::SubView;
 use crate::workspace::Workspace;
 
-fn profile_from(var: &str) -> Option<(ConnectionProfile, Option<Secret>)> {
+pub(crate) fn profile_from(var: &str) -> Option<(ConnectionProfile, Option<Secret>)> {
     let url = std::env::var(var).ok()?;
     let (mut p, pw) = ConnectionProfile::from_url(&url).ok()?;
     p.tls.mode = TlsMode::Prefer;
@@ -339,14 +341,14 @@ fn profile_from(var: &str) -> Option<(ConnectionProfile, Option<Secret>)> {
     Some((p, pw.map(Secret::new)))
 }
 
-struct Connected {
-    window: AnyWindowHandle,
-    ws: Entity<Workspace>,
-    sidebar: Entity<SchemaSidebar>,
-    conns: Entity<ProfileConnections>,
+pub(crate) struct Connected {
+    pub window: AnyWindowHandle,
+    pub ws: Entity<Workspace>,
+    pub sidebar: Entity<SchemaSidebar>,
+    pub conns: Entity<ProfileConnections>,
 }
 
-fn connect_workspace(cx: &mut TestAppContext, var: &str) -> Option<Connected> {
+pub(crate) fn connect_workspace(cx: &mut TestAppContext, var: &str) -> Option<Connected> {
     let (profile, pw) = profile_from(var)?;
     setup(cx);
     let (window, view) = open(cx);
@@ -366,11 +368,11 @@ fn connect_workspace(cx: &mut TestAppContext, var: &str) -> Option<Connected> {
     })
 }
 
-fn rows(cx: &mut TestAppContext, c: &Connected) -> Vec<TreeRow> {
+pub(crate) fn rows(cx: &mut TestAppContext, c: &Connected) -> Vec<TreeRow> {
     c.sidebar.read_with(cx, |s, _| s.rows.as_ref().clone())
 }
 
-fn has_label(rows: &[TreeRow], l: &str) -> bool {
+pub(crate) fn has_label(rows: &[TreeRow], l: &str) -> bool {
     rows.iter().any(|r| r.label == l)
 }
 

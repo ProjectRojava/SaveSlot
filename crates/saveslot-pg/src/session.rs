@@ -421,7 +421,7 @@ async fn init_session(client: &Client, read_only: bool) -> Result<(), CoreError>
     for set in [
         "SET application_name = 'SaveSlot'",
         "SET DateStyle = 'ISO, YMD'",
-        "SET IntervalStyle = 'iso_8601'",
+        "SET IntervalStyle = 'postgres'",
         "SET extra_float_digits = 3",
         "SET bytea_output = 'hex'",
         "SET TimeZone = 'UTC'",

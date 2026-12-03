@@ -32,6 +32,8 @@ pub struct ProfileConnections {
     /// The session opened at connect time (the profile's default database).
     pub session: SessionHandle,
     sessions: HashMap<String, PooledSession>,
+    /// Dedicated per-tab sessions for table data, so a slow page fetch never blocks the tree.
+    data_sessions: HashMap<u64, SessionHandle>,
     tick: u64,
     pub max_sessions: usize,
     pub cache: SchemaCache,
@@ -64,6 +66,7 @@ impl ProfileConnections {
             password,
             session,
             sessions,
+            data_sessions: HashMap::new(),
             tick: 0,
             max_sessions: DEFAULT_MAX_SESSIONS,
             cache: SchemaCache::default(),
@@ -84,7 +87,11 @@ impl ProfileConnections {
 
     /// Number of open metadata sessions (shown in the status bar).
     pub fn session_count(&self) -> usize {
-        if self.lost { 0 } else { self.sessions.len() }
+        if self.lost {
+            0
+        } else {
+            self.sessions.len() + self.data_sessions.len()
+        }
     }
 
     #[cfg(test)]
@@ -98,6 +105,29 @@ impl ProfileConnections {
         self.sessions
             .values()
             .any(|s| s.handle.state() == SessionState::Busy)
+            || self
+                .data_sessions
+                .values()
+                .any(|s| s.state() == SessionState::Busy)
+    }
+
+    /// Profile (pointing at `db`) and password for opening an extra session.
+    pub fn connection_params(&self, db: &str) -> (ConnectionProfile, Option<Secret>) {
+        let mut p = self.profile.clone();
+        p.database = db.to_owned();
+        (p, self.password.clone())
+    }
+
+    pub fn register_data_session(&mut self, tab: u64, s: SessionHandle, cx: &mut Context<Self>) {
+        self.data_sessions.insert(tab, s);
+        cx.notify();
+    }
+
+    pub fn close_data_session(&mut self, tab: u64, cx: &mut Context<Self>) {
+        if let Some(s) = self.data_sessions.remove(&tab) {
+            s.close();
+            cx.notify();
+        }
     }
 
     // ---- liveness --------------------------------------------------------------------------
@@ -170,6 +200,9 @@ impl ProfileConnections {
     pub fn close(&mut self) {
         for p in self.sessions.values() {
             p.handle.close();
+        }
+        for s in self.data_sessions.values() {
+            s.close();
         }
         self.session.close();
     }

@@ -1,11 +1,18 @@
-//! Workspace tab contents. Phase 2 only has table tabs with placeholder sub-views.
+//! Workspace tab contents. Table tabs have Data | Structure | DDL sub-views; Structure and DDL are
+//! placeholders until Phase 5.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
-use gpui_kit::{Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px};
+use gpui_kit::{
+    AnyElement, AnyView, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
+    Styled as _, Window, div, px,
+};
 use saveslot_core::RelationRef;
+
+use crate::data_tab::DataTab;
+use crate::profile_connections::ProfileConnections;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubView {
@@ -35,15 +42,25 @@ impl SubView {
     }
 }
 
-/// A tab showing one table/view. Its entity lives as long as the tab, so state survives tab switches.
+/// A tab showing one table/view. Its entity (and the data grid inside it) lives as long as the
+/// tab, so scroll position, selection and filter survive tab switches.
 pub struct TableTab {
     pub object: RelationRef,
     pub sub: SubView,
+    pub data: Entity<DataTab>,
 }
 
 impl TableTab {
-    pub fn new(object: RelationRef, sub: SubView) -> Self {
-        Self { object, sub }
+    pub fn new(
+        object: RelationRef,
+        sub: SubView,
+        conns: Entity<ProfileConnections>,
+        tab_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let data = cx.new(|cx| DataTab::new(conns, tab_id, object.clone(), window, cx));
+        Self { object, sub, data }
     }
 }
 
@@ -64,6 +81,21 @@ impl Render for TableTab {
                 cx.notify();
             }))
         });
+        let body: AnyElement = match current {
+            SubView::Data => AnyView::from(self.data.clone()).into_any_element(),
+            other => div()
+                .p_4()
+                .child(
+                    Label::new(format!(
+                        "{} arrives in Phase {}.",
+                        other.label(),
+                        other.phase()
+                    ))
+                    .text_color(muted)
+                    .text_size(px(13.)),
+                )
+                .into_any_element(),
+        };
         v_flex()
             .size_full()
             .child(
@@ -76,16 +108,6 @@ impl Render for TableTab {
                     .child(div().flex_1())
                     .children(buttons),
             )
-            .child(
-                div().p_4().child(
-                    Label::new(format!(
-                        "{} arrives in Phase {}.",
-                        current.label(),
-                        current.phase()
-                    ))
-                    .text_color(muted)
-                    .text_size(px(13.)),
-                ),
-            )
+            .child(div().flex_1().child(body))
     }
 }

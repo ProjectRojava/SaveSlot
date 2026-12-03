@@ -1,8 +1,11 @@
 //! Schema introspection on top of [`SessionHandle`] (design §7.3).
 
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use saveslot_core::{
-    CoreError, DatabaseInfo, RelationInfo, RelationKind, SchemaInfo, is_system_database,
-    is_system_schema,
+    CoreError, DatabaseInfo, PageRequest, RelationInfo, RelationKind, ResultSet, SchemaInfo,
+    TableColumn, build_count_query, build_page_query, is_system_database, is_system_schema,
 };
 
 use crate::dialect::{Dialect, QueryId};
@@ -88,6 +91,76 @@ impl SessionHandle {
             .and_then(|r| cell(r, 0))
             .and_then(|v| v.parse::<i64>().ok())
             .filter(|n| *n >= 0))
+    }
+
+    /// Columns (including hidden ones) with types and primary-key positions.
+    pub async fn table_columns(
+        &self,
+        schema: &str,
+        table: &str,
+    ) -> Result<Vec<TableColumn>, CoreError> {
+        let rs = self
+            .run_query_id(QueryId::TableColumns, &[schema, table])
+            .await?;
+        Ok(rs
+            .rows
+            .iter()
+            .filter_map(|r| {
+                Some(TableColumn {
+                    name: cell(r, 0)?,
+                    type_name: cell(r, 1)?,
+                    type_oid: cell(r, 2)?.parse().ok()?,
+                    hidden: cell(r, 3).as_deref() == Some("true"),
+                    pk_position: cell(r, 4).and_then(|v| v.parse().ok()),
+                    not_null: cell(r, 5).as_deref() == Some("true"),
+                })
+            })
+            .collect())
+    }
+
+    /// Fetch one page as text. `meta` supplies the type information for the selected columns.
+    pub async fn fetch_page(
+        &self,
+        req: &PageRequest,
+        meta: &[TableColumn],
+    ) -> Result<(Arc<ResultSet>, Duration), CoreError> {
+        let q = build_page_query(req)?;
+        let started = Instant::now();
+        let rs = self.query_params(&q.sql, q.params).await?;
+        let mut out = ResultSet {
+            rows: rs.rows.clone(),
+            ..Default::default()
+        };
+        out.columns = req
+            .columns
+            .iter()
+            .map(|name| {
+                let m = meta.iter().find(|c| &c.name == name);
+                saveslot_core::ColumnMeta {
+                    name: name.clone(),
+                    type_oid: m.map_or(0, |m| m.type_oid),
+                    type_name: m.map(|m| m.type_name.clone()),
+                    origin: None,
+                }
+            })
+            .collect();
+        out.truncated = rs.rows.len() >= req.limit as usize;
+        Ok((Arc::new(out), started.elapsed()))
+    }
+
+    /// Exact `count(*)` honouring the filter. Cancel with [`SessionHandle::cancel`].
+    pub async fn count_exact(
+        &self,
+        table: &saveslot_core::RelationRef,
+        filter: &Option<String>,
+    ) -> Result<i64, CoreError> {
+        let sql = build_count_query(table, filter)?;
+        let rs = self.query_params(&sql, vec![]).await?;
+        rs.rows
+            .first()
+            .and_then(|r| cell(r, 0))
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(|| CoreError::Invalid("count returned no value".into()))
     }
 
     async fn run_query_id(

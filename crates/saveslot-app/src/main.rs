@@ -5,7 +5,12 @@ mod app_view;
 mod connect;
 mod connection_form;
 mod connection_manager;
+mod data_tab;
+#[cfg(test)]
+mod data_ui_tests;
 mod form_model;
+mod grid;
+mod inspector;
 mod keymap;
 mod logging;
 mod notify;

@@ -12,14 +12,17 @@ pub enum QueryId {
     ListRelations,
     /// `$1` = schema name, `$2` = table name.
     EstimateRows,
+    /// `$1` = schema name, `$2` = table name.
+    TableColumns,
 }
 
 impl QueryId {
-    pub const ALL: [QueryId; 4] = [
+    pub const ALL: [QueryId; 5] = [
         QueryId::ListDatabases,
         QueryId::ListSchemas,
         QueryId::ListRelations,
         QueryId::EstimateRows,
+        QueryId::TableColumns,
     ];
 
     /// Number of bind parameters the query expects.
@@ -27,7 +30,7 @@ impl QueryId {
         match self {
             QueryId::ListDatabases | QueryId::ListSchemas => 0,
             QueryId::ListRelations => 1,
-            QueryId::EstimateRows => 2,
+            QueryId::EstimateRows | QueryId::TableColumns => 2,
         }
     }
 }
@@ -68,6 +71,7 @@ pub fn pg_sql(id: QueryId) -> &'static str {
         QueryId::ListSchemas => include_str!("queries/pg/list_schemas.sql"),
         QueryId::ListRelations => include_str!("queries/pg/list_relations.sql"),
         QueryId::EstimateRows => include_str!("queries/pg/estimate_rows.sql"),
+        QueryId::TableColumns => include_str!("queries/pg/table_columns.sql"),
     }
 }
 
@@ -77,6 +81,7 @@ pub fn crdb_sql(id: QueryId) -> Option<&'static str> {
         QueryId::ListDatabases => include_str!("queries/crdb/list_databases.sql"),
         QueryId::ListRelations => include_str!("queries/crdb/list_relations.sql"),
         QueryId::EstimateRows => include_str!("queries/crdb/estimate_rows.sql"),
+        QueryId::TableColumns => include_str!("queries/crdb/table_columns.sql"),
         QueryId::ListSchemas => return None,
     })
 }

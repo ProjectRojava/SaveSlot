@@ -244,7 +244,7 @@ On connect, SaveSlot runs these settings to make text output deterministic and i
 ```sql
 SET application_name = 'SaveSlot';
 SET DateStyle = 'ISO, YMD';
-SET IntervalStyle = 'iso_8601';  -- or 'postgres', decided in Phase 3 for readability
+SET IntervalStyle = 'postgres';   -- decided in Phase 3 (Q2): `1 day 02:03:04` reads better in a grid than ISO `P1DT2H3M4S`
 SET extra_float_digits = 3;       -- floats round-trip exactly as text
 SET bytea_output = 'hex';
 SET TimeZone = '<setting: UTC or local>';
@@ -605,7 +605,7 @@ Each file has a `version` field for forward migrations. Writes are atomic (write
 | R8 | Two async runtimes (GPUI executors + tokio) | Deadlocks or panics if a tokio future is polled on GPUI | Strict bridge rule in §6.2, spike S7, and a lint/review check that `saveslot-app` never depends on `tokio` directly except for `tokio::sync` |
 | R9 | Smaller community and thinner docs than egui/iced | Slower answers to problems | Read Zed's and GPUI Kit's source and examples. Budget spike time in Phase 0 |
 | Q1 | **Product naming**: "SaveSlot" vs "Rojava SaveSlot" vs crate `rojava-db-client` | Branding, binary name, config dir | Decide in Phase 0. This doc assumes binary `saveslot` and config dir `saveslot` |
-| Q2 | IntervalStyle default (`iso_8601` vs `postgres`) | Display | Decide in Phase 3 with real examples |
+| Q2 | IntervalStyle default (`iso_8601` vs `postgres`) | Display | **Decided in Phase 3: `postgres`** (see ADR-007) |
 | Q3 | Telemetry | Privacy | **None** in v0.1 |
 
 ## 18. Phase overview
