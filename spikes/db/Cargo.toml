@@ -1,0 +1,13 @@
+# Throwaway spikes S1-S4 (not part of the workspace).
+[package]
+name = "saveslot-spike-db"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tokio-postgres = "0.7"
+futures-util = "0.3"

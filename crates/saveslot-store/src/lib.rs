@@ -1,0 +1,174 @@
+//! Persistent app state: directories, `state.json` (window geometry), crash markers.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+
+/// Application identifiers (ADR-001).
+pub const APP_NAME: &str = "SaveSlot";
+pub const BIN_NAME: &str = "saveslot";
+pub const KEYCHAIN_SERVICE: &str = "dev.saveslot.SaveSlot";
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("json: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+/// Window geometry remembered between launches.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WindowState {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Default for WindowState {
+    fn default() -> Self {
+        Self {
+            x: 100.0,
+            y: 100.0,
+            width: 1280.0,
+            height: 800.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AppStateFile {
+    #[serde(default)]
+    pub window: Option<WindowState>,
+    #[serde(default)]
+    pub dark_mode: Option<bool>,
+}
+
+/// Rooted at a config dir and a data dir (separate on Linux, same on some platforms).
+#[derive(Debug, Clone)]
+pub struct Store {
+    pub config_dir: PathBuf,
+    pub data_dir: PathBuf,
+}
+
+impl Store {
+    pub fn new(config_dir: PathBuf, data_dir: PathBuf) -> Self {
+        Self {
+            config_dir,
+            data_dir,
+        }
+    }
+
+    /// Platform default locations.
+    pub fn platform_default() -> Option<Self> {
+        let d = ProjectDirs::from("dev", "saveslot", APP_NAME)?;
+        Some(Self::new(
+            d.config_dir().to_path_buf(),
+            d.data_dir().to_path_buf(),
+        ))
+    }
+
+    pub fn log_dir(&self) -> PathBuf {
+        self.data_dir.join("logs")
+    }
+
+    pub fn crash_dir(&self) -> PathBuf {
+        self.data_dir.join("crashes")
+    }
+
+    fn state_path(&self) -> PathBuf {
+        self.config_dir.join("state.json")
+    }
+
+    /// Load `state.json`; missing or corrupt files yield defaults (never fatal).
+    pub fn load_state(&self) -> AppStateFile {
+        fs::read_to_string(self.state_path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    /// Atomic write (temp file + rename).
+    pub fn save_state(&self, state: &AppStateFile) -> Result<(), StoreError> {
+        fs::create_dir_all(&self.config_dir)?;
+        let tmp = self.config_dir.join("state.json.tmp");
+        fs::write(&tmp, serde_json::to_vec_pretty(state)?)?;
+        fs::rename(tmp, self.state_path())?;
+        Ok(())
+    }
+
+    /// Crash files not yet acknowledged, oldest first.
+    pub fn pending_crashes(&self) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = fs::read_dir(self.crash_dir())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| is_unacked_crash(p))
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Mark a crash file as seen by renaming it `*.txt.seen`.
+    pub fn acknowledge_crash(&self, path: &Path) -> Result<(), StoreError> {
+        fs::rename(path, path.with_extension("txt.seen"))?;
+        Ok(())
+    }
+}
+
+fn is_unacked_crash(p: &Path) -> bool {
+    p.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("crash-") && n.ends_with(".txt"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::new(d.path().join("cfg"), d.path().join("data"));
+        (d, s)
+    }
+
+    #[test]
+    fn state_round_trip() {
+        let (_d, s) = store();
+        assert_eq!(s.load_state(), AppStateFile::default());
+        let st = AppStateFile {
+            window: Some(WindowState {
+                x: 1.0,
+                y: 2.0,
+                width: 3.0,
+                height: 4.0,
+            }),
+            dark_mode: Some(true),
+        };
+        s.save_state(&st).unwrap();
+        assert_eq!(s.load_state(), st);
+    }
+
+    #[test]
+    fn corrupt_state_falls_back_to_default() {
+        let (_d, s) = store();
+        fs::create_dir_all(&s.config_dir).unwrap();
+        fs::write(s.config_dir.join("state.json"), "{nope").unwrap();
+        assert_eq!(s.load_state(), AppStateFile::default());
+    }
+
+    #[test]
+    fn crash_ack_flow() {
+        let (_d, s) = store();
+        fs::create_dir_all(s.crash_dir()).unwrap();
+        let p = s.crash_dir().join("crash-1.txt");
+        fs::write(&p, "boom").unwrap();
+        assert_eq!(s.pending_crashes(), vec![p.clone()]);
+        s.acknowledge_crash(&p).unwrap();
+        assert!(s.pending_crashes().is_empty());
+    }
+}

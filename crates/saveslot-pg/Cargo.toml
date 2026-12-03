@@ -1,0 +1,16 @@
+[package]
+name = "saveslot-pg"
+description = "PostgreSQL + CockroachDB driver for SaveSlot (tokio-postgres)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+saveslot-core.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros"] }
+tokio-postgres.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
