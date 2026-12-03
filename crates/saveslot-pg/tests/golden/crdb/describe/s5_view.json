@@ -1,0 +1,64 @@
+{
+  "description": {
+    "checks": [],
+    "columns": [
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "id",
+        "nullable": true,
+        "ordinal": 1,
+        "type_name": "bigint",
+        "type_oid": 20
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "code",
+        "nullable": true,
+        "ordinal": 2,
+        "type_name": "text",
+        "type_oid": 25
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "tag",
+        "nullable": true,
+        "ordinal": 3,
+        "type_name": "text",
+        "type_oid": 25
+      }
+    ],
+    "comment": null,
+    "foreign_keys": [],
+    "indexes": [],
+    "kind": "View",
+    "object": {
+      "database": "db",
+      "name": "s5_view",
+      "schema": "public"
+    },
+    "partition": null,
+    "partition_of": null,
+    "primary_key": null,
+    "referenced_by": [],
+    "row_identity": {
+      "None": {
+        "reason": "views are read-only"
+      }
+    },
+    "unique_keys": [],
+    "view_definition": "SELECT p.id, p.code, c.tag FROM defaultdb.public.s5_parent AS p JOIN defaultdb.public.s5_child AS c ON c.parent_id = p.id;"
+  },
+  "server_major": "26"
+}

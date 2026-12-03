@@ -20,6 +20,9 @@ mod query_tab;
 mod query_ui_tests;
 mod sidebar;
 mod state;
+mod structure;
+#[cfg(test)]
+mod structure_ui_tests;
 mod tabs;
 mod theme;
 #[cfg(test)]

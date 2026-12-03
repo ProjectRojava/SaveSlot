@@ -26,7 +26,7 @@ use crate::profile_connections::ProfileConnections;
 use crate::query_tab::{QueryEvent, QueryTab};
 use crate::sidebar::{SchemaSidebar, SidebarEvent};
 use crate::state::AppState;
-use crate::tabs::{SubView, TableTab};
+use crate::tabs::{SubView, TableTab, TableTabEvent};
 use crate::theme::{env_color, is_dark};
 
 pub enum WorkspaceEvent {
@@ -206,6 +206,18 @@ impl Workspace {
             self.next_tab_id += 1;
             let conns = self.conns.clone();
             let view = cx.new(|cx| TableTab::new(target.clone(), sub, conns, id, window, cx));
+            self._subs.push(cx.subscribe_in(
+                &view,
+                window,
+                |this, _, ev: &TableTabEvent, window, cx| match ev {
+                    TableTabEvent::Open(r) => {
+                        this.open_relation(r.clone(), SubView::Data, window, cx)
+                    }
+                    TableTabEvent::OpenQuery { database, sql } => {
+                        this.new_query_tab(database.clone(), Some(sql.clone()), window, cx)
+                    }
+                },
+            ));
             self.tabs.push(WorkspaceTab {
                 id,
                 title: target.name.clone(),

@@ -343,7 +343,9 @@ impl DataTab {
             if let Some(s) = self.session.clone() {
                 let rt = cx.global::<AppState>().runtime.clone();
                 cx.spawn(async move |_, _| {
-                    let _ = s.cancel(&rt).await;
+                    let _ = s
+                        .cancel_until_idle(&rt, std::time::Duration::from_secs(15))
+                        .await;
                 })
                 .detach();
             }

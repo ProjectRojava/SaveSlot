@@ -469,6 +469,9 @@ fn render_row(
         .child(icon)
         .child(label)
         .child(div().flex_1());
+    if row.lock {
+        el = el.child(Icon::new(IconName::Lock).size_3().text_color(muted));
+    }
     if let Some(b) = &row.badge {
         el = el.child(Label::new(b.clone()).text_color(muted).text_size(px(11.)));
     }

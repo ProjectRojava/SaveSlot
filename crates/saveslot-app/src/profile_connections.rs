@@ -297,6 +297,38 @@ impl ProfileConnections {
         Ok(handle)
     }
 
+    /// Describe a relation on the metadata session of `db`, plus its DDL (a DDL failure does not hide
+    /// the structure).
+    pub async fn describe(
+        this: &WeakEntity<Self>,
+        cx: &mut AsyncApp,
+        db: &str,
+        schema: &str,
+        table: &str,
+    ) -> Result<(saveslot_core::TableDescription, Result<String, CoreError>), CoreError> {
+        let s = Self::session_for(this, cx, db).await?;
+        let d = s.describe_table(db, schema, table).await?;
+        let ddl = s.table_ddl(&d).await;
+        Ok((d, ddl))
+    }
+
+    /// Remember whether the relation is editable, for the sidebar lock badge.
+    pub fn record_row_identity(
+        &mut self,
+        d: &saveslot_core::TableDescription,
+        cx: &mut Context<Self>,
+    ) {
+        let o = &d.object;
+        if self.cache.set_row_identity(
+            &o.database,
+            &o.schema,
+            &o.name,
+            d.row_identity.is_editable(),
+        ) {
+            cx.notify();
+        }
+    }
+
     // ---- cache loading ---------------------------------------------------------------------
 
     fn spawn_load<F, Fut>(&mut self, cx: &mut Context<Self>, f: F)

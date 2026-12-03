@@ -1,6 +1,7 @@
 //! DB-agnostic model, errors and driver traits. Must not depend on any UI or driver crate.
 
 pub mod copy;
+pub mod describe;
 pub mod display;
 pub mod driver;
 pub mod error;
@@ -14,6 +15,7 @@ pub mod secret;
 pub mod sql;
 
 pub use copy::*;
+pub use describe::*;
 pub use display::*;
 pub use error::{ConnectErrorKind, CoreError, DbError};
 pub use exec::*;
