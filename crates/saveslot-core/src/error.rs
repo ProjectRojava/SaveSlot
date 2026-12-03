@@ -2,16 +2,74 @@
 
 use thiserror::Error;
 
-/// Coarse classification of a failed connection attempt, used for friendly messages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use crate::model::ServerFlavor;
+
+/// Classification of a failed connection attempt, used for friendly messages.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectErrorKind {
-    DnsFailure,
+    Dns,
     Refused,
     Timeout,
-    Tls,
-    Authentication,
+    TlsHandshake(String),
+    TlsVerify(String),
+    AuthFailed,
     DatabaseNotFound,
+    TooManyConnections,
+    ServerShuttingDown,
     Other,
+}
+
+impl ConnectErrorKind {
+    /// Short human title.
+    pub fn title(&self) -> &'static str {
+        match self {
+            ConnectErrorKind::Dns => "Host not found",
+            ConnectErrorKind::Refused => "Connection refused",
+            ConnectErrorKind::Timeout => "Connection timed out",
+            ConnectErrorKind::TlsHandshake(_) => "TLS handshake failed",
+            ConnectErrorKind::TlsVerify(_) => "Certificate not trusted",
+            ConnectErrorKind::AuthFailed => "Authentication failed",
+            ConnectErrorKind::DatabaseNotFound => "Database not found",
+            ConnectErrorKind::TooManyConnections => "Too many connections",
+            ConnectErrorKind::ServerShuttingDown => "Server is shutting down",
+            ConnectErrorKind::Other => "Could not connect",
+        }
+    }
+
+    /// A friendly explanation with a next step. `flavor` is the profile's expected flavor, if known.
+    pub fn hint(&self, flavor: Option<ServerFlavor>) -> String {
+        match self {
+            ConnectErrorKind::Dns => {
+                "The host name could not be resolved. Check the spelling and your network.".into()
+            }
+            ConnectErrorKind::Refused => {
+                "Nothing is listening on that host and port. Check that the server is running and the port is right.".into()
+            }
+            ConnectErrorKind::Timeout => {
+                "The server did not answer in time. Check the host, firewall and VPN, or raise the connect timeout.".into()
+            }
+            ConnectErrorKind::TlsHandshake(c) => format!(
+                "The TLS handshake failed ({c}). The server may not support TLS, or it requires a client certificate."
+            ),
+            ConnectErrorKind::TlsVerify(c) => format!(
+                "The server certificate is not trusted ({c}). If you use CockroachDB Cloud, download the CA cert and set it under TLS → CA file."
+            ),
+            ConnectErrorKind::AuthFailed => match flavor {
+                Some(ServerFlavor::Cockroach) => "Wrong user or password. Note that insecure CockroachDB clusters do not accept passwords: use no password and TLS mode `disable`.".into(),
+                _ => "Wrong user name or password.".into(),
+            },
+            ConnectErrorKind::DatabaseNotFound => {
+                "The server is reachable but that database does not exist. Check the database name.".into()
+            }
+            ConnectErrorKind::TooManyConnections => {
+                "The server has no free connection slots. Close other clients or raise max_connections.".into()
+            }
+            ConnectErrorKind::ServerShuttingDown => {
+                "The server is starting up or shutting down. Try again in a moment.".into()
+            }
+            ConnectErrorKind::Other => "See the details for the underlying error.".into(),
+        }
+    }
 }
 
 /// An error reported by the database server.
@@ -38,15 +96,18 @@ impl DbError {
 pub enum CoreError {
     #[error("database error: {0}")]
     Db(Box<DbError>),
-    #[error("connection failed ({kind:?}): {message}")]
+    /// `details` holds the raw underlying error chain for the "details" expander.
+    #[error("{}: {details}", kind.title())]
     Connect {
         kind: ConnectErrorKind,
-        message: String,
+        details: String,
     },
     #[error("the session is closed")]
     SessionClosed,
     #[error("the request was cancelled")]
     Cancelled,
+    #[error("the request timed out")]
+    Timeout,
     #[error("invalid input: {0}")]
     Invalid(String),
 }

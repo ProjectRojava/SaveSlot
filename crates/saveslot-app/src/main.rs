@@ -2,12 +2,17 @@
 
 mod actions;
 mod app_view;
+mod connect;
+mod connection_form;
 mod connection_manager;
+mod form_model;
 mod keymap;
 mod logging;
 mod notify;
 mod state;
 mod theme;
+#[cfg(test)]
+mod ui_tests;
 mod workspace;
 
 use std::sync::Arc;
@@ -24,7 +29,7 @@ use crate::state::{AppState, Settings};
 
 fn main() {
     let verbose = std::env::args().any(|a| a == "--verbose" || a == "-v");
-    let store = Store::platform_default().unwrap_or_else(|| {
+    let store = Store::from_env().unwrap_or_else(|| {
         let tmp = std::env::temp_dir().join("saveslot");
         Store::new(tmp.join("config"), tmp.join("data"))
     });
@@ -37,6 +42,8 @@ fn main() {
 
     let runtime = Arc::new(DriverRuntime::with_defaults().expect("failed to start driver runtime"));
     let demo_session = SessionHandle::fake(&runtime);
+    let (secrets, keychain_persistent) =
+        saveslot_store::open_secret_store(saveslot_store::KEYCHAIN_SERVICE);
     let pending_crashes = store.pending_crashes();
     let saved = store.load_state();
     let window_state = saved.window.unwrap_or_default();
@@ -50,6 +57,9 @@ fn main() {
             settings: Settings { state: saved },
             runtime: runtime.clone(),
             demo_session,
+            secrets: Arc::from(secrets),
+            keychain_persistent,
+            session_secrets: Arc::new(saveslot_store::MemorySecretStore::new()),
         });
         keymap::bind_keys(cx);
 

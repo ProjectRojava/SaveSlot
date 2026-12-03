@@ -1,6 +1,16 @@
 //! Persistent app state: directories, `state.json` (window geometry), crash markers.
 
 use std::fs;
+
+mod connections;
+mod fsutil;
+mod secrets;
+
+pub use connections::{CONNECTIONS_VERSION, LoadedConnections};
+pub use fsutil::atomic_write;
+pub use secrets::{
+    KeyringSecretStore, MemorySecretStore, SecretError, SecretStore, open_secret_store,
+};
 use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
@@ -17,6 +27,8 @@ pub enum StoreError {
     Io(#[from] std::io::Error),
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("serialize: {0}")]
+    Serialize(String),
 }
 
 /// Window geometry remembered between launches.
@@ -45,6 +57,9 @@ pub struct AppStateFile {
     pub window: Option<WindowState>,
     #[serde(default)]
     pub dark_mode: Option<bool>,
+    /// Profile id -> unix seconds of the last successful connect (list sort order).
+    #[serde(default)]
+    pub last_used: std::collections::BTreeMap<String, u64>,
 }
 
 /// Rooted at a config dir and a data dir (separate on Linux, same on some platforms).
@@ -59,6 +74,23 @@ impl Store {
         Self {
             config_dir,
             data_dir,
+        }
+    }
+
+    /// Honours `SAVESLOT_CONFIG_DIR` / `SAVESLOT_DATA_DIR` (used by tests), else platform defaults.
+    pub fn from_env() -> Option<Self> {
+        let cfg = std::env::var_os("SAVESLOT_CONFIG_DIR").map(std::path::PathBuf::from);
+        let data = std::env::var_os("SAVESLOT_DATA_DIR").map(std::path::PathBuf::from);
+        match (cfg, data) {
+            (Some(c), Some(d)) => Some(Self::new(c, d)),
+            (Some(c), None) => Some(Self::new(c.clone(), c.join("data"))),
+            (None, d) => {
+                let mut s = Self::platform_default()?;
+                if let Some(d) = d {
+                    s.data_dir = d;
+                }
+                Some(s)
+            }
         }
     }
 
@@ -93,10 +125,11 @@ impl Store {
 
     /// Atomic write (temp file + rename).
     pub fn save_state(&self, state: &AppStateFile) -> Result<(), StoreError> {
-        fs::create_dir_all(&self.config_dir)?;
-        let tmp = self.config_dir.join("state.json.tmp");
-        fs::write(&tmp, serde_json::to_vec_pretty(state)?)?;
-        fs::rename(tmp, self.state_path())?;
+        atomic_write(
+            &self.state_path(),
+            &serde_json::to_vec_pretty(state)?,
+            false,
+        )?;
         Ok(())
     }
 
@@ -148,6 +181,7 @@ mod tests {
                 height: 4.0,
             }),
             dark_mode: Some(true),
+            last_used: Default::default(),
         };
         s.save_state(&st).unwrap();
         assert_eq!(s.load_state(), st);

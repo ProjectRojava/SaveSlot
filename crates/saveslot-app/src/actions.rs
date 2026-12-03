@@ -7,11 +7,18 @@ actions!(
     [
         Quit,
         NewConnection,
+        EditConnection,
+        DuplicateConnection,
+        DeleteConnection,
+        TestConnection,
+        Connect,
+        CancelConnect,
+        Disconnect,
+        Reconnect,
+        BackToConnections,
         ToggleTheme,
         ShowTestNotification,
         RunAsyncDemo,
-        OpenWorkspace,
-        BackToConnections,
-        ForcePanic
+        ForcePanic,
     ]
 );

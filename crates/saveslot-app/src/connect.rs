@@ -1,0 +1,120 @@
+//! Presentation helpers for connect results.
+
+use std::time::Duration;
+
+use saveslot_core::{ConnectErrorKind, CoreError, ServerFlavor, ServerInfo, TlsState};
+
+pub fn flavor_name(f: ServerFlavor) -> &'static str {
+    match f {
+        ServerFlavor::Postgres => "PostgreSQL",
+        ServerFlavor::Cockroach => "CockroachDB",
+    }
+}
+
+pub fn tls_label(t: TlsState) -> &'static str {
+    match t {
+        TlsState::Off => "no TLS",
+        TlsState::Unverified => "TLS (not verified)",
+        TlsState::Verified => "TLS verified",
+    }
+}
+
+/// `✓ CockroachDB v26.4.0 · TLS verified · 120 ms`
+pub fn success_summary(info: &ServerInfo, elapsed: Duration) -> String {
+    format!(
+        "✓ {} {} · {} · {} ms",
+        flavor_name(info.flavor),
+        info.server_version,
+        tls_label(info.tls),
+        elapsed.as_millis()
+    )
+}
+
+/// (title, hint, details) for a failed connect.
+pub fn describe_failure(
+    err: &CoreError,
+    expected: Option<ServerFlavor>,
+) -> (String, String, String) {
+    match err {
+        CoreError::Connect { kind, details } => (
+            kind.title().to_owned(),
+            kind.hint(expected),
+            details.clone(),
+        ),
+        CoreError::Db(e) => (
+            "Server error".to_owned(),
+            e.hint.clone().unwrap_or_default(),
+            e.message.clone(),
+        ),
+        CoreError::Invalid(m) => (
+            "Invalid connection settings".to_owned(),
+            m.clone(),
+            String::new(),
+        ),
+        CoreError::Timeout => (
+            "Timed out".to_owned(),
+            "The request took too long.".to_owned(),
+            String::new(),
+        ),
+        CoreError::Cancelled => ("Cancelled".to_owned(), String::new(), String::new()),
+        CoreError::SessionClosed => (
+            ConnectErrorKind::Other.title().to_owned(),
+            "The connection was closed.".to_owned(),
+            String::new(),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(flavor: ServerFlavor, tls: TlsState) -> ServerInfo {
+        ServerInfo {
+            flavor,
+            version_string: String::new(),
+            server_version: "v26.4.0".into(),
+            current_user: "root".into(),
+            current_database: "defaultdb".into(),
+            tls,
+            read_only: false,
+        }
+    }
+
+    #[test]
+    fn summary_matches_the_spec_format() {
+        assert_eq!(
+            success_summary(
+                &info(ServerFlavor::Cockroach, TlsState::Verified),
+                Duration::from_millis(120)
+            ),
+            "✓ CockroachDB v26.4.0 · TLS verified · 120 ms"
+        );
+    }
+
+    #[test]
+    fn failures_have_titles_and_hints() {
+        let e = CoreError::Connect {
+            kind: ConnectErrorKind::TlsVerify("UnknownIssuer".into()),
+            details: "x".into(),
+        };
+        let (title, hint, details) = describe_failure(&e, None);
+        assert_eq!(title, "Certificate not trusted");
+        assert!(hint.contains("CockroachDB Cloud") && hint.contains("CA file"));
+        assert_eq!(details, "x");
+        let e = CoreError::Connect {
+            kind: ConnectErrorKind::AuthFailed,
+            details: String::new(),
+        };
+        assert!(
+            describe_failure(&e, Some(ServerFlavor::Cockroach))
+                .1
+                .contains("insecure")
+        );
+        assert!(
+            !describe_failure(&e, Some(ServerFlavor::Postgres))
+                .1
+                .contains("insecure")
+        );
+    }
+}

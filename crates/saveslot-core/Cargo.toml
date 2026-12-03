@@ -8,8 +8,12 @@ license.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+percent-encoding.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+url.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
 
 [lints]
 workspace = true

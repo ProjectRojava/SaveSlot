@@ -21,6 +21,7 @@ target/
 # Local dev artifacts
 dev/certs/*
 !dev/certs/README.md
+!dev/certs/generate.sh
 
 # Spike build output
 spikes/*/target/

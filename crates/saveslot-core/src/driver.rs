@@ -9,7 +9,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use crate::error::CoreError;
-use crate::model::{ConnectionProfile, ResultSet, ServerInfo};
+use crate::model::{ResultSet, ServerInfo};
+use crate::profile::ConnectionProfile;
+use crate::secret::Secret;
 
 /// Limits applied to a user query.
 #[derive(Debug, Clone, Copy)]
@@ -29,7 +31,7 @@ pub trait Driver: Send + Sync {
     async fn connect(
         &self,
         profile: &ConnectionProfile,
-        password: Option<String>,
+        password: Option<Secret>,
     ) -> Result<Arc<dyn Session>, CoreError>;
 }
 

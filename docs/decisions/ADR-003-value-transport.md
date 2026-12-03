@@ -31,6 +31,4 @@
 
 ## Open
 
-- **S5 (TLS)** is not done here: no TLS code exists yet, and building the cert fixtures (`verify-full` on PG, secure CRDB with
-  client certs) belongs with the Phase 1 connection work. `dev/certs/README.md` and the `cockroach-secure` compose profile are
-  ready for it. Tracked as a Phase 1 entry task.
+- S5 (TLS) was closed in Phase 1, see ADR-005.
