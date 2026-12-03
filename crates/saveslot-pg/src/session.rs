@@ -39,6 +39,12 @@ enum Command {
         timeout: Option<Duration>,
         reply: Reply<Arc<ResultSet>>,
     },
+    /// Apply an edit plan atomically (see `apply.rs`).
+    Apply {
+        plan: saveslot_core::EditPlan,
+        opts: saveslot_core::ApplyOptions,
+        reply: oneshot::Sender<Result<saveslot_core::ApplyOutcome, saveslot_core::ApplyError>>,
+    },
     /// Run one editor statement (bounded fetch, notices, transaction tracking).
     Exec {
         sql: String,
@@ -254,6 +260,14 @@ impl SessionHandle {
                         }
                         let _ = reply.send(res);
                     }
+                    Command::Apply { plan, opts, reply } => {
+                        let _ = state_tx.send(SessionState::Busy);
+                        let res = crate::apply::apply_plan(&client, crdb, &plan, opts).await;
+                        if *state_tx.borrow() == SessionState::Busy {
+                            let _ = state_tx.send(SessionState::Idle);
+                        }
+                        let _ = reply.send(res);
+                    }
                     Command::Ping { reply } => {
                         let t = Instant::now();
                         let r = client
@@ -319,6 +333,13 @@ impl SessionHandle {
         rt.spawn(async move {
             while let Some(cmd) = rx.recv().await {
                 match cmd {
+                    Command::Apply { plan, reply, .. } => {
+                        let _ = reply.send(Ok(saveslot_core::ApplyOutcome {
+                            statements: plan.statements.len(),
+                            attempts: 1,
+                            inserted: vec![],
+                        }));
+                    }
                     Command::Exec { sql, reply, .. } => {
                         let started = Instant::now();
                         let lower = sql.to_lowercase();
@@ -508,6 +529,25 @@ impl SessionHandle {
             .await
             .map_err(|_| CoreError::SessionClosed)?;
         rx.await.map_err(|_| CoreError::SessionClosed)
+    }
+
+    /// Apply buffered edits in one transaction. Refuses read-only sessions before `BEGIN`.
+    #[allow(clippy::result_large_err)]
+    pub async fn apply(
+        &self,
+        plan: saveslot_core::EditPlan,
+        opts: saveslot_core::ApplyOptions,
+    ) -> Result<saveslot_core::ApplyOutcome, saveslot_core::ApplyError> {
+        if self.info().read_only {
+            return Err(saveslot_core::ApplyError::ReadOnly);
+        }
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Command::Apply { plan, opts, reply })
+            .await
+            .map_err(|_| saveslot_core::ApplyError::Session("the session is closed".into()))?;
+        rx.await
+            .map_err(|_| saveslot_core::ApplyError::Session("the session is closed".into()))?
     }
 
     /// Transaction status after the last [`execute`](Self::execute).

@@ -278,6 +278,26 @@ impl Workspace {
 
     /// Close a tab, asking first when its SQL session has an open transaction.
     pub fn request_close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // A table tab with pending edits asks what to do with them first.
+        if let Some(data) = self
+            .tabs
+            .get(ix)
+            .and_then(|t| t.table_view())
+            .map(|v| v.read(cx).data.clone())
+            && data.read(cx).pending_count(cx) > 0
+        {
+            let (me, id) = (cx.entity(), self.tabs[ix].id);
+            data.update(cx, |d, cx| {
+                d.guard_pending(
+                    window,
+                    cx,
+                    std::rc::Rc::new(move |_, _, cx| {
+                        me.update(cx, |w, cx| w.close_tab_by_id(id, cx))
+                    }),
+                );
+            });
+            return;
+        }
         let Some(q) = self.tabs.get(ix).and_then(|t| t.query_view().cloned()) else {
             return self.close_tab(ix, cx);
         };
@@ -379,7 +399,38 @@ impl Workspace {
     // ---- disconnect --------------------------------------------------------------------------
 
     /// Disconnect, asking first when a query is running.
+    /// The first table tab holding unapplied edits.
+    pub fn first_pending(
+        &self,
+        cx: &gpui_kit::App,
+    ) -> Option<gpui_kit::Entity<crate::data_tab::DataTab>> {
+        self.tabs
+            .iter()
+            .filter_map(|t| t.table_view().map(|v| v.read(cx).data.clone()))
+            .find(|d| d.read(cx).pending_count(cx) > 0)
+    }
+
+    #[cfg(test)]
+    pub fn pending_changes(&self, cx: &gpui_kit::App) -> usize {
+        self.tabs
+            .iter()
+            .filter_map(|t| t.table_view())
+            .map(|v| v.read(cx).data.read(cx).pending_count(cx))
+            .sum()
+    }
+
     pub fn disconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(data) = self.first_pending(cx) {
+            let me = cx.entity();
+            data.update(cx, |d, cx| {
+                d.guard_pending(
+                    window,
+                    cx,
+                    std::rc::Rc::new(move |_, _, cx| me.update(cx, |w, cx| w.do_disconnect(cx))),
+                );
+            });
+            return;
+        }
         let tx_open = self
             .tabs
             .iter()

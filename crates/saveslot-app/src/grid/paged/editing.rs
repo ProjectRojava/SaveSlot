@@ -1,0 +1,486 @@
+//! Editing state and operations of the paged grid (design §10): the buffered [`ChangeSet`], pending
+//! values shown in place, new rows pinned at the top, and the single in-cell `Input`.
+//!
+//! Row indexes handed to the public methods are *display* rows: new rows come first, then the
+//! paged rows (`display - n_new`). Changes are keyed by [`RowKey`], so paging and re-sorting cannot
+//! misattribute an edit, and edited values survive page eviction because they live here.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use gpui_kit::component::input::InputState;
+use gpui_kit::{AppContext as _, Context, Entity, SharedString, Window};
+use saveslot_core::{
+    Cell, CellInput, ChangeRef, ChangeSet, ColumnDef, Generated, RowIdentity, RowKey,
+    TableDescription, TypeClass, display_value,
+};
+
+use super::{GridCell, PagedTableDelegate};
+use crate::grid::cell::EditState;
+
+/// The cell being edited and its input.
+pub struct Editing {
+    pub row: usize,
+    pub col: usize,
+    pub input: Entity<InputState>,
+}
+
+#[derive(Default)]
+pub struct EditBuffer {
+    pub desc: Option<Arc<TableDescription>>,
+    pub read_only_profile: bool,
+    pub changes: ChangeSet,
+    /// Failures from the last apply, shown on the change they belong to.
+    pub errors: HashMap<ChangeRef, SharedString>,
+    pub editing: Option<Editing>,
+}
+
+/// What `render_td` draws for a cell.
+pub struct CellView {
+    pub cell: GridCell,
+    pub state: EditState,
+}
+
+enum Loc {
+    New(u64),
+    Paged(usize),
+}
+
+fn grid_cell(v: Option<&str>, class: TypeClass) -> GridCell {
+    let c = match v {
+        Some(t) => Cell::text(t),
+        None => Cell::Null,
+    };
+    let d = display_value(&c, class);
+    GridCell {
+        text: d.text.into(),
+        is_null: d.is_null,
+        right: d.right,
+    }
+}
+
+impl PagedTableDelegate {
+    pub fn set_description(&mut self, d: Arc<TableDescription>, read_only_profile: bool) {
+        self.edit.desc = Some(d);
+        self.edit.read_only_profile = read_only_profile;
+    }
+
+    pub fn description(&self) -> Option<&Arc<TableDescription>> {
+        self.edit.desc.as_ref()
+    }
+
+    /// Why this grid cannot be edited, or `None` when it can.
+    pub fn read_only_reason(&self) -> Option<String> {
+        if self.edit.read_only_profile {
+            return Some("this connection is read-only".into());
+        }
+        match &self.edit.desc {
+            None => Some("the table definition is still loading".into()),
+            Some(d) => match &d.row_identity {
+                RowIdentity::None { reason } => Some(reason.clone()),
+                _ => None,
+            },
+        }
+    }
+
+    pub fn is_editable(&self) -> bool {
+        self.read_only_reason().is_none()
+    }
+
+    pub fn changes(&self) -> &ChangeSet {
+        &self.edit.changes
+    }
+
+    pub fn pending_count(&self) -> usize {
+        self.edit.changes.len()
+    }
+
+    pub fn identity_columns(&self) -> Vec<String> {
+        self.edit
+            .desc
+            .as_ref()
+            .and_then(|d| d.row_identity.columns().map(<[String]>::to_vec))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn n_new(&self) -> usize {
+        self.edit.changes.new_row_count()
+    }
+
+    fn loc(&self, row: usize) -> Loc {
+        match self.edit.changes.inserts().nth(row) {
+            Some((id, _)) if row < self.n_new() => Loc::New(id),
+            _ => Loc::Paged(row - self.n_new()),
+        }
+    }
+
+    pub fn col_def(&self, col: usize) -> Option<&ColumnDef> {
+        let name = self.column_name(col)?;
+        self.edit.desc.as_ref()?.column(name)
+    }
+
+    /// Positions of the identity columns in a page row (hidden identity columns are fetched as
+    /// extra trailing columns, see `make_request`).
+    pub(super) fn identity_page_indexes(&self) -> Vec<usize> {
+        let ids = self.identity_columns();
+        let shown = self.headers();
+        let mut extra = 0;
+        ids.iter()
+            .map(|c| match shown.iter().position(|h| h == c) {
+                Some(i) => i,
+                None => {
+                    extra += 1;
+                    shown.len() + extra - 1
+                }
+            })
+            .collect()
+    }
+
+    /// Identity column names missing from the visible columns (fetched in addition).
+    pub(super) fn extra_identity_columns(&self) -> Vec<String> {
+        let shown = self.headers();
+        self.identity_columns()
+            .into_iter()
+            .filter(|c| !shown.contains(c))
+            .collect()
+    }
+
+    fn key_of(&self, prow: usize) -> Option<RowKey> {
+        let idx = self.identity_page_indexes();
+        if idx.is_empty() {
+            return None;
+        }
+        let (p, i) = self.page_row(prow)?;
+        let row = &p.raw.rows[i];
+        idx.iter()
+            .map(|ix| row.get(*ix)?.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()
+            .map(RowKey)
+    }
+
+    /// The loaded (original) text of a paged cell.
+    fn original(&self, prow: usize, col: usize) -> Option<Option<String>> {
+        let (p, i) = self.page_row(prow)?;
+        Some(p.raw.rows[i].get(col)?.as_str().map(str::to_owned))
+    }
+
+    /// The text to copy / inspect for a display cell, with pending edits applied.
+    pub fn effective_value(&self, row: usize, col: usize) -> Option<Option<String>> {
+        match self.loc(row) {
+            Loc::New(id) => {
+                let name = self.column_name(col)?;
+                Some(match self.edit.changes.new_row(id)?.values.get(name) {
+                    Some(CellInput::Value(v)) => Some(v.clone()),
+                    _ => None,
+                })
+            }
+            Loc::Paged(prow) => {
+                if let (Some(key), Some(name)) = (self.key_of(prow), self.column_name(col))
+                    && let Some(p) = self.edit.changes.pending_value(&key, name)
+                {
+                    return Some(match p {
+                        CellInput::Value(v) => Some(v.clone()),
+                        _ => None,
+                    });
+                }
+                self.original(prow, col)
+            }
+        }
+    }
+
+    /// Cell content and edit state for rendering. `None` when the row's page is not loaded.
+    pub fn cell_view(&self, row: usize, col: usize) -> Option<CellView> {
+        let class = self.column_class(col);
+        let name = self.column_name(col)?.to_owned();
+        match self.loc(row) {
+            Loc::New(id) => {
+                let state = match self.edit.errors.get(&ChangeRef::Insert(id)) {
+                    Some(e) => EditState::Error(e.clone()),
+                    None => EditState::Inserted,
+                };
+                let cell = match self.edit.changes.new_row(id)?.values.get(&name) {
+                    Some(CellInput::Value(v)) => grid_cell(Some(v), class),
+                    Some(CellInput::Null) => grid_cell(None, class),
+                    Some(CellInput::Default) | None => {
+                        let has_default = self.col_def(col).is_some_and(|c| {
+                            c.default.is_some() || !matches!(c.generated, Generated::None)
+                        });
+                        GridCell {
+                            text: if has_default {
+                                "DEFAULT".into()
+                            } else {
+                                "".into()
+                            },
+                            is_null: has_default,
+                            right: false,
+                        }
+                    }
+                };
+                Some(CellView { cell, state })
+            }
+            Loc::Paged(prow) => {
+                let (p, i) = self.page_row(prow)?;
+                let base = p.cells[i].get(col)?.clone();
+                let Some(key) = self.key_of(prow) else {
+                    return Some(CellView {
+                        cell: base,
+                        state: EditState::Normal,
+                    });
+                };
+                if self.edit.changes.is_deleted(&key) {
+                    let state = match self.edit.errors.get(&ChangeRef::Delete(key)) {
+                        Some(e) => EditState::Error(e.clone()),
+                        None => EditState::Deleted,
+                    };
+                    return Some(CellView { cell: base, state });
+                }
+                if let Some(pending) = self.edit.changes.pending_value(&key, &name) {
+                    let cell = match pending {
+                        CellInput::Value(v) => grid_cell(Some(v), class),
+                        CellInput::Null => grid_cell(None, class),
+                        CellInput::Default => GridCell {
+                            text: "DEFAULT".into(),
+                            is_null: true,
+                            right: false,
+                        },
+                    };
+                    let state = match self.edit.errors.get(&ChangeRef::Update(key)) {
+                        Some(e) => EditState::Error(e.clone()),
+                        None => EditState::Modified,
+                    };
+                    return Some(CellView { cell, state });
+                }
+                // An unchanged cell of a row with a failed update still carries the row error.
+                Some(CellView {
+                    cell: base,
+                    state: EditState::Normal,
+                })
+            }
+        }
+    }
+
+    fn require_editable(&self) -> Result<(), String> {
+        self.read_only_reason().map_or(Ok(()), |r| {
+            Err(format!("This table cannot be edited: {r}."))
+        })
+    }
+
+    fn writable_col(&self, col: usize) -> Result<&ColumnDef, String> {
+        let def = self.col_def(col).ok_or("unknown column")?;
+        match def.generated {
+            Generated::Stored(_) | Generated::Virtual(_) => {
+                Err(format!("\"{}\" is a generated column.", def.name))
+            }
+            Generated::IdentityAlways => {
+                Err(format!("\"{}\" is GENERATED ALWAYS AS IDENTITY.", def.name))
+            }
+            _ => Ok(def),
+        }
+    }
+
+    // ---- operations ---------------------------------------------------------------------------
+
+    /// Set a cell of a display row.
+    pub fn set_input(&mut self, row: usize, col: usize, input: CellInput) -> Result<(), String> {
+        self.require_editable()?;
+        let def = self.writable_col(col)?.clone();
+        if matches!(input, CellInput::Null) && !def.nullable {
+            return Err(format!("\"{}\" is NOT NULL.", def.name));
+        }
+        match self.loc(row) {
+            Loc::New(id) => self
+                .edit
+                .changes
+                .set_new_cell(id, &def.name, Some(input))
+                .map_err(|_| "That new row no longer exists.".to_owned()),
+            Loc::Paged(prow) => {
+                if matches!(input, CellInput::Default) {
+                    return Err("DEFAULT can only be set in new rows.".into());
+                }
+                let key = self
+                    .key_of(prow)
+                    .ok_or("This row's identity is not loaded.")?;
+                let original = self.original(prow, col).ok_or("This row is not loaded.")?;
+                self.edit.errors.remove(&ChangeRef::Update(key.clone()));
+                self.edit
+                    .changes
+                    .set_cell(&key, &def.name, original, input)
+                    .map_err(|_| "This row is marked for deletion; revert that first.".to_owned())
+            }
+        }
+    }
+
+    pub fn set_null(&mut self, row: usize, col: usize) -> Result<(), String> {
+        self.set_input(row, col, CellInput::Null)
+    }
+
+    pub fn set_default(&mut self, row: usize, col: usize) -> Result<(), String> {
+        self.require_editable()?;
+        let def = self.writable_col(col)?;
+        if def.default.is_none() && def.generated == Generated::None {
+            return Err(format!("\"{}\" has no default.", def.name));
+        }
+        self.set_input(row, col, CellInput::Default)
+    }
+
+    pub fn revert_cell(&mut self, row: usize, col: usize) {
+        let Some(name) = self.column_name(col).map(str::to_owned) else {
+            return;
+        };
+        match self.loc(row) {
+            Loc::New(id) => {
+                let _ = self.edit.changes.set_new_cell(id, &name, None);
+            }
+            Loc::Paged(prow) => {
+                if let Some(key) = self.key_of(prow) {
+                    self.edit.changes.revert_cell(&key, &name);
+                    self.edit.errors.remove(&ChangeRef::Update(key));
+                }
+            }
+        }
+    }
+
+    pub fn revert_row(&mut self, row: usize) {
+        match self.loc(row) {
+            Loc::New(id) => {
+                self.edit.changes.remove_new_row(id);
+                self.edit.errors.remove(&ChangeRef::Insert(id));
+            }
+            Loc::Paged(prow) => {
+                if let Some(key) = self.key_of(prow) {
+                    self.edit.changes.revert_row(&key);
+                    self.edit.errors.remove(&ChangeRef::Update(key.clone()));
+                    self.edit.errors.remove(&ChangeRef::Delete(key));
+                }
+            }
+        }
+    }
+
+    /// Mark a row for deletion (a new row is simply removed).
+    pub fn delete_row(&mut self, row: usize) -> Result<(), String> {
+        self.require_editable()?;
+        match self.loc(row) {
+            Loc::New(id) => {
+                self.edit.changes.remove_new_row(id);
+                Ok(())
+            }
+            Loc::Paged(prow) => {
+                let key = self
+                    .key_of(prow)
+                    .ok_or("This row's identity is not loaded.")?;
+                if self.edit.changes.is_deleted(&key) {
+                    self.edit.changes.unmark_delete(&key);
+                    return Ok(());
+                }
+                // The optimistic check compares every visible column of the loaded row.
+                let mut originals = BTreeMap::new();
+                for c in 0..self.headers().len() {
+                    if let (Some(n), Some(v)) = (self.column_name(c), self.original(prow, c)) {
+                        originals.insert(n.to_owned(), v);
+                    }
+                }
+                self.edit.changes.mark_delete(&key, originals);
+                Ok(())
+            }
+        }
+    }
+
+    /// Add an empty new row at the top; returns its display row (0).
+    pub fn insert_row(&mut self) -> Result<usize, String> {
+        self.require_editable()?;
+        self.edit.changes.add_row();
+        Ok(0)
+    }
+
+    pub fn discard_changes(&mut self) {
+        self.edit.changes.discard_all();
+        self.edit.errors.clear();
+        self.edit.editing = None;
+    }
+
+    /// Booleans cycle true → false → NULL (NULL only if nullable) → true.
+    pub fn toggle_bool(&mut self, row: usize, col: usize) -> Result<(), String> {
+        if self.column_class(col) != TypeClass::Bool {
+            return Err("Space toggles boolean cells only.".into());
+        }
+        let nullable = self.col_def(col).is_none_or(|c| c.nullable);
+        let cur = self.effective_value(row, col).unwrap_or(None);
+        let next = match cur.as_deref() {
+            Some("true") | Some("t") => CellInput::Value("false".into()),
+            Some("false") | Some("f") if nullable => CellInput::Null,
+            _ => CellInput::Value("true".into()),
+        };
+        self.set_input(row, col, next)
+    }
+
+    /// Does the cell need the full inspector to edit (multi-line, long or JSON)?
+    pub fn needs_inspector(&self, row: usize, col: usize) -> bool {
+        let class = self.column_class(col);
+        let v = self.effective_value(row, col).flatten().unwrap_or_default();
+        class == TypeClass::Json || v.contains('\n') || v.chars().count() > 200
+    }
+
+    // ---- the in-cell input -----------------------------------------------------------------------------
+
+    pub fn begin_edit(
+        &mut self,
+        row: usize,
+        col: usize,
+        initial: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<gpui_kit::component::table::TableState<Self>>,
+    ) -> Result<(), String> {
+        self.require_editable()?;
+        self.writable_col(col)?;
+        if self.loaded_row_missing(row) {
+            return Err("This row is not loaded yet.".into());
+        }
+        let text =
+            initial.unwrap_or_else(|| self.effective_value(row, col).flatten().unwrap_or_default());
+        let input = cx.new(|cx| InputState::new(window, cx));
+        input.update(cx, |s, cx| s.set_value(text, window, cx));
+        input.update(cx, |s, cx| s.focus(window, cx));
+        self.edit.editing = Some(Editing { row, col, input });
+        Ok(())
+    }
+
+    fn loaded_row_missing(&self, row: usize) -> bool {
+        matches!(self.loc(row), Loc::Paged(p) if self.page_row(p).is_none())
+    }
+
+    #[cfg(test)]
+    pub fn evict_all_pages_for_test(&mut self) {
+        self.pages.clear();
+    }
+
+    pub fn editing_input(&self) -> Option<Entity<InputState>> {
+        self.edit.editing.as_ref().map(|e| e.input.clone())
+    }
+
+    pub fn columns_len(&self) -> usize {
+        self.shown_len()
+    }
+
+    /// Rows in the grid: new rows plus paged rows.
+    pub fn display_rows(&self) -> usize {
+        self.total_rows() + self.n_new()
+    }
+
+    pub fn editing_cell(&self) -> Option<(usize, usize)> {
+        self.edit.editing.as_ref().map(|e| (e.row, e.col))
+    }
+
+    pub fn cancel_edit(&mut self) {
+        self.edit.editing = None;
+    }
+
+    /// Store the input's text into the change buffer. Returns the cell that was edited.
+    pub fn commit_edit(&mut self, cx: &gpui_kit::App) -> Result<Option<(usize, usize)>, String> {
+        let Some(e) = self.edit.editing.take() else {
+            return Ok(None);
+        };
+        let text = e.input.read(cx).value().to_string();
+        self.set_input(e.row, e.col, CellInput::Value(text))?;
+        Ok(Some((e.row, e.col)))
+    }
+}

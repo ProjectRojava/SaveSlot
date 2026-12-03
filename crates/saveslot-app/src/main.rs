@@ -8,6 +8,8 @@ mod connection_manager;
 mod data_tab;
 #[cfg(test)]
 mod data_ui_tests;
+#[cfg(test)]
+mod edit_ui_tests;
 mod form_model;
 mod grid;
 mod inspector;
@@ -18,6 +20,7 @@ mod profile_connections;
 mod query_tab;
 #[cfg(test)]
 mod query_ui_tests;
+mod review;
 mod sidebar;
 mod state;
 mod structure;

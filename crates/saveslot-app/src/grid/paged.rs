@@ -22,8 +22,11 @@ use saveslot_core::{
 };
 use saveslot_pg::{DriverRuntime, SessionHandle};
 
-use super::cell::{EditState, GridCell, build_cells, render_cell, render_placeholder};
+mod editing;
+
+use super::cell::{GridCell, build_cells, render_cell, render_placeholder};
 use crate::actions::*;
+pub use editing::EditBuffer;
 
 struct Page {
     cells: Vec<Vec<GridCell>>,
@@ -74,6 +77,8 @@ pub struct PagedTableDelegate {
     widths: BTreeMap<String, f32>,
     /// Page requests issued (for tests and the status line).
     pub requests_issued: usize,
+    /// Pending edits (design §10).
+    pub edit: EditBuffer,
 }
 
 impl PagedTableDelegate {
@@ -110,6 +115,7 @@ impl PagedTableDelegate {
             focus: None,
             widths,
             requests_issued: 0,
+            edit: EditBuffer::default(),
         };
         this.recompute_shown();
         this
@@ -128,6 +134,10 @@ impl PagedTableDelegate {
             .iter()
             .map(|i| classify(&self.meta[*i].type_name))
             .collect();
+    }
+
+    pub(super) fn shown_len(&self) -> usize {
+        self.shown.len()
     }
 
     pub fn has_hidden_columns(&self) -> bool {
@@ -171,7 +181,12 @@ impl PagedTableDelegate {
     ) -> PageRequest {
         PageRequest {
             table: self.table.clone(),
-            columns: self.headers(),
+            // Hidden identity columns (CockroachDB `rowid`) ride along so rows can be keyed for editing.
+            columns: {
+                let mut c = self.headers();
+                c.extend(self.extra_identity_columns());
+                c
+            },
             order: order.to_vec(),
             default_order: primary_key(&self.meta)
                 .iter()
@@ -374,7 +389,7 @@ impl PagedTableDelegate {
             .unwrap_or(0)
     }
 
-    fn total_rows(&self) -> usize {
+    pub(super) fn total_rows(&self) -> usize {
         if let Some(e) = self.end_row {
             return e;
         }
@@ -436,7 +451,12 @@ impl PagedTableDelegate {
         if self.anchor.is_none() {
             self.anchor = Some(focus);
         }
-        let next = saveslot_core::step_cell(focus, delta, self.total_rows(), self.shown.len());
+        let next = saveslot_core::step_cell(
+            focus,
+            delta,
+            self.total_rows() + self.n_new(),
+            self.shown.len(),
+        );
         self.focus = Some(next);
         Some(next)
     }
@@ -447,10 +467,9 @@ impl PagedTableDelegate {
         (i < p.cells.len()).then_some((p, i))
     }
 
-    /// Raw text of a loaded cell.
+    /// Text of a display cell (pending edits applied); `None` when its page is not loaded.
     pub fn raw_value(&self, row: usize, col: usize) -> Option<CopyValue> {
-        let (p, i) = self.page_row(row)?;
-        Some(p.raw.rows[i].get(col)?.as_str().map(str::to_owned))
+        self.effective_value(row, col)
     }
 
     /// Values of a range. `Err(row)` names the first row whose page is not loaded.
@@ -518,7 +537,7 @@ impl TableDelegate for PagedTableDelegate {
     }
 
     fn rows_count(&self, _: &App) -> usize {
-        self.total_rows()
+        self.total_rows() + self.n_new()
     }
 
     fn column(&self, ix: usize, _: &App) -> Column {
@@ -545,7 +564,7 @@ impl TableDelegate for PagedTableDelegate {
         &mut self,
         col_ix: usize,
         sort: ColumnSort,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) {
         let Some(name) = self.column_name(col_ix).map(str::to_owned) else {
@@ -556,6 +575,30 @@ impl TableDelegate for PagedTableDelegate {
             ColumnSort::Ascending => vec![(name, Dir::Asc)],
             ColumnSort::Descending => vec![(name, Dir::Desc)],
         };
+        let pending = self.pending_count();
+        if pending > 0 {
+            // Re-sorting reloads the rows: ask before dropping pending edits.
+            let me = cx.entity();
+            gpui_kit::component::WindowExt::open_alert_dialog(window, cx, move |alert, _, _| {
+                let (me, order) = (me.clone(), order.clone());
+                alert
+                    .title("Pending changes")
+                    .description(format!(
+                        "Sorting reloads the table and discards {pending} pending change(s)."
+                    ))
+                    .ok_text("Discard and sort")
+                    .show_cancel(true)
+                    .on_ok(move |_, _, cx| {
+                        me.update(cx, |t, tcx| {
+                            t.delegate_mut().discard_changes();
+                            let filter = t.delegate().filter.clone();
+                            t.delegate_mut().reload(filter, order.clone(), tcx);
+                        });
+                        true
+                    })
+            });
+            return;
+        }
         self.reload(self.filter.clone(), order, cx);
     }
 
@@ -607,12 +650,20 @@ impl TableDelegate for PagedTableDelegate {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let in_range = self.range().is_some_and(|r| r.contains(row_ix, col_ix));
-        let inner = match self.page_row(row_ix) {
-            Some((p, i)) => match p.cells[i].get(col_ix) {
-                Some(c) => render_cell(c, EditState::Normal, in_range, cx),
-                None => render_placeholder(row_ix, cx),
-            },
-            None => render_placeholder(row_ix, cx),
+        let editing = self
+            .edit
+            .editing
+            .as_ref()
+            .filter(|e| e.row == row_ix && e.col == col_ix)
+            .map(|e| e.input.clone());
+        let inner = match (editing, self.cell_view(row_ix, col_ix)) {
+            (Some(input), _) => gpui_kit::div()
+                .size_full()
+                .key_context(crate::keymap::CTX_CELL_EDIT)
+                .child(gpui_kit::component::input::Input::new(&input))
+                .into_any_element(),
+            (None, Some(v)) => render_cell(&v.cell, &v.state, in_range, cx),
+            (None, None) => render_placeholder(row_ix, cx),
         };
         // Shift+click extends the range; a plain click starts a new one.
         gpui_kit::div().size_full().child(inner).on_mouse_down(
@@ -631,7 +682,9 @@ impl TableDelegate for PagedTableDelegate {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) {
-        self.visible = range;
+        // Paged rows start after the pinned new rows.
+        let n = self.n_new();
+        self.visible = range.start.saturating_sub(n)..range.end.saturating_sub(n);
         self.ensure_pages(cx);
     }
 
@@ -654,6 +707,16 @@ impl TableDelegate for PagedTableDelegate {
             .menu("Copy as JSON", Box::new(CopyAsJson))
             .menu("Copy as SQL IN (…)", Box::new(CopyAsSqlIn))
             .menu("Inspect cell", Box::new(InspectCell));
+        if self.is_editable() {
+            m = m
+                .menu("Edit cell", Box::new(EditCell))
+                .menu("Set NULL", Box::new(SetNull))
+                .menu("Set DEFAULT (new rows)", Box::new(SetDefault))
+                .menu("Revert cell", Box::new(RevertCell))
+                .menu("Revert row", Box::new(RevertRow))
+                .menu("Delete row", Box::new(DeleteRow))
+                .menu("Insert row", Box::new(InsertRow));
+        }
         if self.has_hidden_columns() {
             m = m.menu(
                 if self.show_hidden {
