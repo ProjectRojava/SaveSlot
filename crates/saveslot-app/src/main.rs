@@ -9,7 +9,10 @@ mod form_model;
 mod keymap;
 mod logging;
 mod notify;
+mod profile_connections;
+mod sidebar;
 mod state;
+mod tabs;
 mod theme;
 #[cfg(test)]
 mod ui_tests;

@@ -37,6 +37,12 @@ enum Command {
         timeout: Option<Duration>,
         reply: Reply<Arc<ResultSet>>,
     },
+    /// Parameterised query (`$n` placeholders bound as text); every column must be cast to text.
+    Params {
+        sql: String,
+        params: Vec<String>,
+        reply: Reply<Arc<ResultSet>>,
+    },
     /// Fake-session only: sleep then reply with one row (used by the UI demo and tests).
     Sleep {
         dur: Duration,
@@ -204,6 +210,14 @@ impl SessionHandle {
                         // The requester may have been dropped; that is not an error.
                         let _ = reply.send(res);
                     }
+                    Command::Params { sql, params, reply } => {
+                        let _ = state_tx.send(SessionState::Busy);
+                        let res = run_params(&client, &sql, &params).await;
+                        if *state_tx.borrow() == SessionState::Busy {
+                            let _ = state_tx.send(SessionState::Idle);
+                        }
+                        let _ = reply.send(res);
+                    }
                     Command::Sleep { reply, .. } => {
                         let _ = reply.send(Err(CoreError::Invalid("not a fake session".into())));
                     }
@@ -246,6 +260,9 @@ impl SessionHandle {
                     }
                     Command::Ping { reply } => {
                         let _ = reply.send(Ok(Duration::ZERO));
+                    }
+                    Command::Params { reply, .. } => {
+                        let _ = reply.send(Ok(Arc::new(ResultSet::default())));
                     }
                     Command::Close => break,
                 }
@@ -309,6 +326,24 @@ impl SessionHandle {
                 sql: sql.to_owned(),
                 max_rows,
                 timeout,
+                reply,
+            })
+            .await
+            .map_err(|_| CoreError::SessionClosed)?;
+        rx.await.map_err(|_| CoreError::SessionClosed)?
+    }
+
+    /// Run a parameterised statement; every selected column must be `::text`.
+    pub async fn query_params(
+        &self,
+        sql: &str,
+        params: Vec<String>,
+    ) -> Result<Arc<ResultSet>, CoreError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Command::Params {
+                sql: sql.to_owned(),
+                params,
                 reply,
             })
             .await
@@ -480,6 +515,40 @@ async fn text_rows(client: &Client, sql: &str) -> Result<Vec<Vec<Option<String>>
             _ => None,
         })
         .collect())
+}
+
+async fn run_params(
+    client: &Client,
+    sql: &str,
+    params: &[String],
+) -> Result<Arc<ResultSet>, CoreError> {
+    let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = params
+        .iter()
+        .map(|p| p as &(dyn tokio_postgres::types::ToSql + Sync))
+        .collect();
+    let rows = client.query(sql, &refs).await.map_err(|e| to_core(&e))?;
+    let mut rs = ResultSet::default();
+    for row in &rows {
+        if rs.columns.is_empty() {
+            rs.columns = row
+                .columns()
+                .iter()
+                .map(|c| ColumnMeta {
+                    name: c.name().to_owned(),
+                    type_oid: c.type_().oid(),
+                    type_name: Some(c.type_().name().to_owned()),
+                    origin: None,
+                })
+                .collect();
+        }
+        let mut cells = Vec::with_capacity(row.len());
+        for i in 0..row.len() {
+            let v: Option<String> = row.try_get(i).map_err(|e| to_core(&e))?;
+            cells.push(v.map_or(Cell::Null, Cell::text));
+        }
+        rs.rows.push(cells);
+    }
+    Ok(Arc::new(rs))
 }
 
 async fn run_query(

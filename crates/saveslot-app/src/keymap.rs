@@ -5,6 +5,7 @@ use gpui_kit::{App, KeyBinding};
 use crate::actions::*;
 
 pub const CTX_WORKSPACE: &str = "Workspace";
+pub const CTX_SIDEBAR: &str = "Sidebar";
 pub const CTX_CONNECTION_MANAGER: &str = "ConnectionManager";
 
 /// Platform modifier: `cmd` on macOS, `ctrl` elsewhere.
@@ -32,7 +33,17 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(m!("d"), DuplicateConnection, Some(CTX_CONNECTION_MANAGER)),
         KeyBinding::new("delete", DeleteConnection, Some(CTX_CONNECTION_MANAGER)),
         KeyBinding::new("escape", CancelConnect, Some(CTX_CONNECTION_MANAGER)),
-        KeyBinding::new(m!("w"), Disconnect, Some(CTX_WORKSPACE)),
+        KeyBinding::new(m!("shift-w"), Disconnect, Some(CTX_WORKSPACE)),
         KeyBinding::new(m!("r"), Reconnect, Some(CTX_WORKSPACE)),
+        KeyBinding::new(m!("f"), FocusSidebarFilter, Some(CTX_WORKSPACE)),
+        KeyBinding::new("f5", Refresh, Some(CTX_WORKSPACE)),
+        KeyBinding::new(m!("w"), CloseTab, Some(CTX_WORKSPACE)),
+        KeyBinding::new(m!("shift-pageup"), MoveTabLeft, Some(CTX_WORKSPACE)),
+        KeyBinding::new(m!("shift-pagedown"), MoveTabRight, Some(CTX_WORKSPACE)),
+        KeyBinding::new("up", SidebarUp, Some(CTX_SIDEBAR)),
+        KeyBinding::new("down", SidebarDown, Some(CTX_SIDEBAR)),
+        KeyBinding::new("left", SidebarLeft, Some(CTX_SIDEBAR)),
+        KeyBinding::new("right", SidebarRight, Some(CTX_SIDEBAR)),
+        KeyBinding::new("enter", SidebarActivate, Some(CTX_SIDEBAR)),
     ]);
 }

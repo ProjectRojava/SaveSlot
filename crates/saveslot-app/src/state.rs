@@ -14,6 +14,9 @@ pub struct Settings {
     pub state: AppStateFile,
 }
 
+/// Maximum metadata sessions per profile (design §6.4).
+pub const DEFAULT_MAX_SESSIONS: usize = 8;
+
 pub struct AppState {
     pub store: Store,
     pub settings: Settings,
@@ -33,6 +36,14 @@ impl Global for AppState {}
 impl AppState {
     pub fn remember_window(&mut self, w: WindowState) {
         self.settings.state.window = Some(w);
+    }
+
+    pub fn sidebar_width(&self) -> f32 {
+        self.settings
+            .state
+            .sidebar_width
+            .unwrap_or(280.0)
+            .clamp(160.0, 700.0)
     }
 
     pub fn remember_dark(&mut self, dark: bool) {
