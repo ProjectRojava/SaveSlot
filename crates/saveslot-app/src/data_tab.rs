@@ -1,0 +1,663 @@
+//! The Data sub-view of a table tab: filter bar, grid, status line, copy and inspector.
+
+use std::time::Duration;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::table::{DataTable, TableEvent, TableState};
+use gpui_kit::component::theme::ActiveTheme as _;
+use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::{
+    AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Subscription, Task, Window, div, px,
+};
+use saveslot_core::{
+    CellRange, RelationRef, format_csv, format_json, format_range, format_sql_in_list, format_tsv,
+};
+use saveslot_pg::SessionHandle;
+
+use crate::actions::*;
+use crate::grid::PagedTableDelegate;
+use crate::inspector::Inspector;
+use crate::keymap::{CTX_DATA_FILTER, CTX_DATA_GRID};
+use crate::notify::{Notice, Severity, notify};
+use crate::profile_connections::ProfileConnections;
+use crate::state::AppState;
+
+enum Phase {
+    Loading,
+    Ready(Entity<TableState<PagedTableDelegate>>),
+    Failed(SharedString),
+}
+
+pub struct DataTab {
+    conns: Entity<ProfileConnections>,
+    tab_id: u64,
+    pub object: RelationRef,
+    phase: Phase,
+    session: Option<SessionHandle>,
+    filter: Entity<InputState>,
+    applied_filter: String,
+    show_recent: bool,
+    count_task: Option<Task<()>>,
+    counting: bool,
+    key: String,
+    focus: FocusHandle,
+    init_task: Option<Task<()>>,
+    _subs: Vec<Subscription>,
+}
+
+impl DataTab {
+    pub fn new(
+        conns: Entity<ProfileConnections>,
+        tab_id: u64,
+        object: RelationRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("WHERE …  (Enter to apply, Esc to revert)")
+        });
+        let sub = cx.subscribe_in(&filter, window, |this, _, ev: &InputEvent, window, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                this.apply_filter(window, cx);
+            }
+        });
+        let profile_id = conns.read(cx).profile.id;
+        let key = format!(
+            "{profile_id}/{}/{}.{}",
+            object.database, object.schema, object.name
+        );
+        let mut this = Self {
+            conns,
+            tab_id,
+            object,
+            phase: Phase::Loading,
+            session: None,
+            filter,
+            applied_filter: String::new(),
+            show_recent: false,
+            count_task: None,
+            counting: false,
+            key,
+            focus: cx.focus_handle(),
+            init_task: None,
+            _subs: vec![sub],
+        };
+        this.init(window, cx);
+        this
+    }
+
+    /// Open the dedicated data session, read the column metadata and build the grid.
+    fn init(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let object = self.object.clone();
+        let (profile, password) = self.conns.read(cx).connection_params(&object.database);
+        let rt = cx.global::<AppState>().runtime.clone();
+        let estimate = self
+            .conns
+            .read(cx)
+            .cache
+            .relations(&object.database, &object.schema)
+            .and_then(|l| l.data())
+            .and_then(|rels| rels.iter().find(|r| r.name == object.name))
+            .and_then(|r| r.estimated_rows);
+        self.init_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let session = match SessionHandle::connect(&rt, &profile, password).await {
+                Ok(s) => s,
+                Err(e) => {
+                    let msg = crate::grid::error_text(&e);
+                    this.update(cx, |t, cx| {
+                        t.phase = Phase::Failed(msg.into());
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+            };
+            let cols = session.table_columns(&object.schema, &object.name).await;
+            // The sidebar cache may not have this schema yet: ask the server directly.
+            let estimate = match estimate {
+                Some(e) => Some(e),
+                None => session
+                    .estimate_rows(&object.schema, &object.name)
+                    .await
+                    .ok()
+                    .flatten(),
+            };
+            this.update_in(cx, |t, window, cx| match cols {
+                Ok(cols) if cols.is_empty() => {
+                    t.phase =
+                        Phase::Failed("The table has no columns (or it no longer exists).".into());
+                    cx.notify();
+                }
+                Ok(cols) => t.finish_init(session, cols, estimate, window, cx),
+                Err(e) => {
+                    t.phase = Phase::Failed(crate::grid::error_text(&e).into());
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn finish_init(
+        &mut self,
+        session: SessionHandle,
+        cols: Vec<saveslot_core::TableColumn>,
+        estimate: Option<i64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (rt, widths, recent) = {
+            let st = cx.global::<AppState>();
+            (
+                st.runtime.clone(),
+                st.settings
+                    .state
+                    .column_widths
+                    .get(&self.key)
+                    .cloned()
+                    .unwrap_or_default(),
+                st.settings
+                    .state
+                    .recent_filters
+                    .get(&self.key)
+                    .cloned()
+                    .unwrap_or_default(),
+            )
+        };
+        let _ = recent;
+        self.conns.update(cx, |c, cx| {
+            c.register_data_session(self.tab_id, session.clone(), cx)
+        });
+        self.session = Some(session.clone());
+        let delegate =
+            PagedTableDelegate::new(self.object.clone(), cols, estimate, session, rt, widths);
+        let state = cx.new(|cx| TableState::new(delegate, window, cx).cell_selectable(true));
+        self._subs
+            .push(cx.subscribe_in(&state, window, Self::on_table_event));
+        self._subs.push(cx.observe(&state, |_, _, cx| cx.notify()));
+        state.update(cx, |t, cx| t.delegate_mut().ensure_pages(cx));
+        self.phase = Phase::Ready(state);
+        cx.notify();
+    }
+
+    fn table(&self) -> Option<&Entity<TableState<PagedTableDelegate>>> {
+        match &self.phase {
+            Phase::Ready(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_ready(&self) -> bool {
+        self.table().is_some()
+    }
+
+    #[cfg(test)]
+    pub fn is_failed(&self) -> bool {
+        matches!(self.phase, Phase::Failed(_))
+    }
+
+    #[cfg(test)]
+    pub fn table_for_test(&self) -> Option<Entity<TableState<PagedTableDelegate>>> {
+        self.table().cloned()
+    }
+
+    #[cfg(test)]
+    pub fn count_exact_for_test(&mut self, cx: &mut Context<Self>) {
+        self.count_exact(cx);
+    }
+
+    #[cfg(test)]
+    pub fn toggle_hidden_for_test(&mut self, cx: &mut Context<Self>) {
+        self.toggle_hidden(cx);
+    }
+
+    fn on_table_event(
+        &mut self,
+        _: &Entity<TableState<PagedTableDelegate>>,
+        ev: &TableEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(table) = self.table().cloned() else {
+            return;
+        };
+        match ev {
+            TableEvent::SelectCell(r, c) => {
+                // Keyboard navigation (no shift) restarts the range.
+                table.update(cx, |t, cx| {
+                    let d = t.delegate_mut();
+                    if d.anchor.is_none() || d.focus != Some((*r, *c)) {
+                        d.select_cell(*r, *c, false);
+                    }
+                    cx.notify();
+                });
+            }
+            TableEvent::DoubleClickedCell(..) => self.inspect(window, cx),
+            TableEvent::ColumnWidthsChanged(widths) => {
+                let map = table.update(cx, |t, _| {
+                    t.delegate_mut().remember_widths(widths);
+                    t.delegate().column_widths()
+                });
+                cx.global_mut::<AppState>()
+                    .settings
+                    .state
+                    .column_widths
+                    .insert(self.key.clone(), map);
+            }
+            _ => {}
+        }
+    }
+
+    // ---- filter ------------------------------------------------------------------------------
+
+    pub fn apply_filter(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.filter.read(cx).value().to_string();
+        self.set_filter(text, cx);
+    }
+
+    pub fn set_filter(&mut self, text: String, cx: &mut Context<Self>) {
+        let Some(table) = self.table().cloned() else {
+            return;
+        };
+        let text = text.trim().to_owned();
+        self.applied_filter = text.clone();
+        let filter = (!text.is_empty()).then(|| text.clone());
+        if let Some(f) = &filter {
+            let key = self.key.clone();
+            let recent = cx
+                .global_mut::<AppState>()
+                .settings
+                .state
+                .recent_filters
+                .entry(key)
+                .or_default();
+            recent.retain(|x| x != f);
+            recent.insert(0, f.clone());
+            recent.truncate(10);
+        }
+        self.show_recent = false;
+        table.update(cx, |t, cx| {
+            let order = t.delegate().order.clone();
+            t.delegate_mut().reload(filter, order, cx);
+        });
+        cx.notify();
+    }
+
+    fn revert_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let t = self.applied_filter.clone();
+        self.filter.update(cx, |s, cx| s.set_value(t, window, cx));
+    }
+
+    pub fn recent_filters(&self, cx: &gpui_kit::App) -> Vec<String> {
+        cx.global::<AppState>()
+            .settings
+            .state
+            .recent_filters
+            .get(&self.key)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    // ---- counting ------------------------------------------------------------------------------
+
+    fn count_exact(&mut self, cx: &mut Context<Self>) {
+        let (Some(session), Some(table)) = (self.session.clone(), self.table().cloned()) else {
+            return;
+        };
+        if self.counting {
+            return;
+        }
+        let filter = (!self.applied_filter.is_empty()).then(|| self.applied_filter.clone());
+        let object = self.object.clone();
+        self.counting = true;
+        self.count_task = Some(cx.spawn(async move |this, cx| {
+            let res = session.count_exact(&object, &filter).await;
+            this.update(cx, |t, cx| {
+                t.counting = false;
+                t.count_task = None;
+                if let Ok(n) = res {
+                    table.update(cx, |tb, cx| {
+                        tb.delegate_mut().set_exact_count(Some(n));
+                        cx.notify();
+                    });
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Cancel a running count or page load, server side too.
+    pub fn cancel_load(&mut self, cx: &mut Context<Self>) {
+        if self.counting {
+            self.counting = false;
+            self.count_task = None;
+            if let Some(s) = self.session.clone() {
+                let rt = cx.global::<AppState>().runtime.clone();
+                cx.spawn(async move |_, _| {
+                    let _ = s.cancel(&rt).await;
+                })
+                .detach();
+            }
+        }
+        if let Some(t) = self.table().cloned() {
+            t.update(cx, |t, cx| t.delegate_mut().cancel(cx));
+        }
+        cx.notify();
+    }
+
+    // ---- selection / copy / inspect -------------------------------------------------------------
+
+    pub fn selection(&self, cx: &gpui_kit::App) -> Option<CellRange> {
+        let t = self.table()?.read(cx);
+        t.delegate()
+            .range()
+            .or_else(|| t.selected_cell().map(CellRange::single))
+    }
+
+    /// Text for the clipboard in `format`, or a message why it is not available.
+    pub fn copy_text(&self, format: CopyFormat, cx: &gpui_kit::App) -> Result<String, String> {
+        let t = self.table().ok_or("The table is still loading.")?.read(cx);
+        let d = t.delegate();
+        let range = self.selection(cx).ok_or("Select a cell first.")?;
+        let rows = d
+            .values(range)
+            .map_err(|r| format!("Row {} is not loaded yet; scroll to it first.", r + 1))?;
+        let headers: Vec<String> =
+            d.headers()[*range.col_range().start()..=*range.col_range().end()].to_vec();
+        let classes = &d.classes()[*range.col_range().start()..=*range.col_range().end()];
+        Ok(match format {
+            CopyFormat::Tsv => format_tsv(None, &rows),
+            CopyFormat::TsvWithHeaders => format_tsv(Some(&headers), &rows),
+            CopyFormat::Csv => format_csv(Some(&headers), &rows),
+            CopyFormat::Json => format_json(&headers, classes, &rows),
+            CopyFormat::SqlIn => {
+                if headers.len() != 1 {
+                    return Err("Copy as SQL IN (…) needs a single column selected.".into());
+                }
+                let col: Vec<_> = rows.iter().map(|r| r[0].clone()).collect();
+                format_sql_in_list(classes[0], &col)
+            }
+        })
+    }
+
+    pub fn copy(&mut self, format: CopyFormat, window: &mut Window, cx: &mut Context<Self>) {
+        match self.copy_text(format, cx) {
+            Ok(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Err(m) => notify(window, cx, Notice::new(Severity::Info, "Copy", m)),
+        }
+    }
+
+    fn extend(&mut self, delta: (isize, isize), cx: &mut Context<Self>) {
+        let Some(table) = self.table().cloned() else {
+            return;
+        };
+        table.update(cx, |t, cx| {
+            if let Some((r, c)) = t.delegate_mut().extend_selection(delta) {
+                t.scroll_to_row(r, cx);
+                t.scroll_to_col(c, cx);
+            }
+            cx.notify();
+        });
+    }
+
+    pub fn inspect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(table) = self.table().cloned() else {
+            return;
+        };
+        let target = {
+            let t = table.read(cx);
+            t.delegate().focus.or_else(|| t.selected_cell())
+        };
+        let Some((r, c)) = target else { return };
+        let (name, type_name, class, value) = {
+            let d = table.read(cx).delegate();
+            let Some(meta) = d.column_meta(c) else { return };
+            (
+                meta.name.clone(),
+                meta.type_name.clone(),
+                d.column_class(c),
+                d.raw_value(r, c),
+            )
+        };
+        let Some(value) = value else {
+            notify(
+                window,
+                cx,
+                Notice::new(Severity::Info, "Inspect", "That row is not loaded yet."),
+            );
+            return;
+        };
+        let inspector =
+            cx.new(|cx| Inspector::new(name.clone(), type_name, class, value, window, cx));
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title(name.clone())
+                .width(px(760.))
+                .child(inspector.clone())
+        });
+    }
+
+    fn toggle_hidden(&mut self, cx: &mut Context<Self>) {
+        let Some(table) = self.table().cloned() else {
+            return;
+        };
+        table.update(cx, |t, cx| {
+            let show = !t.delegate().show_hidden;
+            t.delegate_mut().set_show_hidden(show, cx);
+            t.refresh(cx);
+        });
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyFormat {
+    Tsv,
+    TsvWithHeaders,
+    Csv,
+    Json,
+    SqlIn,
+}
+
+impl Focusable for DataTab {
+    fn focus_handle(&self, _: &gpui_kit::App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for DataTab {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        let danger = cx.theme().danger;
+        let border = cx.theme().border;
+        let root = v_flex()
+            .id(("data-tab", self.tab_id))
+            .key_context(CTX_DATA_GRID)
+            .track_focus(&self.focus)
+            .size_full()
+            .on_action(
+                cx.listener(|this, _: &CopySelection, w, cx| this.copy(CopyFormat::Tsv, w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &CopyWithHeaders, w, cx| {
+                this.copy(CopyFormat::TsvWithHeaders, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CopyAsCsv, w, cx| this.copy(CopyFormat::Csv, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &CopyAsJson, w, cx| this.copy(CopyFormat::Json, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &CopyAsSqlIn, w, cx| this.copy(CopyFormat::SqlIn, w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &InspectCell, w, cx| this.inspect(w, cx)))
+            .on_action(cx.listener(|this, _: &ToggleHiddenColumns, _, cx| this.toggle_hidden(cx)))
+            .on_action(cx.listener(|this, _: &CountExact, _, cx| this.count_exact(cx)))
+            .on_action(cx.listener(|this, _: &CancelLoad, _, cx| this.cancel_load(cx)))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| {
+                if let Some(t) = this.table().cloned() {
+                    t.update(cx, |t, cx| t.delegate_mut().refresh(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ExtendUp, _, cx| this.extend((-1, 0), cx)))
+            .on_action(cx.listener(|this, _: &ExtendDown, _, cx| this.extend((1, 0), cx)))
+            .on_action(cx.listener(|this, _: &ExtendLeft, _, cx| this.extend((0, -1), cx)))
+            .on_action(cx.listener(|this, _: &ExtendRight, _, cx| this.extend((0, 1), cx)));
+
+        let table = match &self.phase {
+            Phase::Loading => {
+                return root.child(
+                    h_flex()
+                        .gap_2()
+                        .p_4()
+                        .child(Spinner::new())
+                        .child(Label::new("Opening table…").text_color(muted)),
+                );
+            }
+            Phase::Failed(msg) => {
+                return root.child(
+                    v_flex()
+                        .gap_1()
+                        .p_4()
+                        .child(Label::new("Could not open the table").text_color(danger))
+                        .child(Label::new(msg.clone())),
+                );
+            }
+            Phase::Ready(t) => t.clone(),
+        };
+
+        let (status, error, has_hidden, show_hidden) = {
+            let d = table.read(cx).delegate();
+            (
+                d.status(),
+                d.error.clone(),
+                d.has_hidden_columns(),
+                d.show_hidden,
+            )
+        };
+        let recent = if self.show_recent {
+            self.recent_filters(cx)
+        } else {
+            Vec::new()
+        };
+
+        let mut bar = v_flex()
+            .gap_1()
+            .p_2()
+            .border_b_1()
+            .border_color(border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .key_context(CTX_DATA_FILTER)
+                            .flex_1()
+                            .on_action(cx.listener(|this, _: &RevertFilter, w, cx| {
+                                this.revert_filter(w, cx)
+                            }))
+                            .child(Input::new(&self.filter)),
+                    )
+                    .child(
+                        Button::new("recent")
+                            .small()
+                            .ghost()
+                            .icon(IconName::ChevronDown)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_recent = !this.show_recent;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("apply")
+                            .small()
+                            .label("Apply")
+                            .on_click(cx.listener(|this, _, w, cx| this.apply_filter(w, cx))),
+                    )
+                    .child(
+                        Button::new("refresh")
+                            .small()
+                            .icon(IconName::RefreshCw)
+                            .on_click(
+                                cx.listener(|_, _, w, cx| w.dispatch_action(Box::new(Refresh), cx)),
+                            ),
+                    ),
+            );
+        for (i, f) in recent.iter().enumerate() {
+            let f2 = f.clone();
+            bar = bar.child(
+                Button::new(("recent-filter", i))
+                    .small()
+                    .ghost()
+                    .label(f.clone())
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        let text = f2.clone();
+                        this.filter
+                            .update(cx, |s, cx| s.set_value(text.clone(), w, cx));
+                        this.set_filter(text, cx);
+                    })),
+            );
+        }
+        if let Some(e) = error {
+            bar = bar.child(Label::new(e).text_color(danger).text_size(px(12.)));
+        }
+
+        let showing = status.showing.clone().map(format_range);
+        let mut status_bar = h_flex()
+            .gap_3()
+            .px_3()
+            .h(px(30.))
+            .border_t_1()
+            .border_color(border)
+            .child(Label::new(status.rows_label.clone()));
+        if let Some(s) = showing {
+            status_bar = status_bar.child(Label::new(format!("showing {s}")).text_color(muted));
+        }
+        if let Some(e) = status.elapsed {
+            status_bar = status_bar.child(Label::new(fmt_elapsed(e)).text_color(muted));
+        }
+        if status.busy || self.counting {
+            status_bar = status_bar.child(Spinner::new()).child(
+                Button::new("cancel-load")
+                    .small()
+                    .label("Cancel")
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_load(cx))),
+            );
+        }
+        status_bar = status_bar.child(div().flex_1());
+        if has_hidden {
+            status_bar = status_bar.child(
+                Button::new("hidden")
+                    .small()
+                    .ghost()
+                    .label(if show_hidden {
+                        "Hide hidden columns"
+                    } else {
+                        "Show hidden columns"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_hidden(cx))),
+            );
+        }
+        status_bar = status_bar.child(
+            Button::new("count")
+                .small()
+                .label("Count exact")
+                .disabled(self.counting || status.exact.is_some())
+                .on_click(cx.listener(|this, _, _, cx| this.count_exact(cx))),
+        );
+
+        root.child(bar)
+            .child(div().flex_1().child(DataTable::new(&table)))
+            .child(status_bar)
+    }
+}
+
+fn fmt_elapsed(d: Duration) -> String {
+    format!("{} ms", d.as_millis())
+}

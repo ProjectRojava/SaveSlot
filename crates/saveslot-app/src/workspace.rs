@@ -164,7 +164,7 @@ impl Workspace {
         &mut self,
         target: RelationRef,
         sub: SubView,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(ix) = self.tabs.iter().position(|t| t.object == target) {
@@ -174,9 +174,10 @@ impl Workspace {
             });
             self.active = Some(ix);
         } else {
-            let view = cx.new(|_| TableTab::new(target.clone(), sub));
             let id = self.next_tab_id;
             self.next_tab_id += 1;
+            let conns = self.conns.clone();
+            let view = cx.new(|cx| TableTab::new(target.clone(), sub, conns, id, window, cx));
             self.tabs.push(WorkspaceTab {
                 id,
                 object: target,
@@ -192,7 +193,10 @@ impl Workspace {
         if ix >= self.tabs.len() {
             return;
         }
-        self.tabs.remove(ix);
+        let closed = self.tabs.remove(ix);
+        // The tab's dedicated data session goes with it.
+        self.conns
+            .update(cx, |c, cx| c.close_data_session(closed.id, cx));
         self.active = match (self.active, self.tabs.len()) {
             (_, 0) => None,
             (Some(a), _) if a > ix => Some(a - 1),

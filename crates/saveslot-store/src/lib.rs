@@ -63,6 +63,12 @@ pub struct AppStateFile {
     /// Width of the schema sidebar in logical pixels.
     #[serde(default)]
     pub sidebar_width: Option<f32>,
+    /// Column widths per table (`profile/db/schema.table` -> column name -> px).
+    #[serde(default)]
+    pub column_widths: std::collections::BTreeMap<String, std::collections::BTreeMap<String, f32>>,
+    /// Last 10 filters per table.
+    #[serde(default)]
+    pub recent_filters: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// Rooted at a config dir and a data dir (separate on Linux, same on some platforms).
@@ -186,6 +192,8 @@ mod tests {
             dark_mode: Some(true),
             last_used: Default::default(),
             sidebar_width: Some(300.0),
+            column_widths: Default::default(),
+            recent_filters: Default::default(),
         };
         s.save_state(&st).unwrap();
         assert_eq!(s.load_state(), st);

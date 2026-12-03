@@ -203,3 +203,135 @@ fn introspection_errors_are_reported_not_swallowed() {
         common::block_on(s.query_params("select nope from nowhere where x = $1", vec!["a".into()]));
     assert!(matches!(r, Err(CoreError::Db(_))), "{r:?}");
 }
+
+// ---- Phase 3: columns, paging, golden types ------------------------------------------------------
+
+use saveslot_core::{Dir, PageRequest, RelationRef, TableColumn, primary_key};
+
+fn rel(name: &str) -> RelationRef {
+    RelationRef {
+        database: "x".into(),
+        schema: "public".into(),
+        name: name.into(),
+        kind: RelationKind::Table,
+    }
+}
+
+fn request(table: &str, cols: &[TableColumn], limit: u32, offset: u64) -> PageRequest {
+    PageRequest {
+        table: rel(table),
+        columns: cols
+            .iter()
+            .filter(|c| !c.hidden)
+            .map(|c| c.name.clone())
+            .collect(),
+        order: vec![],
+        default_order: primary_key(cols).iter().map(|c| c.name.clone()).collect(),
+        filter: None,
+        limit,
+        offset,
+    }
+}
+
+fn paging_works(url: Option<String>) {
+    let Some(url) = url else { return };
+    let (rt, s) = connect(&url);
+    let cols = common::block_on(s.table_columns("public", "big")).unwrap();
+    assert_eq!(primary_key(&cols).len(), 1);
+    let t = Instant::now();
+    let (p0, _) = common::block_on(s.fetch_page(&request("big", &cols, 500, 0), &cols)).unwrap();
+    eprintln!("first page of 1M-row table: {:?}", t.elapsed());
+    assert_eq!(p0.rows.len(), 500);
+    assert_eq!(p0.rows[0][0].as_str(), Some("1"));
+    assert_eq!(p0.columns[1].type_name.as_deref(), Some("text"));
+    let (mid, _) =
+        common::block_on(s.fetch_page(&request("big", &cols, 500, 500_000), &cols)).unwrap();
+    assert_eq!(mid.rows[0][0].as_str(), Some("500001"));
+    // Sort by a non-key column, descending, plus a filter.
+    let mut r = request("big", &cols, 5, 0);
+    r.order = vec![("id".into(), Dir::Desc)];
+    let (d, _) = common::block_on(s.fetch_page(&r, &cols)).unwrap();
+    assert_eq!(d.rows[0][0].as_str(), Some("1000000"));
+    let mut r = request("big", &cols, 10, 0);
+    r.filter = Some("email is null".into());
+    let (f, _) = common::block_on(s.fetch_page(&r, &cols)).unwrap();
+    assert!(f.rows.iter().all(|row| row[1].as_str().is_none()));
+    assert_eq!(
+        common::block_on(s.count_exact(&rel("big"), &Some("email is null".into()))).unwrap(),
+        100_000
+    );
+    // Invalid filter: a database error with a position, not a panic.
+    let mut r = request("big", &cols, 10, 0);
+    r.filter = Some("nope =".into());
+    assert!(matches!(
+        common::block_on(s.fetch_page(&r, &cols)),
+        Err(CoreError::Db(_))
+    ));
+    drop(rt);
+}
+
+#[test]
+fn paging_filtering_and_counting_on_postgres() {
+    paging_works(common::pg_url());
+}
+
+#[test]
+fn paging_filtering_and_counting_on_cockroach() {
+    paging_works(common::crdb_url());
+}
+
+#[test]
+fn composite_primary_key_order_and_cockroach_hidden_rowid() {
+    if let Some(url) = common::pg_url() {
+        let (_rt, s) = connect(&url);
+        let cols = common::block_on(s.table_columns("public", "cpk")).unwrap();
+        let pk: Vec<&str> = primary_key(&cols).iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(pk, ["c", "a"]);
+        assert!(cols.iter().all(|c| !c.hidden));
+        let no_pk = common::block_on(s.table_columns("public", "no_pk")).unwrap();
+        assert!(primary_key(&no_pk).is_empty());
+    }
+    if let Some(url) = common::crdb_url() {
+        let (_rt, s) = connect(&url);
+        let cols = common::block_on(s.table_columns("public", "no_pk")).unwrap();
+        let rowid = cols
+            .iter()
+            .find(|c| c.name == "rowid")
+            .expect("rowid is listed");
+        assert!(rowid.hidden && rowid.pk_position == Some(1));
+        // Requests built from the visible columns never select it.
+        let r = request("no_pk", &cols, 10, 0);
+        assert!(!r.columns.contains(&"rowid".to_owned()));
+        assert_eq!(
+            r.default_order,
+            ["rowid"],
+            "the hidden rowid still gives a stable order"
+        );
+        let (rs, _) = common::block_on(s.fetch_page(&r, &cols)).unwrap();
+        assert_eq!(rs.columns.len(), 2);
+        assert_eq!(rs.rows.len(), 3);
+    }
+}
+
+#[test]
+fn sorting_a_million_rows_can_be_cancelled() {
+    for url in [common::pg_url(), common::crdb_url()].into_iter().flatten() {
+        let rt = std::sync::Arc::new(DriverRuntime::with_defaults().unwrap());
+        let s = common::block_on(common::connect_url(&rt, &url)).unwrap();
+        let cols = common::block_on(s.table_columns("public", "big")).unwrap();
+        let mut r = request("big", &cols, 500, 900_000);
+        r.order = vec![("payload".into(), Dir::Desc), ("email".into(), Dir::Asc)];
+        let s2 = s.clone();
+        let cols2 = cols.clone();
+        let h = std::thread::spawn(move || common::block_on(s2.fetch_page(&r, &cols2)));
+        std::thread::sleep(Duration::from_millis(150));
+        let t = Instant::now();
+        common::block_on(s.cancel(&rt)).unwrap();
+        match h.join().unwrap() {
+            Err(CoreError::Db(e)) => assert_eq!(e.sqlstate, "57014"),
+            Ok(_) => eprintln!("sort finished before the cancel arrived (fast machine)"),
+            Err(e) => panic!("{e:?}"),
+        }
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
+}

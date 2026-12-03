@@ -1,15 +1,23 @@
 //! DB-agnostic model, errors and driver traits. Must not depend on any UI or driver crate.
 
+pub mod copy;
+pub mod display;
 pub mod driver;
 pub mod error;
 pub mod model;
+pub mod page;
+pub mod paging;
 pub mod profile;
 pub mod schema;
 pub mod secret;
 pub mod sql;
 
+pub use copy::*;
+pub use display::*;
 pub use error::{ConnectErrorKind, CoreError, DbError};
 pub use model::*;
+pub use page::*;
+pub use paging::*;
 pub use profile::*;
 pub use schema::*;
 pub use secret::Secret;
