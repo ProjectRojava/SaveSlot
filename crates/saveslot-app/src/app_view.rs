@@ -112,11 +112,6 @@ impl AppView {
             window,
             |this, _, ev: &WorkspaceEvent, window, cx| match ev {
                 WorkspaceEvent::Closed => this.close_workspace(window, cx),
-                WorkspaceEvent::Notice(m) => notify(
-                    window,
-                    cx,
-                    Notice::new(Severity::Info, "Not yet", m.to_string()),
-                ),
             },
         );
         let s2 = cx.subscribe_in(

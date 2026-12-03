@@ -10,9 +10,11 @@ use gpui_kit::component::{
     Disableable as _, Icon, IndexPath, ResizablePanelEvent, ResizableState, Sizable as _,
     WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex,
 };
+use std::time::Duration;
+
 use gpui_kit::{
     AnyView, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use saveslot_core::RelationRef;
@@ -21,6 +23,7 @@ use crate::actions::*;
 use crate::connect::{flavor_name, tls_label};
 use crate::keymap::CTX_WORKSPACE;
 use crate::profile_connections::ProfileConnections;
+use crate::query_tab::{QueryEvent, QueryTab};
 use crate::sidebar::{SchemaSidebar, SidebarEvent};
 use crate::state::AppState;
 use crate::tabs::{SubView, TableTab};
@@ -29,17 +32,43 @@ use crate::theme::{env_color, is_dark};
 pub enum WorkspaceEvent {
     /// The user disconnected; return to the connection manager.
     Closed,
-    /// A notice to show (e.g. features that arrive in later phases).
-    Notice(SharedString),
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
 
+pub enum TabView {
+    Table(Box<RelationRef>, Entity<TableTab>),
+    Query(Entity<QueryTab>),
+}
+
 pub struct WorkspaceTab {
     pub id: u64,
-    pub object: RelationRef,
-    pub view: Entity<TableTab>,
+    pub title: String,
+    pub view: TabView,
     pub dirty: bool,
+}
+
+impl WorkspaceTab {
+    pub fn object(&self) -> Option<&RelationRef> {
+        match &self.view {
+            TabView::Table(o, _) => Some(o),
+            TabView::Query(_) => None,
+        }
+    }
+
+    pub fn table_view(&self) -> Option<&Entity<TableTab>> {
+        match &self.view {
+            TabView::Table(_, v) => Some(v),
+            TabView::Query(_) => None,
+        }
+    }
+
+    pub fn query_view(&self) -> Option<&Entity<QueryTab>> {
+        match &self.view {
+            TabView::Query(v) => Some(v),
+            TabView::Table(..) => None,
+        }
+    }
 }
 
 pub struct Workspace {
@@ -48,6 +77,7 @@ pub struct Workspace {
     pub tabs: Vec<WorkspaceTab>,
     pub active: Option<usize>,
     next_tab_id: u64,
+    query_counter: usize,
     /// Database switcher: expands + scrolls to the database in the tree.
     db_select: Entity<SelectState<Vec<String>>>,
     db_names: Vec<String>,
@@ -81,13 +111,8 @@ impl Workspace {
                     this.open_relation(target.clone(), *sub, window, cx)
                 }
                 SidebarEvent::SelectStar(t) => {
-                    cx.emit(WorkspaceEvent::Notice(
-                        format!(
-                            "SELECT * FROM {} needs the SQL editor (Phase 4).",
-                            t.qualified()
-                        )
-                        .into(),
-                    ));
+                    let sql = format!("SELECT * FROM {} LIMIT 100;", t.qualified());
+                    this.new_query_tab(t.database.clone(), Some(sql), window, cx);
                 }
             },
         ));
@@ -119,6 +144,7 @@ impl Workspace {
             tabs: Vec::new(),
             active: None,
             next_tab_id: 1,
+            query_counter: 0,
             db_select,
             db_names: vec![primary],
             panel_state,
@@ -167,11 +193,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(ix) = self.tabs.iter().position(|t| t.object == target) {
-            self.tabs[ix].view.update(cx, |t, cx| {
-                t.sub = sub;
-                cx.notify();
-            });
+        if let Some(ix) = self.tabs.iter().position(|t| t.object() == Some(&target)) {
+            if let Some(v) = self.tabs[ix].table_view() {
+                v.update(cx, |t, cx| {
+                    t.sub = sub;
+                    cx.notify();
+                });
+            }
             self.active = Some(ix);
         } else {
             let id = self.next_tab_id;
@@ -180,13 +208,117 @@ impl Workspace {
             let view = cx.new(|cx| TableTab::new(target.clone(), sub, conns, id, window, cx));
             self.tabs.push(WorkspaceTab {
                 id,
-                object: target,
-                view,
+                title: target.name.clone(),
+                view: TabView::Table(Box::new(target), view),
                 dirty: false,
             });
             self.active = Some(self.tabs.len() - 1);
         }
         cx.notify();
+    }
+
+    /// Open a new SQL editor tab bound to `database`, optionally prefilled.
+    pub fn new_query_tab(
+        &mut self,
+        database: String,
+        sql: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self.query_counter += 1;
+        let title = format!("Query {}", self.query_counter);
+        let conns = self.conns.clone();
+        let view = cx.new(|cx| QueryTab::new(conns, id, database, sql, window, cx));
+        self._subs.push(
+            cx.subscribe_in(
+                &view,
+                window,
+                |this, _, ev: &QueryEvent, window, cx| match ev {
+                    QueryEvent::DdlExecuted { database } => {
+                        // The sidebar reloads the expanded stale nodes; collapsed ones load when opened.
+                        this.conns.update(cx, |c, cx| c.ddl_executed(database, cx));
+                    }
+                    QueryEvent::OpenInNewTab { database, sql } => {
+                        this.new_query_tab(database.clone(), Some(sql.clone()), window, cx)
+                    }
+                },
+            ),
+        );
+        let focus = view.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.tabs.push(WorkspaceTab {
+            id,
+            title,
+            view: TabView::Query(view),
+            dirty: false,
+        });
+        self.active = Some(self.tabs.len() - 1);
+        cx.notify();
+    }
+
+    /// New query tab on the primary database (toolbar button / `Ctrl+T`).
+    pub fn new_default_query_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let db = self.conns.read(cx).primary_database();
+        self.new_query_tab(db, None, window, cx);
+    }
+
+    /// Close a tab, asking first when its SQL session has an open transaction.
+    pub fn request_close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(q) = self.tabs.get(ix).and_then(|t| t.query_view().cloned()) else {
+            return self.close_tab(ix, cx);
+        };
+        if !q.read(cx).tx_open() {
+            return self.close_tab(ix, cx);
+        }
+        let (me, id) = (cx.entity(), self.tabs[ix].id);
+        let (q_rollback, q_commit, me_commit) = (q.clone(), q.clone(), me.clone());
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (me, q, q_commit, me_commit) = (me.clone(), q_rollback.clone(), q_commit.clone(), me_commit.clone());
+            alert
+                .title("Open transaction")
+                .description(
+                    v_flex()
+                        .gap_2()
+                        .child(Label::new("This tab has an open transaction. Roll it back, or commit it, before closing."))
+                        .child(Button::new("commit-and-close").small().label("Commit and close").on_click(move |_, window, cx| {
+                            let (q, me) = (q_commit.clone(), me_commit.clone());
+                            q.update(cx, |q, cx| q.commit(window, cx));
+                            // Close once the commit has finished (the tab reports it through its transaction state).
+                            window.close_dialog(cx);
+                            cx.spawn(async move |cx| {
+                                for _ in 0..100 {
+                                    cx.background_executor().timer(Duration::from_millis(50)).await;
+                                    if q.read_with(cx, |q, _| !q.is_running() && !q.tx_open()) {
+                                        break;
+                                    }
+                                }
+                                me.update(cx, |w, cx| w.close_tab_by_id(id, cx));
+                            })
+                            .detach();
+                        })),
+                )
+                .ok_text("Rollback")
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    q.update(cx, |q, cx| q.rollback_and_close_session(cx));
+                    me.update(cx, |w, cx| w.close_tab_by_id(id, cx));
+                    true
+                })
+        });
+    }
+
+    pub fn request_close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(a) = self.active {
+            self.request_close_tab(a, window, cx);
+        }
+    }
+
+    fn close_tab_by_id(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(ix) = self.tabs.iter().position(|t| t.id == id) {
+            self.close_tab(ix, cx);
+        }
     }
 
     pub fn close_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -206,6 +338,7 @@ impl Workspace {
         cx.notify();
     }
 
+    #[cfg(test)]
     pub fn close_active_tab(&mut self, cx: &mut Context<Self>) {
         if let Some(a) = self.active {
             self.close_tab(a, cx);
@@ -235,13 +368,17 @@ impl Workspace {
 
     /// Disconnect, asking first when a query is running.
     pub fn disconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.conns.read(cx).busy() {
+        let tx_open = self
+            .tabs
+            .iter()
+            .any(|t| t.query_view().is_some_and(|q| q.read(cx).tx_open()));
+        if self.conns.read(cx).busy() || tx_open {
             let me = cx.entity();
             window.open_alert_dialog(cx, move |alert, _, _| {
                 let me = me.clone();
                 alert
                     .title("Disconnect?")
-                    .description("A query is still running. Disconnecting will stop it.")
+                    .description("A query is running or a transaction is open. Disconnecting will stop and roll it back.")
                     .ok_text("Disconnect")
                     .show_cancel(true)
                     .on_ok(move |_, _, cx| {
@@ -302,11 +439,22 @@ impl Render for Workspace {
                     .border_r_1()
                     .border_color(border)
                     .cursor_pointer()
-                    .child(Icon::new(IconName::Table).size_3())
+                    .child(
+                        Icon::new(if t.query_view().is_some() {
+                            IconName::Play
+                        } else {
+                            IconName::Table
+                        })
+                        .size_3(),
+                    )
                     .child(Label::new(format!(
                         "{}{}",
-                        t.object.name,
-                        if t.dirty { " ●" } else { "" }
+                        t.title,
+                        if t.dirty || t.query_view().is_some_and(|q| q.read(cx).tx_open()) {
+                            " ●"
+                        } else {
+                            ""
+                        }
                     )));
                 if active {
                     el = el
@@ -319,14 +467,18 @@ impl Render for Workspace {
                 el.on_click(cx.listener(move |this, _, _, cx| this.select_tab(ix, cx)))
                     .on_mouse_up(
                         MouseButton::Middle,
-                        cx.listener(move |this, _, _, cx| this.close_tab(ix, cx)),
+                        cx.listener(move |this, _, window, cx| {
+                            this.request_close_tab(ix, window, cx)
+                        }),
                     )
                     .child(
                         Button::new(("close-tab", t.id))
                             .ghost()
                             .xsmall()
                             .icon(IconName::X)
-                            .on_click(cx.listener(move |this, _, _, cx| this.close_tab(ix, cx))),
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.request_close_tab(ix, window, cx)
+                            })),
                     )
             })
             .collect();
@@ -365,7 +517,10 @@ impl Render for Workspace {
             );
         }
         let content: gpui_kit::AnyElement = match self.active.and_then(|a| self.tabs.get(a)) {
-            Some(t) => AnyView::from(t.view.clone()).into_any_element(),
+            Some(t) => match &t.view {
+                TabView::Table(_, v) => AnyView::from(v.clone()).into_any_element(),
+                TabView::Query(v) => AnyView::from(v.clone()).into_any_element(),
+            },
             None => div()
                 .p_6()
                 .child(
@@ -423,7 +578,12 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &Reconnect, _, cx| {
                 this.conns.update(cx, |c, cx| c.reconnect(cx));
             }))
-            .on_action(cx.listener(|this, _: &CloseTab, _, cx| this.close_active_tab(cx)))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                this.request_close_active_tab(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewQueryTab, window, cx| {
+                this.new_default_query_tab(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &MoveTabLeft, _, cx| this.move_active_tab(-1, cx)))
             .on_action(cx.listener(|this, _: &MoveTabRight, _, cx| this.move_active_tab(1, cx)))
             .on_action(cx.listener(|this, _: &FocusSidebarFilter, window, cx| {
@@ -439,6 +599,15 @@ impl Render for Workspace {
                     .child(Label::new(profile.name.clone()))
                     .child(div().w(px(220.)).child(Select::new(&self.db_select)))
                     .child(div().flex_1())
+                    .child(
+                        Button::new("new-query")
+                            .small()
+                            .icon(IconName::Plus)
+                            .label("New query")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.new_default_query_tab(window, cx)
+                            })),
+                    )
                     .child(
                         Button::new("disconnect")
                             .small()

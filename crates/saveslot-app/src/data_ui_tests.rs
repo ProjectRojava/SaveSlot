@@ -30,7 +30,14 @@ fn open_table(cx: &mut TestAppContext, c: &Connected, name: &str) -> (Entity<Dat
     })
     .unwrap();
     let data = c.ws.read_with(cx, |w, cx| {
-        w.tabs.last().unwrap().view.read(cx).data.clone()
+        w.tabs
+            .last()
+            .unwrap()
+            .table_view()
+            .unwrap()
+            .read(cx)
+            .data
+            .clone()
     });
     wait_for(cx, "table ready", |cx| {
         data.read_with(cx, |d, _| d.is_ready())
@@ -367,7 +374,14 @@ fn column_widths_are_remembered_per_table(cx: &mut TestAppContext) {
         })
         .unwrap();
         let data = c.ws.read_with(cx, |w, cx| {
-            w.tabs.last().unwrap().view.read(cx).data.clone()
+            w.tabs
+                .last()
+                .unwrap()
+                .table_view()
+                .unwrap()
+                .read(cx)
+                .data
+                .clone()
         });
         wait_for(cx, "ready", |cx| data.read_with(cx, |d, _| d.is_ready()));
         data.read_with(cx, |d, _| d.table_for_test().unwrap())
@@ -393,7 +407,14 @@ fn a_missing_table_shows_an_error_instead_of_a_grid(cx: &mut TestAppContext) {
     })
     .unwrap();
     let data = c.ws.read_with(cx, |w, cx| {
-        w.tabs.last().unwrap().view.read(cx).data.clone()
+        w.tabs
+            .last()
+            .unwrap()
+            .table_view()
+            .unwrap()
+            .read(cx)
+            .data
+            .clone()
     });
     wait_for(cx, "failure", |cx| data.read_with(cx, |d, _| d.is_failed()));
     let _ = (

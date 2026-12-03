@@ -1,12 +1,13 @@
 //! Session actor + handle (design §6.3). The handle's futures await only `tokio::sync`
 //! primitives, which are executor-agnostic, so GPUI can poll them on its own executor.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use saveslot_core::{
     Cell, ColumnMeta, ConnectErrorKind, ConnectionProfile, CoreError, DbError, ResultSet, Secret,
-    ServerFlavor, ServerInfo, TlsMode, TlsState,
+    ServerFlavor, ServerInfo, TlsMode, TlsState, TxStatus,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -15,6 +16,7 @@ use tokio_postgres::{CancelToken, Client, NoTls, SimpleQueryMessage};
 
 use crate::DriverRuntime;
 use crate::classify::{classify_sqlstate, connect_error};
+use crate::exec::{NoticeQueue, exec_statement};
 use crate::tls::{RustlsConnector, client_config};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +38,12 @@ enum Command {
         max_rows: usize,
         timeout: Option<Duration>,
         reply: Reply<Arc<ResultSet>>,
+    },
+    /// Run one editor statement (bounded fetch, notices, transaction tracking).
+    Exec {
+        sql: String,
+        opts: saveslot_core::ExecOptions,
+        reply: oneshot::Sender<saveslot_core::ExecResult>,
     },
     /// Parameterised query (`$n` placeholders bound as text); every column must be cast to text.
     Params {
@@ -62,9 +70,73 @@ impl Drop for AbortOnDrop {
 
 #[derive(Clone)]
 enum Canceller {
-    None,
     Plain(CancelToken),
     Tls(CancelToken, RustlsConnector),
+    /// Flag polled by the fake session's long-running statements.
+    Fake(Arc<AtomicBool>),
+}
+
+impl Canceller {
+    async fn fire(&self) -> Result<(), CoreError> {
+        match self {
+            Canceller::Plain(t) => t.cancel_query(NoTls).await.map_err(|e| to_core(&e)),
+            Canceller::Tls(t, c) => t.cancel_query(c.clone()).await.map_err(|e| to_core(&e)),
+            Canceller::Fake(f) => {
+                f.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Connect, spawn the connection task and return the client with its wire canceller.
+async fn raw_connect(
+    profile: &ConnectionProfile,
+    password: Option<Secret>,
+    state_tx: Arc<watch::Sender<SessionState>>,
+    notices: NoticeQueue,
+) -> Result<(Client, Canceller, TlsState), CoreError> {
+    profile.validate()?;
+    let mut cfg = tokio_postgres::Config::new();
+    cfg.host(&profile.host)
+        .port(profile.port)
+        .user(&profile.user)
+        .dbname(&profile.database)
+        .application_name("SaveSlot")
+        .connect_timeout(profile.connect_timeout());
+    if let Some(pw) = &password {
+        cfg.password(pw.expose());
+    }
+    if let Some(opts) = profile.options.get("options") {
+        cfg.options(opts);
+    }
+    cfg.ssl_mode(match profile.tls.mode {
+        TlsMode::Disable => SslMode::Disable,
+        TlsMode::Prefer => SslMode::Prefer,
+        _ => SslMode::Require,
+    });
+    if profile.tls.mode == TlsMode::Disable {
+        let (c, conn) = cfg.connect(NoTls).await.map_err(|e| connect_error(&e))?;
+        spawn_connection(conn, state_tx, notices);
+        let cancel = Canceller::Plain(c.cancel_token());
+        Ok((c, cancel, TlsState::Off))
+    } else {
+        let connector = RustlsConnector::new(client_config(&profile.tls)?);
+        let (c, conn) = cfg
+            .connect(connector.clone())
+            .await
+            .map_err(|e| connect_error(&e))?;
+        spawn_connection(conn, state_tx, notices);
+        let tls_state = if !connector.handshaken() {
+            TlsState::Off
+        } else if profile.tls.mode.verifies() {
+            TlsState::Verified
+        } else {
+            TlsState::Unverified
+        };
+        let cancel = Canceller::Tls(c.cancel_token(), connector);
+        Ok((c, cancel, tls_state))
+    }
 }
 
 /// Cheap, cloneable handle to a session actor running on the [`DriverRuntime`].
@@ -75,6 +147,8 @@ pub struct SessionHandle {
     cancel: Canceller,
     state: watch::Receiver<SessionState>,
     info: Arc<ServerInfo>,
+    /// Transaction status after the last editor statement (`TxStatus::to_u8`).
+    tx_status: Arc<AtomicU8>,
 }
 
 impl SessionHandle {
@@ -119,53 +193,11 @@ impl SessionHandle {
         profile: &ConnectionProfile,
         password: Option<Secret>,
     ) -> Result<Self, CoreError> {
-        profile.validate()?;
-        let mut cfg = tokio_postgres::Config::new();
-        cfg.host(&profile.host)
-            .port(profile.port)
-            .user(&profile.user)
-            .dbname(&profile.database)
-            .application_name("SaveSlot")
-            .connect_timeout(profile.connect_timeout());
-        if let Some(pw) = &password {
-            cfg.password(pw.expose());
-        }
-        if let Some(opts) = profile.options.get("options") {
-            cfg.options(opts);
-        }
-        cfg.ssl_mode(match profile.tls.mode {
-            TlsMode::Disable => SslMode::Disable,
-            TlsMode::Prefer => SslMode::Prefer,
-            _ => SslMode::Require,
-        });
-
-        let (client, cancel, tls_state, state_tx, state_rx);
-        let (st_tx, st_rx) = watch::channel(SessionState::Idle);
-        state_tx = Arc::new(st_tx);
-        state_rx = st_rx;
-        if profile.tls.mode == TlsMode::Disable {
-            let (c, conn) = cfg.connect(NoTls).await.map_err(|e| connect_error(&e))?;
-            spawn_connection(conn, state_tx.clone());
-            cancel = Canceller::Plain(c.cancel_token());
-            client = c;
-            tls_state = TlsState::Off;
-        } else {
-            let connector = RustlsConnector::new(client_config(&profile.tls)?);
-            let (c, conn) = cfg
-                .connect(connector.clone())
-                .await
-                .map_err(|e| connect_error(&e))?;
-            spawn_connection(conn, state_tx.clone());
-            tls_state = if !connector.handshaken() {
-                TlsState::Off
-            } else if profile.tls.mode.verifies() {
-                TlsState::Verified
-            } else {
-                TlsState::Unverified
-            };
-            cancel = Canceller::Tls(c.cancel_token(), connector);
-            client = c;
-        }
+        let notices: NoticeQueue = Arc::new(Mutex::new(Vec::new()));
+        let (st_tx, state_rx) = watch::channel(SessionState::Idle);
+        let state_tx = Arc::new(st_tx);
+        let (client, cancel, tls_state) =
+            raw_connect(profile, password.clone(), state_tx.clone(), notices.clone()).await?;
 
         init_session(&client, profile.read_only)
             .await
@@ -177,9 +209,51 @@ impl SessionHandle {
         );
 
         let (tx, mut rx) = mpsc::channel::<Command>(16);
+        let tx_status = Arc::new(AtomicU8::new(0));
+        let (actor_tx_status, actor_cancel) = (tx_status.clone(), cancel.clone());
+        let crdb = info.flavor == ServerFlavor::Cockroach;
         tokio::spawn(async move {
+            let mut tx_state = TxStatus::Idle;
             while let Some(cmd) = rx.recv().await {
                 match cmd {
+                    Command::Exec { sql, opts, reply } => {
+                        let _ = state_tx.send(SessionState::Busy);
+                        let mut fut = std::pin::pin!(exec_statement(
+                            &client,
+                            crdb,
+                            &notices,
+                            &mut tx_state,
+                            &sql,
+                            opts
+                        ));
+                        let mut timed_out = false;
+                        let mut res = match opts.statement_timeout {
+                            Some(d) => tokio::select! {
+                                r = &mut fut => r,
+                                _ = tokio::time::sleep(d) => {
+                                    // Cancel server-side, then let the statement finish with 57014.
+                                    timed_out = true;
+                                    let _ = actor_cancel.fire().await;
+                                    fut.await
+                                }
+                            },
+                            None => fut.await,
+                        };
+                        if timed_out
+                            && let saveslot_core::StatementOutcome::Error(e) = &mut res.outcome
+                            && e.sqlstate == "57014"
+                        {
+                            e.message = format!(
+                                "statement timeout: cancelled after {}s",
+                                opts.statement_timeout.map_or(0, |d| d.as_secs())
+                            );
+                        }
+                        actor_tx_status.store(res.tx.to_u8(), Ordering::SeqCst);
+                        if *state_tx.borrow() == SessionState::Busy {
+                            let _ = state_tx.send(SessionState::Idle);
+                        }
+                        let _ = reply.send(res);
+                    }
                     Command::Ping { reply } => {
                         let t = Instant::now();
                         let r = client
@@ -231,6 +305,7 @@ impl SessionHandle {
             cancel,
             state: state_rx,
             info,
+            tx_status,
         })
     }
 
@@ -238,9 +313,92 @@ impl SessionHandle {
     pub fn fake(rt: &DriverRuntime) -> Self {
         let (tx, mut rx) = mpsc::channel::<Command>(16);
         let (_state_tx, state_rx) = watch::channel(SessionState::Idle);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let tx_status = Arc::new(AtomicU8::new(0));
+        let (fake_cancelled, fake_tx) = (cancelled.clone(), tx_status.clone());
         rt.spawn(async move {
             while let Some(cmd) = rx.recv().await {
                 match cmd {
+                    Command::Exec { sql, reply, .. } => {
+                        let started = Instant::now();
+                        let lower = sql.to_lowercase();
+                        fake_cancelled.store(false, Ordering::SeqCst);
+                        // "sleep 300" waits (cancellable); "error" fails; begin/commit/rollback move the tx state.
+                        let ms: u64 = lower
+                            .split("sleep ")
+                            .nth(1)
+                            .and_then(|r| r.split_whitespace().next())
+                            .and_then(|n| {
+                                n.trim_matches(|c: char| !c.is_ascii_digit()).parse().ok()
+                            })
+                            .unwrap_or(0);
+                        let mut cancelled = false;
+                        for _ in 0..(ms / 10) {
+                            if fake_cancelled.load(Ordering::SeqCst) {
+                                cancelled = true;
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                        let first = lower.split_whitespace().next().unwrap_or("");
+                        let mut tx = TxStatus::from_u8(fake_tx.load(Ordering::SeqCst));
+                        let outcome = if cancelled {
+                            saveslot_core::StatementOutcome::Error(fake_error(
+                                "57014",
+                                "canceling statement due to user request",
+                                None,
+                            ))
+                        } else if lower.contains("error") {
+                            if tx == TxStatus::InTransaction {
+                                tx = TxStatus::Failed;
+                            }
+                            saveslot_core::StatementOutcome::Error(fake_error(
+                                "42601",
+                                "syntax error at or near \"error\"",
+                                Some(1),
+                            ))
+                        } else {
+                            match first {
+                                "begin" => {
+                                    tx = TxStatus::InTransaction;
+                                    saveslot_core::StatementOutcome::Command {
+                                        tag: "BEGIN".into(),
+                                        rows_affected: 0,
+                                    }
+                                }
+                                "commit" | "rollback" => {
+                                    tx = TxStatus::Idle;
+                                    saveslot_core::StatementOutcome::Command {
+                                        tag: first.to_uppercase(),
+                                        rows_affected: 0,
+                                    }
+                                }
+                                "update" | "insert" | "delete" | "create" | "drop" | "alter" => {
+                                    saveslot_core::StatementOutcome::Command {
+                                        tag: saveslot_core::sql::command_tag(&sql, 1),
+                                        rows_affected: 1,
+                                    }
+                                }
+                                _ => saveslot_core::StatementOutcome::Rows(Arc::new(ResultSet {
+                                    columns: vec![ColumnMeta {
+                                        name: "ok".into(),
+                                        type_oid: 25,
+                                        type_name: Some("text".into()),
+                                        origin: None,
+                                    }],
+                                    rows: vec![vec![Cell::text("fake")]],
+                                    ..Default::default()
+                                })),
+                            }
+                        };
+                        fake_tx.store(tx.to_u8(), Ordering::SeqCst);
+                        let _ = reply.send(saveslot_core::ExecResult {
+                            outcome,
+                            elapsed: started.elapsed(),
+                            notices: vec![],
+                            tx,
+                        });
+                    }
                     Command::Sleep { dur, reply } => {
                         tokio::time::sleep(dur).await;
                         let rs = ResultSet {
@@ -279,9 +437,10 @@ impl SessionHandle {
         });
         Self {
             tx,
-            cancel: Canceller::None,
+            cancel: Canceller::Fake(cancelled),
             state: state_rx,
             info,
+            tx_status,
         }
     }
 
@@ -333,6 +492,29 @@ impl SessionHandle {
         rx.await.map_err(|_| CoreError::SessionClosed)?
     }
 
+    /// Run one editor statement: bounded row fetch, command tag, notices, transaction status.
+    pub async fn execute(
+        &self,
+        sql: &str,
+        opts: saveslot_core::ExecOptions,
+    ) -> Result<saveslot_core::ExecResult, CoreError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Command::Exec {
+                sql: sql.to_owned(),
+                opts,
+                reply,
+            })
+            .await
+            .map_err(|_| CoreError::SessionClosed)?;
+        rx.await.map_err(|_| CoreError::SessionClosed)
+    }
+
+    /// Transaction status after the last [`execute`](Self::execute).
+    pub fn tx_status(&self) -> TxStatus {
+        TxStatus::from_u8(self.tx_status.load(Ordering::SeqCst))
+    }
+
     /// Run a parameterised statement; every selected column must be `::text`.
     pub async fn query_params(
         &self,
@@ -366,17 +548,45 @@ impl SessionHandle {
         let cancel = self.cancel.clone();
         let (tx, rx) = oneshot::channel();
         rt.spawn(async move {
-            let r = match cancel {
-                Canceller::None => Ok(()),
-                Canceller::Plain(t) => t.cancel_query(NoTls).await,
-                Canceller::Tls(t, c) => t.cancel_query(c).await,
-            };
-            let _ = tx.send(r);
+            let _ = tx.send(cancel.fire().await);
         });
         match rx.await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(e)) => Err(to_core(&e)),
+            Ok(r) => r,
             Err(_) => Err(CoreError::SessionClosed),
+        }
+    }
+
+    /// Cancel and keep cancelling until the running statement ends (or `max` passes).
+    ///
+    /// A cancel request only reaches a statement that is already executing: one sent while the
+    /// driver is between the steps of a statement (prepare, cursor setup) is silently lost, so it is
+    /// re-sent every 400 ms. Returns once the session is idle again.
+    pub async fn cancel_until_idle(
+        &self,
+        rt: &DriverRuntime,
+        max: Duration,
+    ) -> Result<(), CoreError> {
+        let deadline = Instant::now() + max;
+        loop {
+            self.cancel(rt).await?;
+            // Wait on the state channel with a timer on the driver runtime (executor-agnostic).
+            let mut rx = self.state.clone();
+            let (tx, done) = oneshot::channel::<()>();
+            rt.spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_millis(400), async {
+                    while *rx.borrow_and_update() == SessionState::Busy {
+                        if rx.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .await;
+                let _ = tx.send(());
+            });
+            let _ = done.await;
+            if self.state() != SessionState::Busy || Instant::now() >= deadline {
+                return Ok(());
+            }
         }
     }
 
@@ -387,15 +597,35 @@ impl SessionHandle {
 }
 
 fn spawn_connection<S, T>(
-    conn: tokio_postgres::Connection<S, T>,
+    mut conn: tokio_postgres::Connection<S, T>,
     state: Arc<watch::Sender<SessionState>>,
+    notices: NoticeQueue,
 ) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     tokio::spawn(async move {
-        if let Err(e) = conn.await {
-            tracing::warn!(error = %e, "connection ended");
+        // Drive the connection and keep server notices for the next statement result.
+        loop {
+            match std::future::poll_fn(|cx| conn.poll_message(cx)).await {
+                Some(Ok(tokio_postgres::AsyncMessage::Notice(n))) => {
+                    let mut q = notices.lock().unwrap_or_else(|e| e.into_inner());
+                    if q.len() < 1_000 {
+                        q.push(saveslot_core::Notice {
+                            severity: n.severity().to_owned(),
+                            code: Some(n.code().code().to_owned()),
+                            message: n.message().to_owned(),
+                            detail: n.detail().map(str::to_owned),
+                        });
+                    }
+                }
+                Some(Ok(_)) => {}
+                Some(Err(e)) => {
+                    tracing::warn!(error = %e, "connection ended");
+                    break;
+                }
+                None => break,
+            }
         }
         let _ = state.send(SessionState::Broken);
     });
@@ -590,6 +820,18 @@ async fn run_query(
     Ok(Arc::new(rs))
 }
 
+fn fake_error(code: &str, msg: &str, position: Option<u32>) -> DbError {
+    DbError {
+        sqlstate: code.into(),
+        severity: "ERROR".into(),
+        message: msg.into(),
+        detail: None,
+        hint: None,
+        position,
+        context: None,
+    }
+}
+
 /// Convert a query-time error: server errors keep their diagnostics, others are classified.
 fn to_core(e: &tokio_postgres::Error) -> CoreError {
     if let Some(db) = e.as_db_error() {
@@ -603,6 +845,7 @@ fn to_core(e: &tokio_postgres::Error) -> CoreError {
                 Some(tokio_postgres::error::ErrorPosition::Original(p)) => Some(*p),
                 _ => None,
             },
+            context: db.where_().map(str::to_owned),
         });
     }
     connect_error(e)

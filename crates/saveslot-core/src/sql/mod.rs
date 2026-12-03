@@ -1,4 +1,10 @@
-//! SQL text helpers.
+//! SQL text helpers: identifier quoting, the lexer and statement splitter, position mapping.
+
+pub mod lexer;
+pub mod split;
+
+pub use lexer::{Token, TokenKind, tokenize};
+pub use split::*;
 
 use crate::error::CoreError;
 

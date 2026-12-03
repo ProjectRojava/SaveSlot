@@ -83,6 +83,8 @@ pub struct DbError {
     pub hint: Option<String>,
     /// 1-based character offset into the statement, if the server reported one.
     pub position: Option<u32>,
+    /// The server's `CONTEXT` / `WHERE` line (e.g. the PL/pgSQL call stack).
+    pub context: Option<String>,
 }
 
 impl DbError {

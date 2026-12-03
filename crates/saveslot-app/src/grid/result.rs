@@ -63,6 +63,20 @@ impl ResultSetDelegate {
         }
     }
 
+    /// Raw text of the cell at display position `(row, col)`; `None` outside the result.
+    pub fn raw(&self, row: usize, col: usize) -> Option<Option<String>> {
+        let src = *self.order.get(row)?;
+        Some(self.rs.rows.get(src)?.get(col)?.as_str().map(str::to_owned))
+    }
+
+    pub fn column_meta(&self, col: usize) -> Option<&saveslot_core::ColumnMeta> {
+        self.rs.columns.get(col)
+    }
+
+    pub fn class(&self, col: usize) -> TypeClass {
+        self.classes.get(col).copied().unwrap_or(TypeClass::Text)
+    }
+
     /// Row indices in display order (for tests).
     pub fn display_order(&self) -> &[usize] {
         &self.order
