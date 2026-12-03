@@ -17,6 +17,8 @@ pub(crate) mod cell;
 mod paged;
 mod result;
 
+#[cfg(test)]
+pub use cell::EditState;
 pub use paged::{PagedTableDelegate, error_text};
 #[allow(unused_imports)] // wired into query results in Phase 4
 pub use result::ResultSetDelegate;

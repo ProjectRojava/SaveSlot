@@ -7,11 +7,19 @@ use gpui_kit::{
 };
 use saveslot_core::{Cell, TypeClass, display_value};
 
-/// Phase 6 adds Modified / Inserted / Deleted / Error styling.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// How a cell relates to the pending change set (tinting, design §10).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum EditState {
     #[default]
     Normal,
+    /// Edited: amber.
+    Modified,
+    /// In a new row: green.
+    Inserted,
+    /// Row marked for deletion: red, struck through.
+    Deleted,
+    /// The last apply failed on this change.
+    Error(SharedString),
 }
 
 /// A cell ready to draw: the display string is computed once, when the page arrives.
@@ -37,7 +45,7 @@ pub fn build_cells(row: &[Cell], classes: &[TypeClass]) -> Vec<GridCell> {
 }
 
 /// Draw one cell. NULL is a dimmed italic badge, distinct from the empty string.
-pub fn render_cell(cell: &GridCell, _edit: EditState, in_range: bool, cx: &App) -> AnyElement {
+pub fn render_cell(cell: &GridCell, edit: &EditState, in_range: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let mut el = div()
         .size_full()
@@ -48,6 +56,16 @@ pub fn render_cell(cell: &GridCell, _edit: EditState, in_range: bool, cx: &App) 
     if cell.right {
         el = el.justify_end();
     }
+    el = match edit {
+        EditState::Normal => el,
+        EditState::Modified => el.bg(theme.warning.opacity(0.22)),
+        EditState::Inserted => el.bg(theme.success.opacity(0.20)),
+        EditState::Deleted => el.bg(theme.danger.opacity(0.16)).line_through(),
+        EditState::Error(_) => el
+            .bg(theme.danger.opacity(0.18))
+            .border_1()
+            .border_color(theme.danger),
+    };
     if in_range {
         el = el.bg(theme.accent.opacity(0.35));
     }

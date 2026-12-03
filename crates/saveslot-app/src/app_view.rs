@@ -46,6 +46,12 @@ impl AppView {
             });
         })
         .detach();
+        // The window's close button: unapplied edits get an Apply / Discard / Cancel prompt first.
+        let me = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            me.update(cx, |v, cx| v.guard_quit(window, cx))
+                .unwrap_or(true)
+        });
         let connections = cx.new(ConnectionManager::new);
         let sub = cx.subscribe_in(&connections, window, Self::on_manager_event);
         let manager_focus = connections.read(cx).focus_handle(cx);
@@ -58,6 +64,28 @@ impl AppView {
             _subs: vec![sub],
             workspace_subs: Vec::new(),
         }
+    }
+
+    /// May the app close now? With unapplied table edits this opens the Apply / Discard / Cancel
+    /// dialog instead and returns `false`; "Discard" quits afterwards.
+    pub fn guard_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(ws) = self.workspace.clone() else {
+            return true;
+        };
+        let Some(data) = ws.read(cx).first_pending(cx) else {
+            return true;
+        };
+        data.update(cx, |d, cx| {
+            d.guard_pending(
+                window,
+                cx,
+                std::rc::Rc::new(|_, _, cx| {
+                    cx.global::<AppState>().flush();
+                    cx.quit();
+                }),
+            );
+        });
+        false
     }
 
     pub fn show_crash_notice(&mut self, window: &mut Window, cx: &mut Context<Self>, count: usize) {
@@ -175,9 +203,11 @@ impl Render for AppView {
             .track_focus(&self.focus)
             .size_full()
             .bg(cx.theme().background)
-            .on_action(cx.listener(|_, _: &Quit, _, cx| {
-                cx.global::<AppState>().flush();
-                cx.quit();
+            .on_action(cx.listener(|this, _: &Quit, window, cx| {
+                if this.guard_quit(window, cx) {
+                    cx.global::<AppState>().flush();
+                    cx.quit();
+                }
             }))
             .on_action(cx.listener(|_, _: &ToggleTheme, _, cx| {
                 let dark = theme::toggle(cx);

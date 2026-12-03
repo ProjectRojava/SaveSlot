@@ -17,7 +17,11 @@ use crate::ui_tests::{Connected, connect_workspace, wait_for};
 
 type Table = Entity<TableState<PagedTableDelegate>>;
 
-fn open_table(cx: &mut TestAppContext, c: &Connected, name: &str) -> (Entity<DataTab>, Table) {
+pub(crate) fn open_table(
+    cx: &mut TestAppContext,
+    c: &Connected,
+    name: &str,
+) -> (Entity<DataTab>, Table) {
     let db = c.conns.read_with(cx, |p, _| p.primary_database());
     let target = RelationRef {
         database: db,
@@ -63,11 +67,16 @@ fn frame(cx: &mut TestAppContext, c: &Connected) {
         .unwrap();
 }
 
-fn val(cx: &mut TestAppContext, t: &Table, r: usize, c: usize) -> Option<Option<String>> {
+pub(crate) fn val(
+    cx: &mut TestAppContext,
+    t: &Table,
+    r: usize,
+    c: usize,
+) -> Option<Option<String>> {
     t.read_with(cx, |t, _| t.delegate().raw_value(r, c))
 }
 
-fn run_sql(cx: &mut TestAppContext, var: &str, sql: &'static str) {
+pub(crate) fn run_sql(cx: &mut TestAppContext, var: &str, sql: &'static str) {
     let (p, pw) = crate::ui_tests::profile_from(var).unwrap();
     let rt = cx.update(|cx| cx.global::<AppState>().runtime.clone());
     let (tx, rx) = std::sync::mpsc::channel();

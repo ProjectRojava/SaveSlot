@@ -7,6 +7,7 @@ use crate::actions::*;
 pub const CTX_WORKSPACE: &str = "Workspace";
 pub const CTX_SQL_EDITOR: &str = "SqlEditor";
 pub const CTX_DATA_GRID: &str = "DataGrid";
+pub const CTX_CELL_EDIT: &str = "CellEdit";
 pub const CTX_DATA_FILTER: &str = "DataFilter";
 pub const CTX_SIDEBAR: &str = "Sidebar";
 pub const CTX_CONNECTION_MANAGER: &str = "ConnectionManager";
@@ -45,7 +46,16 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(m!("shift-pagedown"), MoveTabRight, Some(CTX_WORKSPACE)),
         KeyBinding::new(m!("c"), CopySelection, Some(CTX_DATA_GRID)),
         KeyBinding::new(m!("shift-c"), CopyWithHeaders, Some(CTX_DATA_GRID)),
-        KeyBinding::new("enter", InspectCell, Some(CTX_DATA_GRID)),
+        KeyBinding::new("enter", EditCell, Some(CTX_DATA_GRID)),
+        KeyBinding::new("f2", EditCell, Some(CTX_DATA_GRID)),
+        KeyBinding::new(m!("shift-n"), SetNull, Some(CTX_DATA_GRID)),
+        KeyBinding::new(m!("delete"), DeleteRow, Some(CTX_DATA_GRID)),
+        KeyBinding::new(m!("insert"), InsertRow, Some(CTX_DATA_GRID)),
+        KeyBinding::new(m!("s"), ApplyChanges, Some(CTX_DATA_GRID)),
+        KeyBinding::new("space", ToggleBool, Some(CTX_DATA_GRID)),
+        KeyBinding::new("escape", CancelCellEdit, Some(CTX_CELL_EDIT)),
+        KeyBinding::new("tab", CommitAndNext, Some(CTX_CELL_EDIT)),
+        KeyBinding::new("shift-tab", CommitAndPrevious, Some(CTX_CELL_EDIT)),
         KeyBinding::new("shift-up", ExtendUp, Some(CTX_DATA_GRID)),
         KeyBinding::new("shift-down", ExtendDown, Some(CTX_DATA_GRID)),
         KeyBinding::new("shift-left", ExtendLeft, Some(CTX_DATA_GRID)),

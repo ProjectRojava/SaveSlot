@@ -9,7 +9,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
@@ -19,6 +19,8 @@ use saveslot_core::{
     CellRange, RelationRef, format_csv, format_json, format_range, format_sql_in_list, format_tsv,
 };
 use saveslot_pg::SessionHandle;
+
+mod edit;
 
 use crate::actions::*;
 use crate::grid::PagedTableDelegate;
@@ -48,6 +50,14 @@ pub struct DataTab {
     key: String,
     focus: FocusHandle,
     init_task: Option<Task<()>>,
+    /// Subscription to the in-cell editor while a cell is being edited.
+    edit_sub: Option<Subscription>,
+    review_sub: Option<Subscription>,
+    notified_read_only: bool,
+    applying: bool,
+    apply_task: Option<Task<()>>,
+    last_apply: Option<saveslot_core::ApplyOutcome>,
+    last_edit_error: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -86,6 +96,13 @@ impl DataTab {
             key,
             focus: cx.focus_handle(),
             init_task: None,
+            edit_sub: None,
+            review_sub: None,
+            notified_read_only: false,
+            applying: false,
+            apply_task: None,
+            last_apply: None,
+            last_edit_error: None,
             _subs: vec![sub],
         };
         this.init(window, cx);
@@ -119,6 +136,11 @@ impl DataTab {
                 }
             };
             let cols = session.table_columns(&object.schema, &object.name).await;
+            // The full description decides editability; the grid still works without it (read-only).
+            let desc = session
+                .describe_table(&object.database, &object.schema, &object.name)
+                .await
+                .ok();
             // The sidebar cache may not have this schema yet: ask the server directly.
             let estimate = match estimate {
                 Some(e) => Some(e),
@@ -134,7 +156,7 @@ impl DataTab {
                         Phase::Failed("The table has no columns (or it no longer exists).".into());
                     cx.notify();
                 }
-                Ok(cols) => t.finish_init(session, cols, estimate, window, cx),
+                Ok(cols) => t.finish_init(session, cols, estimate, desc, window, cx),
                 Err(e) => {
                     t.phase = Phase::Failed(crate::grid::error_text(&e).into());
                     cx.notify();
@@ -149,6 +171,7 @@ impl DataTab {
         session: SessionHandle,
         cols: Vec<saveslot_core::TableColumn>,
         estimate: Option<i64>,
+        desc: Option<saveslot_core::TableDescription>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -175,8 +198,13 @@ impl DataTab {
             c.register_data_session(self.tab_id, session.clone(), cx)
         });
         self.session = Some(session.clone());
-        let delegate =
+        let read_only_profile = self.conns.read(cx).profile.read_only || session.info().read_only;
+        let mut delegate =
             PagedTableDelegate::new(self.object.clone(), cols, estimate, session, rt, widths);
+        if let Some(d) = desc {
+            self.conns.update(cx, |c, cx| c.record_row_identity(&d, cx));
+            delegate.set_description(std::sync::Arc::new(d), read_only_profile);
+        }
         let state = cx.new(|cx| TableState::new(delegate, window, cx).cell_selectable(true));
         self._subs
             .push(cx.subscribe_in(&state, window, Self::on_table_event));
@@ -239,7 +267,7 @@ impl DataTab {
                     cx.notify();
                 });
             }
-            TableEvent::DoubleClickedCell(..) => self.inspect(window, cx),
+            TableEvent::DoubleClickedCell(..) => self.edit_cell(window, cx),
             TableEvent::ColumnWidthsChanged(widths) => {
                 let map = table.update(cx, |t, _| {
                     t.delegate_mut().remember_widths(widths);
@@ -257,9 +285,13 @@ impl DataTab {
 
     // ---- filter ------------------------------------------------------------------------------
 
-    pub fn apply_filter(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn apply_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.filter.read(cx).value().to_string();
-        self.set_filter(text, cx);
+        self.guard_pending(
+            window,
+            cx,
+            std::rc::Rc::new(move |t, _, cx| t.set_filter(text.clone(), cx)),
+        );
     }
 
     pub fn set_filter(&mut self, text: String, cx: &mut Context<Self>) {
@@ -502,9 +534,54 @@ impl Render for DataTab {
             .on_action(cx.listener(|this, _: &ToggleHiddenColumns, _, cx| this.toggle_hidden(cx)))
             .on_action(cx.listener(|this, _: &CountExact, _, cx| this.count_exact(cx)))
             .on_action(cx.listener(|this, _: &CancelLoad, _, cx| this.cancel_load(cx)))
-            .on_action(cx.listener(|this, _: &Refresh, _, cx| {
-                if let Some(t) = this.table().cloned() {
-                    t.update(cx, |t, cx| t.delegate_mut().refresh(cx));
+            .on_action(cx.listener(|this, _: &Refresh, window, cx| {
+                this.guard_pending(
+                    window,
+                    cx,
+                    std::rc::Rc::new(|t, _, cx| {
+                        if let Some(tb) = t.table().cloned() {
+                            tb.update(cx, |tb, tcx| tb.delegate_mut().refresh(tcx));
+                        }
+                    }),
+                );
+            }))
+            .on_action(cx.listener(|this, _: &EditCell, w, cx| this.edit_cell(w, cx)))
+            .on_action(cx.listener(|this, _: &SetNull, w, cx| this.set_null(w, cx)))
+            .on_action(cx.listener(|this, _: &SetDefault, w, cx| this.set_default(w, cx)))
+            .on_action(cx.listener(|this, _: &RevertCell, _, cx| this.revert_cell(cx)))
+            .on_action(cx.listener(|this, _: &RevertRow, _, cx| this.revert_row(cx)))
+            .on_action(cx.listener(|this, _: &DeleteRow, w, cx| this.delete_row(w, cx)))
+            .on_action(cx.listener(|this, _: &InsertRow, w, cx| this.insert_row(w, cx)))
+            .on_action(cx.listener(|this, _: &ApplyChanges, w, cx| this.review(w, cx)))
+            .on_action(cx.listener(|this, _: &ToggleBool, w, cx| this.toggle_bool(w, cx)))
+            .on_action(cx.listener(|this, _: &CancelCellEdit, w, cx| this.cancel_cell_edit(w, cx)))
+            .on_action(
+                cx.listener(|this, _: &CommitCellEdit, w, cx| this.commit_cell_edit(None, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &CommitAndNext, w, cx| this.commit_cell_edit(Some(1), w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &CommitAndPrevious, w, cx| {
+                this.commit_cell_edit(Some(-1), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DiscardChanges, w, cx| {
+                this.guard_pending(w, cx, std::rc::Rc::new(|_, _, _| {}));
+            }))
+            .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, w, cx| {
+                let k = &ev.keystroke;
+                if k.modifiers.control
+                    || k.modifiers.alt
+                    || k.modifiers.platform
+                    || this.filter.read(cx).focus_handle(cx).is_focused(w)
+                {
+                    return;
+                }
+                if let Some(ch) = k
+                    .key_char
+                    .as_deref()
+                    .filter(|c| c.chars().count() == 1 && !c.chars().all(char::is_whitespace))
+                {
+                    this.type_to_edit(ch, w, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ExtendUp, _, cx| this.extend((-1, 0), cx)))
@@ -608,6 +685,80 @@ impl Render for DataTab {
         }
         if let Some(e) = error {
             bar = bar.child(Label::new(e).text_color(danger).text_size(px(12.)));
+        }
+        // Editing toolbar, or the reason the grid is read-only.
+        let (pending, reason, edit_error) = {
+            let d = table.read(cx).delegate();
+            (
+                d.pending_count(),
+                d.read_only_reason(),
+                d.edit.errors.values().next().cloned(),
+            )
+        };
+        match reason {
+            Some(why) => {
+                bar = bar.child(
+                    h_flex()
+                        .gap_1()
+                        .child(Icon::new(IconName::Lock).size_3().text_color(muted))
+                        .child(
+                            Label::new(format!("Read-only: {why}"))
+                                .text_color(muted)
+                                .text_size(px(12.)),
+                        ),
+                );
+            }
+            None => {
+                let mut tb = h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("add-row")
+                            .small()
+                            .icon(IconName::Plus)
+                            .label("Row")
+                            .on_click(cx.listener(|this, _, w, cx| this.insert_row(w, cx))),
+                    )
+                    .child(
+                        Button::new("del-row")
+                            .small()
+                            .ghost()
+                            .icon(IconName::Trash)
+                            .label("Delete row")
+                            .on_click(cx.listener(|this, _, w, cx| this.delete_row(w, cx))),
+                    )
+                    .child(div().flex_1());
+                if pending > 0 {
+                    tb = tb
+                        .child(
+                            Label::new(format!(
+                                "{pending} pending change{}",
+                                if pending == 1 { "" } else { "s" }
+                            ))
+                            .text_color(cx.theme().warning),
+                        )
+                        .child(
+                            Button::new("review")
+                                .small()
+                                .primary()
+                                .label("Review & apply")
+                                .disabled(self.applying)
+                                .on_click(cx.listener(|this, _, w, cx| this.review(w, cx))),
+                        )
+                        .child(Button::new("discard").small().label("Discard").on_click(
+                            cx.listener(|this, _, w, cx| {
+                                this.guard_pending(w, cx, std::rc::Rc::new(|_, _, _| {}));
+                            }),
+                        ));
+                }
+                bar = bar.child(tb);
+            }
+        }
+        if let Some(e) = edit_error {
+            bar = bar.child(
+                Label::new(format!("Last apply failed: {e}"))
+                    .text_color(danger)
+                    .text_size(px(12.)),
+            );
         }
 
         let showing = status.showing.clone().map(format_range);

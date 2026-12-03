@@ -126,7 +126,7 @@ impl TableDelegate for ResultSetDelegate {
     ) -> impl IntoElement {
         let src = self.order.get(row_ix).copied().unwrap_or(row_ix);
         match self.cells.get(src).and_then(|r| r.get(col_ix)) {
-            Some(c) => render_cell(c, EditState::Normal, false, cx),
+            Some(c) => render_cell(c, &EditState::Normal, false, cx),
             None => div().into_any_element(),
         }
     }
