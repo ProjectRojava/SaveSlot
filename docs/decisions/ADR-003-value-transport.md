@@ -29,6 +29,11 @@
 - `tsrange` renders as `["2024-01-01 00:00:00","2024-02-01 00:00:00")`; CRDB has no `tsrange`, so fixtures differ (`dev/fixtures/crdb/`).
 - CRDB int array of 2-D input flattens differently (`{1,2}` vs PG `{{1,2},{3,4}}`) because CRDB arrays are 1-D.
 
+## Amendment (Phase 4)
+
+Point 2 above (cursor + `FETCH`) is superseded for the **SQL editor** by a `LIMIT n+1` subselect: CockroachDB cursors are eager and not cancellable. See [ADR-008](ADR-008-sql-editor.md).
+The table data viewer still pages with `LIMIT/OFFSET`.
+
 ## Open
 
 - S5 (TLS) was closed in Phase 1, see ADR-005.

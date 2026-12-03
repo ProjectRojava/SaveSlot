@@ -5,6 +5,7 @@ use gpui_kit::{App, KeyBinding};
 use crate::actions::*;
 
 pub const CTX_WORKSPACE: &str = "Workspace";
+pub const CTX_SQL_EDITOR: &str = "SqlEditor";
 pub const CTX_DATA_GRID: &str = "DataGrid";
 pub const CTX_DATA_FILTER: &str = "DataFilter";
 pub const CTX_SIDEBAR: &str = "Sidebar";
@@ -50,6 +51,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-left", ExtendLeft, Some(CTX_DATA_GRID)),
         KeyBinding::new("shift-right", ExtendRight, Some(CTX_DATA_GRID)),
         KeyBinding::new("escape", RevertFilter, Some(CTX_DATA_FILTER)),
+        KeyBinding::new(m!("t"), NewQueryTab, Some(CTX_WORKSPACE)),
+        KeyBinding::new(m!("enter"), RunStatement, Some(CTX_SQL_EDITOR)),
+        KeyBinding::new(m!("shift-enter"), RunAll, Some(CTX_SQL_EDITOR)),
+        KeyBinding::new("escape", CancelQuery, Some(CTX_SQL_EDITOR)),
+        KeyBinding::new(m!("h"), ToggleHistory, Some(CTX_SQL_EDITOR)),
         KeyBinding::new("up", SidebarUp, Some(CTX_SIDEBAR)),
         KeyBinding::new("down", SidebarDown, Some(CTX_SIDEBAR)),
         KeyBinding::new("left", SidebarLeft, Some(CTX_SIDEBAR)),

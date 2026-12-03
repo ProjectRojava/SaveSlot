@@ -32,6 +32,7 @@ pub(crate) fn setup(cx: &mut TestAppContext) -> Store {
             secrets: Arc::new(MemorySecretStore::new()),
             keychain_persistent: false,
             session_secrets: Arc::new(MemorySecretStore::new()),
+            history: Arc::new(store.history(1000)),
         });
     });
     store
@@ -605,12 +606,16 @@ fn opening_the_same_relation_twice_focuses_the_existing_tab(cx: &mut TestAppCont
         "no duplicate tab; the existing one is focused"
     );
     // Tab state survives switching (same entity), sub-view was updated.
-    let sub = c.ws.read_with(cx, |w, cx| w.tabs[0].view.read(cx).sub);
+    let sub =
+        c.ws.read_with(cx, |w, cx| w.tabs[0].table_view().unwrap().read(cx).sub);
     assert_eq!(sub, SubView::Structure);
     // Reorder, close.
     c.ws.update(cx, |w, cx| w.move_active_tab(1, cx));
     assert_eq!(
-        c.ws.read_with(cx, |w, _| (w.tabs[1].object.name.clone(), w.active)),
+        c.ws.read_with(cx, |w, _| (
+            w.tabs[1].object().unwrap().name.clone(),
+            w.active
+        )),
         ("types_demo".to_owned(), Some(1))
     );
     c.ws.update(cx, |w, cx| w.close_active_tab(cx));

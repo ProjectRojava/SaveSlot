@@ -5,7 +5,9 @@ use std::sync::Arc;
 use gpui_kit::Global;
 use saveslot_core::{ConnectionProfile, Secret};
 use saveslot_pg::{DriverRuntime, SessionHandle};
-use saveslot_store::{AppStateFile, MemorySecretStore, SecretStore, Store, WindowState};
+use saveslot_store::{
+    AppStateFile, HistoryStore, MemorySecretStore, SecretStore, Store, WindowState,
+};
 use uuid::Uuid;
 
 /// Settings placeholder; real settings arrive in later phases.
@@ -29,6 +31,8 @@ pub struct AppState {
     pub keychain_persistent: bool,
     /// Passwords entered at the prompt, remembered until quit.
     pub session_secrets: Arc<MemorySecretStore>,
+    /// Query history (`history.jsonl`).
+    pub history: Arc<HistoryStore>,
 }
 
 impl Global for AppState {}

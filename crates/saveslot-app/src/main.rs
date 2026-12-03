@@ -15,6 +15,9 @@ mod keymap;
 mod logging;
 mod notify;
 mod profile_connections;
+mod query_tab;
+#[cfg(test)]
+mod query_ui_tests;
 mod sidebar;
 mod state;
 mod tabs;
@@ -68,6 +71,7 @@ fn main() {
             secrets: Arc::from(secrets),
             keychain_persistent,
             session_secrets: Arc::new(saveslot_store::MemorySecretStore::new()),
+            history: Arc::new(store.history(saveslot_store::DEFAULT_MAX_ENTRIES)),
         });
         keymap::bind_keys(cx);
 

@@ -4,10 +4,12 @@ use std::fs;
 
 mod connections;
 mod fsutil;
+mod history;
 mod secrets;
 
 pub use connections::{CONNECTIONS_VERSION, LoadedConnections};
 pub use fsutil::atomic_write;
+pub use history::{DEFAULT_MAX_ENTRIES, HistoryEntry, HistoryStore, MAX_SQL_CHARS};
 pub use secrets::{
     KeyringSecretStore, MemorySecretStore, SecretError, SecretStore, open_secret_store,
 };
@@ -67,6 +69,9 @@ pub struct AppStateFile {
     #[serde(default)]
     pub column_widths: std::collections::BTreeMap<String, std::collections::BTreeMap<String, f32>>,
     /// Last 10 filters per table.
+    /// Fraction of the query tab height given to the editor.
+    #[serde(default)]
+    pub query_split: Option<f32>,
     #[serde(default)]
     pub recent_filters: std::collections::BTreeMap<String, Vec<String>>,
 }
@@ -194,6 +199,7 @@ mod tests {
             sidebar_width: Some(300.0),
             column_widths: Default::default(),
             recent_filters: Default::default(),
+            query_split: None,
         };
         s.save_state(&st).unwrap();
         assert_eq!(s.load_state(), st);

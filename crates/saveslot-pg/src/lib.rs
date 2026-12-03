@@ -3,6 +3,7 @@
 
 mod classify;
 pub mod dialect;
+mod exec;
 mod introspect;
 mod runtime;
 mod session;
