@@ -58,3 +58,31 @@ A corrupt `connections.toml` is renamed `connections.toml.corrupt-<timestamp>` a
 | Authentication failed | Wrong user/password. Insecure CockroachDB clusters take no password |
 | Database not found | Wrong database name |
 | Too many connections / Server is shutting down | Server limits or restart |
+
+## Password sources
+
+Under **Password from** you can choose where the password comes from instead of the keychain:
+
+- **Ask every time**: a prompt at every connect; nothing is remembered.
+- **Ask once per run**: asked once, remembered in memory until SaveSlot quits.
+- **~/.pgpass**: the standard PostgreSQL password file (`PGPASSFILE` is honoured; `pgpass.conf` under `%APPDATA%\postgresql` on Windows). On Linux and macOS the file must not be readable by other users (`chmod 0600`), as with `psql`.
+- **Environment variable**: the value of a variable you name.
+- **Command**: a program that prints the password, for example `op read "op://Private/prod-db/password"`. It runs without a shell, must finish within 10 seconds and print one line. The command line is saved; **its output is never saved or logged**, and error messages never include it.
+
+### Cloud IAM authentication
+
+SaveSlot has no built-in AWS RDS, Google Cloud SQL or Azure token support in v0.1. You can still use IAM login: choose **Command** and let the provider's CLI print the short-lived token, for example
+
+```
+aws rds generate-db-auth-token --hostname mydb.abc123.eu-west-1.rds.amazonaws.com --port 5432 --username app_user --region eu-west-1
+```
+
+Set TLS to `verify-full` (RDS requires TLS for IAM login). The token is valid for about 15 minutes. SaveSlot runs the command once, when you connect, and reuses its output for the extra connections it opens (new tabs, reconnects). After the token has expired those are refused: disconnect and connect again to get a fresh one. Refreshing tokens automatically is not in v0.1.
+
+## Connecting through a proxy
+
+Under **Route** choose *SOCKS5 proxy* or *HTTP proxy (CONNECT)* and enter `host:port` (and optionally a user and password; the password is kept in the keychain). The database host is given to the proxy by name, so the proxy resolves it. TLS runs inside the tunnel, and **Cancel** works through the proxy too. SSH tunnels are not available yet.
+
+## Session options
+
+The **Session** section sets, for every connection opened from the profile: statement, lock and idle-in-transaction timeouts (seconds; 0 turns one off), a suffix for `application_name`, extra settings (`name = value`, one per line), a **startup script** and a keep-alive interval. A startup script that fails stops the connection and says which line of the script failed. Values here override the global statement timeout from Settings.

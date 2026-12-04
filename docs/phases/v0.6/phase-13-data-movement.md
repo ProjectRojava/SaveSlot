@@ -6,7 +6,7 @@
 | **Depends on** | Phase 12 (typed values, extractor trait), Phase 9 (task system) |
 | **Unblocks** | Phase 14 |
 | **Size** | L |
-| **Roadmap refs** | [§6.6 Background tasks](../roadmap-v1.md#66-background-task-system), [§7.10 IO](../roadmap-v1.md#710-import-export-and-data-movement-io), [§8 Security](../roadmap-v1.md#8-security-privacy-and-safety) |
+| **Roadmap refs** | [§6.6 Background tasks](../../roadmap-v1.md#66-background-task-system), [§7.10 IO](../../roadmap-v1.md#710-import-export-and-data-movement-io), [§8 Security](../../roadmap-v1.md#8-security-privacy-and-safety) |
 | **Feature IDs** | IO-1–IO-7; GR-16; NAV-4; RUN-7; SC-12 |
 
 ## Goal

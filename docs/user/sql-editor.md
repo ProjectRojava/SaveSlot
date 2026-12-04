@@ -7,4 +7,7 @@ Open a query tab with Ctrl/Cmd+T (or *SELECT * in new query tab* from the sideba
 - **Results:** each statement gets its own result (rows, affected count or error). Results are capped; a "truncated" footer says when. Errors show the message, SQLSTATE and the position in the editor.
 - **History:** Ctrl/Cmd+H toggles the history list; see [Query history](query-history.md).
 - Statements are split with SaveSlot's own lexer, so `;` inside strings, comments and `$$` bodies does not end a statement.
+- **Transactions:** each console has a mode (Auto-commit, Manual, Smart), an isolation level and savepoints; see [Transactions](transactions.md).
+- **History:** filter by result (any / succeeded / failed / cancelled) and by connection; search matches any part of the SQL. History is kept in `saveslot.db` and trimmed by count and (optionally) age.
+- **Your consoles come back:** the text and cursor of every console are saved as you type. After a crash, a kill or a normal quit, opening the same connection reopens them. Closing a console yourself discards its saved text.
 - After DDL (`CREATE`, `ALTER`, `DROP`) the sidebar schema is refreshed.

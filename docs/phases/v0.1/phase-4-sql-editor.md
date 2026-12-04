@@ -6,7 +6,7 @@
 | **Unblocks** | Phase 7 |
 | **Can run in parallel with** | Phase 3, Phase 5 |
 | **Size** | M (GPUI Kit's `Editor` provides highlighting, line numbers, search, and decorations) |
-| **Design refs** | [§6.4 Session topology](../design.md#64-session-topology), [§8 SQL execution](../design.md#8-sql-execution) |
+| **Design refs** | [§6.4 Session topology](../../design.md#64-session-topology), [§8 SQL execution](../../design.md#8-sql-execution) |
 
 ## Goal
 

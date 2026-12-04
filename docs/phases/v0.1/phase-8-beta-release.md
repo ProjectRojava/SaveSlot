@@ -5,7 +5,7 @@
 | **Depends on** | Phases 0–7 |
 | **Unblocks** | Public beta, feedback loop toward v0.1.0 |
 | **Size** | M |
-| **Design refs** | [§4.1 Supported versions](../design.md#41-supported-versions), [§15 Testing](../design.md#15-testing-strategy), [§16 Packaging](../design.md#16-packaging-and-release) |
+| **Design refs** | [§4.1 Supported versions](../../design.md#41-supported-versions), [§15 Testing](../../design.md#15-testing-strategy), [§16 Packaging](../../design.md#16-packaging-and-release) |
 
 ## Goal
 

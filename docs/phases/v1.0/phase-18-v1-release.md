@@ -6,7 +6,7 @@
 | **Depends on** | Phases 9–17 |
 | **Unblocks** | — |
 | **Size** | M |
-| **Roadmap refs** | [§9 Performance budgets](../roadmap-v1.md#9-performance-budgets-for-v10), [§10 Quality](../roadmap-v1.md#10-quality-and-testing-strategy), [§11 Release engineering](../roadmap-v1.md#11-release-engineering-and-distribution), [§12 Milestones](../roadmap-v1.md#12-milestones) |
+| **Roadmap refs** | [§9 Performance budgets](../../roadmap-v1.md#9-performance-budgets-for-v10), [§10 Quality](../../roadmap-v1.md#10-quality-and-testing-strategy), [§11 Release engineering](../../roadmap-v1.md#11-release-engineering-and-distribution), [§12 Milestones](../../roadmap-v1.md#12-milestones) |
 | **Feature IDs** | None new (feature freeze) |
 
 ## Goal

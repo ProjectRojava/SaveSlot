@@ -6,7 +6,7 @@
 | **Depends on** | Phase 8 (v0.1.0-beta released) |
 | **Unblocks** | Phase 10 |
 | **Size** | L |
-| **Roadmap refs** | [§6.6 Background tasks](../roadmap-v1.md#66-background-task-system), [§6.7 Local storage](../roadmap-v1.md#67-local-storage), [§6.8 Networking](../roadmap-v1.md#68-networking), [§6.9 UI shell](../roadmap-v1.md#69-ui-shell-from-workspace-to-ide), [§7.1 CN](../roadmap-v1.md#71-connectivity-and-data-sources-cn), [§7.2 TX](../roadmap-v1.md#72-sessions-and-transactions-tx) |
+| **Roadmap refs** | [§6.6 Background tasks](../../roadmap-v1.md#66-background-task-system), [§6.7 Local storage](../../roadmap-v1.md#67-local-storage), [§6.8 Networking](../../roadmap-v1.md#68-networking), [§6.9 UI shell](../../roadmap-v1.md#69-ui-shell-from-workspace-to-ide), [§7.1 CN](../../roadmap-v1.md#71-connectivity-and-data-sources-cn), [§7.2 TX](../../roadmap-v1.md#72-sessions-and-transactions-tx) |
 | **Feature IDs** | CN-1, CN-3–CN-12; TX-1–TX-6; RUN-6, RUN-8; WS-7; CU-1, CU-4 |
 
 ## Goal

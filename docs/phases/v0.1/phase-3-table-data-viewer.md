@@ -6,7 +6,7 @@
 | **Unblocks** | Phase 6 (editing), Phase 7 (export) |
 | **Can run in parallel with** | Phase 4, Phase 5 |
 | **Size** | L. It was XL with a hand-built grid; GPUI Kit's `DataTable` removes most of that work. It goes back to XL if spike S6 forced a custom grid |
-| **Design refs** | [§7.2 Value representation](../design.md#72-value-representation-text-protocol-first), [§9 Table data viewer](../design.md#9-table-data-viewer), [§9.3 Grid](../design.md#93-grid-gpui-kit-datatable--saveslot-delegates), [§14 Performance](../design.md#14-performance-targets-beta) |
+| **Design refs** | [§7.2 Value representation](../../design.md#72-value-representation-text-protocol-first), [§9 Table data viewer](../../design.md#9-table-data-viewer), [§9.3 Grid](../../design.md#93-grid-gpui-kit-datatable--saveslot-delegates), [§14 Performance](../../design.md#14-performance-targets-beta) |
 
 ## Goal
 

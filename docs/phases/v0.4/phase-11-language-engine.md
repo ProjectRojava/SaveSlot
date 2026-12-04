@@ -6,7 +6,7 @@
 | **Depends on** | Phase 10 (object model, capabilities) |
 | **Unblocks** | Phase 12, Phase 14, Phase 15; Phase 16 (MySQL/MariaDB) |
 | **Size** | XL |
-| **Roadmap refs** | [§6.5 Language engine](../roadmap-v1.md#65-sql-language-engine), [§7.5 ED](../roadmap-v1.md#75-sql-editor-and-language-intelligence-ed), [§7.6 RUN](../roadmap-v1.md#76-query-execution-and-results-run), [§8 Safety](../roadmap-v1.md#8-security-privacy-and-safety) |
+| **Roadmap refs** | [§6.5 Language engine](../../roadmap-v1.md#65-sql-language-engine), [§7.5 ED](../../roadmap-v1.md#75-sql-editor-and-language-intelligence-ed), [§7.6 RUN](../../roadmap-v1.md#76-query-execution-and-results-run), [§8 Safety](../../roadmap-v1.md#8-security-privacy-and-safety) |
 | **Feature IDs** | ED-1–ED-8, ED-14–ED-16, ED-18; NAV-2; RUN-1–RUN-3; CN-17 |
 
 ## Goal

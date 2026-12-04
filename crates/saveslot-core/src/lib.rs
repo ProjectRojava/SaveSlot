@@ -11,11 +11,14 @@ pub mod export;
 pub mod model;
 pub mod page;
 pub mod paging;
+pub mod pgpass;
 pub mod profile;
 pub mod report;
 pub mod schema;
 pub mod secret;
+pub mod session_options;
 pub mod sql;
+pub mod tx_mode;
 
 pub use copy::*;
 pub use describe::*;
@@ -27,7 +30,12 @@ pub use export::*;
 pub use model::*;
 pub use page::*;
 pub use paging::*;
+pub use pgpass::{PgPassEntry, find_password, parse_pgpass};
 pub use profile::*;
 pub use report::{ISSUES_URL, bug_report_url};
 pub use schema::*;
 pub use secret::Secret;
+pub use session_options::{SessionOptions, SetOption, format_extra_sets, parse_extra_sets};
+pub use tx_mode::{
+    Isolation, Savepoints, StatementClass, TxMode, begin_before, classify_statement,
+};

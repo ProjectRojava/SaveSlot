@@ -1,0 +1,153 @@
+//! Console drafts: the text of every open console, saved while you type so a crash, a power cut or a
+//! kill does not lose it. Rows live in `saveslot.db`; a console's row is removed when the user closes it.
+
+use std::sync::Arc;
+
+use rusqlite::params;
+
+use crate::{LocalDb, StoreError};
+
+/// Texts above this size are not saved (a pasted data dump is not a draft worth restoring).
+pub const MAX_DRAFT_CHARS: usize = 2_000_000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Draft {
+    pub profile_id: String,
+    /// Identifies the console within its profile; stable while it stays open.
+    pub slot: i64,
+    pub database: String,
+    pub title: String,
+    pub text: String,
+    /// Cursor position as a byte offset into `text`.
+    pub caret: usize,
+}
+
+#[derive(Clone)]
+pub struct DraftStore {
+    db: Arc<LocalDb>,
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+impl DraftStore {
+    pub fn new(db: Arc<LocalDb>) -> Self {
+        Self { db }
+    }
+
+    /// Insert or replace a console's draft. Over-long texts are skipped (and any older draft removed).
+    pub fn save(&self, d: &Draft) -> Result<(), StoreError> {
+        if d.text.chars().count() > MAX_DRAFT_CHARS {
+            return self.delete(&d.profile_id, d.slot);
+        }
+        self.db.with(|c| {
+            c.execute(
+                "INSERT INTO console_drafts(profile_id, slot, database, title, text, caret, updated)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(profile_id, slot) DO UPDATE SET
+                    database = excluded.database, title = excluded.title, text = excluded.text,
+                    caret = excluded.caret, updated = excluded.updated",
+                params![d.profile_id, d.slot, d.database, d.title, d.text, d.caret as i64, now()],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn delete(&self, profile_id: &str, slot: i64) -> Result<(), StoreError> {
+        self.db.with(|c| {
+            c.execute(
+                "DELETE FROM console_drafts WHERE profile_id = ?1 AND slot = ?2",
+                params![profile_id, slot],
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// The profile's drafts, in the order the consoles were opened.
+    pub fn load(&self, profile_id: &str) -> Vec<Draft> {
+        self.db
+            .with(|c| {
+                let mut st = c.prepare(
+                    "SELECT slot, database, title, text, caret FROM console_drafts WHERE profile_id = ?1 ORDER BY slot",
+                )?;
+                st.query_map([profile_id], |r| {
+                    Ok(Draft {
+                        profile_id: profile_id.to_owned(),
+                        slot: r.get(0)?,
+                        database: r.get(1)?,
+                        title: r.get(2)?,
+                        text: r.get(3)?,
+                        caret: r.get::<_, i64>(4)? as usize,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, DraftStore) {
+        let d = tempfile::tempdir().unwrap();
+        let (db, _) = LocalDb::open(&d.path().join("saveslot.db"));
+        (d, DraftStore::new(Arc::new(db)))
+    }
+
+    fn draft(profile: &str, slot: i64, text: &str) -> Draft {
+        Draft {
+            profile_id: profile.into(),
+            slot,
+            database: "app".into(),
+            title: format!("Query {slot}"),
+            text: text.into(),
+            caret: text.len().min(3),
+        }
+    }
+
+    #[test]
+    fn drafts_are_saved_replaced_and_listed_per_profile_in_order() {
+        let (d, s) = store();
+        s.save(&draft("p1", 2, "select 2")).unwrap();
+        s.save(&draft("p1", 1, "select é表😀 1")).unwrap();
+        s.save(&draft("p2", 1, "other profile")).unwrap();
+        s.save(&draft("p1", 2, "select 2 -- edited")).unwrap();
+        let got = s.load("p1");
+        assert_eq!(got.iter().map(|d| d.slot).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(got[1].text, "select 2 -- edited");
+        assert_eq!(got[0].text, "select é表😀 1");
+        assert_eq!(s.load("p2").len(), 1);
+        assert!(s.load("nobody").is_empty());
+        // A restart sees them.
+        drop(s);
+        let (db, _) = LocalDb::open(&d.path().join("saveslot.db"));
+        assert_eq!(DraftStore::new(Arc::new(db)).load("p1").len(), 2);
+    }
+
+    #[test]
+    fn closing_a_console_removes_its_draft() {
+        let (_d, s) = store();
+        s.save(&draft("p", 1, "a")).unwrap();
+        s.save(&draft("p", 2, "b")).unwrap();
+        s.delete("p", 1).unwrap();
+        assert_eq!(s.load("p").iter().map(|d| d.slot).collect::<Vec<_>>(), [2]);
+        s.delete("p", 99).unwrap();
+    }
+
+    #[test]
+    fn huge_texts_are_not_kept() {
+        let (_d, s) = store();
+        s.save(&draft("p", 1, "small")).unwrap();
+        s.save(&draft("p", 1, &"x".repeat(MAX_DRAFT_CHARS + 1)))
+            .unwrap();
+        assert!(
+            s.load("p").is_empty(),
+            "the old draft is dropped rather than left stale"
+        );
+    }
+}

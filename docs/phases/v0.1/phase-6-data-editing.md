@@ -5,7 +5,7 @@
 | **Depends on** | Phase 3 (grid, paging), Phase 5 (`TableDescription`, `RowIdentity`) |
 | **Unblocks** | Phase 8 |
 | **Size** | L |
-| **Design refs** | [§7.2 Text values](../design.md#72-value-representation-text-protocol-first), [§7.4 Quoting](../design.md#74-identifier-quoting), [§10 Data editing](../design.md#10-data-editing) |
+| **Design refs** | [§7.2 Text values](../../design.md#72-value-representation-text-protocol-first), [§7.4 Quoting](../../design.md#74-identifier-quoting), [§10 Data editing](../../design.md#10-data-editing) |
 
 ## Goal
 

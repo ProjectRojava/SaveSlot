@@ -73,6 +73,8 @@ impl AppView {
         let Some(ws) = self.workspace.clone() else {
             return true;
         };
+        // Whatever the user answers below, the consoles' text is kept for the next start.
+        ws.update(cx, |w, cx| w.save_drafts(cx));
         let running = crate::export::ExportTasks::global(cx).read(cx).running();
         if running > 0 {
             window.open_alert_dialog(cx, move |alert, _, _| {
@@ -188,8 +190,24 @@ impl AppView {
             },
         );
         self.workspace_subs = vec![s1, s2];
+        let restored = ws.read(cx).restored_consoles;
         self.workspace = Some(ws);
         self.screen = Screen::Workspace;
+        if restored > 0 {
+            notify(
+                window,
+                cx,
+                Notice::new(
+                    Severity::Info,
+                    "Consoles restored",
+                    format!(
+                        "{restored} console{} from your last session {} back, with the text you had typed.",
+                        if restored == 1 { "" } else { "s" },
+                        if restored == 1 { "is" } else { "are" }
+                    ),
+                ),
+            );
+        }
         cx.notify();
     }
 

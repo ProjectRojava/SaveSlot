@@ -6,7 +6,7 @@
 | **Depends on** | Phase 9 (local store, task system, shell) |
 | **Unblocks** | Phase 11, Phase 12 |
 | **Size** | XL |
-| **Roadmap refs** | [§6.2 Engines and capabilities](../roadmap-v1.md#62-multiple-engines-drivers-dialects-capabilities), [§6.4 Object model](../roadmap-v1.md#64-database-object-model-and-introspection), [§7.3 EX](../roadmap-v1.md#73-database-explorer-and-object-model-ex), [§7.4 NAV](../roadmap-v1.md#74-navigation-and-search-nav) |
+| **Roadmap refs** | [§6.2 Engines and capabilities](../../roadmap-v1.md#62-multiple-engines-drivers-dialects-capabilities), [§6.4 Object model](../../roadmap-v1.md#64-database-object-model-and-introspection), [§7.3 EX](../../roadmap-v1.md#73-database-explorer-and-object-model-ex), [§7.4 NAV](../../roadmap-v1.md#74-navigation-and-search-nav) |
 | **Feature IDs** | EX-1–EX-12; CN-13, CN-14; NAV-1 (objects, actions), NAV-5, NAV-7; TX-7 |
 
 ## Goal

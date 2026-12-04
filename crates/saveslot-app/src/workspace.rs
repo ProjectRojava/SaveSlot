@@ -10,14 +10,16 @@ use gpui_kit::component::{
     Disableable as _, Icon, IndexPath, ResizablePanelEvent, ResizableState, Sizable as _,
     WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex,
 };
+use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui_kit::{
     AnyView, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use saveslot_core::RelationRef;
+use saveslot_store::DraftStore;
 
 use crate::actions::*;
 use crate::connect::{flavor_name, tls_label};
@@ -48,6 +50,8 @@ pub struct WorkspaceTab {
     pub title: String,
     pub view: TabView,
     pub dirty: bool,
+    /// Console tabs only: the key of the draft saved for it (see `DraftStore`).
+    pub draft_slot: Option<i64>,
 }
 
 impl WorkspaceTab {
@@ -85,6 +89,13 @@ pub struct Workspace {
     db_names: Vec<String>,
     panel_state: Entity<ResizableState>,
     focus: FocusHandle,
+    drafts: DraftStore,
+    /// Hash of the text last written for each draft slot (unchanged consoles are not rewritten).
+    saved_drafts: HashMap<i64, u64>,
+    next_draft_slot: i64,
+    draft_task: Option<Task<()>>,
+    /// How many consoles the last start restored (shown once).
+    pub restored_consoles: usize,
     /// The window title last set (avoids touching the platform every frame).
     last_title: String,
     _subs: Vec<Subscription>,
@@ -197,11 +208,101 @@ impl Workspace {
             db_names: vec![primary],
             panel_state,
             focus,
+            drafts: DraftStore::new(cx.global::<AppState>().db.clone()),
+            saved_drafts: HashMap::new(),
+            next_draft_slot: 1,
+            draft_task: None,
+            restored_consoles: 0,
             last_title: String::new(),
             _subs: subs,
         };
         this.sync_database_list(window, cx);
+        this.restore_consoles(window, cx);
+        this.start_draft_saver(cx);
         this
+    }
+
+    fn profile_key(&self, cx: &gpui_kit::App) -> String {
+        self.conns.read(cx).profile.id.to_string()
+    }
+
+    /// Reopen the consoles (with their text and cursor) that were open when SaveSlot last ended,
+    /// whether it quit, crashed or was killed.
+    fn restore_consoles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let drafts = self.drafts.load(&self.profile_key(cx));
+        if drafts.is_empty() {
+            return;
+        }
+        for d in &drafts {
+            self.next_draft_slot = self.next_draft_slot.max(d.slot + 1);
+        }
+        for d in drafts {
+            self.open_console(
+                d.database.clone(),
+                Some(d.text.clone()),
+                Some(d.slot),
+                Some(d.title.clone()),
+                window,
+                cx,
+            );
+            if let Some(TabView::Query(q)) = self.tabs.last().map(|t| &t.view) {
+                q.update(cx, |q, cx| q.set_caret(d.caret, window, cx));
+            }
+            self.saved_drafts.insert(d.slot, hash_text(&d.text));
+            self.restored_consoles += 1;
+        }
+        // Start on the first restored console, not the last one opened.
+        self.active = Some(0);
+        cx.notify();
+    }
+
+    /// Write the text of every console that changed (every 2 s, and when SaveSlot quits). An empty
+    /// console has nothing to restore, so its draft is removed.
+    pub fn save_drafts(&mut self, cx: &mut Context<Self>) {
+        let profile = self.profile_key(cx);
+        for t in &self.tabs {
+            let (TabView::Query(q), Some(slot)) = (&t.view, t.draft_slot) else {
+                continue;
+            };
+            let (text, caret, database) = {
+                let q = q.read(cx);
+                let (text, caret) = q.draft_text(cx);
+                (text, caret, q.database.clone())
+            };
+            let h = hash_text(&text);
+            if self.saved_drafts.get(&slot) == Some(&h) {
+                continue;
+            }
+            let result = if text.trim().is_empty() {
+                self.drafts.delete(&profile, slot)
+            } else {
+                self.drafts.save(&saveslot_store::Draft {
+                    profile_id: profile.clone(),
+                    slot,
+                    database,
+                    title: t.title.clone(),
+                    text,
+                    caret,
+                })
+            };
+            match result {
+                Ok(()) => {
+                    self.saved_drafts.insert(slot, h);
+                }
+                Err(e) => tracing::warn!(error = %e, "could not save a console draft"),
+            }
+        }
+    }
+
+    fn start_draft_saver(&mut self, cx: &mut Context<Self>) {
+        self.draft_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                if this.update(cx, |w, cx| w.save_drafts(cx)).is_err() {
+                    break;
+                }
+            }
+        }));
     }
 
     fn remember_sidebar_width(&mut self, w: f32, cx: &mut Context<Self>) {
@@ -272,6 +373,7 @@ impl Workspace {
                 title: target.name.clone(),
                 view: TabView::Table(Box::new(target), view),
                 dirty: false,
+                draft_slot: None,
             });
             self.active = Some(self.tabs.len() - 1);
         }
@@ -286,10 +388,25 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let slot = self.next_draft_slot;
+        self.next_draft_slot += 1;
+        self.open_console(database, sql, Some(slot), None, window, cx);
+    }
+
+    /// Open a console tab. `title` is kept from a restored draft; otherwise it is numbered.
+    fn open_console(
+        &mut self,
+        database: String,
+        sql: Option<String>,
+        draft_slot: Option<i64>,
+        title: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         self.query_counter += 1;
-        let title = format!("Query {}", self.query_counter);
+        let title = title.unwrap_or_else(|| format!("Query {}", self.query_counter));
         let conns = self.conns.clone();
         let view = cx.new(|cx| QueryTab::new(conns, id, database, sql, window, cx));
         self._subs.push(
@@ -314,6 +431,7 @@ impl Workspace {
             title,
             view: TabView::Query(view),
             dirty: false,
+            draft_slot,
         });
         self.active = Some(self.tabs.len() - 1);
         cx.notify();
@@ -407,6 +525,11 @@ impl Workspace {
             return;
         }
         let closed = self.tabs.remove(ix);
+        // Closing a console on purpose discards its draft; quitting or crashing keeps it.
+        if let Some(slot) = closed.draft_slot {
+            let _ = self.drafts.delete(&self.profile_key(cx), slot);
+            self.saved_drafts.remove(&slot);
+        }
         // The tab's dedicated data session goes with it.
         self.conns
             .update(cx, |c, cx| c.close_data_session(closed.id, cx));
@@ -510,6 +633,7 @@ impl Workspace {
     }
 
     fn do_disconnect(&mut self, cx: &mut Context<Self>) {
+        self.save_drafts(cx);
         self.conns.update(cx, |c, _| c.close());
         cx.emit(WorkspaceEvent::Closed);
     }
@@ -801,4 +925,11 @@ fn relation_noun(t: &RelationRef) -> &'static str {
         saveslot_core::RelationKind::MaterializedView => "Materialized view",
         _ => "Relation",
     }
+}
+
+fn hash_text(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
 }

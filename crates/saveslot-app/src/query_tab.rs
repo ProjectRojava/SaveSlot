@@ -35,8 +35,8 @@ use saveslot_core::sql::{
     TokenKind, error_offset_in_document, is_ddl_keyword, split, statement_at, tokenize,
 };
 use saveslot_core::{
-    DbError, ExecOptions, ExecResult, ExportFormat, ExportOptions, Notice, ResultSet,
-    StatementOutcome, TxStatus, TypeClass, format_unix_utc,
+    DbError, ExecOptions, ExecResult, ExportFormat, ExportOptions, Isolation, Notice, ResultSet,
+    Savepoints, StatementOutcome, TxMode, TxStatus, TypeClass, format_unix_utc,
 };
 use saveslot_pg::SessionHandle;
 use saveslot_store::HistoryEntry;
@@ -150,11 +150,22 @@ pub struct QueryTab {
     run_task: Option<Task<()>>,
     tick_task: Option<Task<()>>,
     pub tx: TxStatus,
+    /// When SaveSlot opens a transaction for the user (TX-1).
+    pub tx_mode: TxMode,
+    pub isolation: Isolation,
+    /// Savepoints of the open transaction.
+    pub savepoints: Savepoints,
+    tx_opened: Option<Instant>,
+    tx_statements: usize,
+    tx_idle_warned: bool,
+    tx_tick: Option<Task<()>>,
     pub max_rows: usize,
     pub stop_on_error: bool,
     pub show_history: bool,
     history_query: Entity<InputState>,
     history_this_profile: bool,
+    /// `None` shows every outcome; otherwise `ok`, `error` or `cancelled`.
+    history_outcome: Option<&'static str>,
     history_scroll: UniformListScrollHandle,
     db_select: Entity<SelectState<Vec<String>>>,
     split_state: Entity<ResizableState>,
@@ -175,6 +186,7 @@ impl QueryTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let production = conns.read(cx).profile.color == saveslot_core::EnvTag::Prod;
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language("sql")
@@ -258,11 +270,19 @@ impl QueryTab {
             run_task: None,
             tick_task: None,
             tx: TxStatus::Idle,
+            tx_mode: TxMode::default_for(production),
+            isolation: Isolation::Default,
+            savepoints: Savepoints::default(),
+            tx_opened: None,
+            tx_statements: 0,
+            tx_idle_warned: false,
+            tx_tick: None,
             max_rows: cx.global::<AppState>().settings.user.data.max_result_rows,
             stop_on_error: true,
             show_history: false,
             history_query,
             history_this_profile: false,
+            history_outcome: None,
             history_scroll: UniformListScrollHandle::new(),
             db_select,
             split_state,
@@ -484,6 +504,28 @@ impl QueryTab {
                     max_rows: Some(max_rows),
                     statement_timeout: None,
                 };
+                // Manual and Smart consoles open the transaction for the user.
+                let plan = this
+                    .update(cx, |t, _| (t.tx_mode, t.isolation, t.tx.is_open()))
+                    .ok();
+                if let Some((mode, isolation, open)) = plan
+                    && let Some(begin) = saveslot_core::begin_before(
+                        mode,
+                        open,
+                        saveslot_core::classify_statement(&sql),
+                        isolation,
+                    )
+                {
+                    let r = session.execute(&begin, ExecOptions::default()).await;
+                    let ok = this
+                        .update_in(cx, |t, window, cx| {
+                            t.on_auto_begin(&begin, mode, r, window, cx)
+                        })
+                        .unwrap_or(false);
+                    if !ok {
+                        break;
+                    }
+                }
                 let res = session.execute(&sql, opts).await;
                 let keep_going = this
                     .update_in(cx, |t, window, cx| {
@@ -512,6 +554,109 @@ impl QueryTab {
         cx.notify();
     }
 
+    /// The `BEGIN` SaveSlot sent for the mode. Returns false when it failed (the script stops).
+    fn on_auto_begin(
+        &mut self,
+        begin: &str,
+        mode: TxMode,
+        res: Result<ExecResult, saveslot_core::CoreError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let failure = match res {
+            Ok(r) => {
+                self.tx = r.tx;
+                match r.outcome {
+                    StatementOutcome::Error(e) => Some(e.message),
+                    _ => None,
+                }
+            }
+            Err(e) => Some(error_text(&e)),
+        };
+        if let Some(why) = failure {
+            self.log(
+                true,
+                format!("Could not start the transaction ({begin}): {why}"),
+            );
+            return false;
+        }
+        self.note_tx_state(window, cx);
+        self.log(
+            false,
+            format!(
+                "{begin} sent ({} mode): this statement needs a transaction.",
+                mode.label()
+            ),
+        );
+        true
+    }
+
+    /// Keep the transaction clock, statement count and savepoints in step with the server's state.
+    fn note_tx_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tx.is_open() {
+            if self.tx_opened.is_none() {
+                self.tx_opened = Some(Instant::now());
+                self.tx_statements = 0;
+                self.tx_idle_warned = false;
+                self.start_tx_tick(window, cx);
+            }
+        } else {
+            self.tx_opened = None;
+            self.tx_statements = 0;
+            self.tx_idle_warned = false;
+            self.tx_tick = None;
+            self.savepoints.clear();
+        }
+    }
+
+    /// Repaint the "Tx open 12s" badge each second and warn once when the transaction sits idle.
+    fn start_tx_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tx_tick = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(1))
+                    .await;
+                let alive = this
+                    .update_in(cx, |t, window, cx| {
+                        let Some(opened) = t.tx_opened else {
+                            return false;
+                        };
+                        let limit = cx
+                            .global::<AppState>()
+                            .settings
+                            .user
+                            .connections
+                            .idle_transaction_warning_minutes;
+                        if limit > 0
+                            && t.run.is_none()
+                            && !t.tx_idle_warned
+                            && opened.elapsed() >= Duration::from_secs(limit * 60)
+                        {
+                            t.tx_idle_warned = true;
+                            notify(
+                                window,
+                                cx,
+                                UiNotice::new(
+                                    Severity::Warning,
+                                    "Transaction still open",
+                                    format!(
+                                        "“{}” has had a transaction open for {limit} minutes. It holds locks until you Commit or Roll back.",
+                                        t.database
+                                    ),
+                                ),
+                            );
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    break;
+                }
+            }
+        }));
+    }
+
     /// Handle one statement's result. Returns whether the script should continue.
     fn on_result(
         &mut self,
@@ -531,6 +676,19 @@ impl QueryTab {
             }
         };
         self.tx = res.tx;
+        if matches!(
+            res.outcome,
+            StatementOutcome::Rows(_) | StatementOutcome::Command { .. }
+        ) {
+            self.savepoints.observe(&sql);
+            if self.tx.is_open()
+                && saveslot_core::classify_statement(&sql)
+                    != saveslot_core::StatementClass::TxControl
+            {
+                self.tx_statements += 1;
+            }
+        }
+        self.note_tx_state(window, cx);
         let cancelling = self.run.as_ref().is_some_and(|r| r.cancelling);
         let ms = res.elapsed.as_millis() as u64;
         crate::perf::record("query_statement", res.elapsed);
@@ -651,6 +809,7 @@ impl QueryTab {
         if let Some(s) = &self.session {
             self.tx = s.tx_status();
         }
+        self.note_tx_state(window, cx);
         cx.notify();
     }
 
@@ -730,6 +889,97 @@ impl QueryTab {
         cx.notify();
     }
 
+    /// `SAVEPOINT sp_n` (auto-numbered) in the open transaction.
+    pub fn create_savepoint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tx.is_open() {
+            return;
+        }
+        let name = self.savepoints.suggest_name();
+        match Savepoints::create_sql(&name) {
+            Ok(sql) => self.run_statements(vec![(sql, 0)], window, cx),
+            Err(e) => self.log(true, e.to_string()),
+        }
+    }
+
+    /// `ROLLBACK TO SAVEPOINT name`.
+    pub fn rollback_to_savepoint(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match Savepoints::rollback_sql(name) {
+            Ok(sql) => self.run_statements(vec![(sql, 0)], window, cx),
+            Err(e) => self.log(true, e.to_string()),
+        }
+    }
+
+    pub fn cycle_tx_mode(&mut self, cx: &mut Context<Self>) {
+        let i = TxMode::ALL
+            .iter()
+            .position(|m| *m == self.tx_mode)
+            .unwrap_or(0);
+        self.tx_mode = TxMode::ALL[(i + 1) % TxMode::ALL.len()];
+        cx.notify();
+    }
+
+    /// Next isolation level the server offers; not while a transaction is open (it is fixed at `BEGIN`).
+    pub fn cycle_isolation(&mut self, cx: &mut Context<Self>) {
+        if self.tx.is_open() {
+            return;
+        }
+        let levels = Isolation::available(self.conns.read(cx).session.info().flavor);
+        let i = levels
+            .iter()
+            .position(|l| *l == self.isolation)
+            .unwrap_or(0);
+        self.isolation = levels[(i + 1) % levels.len()];
+        cx.notify();
+    }
+
+    /// The editor text and the cursor as a byte offset (for the console draft).
+    pub fn draft_text(&self, cx: &gpui_kit::App) -> (String, usize) {
+        let e = self.editor.read(cx);
+        let text = e.value().to_string();
+        let caret = e.text().position_to_offset(&e.cursor_position());
+        let caret = caret.min(text.len());
+        (text, caret)
+    }
+
+    pub fn set_caret(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |e, cx| {
+            let pos = e.text().offset_to_position(offset);
+            e.set_cursor_position(pos, window, cx);
+        });
+    }
+
+    #[cfg(test)]
+    pub fn tx_summary_for_test(&self) -> (Option<usize>, Vec<String>) {
+        (
+            self.tx_opened.map(|_| self.tx_statements),
+            self.savepoints.names().to_vec(),
+        )
+    }
+
+    #[cfg(test)]
+    pub fn first_cell_for_test(&self, cx: &gpui_kit::App) -> Option<String> {
+        match &self.results.first()?.body {
+            ResultBody::Rows { table, .. } => table.read(cx).delegate().raw(0, 0)?,
+            _ => None,
+        }
+    }
+
+    /// Pretend the transaction was opened `secs` ago.
+    #[cfg(test)]
+    pub fn backdate_tx_for_test(&mut self, secs: u64) {
+        self.tx_opened = Instant::now().checked_sub(Duration::from_secs(secs));
+    }
+
+    #[cfg(test)]
+    pub fn idle_warned_for_test(&self) -> bool {
+        self.tx_idle_warned
+    }
+
     pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.run_statements(vec![("COMMIT".into(), 0)], window, cx);
     }
@@ -783,6 +1033,9 @@ impl QueryTab {
         }
         self.conns.update(cx, |c, cx| c.close_data_session(tab, cx));
         self.tx = TxStatus::Idle;
+        self.tx_opened = None;
+        self.tx_tick = None;
+        self.savepoints.clear();
     }
 
     // ---- errors ----------------------------------------------------------------------------------
@@ -989,11 +1242,15 @@ impl QueryTab {
     pub fn history_entries(&self, cx: &gpui_kit::App) -> Vec<HistoryEntry> {
         let q = self.history_query.read(cx).value().to_string();
         let profile = self.conns.read(cx).profile.id.to_string();
-        cx.global::<AppState>().history.search(
-            &q,
-            self.history_this_profile.then_some(profile.as_str()),
-            300,
-        )
+        cx.global::<AppState>()
+            .history
+            .find(&saveslot_store::HistoryQuery {
+                text: q,
+                profile: self.history_this_profile.then_some(profile),
+                outcome: self.history_outcome.map(str::to_owned),
+                limit: 300,
+                ..Default::default()
+            })
     }
 
     fn insert_history(&mut self, sql: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1014,12 +1271,22 @@ impl Focusable for QueryTab {
     }
 }
 
-fn tx_badge(tx: TxStatus, cx: &gpui_kit::App) -> Option<gpui_kit::AnyElement> {
+fn tx_badge(
+    tx: TxStatus,
+    open_for: Option<String>,
+    cx: &gpui_kit::App,
+) -> Option<gpui_kit::AnyElement> {
     let t = cx.theme();
     let (text, color) = match tx {
         TxStatus::Idle => return None,
-        TxStatus::InTransaction => ("In transaction", t.warning),
-        TxStatus::Failed => ("Transaction failed, roll back required", t.danger),
+        TxStatus::InTransaction => (
+            open_for.unwrap_or_else(|| "In transaction".to_owned()),
+            t.warning,
+        ),
+        TxStatus::Failed => (
+            "Transaction failed, roll back required".to_owned(),
+            t.danger,
+        ),
     };
     Some(
         div()
@@ -1073,20 +1340,54 @@ impl Render for QueryTab {
                     .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
             );
         }
+        toolbar = toolbar
+            .child(
+                Button::new("tx-mode")
+                    .small()
+                    .ghost()
+                    .label(format!("Tx: {}", self.tx_mode.label()))
+                    .on_click(cx.listener(|this, _, _, cx| this.cycle_tx_mode(cx))),
+            )
+            .child(
+                Button::new("isolation")
+                    .small()
+                    .ghost()
+                    .label(self.isolation.label())
+                    .disabled(self.tx_open())
+                    .on_click(cx.listener(|this, _, _, cx| this.cycle_isolation(cx))),
+            );
         if self.tx_open() && running.is_none() {
-            toolbar = toolbar
-                .child(
-                    Button::new("commit")
-                        .small()
-                        .label("Commit")
-                        .on_click(cx.listener(|this, _, w, cx| this.commit(w, cx))),
-                )
-                .child(
-                    Button::new("rollback")
-                        .small()
-                        .label("Rollback")
-                        .on_click(cx.listener(|this, _, w, cx| this.rollback(w, cx))),
-                );
+            toolbar =
+                toolbar
+                    .child(
+                        Button::new("savepoint")
+                            .small()
+                            .ghost()
+                            .label("Savepoint")
+                            .on_click(cx.listener(|this, _, w, cx| this.create_savepoint(w, cx))),
+                    )
+                    .children(self.savepoints.names().iter().enumerate().map(|(i, name)| {
+                        let n = name.clone();
+                        Button::new(("rollback-to", i))
+                            .small()
+                            .ghost()
+                            .label(format!("↩ {name}"))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.rollback_to_savepoint(&n, w, cx)
+                            }))
+                    }))
+                    .child(
+                        Button::new("commit")
+                            .small()
+                            .label("Commit")
+                            .on_click(cx.listener(|this, _, w, cx| this.commit(w, cx))),
+                    )
+                    .child(
+                        Button::new("rollback")
+                            .small()
+                            .label("Rollback")
+                            .on_click(cx.listener(|this, _, w, cx| this.rollback(w, cx))),
+                    );
         }
         toolbar = toolbar
             .child(div().w(px(150.)).child(Select::new(&self.db_select)))
@@ -1117,7 +1418,15 @@ impl Render for QueryTab {
                     cx.notify();
                 })),
         );
-        if let Some(b) = tx_badge(self.tx, cx) {
+        let tx_text = self.tx_opened.map(|t| {
+            format!(
+                "Tx open {} · {} statement{}",
+                crate::export::human_duration(t.elapsed()),
+                self.tx_statements,
+                if self.tx_statements == 1 { "" } else { "s" }
+            )
+        });
+        if let Some(b) = tx_badge(self.tx, tx_text, cx) {
             toolbar = toolbar.child(b);
         }
         toolbar = toolbar.child(div().flex_1());
@@ -1497,6 +1806,26 @@ impl QueryTab {
                             .ghost()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.history_this_profile = !this.history_this_profile;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("hist-outcome")
+                            .small()
+                            .ghost()
+                            .label(match self.history_outcome {
+                                None => "Any result",
+                                Some("ok") => "Succeeded",
+                                Some("error") => "Failed",
+                                Some(_) => "Cancelled",
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.history_outcome = match this.history_outcome {
+                                    None => Some("ok"),
+                                    Some("ok") => Some("error"),
+                                    Some("error") => Some("cancelled"),
+                                    Some(_) => None,
+                                };
                                 cx.notify();
                             })),
                     ),

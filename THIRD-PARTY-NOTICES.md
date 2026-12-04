@@ -54,7 +54,7 @@ SOFTWARE.
 
 ## Rust crates
 
-The build graph (all platforms) contains 894 third-party crates; a single platform's binary links a subset. Each crate's own license text is in its source package; the license below is the SPDX expression it declares.
+The build graph (all platforms) contains 903 third-party crates; a single platform's binary links a subset. Each crate's own license text is in its source package; the license below is the SPDX expression it declares.
 
 | Crate | Version | License |
 |---|---|---|
@@ -146,7 +146,7 @@ The build graph (all platforms) contains 894 third-party crates; a single platfo
 | bytemuck_derive | 1.12.1 | Zlib OR Apache-2.0 OR MIT |
 | byteorder | 1.5.1 | Unlicense OR MIT |
 | byteorder-lite | 0.1.0 | Unlicense OR MIT |
-| bytes | 1.10.1 | MIT |
+| bytes | 1.12.2 | MIT |
 | c-enum | 0.2.3 | MIT OR Apache-2.0 |
 | calloop | 0.14.5 | MIT |
 | calloop-wayland-source | 0.4.1 | MIT |
@@ -199,7 +199,7 @@ The build graph (all platforms) contains 894 third-party crates; a single platfo
 | criterion-plot | 0.8.2 | Apache-2.0 OR MIT |
 | crossbeam-channel | 0.5.17 | MIT OR Apache-2.0 |
 | crossbeam-deque | 0.8.6 | MIT OR Apache-2.0 |
-| crossbeam-epoch | 0.9.18 | MIT OR Apache-2.0 |
+| crossbeam-epoch | 0.9.21 | MIT OR Apache-2.0 |
 | crossbeam-queue | 0.3.14 | MIT OR Apache-2.0 |
 | crossbeam-utils | 0.8.21 | MIT OR Apache-2.0 |
 | crunchy | 0.2.3 | MIT |
@@ -246,6 +246,8 @@ The build graph (all platforms) contains 894 third-party crates; a single platfo
 | event-listener-strategy | 0.5.4 | Apache-2.0 OR MIT |
 | exr | 1.74.3 | BSD-3-Clause |
 | fallible-iterator | 0.2.0 | MIT/Apache-2.0 |
+| fallible-iterator | 0.3.0 | MIT/Apache-2.0 |
+| fallible-streaming-iterator | 0.1.9 | MIT/Apache-2.0 |
 | fastrand | 2.3.0 | Apache-2.0 OR MIT |
 | fax | 0.2.7 | MIT |
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 |
@@ -267,7 +269,7 @@ The build graph (all platforms) contains 894 third-party crates; a single platfo
 | foreign-types | 0.5.0 | MIT/Apache-2.0 |
 | foreign-types-macros | 0.2.3 | MIT/Apache-2.0 |
 | foreign-types-shared | 0.3.1 | MIT/Apache-2.0 |
-| form_urlencoded | 1.2.2 | MIT OR Apache-2.0 |
+| form_urlencoded | 1.2.3 | MIT OR Apache-2.0 |
 | freetype-sys | 0.20.1 | MIT |
 | futf | 0.1.5 | MIT / Apache-2.0 |
 | futures | 0.3.34 | MIT OR Apache-2.0 |
@@ -341,6 +343,7 @@ The build graph (all platforms) contains 894 third-party crates; a single platfo
 | hashbrown | 0.14.5 | MIT OR Apache-2.0 |
 | hashbrown | 0.16.1 | MIT OR Apache-2.0 |
 | hashbrown | 0.17.2 | MIT OR Apache-2.0 |
+| hashlink | 0.12.2 | MIT OR Apache-2.0 |
 | heapless | 0.9.4 | MIT OR Apache-2.0 |
 | heck | 0.4.1 | MIT OR Apache-2.0 |
 | heck | 0.5.0 | MIT OR Apache-2.0 |
@@ -417,6 +420,7 @@ The build graph (all platforms) contains 894 third-party crates; a single platfo
 | libloading | 0.8.6 | ISC |
 | libm | 0.2.11 | MIT AND (MIT OR Apache-2.0) |
 | libredox | 0.1.25 | MIT |
+| libsqlite3-sys | 0.40.0 | MIT |
 | linebender_resource_handle | 0.1.1 | Apache-2.0 OR MIT |
 | link-section | 0.19.4 | Apache-2.0 OR MIT |
 | linktime-proc-macro | 0.2.3 | Apache-2.0 OR MIT |
@@ -441,6 +445,7 @@ The build graph (all platforms) contains 894 third-party crates; a single platfo
 | matchers | 0.2.0 | MIT |
 | maybe-rayon | 0.1.1 | MIT |
 | md-5 | 0.10.6 | MIT OR Apache-2.0 |
+| md-5 | 0.11.0 | MIT OR Apache-2.0 |
 | memchr | 2.7.4 | Unlicense OR MIT |
 | memmap2 | 0.9.5 | MIT OR Apache-2.0 |
 | memoffset | 0.9.1 | MIT |
@@ -528,7 +533,7 @@ The build graph (all platforms) contains 894 third-party crates; a single platfo
 | pathfinder_geometry | 0.5.1 | MIT/Apache-2.0 |
 | pathfinder_simd | 0.5.7 | MIT OR Apache-2.0 |
 | pbkdf2 | 0.12.2 | MIT OR Apache-2.0 |
-| percent-encoding | 2.3.1 | MIT OR Apache-2.0 |
+| percent-encoding | 2.3.2 | MIT OR Apache-2.0 |
 | perf-event-data | 0.1.8 | MIT OR Apache-2.0 |
 | perf-event-open-sys2 | 5.0.6 | MIT OR Apache-2.0 |
 | perf-event2 | 0.7.4 | MIT OR Apache-2.0 |
@@ -547,7 +552,7 @@ The build graph (all platforms) contains 894 third-party crates; a single platfo
 | pico-args | 0.5.0 | MIT |
 | pin-project | 1.1.10 | Apache-2.0 OR MIT |
 | pin-project-internal | 1.1.10 | Apache-2.0 OR MIT |
-| pin-project-lite | 0.2.16 | Apache-2.0 OR MIT |
+| pin-project-lite | 0.2.19 | Apache-2.0 OR MIT |
 | piper | 0.2.4 | MIT OR Apache-2.0 |
 | pkg-config | 0.3.32 | MIT OR Apache-2.0 |
 | plotters | 0.3.7 | MIT |
@@ -561,8 +566,8 @@ The build graph (all platforms) contains 894 third-party crates; a single platfo
 | portable-atomic | 1.15.0 | Apache-2.0 OR MIT |
 | portable-atomic-util | 0.2.8 | Apache-2.0 OR MIT |
 | postage | 0.5.0 | MIT |
-| postgres-protocol | 0.6.10 | MIT OR Apache-2.0 |
-| postgres-types | 0.2.12 | MIT OR Apache-2.0 |
+| postgres-protocol | 0.6.13 | MIT OR Apache-2.0 |
+| postgres-types | 0.2.15 | MIT OR Apache-2.0 |
 | potential_utf | 0.1.6 | Unicode-3.0 |
 | powerfmt | 0.2.1 | MIT OR Apache-2.0 |
 | ppv-lite86 | 0.2.21 | MIT OR Apache-2.0 |
@@ -620,6 +625,8 @@ The build graph (all platforms) contains 894 third-party crates; a single platfo
 | ropey | 2.0.0-beta.1 | MIT OR Apache-2.0 |
 | roxmltree | 0.20.0 | MIT OR Apache-2.0 |
 | roxmltree | 0.21.2 | MIT OR Apache-2.0 |
+| rsqlite-vfs | 0.2.0 | MIT |
+| rusqlite | 0.43.0 | MIT |
 | rust-embed | 8.14.0 | MIT |
 | rust-embed-impl | 8.14.0 | MIT |
 | rust-embed-utils | 8.14.0 | MIT |
@@ -689,6 +696,7 @@ The build graph (all platforms) contains 894 third-party crates; a single platfo
 | spin | 0.10.1 | MIT |
 | spin | 0.9.9 | MIT |
 | spirv | 0.4.0+sdk-1.4.341.0 | Apache-2.0 |
+| sqlite-wasm-rs | 0.6.3 | MIT |
 | stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 |
 | static_assertions | 1.1.0 | MIT OR Apache-2.0 |
 | str_indices | 0.4.4 | MIT OR Apache-2.0 |
@@ -737,7 +745,7 @@ The build graph (all platforms) contains 894 third-party crates; a single platfo
 | tinyvec_macros | 0.1.1 | MIT OR Apache-2.0 OR Zlib |
 | tokio | 1.54.1 | MIT |
 | tokio-macros | 2.7.2 | MIT |
-| tokio-postgres | 0.7.16 | MIT OR Apache-2.0 |
+| tokio-postgres | 0.7.19 | MIT OR Apache-2.0 |
 | tokio-rustls | 0.26.6 | MIT OR Apache-2.0 |
 | tokio-socks | 0.5.3 | MIT |
 | tokio-util | 0.7.20 | MIT |
@@ -781,7 +789,7 @@ The build graph (all platforms) contains 894 third-party crates; a single platfo
 | unicode-vo | 0.1.0 | MIT/Apache-2.0 |
 | unicode-width | 0.2.3 | MIT OR Apache-2.0 |
 | untrusted | 0.9.0 | ISC |
-| url | 2.5.4 | MIT OR Apache-2.0 |
+| url | 2.5.9 | MIT OR Apache-2.0 |
 | usvg | 0.49.0 | Apache-2.0 OR MIT |
 | utf-8 | 0.7.6 | MIT OR Apache-2.0 |
 | utf8_iter | 1.1.0 | Apache-2.0 OR MIT |
@@ -789,6 +797,7 @@ The build graph (all platforms) contains 894 third-party crates; a single platfo
 | uuid | 1.29.3 | Apache-2.0 OR MIT |
 | v_frame | 0.3.9 | BSD-2-Clause |
 | valuable | 0.1.1 | MIT |
+| vcpkg | 0.2.15 | MIT/Apache-2.0 |
 | version_check | 0.9.5 | MIT/Apache-2.0 |
 | vswhom | 0.1.0 | MIT |
 | vswhom-sys | 0.1.3 | MIT |

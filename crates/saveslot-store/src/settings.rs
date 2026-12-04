@@ -50,12 +50,16 @@ pub struct Connections {
     pub max_sessions: usize,
     /// `statement_timeout` for new sessions in seconds; 0 = off.
     pub statement_timeout_secs: u64,
+    /// Warn when a console has had a transaction open and idle this many minutes; 0 = never.
+    pub idle_transaction_warning_minutes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct History {
     pub max_entries: usize,
+    /// Delete entries older than this many days at startup; 0 keeps them until the count limit.
+    pub max_age_days: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +107,7 @@ impl Default for Connections {
         Self {
             max_sessions: 8,
             statement_timeout_secs: 0,
+            idle_transaction_warning_minutes: 5,
         }
     }
 }
@@ -111,6 +116,7 @@ impl Default for History {
     fn default() -> Self {
         Self {
             max_entries: crate::DEFAULT_MAX_ENTRIES,
+            max_age_days: 0,
         }
     }
 }
@@ -163,7 +169,10 @@ impl UserSettings {
         self.connections.max_sessions = self.connections.max_sessions.clamp(2, 32);
         self.connections.statement_timeout_secs =
             self.connections.statement_timeout_secs.min(86_400);
+        self.connections.idle_transaction_warning_minutes =
+            self.connections.idle_transaction_warning_minutes.min(1_440);
         self.history.max_entries = self.history.max_entries.clamp(100, 1_000_000);
+        self.history.max_age_days = self.history.max_age_days.min(36_500);
         if !["error", "warn", "info", "debug", "trace"].contains(&self.advanced.log_level.as_str())
         {
             self.advanced.log_level = d.advanced.log_level;

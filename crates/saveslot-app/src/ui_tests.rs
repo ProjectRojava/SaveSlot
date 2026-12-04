@@ -22,6 +22,7 @@ pub(crate) fn setup(cx: &mut TestAppContext) -> Store {
     let runtime = Arc::new(DriverRuntime::new(2).unwrap());
     let session = SessionHandle::fake(&runtime);
     let st = store.clone();
+    let (db, _) = store.open_db();
     cx.update(|cx| {
         gpui_kit::init(cx);
         cx.set_global(AppState {
@@ -32,7 +33,8 @@ pub(crate) fn setup(cx: &mut TestAppContext) -> Store {
             secrets: Arc::new(MemorySecretStore::new()),
             keychain_persistent: false,
             session_secrets: Arc::new(MemorySecretStore::new()),
-            history: Arc::new(store.history(1000)),
+            db: db.clone(),
+            history: Arc::new(store.history(db, 1000)),
         });
     });
     store

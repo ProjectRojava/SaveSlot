@@ -271,6 +271,12 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
         "Cancel the running query",
     ),
     b(
+        m!("alt-enter"),
+        "CommitTransaction",
+        Some(CTX_SQL_EDITOR),
+        "Commit the open transaction",
+    ),
+    b(
         m!("h"),
         "ToggleHistory",
         Some(CTX_SQL_EDITOR),
@@ -285,7 +291,6 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("RunAsyncDemo", "developer demo button"),
     ("ForcePanic", "developer crash-handler check"),
     ("BackToConnections", "button; Disconnect has the shortcut"),
-    ("CommitTransaction", "toolbar button in the query tab"),
     ("RollbackTransaction", "toolbar button in the query tab"),
     ("SetDefault", "cell context menu"),
     ("RevertCell", "cell context menu"),

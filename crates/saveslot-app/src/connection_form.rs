@@ -3,7 +3,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::switch::Switch;
@@ -16,7 +16,10 @@ use gpui_kit::{
 };
 use saveslot_core::{ConnectionProfile, Secret, TlsMode};
 
-use crate::form_model::{COLOR_CHOICES, FormValues, color_from_name, color_index, port_hint};
+use crate::form_model::{
+    AUTH_SOURCES, COLOR_CHOICES, FormValues, ROUTES, auth_source_name, color_from_name,
+    color_index, port_hint, route_name,
+};
 
 /// What the form asks its owner to do.
 pub enum FormEvent {
@@ -49,7 +52,20 @@ pub struct ConnectionForm {
     database: Entity<InputState>,
     user: Entity<InputState>,
     password: Entity<InputState>,
+    auth_source: Entity<SelectState<Vec<&'static str>>>,
+    auth_detail: Entity<InputState>,
     ca: Entity<InputState>,
+    statement_timeout: Entity<InputState>,
+    lock_timeout: Entity<InputState>,
+    idle_tx_timeout: Entity<InputState>,
+    app_suffix: Entity<InputState>,
+    keepalive: Entity<InputState>,
+    route: Entity<SelectState<Vec<&'static str>>>,
+    proxy_addr: Entity<InputState>,
+    proxy_user: Entity<InputState>,
+    proxy_password: Entity<InputState>,
+    extra_sets: Entity<EditorState>,
+    startup_script: Entity<EditorState>,
     cert: Entity<InputState>,
     key: Entity<InputState>,
     color: Entity<SelectState<Vec<&'static str>>>,
@@ -90,6 +106,37 @@ impl ConnectionForm {
                 .masked(true)
                 .placeholder("Password")
         });
+        let route = cx.new(|cx| {
+            SelectState::new(
+                ROUTES.to_vec(),
+                Some(IndexPath::new(
+                    ROUTES
+                        .iter()
+                        .position(|n| *n == route_name(&base.transport))
+                        .unwrap_or(0),
+                )),
+                window,
+                cx,
+            )
+        });
+        let proxy_password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Proxy password (blank keeps the saved one)")
+        });
+        let auth_source = cx.new(|cx| {
+            SelectState::new(
+                AUTH_SOURCES.to_vec(),
+                Some(IndexPath::new(
+                    AUTH_SOURCES
+                        .iter()
+                        .position(|n| *n == auth_source_name(&base.auth_source))
+                        .unwrap_or(0),
+                )),
+                window,
+                cx,
+            )
+        });
         let color = cx.new(|cx| {
             SelectState::new(
                 COLOR_CHOICES.to_vec(),
@@ -119,6 +166,23 @@ impl ConnectionForm {
             database: input(window, cx, "postgres"),
             user: input(window, cx, "postgres"),
             password,
+            route,
+            proxy_addr: input(window, cx, "host:port"),
+            proxy_user: input(window, cx, "user (optional)"),
+            proxy_password,
+            auth_source,
+            auth_detail: input(window, cx, "Variable name, or command and arguments"),
+            statement_timeout: input(window, cx, "seconds, empty = server default, 0 = off"),
+            lock_timeout: input(window, cx, "seconds"),
+            idle_tx_timeout: input(window, cx, "seconds"),
+            app_suffix: input(window, cx, "shown in pg_stat_activity"),
+            keepalive: input(window, cx, "ping every N seconds while idle, empty = off"),
+            extra_sets: cx.new(|cx| EditorState::new(window, cx).line_number(false)),
+            startup_script: cx.new(|cx| {
+                EditorState::new(window, cx)
+                    .language("sql")
+                    .line_number(true)
+            }),
             ca: input(window, cx, "CA certificate (PEM)"),
             cert: input(window, cx, "Client certificate (PEM)"),
             key: input(window, cx, "Client key (PEM)"),
@@ -155,6 +219,31 @@ impl ConnectionForm {
             database: Self::text(&self.database, cx),
             user: Self::text(&self.user, cx),
             password: Self::text(&self.password, cx),
+            auth_source: self
+                .auth_source
+                .read(cx)
+                .selected_value()
+                .copied()
+                .unwrap_or(AUTH_SOURCES[0])
+                .to_owned(),
+            auth_detail: Self::text(&self.auth_detail, cx),
+            route: self
+                .route
+                .read(cx)
+                .selected_value()
+                .copied()
+                .unwrap_or(ROUTES[0])
+                .to_owned(),
+            proxy_addr: Self::text(&self.proxy_addr, cx),
+            proxy_user: Self::text(&self.proxy_user, cx),
+            proxy_password: Self::text(&self.proxy_password, cx),
+            statement_timeout: Self::text(&self.statement_timeout, cx),
+            lock_timeout: Self::text(&self.lock_timeout, cx),
+            idle_tx_timeout: Self::text(&self.idle_tx_timeout, cx),
+            app_suffix: Self::text(&self.app_suffix, cx),
+            keepalive: Self::text(&self.keepalive, cx),
+            extra_sets: self.extra_sets.read(cx).value().to_string(),
+            startup_script: self.startup_script.read(cx).value().to_string(),
             save_password: self.save_password,
             read_only: self.read_only,
             color: color_from_name(
@@ -187,6 +276,34 @@ impl ConnectionForm {
         set(&self.database, &v.database, window, cx);
         set(&self.user, &v.user, window, cx);
         set(&self.password, &v.password, window, cx);
+        set(&self.auth_detail, &v.auth_detail, window, cx);
+        set(&self.proxy_addr, &v.proxy_addr, window, cx);
+        set(&self.proxy_user, &v.proxy_user, window, cx);
+        set(&self.proxy_password, &v.proxy_password, window, cx);
+        let route: &'static str = ROUTES
+            .iter()
+            .find(|n| **n == v.route)
+            .copied()
+            .unwrap_or(ROUTES[0]);
+        self.route
+            .update(cx, |s, cx| s.set_selected_value(&route, window, cx));
+        set(&self.statement_timeout, &v.statement_timeout, window, cx);
+        set(&self.lock_timeout, &v.lock_timeout, window, cx);
+        set(&self.idle_tx_timeout, &v.idle_tx_timeout, window, cx);
+        set(&self.app_suffix, &v.app_suffix, window, cx);
+        set(&self.keepalive, &v.keepalive, window, cx);
+        let (sets, script) = (v.extra_sets.clone(), v.startup_script.clone());
+        self.extra_sets
+            .update(cx, |e, cx| e.set_value(sets, window, cx));
+        self.startup_script
+            .update(cx, |e, cx| e.set_value(script, window, cx));
+        let src: &'static str = AUTH_SOURCES
+            .iter()
+            .find(|n| **n == v.auth_source)
+            .copied()
+            .unwrap_or(AUTH_SOURCES[0]);
+        self.auth_source
+            .update(cx, |s, cx| s.set_selected_value(&src, window, cx));
         set(&self.ca, &v.ca_path, window, cx);
         set(&self.cert, &v.client_cert, window, cx);
         set(&self.key, &v.client_key, window, cx);
@@ -389,17 +506,47 @@ impl Render for ConnectionForm {
             .child(Label::new(port_hint()).text_size(px(11.)).text_color(muted))
             .child(field("Database", Input::new(&self.database), cx))
             .child(field("User", Input::new(&self.user), cx))
-            .child(field("Password", Input::new(&self.password), cx))
-            .child(
-                Checkbox::new("save-password")
-                    .label("Save password in the keychain")
-                    .checked(self.save_password)
-                    .on_click(cx.listener(|this, v: &bool, _, cx| {
-                        this.save_password = *v;
-                        cx.notify();
-                    })),
-            );
-        if !self.keychain_persistent {
+            .child(field("Password from", Select::new(&self.auth_source), cx));
+        let source = self
+            .auth_source
+            .read(cx)
+            .selected_value()
+            .copied()
+            .unwrap_or(AUTH_SOURCES[0]);
+        if source == AUTH_SOURCES[0] {
+            col = col
+                .child(field("Password", Input::new(&self.password), cx))
+                .child(
+                    Checkbox::new("save-password")
+                        .label("Save password in the keychain")
+                        .checked(self.save_password)
+                        .on_click(cx.listener(|this, v: &bool, _, cx| {
+                            this.save_password = *v;
+                            cx.notify();
+                        })),
+                );
+        } else if source == AUTH_SOURCES[4] || source == AUTH_SOURCES[5] {
+            col = col
+                .child(field(
+                    if source == AUTH_SOURCES[4] {
+                        "Variable"
+                    } else {
+                        "Command"
+                    },
+                    Input::new(&self.auth_detail),
+                    cx,
+                ))
+                .child(
+                    Label::new(if source == AUTH_SOURCES[4] {
+                        "Read when you connect."
+                    } else {
+                        "Run without a shell when you connect (10 s limit). Its output is used as the password and never saved or logged."
+                    })
+                    .text_size(px(11.))
+                    .text_color(muted),
+                );
+        }
+        if source == AUTH_SOURCES[0] && !self.keychain_persistent {
             col = col.child(
                 Label::new("No system keychain found: passwords will not be saved.")
                     .text_color(danger),
@@ -429,6 +576,56 @@ impl Render for ConnectionForm {
                 "Client key",
                 &self.key.clone(),
                 PathField::Key,
+                cx,
+            ));
+        col = col.child(section("ROUTE"));
+        col = col.child(field("Connect", Select::new(&self.route), cx));
+        let routed = self.route.read(cx).selected_value().copied() != Some(ROUTES[0]);
+        if routed {
+            col = col
+                .child(field("Proxy address", Input::new(&self.proxy_addr), cx))
+                .child(field("Proxy user", Input::new(&self.proxy_user), cx))
+                .child(field(
+                    "Proxy password",
+                    Input::new(&self.proxy_password),
+                    cx,
+                ));
+        }
+        col = col
+            .child(section("SESSION"))
+            .child(field(
+                "Statement timeout (s)",
+                Input::new(&self.statement_timeout),
+                cx,
+            ))
+            .child(field(
+                "Lock timeout (s)",
+                Input::new(&self.lock_timeout),
+                cx,
+            ))
+            .child(field(
+                "Idle-in-transaction timeout (s)",
+                Input::new(&self.idle_tx_timeout),
+                cx,
+            ))
+            .child(field(
+                "Application name suffix",
+                Input::new(&self.app_suffix),
+                cx,
+            ))
+            .child(field("Keep-alive (s)", Input::new(&self.keepalive), cx))
+            .child(field(
+                "Extra settings (name = value, one per line)",
+                div()
+                    .h(px(70.))
+                    .child(Editor::new(&self.extra_sets).h(gpui_kit::relative(1.))),
+                cx,
+            ))
+            .child(field(
+                "Startup script (runs once per new session; a failure fails the connection)",
+                div()
+                    .h(px(110.))
+                    .child(Editor::new(&self.startup_script).h(gpui_kit::relative(1.))),
                 cx,
             ));
         if let Some(e) = &self.error {

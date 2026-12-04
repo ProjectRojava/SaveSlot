@@ -2,6 +2,16 @@
 
 All notable changes to SaveSlot are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/) (pre-releases while below 1.0).
 
+## [Unreleased]
+
+### Added
+- **Password sources:** ask every time, `~/.pgpass`, an environment variable, or a command (no shell, 10 s limit, output never saved or logged) instead of the keychain.
+- **Proxies:** connect through SOCKS5 or HTTP CONNECT proxies, with TLS inside the tunnel and working cancel.
+- **Session options:** timeouts, application-name suffix, extra settings, a startup script and keep-alive per connection.
+- **Transaction modes** (Auto-commit, Manual, Smart; Smart by default for PROD connections), isolation levels, savepoints, a "Tx open 12s · 3 statements" badge and an idle-transaction warning. Ctrl+Alt+Enter commits.
+- **Local database** (`saveslot.db`, SQLite): query history now uses full-text search, with result filters and age-based retention; `history.jsonl` is imported automatically.
+- **Console restore:** consoles and their text come back after a crash or restart.
+
 ## [0.1.0-beta.1] - Unreleased
 
 First public beta. SaveSlot is a native desktop client for PostgreSQL and CockroachDB.
@@ -27,6 +37,7 @@ First public beta. SaveSlot is a native desktop client for PostgreSQL and Cockro
 - Builds are unsigned: macOS Gatekeeper and Windows SmartScreen warn on first start (see `docs/user/install.md`).
 - Paging uses `OFFSET`: deep pages of very large tables are slow.
 - No editing of query results, no import, no schema editing, no SSH tunnels.
+- No built-in cloud IAM authentication (AWS RDS/Aurora, Google Cloud SQL, Azure). Use the **Command** password source with the provider's CLI instead (see `docs/user/connections.md`).
 - Connection poolers in transaction mode (PgBouncer) are not supported.
 - Tables without a primary key or a NOT NULL unique key are read-only (on PostgreSQL).
 - PostgreSQL DDL reconstruction omits triggers, policies, grants and storage parameters.

@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 fail=0
 
-for toml in crates/saveslot-core/Cargo.toml crates/saveslot-pg/Cargo.toml crates/saveslot-store/Cargo.toml; do
+for toml in crates/saveslot-core/Cargo.toml crates/saveslot-pg/Cargo.toml crates/saveslot-store/Cargo.toml crates/saveslot-net/Cargo.toml; do
   if grep -Eiq '^\s*(gpui|gpui-kit|gpui-component|gpui-pre|gpui_)' "$toml"; then
     echo "ERROR: $toml depends on GPUI (only saveslot-app may)"; fail=1
   fi

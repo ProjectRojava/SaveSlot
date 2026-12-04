@@ -30,7 +30,9 @@ pub struct AppState {
     pub keychain_persistent: bool,
     /// Passwords entered at the prompt, remembered until quit.
     pub session_secrets: Arc<MemorySecretStore>,
-    /// Query history (`history.jsonl`).
+    /// The local SQLite store (`saveslot.db`).
+    pub db: Arc<saveslot_store::LocalDb>,
+    /// Query history (in `saveslot.db`).
     pub history: Arc<HistoryStore>,
 }
 
@@ -74,6 +76,50 @@ impl AppState {
         if let Err(e) = self.store.save_state(&self.settings.state) {
             tracing::warn!(error = %e, "could not save state.json");
         }
+    }
+
+    /// Keychain entry for a profile's proxy password (derived from the profile id, so the proxy and
+    /// the database passwords never overwrite each other).
+    pub fn proxy_secret_id(profile_id: Uuid) -> Uuid {
+        Uuid::new_v5(&profile_id, b"saveslot proxy password")
+    }
+
+    /// Fill in the saved proxy password on a copy of a profile used to connect. A password typed in
+    /// the form (already on the profile) wins.
+    pub fn with_proxy_secret(&self, p: &mut ConnectionProfile) {
+        if p.transport.is_default() || p.proxy_password.is_some() {
+            return;
+        }
+        let id = Self::proxy_secret_id(p.id);
+        p.proxy_password = self
+            .session_secrets
+            .get(id)
+            .ok()
+            .flatten()
+            .or_else(|| self.secrets.get(id).ok().flatten());
+    }
+
+    /// Keep a proxy password typed in the form: in the keychain, or for this run when there is none.
+    pub fn store_proxy_secret(&self, profile_id: Uuid, secret: &Secret) {
+        use saveslot_store::SecretStore as _;
+        let id = Self::proxy_secret_id(profile_id);
+        if self.secrets.set(id, secret).is_ok() {
+            let _ = self.session_secrets.delete(id);
+        } else {
+            let _ = self.session_secrets.set(id, secret);
+        }
+    }
+
+    pub fn forget_proxy_secret(&self, profile_id: Uuid) {
+        use saveslot_store::SecretStore as _;
+        let id = Self::proxy_secret_id(profile_id);
+        let _ = self.secrets.delete(id);
+        let _ = self.session_secrets.delete(id);
+    }
+
+    /// The password remembered for this run only (not the keychain).
+    pub fn session_secret(&self, id: Uuid) -> Option<Secret> {
+        self.session_secrets.get(id).ok().flatten()
     }
 
     /// The remembered password for a profile: this session's first, then the keychain.

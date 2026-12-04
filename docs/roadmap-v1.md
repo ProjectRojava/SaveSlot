@@ -629,15 +629,15 @@ Sizes are relative (S < M < L < XL), as in the v0.1 plan, not time estimates. Ea
 
 | Milestone | Phase file |
 |---|---|
-| v0.2 | [Phase 9: Connected](phases/phase-9-connected.md) |
-| v0.3 | [Phase 10: Object model](phases/phase-10-object-model.md) |
-| v0.4 | [Phase 11: Language engine](phases/phase-11-language-engine.md) |
-| v0.5 | [Phase 12: Grid Pro](phases/phase-12-grid-pro.md) |
-| v0.6 | [Phase 13: Data movement](phases/phase-13-data-movement.md) |
-| v0.7 | [Phase 14: Schema tooling](phases/phase-14-schema-tooling.md) |
-| v0.8 | [Phase 15: Insight](phases/phase-15-insight.md) |
-| v0.9 | [Phase 16: MySQL and MariaDB](phases/phase-16-mysql-mariadb.md) + [Phase 17: Workspace and AI](phases/phase-17-workspace-ai.md) |
-| v1.0 | [Phase 18: v1.0 release](phases/phase-18-v1-release.md) |
+| v0.2 | [Phase 9: Connected](phases/v0.2/phase-9-connected.md) |
+| v0.3 | [Phase 10: Object model](phases/v0.3/phase-10-object-model.md) |
+| v0.4 | [Phase 11: Language engine](phases/v0.4/phase-11-language-engine.md) |
+| v0.5 | [Phase 12: Grid Pro](phases/v0.5/phase-12-grid-pro.md) |
+| v0.6 | [Phase 13: Data movement](phases/v0.6/phase-13-data-movement.md) |
+| v0.7 | [Phase 14: Schema tooling](phases/v0.7/phase-14-schema-tooling.md) |
+| v0.8 | [Phase 15: Insight](phases/v0.8/phase-15-insight.md) |
+| v0.9 | [Phase 16: MySQL and MariaDB](phases/v0.9/phase-16-mysql-mariadb.md) + [Phase 17: Workspace and AI](phases/v0.9/phase-17-workspace-ai.md) |
+| v1.0 | [Phase 18: v1.0 release](phases/v1.0/phase-18-v1-release.md) |
 
 ### v0.2 "Connected": connectivity, sessions, shell (L)
 

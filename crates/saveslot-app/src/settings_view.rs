@@ -29,6 +29,7 @@ pub struct SettingsView {
     max_sessions: Entity<InputState>,
     timeout: Entity<InputState>,
     history_max: Entity<InputState>,
+    history_days: Entity<InputState>,
 }
 
 fn input(window: &mut Window, cx: &mut Context<SettingsView>, v: String) -> Entity<InputState> {
@@ -50,6 +51,7 @@ impl SettingsView {
                 draft.connections.statement_timeout_secs.to_string(),
             ),
             history_max: input(window, cx, draft.history.max_entries.to_string()),
+            history_days: input(window, cx, draft.history.max_age_days.to_string()),
             draft,
         }
     }
@@ -70,6 +72,7 @@ impl SettingsView {
         s.connections.statement_timeout_secs =
             num(text(&self.timeout), s.connections.statement_timeout_secs);
         s.history.max_entries = num(text(&self.history_max), s.history.max_entries);
+        s.history.max_age_days = num(text(&self.history_days), s.history.max_age_days);
         s.sanitized()
     }
 
@@ -93,6 +96,7 @@ impl SettingsView {
             "timezone" => &self.timezone,
             "max_sessions" => &self.max_sessions,
             "timeout" => &self.timeout,
+            "history_days" => &self.history_days,
             _ => &self.history_max,
         };
         let t = text.to_owned();
@@ -263,7 +267,8 @@ impl Render for SettingsView {
                     .text_size(px(12.)),
             )
             .child(heading("History", cx))
-            .child(row("Keep at most", field(&self.history_max)))
+            .child(row("Keep at most (entries)", field(&self.history_max)))
+            .child(row("Delete older than (days, 0 = never)", field(&self.history_days)))
             .child(
                 Button::new("clear-history")
                     .small()
