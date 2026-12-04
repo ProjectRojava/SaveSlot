@@ -12,6 +12,7 @@ use saveslot_core::{
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_postgres::config::SslMode;
+use tokio_postgres::tls::MakeTlsConnect;
 use tokio_postgres::{CancelToken, Client, NoTls, SimpleQueryMessage};
 
 use crate::DriverRuntime;
@@ -81,10 +82,57 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// How to reach the server through a proxy: used to connect and again for every cancel request.
+#[derive(Clone)]
+pub(crate) struct ProxyDial {
+    proxy: saveslot_net::ProxyConfig,
+    host: String,
+    port: u16,
+    timeout: Duration,
+}
+
+impl ProxyDial {
+    fn from_profile(p: &ConnectionProfile) -> Option<Self> {
+        use saveslot_core::Transport;
+        let (kind, host, port, user) = match &p.transport {
+            Transport::Direct => return None,
+            Transport::Socks5 { host, port, user } => {
+                (saveslot_net::ProxyKind::Socks5, host, port, user)
+            }
+            Transport::HttpConnect { host, port, user } => {
+                (saveslot_net::ProxyKind::HttpConnect, host, port, user)
+            }
+        };
+        Some(Self {
+            proxy: saveslot_net::ProxyConfig {
+                kind,
+                host: host.clone(),
+                port: *port,
+                user: user.clone(),
+                password: p.proxy_password.as_ref().map(|s| s.expose().to_owned()),
+            },
+            host: p.host.clone(),
+            port: p.port,
+            timeout: p.connect_timeout(),
+        })
+    }
+
+    async fn dial(&self) -> Result<tokio::net::TcpStream, CoreError> {
+        saveslot_net::connect_via(&self.proxy, &self.host, self.port, self.timeout)
+            .await
+            .map_err(|e| CoreError::Connect {
+                kind: ConnectErrorKind::Proxy,
+                details: e.to_string(),
+            })
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum Canceller {
     Plain(CancelToken),
     Tls(CancelToken, RustlsConnector),
+    /// Through a proxy: cancel requests need their own tunnel.
+    Proxied(CancelToken, ProxyDial, Option<RustlsConnector>),
     /// Flag polled by the fake session's long-running statements.
     Fake(Arc<AtomicBool>),
 }
@@ -94,6 +142,21 @@ impl Canceller {
         match self {
             Canceller::Plain(t) => t.cancel_query(NoTls).await.map_err(|e| to_core(&e)),
             Canceller::Tls(t, c) => t.cancel_query(c.clone()).await.map_err(|e| to_core(&e)),
+            Canceller::Proxied(t, dial, tls) => {
+                let stream = dial.dial().await?;
+                match tls {
+                    None => t.cancel_query_raw(stream, NoTls).await,
+                    Some(c) => {
+                        let mut c = c.clone();
+                        let connect = MakeTlsConnect::<tokio::net::TcpStream>::make_tls_connect(
+                            &mut c, &dial.host,
+                        )
+                        .map_err(|e| CoreError::Invalid(e.to_string()))?;
+                        t.cancel_query_raw(stream, connect).await
+                    }
+                }
+                .map_err(|e| to_core(&e))
+            }
             Canceller::Fake(f) => {
                 f.store(true, Ordering::SeqCst);
                 Ok(())
@@ -116,6 +179,8 @@ async fn raw_connect(
         .user(&profile.user)
         .dbname(&profile.database)
         .application_name("SaveSlot")
+        .keepalives(true)
+        .keepalives_idle(Duration::from_secs(60))
         .connect_timeout(profile.connect_timeout());
     if let Some(pw) = &password {
         cfg.password(pw.expose());
@@ -128,18 +193,54 @@ async fn raw_connect(
         TlsMode::Prefer => SslMode::Prefer,
         _ => SslMode::Require,
     });
+    let dial = ProxyDial::from_profile(profile);
     if profile.tls.mode == TlsMode::Disable {
-        let (c, conn) = cfg.connect(NoTls).await.map_err(|e| connect_error(&e))?;
-        spawn_connection(conn, state_tx, notices);
-        let cancel = Canceller::Plain(c.cancel_token());
+        let (c, cancel) = match &dial {
+            None => {
+                let (c, conn) = cfg.connect(NoTls).await.map_err(|e| connect_error(&e))?;
+                spawn_connection(conn, state_tx, notices);
+                let t = c.cancel_token();
+                (c, Canceller::Plain(t))
+            }
+            Some(d) => {
+                let stream = d.dial().await?;
+                let (c, conn) = cfg
+                    .connect_raw(stream, NoTls)
+                    .await
+                    .map_err(|e| connect_error(&e))?;
+                spawn_connection(conn, state_tx, notices);
+                let t = c.cancel_token();
+                (c, Canceller::Proxied(t, d.clone(), None))
+            }
+        };
         Ok((c, cancel, TlsState::Off))
     } else {
         let connector = RustlsConnector::new(client_config(&profile.tls)?);
-        let (c, conn) = cfg
-            .connect(connector.clone())
-            .await
-            .map_err(|e| connect_error(&e))?;
-        spawn_connection(conn, state_tx, notices);
+        let (c, via) = match &dial {
+            None => {
+                let (c, conn) = cfg
+                    .connect(connector.clone())
+                    .await
+                    .map_err(|e| connect_error(&e))?;
+                spawn_connection(conn, state_tx, notices);
+                (c, None)
+            }
+            Some(d) => {
+                let stream = d.dial().await?;
+                let mut maker = connector.clone();
+                let tls = MakeTlsConnect::<tokio::net::TcpStream>::make_tls_connect(
+                    &mut maker,
+                    &profile.host,
+                )
+                .map_err(|e| CoreError::Invalid(e.to_string()))?;
+                let (c, conn) = cfg
+                    .connect_raw(stream, tls)
+                    .await
+                    .map_err(|e| connect_error(&e))?;
+                spawn_connection(conn, state_tx, notices);
+                (c, Some(d.clone()))
+            }
+        };
         let tls_state = if !connector.handshaken() {
             TlsState::Off
         } else if profile.tls.mode.verifies() {
@@ -147,7 +248,10 @@ async fn raw_connect(
         } else {
             TlsState::Unverified
         };
-        let cancel = Canceller::Tls(c.cancel_token(), connector);
+        let cancel = match via {
+            None => Canceller::Tls(c.cancel_token(), connector),
+            Some(d) => Canceller::Proxied(c.cancel_token(), d, Some(connector)),
+        };
         Ok((c, cancel, tls_state))
     }
 }
@@ -240,9 +344,26 @@ impl SessionHandle {
         let tx_status = Arc::new(AtomicU8::new(0));
         let (actor_tx_status, actor_cancel) = (tx_status.clone(), cancel.clone());
         let crdb = info.flavor == ServerFlavor::Cockroach;
+        let keepalive = (profile.session.keepalive_secs > 0)
+            .then(|| Duration::from_secs(profile.session.keepalive_secs));
         tokio::spawn(async move {
             let mut tx_state = TxStatus::Idle;
-            while let Some(cmd) = rx.recv().await {
+            loop {
+                // While idle, optionally ping so NATs, proxies and the server's own idle limits
+                // see traffic. A session inside a transaction is left alone.
+                let next = match keepalive {
+                    Some(every) => tokio::select! {
+                        c = rx.recv() => c,
+                        () = tokio::time::sleep(every) => {
+                            if tx_state == TxStatus::Idle {
+                                let _ = client.simple_query("SELECT 1").await;
+                            }
+                            continue;
+                        }
+                    },
+                    None => rx.recv().await,
+                };
+                let Some(cmd) = next else { break };
                 match cmd {
                     Command::Exec { sql, opts, reply } => {
                         let _ = state_tx.send(SessionState::Busy);
@@ -781,7 +902,10 @@ async fn init_session(client: &Client, profile: &ConnectionProfile) -> Result<()
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
     let mut sets = vec![
-        "SET application_name = 'SaveSlot'".to_owned(),
+        format!(
+            "SET application_name = {}",
+            saveslot_core::quote_literal(&profile.session.application_name())
+        ),
         "SET DateStyle = 'ISO, YMD'".to_owned(),
         "SET IntervalStyle = 'postgres'".to_owned(),
         "SET extra_float_digits = 3".to_owned(),
@@ -791,6 +915,8 @@ async fn init_session(client: &Client, profile: &ConnectionProfile) -> Result<()
     if timeout_ms > 0 {
         sets.push(format!("SET statement_timeout = {timeout_ms}"));
     }
+    // The profile's own options come last, so they win over the global settings above.
+    sets.extend(profile.session.set_statements());
     for set in sets.iter().map(String::as_str) {
         if let Err(e) = client.simple_query(set).await {
             tracing::warn!(statement = set, error = %e, "session setting rejected; skipped");
@@ -804,6 +930,26 @@ async fn init_session(client: &Client, profile: &ConnectionProfile) -> Result<()
                 kind: ConnectErrorKind::Other,
                 details: format!("could not enforce read-only mode ({e}); refusing to connect"),
             })?;
+    }
+    run_startup_script(client, &profile.session.startup_script).await
+}
+
+/// Run the profile's startup script one statement at a time. A failure names the line (of the
+/// script) and the server's message, and fails the connection.
+async fn run_startup_script(client: &Client, script: &str) -> Result<(), CoreError> {
+    for span in saveslot_core::sql::split(script) {
+        let text = span.text(script);
+        if let Err(e) = client.simple_query(text).await {
+            let line = script[..span.byte_range.start].matches('\n').count() + 1;
+            let why = match e.as_db_error() {
+                Some(d) => format!("{} (SQLSTATE {})", d.message(), d.code().code()),
+                None => e.to_string(),
+            };
+            return Err(CoreError::Connect {
+                kind: ConnectErrorKind::Other,
+                details: format!("the startup script failed at line {line}: {why}"),
+            });
+        }
     }
     Ok(())
 }

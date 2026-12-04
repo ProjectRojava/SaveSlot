@@ -5,7 +5,7 @@
 | **Depends on** | Phase 0 |
 | **Unblocks** | Phase 2 |
 | **Size** | L |
-| **Design refs** | [§6.2–6.5 Runtime and sessions](../design.md#62-bridging-gpui-and-tokio), [§12 Persistence, secrets and security](../design.md#12-persistence-secrets-and-security), [§13 Errors](../design.md#13-error-handling-and-logging) |
+| **Design refs** | [§6.2–6.5 Runtime and sessions](../../design.md#62-bridging-gpui-and-tokio), [§12 Persistence, secrets and security](../../design.md#12-persistence-secrets-and-security), [§13 Errors](../../design.md#13-error-handling-and-logging) |
 
 ## Status: Complete (see caveats)
 

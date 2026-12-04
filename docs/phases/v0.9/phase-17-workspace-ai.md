@@ -6,7 +6,7 @@
 | **Depends on** | Phase 15 |
 | **Unblocks** | Phase 18 |
 | **Size** | XL |
-| **Roadmap refs** | [§7.13 WS](../roadmap-v1.md#713-workspace-files-and-history-ws), [§7.14 AI](../roadmap-v1.md#714-ai-assistant-ai), [§7.15 CU](../roadmap-v1.md#715-customization-and-extensibility-cu), [§8 Security](../roadmap-v1.md#8-security-privacy-and-safety) |
+| **Roadmap refs** | [§7.13 WS](../../roadmap-v1.md#713-workspace-files-and-history-ws), [§7.14 AI](../../roadmap-v1.md#714-ai-assistant-ai), [§7.15 CU](../../roadmap-v1.md#715-customization-and-extensibility-cu), [§8 Security](../../roadmap-v1.md#8-security-privacy-and-safety) |
 | **Feature IDs** | WS-1–WS-5; SC-11; CN-2, CN-15; NAV-1 (files, symbols), NAV-6; RUN-9; AI-1–AI-6; CU-2, CU-3, CU-5, CU-6; DBG-1 (stretch) |
 
 ## Goal

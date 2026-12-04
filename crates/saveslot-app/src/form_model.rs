@@ -3,8 +3,101 @@
 use std::path::PathBuf;
 
 use saveslot_core::{
-    AuthMethod, ConnectionProfile, CoreError, DEFAULT_CRDB_PORT, DEFAULT_PG_PORT, EnvTag, TlsMode,
+    AuthMethod, AuthSource, ConnectionProfile, CoreError, DEFAULT_CRDB_PORT, DEFAULT_PG_PORT,
+    EnvTag, TlsMode,
 };
+
+/// The password source choices, in the order the form lists them.
+pub const AUTH_SOURCES: [&str; 6] = [
+    "Keychain / password field",
+    "Ask every time",
+    "Ask once per run",
+    "~/.pgpass",
+    "Environment variable",
+    "Command",
+];
+
+pub fn auth_source_name(s: &AuthSource) -> &'static str {
+    match s {
+        AuthSource::Keychain => AUTH_SOURCES[0],
+        AuthSource::AskEveryTime => AUTH_SOURCES[1],
+        AuthSource::RememberUntilRestart => AUTH_SOURCES[2],
+        AuthSource::PgPass => AUTH_SOURCES[3],
+        AuthSource::EnvVar { .. } => AUTH_SOURCES[4],
+        AuthSource::Command { .. } => AUTH_SOURCES[5],
+    }
+}
+
+/// The second field of the form for sources that need one: a variable name or a command line.
+pub fn auth_source_detail(s: &AuthSource) -> String {
+    match s {
+        AuthSource::EnvVar { name } => name.clone(),
+        AuthSource::Command { program, args } => {
+            let mut parts = vec![program.clone()];
+            parts.extend(args.iter().cloned());
+            saveslot_core::join_command_line(&parts)
+        }
+        _ => String::new(),
+    }
+}
+
+pub fn auth_source_from_form(name: &str, detail: &str) -> Result<AuthSource, CoreError> {
+    Ok(match name {
+        n if n == AUTH_SOURCES[1] => AuthSource::AskEveryTime,
+        n if n == AUTH_SOURCES[2] => AuthSource::RememberUntilRestart,
+        n if n == AUTH_SOURCES[3] => AuthSource::PgPass,
+        n if n == AUTH_SOURCES[4] => AuthSource::EnvVar {
+            name: detail.trim().to_owned(),
+        },
+        n if n == AUTH_SOURCES[5] => {
+            let mut parts = saveslot_core::split_command_line(detail)
+                .map_err(|e| CoreError::Invalid(format!("password command: {e}")))?;
+            if parts.is_empty() {
+                return Err(CoreError::Invalid(
+                    "the password command must name a program".into(),
+                ));
+            }
+            let program = parts.remove(0);
+            AuthSource::Command {
+                program,
+                args: parts,
+            }
+        }
+        _ => AuthSource::Keychain,
+    })
+}
+
+/// How the connection is routed, in the order the form lists them.
+pub const ROUTES: [&str; 3] = ["Direct", "SOCKS5 proxy", "HTTP proxy (CONNECT)"];
+
+/// `host:port` or `[v6]:port`.
+pub fn parse_host_port(s: &str) -> Result<(String, u16), CoreError> {
+    let bad = || CoreError::Invalid("the proxy address must look like host:port".into());
+    let s = s.trim();
+    let (host, port) = s.rsplit_once(':').ok_or_else(bad)?;
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let port: u16 = port.parse().map_err(|_| bad())?;
+    if host.is_empty() || port == 0 {
+        return Err(bad());
+    }
+    Ok((host.to_owned(), port))
+}
+
+pub fn format_host_port(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+pub fn route_name(t: &saveslot_core::Transport) -> &'static str {
+    match t {
+        saveslot_core::Transport::Direct => ROUTES[0],
+        saveslot_core::Transport::Socks5 { .. } => ROUTES[1],
+        saveslot_core::Transport::HttpConnect { .. } => ROUTES[2],
+    }
+}
 
 pub const COLOR_CHOICES: [&str; 4] = ["none", "dev", "staging", "prod"];
 
@@ -16,6 +109,10 @@ pub struct FormValues {
     pub database: String,
     pub user: String,
     pub password: String,
+    /// One of [`AUTH_SOURCES`].
+    pub auth_source: String,
+    /// Variable name or command line, for the sources that need one.
+    pub auth_detail: String,
     pub save_password: bool,
     pub read_only: bool,
     pub color: EnvTag,
@@ -23,6 +120,31 @@ pub struct FormValues {
     pub ca_path: String,
     pub client_cert: String,
     pub client_key: String,
+    /// Session options as typed: seconds ("" = leave alone), settings text and a SQL script.
+    pub statement_timeout: String,
+    pub lock_timeout: String,
+    pub idle_tx_timeout: String,
+    pub app_suffix: String,
+    pub keepalive: String,
+    /// One of [`ROUTES`], and for the proxy routes `host:port`, user and password. A blank password
+    /// keeps the saved one.
+    pub route: String,
+    pub proxy_addr: String,
+    pub proxy_user: String,
+    pub proxy_password: String,
+    pub extra_sets: String,
+    pub startup_script: String,
+}
+
+/// Seconds typed in a form field: empty is "not set".
+fn parse_secs(label: &str, s: &str) -> Result<Option<u64>, CoreError> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    s.parse()
+        .map(Some)
+        .map_err(|_| CoreError::Invalid(format!("{label} must be a whole number of seconds")))
 }
 
 impl FormValues {
@@ -44,6 +166,8 @@ impl FormValues {
             database: p.database.clone(),
             user: p.user.clone(),
             password: String::new(),
+            auth_source: auth_source_name(&p.auth_source).to_owned(),
+            auth_detail: auth_source_detail(&p.auth_source),
             save_password: true,
             read_only: p.read_only,
             color: p.color,
@@ -51,6 +175,33 @@ impl FormValues {
             ca_path: s(&p.tls.ca_path),
             client_cert: s(&p.tls.client_cert),
             client_key: s(&p.tls.client_key),
+            statement_timeout: opt_secs(p.session.statement_timeout_secs),
+            lock_timeout: opt_secs(p.session.lock_timeout_secs),
+            idle_tx_timeout: opt_secs(p.session.idle_in_transaction_timeout_secs),
+            route: route_name(&p.transport).to_owned(),
+            proxy_addr: match &p.transport {
+                saveslot_core::Transport::Direct => String::new(),
+                saveslot_core::Transport::Socks5 { host, port, .. }
+                | saveslot_core::Transport::HttpConnect { host, port, .. } => {
+                    format_host_port(host, *port)
+                }
+            },
+            proxy_user: match &p.transport {
+                saveslot_core::Transport::Socks5 { user, .. }
+                | saveslot_core::Transport::HttpConnect { user, .. } => {
+                    user.clone().unwrap_or_default()
+                }
+                saveslot_core::Transport::Direct => String::new(),
+            },
+            proxy_password: String::new(),
+            app_suffix: p.session.app_name_suffix.clone(),
+            keepalive: if p.session.keepalive_secs == 0 {
+                String::new()
+            } else {
+                p.session.keepalive_secs.to_string()
+            },
+            extra_sets: saveslot_core::format_extra_sets(&p.session.extra_sets),
+            startup_script: p.session.startup_script.clone(),
         }
     }
 
@@ -93,8 +244,39 @@ impl FormValues {
         p.tls.ca_path = opt(&self.ca_path);
         p.tls.client_cert = opt(&self.client_cert);
         p.tls.client_key = opt(&self.client_key);
+        p.session = saveslot_core::SessionOptions {
+            statement_timeout_secs: parse_secs("Statement timeout", &self.statement_timeout)?,
+            lock_timeout_secs: parse_secs("Lock timeout", &self.lock_timeout)?,
+            idle_in_transaction_timeout_secs: parse_secs(
+                "Idle-in-transaction timeout",
+                &self.idle_tx_timeout,
+            )?,
+            app_name_suffix: self.app_suffix.trim().to_owned(),
+            extra_sets: saveslot_core::parse_extra_sets(&self.extra_sets)?,
+            startup_script: self.startup_script.trim_end().to_owned(),
+            keepalive_secs: parse_secs("Keep-alive interval", &self.keepalive)?.unwrap_or(0),
+        };
+        p.transport = if self.route == ROUTES[0] {
+            saveslot_core::Transport::Direct
+        } else {
+            let (host, port) = parse_host_port(&self.proxy_addr)?;
+            let user =
+                (!self.proxy_user.trim().is_empty()).then(|| self.proxy_user.trim().to_owned());
+            if self.route == ROUTES[1] {
+                saveslot_core::Transport::Socks5 { host, port, user }
+            } else {
+                saveslot_core::Transport::HttpConnect { host, port, user }
+            }
+        };
+        // A typed proxy password rides on the profile to its owner, which moves it to the keychain.
+        p.proxy_password = (!self.proxy_password.is_empty()
+            && p.transport != saveslot_core::Transport::Direct)
+            .then(|| saveslot_core::Secret::new(self.proxy_password.clone()));
+        p.auth_source = auth_source_from_form(&self.auth_source, &self.auth_detail)?;
         p.auth = if p.tls.client_cert.is_some() && self.password.is_empty() {
             AuthMethod::Cert
+        } else if p.auth_source != AuthSource::Keychain {
+            AuthMethod::Password
         } else if self.password.is_empty() && !self.save_password {
             AuthMethod::None
         } else {
@@ -106,6 +288,10 @@ impl FormValues {
         p.validate()?;
         Ok(p)
     }
+}
+
+fn opt_secs(v: Option<u64>) -> String {
+    v.map(|n| n.to_string()).unwrap_or_default()
 }
 
 /// Port hint text for the port field.
@@ -184,6 +370,150 @@ mod tests {
         f.port = "5432".into();
         f.host = "".into();
         assert!(f.to_profile(&base).is_err());
+    }
+
+    #[test]
+    fn password_sources_round_trip_through_the_form() {
+        let base = ConnectionProfile::new("a");
+        let mut f = FormValues::from_profile(&base);
+        assert_eq!(f.auth_source, AUTH_SOURCES[0]);
+        for (name, detail, want) in [
+            (AUTH_SOURCES[1], "", AuthSource::AskEveryTime),
+            (AUTH_SOURCES[3], "", AuthSource::PgPass),
+            (
+                AUTH_SOURCES[4],
+                " DB_PW ",
+                AuthSource::EnvVar {
+                    name: "DB_PW".into(),
+                },
+            ),
+            (
+                AUTH_SOURCES[5],
+                r#"op read "op://my vault/db/password""#,
+                AuthSource::Command {
+                    program: "op".into(),
+                    args: vec!["read".into(), "op://my vault/db/password".into()],
+                },
+            ),
+        ] {
+            f.auth_source = name.into();
+            f.auth_detail = detail.into();
+            let p = f.to_profile(&base).unwrap();
+            assert_eq!(p.auth_source, want);
+            assert_eq!(
+                p.auth,
+                AuthMethod::Password,
+                "an external source is a password login"
+            );
+            let back = FormValues::from_profile(&p);
+            assert_eq!(
+                (back.auth_source.as_str(), back.auth_detail.as_str()),
+                (name, back.auth_detail.as_str())
+            );
+            assert_eq!(back.to_profile(&base).unwrap().auth_source, want);
+        }
+        f.auth_source = AUTH_SOURCES[5].into();
+        f.auth_detail = "  ".into();
+        assert!(f.to_profile(&base).is_err());
+        f.auth_detail = "x 'unclosed".into();
+        assert!(f.to_profile(&base).is_err());
+        f.auth_source = AUTH_SOURCES[4].into();
+        f.auth_detail = "BAD NAME".into();
+        assert!(f.to_profile(&base).is_err());
+    }
+
+    #[test]
+    fn session_options_round_trip_and_bad_input_is_explained() {
+        let base = ConnectionProfile::new("a");
+        let mut f = FormValues::from_profile(&base);
+        f.statement_timeout = "30".into();
+        f.lock_timeout = "0".into();
+        f.app_suffix = " reports ".into();
+        f.keepalive = "20".into();
+        f.extra_sets = "# c\nsearch_path = app, public\n".into();
+        f.startup_script = "set role analyst;\n\n".into();
+        let p = f.to_profile(&base).unwrap();
+        assert_eq!(p.session.statement_timeout_secs, Some(30));
+        assert_eq!(p.session.lock_timeout_secs, Some(0));
+        assert_eq!(p.session.idle_in_transaction_timeout_secs, None);
+        assert_eq!(p.session.app_name_suffix, "reports");
+        assert_eq!(p.session.extra_sets.len(), 1);
+        assert_eq!(p.session.startup_script, "set role analyst;");
+        let back = FormValues::from_profile(&p);
+        assert_eq!(back.to_profile(&base).unwrap().session, p.session);
+        assert!(
+            FormValues::from_profile(&base)
+                .to_profile(&base)
+                .unwrap()
+                .session
+                .is_default()
+        );
+        f.statement_timeout = "soon".into();
+        assert!(
+            f.to_profile(&base)
+                .unwrap_err()
+                .to_string()
+                .contains("Statement timeout")
+        );
+        f.statement_timeout = "".into();
+        f.extra_sets = "x y = 1".into();
+        assert!(f.to_profile(&base).is_err());
+    }
+
+    #[test]
+    fn proxy_routes_round_trip_and_the_password_is_only_transient() {
+        let base = ConnectionProfile::new("a");
+        let mut f = FormValues::from_profile(&base);
+        assert_eq!(f.route, ROUTES[0]);
+        f.route = ROUTES[1].into();
+        f.proxy_addr = "bastion.example.com:1080".into();
+        f.proxy_user = "alice".into();
+        f.proxy_password = "ProxyPw".into();
+        let p = f.to_profile(&base).unwrap();
+        assert_eq!(
+            p.transport,
+            saveslot_core::Transport::Socks5 {
+                host: "bastion.example.com".into(),
+                port: 1080,
+                user: Some("alice".into())
+            }
+        );
+        assert_eq!(
+            p.proxy_password.as_ref().map(|s| s.expose()),
+            Some("ProxyPw")
+        );
+        assert!(!format!("{p:?}").contains("ProxyPw"), "never printed");
+        assert!(
+            !serde_json::to_string(&p).unwrap().contains("ProxyPw"),
+            "never serialized"
+        );
+        let back = FormValues::from_profile(&p);
+        assert_eq!(
+            (
+                back.route.as_str(),
+                back.proxy_addr.as_str(),
+                back.proxy_user.as_str()
+            ),
+            (ROUTES[1], "bastion.example.com:1080", "alice")
+        );
+        assert_eq!(back.proxy_password, "", "the saved password is never shown");
+        f.route = ROUTES[2].into();
+        f.proxy_addr = "[::1]:3128".into();
+        let p = f.to_profile(&base).unwrap();
+        assert!(
+            matches!(&p.transport, saveslot_core::Transport::HttpConnect { host, port: 3128, .. } if host == "::1")
+        );
+        f.route = ROUTES[0].into();
+        let p = f.to_profile(&base).unwrap();
+        assert!(
+            p.proxy_password.is_none(),
+            "direct routes carry no proxy password"
+        );
+        f.route = ROUTES[1].into();
+        for bad in ["", "nohost", "host:0", "host:99999", ":1080"] {
+            f.proxy_addr = bad.into();
+            assert!(f.to_profile(&base).is_err(), "{bad}");
+        }
     }
 
     #[test]

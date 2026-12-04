@@ -1,7 +1,7 @@
 # SaveSlot
 
-Native Rust database client for PostgreSQL and CockroachDB, built on GPUI + GPUI Kit (`gpui-kit =0.12.0`). Work is planned phase by phase in `docs/phases/phase-N-*.md`;
-design lives in `docs/design.md`; decisions in `docs/decisions/ADR-NNN-*.md` (next free number: ADR-012). User docs in `docs/user/`.
+Native Rust database client for PostgreSQL and CockroachDB, built on GPUI + GPUI Kit (`gpui-kit =0.12.0`). Work is planned phase by phase in `docs/phases/vX.Y/phase-N-*.md` (one folder per release; v0.1 is phases 0–8);
+design lives in `docs/design.md`; decisions in `docs/decisions/ADR-NNN-*.md` (next free number: ADR-013). User docs in `docs/user/`.
 
 ## Commands
 
@@ -42,11 +42,12 @@ Everything that touches the database must pass on **both** PostgreSQL and Cockro
 
 Crates and their direction of dependency (arrows = "may depend on"):
 
-`saveslot-app` → `saveslot-pg`, `saveslot-store`, `saveslot-core`; `saveslot-pg` → `saveslot-core`; `saveslot-store` → `saveslot-core`.
+`saveslot-app` → `saveslot-pg`, `saveslot-store`, `saveslot-core`; `saveslot-pg` → `saveslot-core`, `saveslot-net`; `saveslot-store` → `saveslot-core`; `saveslot-net` has no workspace dependencies.
 
 - **`saveslot-core`**: pure model, SQL generation, planning (`edit`, `describe`, lexer). No I/O, no UI, no async runtime. Anything decidable without a connection lives here and is unit/property tested.
 - **`saveslot-pg`**: driver. `DriverRuntime` (tokio) owns all I/O; `SessionHandle` is an actor with commands. Values travel as text protocol (ADR-003).
-- **`saveslot-store`**: config, keychain, history JSONL.
+- **`saveslot-store`**: config, keychain, the local SQLite database (`saveslot.db`: history, console drafts), password-source lookups, export files.
+- **`saveslot-net`**: proxy transports (SOCKS5, HTTP CONNECT). No GPUI, no database knowledge.
 - **`saveslot-app`**: the only crate that may depend on GPUI / GPUI Kit. It must not own or spawn a tokio runtime and must not depend on `tokio`/`tokio-postgres` directly (`scripts/check-deps.sh` enforces this).
 - UI never builds SQL by string concatenation of user data; it asks `saveslot-core` for plans and `saveslot-pg` to execute them.
 - Table descriptions (`TableDescription`/`RowIdentity`, ADR-009) are the contract for what is editable; don't re-derive identity in the UI.

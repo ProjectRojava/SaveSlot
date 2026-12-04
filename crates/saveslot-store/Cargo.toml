@@ -10,6 +10,7 @@ license.workspace = true
 saveslot-core.workspace = true
 directories.workspace = true
 keyring.workspace = true
+rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

@@ -16,6 +16,8 @@ pub enum ConnectErrorKind {
     DatabaseNotFound,
     TooManyConnections,
     ServerShuttingDown,
+    /// The proxy (SOCKS5 / HTTP CONNECT) failed: unreachable, refused, wrong credentials.
+    Proxy,
     Other,
 }
 
@@ -32,6 +34,7 @@ impl ConnectErrorKind {
             ConnectErrorKind::DatabaseNotFound => "Database not found",
             ConnectErrorKind::TooManyConnections => "Too many connections",
             ConnectErrorKind::ServerShuttingDown => "Server is shutting down",
+            ConnectErrorKind::Proxy => "Proxy problem",
             ConnectErrorKind::Other => "Could not connect",
         }
     }
@@ -67,6 +70,7 @@ impl ConnectErrorKind {
             ConnectErrorKind::ServerShuttingDown => {
                 "The server is starting up or shutting down. Try again in a moment.".into()
             }
+            ConnectErrorKind::Proxy => "The connection goes through a proxy and the proxy could not set it up. Check the proxy address, its credentials and that it is allowed to reach the database.".into(),
             ConnectErrorKind::Other => "See the details for the underlying error.".into(),
         }
     }

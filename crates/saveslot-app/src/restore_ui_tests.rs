@@ -1,0 +1,160 @@
+//! Phase 9 UI tests: console drafts and session restore (a killed app gets its consoles back).
+
+use std::time::Duration;
+
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
+use saveslot_core::ConnectionProfile;
+use saveslot_pg::SessionHandle;
+use saveslot_store::DraftStore;
+
+use crate::app_view::AppView;
+use crate::query_ui_tests::{new_query, set_text};
+use crate::state::AppState;
+use crate::ui_tests::{open, setup};
+use crate::workspace::Workspace;
+
+fn open_workspace(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    view: &Entity<AppView>,
+    profile: &ConnectionProfile,
+) -> Entity<Workspace> {
+    let rt = cx.update(|cx| cx.global::<AppState>().runtime.clone());
+    let fake = SessionHandle::fake(&rt);
+    let p = profile.clone();
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| v.open_workspace(p, None, fake, w, cx))
+    })
+    .unwrap();
+    view.read_with(cx, |v, _| v.workspace.clone().unwrap())
+}
+
+fn texts(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<(String, String, usize)> {
+    ws.read_with(cx, |w, cx| {
+        w.tabs
+            .iter()
+            .filter_map(|t| {
+                t.query_view()
+                    .map(|q| (t.title.clone(), q.read(cx).draft_text(cx)))
+            })
+            .map(|(title, (text, caret))| (title, text, caret))
+            .collect()
+    })
+}
+
+fn saved(cx: &mut TestAppContext, profile: &ConnectionProfile) -> Vec<saveslot_store::Draft> {
+    let db = cx.read(|cx| cx.global::<AppState>().db.clone());
+    DraftStore::new(db).load(&profile.id.to_string())
+}
+
+#[gpui_kit::test]
+fn a_killed_app_gets_its_consoles_back_with_text_and_cursor(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.executor().allow_parking();
+    let (window, view) = open(cx);
+    let profile = ConnectionProfile::new("restore me");
+    let ws = open_workspace(cx, window, &view, &profile);
+    assert_eq!(
+        ws.read_with(cx, |w, _| w.restored_consoles),
+        0,
+        "nothing to restore the first time"
+    );
+
+    let a = new_query(cx, window, &ws, None);
+    let b = new_query(cx, window, &ws, None);
+    let _empty = new_query(cx, window, &ws, None);
+    let sql_a = "select 1;\nselect é表😀;";
+    set_text(cx, window, &a, sql_a, 12);
+    set_text(cx, window, &b, "update t set x = 1 where id = 7", 0);
+
+    // The 2-second timer saves what changed; the empty console is not saved at all.
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    let drafts = saved(cx, &profile);
+    assert_eq!(drafts.len(), 2, "{drafts:?}");
+    assert_eq!(drafts[0].text, sql_a);
+    assert_eq!(drafts[0].caret, 12);
+
+    // "Kill" the app: the workspace is dropped without any goodbye, then SaveSlot starts again.
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| v.close_workspace(w, cx))
+    })
+    .unwrap();
+    drop((ws, a, b));
+    let ws = open_workspace(cx, window, &view, &profile);
+    assert_eq!(ws.read_with(cx, |w, _| w.restored_consoles), 2);
+    let got = texts(cx, &ws);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[0], ("Query 1".into(), sql_a.into(), 12));
+    assert_eq!(got[1].1, "update t set x = 1 where id = 7");
+    assert_eq!(
+        ws.read_with(cx, |w, _| w.active),
+        Some(0),
+        "starts on the first console"
+    );
+}
+
+#[gpui_kit::test]
+fn closing_a_console_on_purpose_forgets_it_and_profiles_do_not_mix(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.executor().allow_parking();
+    let (window, view) = open(cx);
+    let (p1, p2) = (ConnectionProfile::new("one"), ConnectionProfile::new("two"));
+    let ws = open_workspace(cx, window, &view, &p1);
+    for text in ["select 'keep'", "select 'close me'"] {
+        let q = new_query(cx, window, &ws, None);
+        set_text(cx, window, &q, text, 0);
+    }
+    ws.update(cx, |w, cx| w.save_drafts(cx));
+    assert_eq!(saved(cx, &p1).len(), 2);
+    // Close the second console from the UI path.
+    ws.update(cx, |w, cx| w.close_tab(1, cx));
+    assert_eq!(saved(cx, &p1).len(), 1, "closing deletes the draft");
+    // Disconnecting (not closing) keeps what is open.
+    cx.update_window(window, |_, w, cx| {
+        ws.update(cx, |w2, cx| w2.disconnect(w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| v.close_workspace(w, cx))
+    })
+    .unwrap();
+    drop(ws);
+    let again = open_workspace(cx, window, &view, &p1);
+    assert_eq!(
+        texts(cx, &again)
+            .iter()
+            .map(|t| t.1.as_str())
+            .collect::<Vec<_>>(),
+        ["select 'keep'"]
+    );
+    // Another profile starts clean.
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| v.close_workspace(w, cx))
+    })
+    .unwrap();
+    drop(again);
+    let other = open_workspace(cx, window, &view, &p2);
+    assert!(texts(cx, &other).is_empty());
+    assert_eq!(other.read_with(cx, |w, _| w.restored_consoles), 0);
+}
+
+#[gpui_kit::test]
+fn quitting_saves_without_waiting_for_the_timer(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.executor().allow_parking();
+    let (window, view) = open(cx);
+    let profile = ConnectionProfile::new("quit");
+    let ws = open_workspace(cx, window, &view, &profile);
+    let q = new_query(cx, window, &ws, None);
+    set_text(cx, window, &q, "select 'typed just now'", 3);
+    assert!(saved(cx, &profile).is_empty(), "the timer has not fired");
+    let can_quit = cx
+        .update_window(window, |_, w, cx| {
+            view.update(cx, |v, cx| v.guard_quit(w, cx))
+        })
+        .unwrap();
+    assert!(can_quit);
+    assert_eq!(saved(cx, &profile)[0].text, "select 'typed just now'");
+}

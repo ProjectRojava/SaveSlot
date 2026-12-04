@@ -5,14 +5,14 @@
 | **Depends on** | — |
 | **Unblocks** | Phase 1 |
 | **Size** | M |
-| **Design refs** | [§5 Architecture](../design.md#5-architecture), [§5.4 Why GPUI](../design.md#54-why-gpui--gpui-kit), [§6 Runtime](../design.md#6-runtime-and-concurrency-model), [§15 Testing](../design.md#15-testing-strategy), [§17 Risks](../design.md#17-risks-and-open-questions) |
+| **Design refs** | [§5 Architecture](../../design.md#5-architecture), [§5.4 Why GPUI](../../design.md#54-why-gpui--gpui-kit), [§6 Runtime](../../design.md#6-runtime-and-concurrency-model), [§15 Testing](../../design.md#15-testing-strategy), [§17 Risks](../../design.md#17-risks-and-open-questions) |
 
 ## Status: Complete (3 items carried forward; S5 closed in Phase 1)
 
 Implemented 2026-12-03. Verified locally on Ubuntu/Wayland with Rust 1.100.1, PostgreSQL 18.7 and CockroachDB v26.4.0:
 `cargo fmt`, `cargo clippy -D warnings`, `cargo test --workspace` (incl. DB integration and the GPUI test-harness example), the
 dependency-rule script, a forced-panic crash file plus next-launch handling, and spikes S1–S4, S6, S7. Decisions are in
-[`docs/decisions/`](../decisions/) (ADR-001..004, `spikes.md`).
+[`docs/decisions/`](../../decisions/) (ADR-001..004, `spikes.md`).
 
 **Carried forward (unchecked below):**
 1. ~~S5 TLS~~ closed in Phase 1.
@@ -48,7 +48,7 @@ Replace the iced counter demo with a structured, tested, CI-backed workspace and
 ### 0.1 Decisions (do first, record in `docs/decisions/`)
 
 - [x] **ADR-001 Product name and binary name.** Choose between "SaveSlot", "Rojava SaveSlot", and the existing crate name `rojava-db-client`. Fix the binary name, config dir name, keychain service name, and window title.
-- [x] **ADR-002 UI framework: GPUI + GPUI Kit.** Record the decision and reasoning from [design §5.4](../design.md#54-why-gpui--gpui-kit), plus:
+- [x] **ADR-002 UI framework: GPUI + GPUI Kit.** Record the decision and reasoning from [design §5.4](../../design.md#54-why-gpui--gpui-kit), plus:
   - The exact crate to depend on. GPUI Kit's docs say to use the single `gpui-kit` crate, which re-exports GPUI; the older `gpui-component` crate name is still published. Confirm which is current and don't mix them.
   - The exact versions pinned (`gpui-kit = "=x.y.z"`) and the GPUI snapshot it pulls in (`gpui-pre`). Use crates.io, not git, unless a needed fix is only on git.
   - Cargo features: `tree-sitter-sql` for the editor, the default assets feature for Lucide icons, and `test-support` as a dev-dependency feature.
@@ -60,7 +60,7 @@ Replace the iced counter demo with a structured, tested, CI-backed workspace and
 ### 0.2 Workspace restructure
 
 - [x] Convert the root `Cargo.toml` to `[workspace]` with `resolver = "3"` and `[workspace.package]` / `[workspace.dependencies]` for shared versions.
-- [x] Create the crates `saveslot-core`, `saveslot-pg`, `saveslot-store`, and `saveslot-app` (layout in [design §5.1](../design.md#51-workspace-layout)).
+- [x] Create the crates `saveslot-core`, `saveslot-pg`, `saveslot-store`, and `saveslot-app` (layout in [design §5.1](../../design.md#51-workspace-layout)).
 - [x] Remove the `iced` dependency and the counter demo in `src/main.rs`. Delete `fonts/icons.ttf` (replaced by GPUI Kit's Lucide icons).
 - [x] Add `rust-toolchain.toml` (pinned stable ≥ MSRV), `rustfmt.toml`, and `[workspace.lints]` (`clippy::all = warn`, `unsafe_code = forbid`).
 - [x] Dependency rule: only `saveslot-app` depends on GPUI / GPUI Kit. `saveslot-app` may use `tokio::sync` channel types but not the tokio runtime (design §6.2). Enforce with `cargo deny` bans or a CI grep.

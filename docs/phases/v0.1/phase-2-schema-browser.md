@@ -5,7 +5,7 @@
 | **Depends on** | Phase 1 |
 | **Unblocks** | Phases 3, 4, 5 |
 | **Size** | M |
-| **Design refs** | [§4.2 PG vs CRDB](../design.md#42-postgresql-vs-cockroachdb-differences-that-matter-to-us), [§6.4 Session topology](../design.md#64-session-topology), [§7.3 Introspection](../design.md#73-introspection), [§11 UI](../design.md#11-ui-design) |
+| **Design refs** | [§4.2 PG vs CRDB](../../design.md#42-postgresql-vs-cockroachdb-differences-that-matter-to-us), [§6.4 Session topology](../../design.md#64-session-topology), [§7.3 Introspection](../../design.md#73-introspection), [§11 UI](../../design.md#11-ui-design) |
 
 ## Goal
 

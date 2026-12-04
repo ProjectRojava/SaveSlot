@@ -5,7 +5,7 @@
 | **Depends on** | Phase 3 (data viewer), Phase 4 (SQL editor). Ideally Phase 6 as well, for the end-to-end polish pass |
 | **Unblocks** | Phase 8 |
 | **Size** | M |
-| **Design refs** | [§6.4 Export session](../design.md#64-session-topology), [§11.2 Conventions](../design.md#112-conventions), [§12.1 Files](../design.md#121-files), [§13 Errors](../design.md#13-error-handling-and-logging), [§14 Performance](../design.md#14-performance-targets-beta) |
+| **Design refs** | [§6.4 Export session](../../design.md#64-session-topology), [§11.2 Conventions](../../design.md#112-conventions), [§12.1 Files](../../design.md#121-files), [§13 Errors](../../design.md#13-error-handling-and-logging), [§14 Performance](../../design.md#14-performance-targets-beta) |
 
 ## Goal
 

@@ -6,7 +6,7 @@
 | **Depends on** | Phase 11 (dialect interfaces in `saveslot-sql`/`saveslot-lang`); later pieces need Phases 12–15 |
 | **Unblocks** | Phase 18 |
 | **Size** | L |
-| **Roadmap refs** | [§4 Engine tiers](../roadmap-v1.md#4-engine-support-tiers), [§6.2 Engines and capabilities](../roadmap-v1.md#62-multiple-engines-drivers-dialects-capabilities), [§13 Q1](../roadmap-v1.md#13-risks-and-open-questions) |
+| **Roadmap refs** | [§4 Engine tiers](../../roadmap-v1.md#4-engine-support-tiers), [§6.2 Engines and capabilities](../../roadmap-v1.md#62-multiple-engines-drivers-dialects-capabilities), [§13 Q1](../../roadmap-v1.md#13-risks-and-open-questions) |
 | **Feature IDs** | Tier 2 engine support for MySQL and MariaDB across all areas listed in roadmap §4 |
 
 ## Goal

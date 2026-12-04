@@ -2,17 +2,25 @@
 
 use std::fs;
 
+mod auth_source;
 mod connections;
+mod db;
+mod drafts;
 mod export_file;
 mod fsutil;
 mod history;
 mod secrets;
 mod settings;
 
+pub use auth_source::{
+    AuthError, COMMAND_TIMEOUT, pgpass_path, resolve_external, resolve_with, run_command,
+};
 pub use connections::{CONNECTIONS_VERSION, LoadedConnections};
+pub use db::LocalDb;
+pub use drafts::{Draft, DraftStore, MAX_DRAFT_CHARS};
 pub use export_file::{ExportSink, default_export_dir};
 pub use fsutil::atomic_write;
-pub use history::{DEFAULT_MAX_ENTRIES, HistoryEntry, HistoryStore, MAX_SQL_CHARS};
+pub use history::{DEFAULT_MAX_ENTRIES, HistoryEntry, HistoryQuery, HistoryStore, MAX_SQL_CHARS};
 pub use secrets::{
     KeyringSecretStore, MemorySecretStore, SecretError, SecretStore, open_secret_store,
 };
@@ -38,6 +46,8 @@ pub enum StoreError {
     Json(#[from] serde_json::Error),
     #[error("serialize: {0}")]
     Serialize(String),
+    #[error("local database: {0}")]
+    Db(#[from] rusqlite::Error),
 }
 
 /// Window geometry remembered between launches.
@@ -244,7 +254,8 @@ mod tests {
         s.save_connections(std::slice::from_ref(&p)).unwrap();
         s.save_settings(&UserSettings::default()).unwrap();
         s.save_state(&AppStateFile::default()).unwrap();
-        let h = s.history(100);
+        let (db, _) = s.open_db();
+        let h = s.history(db.clone(), 100);
         h.append(HistoryEntry {
             ts: 1,
             profile_id: p.id.to_string(),
@@ -272,9 +283,11 @@ mod tests {
         walk(d.path(), &mut files);
         assert!(files.len() >= 4, "{files:?}");
         for f in files {
-            let text = fs::read_to_string(&f).unwrap_or_default();
+            // Bytes, not text: `saveslot.db` is binary.
+            let bytes = fs::read(&f).unwrap();
             for secret in ["Hunter2-pw", "Q-Query-pw", "K-Key-pw", "pgpass"] {
-                assert!(!text.contains(secret), "{secret} found in {}", f.display());
+                let found = bytes.windows(secret.len()).any(|w| w == secret.as_bytes());
+                assert!(!found, "{secret} found in {}", f.display());
             }
         }
     }

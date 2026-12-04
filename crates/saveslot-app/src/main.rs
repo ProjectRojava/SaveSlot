@@ -4,6 +4,8 @@
 
 mod actions;
 mod app_view;
+#[cfg(test)]
+mod auth_ui_tests;
 mod connect;
 mod connection_form;
 mod connection_manager;
@@ -29,6 +31,8 @@ mod profile_connections;
 mod query_tab;
 #[cfg(test)]
 mod query_ui_tests;
+#[cfg(test)]
+mod restore_ui_tests;
 mod review;
 #[cfg(test)]
 mod settings_ui_tests;
@@ -40,6 +44,8 @@ mod structure;
 mod structure_ui_tests;
 mod tabs;
 mod theme;
+#[cfg(test)]
+mod tx_ui_tests;
 #[cfg(test)]
 mod ui_tests;
 mod workspace;
@@ -66,6 +72,7 @@ fn main() {
         let tmp = std::env::temp_dir().join("saveslot");
         Store::new(tmp.join("config"), tmp.join("data"))
     });
+    let (db, db_notice) = store.open_db();
     let loaded_settings = store.load_settings();
     let user_settings = loaded_settings.settings.clone();
     let _log_guard =
@@ -80,6 +87,15 @@ fn main() {
     let demo_session = SessionHandle::fake(&runtime);
     let (secrets, keychain_persistent) =
         saveslot_store::open_secret_store(saveslot_store::KEYCHAIN_SERVICE);
+    let history = Arc::new(store.history(db.clone(), user_settings.history.max_entries));
+    if user_settings.history.max_age_days > 0 {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        if let Err(e) = history.prune_older_than(user_settings.history.max_age_days, now) {
+            tracing::warn!(error = %e, "could not prune old history");
+        }
+    }
     let pending_crashes = store.pending_crashes();
     let saved = store.load_state();
     let window_state = saved.window.unwrap_or_default();
@@ -99,7 +115,8 @@ fn main() {
             secrets: Arc::from(secrets),
             keychain_persistent,
             session_secrets: Arc::new(saveslot_store::MemorySecretStore::new()),
-            history: Arc::new(store.history(user_settings.history.max_entries)),
+            db: db.clone(),
+            history: history.clone(),
         });
         keymap::bind_keys(cx);
         cx.set_menus(menus());
@@ -127,7 +144,7 @@ fn main() {
             );
             theme::apply_ui_scale(cx, user_settings.general.ui_font_percent);
             let view = cx.new(|cx| AppView::new(window, cx));
-            if let Some(why) = loaded_settings.notice.clone() {
+            if let Some(why) = loaded_settings.notice.clone().or(db_notice.clone()) {
                 let view = view.clone();
                 window.defer(cx, move |window, cx| {
                     view.update(cx, |_, cx| {

@@ -288,8 +288,9 @@ fn history_is_recorded_searchable_and_persistent(cx: &mut TestAppContext) {
     // Results are never stored.
     assert!(!all.iter().any(|e| e.sql.contains("fake")));
     // A fresh store over the same file (a restart) finds them, and search narrows.
-    let path = cx.update(|cx| cx.global::<AppState>().store.data_dir.join("history.jsonl"));
-    let reopened = saveslot_store::HistoryStore::open(path, 10_000);
+    let path = cx.update(|cx| cx.global::<AppState>().store.data_dir.join("saveslot.db"));
+    let (db, _) = saveslot_store::LocalDb::open(&path);
+    let reopened = saveslot_store::HistoryStore::new(std::sync::Arc::new(db), 10_000);
     assert_eq!(reopened.len(), 3);
     assert_eq!(reopened.search("UPDATE", None, 10).len(), 1);
 }

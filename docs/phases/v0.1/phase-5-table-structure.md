@@ -6,7 +6,7 @@
 | **Unblocks** | Phase 6 (editing needs the full table description) |
 | **Can run in parallel with** | Phase 3, Phase 4 |
 | **Size** | M |
-| **Design refs** | [§4.2 PG vs CRDB](../design.md#42-postgresql-vs-cockroachdb-differences-that-matter-to-us), [§7.3 Introspection](../design.md#73-introspection), [§10.1 Edit eligibility](../design.md#101-eligibility) |
+| **Design refs** | [§4.2 PG vs CRDB](../../design.md#42-postgresql-vs-cockroachdb-differences-that-matter-to-us), [§7.3 Introspection](../../design.md#73-introspection), [§10.1 Edit eligibility](../../design.md#101-eligibility) |
 
 ## Goal
 

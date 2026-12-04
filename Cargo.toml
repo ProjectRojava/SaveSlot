@@ -14,11 +14,12 @@ license = "AGPL-3.0-only"
 saveslot-core = { path = "crates/saveslot-core" }
 saveslot-pg = { path = "crates/saveslot-pg" }
 saveslot-store = { path = "crates/saveslot-store" }
+saveslot-net = { path = "crates/saveslot-net" }
 
 async-trait = "0.1"
 percent-encoding = "2"
 url = "2"
-uuid = { version = "1", features = ["v4", "serde"] }
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
 zeroize = "1"
 toml = "1"
 keyring = "4"
@@ -29,6 +30,7 @@ rustls-native-certs = "0.8"
 directories = "6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+rusqlite = { version = "0.43", features = ["bundled"] }
 thiserror = "2"
 tokio = { version = "1", default-features = false }
 tokio-postgres = "0.7"

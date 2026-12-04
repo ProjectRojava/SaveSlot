@@ -10,6 +10,8 @@ A fast, native database client for **PostgreSQL** and **CockroachDB**, built wit
 - **Browse** databases, schemas, tables, views and materialized views; open a table as a paged grid that stays fast on millions of rows (server-side sort and filter); inspect long text, JSON and binary values.
 - **Query** with a SQL editor (highlighting, run statement / run all, cancel, error positions, transactions, history).
 - **Edit** rows safely: changes are buffered, reviewed as exact SQL, applied in one transaction with conflict detection, and retried on CockroachDB serialization failures. Ambiguous commits are never retried.
+- **Connect your way:** passwords from `~/.pgpass`, an environment variable or a command (for example a password manager's CLI); SOCKS5 and HTTP proxies; per-connection timeouts, startup script and keep-alive.
+- **Control transactions:** Auto-commit, Manual or Smart mode per console (Smart by default for PROD), isolation levels, savepoints, and consoles that come back after a crash.
 - **Understand** tables: columns, keys, indexes, constraints, partitions and generated DDL.
 - **Export** tables, query results or loaded rows to CSV, JSON or NDJSON without loading them into memory (a 10M-row export stayed within +4 MB in our measurement).
 
@@ -40,7 +42,7 @@ More: [connections](docs/user/connections.md) · [schema browser](docs/user/sche
 
 ## Known limitations (beta)
 
-Unsigned builds · `OFFSET` paging is slow deep into huge tables · no editing of query results, no import, no schema editing, no SSH tunnels · PostgreSQL tables without a primary key or a NOT NULL unique key are read-only · PostgreSQL DDL reconstruction omits triggers, policies, grants and storage parameters · some VMs and remote desktops lack Vulkan and will not start.
+Unsigned builds · `OFFSET` paging is slow deep into huge tables · no editing of query results, no import, no schema editing, no SSH tunnels, no built-in cloud IAM authentication (AWS RDS, Google Cloud SQL, Azure: generate the token with the provider's CLI and use the **Command** password source) · PostgreSQL tables without a primary key or a NOT NULL unique key are read-only · PostgreSQL DDL reconstruction omits triggers, policies, grants and storage parameters · some VMs and remote desktops lack Vulkan and will not start.
 
 **Accessibility: not verified.** The interface scales (Settings → Interface size) and the main flows have keyboard shortcuts, but screen-reader support (VoiceOver, Narrator/NVDA, Orca), focus order and contrast have not been checked on any platform.
 

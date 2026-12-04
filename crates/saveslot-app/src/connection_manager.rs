@@ -53,6 +53,8 @@ pub struct ConnectionManager {
     /// Name of the profile being connected to (spinner + Cancel).
     pub connecting: Option<String>,
     connect_task: Option<Task<()>>,
+    /// Looking up a password in `.pgpass`, an environment variable or a command.
+    resolve_task: Option<Task<()>>,
     test_task: Option<Task<()>>,
     failure: Option<Failure>,
     /// Notice from loading `connections.toml` (e.g. a corrupt file was quarantined).
@@ -73,6 +75,7 @@ impl ConnectionManager {
             form_sub: None,
             connecting: None,
             connect_task: None,
+            resolve_task: None,
             test_task: None,
             failure: None,
             load_notice: loaded.notice,
@@ -174,7 +177,7 @@ impl ConnectionManager {
 
     pub fn save_profile(
         &mut self,
-        profile: ConnectionProfile,
+        mut profile: ConnectionProfile,
         password: Option<Secret>,
         persist: bool,
         cx: &mut Context<Self>,
@@ -182,6 +185,12 @@ impl ConnectionManager {
         let id = profile.id;
         {
             let st = cx.global::<AppState>();
+            // The proxy password goes to the keychain; the saved profile never holds it.
+            match profile.proxy_password.take() {
+                Some(pw) => st.store_proxy_secret(id, &pw),
+                None if profile.transport.is_default() => st.forget_proxy_secret(id),
+                None => {}
+            }
             match &password {
                 Some(pw) => st.store_secret(id, pw, persist),
                 None if !persist => {
@@ -259,19 +268,70 @@ impl ConnectionManager {
         let Some(profile) = self.selected_profile().cloned() else {
             return;
         };
-        let secret = cx.global::<AppState>().secret_for(&profile);
-        let needs_password =
-            profile.auth == saveslot_core::AuthMethod::Password && secret.is_none();
-        if needs_password {
-            self.prompt_password(profile, window, cx);
-        } else {
-            self.connect_with(profile, secret, cx);
+        if profile.auth != saveslot_core::AuthMethod::Password {
+            self.connect_with(profile, None, cx);
+            return;
+        }
+        use saveslot_core::AuthSource as Src;
+        match profile.auth_source.clone() {
+            Src::AskEveryTime => self.prompt_password(profile, false, window, cx),
+            Src::RememberUntilRestart => match cx.global::<AppState>().session_secret(profile.id) {
+                Some(s) => self.connect_with(profile, Some(s), cx),
+                None => self.prompt_password(profile, true, window, cx),
+            },
+            Src::Keychain => match cx.global::<AppState>().secret_for(&profile) {
+                Some(s) => self.connect_with(profile, Some(s), cx),
+                None => self.prompt_password(profile, true, window, cx),
+            },
+            Src::PgPass | Src::EnvVar { .. } | Src::Command { .. } => {
+                self.connect_with_external(profile, cx)
+            }
         }
     }
 
+    /// Look the password up (a command may take seconds, so off the UI thread), then connect.
+    fn connect_with_external(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
+        self.failure = None;
+        self.connecting = Some(profile.name.clone());
+        cx.notify();
+        let looked_up = profile.clone();
+        self.resolve_task = Some(cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_spawn(async move { saveslot_store::resolve_external(&looked_up) })
+                .await;
+            this.update(cx, |m, cx| {
+                m.resolve_task = None;
+                match res {
+                    Ok(secret) => {
+                        m.connecting = None;
+                        m.connect_with(profile, Some(secret), cx);
+                    }
+                    Err(e) => {
+                        m.connecting = None;
+                        m.failure = Some(Failure {
+                            title: "Could not get the password".into(),
+                            hint: format!(
+                                "The password source is “{}”. Check it in the connection settings.",
+                                profile.auth_source.label()
+                            )
+                            .into(),
+                            details: e.to_string().into(),
+                            show_details: true,
+                        });
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Ask for the password. `remember` keeps it in memory until SaveSlot quits; without it nothing
+    /// is kept beyond the connection itself.
     fn prompt_password(
         &mut self,
         profile: ConnectionProfile,
+        remember: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -291,7 +351,11 @@ impl ConnectionManager {
                 .description(
                     v_flex()
                         .gap_2()
-                        .child(Label::new("Remembered until you quit SaveSlot."))
+                        .child(Label::new(if remember {
+                            "Remembered until you quit SaveSlot."
+                        } else {
+                            "Not remembered: you are asked at every connect."
+                        }))
                         .child(Input::new(&input)),
                 )
                 .ok_text("Connect")
@@ -299,7 +363,9 @@ impl ConnectionManager {
                 .on_ok(move |_, _, cx| {
                     let pw = Secret::new(input_for_ok.read(cx).value().to_string());
                     // Remember for this session only; an empty password means "no password".
-                    cx.global::<AppState>().store_secret(profile.id, &pw, false);
+                    if remember {
+                        cx.global::<AppState>().store_secret(profile.id, &pw, false);
+                    }
                     let profile = profile.clone();
                     me.update(cx, |m, cx| m.connect_with(profile, Some(pw), cx));
                     true
@@ -319,6 +385,7 @@ impl ConnectionManager {
             .settings
             .user
             .apply_to_profile(&mut profile);
+        cx.global::<AppState>().with_proxy_secret(&mut profile);
         self.failure = None;
         self.connecting = Some(profile.name.clone());
         let rt = cx.global::<AppState>().runtime.clone();
@@ -353,6 +420,7 @@ impl ConnectionManager {
     pub fn cancel_connect(&mut self, cx: &mut Context<Self>) {
         if self.connecting.take().is_some() {
             self.connect_task = None;
+            self.resolve_task = None;
             cx.notify();
         }
     }
@@ -382,8 +450,33 @@ impl ConnectionManager {
             .settings
             .user
             .apply_to_profile(&mut profile);
+        cx.global::<AppState>().with_proxy_secret(&mut profile);
         let rt = cx.global::<AppState>().runtime.clone();
         self.test_task = Some(cx.spawn(async move |_this, cx| {
+            // Passwords that live elsewhere are looked up for the test too.
+            let password = if profile.auth_source.is_external() {
+                let looked_up = profile.clone();
+                match cx
+                    .background_spawn(async move { saveslot_store::resolve_external(&looked_up) })
+                    .await
+                {
+                    Ok(s) => Some(s),
+                    Err(e) => {
+                        form.update(cx, |f, cx| {
+                            f.set_test_result(
+                                Err((
+                                    SharedString::from(format!("Could not get the password. {e}")),
+                                    SharedString::from(e.to_string()),
+                                )),
+                                cx,
+                            )
+                        });
+                        return;
+                    }
+                }
+            } else {
+                password
+            };
             let started = Instant::now();
             let res = SessionHandle::connect(&rt, &profile, password).await;
             let out = match res {
@@ -423,6 +516,14 @@ impl ConnectionManager {
             .ok();
         }));
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn failure_details_for_test(&self) -> String {
+        self.failure
+            .as_ref()
+            .map(|f| format!("{} {} {}", f.title, f.hint, f.details))
+            .unwrap_or_default()
     }
 
     #[cfg(test)]

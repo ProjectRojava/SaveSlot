@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::error::CoreError;
 use crate::model::ServerFlavor;
+use crate::session_options::SessionOptions;
 
 pub const DEFAULT_PG_PORT: u16 = 5432;
 /// Port hint shown for CockroachDB.
@@ -37,6 +38,157 @@ pub enum AuthMethod {
     /// Client certificate (CockroachDB `--certs-dir` style).
     Cert,
     None,
+}
+
+/// How the connection reaches the server. Only the proxy's address and user name are saved; its
+/// password lives in the keychain, like the database password.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Transport {
+    #[default]
+    Direct,
+    Socks5 {
+        host: String,
+        port: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user: Option<String>,
+    },
+    HttpConnect {
+        host: String,
+        port: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user: Option<String>,
+    },
+}
+
+impl Transport {
+    pub fn is_default(&self) -> bool {
+        *self == Transport::Direct
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Transport::Direct => "Direct",
+            Transport::Socks5 { .. } => "SOCKS5 proxy",
+            Transport::HttpConnect { .. } => "HTTP proxy (CONNECT)",
+        }
+    }
+}
+
+/// Where the password comes from when `auth` is `Password`. Only the *reference* is saved (an
+/// environment variable name, a command line); the secret itself never is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum AuthSource {
+    /// The OS keychain, or the session when there is none (the default).
+    #[default]
+    Keychain,
+    /// Ask at every connect; nothing is remembered.
+    AskEveryTime,
+    /// Ask once; remembered in memory until SaveSlot quits.
+    RememberUntilRestart,
+    /// `~/.pgpass` (`PGPASSFILE`): the first line matching host, port, database and user.
+    PgPass,
+    /// The value of an environment variable.
+    EnvVar { name: String },
+    /// The first line of a command's output (for example `op read op://vault/db/password`).
+    /// Run without a shell; 10 s limit; the output is never logged or saved.
+    Command { program: String, args: Vec<String> },
+}
+
+impl AuthSource {
+    pub fn is_default(&self) -> bool {
+        *self == AuthSource::Keychain
+    }
+
+    /// True for sources SaveSlot resolves itself (no prompt, no keychain).
+    pub fn is_external(&self) -> bool {
+        matches!(
+            self,
+            AuthSource::PgPass | AuthSource::EnvVar { .. } | AuthSource::Command { .. }
+        )
+    }
+
+    /// Short name for lists and the form.
+    pub fn label(&self) -> &'static str {
+        match self {
+            AuthSource::Keychain => "Keychain",
+            AuthSource::AskEveryTime => "Ask every time",
+            AuthSource::RememberUntilRestart => "Ask once per run",
+            AuthSource::PgPass => "~/.pgpass",
+            AuthSource::EnvVar { .. } => "Environment variable",
+            AuthSource::Command { .. } => "Command",
+        }
+    }
+}
+
+/// Split a command line into program and arguments: whitespace separated, with `'…'` and `"…"`
+/// quoting and `\` escapes inside double quotes. No shell is involved, so `$VAR`, pipes and `*` are
+/// literal text.
+pub fn split_command_line(line: &str) -> Result<Vec<String>, String> {
+    let (mut out, mut cur, mut started) = (Vec::new(), String::new(), false);
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                started = true;
+                loop {
+                    match chars.next() {
+                        Some('\'') => break,
+                        Some(c) => cur.push(c),
+                        None => return Err("a single quote is not closed".into()),
+                    }
+                }
+            }
+            '"' => {
+                started = true;
+                loop {
+                    match chars.next() {
+                        Some('"') => break,
+                        Some('\\') => match chars.next() {
+                            Some(c @ ('"' | '\\')) => cur.push(c),
+                            Some(c) => {
+                                cur.push('\\');
+                                cur.push(c);
+                            }
+                            None => return Err("a double quote is not closed".into()),
+                        },
+                        Some(c) => cur.push(c),
+                        None => return Err("a double quote is not closed".into()),
+                    }
+                }
+            }
+            c if c.is_whitespace() => {
+                if started {
+                    out.push(std::mem::take(&mut cur));
+                    started = false;
+                }
+            }
+            c => {
+                started = true;
+                cur.push(c);
+            }
+        }
+    }
+    if started {
+        out.push(cur);
+    }
+    Ok(out)
+}
+
+/// The inverse for display and editing: quote anything that needs it.
+pub fn join_command_line(parts: &[String]) -> String {
+    parts
+        .iter()
+        .map(|p| {
+            if !p.is_empty() && !p.contains(|c: char| c.is_whitespace() || c == '"' || c == '\'') {
+                p.clone()
+            } else {
+                format!("\"{}\"", p.replace('\\', "\\\\").replace('"', "\\\""))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +267,19 @@ pub struct ConnectionProfile {
     pub user: String,
     #[serde(default)]
     pub auth: AuthMethod,
+    /// Direct, or through a proxy.
+    #[serde(default, skip_serializing_if = "Transport::is_default")]
+    pub transport: Transport,
+    /// The proxy password for this connection attempt. Never saved (it lives in the keychain) and
+    /// printed as `Secret(<redacted>)`.
+    #[serde(skip)]
+    pub proxy_password: Option<crate::Secret>,
+    /// Timeouts, extra `SET`s, startup script and keep-alive for this profile's sessions.
+    #[serde(default, skip_serializing_if = "SessionOptions::is_default")]
+    pub session: SessionOptions,
+    /// Where the password comes from (`auth = "password"` only).
+    #[serde(default, skip_serializing_if = "AuthSource::is_default")]
+    pub auth_source: AuthSource,
     #[serde(default)]
     pub tls: TlsConfig,
     #[serde(default)]
@@ -155,6 +320,10 @@ impl ConnectionProfile {
             database: "postgres".into(),
             user: "postgres".into(),
             auth: AuthMethod::Password,
+            auth_source: AuthSource::Keychain,
+            session: SessionOptions::default(),
+            transport: Transport::Direct,
+            proxy_password: None,
             tls: TlsConfig::default(),
             read_only: false,
             connect_timeout: default_timeout(),
@@ -193,6 +362,27 @@ impl ConnectionProfile {
         }
         if self.port == 0 {
             return bad("port must be between 1 and 65535");
+        }
+        self.session.validate()?;
+        match &self.transport {
+            Transport::Socks5 { host, port, .. } | Transport::HttpConnect { host, port, .. }
+                if host.trim().is_empty() || *port == 0 =>
+            {
+                return bad("the proxy needs a host and a port");
+            }
+            _ => {}
+        }
+        match &self.auth_source {
+            AuthSource::EnvVar { name }
+                if name.is_empty()
+                    || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+            {
+                return bad("the environment variable name may only contain letters, digits and _");
+            }
+            AuthSource::Command { program, .. } if program.trim().is_empty() => {
+                return bad("the password command must name a program");
+            }
+            _ => {}
         }
         for (label, path) in [
             ("CA file", &self.tls.ca_path),
@@ -391,6 +581,74 @@ mod tests {
         assert!(ConnectionProfile::from_url("mysql://x@y/z").is_err());
         assert!(ConnectionProfile::from_url("not a url").is_err());
         assert!(ConnectionProfile::from_url("postgres://x@y/z?sslmode=bogus").is_err());
+    }
+
+    #[test]
+    fn command_lines_split_without_a_shell_and_round_trip() {
+        let v = |s: &str| split_command_line(s).unwrap();
+        assert_eq!(
+            v("op read op://vault/db/password"),
+            ["op", "read", "op://vault/db/password"]
+        );
+        assert_eq!(
+            v(r#"  pass  show "my db"   'it'"'"'s'  "#),
+            ["pass", "show", "my db", "it's"]
+        );
+        assert_eq!(
+            v("echo $HOME | cat *"),
+            ["echo", "$HOME", "|", "cat", "*"],
+            "no shell expansion"
+        );
+        assert_eq!(
+            v(r#"x "a \"quoted\" \\ word""#),
+            ["x", r#"a "quoted" \ word"#]
+        );
+        assert_eq!(v(r#"x """#), ["x", ""], "an empty quoted argument is kept");
+        assert!(v("").is_empty());
+        assert!(split_command_line("x 'open").is_err());
+        assert!(split_command_line("x \"open").is_err());
+        let parts = vec![
+            "op".to_owned(),
+            "a b".into(),
+            "q\"x".into(),
+            "".into(),
+            "C:\\dir".into(),
+        ];
+        assert_eq!(
+            split_command_line(&join_command_line(&parts)).unwrap(),
+            parts
+        );
+    }
+
+    #[test]
+    fn auth_sources_are_validated_and_saved_as_references_only() {
+        let mut p = ConnectionProfile::new("x");
+        p.auth_source = AuthSource::EnvVar {
+            name: "PGPASSWORD; rm".into(),
+        };
+        assert!(p.validate().is_err());
+        p.auth_source = AuthSource::EnvVar {
+            name: "DB_PASSWORD".into(),
+        };
+        assert!(p.validate().is_ok());
+        p.auth_source = AuthSource::Command {
+            program: " ".into(),
+            args: vec![],
+        };
+        assert!(p.validate().is_err());
+        p.auth_source = AuthSource::Command {
+            program: "op".into(),
+            args: vec!["read".into(), "op://v/i/pw".into()],
+        };
+        assert!(p.validate().is_ok());
+        let json = serde_json::to_string(&p).unwrap();
+        let back: ConnectionProfile = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.auth_source, p.auth_source);
+        // Profiles saved before this field existed mean the keychain, and the default is not written.
+        let plain = serde_json::to_value(ConnectionProfile::new("y")).unwrap();
+        assert!(plain.get("auth_source").is_none());
+        let back: ConnectionProfile = serde_json::from_value(plain).unwrap();
+        assert!(back.auth_source.is_default());
     }
 
     #[test]

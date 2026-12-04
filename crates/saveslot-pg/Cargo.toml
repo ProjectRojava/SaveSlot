@@ -8,9 +8,10 @@ license.workspace = true
 
 [dependencies]
 saveslot-core.workspace = true
+saveslot-net.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "net"] }
 futures-util.workspace = true
 tokio-postgres.workspace = true
 tokio-rustls.workspace = true
@@ -19,6 +20,7 @@ webpki-roots.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+saveslot-net = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

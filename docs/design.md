@@ -62,7 +62,7 @@ The beta should be good enough to replace `psql`/`cockroach sql` plus a spreadsh
 - **PostgreSQL:** all community-supported major versions at release time (currently 15–18, plus 19 if it ships before the beta; see the [PostgreSQL versioning policy](https://www.postgresql.org/support/versioning/)).
 - **CockroachDB:** the two most recent major releases at beta time. CI runs both.
 
-The exact matrix is fixed in [Phase 8](phases/phase-8-beta-release.md) and documented in the README.
+The exact matrix is fixed in [Phase 8](phases/v0.1/phase-8-beta-release.md) and documented in the README.
 
 ### 4.2 PostgreSQL vs. CockroachDB: differences that matter to us
 
@@ -613,15 +613,15 @@ Each file has a `version` field for forward migrations. Writes are atomic (write
 
 | Phase | Name | Outcome |
 |---|---|---|
-| 0 | [Foundations](phases/phase-0-foundations.md) | Workspace, CI, test databases, app shell, tech spikes resolved |
-| 1 | [Connections](phases/phase-1-connections.md) | Save, test, and connect to PG and CRDB securely (TLS + keychain) |
-| 2 | [Schema browser](phases/phase-2-schema-browser.md) | Navigable tree of databases, schemas, and relations |
-| 3 | [Table data viewer](phases/phase-3-table-data-viewer.md) | Virtualized grid with paging, sort, filter, inspect, copy |
-| 4 | [SQL editor](phases/phase-4-sql-editor.md) | Run scripts, multiple results, cancel, errors, history |
-| 5 | [Table structure](phases/phase-5-table-structure.md) | Columns, constraints, indexes, DDL |
-| 6 | [Data editing](phases/phase-6-data-editing.md) | Safe buffered edits with optimistic concurrency and CRDB retries |
-| 7 | [Export and polish](phases/phase-7-export-and-polish.md) | CSV/JSON export, settings, shortcuts, error UX, performance pass |
-| 8 | [Beta hardening and release](phases/phase-8-beta-release.md) | Test matrix, packaging, docs, v0.1.0-beta tag |
+| 0 | [Foundations](phases/v0.1/phase-0-foundations.md) | Workspace, CI, test databases, app shell, tech spikes resolved |
+| 1 | [Connections](phases/v0.1/phase-1-connections.md) | Save, test, and connect to PG and CRDB securely (TLS + keychain) |
+| 2 | [Schema browser](phases/v0.1/phase-2-schema-browser.md) | Navigable tree of databases, schemas, and relations |
+| 3 | [Table data viewer](phases/v0.1/phase-3-table-data-viewer.md) | Virtualized grid with paging, sort, filter, inspect, copy |
+| 4 | [SQL editor](phases/v0.1/phase-4-sql-editor.md) | Run scripts, multiple results, cancel, errors, history |
+| 5 | [Table structure](phases/v0.1/phase-5-table-structure.md) | Columns, constraints, indexes, DDL |
+| 6 | [Data editing](phases/v0.1/phase-6-data-editing.md) | Safe buffered edits with optimistic concurrency and CRDB retries |
+| 7 | [Export and polish](phases/v0.1/phase-7-export-and-polish.md) | CSV/JSON export, settings, shortcuts, error UX, performance pass |
+| 8 | [Beta hardening and release](phases/v0.1/phase-8-beta-release.md) | Test matrix, packaging, docs, v0.1.0-beta tag |
 
 Phases 0 → 1 → 2 are strictly sequential. After Phase 2, Phase 3 and Phase 4 can proceed in parallel (they share only the result model), and Phase 5 can start alongside them. Phase 6 depends on 3 and 5. Phase 7 depends on 3 and 4. Phase 8 comes last.
 

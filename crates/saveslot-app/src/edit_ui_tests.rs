@@ -238,7 +238,11 @@ fn the_inline_editor_commits_cancels_and_tabs(cx: &mut TestAppContext) {
     );
 }
 
-fn db_rows(cx: &mut TestAppContext, var: &'static str, sql: &str) -> Vec<Vec<Option<String>>> {
+pub(crate) fn db_rows(
+    cx: &mut TestAppContext,
+    var: &'static str,
+    sql: &str,
+) -> Vec<Vec<Option<String>>> {
     let (p, pw) = crate::ui_tests::profile_from(var).unwrap();
     let rt = cx.update(|cx| cx.global::<crate::state::AppState>().runtime.clone());
     let (tx, rx) = std::sync::mpsc::channel();

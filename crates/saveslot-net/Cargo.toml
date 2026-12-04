@@ -1,0 +1,22 @@
+[package]
+name = "saveslot-net"
+description = "Proxy transports (SOCKS5, HTTP CONNECT) for SaveSlot connections."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+# In-process fake proxy servers, for the driver's integration tests. Not part of release builds.
+testing = []
+
+[dependencies]
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "time", "rt", "macros", "sync"] }
+base64 = "0.22"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true
