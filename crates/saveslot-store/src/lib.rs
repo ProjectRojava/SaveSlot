@@ -3,15 +3,22 @@
 use std::fs;
 
 mod connections;
+mod export_file;
 mod fsutil;
 mod history;
 mod secrets;
+mod settings;
 
 pub use connections::{CONNECTIONS_VERSION, LoadedConnections};
+pub use export_file::{ExportSink, default_export_dir};
 pub use fsutil::atomic_write;
 pub use history::{DEFAULT_MAX_ENTRIES, HistoryEntry, HistoryStore, MAX_SQL_CHARS};
 pub use secrets::{
     KeyringSecretStore, MemorySecretStore, SecretError, SecretStore, open_secret_store,
+};
+pub use settings::{
+    Advanced, Connections, Data, General, History, LoadedSettings, SETTINGS_VERSION, ThemeChoice,
+    UserSettings,
 };
 use std::path::{Path, PathBuf};
 

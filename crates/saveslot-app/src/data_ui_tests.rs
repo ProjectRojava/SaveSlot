@@ -22,6 +22,19 @@ pub(crate) fn open_table(
     c: &Connected,
     name: &str,
 ) -> (Entity<DataTab>, Table) {
+    let (data, table) = open_table_no_wait(cx, c, name);
+    wait_for(cx, "first page", |cx| {
+        table.read_with(cx, |t, _| t.delegate().raw_value(0, 0).is_some())
+    });
+    (data, table)
+}
+
+/// Open a table and wait for the grid to exist (not for any rows: the table may be empty).
+pub(crate) fn open_table_no_wait(
+    cx: &mut TestAppContext,
+    c: &Connected,
+    name: &str,
+) -> (Entity<DataTab>, Table) {
     let db = c.conns.read_with(cx, |p, _| p.primary_database());
     let target = RelationRef {
         database: db,
@@ -47,9 +60,6 @@ pub(crate) fn open_table(
         data.read_with(cx, |d, _| d.is_ready())
     });
     let table = data.read_with(cx, |d, _| d.table_for_test().unwrap());
-    wait_for(cx, "first page", |cx| {
-        table.read_with(cx, |t, _| t.delegate().raw_value(0, 0).is_some())
-    });
     (data, table)
 }
 

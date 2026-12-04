@@ -309,15 +309,23 @@ impl ConnectionManager {
 
     pub fn connect_with(
         &mut self,
-        profile: ConnectionProfile,
+        mut profile: ConnectionProfile,
         password: Option<Secret>,
         cx: &mut Context<Self>,
     ) {
+        // Session-level settings (time zone, statement timeout) apply to every connection opened
+        // from this profile until the next connect.
+        cx.global::<AppState>()
+            .settings
+            .user
+            .apply_to_profile(&mut profile);
         self.failure = None;
         self.connecting = Some(profile.name.clone());
         let rt = cx.global::<AppState>().runtime.clone();
         self.connect_task = Some(cx.spawn(async move |this, cx| {
+            let started = Instant::now();
             let res = SessionHandle::connect(&rt, &profile, password.clone()).await;
+            crate::perf::since("connect", started);
             this.update(cx, |this, cx| {
                 this.connecting = None;
                 this.connect_task = None;
@@ -361,7 +369,7 @@ impl ConnectionManager {
 
     fn run_test(
         &mut self,
-        profile: ConnectionProfile,
+        mut profile: ConnectionProfile,
         password: Option<Secret>,
         cx: &mut Context<Self>,
     ) {
@@ -370,6 +378,10 @@ impl ConnectionManager {
         };
         // A blank password field on an existing profile means "use the saved one".
         let password = password.or_else(|| cx.global::<AppState>().secret_for(&profile));
+        cx.global::<AppState>()
+            .settings
+            .user
+            .apply_to_profile(&mut profile);
         let rt = cx.global::<AppState>().runtime.clone();
         self.test_task = Some(cx.spawn(async move |_this, cx| {
             let started = Instant::now();
@@ -504,6 +516,12 @@ impl Render for ConnectionManager {
                     .small()
                     .label("Async demo")
                     .on_click(cx.listener(|this, _, _, cx| this.run_async_demo(cx))),
+            )
+            .child(
+                Button::new("settings")
+                    .ghost()
+                    .label("Settings")
+                    .on_click(|_, window, cx| crate::settings_view::open_settings(window, cx)),
             )
             .child(
                 Button::new("new")

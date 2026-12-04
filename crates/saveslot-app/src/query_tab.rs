@@ -35,8 +35,8 @@ use saveslot_core::sql::{
     TokenKind, error_offset_in_document, is_ddl_keyword, split, statement_at, tokenize,
 };
 use saveslot_core::{
-    DbError, ExecOptions, ExecResult, Notice, ResultSet, StatementOutcome, TxStatus, TypeClass,
-    format_unix_utc,
+    DbError, ExecOptions, ExecResult, ExportFormat, ExportOptions, Notice, ResultSet,
+    StatementOutcome, TxStatus, TypeClass, format_unix_utc,
 };
 use saveslot_pg::SessionHandle;
 use saveslot_store::HistoryEntry;
@@ -89,6 +89,8 @@ pub enum ResultBody {
         table: Entity<TableState<ResultSetDelegate>>,
         rows: usize,
         truncated: bool,
+        /// The statement that produced it, so an export can re-run it without a row limit.
+        sql: String,
     },
     Command {
         tag: String,
@@ -256,7 +258,7 @@ impl QueryTab {
             run_task: None,
             tick_task: None,
             tx: TxStatus::Idle,
-            max_rows: 1_000,
+            max_rows: cx.global::<AppState>().settings.user.data.max_result_rows,
             stop_on_error: true,
             show_history: false,
             history_query,
@@ -531,6 +533,7 @@ impl QueryTab {
         self.tx = res.tx;
         let cancelling = self.run.as_ref().is_some_and(|r| r.cancelling);
         let ms = res.elapsed.as_millis() as u64;
+        crate::perf::record("query_statement", res.elapsed);
         for note in &res.notices {
             self.log(false, notice_line(note));
         }
@@ -577,6 +580,7 @@ impl QueryTab {
                         table,
                         rows: count,
                         truncated: trunc,
+                        sql: sql.clone(),
                     },
                     elapsed: res.elapsed,
                 });
@@ -856,6 +860,83 @@ impl QueryTab {
         cx.write_to_clipboard(ClipboardItem::new_string(s));
     }
 
+    #[cfg(test)]
+    pub fn result_sql_for_test(&self, ix: usize) -> Option<String> {
+        match &self.results.get(ix)?.body {
+            ResultBody::Rows { sql, .. } => Some(sql.clone()),
+            _ => None,
+        }
+    }
+
+    // ---- export ------------------------------------------------------------------------------------
+
+    /// Export a result by re-running its statement without the row limit (a truncated grid can be
+    /// exported in full).
+    pub fn export_result(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ResultBody::Rows { sql, .. }) = self.results.get(ix).map(|r| &r.body) else {
+            return;
+        };
+        let sql = sql.clone();
+        let one_line = sql
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("query")
+            .chars()
+            .take(80)
+            .collect::<String>();
+        let req = crate::export_dialog::request_for(
+            &self.conns,
+            &self.database,
+            format!("result {}", ix + 1),
+            format!("Query: {one_line} (re-run without a row limit)"),
+            sql,
+            cx,
+        );
+        crate::export_dialog::open_export_dialog(req, window, cx);
+    }
+
+    /// "Copy loaded rows as…": only the rows already in the grid, no new query.
+    pub fn copy_result_as(
+        &mut self,
+        ix: usize,
+        format: ExportFormat,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ResultBody::Rows {
+            table, truncated, ..
+        }) = self.results.get(ix).map(|r| &r.body)
+        else {
+            return;
+        };
+        let rs = table.read(cx).delegate().result_set().clone();
+        let opts = ExportOptions {
+            format,
+            json: saveslot_core::JsonOptions { typed: true },
+            ..Default::default()
+        };
+        let text = saveslot_core::render_to_string(&opts, &rs.columns, &rs.rows);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        notify(
+            window,
+            cx,
+            UiNotice::new(
+                Severity::Success,
+                "Copied",
+                format!(
+                    "{} loaded row(s) copied{}.",
+                    rs.rows.len(),
+                    if *truncated {
+                        " (the result was truncated; use Export… for all rows)"
+                    } else {
+                        ""
+                    }
+                ),
+            ),
+        );
+    }
+
     // ---- result cell copy / inspect --------------------------------------------------------------
 
     fn selected_value(
@@ -1112,10 +1193,23 @@ impl Render for QueryTab {
                     table,
                     truncated,
                     rows,
+                    ..
                 } => {
-                    let mut v = v_flex()
-                        .size_full()
-                        .child(div().flex_1().child(DataTable::new(table)));
+                    let mut body = div().flex_1().relative().child(DataTable::new(table));
+                    if *rows == 0 {
+                        body = body.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    Label::new("The statement returned no rows.").text_color(muted),
+                                ),
+                        );
+                    }
+                    let mut v = v_flex().size_full().child(body);
                     let footer = if *truncated {
                         format!(
                             "{rows} rows shown — more rows exist (raise “Max rows” and run again) · {} ms",
@@ -1124,13 +1218,42 @@ impl Render for QueryTab {
                     } else {
                         format!("{rows} rows · {} ms", r.elapsed.as_millis())
                     };
+                    let ix = self.active.unwrap_or(0);
                     v = v.child(
                         h_flex()
+                            .gap_2()
                             .px_3()
-                            .h(px(26.))
+                            .h(px(30.))
                             .border_t_1()
                             .border_color(border)
-                            .child(Label::new(footer).text_color(muted)),
+                            .child(Label::new(footer).text_color(muted))
+                            .child(div().flex_1())
+                            .child(
+                                Button::new("copy-csv")
+                                    .small()
+                                    .ghost()
+                                    .label("Copy as CSV")
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.copy_result_as(ix, ExportFormat::Csv, w, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("copy-json")
+                                    .small()
+                                    .ghost()
+                                    .label("Copy as JSON")
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.copy_result_as(ix, ExportFormat::Json, w, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("export-result")
+                                    .small()
+                                    .label("Export…")
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.export_result(ix, w, cx)
+                                    })),
+                            ),
                     );
                     v.into_any_element()
                 }

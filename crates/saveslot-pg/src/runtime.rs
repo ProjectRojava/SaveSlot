@@ -46,7 +46,14 @@ impl DriverRuntime {
     pub fn shutdown(&self, timeout: Duration) {
         let rt = self.rt.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(rt) = rt {
-            rt.shutdown_timeout(timeout);
+            // The last reference can be dropped by a task running on this very runtime (a detached
+            // future holding an `Arc<DriverRuntime>` that finishes on a worker thread). Blocking
+            // shutdown would panic there, so stop without waiting in that case.
+            if Handle::try_current().is_ok() {
+                rt.shutdown_background();
+            } else {
+                rt.shutdown_timeout(timeout);
+            }
         }
     }
 }
@@ -54,5 +61,25 @@ impl DriverRuntime {
 impl Drop for DriverRuntime {
     fn drop(&mut self) {
         self.shutdown(Duration::from_secs(2));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn dropping_the_runtime_from_one_of_its_own_tasks_does_not_panic() {
+        let rt = Arc::new(DriverRuntime::new(1).unwrap());
+        let inner = rt.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        rt.spawn(async move {
+            // The last strong reference is released on a worker thread.
+            drop(inner);
+            let _ = tx.send(());
+        });
+        drop(rt);
+        assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok());
     }
 }

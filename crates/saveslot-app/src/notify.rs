@@ -3,7 +3,7 @@
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::{App, Window};
+use gpui_kit::{App, SharedString, Window};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
@@ -35,6 +35,9 @@ impl Notice {
     }
 }
 
+/// Marker type that namespaces notification ids.
+struct NoticeKey;
+
 pub fn notify(window: &mut Window, cx: &mut App, notice: Notice) {
     let message = notice.body.clone();
     let n = match notice.severity {
@@ -43,6 +46,11 @@ pub fn notify(window: &mut Window, cx: &mut App, notice: Notice) {
         Severity::Warning => Notification::warning(message),
         Severity::Error => Notification::error(message),
     }
+    // The id is the text itself: the same notice shown twice is one notification, not a stack.
+    .id1::<NoticeKey>(SharedString::from(format!(
+        "{}\n{}",
+        notice.title, notice.body
+    )))
     .title(notice.title)
     .autohide(!notice.severity.sticky());
     window.push_notification(n, cx);

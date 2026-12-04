@@ -17,6 +17,7 @@ use crate::profile_connections::{ProfileConnections, ProfileEvent};
 use crate::state::AppState;
 use crate::theme;
 use crate::workspace::{Workspace, WorkspaceEvent};
+use gpui_kit::component::WindowExt as _;
 
 pub enum Screen {
     Connections,
@@ -72,6 +73,25 @@ impl AppView {
         let Some(ws) = self.workspace.clone() else {
             return true;
         };
+        let running = crate::export::ExportTasks::global(cx).read(cx).running();
+        if running > 0 {
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                alert
+                    .title("Exports are running")
+                    .description(format!(
+                        "{running} export{} will be cancelled and the partial file removed if you quit now.",
+                        if running == 1 { "" } else { "s" }
+                    ))
+                    .ok_text("Quit anyway")
+                    .show_cancel(true)
+                    .on_ok(|_, _, cx| {
+                        cx.global::<AppState>().flush();
+                        cx.quit();
+                        true
+                    })
+            });
+            return false;
+        }
         let Some(data) = ws.read(cx).first_pending(cx) else {
             return true;
         };
@@ -177,6 +197,7 @@ impl AppView {
         self.workspace = None;
         self.workspace_subs.clear();
         self.screen = Screen::Connections;
+        window.set_window_title("SaveSlot");
         let f = self.connections.read(cx).focus_handle(cx);
         window.focus(&f, cx);
         cx.notify();
@@ -213,6 +234,15 @@ impl Render for AppView {
                 let dark = theme::toggle(cx);
                 cx.global_mut::<AppState>().remember_dark(dark);
                 cx.notify();
+            }))
+            .on_action(cx.listener(|_, _: &ShowShortcuts, window, cx| {
+                crate::help::open_shortcuts(window, cx);
+            }))
+            .on_action(cx.listener(|_, _: &ShowAbout, window, cx| {
+                crate::help::open_about(window, cx);
+            }))
+            .on_action(cx.listener(|_, _: &OpenSettings, window, cx| {
+                crate::settings_view::open_settings(window, cx);
             }))
             .on_action(cx.listener(|_, _: &ShowTestNotification, window, cx| {
                 notify(

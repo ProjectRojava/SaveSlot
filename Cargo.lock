@@ -6519,6 +6519,7 @@ dependencies = [
  "saveslot-core",
  "saveslot-pg",
  "saveslot-store",
+ "serde_json",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
@@ -6544,6 +6545,7 @@ dependencies = [
 name = "saveslot-pg"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "rustls",
  "rustls-native-certs",
  "rustls-pemfile",

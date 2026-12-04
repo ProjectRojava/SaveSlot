@@ -64,6 +64,11 @@ impl ResultSetDelegate {
     }
 
     /// Raw text of the cell at display position `(row, col)`; `None` outside the result.
+    /// The rows as the server returned them (before any client-side sort).
+    pub fn result_set(&self) -> &Arc<ResultSet> {
+        &self.rs
+    }
+
     pub fn raw(&self, row: usize, col: usize) -> Option<Option<String>> {
         let src = *self.order.get(row)?;
         Some(self.rs.rows.get(src)?.get(col)?.as_str().map(str::to_owned))

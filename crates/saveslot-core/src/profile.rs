@@ -97,6 +97,11 @@ pub struct TlsConfig {
     pub client_key: Option<PathBuf>,
 }
 
+/// Keys in `ConnectionProfile::options` that SaveSlot itself sets for one connection attempt from the
+/// user's settings. They are never persisted and are not sent to the server as connection options.
+pub const OPT_TIMEZONE: &str = "saveslot.timezone";
+pub const OPT_STATEMENT_TIMEOUT_MS: &str = "saveslot.statement_timeout_ms";
+
 /// A saved connection. Secrets are never stored here (they live in the OS keychain).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionProfile {

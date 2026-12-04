@@ -127,6 +127,13 @@ impl HistoryStore {
             .collect()
     }
 
+    /// Delete every entry.
+    pub fn clear(&self) -> Result<(), StoreError> {
+        atomic_write(&self.path, b"", false)?;
+        *self.count.lock().unwrap_or_else(|e| e.into_inner()) = 0;
+        Ok(())
+    }
+
     pub fn len(&self) -> usize {
         *self.count.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -208,5 +215,27 @@ mod tests {
             entry("\n\n  select 1\nfrom t", "p", 1).first_line(),
             "select 1"
         );
+    }
+
+    #[test]
+    fn clear_empties_the_history_and_it_keeps_working() {
+        let d = tempfile::tempdir().unwrap();
+        let h = HistoryStore::open(d.path().join("history.jsonl"), 100);
+        let e = HistoryEntry {
+            ts: 1,
+            profile_id: "p".into(),
+            database: "d".into(),
+            sql: "select 1".into(),
+            duration_ms: 1,
+            outcome: "ok".into(),
+            rows: Some(1),
+            truncated: false,
+        };
+        h.append(e.clone()).unwrap();
+        assert_eq!(h.len(), 1);
+        h.clear().unwrap();
+        assert!(h.is_empty() && h.search("", None, 10).is_empty());
+        h.append(e).unwrap();
+        assert_eq!(h.len(), 1);
     }
 }
