@@ -230,4 +230,52 @@ mod tests {
         s.acknowledge_crash(&p).unwrap();
         assert!(s.pending_crashes().is_empty());
     }
+
+    /// Phase 8 secret-leak audit: write every kind of file the store owns from a profile that came
+    /// from a URL full of secrets, then search the whole directory for them.
+    #[test]
+    fn no_file_the_store_writes_contains_a_password() {
+        let (d, s) = store();
+        let (p, pw) = saveslot_core::ConnectionProfile::from_url(
+            "postgresql://alice:Hunter2-pw@db.example.com:5432/app?password=Q-Query-pw&sslpassword=K-Key-pw&passfile=%2Fhome%2Fx%2Fpgpass&sslmode=require",
+        )
+        .unwrap();
+        assert_eq!(pw.as_deref(), Some("Hunter2-pw"));
+        s.save_connections(std::slice::from_ref(&p)).unwrap();
+        s.save_settings(&UserSettings::default()).unwrap();
+        s.save_state(&AppStateFile::default()).unwrap();
+        let h = s.history(100);
+        h.append(HistoryEntry {
+            ts: 1,
+            profile_id: p.id.to_string(),
+            database: p.database.clone(),
+            sql: "select 1".into(),
+            duration_ms: 1,
+            outcome: "ok".into(),
+            rows: Some(1),
+            truncated: false,
+        })
+        .unwrap();
+        fs::create_dir_all(s.crash_dir()).unwrap();
+        fs::write(s.crash_dir().join("crash-1.txt"), format!("{p:?}")).unwrap();
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(d.path(), &mut files);
+        assert!(files.len() >= 4, "{files:?}");
+        for f in files {
+            let text = fs::read_to_string(&f).unwrap_or_default();
+            for secret in ["Hunter2-pw", "Q-Query-pw", "K-Key-pw", "pgpass"] {
+                assert!(!text.contains(secret), "{secret} found in {}", f.display());
+            }
+        }
+    }
 }

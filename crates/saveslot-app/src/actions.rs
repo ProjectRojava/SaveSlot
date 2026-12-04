@@ -67,6 +67,7 @@ actions!(
         ShowShortcuts,
         OpenSettings,
         ShowAbout,
+        ReportBug,
         CloseTab,
         MoveTabLeft,
         MoveTabRight,

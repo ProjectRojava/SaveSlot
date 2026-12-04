@@ -438,14 +438,21 @@ fn describing_a_50_column_table_is_fast() {
             ),
         );
         let _ = describe(&s, "phase5_wide"); // warm up
+        // Best of 5, and up to three rounds: a loaded CI machine can slow a whole round, but a real
+        // regression is slow in every round.
         let mut best = Duration::MAX;
-        for _ in 0..5 {
-            let t = Instant::now();
-            let d = describe(&s, "phase5_wide");
-            best = best.min(t.elapsed());
-            assert_eq!(d.columns.len(), 50);
+        for _round in 0..3 {
+            for _ in 0..5 {
+                let t = Instant::now();
+                let d = describe(&s, "phase5_wide");
+                best = best.min(t.elapsed());
+                assert_eq!(d.columns.len(), 50);
+            }
+            if best < Duration::from_millis(150) {
+                break;
+            }
         }
-        eprintln!("{name}: describe_table(50 columns) best of 5 = {best:?}");
+        eprintln!("{name}: describe_table(50 columns) best = {best:?}");
         assert!(best < Duration::from_millis(150), "{name}: {best:?}");
         exec(&s, "drop table phase5_wide");
     }

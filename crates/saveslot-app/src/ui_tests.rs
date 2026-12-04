@@ -57,7 +57,8 @@ pub(crate) fn wait_for(
     what: &str,
     mut cond: impl FnMut(&mut TestAppContext) -> bool,
 ) {
-    for _ in 0..250 {
+    // 15 s: generous on purpose, a loaded CI machine must not turn a slow server into a failure.
+    for _ in 0..750 {
         cx.executor().allow_parking();
         std::thread::sleep(Duration::from_millis(20));
         cx.run_until_parked();

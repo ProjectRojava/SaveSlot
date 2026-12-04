@@ -134,6 +134,16 @@ fn default_timeout() -> u64 {
     10
 }
 
+/// Query parameters that carry secrets (`sslpassword`, `passfile`, tokens, …): dropped, never stored.
+fn is_secret_key(k: &str) -> bool {
+    let k = k.to_ascii_lowercase();
+    [
+        "password", "passfile", "secret", "token", "apikey", "api_key",
+    ]
+    .iter()
+    .any(|s| k.contains(s))
+}
+
 impl ConnectionProfile {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
@@ -239,12 +249,7 @@ impl ConnectionProfile {
         if !u.username().is_empty() {
             p.user = dec(u.username());
         }
-        let password = u.password().map(dec);
-        p.auth = if password.is_some() {
-            AuthMethod::Password
-        } else {
-            AuthMethod::None
-        };
+        let mut password = u.password().map(dec);
         // libpq default is `prefer`.
         p.tls.mode = TlsMode::Prefer;
         for (k, v) in u.query_pairs() {
@@ -262,11 +267,24 @@ impl ConnectionProfile {
                         p.connect_timeout = n;
                     }
                 }
+                // libpq also accepts the password as a query parameter. It must never end up in
+                // `options`, which is saved to `connections.toml`.
+                "password" => {
+                    if password.is_none() && !v.is_empty() {
+                        password = Some(v);
+                    }
+                }
+                other if is_secret_key(other) => {}
                 _ => {
                     p.options.insert(k.into_owned(), v);
                 }
             }
         }
+        p.auth = if password.is_some() {
+            AuthMethod::Password
+        } else {
+            AuthMethod::None
+        };
         if p.tls.client_cert.is_some() && password.is_none() {
             p.auth = AuthMethod::Cert;
         }
@@ -373,6 +391,24 @@ mod tests {
         assert!(ConnectionProfile::from_url("mysql://x@y/z").is_err());
         assert!(ConnectionProfile::from_url("not a url").is_err());
         assert!(ConnectionProfile::from_url("postgres://x@y/z?sslmode=bogus").is_err());
+    }
+
+    #[test]
+    fn a_password_in_the_query_string_is_a_password_not_an_option() {
+        let (p, pw) = ConnectionProfile::from_url(
+            "postgresql://u@h/db?password=Hunter2&sslpassword=KeyPass&passfile=/x&options=--cluster%3Dc",
+        )
+        .unwrap();
+        assert_eq!(pw.as_deref(), Some("Hunter2"));
+        assert_eq!(p.auth, AuthMethod::Password);
+        let dump = format!("{p:?} {}", p.to_url());
+        for secret in ["Hunter2", "KeyPass", "passfile"] {
+            assert!(!dump.contains(secret), "{secret} leaked: {dump}");
+        }
+        assert_eq!(p.options.get("options").unwrap(), "--cluster=c");
+        // The userinfo password wins over a query one.
+        let (_, pw) = ConnectionProfile::from_url("postgresql://u:A@h/db?password=B").unwrap();
+        assert_eq!(pw.as_deref(), Some("A"));
     }
 
     #[test]

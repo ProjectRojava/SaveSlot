@@ -10,7 +10,6 @@ license.workspace = true
 saveslot-core.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
-rustls-pemfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros"] }
 futures-util.workspace = true
 tokio-postgres.workspace = true

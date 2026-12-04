@@ -305,7 +305,8 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("CopyQualifiedName", "tree context menu"),
     ("SelectStarQuery", "tree context menu"),
     ("ExportRelation", "tree context menu"),
-    ("ShowAbout", "settings dialog"),
+    ("ShowAbout", "settings dialog, Help menu"),
+    ("ReportBug", "About dialog, Help menu"),
 ];
 
 /// Human name of a key context for the overlay.

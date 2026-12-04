@@ -49,9 +49,12 @@ pub fn install_panic_hook(crash_dir: PathBuf) {
 
 fn format_report(panic: &str, backtrace: &str) -> String {
     format!(
-        "SaveSlot crash report\nversion: {}\nos: {}\n\n{panic}\n\n{backtrace}\n",
+        "SaveSlot crash report\nversion: {} ({}, {})\nos: {} {}\n\n{panic}\n\n{backtrace}\n",
         env!("CARGO_PKG_VERSION"),
-        std::env::consts::OS
+        env!("SAVESLOT_GIT_HASH"),
+        env!("SAVESLOT_BUILD_DATE"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
     )
 }
 

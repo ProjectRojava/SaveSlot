@@ -295,3 +295,18 @@ fn a_statement_timeout_does_not_cut_an_export_short() {
         assert!(r.is_err(), "{name}: the interactive timeout applies");
     }
 }
+
+#[test]
+fn a_failed_login_never_echoes_the_password() {
+    for (name, url) in servers() {
+        let rt = DriverRuntime::with_defaults().unwrap();
+        let (p, _) = common::profile(&url);
+        let wrong = saveslot_core::Secret::new("Wr0ng-Secret-Pw");
+        let Err(e) = common::block_on(SessionHandle::connect(&rt, &p, Some(wrong))) else {
+            // CockroachDB's insecure dev node accepts any password.
+            continue;
+        };
+        let text = format!("{e} {e:?}");
+        assert!(!text.contains("Wr0ng-Secret-Pw"), "{name}: {text}");
+    }
+}

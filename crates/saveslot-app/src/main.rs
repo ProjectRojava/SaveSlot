@@ -74,7 +74,7 @@ fn main() {
     if std::env::args().any(|a| a == "--force-panic") {
         panic!("forced panic (--force-panic, Phase 0 crash-handler check)");
     }
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting {APP_NAME}");
+    tracing::info!(version = %help::version_line(), platform = %help::platform_line(), "starting {APP_NAME}");
 
     let runtime = Arc::new(DriverRuntime::with_defaults().expect("failed to start driver runtime"));
     let demo_session = SessionHandle::fake(&runtime);
@@ -207,7 +207,10 @@ fn menus() -> Vec<gpui_kit::Menu> {
         },
         Menu {
             name: "Help".into(),
-            items: vec![MenuItem::action("Keyboard shortcuts", ShowShortcuts)],
+            items: vec![
+                MenuItem::action("Keyboard shortcuts", ShowShortcuts),
+                MenuItem::action("Report a bug…", ReportBug),
+            ],
             disabled: false,
         },
     ]

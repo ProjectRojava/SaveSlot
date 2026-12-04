@@ -87,22 +87,51 @@ pub fn open_shortcuts(window: &mut Window, cx: &mut gpui_kit::App) {
     });
 }
 
+/// `0.1.0-beta.1 (abc1234def, 2026-12-04)`.
+pub fn version_line() -> String {
+    format!(
+        "{} ({}, {})",
+        env!("CARGO_PKG_VERSION"),
+        env!("SAVESLOT_GIT_HASH"),
+        env!("SAVESLOT_BUILD_DATE")
+    )
+}
+
+/// `linux x86_64`.
+pub fn platform_line() -> String {
+    format!("{} {}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// Open the issue form with the version and platform filled in (and nothing else).
+pub fn report_bug(cx: &mut gpui_kit::App) {
+    cx.open_url(&saveslot_core::bug_report_url(
+        &version_line(),
+        &platform_line(),
+    ));
+}
+
 pub fn open_about(window: &mut Window, cx: &mut gpui_kit::App) {
     window.open_dialog(cx, move |d, _, cx| {
         let muted = cx.theme().muted_foreground;
         d.title("About SaveSlot").width(px(460.)).child(
             v_flex()
                 .gap_2()
-                .child(Label::new(format!(
-                    "SaveSlot {} ({})",
-                    env!("CARGO_PKG_VERSION"),
-                    env!("SAVESLOT_GIT_HASH")
-                )))
+                .child(Label::new(format!("SaveSlot {}", version_line())))
                 .child(
                     Label::new("A native database client for PostgreSQL and CockroachDB.")
                         .text_color(muted),
                 )
                 .child(Label::new("License: AGPL-3.0-only").text_color(muted))
+                .child(
+                    Label::new("Icons: Lucide (ISC license). Full notices: THIRD-PARTY-NOTICES.md")
+                        .text_color(muted),
+                )
+                .child(
+                    Button::new("about-report")
+                        .small()
+                        .label("Report a bug")
+                        .on_click(|_, _, cx| report_bug(cx)),
+                )
                 .child(
                     Button::new("about-close")
                         .small()

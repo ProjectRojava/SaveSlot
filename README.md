@@ -1,12 +1,57 @@
 # SaveSlot
 
-A fast, native database client for PostgreSQL and CockroachDB, built with Rust, GPUI and GPUI Kit.
+A fast, native database client for **PostgreSQL** and **CockroachDB**, built with Rust, [GPUI](https://www.gpui.rs) and GPUI Kit.
 
-Status: phases 0–6 are implemented (connections, schema browser, data viewer, SQL editor, table structure, safe editing) and phase 7 (export, settings, shortcuts) is **partly done**: see `docs/phases/phase-7-export-and-polish.md` and `docs/perf/beta-baseline.md` for what remains. See `docs/` for the design and phase plans, and `CONTRIBUTING.md` to build and test.
+> **Beta (v0.1.0-beta.1).** Expect rough edges; please [report them](https://github.com/ProjectRojava/SaveSlot/issues/new?template=bug_report.yml). Builds are unsigned (see [Install](docs/user/install.md)).
 
-Accessibility status: **not verified.** The interface scales (Settings → Interface size) and the main flows have keyboard shortcuts (F1 lists them), but screen-reader support (VoiceOver, Narrator/NVDA, Orca), focus order and contrast have not been checked on any platform.
+## What it does
 
-```bash
-cargo run -p saveslot-app            # --verbose for debug logs
-cargo test --workspace
-```
+- **Connect** from a URL or a form; TLS from `disable` to `verify-full` with CA and client certificates; CockroachDB Cloud options; passwords in the OS keychain; read-only profiles; a PROD colour tag.
+- **Browse** databases, schemas, tables, views and materialized views; open a table as a paged grid that stays fast on millions of rows (server-side sort and filter); inspect long text, JSON and binary values.
+- **Query** with a SQL editor (highlighting, run statement / run all, cancel, error positions, transactions, history).
+- **Edit** rows safely: changes are buffered, reviewed as exact SQL, applied in one transaction with conflict detection, and retried on CockroachDB serialization failures. Ambiguous commits are never retried.
+- **Understand** tables: columns, keys, indexes, constraints, partitions and generated DDL.
+- **Export** tables, query results or loaded rows to CSV, JSON or NDJSON without loading them into memory (a 10M-row export stayed within +4 MB in our measurement).
+
+## Supported
+
+| | |
+|---|---|
+| PostgreSQL | 15, 16, 17, 18 (CI runs the driver tests on each) |
+| CockroachDB | latest (v26.4) and the previous major (v26.3) in CI |
+| Linux | x86_64 and aarch64; needs a working **Vulkan** driver |
+| macOS | 15 or newer; Apple Silicon and Intel |
+| Windows | 10 or newer, x86_64 |
+
+Managed services (CockroachDB Cloud, RDS, Cloud SQL, Neon, Supabase) have **not** been verified yet. Connection poolers in transaction mode (PgBouncer) are not supported.
+
+## Install
+
+Download from the [Releases](https://github.com/ProjectRojava/SaveSlot/releases) page, verify against `SHA256SUMS`, and follow [docs/user/install.md](docs/user/install.md) (it covers the macOS Gatekeeper and Windows SmartScreen warnings for unsigned builds).
+
+## Quick start
+
+1. Start SaveSlot, press **New connection**, paste a URL such as `postgresql://user:pass@host:5432/dbname`, **Test**, **Save**.
+2. Double-click the connection. Expand the tree on the left and double-click a table.
+3. Press **Ctrl/Cmd+T** for a query tab, **Ctrl/Cmd+Enter** to run the statement under the cursor.
+4. Press **F1** to see every keyboard shortcut.
+
+More: [connections](docs/user/connections.md) · [schema browser](docs/user/schema-browser.md) · [data viewer](docs/user/data-viewer.md) · [SQL editor](docs/user/sql-editor.md) · [table structure](docs/user/table-structure.md) · [editing data](docs/user/editing-data.md) · [exporting](docs/user/exporting.md) · [settings & shortcuts](docs/user/settings.md) · [troubleshooting](docs/user/troubleshooting.md)
+
+## Known limitations (beta)
+
+Unsigned builds · `OFFSET` paging is slow deep into huge tables · no editing of query results, no import, no schema editing, no SSH tunnels · PostgreSQL tables without a primary key or a NOT NULL unique key are read-only · PostgreSQL DDL reconstruction omits triggers, policies, grants and storage parameters · some VMs and remote desktops lack Vulkan and will not start.
+
+**Accessibility: not verified.** The interface scales (Settings → Interface size) and the main flows have keyboard shortcuts, but screen-reader support (VoiceOver, Narrator/NVDA, Orca), focus order and contrast have not been checked on any platform.
+
+## Build from source
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). In short: Rust 1.100+, the GPUI system libraries for your OS, then `cargo run -p saveslot-app`.
+
+## Documentation
+
+[Design document](docs/design.md) · [phase plans](docs/phases/) · [architecture decisions](docs/decisions/) · [changelog](CHANGELOG.md) · [security policy](SECURITY.md) · [third-party notices](THIRD-PARTY-NOTICES.md)
+
+## License
+
+[AGPL-3.0-only](LICENSE). Icons are [Lucide](https://lucide.dev) (ISC); see the third-party notices.

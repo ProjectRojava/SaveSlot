@@ -46,6 +46,35 @@ cargo test -p saveslot-pg
 
 Integration tests skip with a message when the URLs are unset. Secure CockroachDB: `dev/certs/README.md`.
 
+## Architecture in one minute
+
+Four crates: `saveslot-core` (pure model, SQL generation, edit planning, export writers; no I/O), `saveslot-pg` (driver: tokio runtime, session actors), `saveslot-store` (config files, keychain, history, export files) and `saveslot-app` (GPUI UI; the only crate that may use GPUI). `docs/design.md` has the full picture, `docs/decisions/` the reasons behind the non-obvious choices, and `CLAUDE.md` the coding, Rust, architecture, naming and safety rules the codebase follows (they apply to human contributors too).
+
+## Checks before a PR
+
+```bash
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace            # with PostgreSQL and CockroachDB up (see above)
+./scripts/check-deps.sh
+cargo deny check                  # licenses, advisories, sources (cargo install cargo-deny)
+```
+
+Anything that touches the database must pass on **both** PostgreSQL and CockroachDB. Slow measurements (10M-row export) run nightly in CI and by hand: `cargo test -p saveslot-pg --test export_perf -- --ignored --nocapture`.
+
+## Architecture decisions (ADRs)
+
+A decision that is not obvious from the code (protocols, SQL strategy, safety trade-offs, dependencies) gets a short `docs/decisions/ADR-NNN-topic.md`: context, decision, consequences, known limits. Take the next free number.
+
+## Releases
+
+1. Update `version` in the root `Cargo.toml` and add a `## [x.y.z]` section to `CHANGELOG.md`.
+2. Regenerate notices if dependencies changed: `python3 scripts/gen-notices.py`.
+3. Tag `vX.Y.Z[-pre]` and push the tag. The `Release` workflow builds every platform and creates a **draft** GitHub release with `SHA256SUMS`; read it, then publish. To rehearse, run the workflow manually (dry run builds artifacts only).
+4. `scripts/package.sh` builds the archive for the current platform by hand.
+
+Labels are listed in `.github/labels.yml` (`scripts/create-labels.sh` applies them). During the beta freeze only bug fixes, docs and release tooling are accepted; features go to `post-0.1`.
+
 ## Rules
 
 - Only `saveslot-app` depends on GPUI / GPUI Kit. `saveslot-app` never owns a tokio runtime.

@@ -26,3 +26,4 @@ dev/certs/*
 # Spike build output
 spikes/*/target/
 spikes/*/Cargo.lock
+dist/
