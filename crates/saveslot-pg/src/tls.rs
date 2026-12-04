@@ -11,6 +11,7 @@ use std::task::{Context, Poll};
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, ring};
+use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme,
@@ -30,7 +31,7 @@ fn invalid(msg: String) -> CoreError {
 fn load_certs(path: &std::path::Path) -> Result<Vec<CertificateDer<'static>>, CoreError> {
     let f =
         File::open(path).map_err(|e| invalid(format!("cannot open {}: {e}", path.display())))?;
-    let certs: Result<Vec<_>, _> = rustls_pemfile::certs(&mut BufReader::new(f)).collect();
+    let certs: Result<Vec<_>, _> = CertificateDer::pem_reader_iter(BufReader::new(f)).collect();
     let certs = certs.map_err(|e| invalid(format!("cannot parse {}: {e}", path.display())))?;
     if certs.is_empty() {
         return Err(invalid(format!(
@@ -44,9 +45,12 @@ fn load_certs(path: &std::path::Path) -> Result<Vec<CertificateDer<'static>>, Co
 fn load_key(path: &std::path::Path) -> Result<PrivateKeyDer<'static>, CoreError> {
     let f =
         File::open(path).map_err(|e| invalid(format!("cannot open {}: {e}", path.display())))?;
-    rustls_pemfile::private_key(&mut BufReader::new(f))
-        .map_err(|e| invalid(format!("cannot parse {}: {e}", path.display())))?
-        .ok_or_else(|| invalid(format!("no private key found in {}", path.display())))
+    PrivateKeyDer::from_pem_reader(BufReader::new(f)).map_err(|e| match e {
+        rustls::pki_types::pem::Error::NoItemsFound => {
+            invalid(format!("no private key found in {}", path.display()))
+        }
+        e => invalid(format!("cannot parse {}: {e}", path.display())),
+    })
 }
 
 fn roots(tls: &TlsConfig) -> Result<RootCertStore, CoreError> {

@@ -15,7 +15,8 @@ jobs:
       fail-fast: false
       matrix:
         pg: ["15", "16", "17", "18"]
-        crdb: ["latest"]
+        # CockroachDB N (latest) and N-1. Update both when a new major ships.
+        crdb: ["latest", "latest-v26.3"]
     services:
       postgres:
         image: postgres:${{ matrix.pg }}
@@ -60,4 +61,4 @@ jobs:
           SAVESLOT_TEST_CRDB_URL: postgresql://root@localhost:26258/defaultdb?sslmode=disable
           SAVESLOT_TEST_PG_TLS_URL: postgresql://saveslot:saveslot@localhost:54321/saveslot
           SAVESLOT_TEST_CRDB_TLS_URL: postgresql://root@localhost:26259/defaultdb
-        run: cargo test -p saveslot-pg -- --nocapture
+        run: cargo test --locked -p saveslot-pg -- --nocapture

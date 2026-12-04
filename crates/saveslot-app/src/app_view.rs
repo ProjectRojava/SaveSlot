@@ -241,6 +241,7 @@ impl Render for AppView {
             .on_action(cx.listener(|_, _: &ShowAbout, window, cx| {
                 crate::help::open_about(window, cx);
             }))
+            .on_action(cx.listener(|_, _: &ReportBug, _, cx| crate::help::report_bug(cx)))
             .on_action(cx.listener(|_, _: &OpenSettings, window, cx| {
                 crate::settings_view::open_settings(window, cx);
             }))

@@ -1,0 +1,51 @@
+name: Nightly
+# The slow checks that do not run on every PR: the 10M-row export measurement (memory must stay flat),
+# against the full PostgreSQL x CockroachDB matrix.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  slow:
+    name: slow tests, PG ${{ matrix.pg }} / CRDB ${{ matrix.crdb }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ["15", "16", "17", "18"]
+        crdb: ["latest", "latest-v26.3"]
+    services:
+      postgres:
+        image: postgres:${{ matrix.pg }}
+        env:
+          POSTGRES_USER: saveslot
+          POSTGRES_PASSWORD: saveslot
+          POSTGRES_DB: saveslot
+        ports: ["54320:5432"]
+        options: >-
+          --health-cmd "pg_isready -U saveslot" --health-interval 2s --health-timeout 3s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Start CockroachDB
+        run: |
+          docker run -d --name crdb -p 26258:26257 cockroachdb/cockroach:${{ matrix.crdb }} \
+            start-single-node --insecure --accept-sql-without-tls
+          for i in $(seq 1 60); do docker exec crdb ./cockroach sql --insecure -e 'select 1' && break || sleep 2; done
+      - name: Seed
+        run: |
+          sudo apt-get install -y postgresql-client
+          PG="postgresql://saveslot:saveslot@localhost:54320/saveslot"
+          CR="postgresql://root@localhost:26258/defaultdb?sslmode=disable"
+          for f in dev/fixtures/*.sql; do psql "$PG" -v ON_ERROR_STOP=1 -q -f "$f"; done
+          for f in dev/fixtures/crdb/*.sql; do psql "$CR" -v ON_ERROR_STOP=1 -q -f "$f"; done
+      - name: 10M-row export, flat memory
+        env:
+          SAVESLOT_TEST_PG_URL: postgresql://saveslot:saveslot@localhost:54320/saveslot
+          SAVESLOT_TEST_CRDB_URL: postgresql://root@localhost:26258/defaultdb?sslmode=disable
+        run: cargo test --locked -p saveslot-pg --test export_perf -- --ignored --nocapture

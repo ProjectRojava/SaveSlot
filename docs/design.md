@@ -2,11 +2,12 @@
 
 | | |
 |---|---|
-| **Status** | Draft |
+| **Status** | v0.1 as built (beta.1). Deviations from the original plan are listed at the end of this table; the ADRs in `docs/decisions/` hold the reasoning. |
 | **Target release** | v0.1.0-beta |
 | **Databases in scope** | PostgreSQL, CockroachDB |
 | **Last updated** | 2026-12-02 |
 | **Implementation plan** | [Phase index](README.md#implementation-phases) |
+| **As-built deviations** | Bounded fetch uses a `LIMIT n+1` sub-select, not cursors (ADR-008; CockroachDB cursors are eager and uncancellable). Streaming export wraps the statement in a text-cast select over the extended protocol (ADR-011). Row identity and DDL follow ADR-009; editing follows ADR-010. Settings are a dialog, not a tab (ADR-011). Windows has a zip, no MSI; macOS has per-architecture archives, not a universal binary. Phase 7 accessibility and several §14 performance measurements are not done (see `docs/perf/beta-baseline.md`). |
 
 ---
 
