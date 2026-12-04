@@ -39,6 +39,8 @@ pub enum SidebarEvent {
     },
     /// `SELECT * …` in a new query tab (wired in Phase 4).
     SelectStar(RelationRef),
+    /// Export the whole table or view.
+    Export(RelationRef),
 }
 
 impl EventEmitter<SidebarEvent> for SchemaSidebar {}
@@ -499,6 +501,7 @@ fn render_row(
             .menu("Copy name", Box::new(CopyName))
             .menu("Copy qualified name", Box::new(CopyQualifiedName))
             .menu("SELECT * in new query tab", Box::new(SelectStarQuery))
+            .menu("Export…", Box::new(ExportRelation))
             .menu("Refresh", Box::new(Refresh))
     })
     .into_any_element()
@@ -563,6 +566,11 @@ impl Render for SchemaSidebar {
             .on_action(cx.listener(|this, _: &CopyQualifiedName, _, cx| {
                 let t = this.selected_target().map(|t| t.qualified());
                 this.copy(t, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ExportRelation, _, cx| {
+                if let Some(t) = this.selected_target() {
+                    cx.emit(SidebarEvent::Export(t));
+                }
             }))
             .on_action(cx.listener(|this, _: &SelectStarQuery, _, cx| {
                 if let Some(t) = this.selected_target() {

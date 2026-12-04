@@ -64,6 +64,51 @@ fn where_clause(filter: &Option<String>) -> String {
     }
 }
 
+/// `\nORDER BY "_t"."a" ASC, …` (empty for no order). Columns are qualified with the table alias: a
+/// bare name would resolve to the `::text` output column and sort numbers lexicographically.
+fn order_by_sql(order: &[(String, Dir)]) -> Result<String, CoreError> {
+    if order.is_empty() {
+        return Ok(String::new());
+    }
+    let parts: Result<Vec<String>, _> = order
+        .iter()
+        .map(|(c, d)| {
+            q(c).map(|qc| {
+                format!(
+                    "\"_t\".{qc} {}",
+                    if *d == Dir::Asc { "ASC" } else { "DESC" }
+                )
+            })
+        })
+        .collect();
+    Ok(format!("\nORDER BY {}", parts?.join(", ")))
+}
+
+/// The statement behind a table export: the shown columns, the current filter and (only when the
+/// user sorted) the sort. No `LIMIT`, no `::text` casts (the exporter adds those) and no default
+/// primary-key order, so rows start flowing without a sort.
+pub fn build_export_query(
+    table: &RelationRef,
+    columns: &[String],
+    order: &[(String, Dir)],
+    filter: &Option<String>,
+) -> Result<String, CoreError> {
+    if columns.is_empty() {
+        return Err(CoreError::Invalid(
+            "an export needs at least one column".into(),
+        ));
+    }
+    let select: Result<Vec<String>, _> = columns.iter().map(|c| q(c)).collect();
+    Ok(format!(
+        "SELECT {}\nFROM {}.{} AS \"_t\"{}{}",
+        select?.join(", "),
+        q(&table.schema)?,
+        q(&table.name)?,
+        where_clause(filter),
+        order_by_sql(order)?,
+    ))
+}
+
 /// Build the page query. Every column is cast `::text` so any type can be displayed (design §7.2);
 /// `LIMIT`/`OFFSET` are bound parameters.
 pub fn build_page_query(req: &PageRequest) -> Result<PageQuery, CoreError> {
@@ -85,24 +130,7 @@ pub fn build_page_query(req: &PageRequest) -> Result<PageQuery, CoreError> {
     } else {
         req.order.clone()
     };
-    let order_sql = if order.is_empty() {
-        String::new()
-    } else {
-        let parts: Result<Vec<String>, _> = order
-            .iter()
-            // Qualify with the table alias: a bare name would resolve to the `::text` output
-            // column and sort numbers lexicographically.
-            .map(|(c, d)| {
-                q(c).map(|qc| {
-                    format!(
-                        "\"_t\".{qc} {}",
-                        if *d == Dir::Asc { "ASC" } else { "DESC" }
-                    )
-                })
-            })
-            .collect();
-        format!("\nORDER BY {}", parts?.join(", "))
-    };
+    let order_sql = order_by_sql(&order)?;
     let sql = format!(
         "SELECT {}\nFROM {}.{} AS \"_t\"{}{}\nLIMIT $1::text::bigint OFFSET $2::text::bigint",
         select?.join(", "),
@@ -161,6 +189,32 @@ mod tests {
             pk_position: pk,
             not_null: pk.is_some(),
         }
+    }
+
+    #[test]
+    fn export_query_has_filter_and_user_order_but_no_limit() {
+        let table = RelationRef {
+            database: "d".into(),
+            schema: "public".into(),
+            name: "orders".into(),
+            kind: crate::schema::RelationKind::Table,
+        };
+        let cols = vec!["id".to_owned(), "we\"ird".to_owned()];
+        assert_eq!(
+            build_export_query(&table, &cols, &[], &None).unwrap(),
+            "SELECT \"id\", \"we\"\"ird\"\nFROM \"public\".\"orders\" AS \"_t\""
+        );
+        assert_eq!(
+            build_export_query(
+                &table,
+                &cols,
+                &[("id".into(), Dir::Desc)],
+                &Some("status = 'open'".into())
+            )
+            .unwrap(),
+            "SELECT \"id\", \"we\"\"ird\"\nFROM \"public\".\"orders\" AS \"_t\"\nWHERE (status = 'open')\nORDER BY \"_t\".\"id\" DESC"
+        );
+        assert!(build_export_query(&table, &[], &[], &None).is_err());
     }
 
     #[test]

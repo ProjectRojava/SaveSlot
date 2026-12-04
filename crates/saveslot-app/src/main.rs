@@ -1,4 +1,6 @@
 //! SaveSlot desktop application entry point (ADR-001: binary `saveslot`).
+// A panic on a path the user can reach is a bug: handle the error or state the invariant with `expect`.
+#![warn(clippy::unwrap_used)]
 
 mod actions;
 mod app_view;
@@ -10,17 +12,27 @@ mod data_tab;
 mod data_ui_tests;
 #[cfg(test)]
 mod edit_ui_tests;
+mod export;
+mod export_dialog;
+mod export_list;
+#[cfg(test)]
+mod export_ui_tests;
 mod form_model;
 mod grid;
+mod help;
 mod inspector;
 mod keymap;
 mod logging;
 mod notify;
+mod perf;
 mod profile_connections;
 mod query_tab;
 #[cfg(test)]
 mod query_ui_tests;
 mod review;
+#[cfg(test)]
+mod settings_ui_tests;
+mod settings_view;
 mod sidebar;
 mod state;
 mod structure;
@@ -42,15 +54,22 @@ use saveslot_pg::{DriverRuntime, SessionHandle};
 use saveslot_store::{APP_NAME, Store};
 
 use crate::app_view::AppView;
+use crate::notify::{Notice, Severity, notify};
 use crate::state::{AppState, Settings};
 
 fn main() {
     let verbose = std::env::args().any(|a| a == "--verbose" || a == "-v");
+    if std::env::args().any(|a| a == "--perf") {
+        perf::enable();
+    }
     let store = Store::from_env().unwrap_or_else(|| {
         let tmp = std::env::temp_dir().join("saveslot");
         Store::new(tmp.join("config"), tmp.join("data"))
     });
-    let _log_guard = logging::init_logging(&store.log_dir(), verbose);
+    let loaded_settings = store.load_settings();
+    let user_settings = loaded_settings.settings.clone();
+    let _log_guard =
+        logging::init_logging(&store.log_dir(), verbose, &user_settings.advanced.log_level);
     logging::install_panic_hook(store.crash_dir());
     if std::env::args().any(|a| a == "--force-panic") {
         panic!("forced panic (--force-panic, Phase 0 crash-handler check)");
@@ -71,15 +90,22 @@ fn main() {
         gpui_kit::init(cx);
         cx.set_global(AppState {
             store: store.clone(),
-            settings: Settings { state: saved },
+            settings: Settings {
+                state: saved,
+                user: user_settings.clone(),
+            },
             runtime: runtime.clone(),
             demo_session,
             secrets: Arc::from(secrets),
             keychain_persistent,
             session_secrets: Arc::new(saveslot_store::MemorySecretStore::new()),
-            history: Arc::new(store.history(saveslot_store::DEFAULT_MAX_ENTRIES)),
+            history: Arc::new(store.history(user_settings.history.max_entries)),
         });
         keymap::bind_keys(cx);
+        cx.set_menus(menus());
+        for problem in keymap::apply_overrides(cx, &user_settings.keybindings) {
+            tracing::warn!("settings.toml [keybindings]: {problem}");
+        }
 
         let bounds = Bounds::new(
             point(px(window_state.x), px(window_state.y)),
@@ -94,8 +120,25 @@ fn main() {
             ..Default::default()
         };
         let window = gpui_kit::open_window(options, cx, move |window, cx| {
-            theme::init_theme(window, saved_dark, cx);
+            theme::init_theme(
+                window,
+                theme::initial_dark(user_settings.general.theme, saved_dark),
+                cx,
+            );
+            theme::apply_ui_scale(cx, user_settings.general.ui_font_percent);
             let view = cx.new(|cx| AppView::new(window, cx));
+            if let Some(why) = loaded_settings.notice.clone() {
+                let view = view.clone();
+                window.defer(cx, move |window, cx| {
+                    view.update(cx, |_, cx| {
+                        notify(
+                            window,
+                            cx,
+                            Notice::new(Severity::Warning, "Settings were reset", why),
+                        );
+                    });
+                });
+            }
             if !pending_crashes.is_empty() {
                 let n = pending_crashes.len();
                 let store = cx.global::<AppState>().store.clone();
@@ -115,6 +158,11 @@ fn main() {
 
         // App quit: flush state, then stop the driver runtime within 2 s (design §6.2).
         cx.on_app_quit(move |cx| {
+            if perf::enabled() {
+                let summary = perf::summary();
+                tracing::info!("performance summary\n{summary}");
+                eprintln!("{summary}");
+            }
             cx.global::<AppState>().flush();
             cx.global::<AppState>()
                 .runtime
@@ -124,4 +172,43 @@ fn main() {
         .detach();
         cx.activate(true);
     });
+}
+
+/// The application menu. macOS shows it in the menu bar; elsewhere the same actions are on the
+/// toolbar buttons and the shortcut list (F1).
+fn menus() -> Vec<gpui_kit::Menu> {
+    use crate::actions::*;
+    use gpui_kit::{Menu, MenuItem};
+    vec![
+        Menu {
+            name: APP_NAME.into(),
+            items: vec![
+                MenuItem::action("About SaveSlot", ShowAbout),
+                MenuItem::action("Settings…", OpenSettings),
+                MenuItem::separator(),
+                MenuItem::action("Quit", Quit),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "Connection".into(),
+            items: vec![
+                MenuItem::action("New query tab", NewQueryTab),
+                MenuItem::action("Refresh", Refresh),
+                MenuItem::action("Reconnect", Reconnect),
+                MenuItem::action("Disconnect", Disconnect),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "View".into(),
+            items: vec![MenuItem::action("Switch light / dark theme", ToggleTheme)],
+            disabled: false,
+        },
+        Menu {
+            name: "Help".into(),
+            items: vec![MenuItem::action("Keyboard shortcuts", ShowShortcuts)],
+            disabled: false,
+        },
+    ]
 }

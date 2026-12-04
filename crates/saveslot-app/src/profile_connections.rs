@@ -10,7 +10,7 @@ use saveslot_core::{
 use saveslot_pg::{SessionHandle, SessionState};
 
 use crate::connect::describe_failure;
-use crate::state::{AppState, DEFAULT_MAX_SESSIONS};
+use crate::state::AppState;
 
 pub enum ProfileEvent {
     ConnectionLost,
@@ -68,7 +68,12 @@ impl ProfileConnections {
             sessions,
             data_sessions: HashMap::new(),
             tick: 0,
-            max_sessions: DEFAULT_MAX_SESSIONS,
+            max_sessions: cx
+                .global::<AppState>()
+                .settings
+                .user
+                .connections
+                .max_sessions,
             cache: SchemaCache::default(),
             lost: false,
             reconnecting: false,
@@ -422,10 +427,12 @@ impl ProfileConnections {
             .insert(schema.to_owned(), Load::Loading);
         let (db, schema) = (db.to_owned(), schema.to_owned());
         self.spawn_load(cx, move |this, mut cx| async move {
+            let started = std::time::Instant::now();
             let res = match Self::session_for(&this, &mut cx, &db).await {
                 Ok(s) => s.list_relations(&schema).await,
                 Err(e) => Err(e),
             };
+            crate::perf::since("tree_load", started);
             this.update(&mut cx, |t, cx| {
                 t.cache.db(&db).relations.insert(
                     schema,

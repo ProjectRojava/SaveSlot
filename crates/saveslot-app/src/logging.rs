@@ -7,14 +7,14 @@ use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 
 /// Keep the guard alive for the process lifetime so buffered log lines are flushed.
-pub fn init_logging(log_dir: &Path, verbose: bool) -> Option<WorkerGuard> {
+pub fn init_logging(log_dir: &Path, verbose: bool, level: &str) -> Option<WorkerGuard> {
     let default = if verbose {
-        "info,saveslot_app=debug,saveslot_pg=debug"
+        "info,saveslot_app=debug,saveslot_pg=debug".to_owned()
     } else {
-        "info"
+        level.to_owned()
     };
     let filter =
-        EnvFilter::try_from_env("SAVESLOT_LOG").unwrap_or_else(|_| EnvFilter::new(default));
+        EnvFilter::try_from_env("SAVESLOT_LOG").unwrap_or_else(|_| EnvFilter::new(&default));
     let stderr = fmt::layer().with_writer(std::io::stderr);
     let (file_layer, guard) = match std::fs::create_dir_all(log_dir) {
         Ok(()) => {

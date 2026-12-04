@@ -137,10 +137,12 @@ impl DataTab {
             };
             let cols = session.table_columns(&object.schema, &object.name).await;
             // The full description decides editability; the grid still works without it (read-only).
+            let described = std::time::Instant::now();
             let desc = session
                 .describe_table(&object.database, &object.schema, &object.name)
                 .await
                 .ok();
+            crate::perf::since("describe", described);
             // The sidebar cache may not have this schema yet: ask the server directly.
             let estimate = match estimate {
                 Some(e) => Some(e),
@@ -201,6 +203,7 @@ impl DataTab {
         let read_only_profile = self.conns.read(cx).profile.read_only || session.info().read_only;
         let mut delegate =
             PagedTableDelegate::new(self.object.clone(), cols, estimate, session, rt, widths);
+        delegate.page_size = cx.global::<AppState>().settings.user.data.page_size;
         if let Some(d) = desc {
             self.conns.update(cx, |c, cx| c.record_row_identity(&d, cx));
             delegate.set_description(std::sync::Arc::new(d), read_only_profile);
@@ -212,6 +215,53 @@ impl DataTab {
         state.update(cx, |t, cx| t.delegate_mut().ensure_pages(cx));
         self.phase = Phase::Ready(state);
         cx.notify();
+    }
+
+    /// Export the table with the grid's current columns, filter and sort (not the page window).
+    pub fn export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(table) = self.table().cloned() else {
+            return;
+        };
+        let (columns, order, filter, count) = {
+            let d = table.read(cx).delegate();
+            (
+                d.export_columns(),
+                d.order.clone(),
+                d.filter.clone(),
+                d.exact_count,
+            )
+        };
+        let sql = match saveslot_core::build_export_query(&self.object, &columns, &order, &filter) {
+            Ok(s) => s,
+            Err(e) => {
+                notify(
+                    window,
+                    cx,
+                    Notice::new(Severity::Error, "Cannot export", e.to_string()),
+                );
+                return;
+            }
+        };
+        let name = format!("{}.{}", self.object.schema, self.object.name);
+        let mut scope = format!("Table {name}");
+        if let Some(f) = filter.as_deref().filter(|f| !f.trim().is_empty()) {
+            scope.push_str(&format!(", filter: {f}"));
+        }
+        if !order.is_empty() {
+            scope.push_str(", sorted as shown");
+        }
+        if let Some(n) = count {
+            scope.push_str(&format!(", {} rows", saveslot_core::group_digits(n)));
+        }
+        let req = crate::export_dialog::request_for(
+            &self.conns,
+            &self.object.database,
+            name,
+            scope,
+            sql,
+            cx,
+        );
+        crate::export_dialog::open_export_dialog(req, window, cx);
     }
 
     fn table(&self) -> Option<&Entity<TableState<PagedTableDelegate>>> {
@@ -533,6 +583,7 @@ impl Render for DataTab {
             .on_action(cx.listener(|this, _: &InspectCell, w, cx| this.inspect(w, cx)))
             .on_action(cx.listener(|this, _: &ToggleHiddenColumns, _, cx| this.toggle_hidden(cx)))
             .on_action(cx.listener(|this, _: &CountExact, _, cx| this.count_exact(cx)))
+            .on_action(cx.listener(|this, _: &ExportData, w, cx| this.export(w, cx)))
             .on_action(cx.listener(|this, _: &CancelLoad, _, cx| this.cancel_load(cx)))
             .on_action(cx.listener(|this, _: &Refresh, window, cx| {
                 this.guard_pending(
@@ -658,6 +709,12 @@ impl Render for DataTab {
                             .small()
                             .label("Apply")
                             .on_click(cx.listener(|this, _, w, cx| this.apply_filter(w, cx))),
+                    )
+                    .child(
+                        Button::new("export")
+                            .small()
+                            .label("Export…")
+                            .on_click(cx.listener(|this, _, w, cx| this.export(w, cx))),
                     )
                     .child(
                         Button::new("refresh")
@@ -805,9 +862,25 @@ impl Render for DataTab {
                 .on_click(cx.listener(|this, _, _, cx| this.count_exact(cx))),
         );
 
-        root.child(bar)
-            .child(div().flex_1().child(DataTable::new(&table)))
-            .child(status_bar)
+        let empty = table.read(cx).delegate().known_empty();
+        let empty_msg = if self.applied_filter.trim().is_empty() {
+            "This table has no rows yet."
+        } else {
+            "No rows match the filter."
+        };
+        let mut body = div().flex_1().relative().child(DataTable::new(&table));
+        if empty {
+            body = body.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Label::new(empty_msg).text_color(muted)),
+            );
+        }
+        root.child(bar).child(body).child(status_bar)
     }
 }
 

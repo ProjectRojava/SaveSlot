@@ -21,7 +21,9 @@ use saveslot_core::RelationRef;
 
 use crate::actions::*;
 use crate::connect::{flavor_name, tls_label};
+use crate::export::{ExportEvent, ExportStatus, ExportTasks, human_bytes};
 use crate::keymap::CTX_WORKSPACE;
+use crate::notify::{Notice, Severity, notify};
 use crate::profile_connections::ProfileConnections;
 use crate::query_tab::{QueryEvent, QueryTab};
 use crate::sidebar::{SchemaSidebar, SidebarEvent};
@@ -83,6 +85,8 @@ pub struct Workspace {
     db_names: Vec<String>,
     panel_state: Entity<ResizableState>,
     focus: FocusHandle,
+    /// The window title last set (avoids touching the platform every frame).
+    last_title: String,
     _subs: Vec<Subscription>,
 }
 
@@ -114,8 +118,52 @@ impl Workspace {
                     let sql = t.select_star_sql(100);
                     this.new_query_tab(t.database.clone(), Some(sql), window, cx);
                 }
+                SidebarEvent::Export(t) => {
+                    let name = format!("{}.{}", t.schema, t.name);
+                    let req = crate::export_dialog::request_for(
+                        &this.conns,
+                        &t.database,
+                        name.clone(),
+                        format!("{} {name}, all rows", relation_noun(t)),
+                        t.export_all_sql(),
+                        cx,
+                    );
+                    crate::export_dialog::open_export_dialog(req, window, cx);
+                }
             },
         ));
+        let tasks = ExportTasks::global(cx);
+        subs.push(
+            cx.subscribe_in(&tasks, window, |_, tasks, ev: &ExportEvent, window, cx| {
+                let ExportEvent::Finished { id } = ev;
+                let Some(t) = tasks.read(cx).get(*id) else {
+                    return;
+                };
+                let notice = match &t.status {
+                    ExportStatus::Done => Notice::new(
+                        Severity::Success,
+                        "Export finished",
+                        format!(
+                            "{} rows, {} written to {}",
+                            saveslot_core::group_digits(t.rows() as i64),
+                            human_bytes(t.bytes()),
+                            t.job.path.display()
+                        ),
+                    ),
+                    ExportStatus::Cancelled => Notice::new(
+                        Severity::Info,
+                        "Export cancelled",
+                        "The partial file was removed.",
+                    ),
+                    ExportStatus::Failed(m) => {
+                        Notice::new(Severity::Error, "Export failed", m.clone())
+                    }
+                    ExportStatus::Running => return,
+                };
+                notify(window, cx, notice);
+            }),
+        );
+        subs.push(cx.observe(&tasks, |_, _, cx| cx.notify()));
         subs.push(cx.subscribe_in(
             &db_select,
             window,
@@ -149,6 +197,7 @@ impl Workspace {
             db_names: vec![primary],
             panel_state,
             focus,
+            last_title: String::new(),
             _subs: subs,
         };
         this.sync_database_list(window, cx);
@@ -610,6 +659,27 @@ impl Render for Workspace {
                 "{sessions} session{}",
                 if sessions == 1 { "" } else { "s" }
             )));
+        let (running, total_tasks) = {
+            let t = ExportTasks::global(cx).read(cx);
+            (t.running(), t.tasks.len())
+        };
+        if total_tasks > 0 {
+            status = status.right(
+                Button::new("exports")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Download)
+                    .label(if running > 0 {
+                        format!(
+                            "{running} export{} running",
+                            if running == 1 { "" } else { "s" }
+                        )
+                    } else {
+                        "Exports".to_owned()
+                    })
+                    .on_click(|_, window, cx| crate::export_list::open_export_list(window, cx)),
+            );
+        }
         if info.read_only {
             status = status.right(
                 h_flex()
@@ -625,7 +695,19 @@ impl Render for Workspace {
                 .border_color(tint)
                 .bg(tint.opacity(0.10));
         }
-        let _ = window;
+        // Window title: active tab, connection, database.
+        let title = format!(
+            "{} — {} · {} — SaveSlot",
+            self.active
+                .and_then(|i| self.tabs.get(i))
+                .map_or("No tab open", |t| t.title.as_str()),
+            profile.name,
+            info.current_database
+        );
+        if self.last_title != title {
+            window.set_window_title(&title);
+            self.last_title = title;
+        }
 
         v_flex()
             .id("workspace")
@@ -672,6 +754,22 @@ impl Render for Workspace {
                             })),
                     )
                     .child(
+                        Button::new("shortcuts")
+                            .small()
+                            .ghost()
+                            .label("Shortcuts")
+                            .on_click(|_, window, cx| crate::help::open_shortcuts(window, cx)),
+                    )
+                    .child(
+                        Button::new("settings")
+                            .small()
+                            .ghost()
+                            .label("Settings")
+                            .on_click(|_, window, cx| {
+                                crate::settings_view::open_settings(window, cx)
+                            }),
+                    )
+                    .child(
                         Button::new("disconnect")
                             .small()
                             .label("Disconnect")
@@ -693,5 +791,14 @@ impl Render for Workspace {
                 ),
             )
             .child(status_wrap)
+    }
+}
+
+fn relation_noun(t: &RelationRef) -> &'static str {
+    match t.kind {
+        saveslot_core::RelationKind::Table => "Table",
+        saveslot_core::RelationKind::View => "View",
+        saveslot_core::RelationKind::MaterializedView => "Materialized view",
+        _ => "Relation",
     }
 }

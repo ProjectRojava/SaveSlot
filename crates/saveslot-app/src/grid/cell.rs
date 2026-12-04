@@ -72,7 +72,7 @@ pub fn render_cell(cell: &GridCell, edit: &EditState, in_range: bool, cx: &App) 
     if cell.is_null {
         el.child(
             div().px_1().rounded_sm().bg(theme.muted).child(
-                Label::new(cell.text.clone())
+                Label::new(null_text(cx, &cell.text))
                     .italic()
                     .text_color(theme.muted_foreground)
                     .text_size(px(11.)),
@@ -83,6 +83,14 @@ pub fn render_cell(cell: &GridCell, edit: &EditState, in_range: bool, cx: &App) 
         el.child(div().truncate().child(cell.text.clone()))
             .into_any_element()
     }
+}
+
+/// What a NULL shows as: the user's setting. `fallback` is used when no app state exists (unit tests).
+pub(crate) fn null_text(cx: &App, fallback: &gpui_kit::SharedString) -> gpui_kit::SharedString {
+    cx.try_global::<crate::state::AppState>().map_or_else(
+        || fallback.clone(),
+        |s| s.settings.user.data.null_text.clone().into(),
+    )
 }
 
 /// A dimmed bar for rows whose page is still loading.

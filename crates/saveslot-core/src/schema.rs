@@ -122,6 +122,11 @@ impl RelationRef {
         format!("{}.{}", q(&self.schema), q(&self.name))
     }
 
+    /// `SELECT * FROM "schema"."name"`: every shown column, no limit (CockroachDB's hidden columns are not in `*`).
+    pub fn export_all_sql(&self) -> String {
+        format!("SELECT * FROM {}", self.qualified())
+    }
+
     /// `SELECT * FROM "schema"."name" LIMIT n;` for the sidebar's "Select top rows".
     pub fn select_star_sql(&self, limit: u32) -> String {
         format!("SELECT * FROM {} LIMIT {limit};", self.qualified())

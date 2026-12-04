@@ -57,6 +57,13 @@ enum Command {
         params: Vec<String>,
         reply: Reply<Arc<ResultSet>>,
     },
+    /// Stream a row-returning statement to `out` in batches (see `stream.rs`).
+    Stream {
+        sql: String,
+        batch_rows: usize,
+        snapshot: bool,
+        out: mpsc::Sender<saveslot_core::StreamEvent>,
+    },
     /// Fake-session only: sleep then reply with one row (used by the UI demo and tests).
     Sleep {
         dur: Duration,
@@ -75,7 +82,7 @@ impl Drop for AbortOnDrop {
 }
 
 #[derive(Clone)]
-enum Canceller {
+pub(crate) enum Canceller {
     Plain(CancelToken),
     Tls(CancelToken, RustlsConnector),
     /// Flag polled by the fake session's long-running statements.
@@ -83,7 +90,7 @@ enum Canceller {
 }
 
 impl Canceller {
-    async fn fire(&self) -> Result<(), CoreError> {
+    pub(crate) async fn fire(&self) -> Result<(), CoreError> {
         match self {
             Canceller::Plain(t) => t.cancel_query(NoTls).await.map_err(|e| to_core(&e)),
             Canceller::Tls(t, c) => t.cancel_query(c.clone()).await.map_err(|e| to_core(&e)),
@@ -142,6 +149,21 @@ async fn raw_connect(
         };
         let cancel = Canceller::Tls(c.cancel_token(), connector);
         Ok((c, cancel, tls_state))
+    }
+}
+
+/// Receiving end of [`SessionHandle::stream`]. Dropping it cancels the statement.
+pub struct RowStream {
+    rx: mpsc::Receiver<saveslot_core::StreamEvent>,
+}
+
+impl RowStream {
+    /// The next event; after `Done` or `Failed` the stream is finished.
+    pub async fn next(&mut self) -> saveslot_core::StreamEvent {
+        self.rx
+            .recv()
+            .await
+            .unwrap_or(saveslot_core::StreamEvent::Failed(CoreError::SessionClosed))
     }
 }
 
@@ -205,7 +227,7 @@ impl SessionHandle {
         let (client, cancel, tls_state) =
             raw_connect(profile, password.clone(), state_tx.clone(), notices.clone()).await?;
 
-        init_session(&client, profile.read_only)
+        init_session(&client, profile)
             .await
             .map_err(as_connect_error)?;
         let info = Arc::new(
@@ -297,6 +319,27 @@ impl SessionHandle {
                         }
                         // The requester may have been dropped; that is not an error.
                         let _ = reply.send(res);
+                    }
+                    Command::Stream {
+                        sql,
+                        batch_rows,
+                        snapshot,
+                        out,
+                    } => {
+                        let _ = state_tx.send(SessionState::Busy);
+                        crate::stream::run_stream(
+                            &client,
+                            crdb,
+                            &sql,
+                            batch_rows,
+                            snapshot,
+                            &out,
+                            &actor_cancel,
+                        )
+                        .await;
+                        if *state_tx.borrow() == SessionState::Busy {
+                            let _ = state_tx.send(SessionState::Idle);
+                        }
                     }
                     Command::Params { sql, params, reply } => {
                         let _ = state_tx.send(SessionState::Busy);
@@ -440,6 +483,13 @@ impl SessionHandle {
                     Command::Ping { reply } => {
                         let _ = reply.send(Ok(Duration::ZERO));
                     }
+                    Command::Stream { out, .. } => {
+                        let _ = out
+                            .send(saveslot_core::StreamEvent::Failed(CoreError::Invalid(
+                                "not a real session".into(),
+                            )))
+                            .await;
+                    }
                     Command::Params { reply, .. } => {
                         let _ = reply.send(Ok(Arc::new(ResultSet::default())));
                     }
@@ -511,6 +561,29 @@ impl SessionHandle {
             .await
             .map_err(|_| CoreError::SessionClosed)?;
         rx.await.map_err(|_| CoreError::SessionClosed)?
+    }
+
+    /// Stream a row-returning statement. Use a dedicated session: it stays busy until the stream
+    /// ends, and a cancelled export leaves it unfit for reuse (close it afterwards).
+    ///
+    /// `snapshot` (CockroachDB only) reads a slightly stale, contention-free snapshot.
+    pub async fn stream(
+        &self,
+        sql: &str,
+        batch_rows: usize,
+        snapshot: bool,
+    ) -> Result<RowStream, CoreError> {
+        let (out, rx) = mpsc::channel(2);
+        self.tx
+            .send(Command::Stream {
+                sql: sql.to_owned(),
+                batch_rows,
+                snapshot,
+                out,
+            })
+            .await
+            .map_err(|_| CoreError::SessionClosed)?;
+        Ok(RowStream { rx })
     }
 
     /// Run one editor statement: bounded row fetch, command tag, notices, transaction status.
@@ -686,16 +759,39 @@ fn as_connect_error(e: CoreError) -> CoreError {
     }
 }
 
+/// Time zone names are placed in a `SET` statement, so only plain names are accepted.
+fn safe_timezone(s: &str) -> &str {
+    let ok = !s.is_empty()
+        && s.len() <= 64
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '/' | '+' | '-' | ':'));
+    if ok { s } else { "UTC" }
+}
+
 /// Design §6.5. Each `SET` is tolerant (logged and skipped) except read-only enforcement.
-async fn init_session(client: &Client, read_only: bool) -> Result<(), CoreError> {
-    for set in [
-        "SET application_name = 'SaveSlot'",
-        "SET DateStyle = 'ISO, YMD'",
-        "SET IntervalStyle = 'postgres'",
-        "SET extra_float_digits = 3",
-        "SET bytea_output = 'hex'",
-        "SET TimeZone = 'UTC'",
-    ] {
+async fn init_session(client: &Client, profile: &ConnectionProfile) -> Result<(), CoreError> {
+    let read_only = profile.read_only;
+    let timezone = profile
+        .options
+        .get(saveslot_core::OPT_TIMEZONE)
+        .map_or("UTC", |s| safe_timezone(s));
+    let timeout_ms: u64 = profile
+        .options
+        .get(saveslot_core::OPT_STATEMENT_TIMEOUT_MS)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let mut sets = vec![
+        "SET application_name = 'SaveSlot'".to_owned(),
+        "SET DateStyle = 'ISO, YMD'".to_owned(),
+        "SET IntervalStyle = 'postgres'".to_owned(),
+        "SET extra_float_digits = 3".to_owned(),
+        "SET bytea_output = 'hex'".to_owned(),
+        format!("SET TimeZone = '{timezone}'"),
+    ];
+    if timeout_ms > 0 {
+        sets.push(format!("SET statement_timeout = {timeout_ms}"));
+    }
+    for set in sets.iter().map(String::as_str) {
         if let Err(e) = client.simple_query(set).await {
             tracing::warn!(statement = set, error = %e, "session setting rejected; skipped");
         }
@@ -873,7 +969,7 @@ fn fake_error(code: &str, msg: &str, position: Option<u32>) -> DbError {
 }
 
 /// Convert a query-time error: server errors keep their diagnostics, others are classified.
-fn to_core(e: &tokio_postgres::Error) -> CoreError {
+pub(crate) fn to_core(e: &tokio_postgres::Error) -> CoreError {
     if let Some(db) = e.as_db_error() {
         return CoreError::from(DbError {
             sqlstate: db.code().code().to_owned(),

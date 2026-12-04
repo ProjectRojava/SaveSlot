@@ -9,9 +9,10 @@ mod exec;
 mod introspect;
 mod runtime;
 mod session;
+mod stream;
 mod tls;
 
 pub use classify::{classify, classify_sqlstate, connect_error};
 pub use runtime::DriverRuntime;
-pub use session::{SessionHandle, SessionState, parse_crdb_version, parse_pg_version};
+pub use session::{RowStream, SessionHandle, SessionState, parse_crdb_version, parse_pg_version};
 pub use tls::client_config;

@@ -344,14 +344,25 @@ pub(crate) fn profile_from(var: &str) -> Option<(ConnectionProfile, Option<Secre
 
 pub(crate) struct Connected {
     pub window: AnyWindowHandle,
+    pub view: Entity<AppView>,
     pub ws: Entity<Workspace>,
     pub sidebar: Entity<SchemaSidebar>,
     pub conns: Entity<ProfileConnections>,
 }
 
 pub(crate) fn connect_workspace(cx: &mut TestAppContext, var: &str) -> Option<Connected> {
+    connect_workspace_with(cx, var, |_| {})
+}
+
+/// Like [`connect_workspace`], with `tweak` applied to the user settings before connecting.
+pub(crate) fn connect_workspace_with(
+    cx: &mut TestAppContext,
+    var: &str,
+    tweak: impl FnOnce(&mut saveslot_store::UserSettings),
+) -> Option<Connected> {
     let (profile, pw) = profile_from(var)?;
     setup(cx);
+    cx.update(|cx| tweak(&mut cx.global_mut::<AppState>().settings.user));
     let (window, view) = open(cx);
     let manager = view.read_with(cx, |v, _| v.connections.clone());
     manager.update(cx, |c, cx| c.connect_with(profile, pw, cx));
@@ -363,6 +374,7 @@ pub(crate) fn connect_workspace(cx: &mut TestAppContext, var: &str) -> Option<Co
     let conns = ws.read_with(cx, |w, _| w.conns.clone());
     Some(Connected {
         window,
+        view,
         ws,
         sidebar,
         conns,

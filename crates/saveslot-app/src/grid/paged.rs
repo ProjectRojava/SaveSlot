@@ -136,6 +136,19 @@ impl PagedTableDelegate {
             .collect();
     }
 
+    /// True once the server has said there are no rows (and no new row is being typed).
+    pub fn known_empty(&self) -> bool {
+        self.end_row == Some(0) && self.n_new() == 0
+    }
+
+    /// Names of the columns the grid shows, in order (what an export of this view contains).
+    pub fn export_columns(&self) -> Vec<String> {
+        self.shown
+            .iter()
+            .map(|i| self.meta[*i].name.clone())
+            .collect()
+    }
+
     pub(super) fn shown_len(&self) -> usize {
         self.shown.len()
     }
@@ -301,6 +314,7 @@ impl PagedTableDelegate {
                     .collect();
                 self.pages.insert(page, Page { cells, raw: rs });
                 self.last_elapsed = Some(elapsed);
+                crate::perf::record("page_fetch", elapsed);
                 self.error = None;
                 cx.notify();
                 self.ensure_pages(cx);

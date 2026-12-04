@@ -35,7 +35,7 @@ fn fake_workspace(
     (window, ws, q)
 }
 
-fn new_query(
+pub(crate) fn new_query(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
     ws: &Entity<Workspace>,
@@ -52,7 +52,7 @@ fn new_query(
     })
 }
 
-fn set_text(
+pub(crate) fn set_text(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
     q: &Entity<QueryTab>,
@@ -65,12 +65,17 @@ fn set_text(
     .unwrap();
 }
 
-fn run(cx: &mut TestAppContext, window: AnyWindowHandle, q: &Entity<QueryTab>, scope: RunScope) {
+pub(crate) fn run(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    q: &Entity<QueryTab>,
+    scope: RunScope,
+) {
     cx.update_window(window, |_, w, cx| q.update(cx, |q, cx| q.run(scope, w, cx)))
         .unwrap();
 }
 
-fn finished(cx: &mut TestAppContext, q: &Entity<QueryTab>) {
+pub(crate) fn finished(cx: &mut TestAppContext, q: &Entity<QueryTab>) {
     wait_for(cx, "run finished", |cx| {
         q.read_with(cx, |q, _| !q.is_running())
     });

@@ -10,14 +10,13 @@ use saveslot_store::{
 };
 use uuid::Uuid;
 
-/// Settings placeholder; real settings arrive in later phases.
+/// Remembered state (window, widths) and the user's preferences.
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
     pub state: AppStateFile,
+    /// `settings.toml`.
+    pub user: saveslot_store::UserSettings,
 }
-
-/// Maximum metadata sessions per profile (design §6.4).
-pub const DEFAULT_MAX_SESSIONS: usize = 8;
 
 pub struct AppState {
     pub store: Store,
