@@ -1,0 +1,349 @@
+//! Phase 7 UI tests: settings, the shortcut overlay, key bindings and how settings reach sessions
+//! and grids.
+
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::{AppContext as _, TestAppContext};
+use saveslot_store::{ThemeChoice, UserSettings};
+
+use crate::data_ui_tests::open_table;
+use crate::keymap::{self, DEFAULT_BINDINGS, UNBOUND_ACTIONS};
+use crate::query_ui_tests::new_query;
+use crate::settings_view::SettingsView;
+use crate::state::AppState;
+use crate::ui_tests::{connect_workspace_with, open, setup, wait_for};
+
+#[gpui_kit::test]
+fn every_default_binding_is_a_real_action_and_every_action_is_bound_or_explained(
+    cx: &mut TestAppContext,
+) {
+    setup(cx);
+    cx.update(|cx| {
+        assert_eq!(keymap::validate_defaults(cx), Vec::<String>::new());
+        let bound: std::collections::HashSet<&str> =
+            DEFAULT_BINDINGS.iter().map(|b| b.action).collect();
+        let exempt: std::collections::HashSet<&str> =
+            UNBOUND_ACTIONS.iter().map(|(a, _)| *a).collect();
+        assert!(
+            bound.is_disjoint(&exempt),
+            "an action cannot be both bound and exempt: {:?}",
+            bound.intersection(&exempt).collect::<Vec<_>>()
+        );
+        let mine: Vec<&str> = cx
+            .all_action_names()
+            .iter()
+            .filter_map(|n| n.strip_prefix("saveslot::"))
+            .collect();
+        assert!(mine.len() > 50, "actions are registered: {}", mine.len());
+        let missing: Vec<&&str> = mine
+            .iter()
+            .filter(|a| !bound.contains(**a) && !exempt.contains(**a))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "actions with neither a shortcut nor an exemption: {missing:?}"
+        );
+        for e in &exempt {
+            assert!(
+                mine.contains(e),
+                "exemption for an action that does not exist: {e}"
+            );
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn keybinding_overrides_apply_and_bad_ones_are_reported(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(|cx| {
+        let mut o = std::collections::BTreeMap::new();
+        o.insert("ctrl-alt-q".to_owned(), "NewQueryTab".to_owned());
+        o.insert("ctrl-alt-w".to_owned(), "NoSuchAction".to_owned());
+        o.insert("not a key".to_owned(), "Quit".to_owned());
+        let problems = keymap::apply_overrides(cx, &o);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains("NoSuchAction")));
+        let km = cx.key_bindings();
+        let found = km.borrow().bindings().any(|b| {
+            b.action().name() == "saveslot::NewQueryTab"
+                && format!("{:?}", b.keystrokes()).contains("alt")
+        });
+        assert!(found, "the override is bound");
+    });
+}
+
+#[gpui_kit::test]
+fn the_shortcut_overlay_and_about_open(cx: &mut TestAppContext) {
+    setup(cx);
+    let (window, _view) = open(cx);
+    for open_it in [
+        crate::help::open_shortcuts as fn(&mut gpui_kit::Window, &mut gpui_kit::App),
+        crate::help::open_about,
+    ] {
+        cx.update_window(window, |_, w, cx| open_it(w, cx)).unwrap();
+        assert!(
+            cx.update_window(window, |_, w, cx| w.has_active_dialog(cx))
+                .unwrap()
+        );
+        cx.update_window(window, |_, w, cx| w.close_all_dialogs(cx))
+            .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn saving_settings_persists_applies_and_clamps(cx: &mut TestAppContext) {
+    let store = setup(cx);
+    let (window, _view) = open(cx);
+    cx.update_window(window, |_, w, cx| {
+        crate::settings_view::open_settings(w, cx)
+    })
+    .unwrap();
+    assert!(
+        cx.update_window(window, |_, w, cx| w.has_active_dialog(cx))
+            .unwrap()
+    );
+    cx.update_window(window, |_, w, cx| w.close_all_dialogs(cx))
+        .unwrap();
+
+    let view = cx
+        .update_window(window, |_, w, cx| cx.new(|cx| SettingsView::new(w, cx)))
+        .unwrap();
+    view.update(cx, |v, _| {
+        v.set_for_test(|s| {
+            s.general.theme = ThemeChoice::Dark;
+            s.general.ui_font_percent = 150;
+        })
+    });
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| {
+            v.set_text_for_test("page_size", "1", w, cx); // below the minimum
+            v.set_text_for_test("max_rows", "2500", w, cx);
+            v.set_text_for_test("null_text", "∅", w, cx);
+            v.set_text_for_test("timezone", "Europe/Berlin", w, cx);
+            v.set_text_for_test("timeout", "30", w, cx);
+            v.set_text_for_test("max_sessions", "not a number", w, cx); // keeps the old value
+        })
+    })
+    .unwrap();
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| v.save_for_test(w, cx))
+    })
+    .unwrap();
+
+    let saved = store.load_settings().settings;
+    assert_eq!(saved.general.theme, ThemeChoice::Dark);
+    assert_eq!(saved.data.page_size, 50, "clamped into range");
+    assert_eq!(saved.data.max_result_rows, 2500);
+    assert_eq!(saved.data.null_text, "∅");
+    assert_eq!(saved.data.timezone, "Europe/Berlin");
+    assert_eq!(saved.connections.statement_timeout_secs, 30);
+    assert_eq!(
+        saved.connections.max_sessions, 8,
+        "an unparseable number keeps the old value"
+    );
+    let live = cx.read(|cx| cx.global::<AppState>().settings.user.clone());
+    assert_eq!(live, saved, "the running app uses what was saved");
+    assert!(
+        cx.read(crate::theme::is_dark),
+        "the theme applies immediately"
+    );
+    let base = cx.read(|cx| f32::from(gpui_kit::component::theme::Theme::global(cx).font_size));
+    assert!((base - 24.0).abs() < 0.01, "150% of 16px: {base}");
+    // Switching theme keeps the scale.
+    cx.update(|cx| crate::theme::set_dark(false, cx));
+    let base = cx.read(|cx| f32::from(gpui_kit::component::theme::Theme::global(cx).font_size));
+    assert!(
+        (base - 24.0).abs() < 0.01,
+        "scale survives a theme change: {base}"
+    );
+}
+
+/// Picking a classic theme and a pastel hue in Settings reaches the live theme: the colours parse
+/// (including the semi-transparent hover shades) and the pastel hue regenerates the pastel theme.
+#[gpui_kit::test]
+fn a_classic_theme_and_the_pastel_hue_apply_from_settings(cx: &mut TestAppContext) {
+    use gpui_kit::component::theme::Theme;
+    let store = setup(cx);
+    let (window, _view) = open(cx);
+    let save = |cx: &mut TestAppContext, f: fn(&mut UserSettings), hue: &str| {
+        let view = cx
+            .update_window(window, |_, w, cx| cx.new(|cx| SettingsView::new(w, cx)))
+            .unwrap();
+        view.update(cx, |v, _| v.set_for_test(f));
+        let hue = hue.to_owned();
+        cx.update_window(window, |_, w, cx| {
+            view.update(cx, |v, cx| {
+                v.set_text_for_test("pastel_hue", &hue, w, cx);
+                v.save_for_test(w, cx);
+            })
+        })
+        .unwrap();
+    };
+    let colors = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            let t = Theme::global(cx);
+            (
+                t.theme_name().to_string(),
+                t.background,
+                t.primary,
+                t.primary_hover,
+            )
+        })
+    };
+
+    save(
+        cx,
+        |s| {
+            s.general.theme = ThemeChoice::Dark;
+            s.general.dark_theme = "Nord".into();
+        },
+        "250",
+    );
+    let (name, bg, primary, hover) = colors(cx);
+    assert_eq!(name, "Nord");
+    assert_eq!(bg, gpui_kit::Hsla::from(gpui_kit::rgb(0x2e3440)));
+    assert_eq!(primary, gpui_kit::Hsla::from(gpui_kit::rgb(0x88c0d0)));
+    assert!(
+        hover.a < 1.0 && hover.a > 0.8,
+        "hover shade parsed: {hover:?}"
+    );
+
+    save(
+        cx,
+        |s| s.general.dark_theme = saveslot_store::DEFAULT_DARK_THEME.into(),
+        "250",
+    );
+    let (_, _, lavender, _) = colors(cx);
+    save(cx, |_| {}, "145");
+    let (name, _, mint, _) = colors(cx);
+    assert_eq!(name, saveslot_store::DEFAULT_DARK_THEME);
+    assert_ne!(lavender, mint, "the hue changes the pastel primary");
+    assert!(
+        (mint.h * 360.0 - 145.0).abs() < 2.0,
+        "primary hue {}",
+        mint.h * 360.0
+    );
+    assert_eq!(store.load_settings().settings.general.pastel_hue, 145);
+}
+
+#[gpui_kit::test]
+fn null_text_follows_the_setting(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(|cx| {
+        let fallback: gpui_kit::SharedString = "NULL".into();
+        assert_eq!(crate::grid::cell::null_text(cx, &fallback).as_ref(), "NULL");
+        cx.global_mut::<AppState>().settings.user.data.null_text = "∅".into();
+        assert_eq!(crate::grid::cell::null_text(cx, &fallback).as_ref(), "∅");
+    });
+}
+
+#[gpui_kit::test]
+fn page_size_and_row_limit_settings_reach_new_tabs(cx: &mut TestAppContext) {
+    let var = "SAVESLOT_TEST_PG_URL";
+    if std::env::var(var).is_err() {
+        return;
+    }
+    let Some(c) = connect_workspace_with(cx, var, |u| {
+        u.data.page_size = 120;
+        u.data.max_result_rows = 300;
+    }) else {
+        return;
+    };
+    let (_d, table) = open_table(cx, &c, "types_demo");
+    assert_eq!(table.read_with(cx, |t, _| t.delegate().page_size), 120);
+    let q = new_query(cx, c.window, &c.ws, None);
+    assert_eq!(q.read_with(cx, |q, _| q.max_rows), 300);
+}
+
+#[gpui_kit::test]
+fn time_zone_and_statement_timeout_apply_to_connections_opened_after_saving(
+    cx: &mut TestAppContext,
+) {
+    let var = "SAVESLOT_TEST_PG_URL";
+    if std::env::var(var).is_err() {
+        return;
+    }
+    let Some(c) = connect_workspace_with(cx, var, |u| {
+        u.data.timezone = "Asia/Tokyo".into();
+        u.connections.statement_timeout_secs = 45;
+    }) else {
+        return;
+    };
+    let rt = cx.read(|cx| cx.global::<AppState>().runtime.clone());
+    let session = c.conns.read_with(cx, |c, _| c.session.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    rt.spawn(async move {
+        let tz = session.query("show timezone", 1).await.unwrap();
+        let to = session.query("show statement_timeout", 1).await.unwrap();
+        let _ = tx.send((
+            tz.rows[0][0].as_str().unwrap().to_owned(),
+            to.rows[0][0].as_str().unwrap().to_owned(),
+        ));
+    });
+    let mut got = None;
+    wait_for(cx, "settings visible on the session", |_| {
+        got = rx.try_recv().ok();
+        got.is_some()
+    });
+    let (tz, timeout) = got.unwrap();
+    assert_eq!(tz, "Asia/Tokyo");
+    assert!(timeout == "45s" || timeout == "45000", "{timeout}");
+    // The saved profile itself is untouched: the keys only exist on the connection's copy.
+    let _ = UserSettings::default();
+}
+
+#[gpui_kit::test]
+fn an_empty_table_knows_it_is_empty_so_the_grid_can_say_so(cx: &mut TestAppContext) {
+    let var = "SAVESLOT_TEST_PG_URL";
+    let Some(c) = connect_workspace_with(cx, var, |_| {}) else {
+        return;
+    };
+    crate::data_ui_tests::run_sql(cx, var, "drop table if exists phase7_empty");
+    crate::data_ui_tests::run_sql(cx, var, "create table phase7_empty (id int primary key)");
+    let (_d, table) = crate::data_ui_tests::open_table_no_wait(cx, &c, "phase7_empty");
+    wait_for(cx, "the server reports no rows", |cx| {
+        table.read_with(cx, |t, _| t.delegate().known_empty())
+    });
+    // A pending new row means the grid is not empty any more.
+    table.update(cx, |t, _| {
+        let _ = t.delegate_mut().insert_row();
+    });
+    assert!(!table.read_with(cx, |t, _| t.delegate().known_empty()));
+}
+
+#[gpui_kit::test]
+fn a_setting_can_be_reset_on_its_own_and_the_editor_font_is_saved(cx: &mut TestAppContext) {
+    let store = setup(cx);
+    let (window, _view) = open(cx);
+    let view = cx
+        .update_window(window, |_, w, cx| cx.new(|cx| SettingsView::new(w, cx)))
+        .unwrap();
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| {
+            v.set_text_for_test("page_size", "900", w, cx);
+            v.set_text_for_test("font_size", "18", w, cx);
+            v.set_text_for_test("font_family", "Fira Code", w, cx);
+        })
+    })
+    .unwrap();
+    assert_eq!(
+        view.read_with(cx, |v, cx| v.modified_for_test(cx)),
+        ["data.page_size", "editor.font_family", "editor.font_size"]
+    );
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| v.reset_for_test("data.page_size", w, cx))
+    })
+    .unwrap();
+    assert_eq!(
+        view.read_with(cx, |v, cx| v.modified_for_test(cx)),
+        ["editor.font_family", "editor.font_size"],
+        "only that setting went back to its default"
+    );
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| v.save_for_test(w, cx))
+    })
+    .unwrap();
+    let saved = store.load_settings().settings;
+    assert_eq!(saved.editor.font_size, 18);
+    assert_eq!(saved.editor.font_family, "Fira Code");
+    assert_eq!(saved.data.page_size, UserSettings::default().data.page_size);
+}

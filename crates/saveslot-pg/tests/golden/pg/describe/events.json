@@ -1,0 +1,76 @@
+{
+  "description": {
+    "checks": [],
+    "columns": [
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "id",
+        "nullable": true,
+        "ordinal": 1,
+        "type_name": "bigint",
+        "type_oid": 20
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "at",
+        "nullable": false,
+        "ordinal": 2,
+        "type_name": "date",
+        "type_oid": 1082
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "payload",
+        "nullable": true,
+        "ordinal": 3,
+        "type_name": "text",
+        "type_oid": 25
+      }
+    ],
+    "comment": null,
+    "foreign_keys": [],
+    "indexes": [],
+    "kind": "PartitionedTable",
+    "object": {
+      "database": "db",
+      "name": "events",
+      "schema": "public"
+    },
+    "partition": {
+      "children": [
+        {
+          "bound": "FOR VALUES FROM ('2024-01-01') TO ('2025-01-01')",
+          "name": "events_2024"
+        },
+        {
+          "bound": "FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')",
+          "name": "events_2025"
+        }
+      ],
+      "key": "RANGE (at)"
+    },
+    "partition_of": null,
+    "primary_key": null,
+    "referenced_by": [],
+    "row_identity": {
+      "None": {
+        "reason": "no primary key or NOT NULL unique constraint"
+      }
+    },
+    "unique_keys": [],
+    "view_definition": null
+  },
+  "server_major": "18"
+}

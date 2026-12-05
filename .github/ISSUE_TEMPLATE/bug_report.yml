@@ -1,0 +1,47 @@
+name: Bug report
+description: Something is wrong or crashes
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping. **Do not paste passwords or connection strings with credentials.** For security problems use the private report link in SECURITY.md instead of this form.
+  - type: input
+    id: version
+    attributes:
+      label: SaveSlot version
+      description: Help → Report a bug fills this in, or copy it from Help → About.
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and architecture
+      placeholder: "linux x86_64, macos aarch64, windows x86_64"
+    validations:
+      required: true
+  - type: dropdown
+    id: db
+    attributes:
+      label: Database
+      options: ["PostgreSQL", "CockroachDB", "Both / not database related"]
+    validations:
+      required: true
+  - type: input
+    id: db_version
+    attributes:
+      label: Database version
+      placeholder: "PostgreSQL 17.2, CockroachDB v26.3.1 (Cloud Basic?)"
+  - type: textarea
+    id: steps
+    attributes:
+      label: What happened, and what did you expect?
+      description: Steps to reproduce help most.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or crash report (optional)
+      description: Settings → Open log folder. Check the files for anything private before attaching; SaveSlot never attaches logs for you.
+      render: text

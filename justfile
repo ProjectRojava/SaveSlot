@@ -1,0 +1,25 @@
+# Dev tasks. Requires docker + psql. Cockroach SQL goes through the postgres wire port.
+compose := "docker compose -f dev/docker-compose.yml"
+pg_url   := "postgresql://saveslot:saveslot@localhost:54320/saveslot"
+crdb_url := "postgresql://root@localhost:26258/defaultdb?sslmode=disable"
+
+db-up:
+    {{compose}} up -d --wait
+
+# TLS PostgreSQL (54321) + secure CockroachDB (26259); generates dev certificates first.
+db-up-secure:
+    ./dev/certs/generate.sh
+    {{compose}} --profile secure up -d --wait
+
+db-down:
+    {{compose}} down -v
+
+db-seed:
+    for f in dev/fixtures/*.sql; do psql "{{pg_url}}" -v ON_ERROR_STOP=1 -q -f "$f"; done
+    for f in dev/fixtures/crdb/*.sql; do psql "{{crdb_url}}" -v ON_ERROR_STOP=1 -q -f "$f"; done
+
+test-int:
+    SAVESLOT_TEST_PG_URL="{{pg_url}}" SAVESLOT_TEST_CRDB_URL="{{crdb_url}}" \
+    SAVESLOT_TEST_PG_TLS_URL="postgresql://saveslot:saveslot@localhost:54321/saveslot" \
+    SAVESLOT_TEST_CRDB_TLS_URL="postgresql://root@localhost:26259/defaultdb" \
+    cargo test -p saveslot-pg -p saveslot-app

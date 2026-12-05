@@ -1,0 +1,149 @@
+{
+  "description": {
+    "checks": [],
+    "columns": [
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "a",
+        "nullable": false,
+        "ordinal": 1,
+        "type_name": "bigint",
+        "type_oid": 20
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "b",
+        "nullable": true,
+        "ordinal": 2,
+        "type_name": "text",
+        "type_oid": 25
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "c",
+        "nullable": true,
+        "ordinal": 3,
+        "type_name": "bigint",
+        "type_oid": 20
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "d",
+        "nullable": true,
+        "ordinal": 4,
+        "type_name": "text",
+        "type_oid": 25
+      }
+    ],
+    "comment": null,
+    "foreign_keys": [],
+    "indexes": [
+      {
+        "columns": [
+          "c DESC",
+          "d ASC"
+        ],
+        "definition": "CREATE UNIQUE INDEX s5_idx_cd ON public.s5_idx USING btree (c DESC, d ASC)",
+        "include": [],
+        "is_constraint": true,
+        "method": "prefix",
+        "name": "s5_idx_cd",
+        "predicate": null,
+        "primary": false,
+        "size_bytes": null,
+        "unique": true
+      },
+      {
+        "columns": [
+          "lower(b) ASC"
+        ],
+        "definition": "CREATE INDEX s5_idx_lower_b ON public.s5_idx USING btree (lower(b) ASC)",
+        "include": [],
+        "is_constraint": false,
+        "method": "prefix",
+        "name": "s5_idx_lower_b",
+        "predicate": null,
+        "primary": false,
+        "size_bytes": null,
+        "unique": false
+      },
+      {
+        "columns": [
+          "c ASC"
+        ],
+        "definition": "CREATE INDEX s5_idx_partial ON public.s5_idx USING btree (c ASC) WHERE (c > 0)",
+        "include": [],
+        "is_constraint": false,
+        "method": "prefix",
+        "name": "s5_idx_partial",
+        "predicate": "c > 0",
+        "primary": false,
+        "size_bytes": null,
+        "unique": false
+      },
+      {
+        "columns": [
+          "a ASC"
+        ],
+        "definition": "CREATE UNIQUE INDEX s5_idx_pkey ON public.s5_idx USING btree (a ASC)",
+        "include": [],
+        "is_constraint": true,
+        "method": "prefix",
+        "name": "s5_idx_pkey",
+        "predicate": null,
+        "primary": true,
+        "size_bytes": null,
+        "unique": true
+      }
+    ],
+    "kind": "Table",
+    "object": {
+      "database": "db",
+      "name": "s5_idx",
+      "schema": "public"
+    },
+    "partition": null,
+    "partition_of": null,
+    "primary_key": {
+      "columns": [
+        "a"
+      ],
+      "definition": "PRIMARY KEY (a ASC)",
+      "name": "s5_idx_pkey"
+    },
+    "referenced_by": [],
+    "row_identity": {
+      "PrimaryKey": [
+        "a"
+      ]
+    },
+    "unique_keys": [
+      {
+        "columns": [
+          "c",
+          "d"
+        ],
+        "definition": "UNIQUE (c DESC, d ASC)",
+        "name": "s5_idx_cd"
+      }
+    ],
+    "view_definition": null
+  },
+  "server_major": "26"
+}

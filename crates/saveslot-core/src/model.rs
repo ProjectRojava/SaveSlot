@@ -1,0 +1,103 @@
+//! Plain data types shared by the driver, store and UI.
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+/// PostgreSQL-wire family a profile expects (informational, for error hints). Sessions report
+/// the detected [`EngineKind`](crate::EngineKind) instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServerFlavor {
+    Postgres,
+    Cockroach,
+}
+
+impl ServerFlavor {
+    pub fn engine(self) -> crate::EngineKind {
+        match self {
+            ServerFlavor::Postgres => crate::EngineKind::Postgres,
+            ServerFlavor::Cockroach => crate::EngineKind::Cockroach,
+        }
+    }
+}
+
+/// Facts about a connected server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerInfo {
+    /// The engine actually connected to (CockroachDB is detected from `version()`).
+    pub engine: crate::EngineKind,
+    /// What the engine supports: the UI branches on these, never on `engine`.
+    pub capabilities: crate::Capabilities,
+    /// Raw `version()` output.
+    pub version_string: String,
+    /// Short version, e.g. `18.7` or `v26.4.0`.
+    pub server_version: String,
+    pub current_user: String,
+    pub current_database: String,
+    /// Whether the connection is encrypted, and whether the chain was verified.
+    pub tls: TlsState,
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsState {
+    Off,
+    /// Encrypted without certificate verification.
+    Unverified,
+    /// Chain verified (and hostname, for `verify-full`).
+    Verified,
+}
+
+/// A fully qualified object (table, view, ...).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ObjectRef {
+    pub database: String,
+    pub schema: String,
+    pub name: String,
+}
+
+/// Column description from a prepared statement or catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnMeta {
+    pub name: String,
+    /// Type OID as reported by the server.
+    pub type_oid: u32,
+    /// Display name of the type, if known.
+    pub type_name: Option<String>,
+    /// Origin table OID and column number, when the server provides them.
+    pub origin: Option<(u32, i16)>,
+}
+
+/// One cell. Values are transported as server text; `Arc<str>` converts to GPUI's
+/// `SharedString` without copying.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cell {
+    Null,
+    Text(Arc<str>),
+}
+
+impl Cell {
+    pub fn text(s: impl Into<Arc<str>>) -> Self {
+        Cell::Text(s.into())
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Cell::Null => None,
+            Cell::Text(s) => Some(s),
+        }
+    }
+}
+
+/// Rows returned by a query. Shared between the driver and UI behind an `Arc`.
+///
+/// `truncated` is set when the row limit stopped the fetch early.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResultSet {
+    pub columns: Vec<ColumnMeta>,
+    pub rows: Vec<Vec<Cell>>,
+    pub truncated: bool,
+    /// Command tag for non-row statements, e.g. `INSERT 0 1`.
+    pub command_tag: Option<String>,
+}

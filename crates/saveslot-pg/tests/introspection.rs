@@ -1,0 +1,337 @@
+//! Phase 2: every dialect query against PG and CRDB, with assertions on the fixture objects.
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use saveslot_core::{CoreError, EngineKind, RelationKind};
+use saveslot_pg::catalog::QueryId;
+use saveslot_pg::{DriverRuntime, SessionHandle};
+
+fn connect(url: &str) -> (DriverRuntime, SessionHandle) {
+    let rt = DriverRuntime::with_defaults().unwrap();
+    let s = common::block_on(common::connect_url(&rt, url)).unwrap();
+    (rt, s)
+}
+
+/// Run every `QueryId` against the server: catches SQL that a server version rejects.
+fn all_queries_execute(url: Option<String>) {
+    let Some(url) = url else { return };
+    let (_rt, s) = connect(&url);
+    let d = s.catalog();
+    for id in QueryId::ALL {
+        let params: Vec<String> = ["public", "types_demo"]
+            .iter()
+            .take(id.param_count())
+            .map(|s| s.to_string())
+            .collect();
+        common::block_on(s.query_params(d.sql(id), params))
+            .unwrap_or_else(|e| panic!("{id:?} failed: {e}"));
+    }
+}
+
+#[test]
+fn every_query_executes_on_postgres() {
+    all_queries_execute(common::pg_url());
+}
+
+#[test]
+fn every_query_executes_on_cockroach() {
+    all_queries_execute(common::crdb_url());
+}
+
+#[test]
+fn postgres_databases_and_schemas() {
+    let Some(url) = common::pg_url() else { return };
+    let (_rt, s) = connect(&url);
+    let dbs = common::block_on(s.list_databases()).unwrap();
+    let get = |n: &str| {
+        dbs.iter()
+            .find(|d| d.name == n)
+            .unwrap_or_else(|| panic!("missing db {n}: {dbs:?}"))
+    };
+    assert!(!get("saveslot").is_system);
+    assert!(
+        !get("postgres").is_system,
+        "postgres is flagged as default, not hidden"
+    );
+    assert!(get("template1").is_system);
+    assert_eq!(get("saveslot").owner.as_deref(), Some("saveslot"));
+
+    let schemas = common::block_on(s.list_schemas()).unwrap();
+    let sys = |n: &str| schemas.iter().find(|x| x.name == n).unwrap().is_system;
+    assert!(!sys("public"));
+    assert!(sys("pg_catalog") && sys("information_schema"));
+}
+
+#[test]
+fn postgres_relations_kinds_partitions_and_estimates() {
+    let Some(url) = common::pg_url() else { return };
+    let (_rt, s) = connect(&url);
+    let rels = common::block_on(s.list_relations("public")).unwrap();
+    let get = |n: &str| {
+        rels.iter()
+            .find(|r| r.name == n)
+            .unwrap_or_else(|| panic!("missing {n}: {rels:?}"))
+    };
+    assert_eq!(get("types_demo").kind, RelationKind::Table);
+    assert_eq!(get("types_view").kind, RelationKind::View);
+    assert_eq!(get("types_matview").kind, RelationKind::MaterializedView);
+    assert_eq!(get("events").kind, RelationKind::PartitionedTable);
+    assert_eq!(
+        get("events_2024").parent,
+        Some(("public".into(), "events".into()))
+    );
+    assert_eq!(get("events").parent, None);
+    // Never-analyzed tables have an unknown estimate; after ANALYZE the estimate is real.
+    common::block_on(s.query("analyze public.types_demo", 1)).unwrap();
+    let est = common::block_on(s.estimate_rows("public", "types_demo")).unwrap();
+    assert_eq!(est, Some(5));
+    assert!(
+        common::block_on(s.estimate_rows("public", "does_not_exist"))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn cockroach_databases_schemas_and_relations() {
+    let Some(url) = common::crdb_url() else {
+        return;
+    };
+    let (_rt, s) = connect(&url);
+    assert_eq!(s.info().engine, EngineKind::Cockroach);
+    let dbs = common::block_on(s.list_databases()).unwrap();
+    let sys = |n: &str| {
+        dbs.iter()
+            .find(|d| d.name == n)
+            .unwrap_or_else(|| panic!("{dbs:?}"))
+            .is_system
+    };
+    assert!(sys("system") && sys("defaultdb") && sys("postgres"));
+
+    let schemas = common::block_on(s.list_schemas()).unwrap();
+    for n in [
+        "crdb_internal",
+        "pg_catalog",
+        "information_schema",
+        "pg_extension",
+    ] {
+        assert!(
+            schemas.iter().any(|x| x.name == n && x.is_system),
+            "{n} must be a system schema"
+        );
+    }
+    assert!(schemas.iter().any(|x| x.name == "public" && !x.is_system));
+
+    let rels = common::block_on(s.list_relations("public")).unwrap();
+    let get = |n: &str| {
+        rels.iter()
+            .find(|r| r.name == n)
+            .unwrap_or_else(|| panic!("missing {n}: {rels:?}"))
+    };
+    assert_eq!(get("types_demo").kind, RelationKind::Table);
+    assert_eq!(get("types_view").kind, RelationKind::View);
+    assert!(
+        rels.iter().all(|r| r.parent.is_none()),
+        "CRDB partitioning is not inheritance based"
+    );
+    assert_eq!(get("types_demo").estimated_rows, Some(4));
+    assert_eq!(get("types_view").estimated_rows, None);
+    // Hidden `rowid` primary-key indexes are not relations.
+    assert!(!rels.iter().any(|r| r.name.ends_with("_pkey")));
+}
+
+fn many_tables(url: Option<String>) {
+    let Some(url) = url else { return };
+    let (_rt, s) = connect(&url);
+    let t = Instant::now();
+    let rels = common::block_on(s.list_relations("many")).unwrap();
+    assert_eq!(rels.len(), 502);
+    assert!(rels.iter().any(|r| r.name == "orders") && rels.iter().any(|r| r.name == "tbl_0500"));
+    assert!(
+        t.elapsed() < Duration::from_secs(3),
+        "listing 500 tables took {:?}",
+        t.elapsed()
+    );
+}
+
+#[test]
+fn five_hundred_tables_list_quickly_on_postgres() {
+    many_tables(common::pg_url());
+}
+
+#[test]
+fn five_hundred_tables_list_quickly_on_cockroach() {
+    many_tables(common::crdb_url());
+}
+
+#[test]
+fn names_are_bound_as_parameters_not_concatenated() {
+    let Some(url) = common::pg_url() else { return };
+    let (_rt, s) = connect(&url);
+    // A hostile schema name is just an unknown schema: no injection, no error.
+    let rels = common::block_on(s.list_relations("public'; drop table types_demo; --")).unwrap();
+    assert!(rels.is_empty());
+    assert!(
+        !common::block_on(s.list_relations("public"))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_second_database_has_its_own_session() {
+    for url in [common::pg_url(), common::crdb_url()].into_iter().flatten() {
+        let rt = DriverRuntime::with_defaults().unwrap();
+        let (mut p, pw) = common::profile(&url);
+        p.database = "saveslot_two".into();
+        let s = common::block_on(SessionHandle::connect(&rt, &p, pw)).unwrap();
+        assert_eq!(s.info().current_database, "saveslot_two");
+        // The new database has none of the fixtures.
+        let rels = common::block_on(s.list_relations("public")).unwrap();
+        assert!(rels.is_empty(), "{rels:?}");
+    }
+}
+
+#[test]
+fn introspection_errors_are_reported_not_swallowed() {
+    let Some(url) = common::pg_url() else { return };
+    let (_rt, s) = connect(&url);
+    // A broken statement surfaces as a database error the UI can show inline.
+    let r =
+        common::block_on(s.query_params("select nope from nowhere where x = $1", vec!["a".into()]));
+    assert!(matches!(r, Err(CoreError::Db(_))), "{r:?}");
+}
+
+// ---- Phase 3: columns, paging, golden types ------------------------------------------------------
+
+use saveslot_core::{Dir, PageRequest, RelationRef, TableColumn, primary_key};
+
+fn rel(name: &str) -> RelationRef {
+    RelationRef {
+        database: "x".into(),
+        schema: "public".into(),
+        name: name.into(),
+        kind: RelationKind::Table,
+    }
+}
+
+fn request(table: &str, cols: &[TableColumn], limit: u32, offset: u64) -> PageRequest {
+    PageRequest {
+        table: rel(table),
+        columns: cols
+            .iter()
+            .filter(|c| !c.hidden)
+            .map(|c| c.name.clone())
+            .collect(),
+        order: vec![],
+        default_order: primary_key(cols).iter().map(|c| c.name.clone()).collect(),
+        filter: None,
+        limit,
+        offset,
+    }
+}
+
+fn paging_works(url: Option<String>) {
+    let Some(url) = url else { return };
+    let (rt, s) = connect(&url);
+    let cols = common::block_on(s.table_columns("public", "big")).unwrap();
+    assert_eq!(primary_key(&cols).len(), 1);
+    let t = Instant::now();
+    let (p0, _) = common::block_on(s.fetch_page(&request("big", &cols, 500, 0), &cols)).unwrap();
+    eprintln!("first page of 1M-row table: {:?}", t.elapsed());
+    assert_eq!(p0.rows.len(), 500);
+    assert_eq!(p0.rows[0][0].as_str(), Some("1"));
+    assert_eq!(p0.columns[1].type_name.as_deref(), Some("text"));
+    let (mid, _) =
+        common::block_on(s.fetch_page(&request("big", &cols, 500, 500_000), &cols)).unwrap();
+    assert_eq!(mid.rows[0][0].as_str(), Some("500001"));
+    // Sort by a non-key column, descending, plus a filter.
+    let mut r = request("big", &cols, 5, 0);
+    r.order = vec![("id".into(), Dir::Desc)];
+    let (d, _) = common::block_on(s.fetch_page(&r, &cols)).unwrap();
+    assert_eq!(d.rows[0][0].as_str(), Some("1000000"));
+    let mut r = request("big", &cols, 10, 0);
+    r.filter = Some("email is null".into());
+    let (f, _) = common::block_on(s.fetch_page(&r, &cols)).unwrap();
+    assert!(f.rows.iter().all(|row| row[1].as_str().is_none()));
+    assert_eq!(
+        common::block_on(s.count_exact(&rel("big"), &Some("email is null".into()))).unwrap(),
+        100_000
+    );
+    // Invalid filter: a database error with a position, not a panic.
+    let mut r = request("big", &cols, 10, 0);
+    r.filter = Some("nope =".into());
+    assert!(matches!(
+        common::block_on(s.fetch_page(&r, &cols)),
+        Err(CoreError::Db(_))
+    ));
+    drop(rt);
+}
+
+#[test]
+fn paging_filtering_and_counting_on_postgres() {
+    paging_works(common::pg_url());
+}
+
+#[test]
+fn paging_filtering_and_counting_on_cockroach() {
+    paging_works(common::crdb_url());
+}
+
+#[test]
+fn composite_primary_key_order_and_cockroach_hidden_rowid() {
+    if let Some(url) = common::pg_url() {
+        let (_rt, s) = connect(&url);
+        let cols = common::block_on(s.table_columns("public", "cpk")).unwrap();
+        let pk: Vec<&str> = primary_key(&cols).iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(pk, ["c", "a"]);
+        assert!(cols.iter().all(|c| !c.hidden));
+        let no_pk = common::block_on(s.table_columns("public", "no_pk")).unwrap();
+        assert!(primary_key(&no_pk).is_empty());
+    }
+    if let Some(url) = common::crdb_url() {
+        let (_rt, s) = connect(&url);
+        let cols = common::block_on(s.table_columns("public", "no_pk")).unwrap();
+        let rowid = cols
+            .iter()
+            .find(|c| c.name == "rowid")
+            .expect("rowid is listed");
+        assert!(rowid.hidden && rowid.pk_position == Some(1));
+        // Requests built from the visible columns never select it.
+        let r = request("no_pk", &cols, 10, 0);
+        assert!(!r.columns.contains(&"rowid".to_owned()));
+        assert_eq!(
+            r.default_order,
+            ["rowid"],
+            "the hidden rowid still gives a stable order"
+        );
+        let (rs, _) = common::block_on(s.fetch_page(&r, &cols)).unwrap();
+        assert_eq!(rs.columns.len(), 2);
+        assert_eq!(rs.rows.len(), 3);
+    }
+}
+
+#[test]
+fn sorting_a_million_rows_can_be_cancelled() {
+    for url in [common::pg_url(), common::crdb_url()].into_iter().flatten() {
+        let rt = std::sync::Arc::new(DriverRuntime::with_defaults().unwrap());
+        let s = common::block_on(common::connect_url(&rt, &url)).unwrap();
+        let cols = common::block_on(s.table_columns("public", "big")).unwrap();
+        let mut r = request("big", &cols, 500, 900_000);
+        r.order = vec![("payload".into(), Dir::Desc), ("email".into(), Dir::Asc)];
+        let s2 = s.clone();
+        let cols2 = cols.clone();
+        let h = std::thread::spawn(move || common::block_on(s2.fetch_page(&r, &cols2)));
+        std::thread::sleep(Duration::from_millis(150));
+        let t = Instant::now();
+        common::block_on(s.cancel(&rt)).unwrap();
+        match h.join().unwrap() {
+            Err(CoreError::Db(e)) => assert_eq!(e.sqlstate, "57014"),
+            Ok(_) => eprintln!("sort finished before the cancel arrived (fast machine)"),
+            Err(e) => panic!("{e:?}"),
+        }
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
+}

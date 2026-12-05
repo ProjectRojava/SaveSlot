@@ -1,0 +1,941 @@
+//! UI tests on GPUI's headless test harness (`TestAppContext`).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui_kit::{AppContext as _, TestAppContext};
+use saveslot_core::{ConnectionProfile, EngineKind, Secret, TlsMode};
+use saveslot_pg::{DriverRuntime, SessionHandle};
+use saveslot_store::{MemorySecretStore, SecretStore as _, Store};
+
+use crate::actions::ToggleTheme;
+use crate::app_view::{AppView, Screen};
+use crate::state::{AppState, Settings};
+use crate::theme;
+
+pub(crate) fn setup(cx: &mut TestAppContext) -> Store {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("saveslot-ui-test-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = Store::new(dir.join("cfg"), dir.join("data"));
+    let runtime = Arc::new(DriverRuntime::new(2).unwrap());
+    let session = SessionHandle::fake(&runtime);
+    let st = store.clone();
+    let (db, _) = store.open_db();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_global(AppState {
+            store: st,
+            settings: Settings::default(),
+            runtime,
+            demo_session: session,
+            secrets: Arc::new(MemorySecretStore::new()),
+            keychain_persistent: false,
+            session_secrets: Arc::new(MemorySecretStore::new()),
+            db: db.clone(),
+            history: Arc::new(store.history(db, 1000)),
+        });
+    });
+    store
+}
+
+/// A window with `Root` (required for notifications) around the app view.
+pub(crate) fn open(
+    cx: &mut TestAppContext,
+) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<AppView>) {
+    let mut view = None;
+    let win = cx.add_window(|window, cx| {
+        let v = cx.new(|cx| AppView::new(window, cx));
+        view = Some(v.clone());
+        gpui_kit::component::Root::new(v, window, cx)
+    });
+    (win.into(), view.unwrap())
+}
+
+/// Run the executors until `cond` holds (the driver runtime lives on real threads).
+pub(crate) fn wait_for(
+    cx: &mut TestAppContext,
+    what: &str,
+    mut cond: impl FnMut(&mut TestAppContext) -> bool,
+) {
+    // 15 s: generous on purpose, a loaded CI machine must not turn a slow server into a failure.
+    for _ in 0..750 {
+        cx.executor().allow_parking();
+        std::thread::sleep(Duration::from_millis(20));
+        cx.run_until_parked();
+        if cond(cx) {
+            return;
+        }
+    }
+    panic!("timed out waiting for: {what}");
+}
+
+fn pg_profile() -> Option<(ConnectionProfile, Option<Secret>)> {
+    let url = std::env::var("SAVESLOT_TEST_PG_URL").ok()?;
+    let (mut p, pw) = ConnectionProfile::from_url(&url).ok()?;
+    p.tls.mode = TlsMode::Prefer;
+    p.name = "test pg".into();
+    Some((p, pw.map(Secret::new)))
+}
+
+/// Proves the GPUI test harness works in CI: dispatching `ToggleTheme` flips the theme.
+#[gpui_kit::test]
+fn toggle_theme_action_flips_the_theme(cx: &mut TestAppContext) {
+    setup(cx);
+    let (window, _view) = open(cx);
+    cx.update(|cx| theme::set_dark(false, cx));
+    assert!(!cx.update(|cx| theme::is_dark(cx)));
+
+    cx.dispatch_action(window, ToggleTheme);
+    assert!(cx.update(|cx| theme::is_dark(cx)));
+    cx.dispatch_action(window, ToggleTheme);
+    assert!(!cx.update(|cx| theme::is_dark(cx)));
+}
+
+/// With an explicit Light/Dark setting the toggle is saved, so the next start keeps it; the theme
+/// named for each mode is the one loaded, with square corners.
+#[gpui_kit::test]
+fn toggling_the_theme_is_saved_and_loads_the_named_square_theme(cx: &mut TestAppContext) {
+    use gpui_kit::component::theme::Theme;
+    use saveslot_store::{DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, ThemeChoice};
+    let store = setup(cx);
+    let (window, _view) = open(cx);
+    cx.update(|cx| theme::set_dark(true, cx));
+    let name = |cx: &mut TestAppContext| cx.read(|cx| Theme::global(cx).theme_name().to_string());
+    assert_eq!(name(cx), DEFAULT_DARK_THEME);
+    assert_eq!(
+        cx.read(|cx| f32::from(Theme::global(cx).radius)),
+        0.0,
+        "no round corners"
+    );
+
+    cx.dispatch_action(window, ToggleTheme);
+    assert_eq!(name(cx), DEFAULT_LIGHT_THEME);
+    assert_eq!(
+        store.load_settings().settings.general.theme,
+        ThemeChoice::Light
+    );
+    cx.dispatch_action(window, ToggleTheme);
+    assert_eq!(
+        store.load_settings().settings.general.theme,
+        ThemeChoice::Dark
+    );
+}
+
+/// Folders (CN-1): created, filled through the connection form's folder field, renamed, coloured
+/// and deleted from the connection manager, and kept across a restart.
+#[gpui_kit::test]
+fn folders_group_connections_and_survive_a_restart(cx: &mut TestAppContext) {
+    use saveslot_core::folders;
+    let store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+
+    conns.update(cx, |m, cx| {
+        for name in ["pg-eu", "pg-us", "loose"] {
+            let mut p = ConnectionProfile::new(name);
+            p.folder = (name != "loose").then(|| "Prod/EU".to_owned());
+            m.save_profile(p, None, false, cx);
+        }
+        m.create_folder(None, "Archive", cx).unwrap();
+        assert!(
+            m.create_folder(None, "Archive", cx).is_err(),
+            "no duplicates"
+        );
+        assert!(
+            m.create_folder(None, " / ", cx).is_err(),
+            "a name is required"
+        );
+        m.create_folder(Some("Archive"), "2025", cx).unwrap();
+        m.cycle_folder_color("Prod", cx);
+    });
+    let saved = store.load_connections();
+    assert_eq!(
+        saved
+            .profiles
+            .iter()
+            .filter(|p| p.folder.as_deref() == Some("Prod/EU"))
+            .count(),
+        2
+    );
+    let paths: Vec<_> = saved.folders.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["Archive", "Archive/2025", "Prod"]);
+    assert_eq!(saved.folders[2].color, Some(saveslot_core::EnvTag::Dev));
+
+    // Rename moves everything inside, including the folder colour entry.
+    conns.update(cx, |m, cx| m.rename_folder("Prod", "Live", cx).unwrap());
+    let saved = store.load_connections();
+    assert!(
+        saved
+            .profiles
+            .iter()
+            .any(|p| p.folder.as_deref() == Some("Live/EU"))
+    );
+    assert!(saved.folders.iter().any(|f| f.path == "Live"));
+    assert!(!saved.folders.iter().any(|f| f.path == "Prod"));
+
+    // Inheritance: an uncoloured profile in Live/EU shows Live's colour.
+    assert_eq!(
+        folders::effective_color(saveslot_core::EnvTag::None, Some("Live/EU"), &saved.folders),
+        saveslot_core::EnvTag::Dev
+    );
+
+    // Deleting a folder keeps its connections, moved up a level.
+    conns.update(cx, |m, cx| m.delete_folder("Live/EU", cx));
+    let saved = store.load_connections();
+    assert_eq!(saved.profiles.len(), 3, "nothing is deleted with a folder");
+    assert_eq!(
+        saved
+            .profiles
+            .iter()
+            .filter(|p| p.folder.as_deref() == Some("Live"))
+            .count(),
+        2
+    );
+
+    // Moving the selected connection, and the actions reach the manager.
+    conns.update(cx, |m, cx| {
+        m.selected = m.profiles.iter().position(|p| p.name == "loose");
+        m.move_selected_to_folder("Archive/2025", cx).unwrap();
+        assert!(m.move_selected_to_folder("a/b/c/d/e/f/g/h/i", cx).is_err());
+    });
+    assert!(
+        store
+            .load_connections()
+            .profiles
+            .iter()
+            .any(|p| p.name == "loose" && p.folder.as_deref() == Some("Archive/2025"))
+    );
+    cx.update_window(window, |_, w, cx| {
+        w.dispatch_action(Box::new(crate::actions::NewFolder), cx)
+    })
+    .unwrap();
+    assert!(
+        cx.update_window(window, |_, w, cx| {
+            gpui_kit::component::WindowExt::has_active_dialog(w, cx)
+        })
+        .unwrap(),
+        "New folder asks for a name"
+    );
+}
+
+/// Design §6.1: the async demo awaits a driver-runtime actor and updates via WeakEntity.
+#[gpui_kit::test]
+fn async_demo_completes_through_driver_runtime(cx: &mut TestAppContext) {
+    setup(cx);
+    let (_window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    conns.update(cx, |c, cx| c.run_async_demo(cx));
+    assert_eq!(
+        conns.read_with(cx, |c, _| c.demo_status.clone()),
+        "running…"
+    );
+    wait_for(cx, "async demo", |cx| {
+        conns.read_with(cx, |c, _| c.demo_status.starts_with("done"))
+    });
+}
+
+#[gpui_kit::test]
+fn saved_profiles_persist_and_the_file_has_no_secrets(cx: &mut TestAppContext) {
+    let store = setup(cx);
+    let (_window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    let (p, _) =
+        ConnectionProfile::from_url("postgresql://al:Sup3rSecret@db.example.com:5432/app").unwrap();
+    let id = p.id;
+    conns.update(cx, |c, cx| {
+        c.save_profile(p, Some(Secret::new("Sup3rSecret")), false, cx)
+    });
+
+    // A fresh load (as after a restart) sees the profile; the file holds no password.
+    let loaded = store.load_connections();
+    assert_eq!(loaded.profiles.len(), 1);
+    assert_eq!(loaded.profiles[0].id, id);
+    let text = std::fs::read_to_string(store.config_dir.join("connections.toml")).unwrap();
+    assert!(!text.contains("Sup3rSecret"));
+    // "Save password" off: the password is kept for this session only, not in the keychain.
+    assert!(cx.update(|cx| {
+        cx.global::<AppState>()
+            .secret_for(&loaded.profiles[0])
+            .is_some()
+    }));
+    assert!(cx.update(|cx| cx.global::<AppState>().secrets.get(id).unwrap().is_none()));
+
+    // Duplicate + delete keep the list and secrets consistent.
+    conns.update(cx, |c, cx| c.duplicate_selected(cx));
+    assert_eq!(conns.read_with(cx, |c, _| c.profiles.len()), 2);
+    conns.update(cx, |c, cx| c.delete_profile(id, cx));
+    assert_eq!(store.load_connections().profiles.len(), 1);
+    assert!(cx.update(|cx| {
+        cx.global::<AppState>()
+            .session_secrets
+            .get(id)
+            .unwrap()
+            .is_none()
+    }));
+}
+
+#[gpui_kit::test]
+fn connect_opens_the_workspace_then_survives_loss_and_reconnects(cx: &mut TestAppContext) {
+    let Some((profile, pw)) = pg_profile() else {
+        eprintln!("SKIP: SAVESLOT_TEST_PG_URL not set");
+        return;
+    };
+    setup(cx);
+    let (_window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    conns.update(cx, |c, cx| c.connect_with(profile.clone(), pw.clone(), cx));
+    assert!(conns.read_with(cx, |c, _| c.connecting.is_some()));
+    wait_for(cx, "workspace", |cx| {
+        view.read_with(cx, |v, _| matches!(v.screen, Screen::Workspace))
+    });
+    assert!(conns.read_with(cx, |c, _| c.connecting.is_none()));
+
+    let ws = view.read_with(cx, |v, _| v.workspace.clone()).unwrap();
+    let pc = ws.read_with(cx, |w, _| w.conns.clone());
+    assert_eq!(
+        pc.read_with(cx, |c, _| c.session.info().engine),
+        EngineKind::Postgres
+    );
+
+    // Kill our backend from the outside: the banner state must flip within seconds.
+    let session = pc.read_with(cx, |c, _| c.session.clone());
+    let rt = cx.update(|cx| cx.global::<AppState>().runtime.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let rt2 = rt.clone();
+    let (kp, kpw) = (profile.clone(), pw.clone());
+    rt.spawn(async move {
+        let pid = session
+            .query("select pg_backend_pid()", 1)
+            .await
+            .unwrap()
+            .rows[0][0]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let other = SessionHandle::connect(&rt2, &kp, kpw).await.unwrap();
+        other
+            .query(&format!("select pg_terminate_backend({pid})"), 1)
+            .await
+            .unwrap();
+        let _ = tx.send(());
+    });
+    wait_for(cx, "kill", |_| rx.try_recv().is_ok());
+    wait_for(cx, "connection lost", |cx| pc.read_with(cx, |c, _| c.lost));
+
+    // Reconnect re-runs the bootstrap.
+    pc.update(cx, |c, cx| c.reconnect(cx));
+    wait_for(cx, "reconnected", |cx| {
+        pc.read_with(cx, |c, _| !c.lost && !c.reconnecting)
+    });
+    assert_eq!(
+        pc.read_with(cx, |c, _| c.session.info().engine),
+        EngineKind::Postgres
+    );
+
+    // Disconnect returns to the manager.
+    ws.update(cx, |w, cx| w.disconnect_now(cx));
+    wait_for(cx, "back on connections", |cx| {
+        view.read_with(cx, |v, _| matches!(v.screen, Screen::Connections))
+    });
+}
+
+#[gpui_kit::test]
+fn cancelling_a_connect_drops_the_attempt(cx: &mut TestAppContext) {
+    setup(cx);
+    let (_window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    // A server that accepts TCP but never answers.
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut p = ConnectionProfile::new("silent");
+    p.host = "127.0.0.1".into();
+    p.port = l.local_addr().unwrap().port();
+    p.tls.mode = TlsMode::Disable;
+    p.connect_timeout = 30;
+    conns.update(cx, |c, cx| c.connect_with(p, None, cx));
+    assert!(conns.read_with(cx, |c, _| c.connecting.is_some()));
+    conns.update(cx, |c, cx| c.cancel_connect(cx));
+    assert!(conns.read_with(cx, |c, _| c.connecting.is_none()));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| matches!(v.screen, Screen::Connections)));
+}
+
+#[gpui_kit::test]
+fn a_failed_connect_shows_a_classified_error(cx: &mut TestAppContext) {
+    setup(cx);
+    let (_window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    let mut p = ConnectionProfile::new("closed");
+    p.host = "127.0.0.1".into();
+    p.port = 1;
+    p.tls.mode = TlsMode::Disable;
+    conns.update(cx, |c, cx| c.connect_with(p, None, cx));
+    wait_for(cx, "failure", |cx| {
+        conns.read_with(cx, |c, _| c.failure_title().is_some())
+    });
+    assert_eq!(
+        conns.read_with(cx, |c, _| c.failure_title()).as_deref(),
+        Some("Connection refused")
+    );
+}
+
+/// Pressing Enter in the URL box (a real keystroke, not a direct call) applies the URL even
+/// though an ancestor key context binds Enter to `Connect`.
+#[gpui_kit::test]
+fn pressing_enter_in_the_url_box_fills_the_form(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let _store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            f.focus_url_for_test("postgresql://u:pw@localhost:26257/cas?ssl=disable", w, cx)
+        });
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.simulate_keystrokes(window, "enter");
+    let v = form.read_with(cx, |f, cx| f.values(cx));
+    assert_eq!(
+        (v.host.as_str(), v.port.as_str(), v.database.as_str()),
+        ("localhost", "26257", "cas")
+    );
+
+    // A URL that cannot be parsed reports next to the URL box and leaves the fields alone.
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            f.paste("cas_owner:pw@localhost:26257/cas", w, cx)
+        });
+    })
+    .unwrap();
+    assert!(form.read_with(cx, |f, _| f.url_error_for_test().is_some()));
+    assert_eq!(form.read_with(cx, |f, cx| f.values(cx).host), "localhost");
+}
+
+/// Acceptance 7: pasting a URL fills the form; saving through the form persists the profile and
+/// keeps the password out of `connections.toml`.
+#[gpui_kit::test]
+fn pasting_a_url_fills_the_form_and_saving_persists(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            f.paste(
+                "postgresql://user:pw@host:26257/db?sslmode=verify-full&sslrootcert=/path/ca.crt",
+                w,
+                cx,
+            )
+        });
+        w.render_frame(cx);
+    })
+    .unwrap();
+    let v = form.read_with(cx, |f, cx| f.values(cx));
+    assert_eq!(
+        (
+            v.user.as_str(),
+            v.password.as_str(),
+            v.host.as_str(),
+            v.port.as_str()
+        ),
+        ("user", "pw", "host", "26257")
+    );
+    assert_eq!(
+        (v.database.as_str(), v.tls_mode, v.ca_path.as_str()),
+        ("db", TlsMode::VerifyFull, "/path/ca.crt")
+    );
+
+    // The CA file does not exist, so validation refuses to save.
+    form.update(cx, |f, cx| f.save(cx));
+    assert!(form.read_with(cx, |f, _| f.error.is_some()));
+    assert!(store.load_connections().profiles.is_empty());
+
+    // Fix the TLS mode and save.
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            let mut v = f.values(cx);
+            v.tls_mode = TlsMode::Prefer;
+            v.ca_path.clear();
+            f.set_values(&v, w, cx);
+        })
+    })
+    .unwrap();
+    form.update(cx, |f, cx| f.save(cx));
+    cx.run_until_parked();
+    assert!(conns.read_with(cx, |m, _| m.form().is_none()));
+    let saved = store.load_connections().profiles;
+    assert_eq!(saved.len(), 1);
+    assert_eq!((saved[0].host.as_str(), saved[0].port), ("host", 26257));
+    assert!(
+        !std::fs::read_to_string(store.config_dir.join("connections.toml"))
+            .unwrap()
+            .contains("pw\"")
+    );
+    assert!(
+        cx.update(|cx| cx.global::<AppState>().secret_for(&saved[0]))
+            .is_some()
+    );
+}
+
+// ---- Phase 2: schema browser ---------------------------------------------------------------
+
+use gpui_kit::{AnyWindowHandle, Entity};
+use saveslot_core::{
+    Load, RelationKind, RelationRef, RowKind, TreeRow, db_id, group_id, schema_id,
+};
+
+use crate::profile_connections::ProfileConnections;
+use crate::sidebar::SchemaSidebar;
+use crate::tabs::SubView;
+use crate::workspace::Workspace;
+
+pub(crate) fn profile_from(var: &str) -> Option<(ConnectionProfile, Option<Secret>)> {
+    let url = std::env::var(var).ok()?;
+    let (mut p, pw) = ConnectionProfile::from_url(&url).ok()?;
+    p.tls.mode = TlsMode::Prefer;
+    p.name = "test".into();
+    Some((p, pw.map(Secret::new)))
+}
+
+pub(crate) struct Connected {
+    pub window: AnyWindowHandle,
+    pub view: Entity<AppView>,
+    pub ws: Entity<Workspace>,
+    pub sidebar: Entity<SchemaSidebar>,
+    pub conns: Entity<ProfileConnections>,
+}
+
+pub(crate) fn connect_workspace(cx: &mut TestAppContext, var: &str) -> Option<Connected> {
+    connect_workspace_with(cx, var, |_| {})
+}
+
+/// Like [`connect_workspace`], with `tweak` applied to the user settings before connecting.
+pub(crate) fn connect_workspace_with(
+    cx: &mut TestAppContext,
+    var: &str,
+    tweak: impl FnOnce(&mut saveslot_store::UserSettings),
+) -> Option<Connected> {
+    let (profile, pw) = profile_from(var)?;
+    setup(cx);
+    cx.update(|cx| tweak(&mut cx.global_mut::<AppState>().settings.user));
+    let (window, view) = open(cx);
+    let manager = view.read_with(cx, |v, _| v.connections.clone());
+    manager.update(cx, |c, cx| c.connect_with(profile, pw, cx));
+    wait_for(cx, "workspace", |cx| {
+        view.read_with(cx, |v, _| matches!(v.screen, Screen::Workspace))
+    });
+    let ws = view.read_with(cx, |v, _| v.workspace.clone().unwrap());
+    let sidebar = ws.read_with(cx, |w, _| w.sidebar.clone());
+    let conns = ws.read_with(cx, |w, _| w.conns.clone());
+    Some(Connected {
+        window,
+        view,
+        ws,
+        sidebar,
+        conns,
+    })
+}
+
+pub(crate) fn rows(cx: &mut TestAppContext, c: &Connected) -> Vec<TreeRow> {
+    c.sidebar.read_with(cx, |s, _| s.rows.as_ref().clone())
+}
+
+pub(crate) fn has_label(rows: &[TreeRow], l: &str) -> bool {
+    rows.iter().any(|r| r.label == l)
+}
+
+#[gpui_kit::test]
+fn postgres_default_database_expands_to_schema_contents(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    wait_for(cx, "tables listed", |cx| {
+        has_label(&rows(cx, &c), "types_demo")
+    });
+    let r = rows(cx, &c);
+    let db = c.conns.read_with(cx, |p, _| p.primary_database());
+    assert!(
+        r.iter()
+            .any(|x| x.id == db_id(&db) && x.expanded == Some(true))
+    );
+    assert!(r.iter().any(|x| x.id == schema_id(&db, "public")));
+    // Fixture objects: table, partitioned table (collapsed, partitions nested), view and matview groups.
+    assert!(has_label(&r, "Tables") && has_label(&r, "events"));
+    let events = r.iter().find(|x| x.label == "events").unwrap();
+    assert_eq!(
+        events.kind,
+        RowKind::Relation(RelationKind::PartitionedTable)
+    );
+    assert_eq!(events.expanded, Some(false));
+    assert!(!has_label(&r, "events_2024"));
+    // System objects are folded away.
+    assert!(has_label(&r, "System"));
+    assert!(!has_label(&r, "pg_catalog") && !has_label(&r, "template1"));
+    // Views / materialized views have their own groups (expand them).
+    c.sidebar.update(cx, |s, cx| {
+        s.toggle(
+            &group_id(&db, "public", saveslot_core::RelationGroup::Views),
+            cx,
+        );
+        s.toggle(
+            &group_id(
+                &db,
+                "public",
+                saveslot_core::RelationGroup::MaterializedViews,
+            ),
+            cx,
+        );
+        s.toggle(&format!("db:{db}/schema:public/rel:events"), cx);
+    });
+    let r = rows(cx, &c);
+    assert!(
+        has_label(&r, "types_view")
+            && has_label(&r, "types_matview")
+            && has_label(&r, "events_2024")
+    );
+}
+
+#[gpui_kit::test]
+fn cockroach_hides_internal_schemas_and_system_database(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_CRDB_URL") else {
+        return;
+    };
+    wait_for(cx, "tables listed", |cx| {
+        has_label(&rows(cx, &c), "types_demo")
+    });
+    let r = rows(cx, &c);
+    assert!(has_label(&r, "System"));
+    assert!(
+        !has_label(&r, "crdb_internal") && !has_label(&r, "system") && !has_label(&r, "pg_catalog")
+    );
+    // Expanding the System folders reveals them.
+    let db = c.conns.read_with(cx, |p, _| p.primary_database());
+    c.sidebar.update(cx, |s, cx| {
+        s.toggle(saveslot_core::SYSTEM_DBS_ID, cx);
+        s.toggle(&saveslot_core::system_schemas_id(&db), cx);
+    });
+    let r = rows(cx, &c);
+    assert!(
+        has_label(&r, "crdb_internal") && has_label(&r, "system"),
+        "{:?}",
+        r.iter().map(|x| &x.label).collect::<Vec<_>>()
+    );
+}
+
+#[gpui_kit::test]
+fn expanding_a_second_database_opens_a_second_session(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    wait_for(cx, "database list", |cx| {
+        has_label(&rows(cx, &c), "saveslot_two")
+    });
+    assert_eq!(c.conns.read_with(cx, |p, _| p.session_count()), 1);
+    c.sidebar
+        .update(cx, |s, cx| s.toggle(&db_id("saveslot_two"), cx));
+    wait_for(cx, "second session", |cx| {
+        c.conns.read_with(cx, |p, _| p.session_count()) == 2
+    });
+    wait_for(cx, "second tree loaded", |cx| {
+        c.conns.read_with(cx, |p, _| {
+            p.cache
+                .per_db
+                .get("saveslot_two")
+                .is_some_and(|d| d.schemas.data().is_some())
+        })
+    });
+    assert!(
+        rows(cx, &c)
+            .iter()
+            .any(|r| r.id == schema_id("saveslot_two", "public"))
+    );
+    let primary = c.conns.read_with(cx, |p, _| p.primary_database());
+    let mut expect = vec![primary, "saveslot_two".to_owned()];
+    expect.sort();
+    assert_eq!(c.conns.read_with(cx, |p, _| p.session_databases()), expect);
+}
+
+#[gpui_kit::test]
+fn filtering_500_tables_is_fast_and_auto_expands(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let db = c.conns.read_with(cx, |p, _| p.primary_database());
+    c.sidebar.update(cx, |s, cx| {
+        s.toggle(&schema_id(&db, "many"), cx);
+    });
+    wait_for(cx, "many loaded", |cx| {
+        c.conns.read_with(cx, |p, _| {
+            p.cache
+                .relations(&db, "many")
+                .and_then(|l| l.data())
+                .is_some_and(|d| d.len() >= 502)
+        })
+    });
+    let t = std::time::Instant::now();
+    cx.update_window(c.window, |_, w, cx| {
+        c.sidebar.update(cx, |s, cx| s.set_filter("ord", w, cx))
+    })
+    .unwrap();
+    let took = t.elapsed();
+    eprintln!("filter over 502 tables took {took:?}");
+    let budget = if cfg!(debug_assertions) {
+        Duration::from_millis(500)
+    } else {
+        Duration::from_millis(50)
+    };
+    assert!(took < budget, "{took:?}");
+    let r = rows(cx, &c);
+    let l: Vec<&str> = r.iter().map(|x| x.label.as_str()).collect();
+    assert!(l.contains(&"orders") && l.contains(&"order_items"), "{l:?}");
+    assert!(!l.contains(&"tbl_0001"));
+    // Matching ancestors were opened without the user expanding them.
+    assert!(l.contains(&"many") && l.contains(&"Tables"));
+    let o = r.iter().find(|x| x.label == "orders").unwrap();
+    assert_eq!(o.highlight, vec![0..3]);
+    // Clearing the filter restores the unfiltered tree.
+    cx.update_window(c.window, |_, w, cx| {
+        c.sidebar.update(cx, |s, cx| s.set_filter("", w, cx))
+    })
+    .unwrap();
+    assert!(!rows(cx, &c).iter().any(|x| x.kind == RowKind::Hint));
+}
+
+#[gpui_kit::test]
+fn refresh_and_ddl_events_pick_up_externally_created_tables(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    wait_for(cx, "tables listed", |cx| {
+        has_label(&rows(cx, &c), "types_demo")
+    });
+    let db = c.conns.read_with(cx, |p, _| p.primary_database());
+    let (profile, pw) = profile_from("SAVESLOT_TEST_PG_URL").unwrap();
+    let rt = cx.update(|cx| cx.global::<AppState>().runtime.clone());
+    let run = |cx: &mut TestAppContext, sql: &'static str| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (rt2, p, pw) = (rt.clone(), profile.clone(), pw.clone());
+        rt.spawn(async move {
+            let s = SessionHandle::connect(&rt2, &p, pw).await.unwrap();
+            s.query(sql, 1).await.unwrap();
+            let _ = tx.send(());
+        });
+        wait_for(cx, sql, |_| rx.try_recv().is_ok());
+    };
+    run(cx, "drop table if exists public.phase2_probe");
+    run(cx, "create table public.phase2_probe (a int)");
+    // Not visible until refreshed: the cache has no time-based auto-refresh.
+    assert!(!has_label(&rows(cx, &c), "phase2_probe"));
+    // F5 with the `public` schema selected reloads just that schema.
+    c.sidebar.update(cx, |s, cx| {
+        s.select(&schema_id(&db, "public"), cx);
+        s.refresh(cx);
+    });
+    wait_for(cx, "probe visible", |cx| {
+        has_label(&rows(cx, &c), "phase2_probe")
+    });
+
+    // DdlExecuted marks the database stale and expanded nodes reload by themselves.
+    run(cx, "create table public.phase2_probe2 (a int)");
+    c.conns.update(cx, |p, cx| p.ddl_executed(&db, cx));
+    wait_for(cx, "probe2 visible", |cx| {
+        has_label(&rows(cx, &c), "phase2_probe2")
+    });
+    run(cx, "drop table public.phase2_probe, public.phase2_probe2");
+}
+
+#[gpui_kit::test]
+fn opening_the_same_relation_twice_focuses_the_existing_tab(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let db = c.conns.read_with(cx, |p, _| p.primary_database());
+    let r = |n: &str| RelationRef {
+        database: db.clone(),
+        schema: "public".into(),
+        name: n.into(),
+        kind: RelationKind::Table,
+    };
+    let open_rel = |cx: &mut TestAppContext, n: &str, sub| {
+        let t = r(n);
+        cx.update_window(c.window, |_, w, cx| {
+            c.ws.update(cx, |ws, cx| ws.open_relation(t, sub, w, cx))
+        })
+        .unwrap();
+    };
+    open_rel(cx, "types_demo", SubView::Data);
+    open_rel(cx, "no_pk", SubView::Data);
+    open_rel(cx, "types_demo", SubView::Structure);
+    let (n, active) = c.ws.read_with(cx, |w, _| (w.tabs.len(), w.active));
+    assert_eq!(
+        (n, active),
+        (2, Some(0)),
+        "no duplicate tab; the existing one is focused"
+    );
+    // Tab state survives switching (same entity), sub-view was updated.
+    let sub =
+        c.ws.read_with(cx, |w, cx| w.tabs[0].table_view().unwrap().read(cx).sub);
+    assert_eq!(sub, SubView::Structure);
+    // Reorder, close.
+    c.ws.update(cx, |w, cx| w.move_active_tab(1, cx));
+    assert_eq!(
+        c.ws.read_with(cx, |w, _| (
+            w.tabs[1].object().unwrap().name.clone(),
+            w.active
+        )),
+        ("types_demo".to_owned(), Some(1))
+    );
+    c.ws.update(cx, |w, cx| w.close_active_tab(cx));
+    assert_eq!(
+        c.ws.read_with(cx, |w, _| (w.tabs.len(), w.active)),
+        (1, Some(0))
+    );
+    c.ws.update(cx, |w, cx| w.close_tab(0, cx));
+    assert_eq!(
+        c.ws.read_with(cx, |w, _| (w.tabs.len(), w.active)),
+        (0, None)
+    );
+}
+
+#[gpui_kit::test]
+fn an_introspection_error_shows_inline_and_other_nodes_still_work(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    wait_for(cx, "database list", |cx| {
+        has_label(&rows(cx, &c), "saveslot_two")
+    });
+    // Break the primary database's session: its nodes fail, but another database has its own session.
+    c.conns.update(cx, |p, cx| {
+        p.session.close();
+        cx.notify();
+    });
+    let db = c.conns.read_with(cx, |p, _| p.primary_database());
+    cx.run_until_parked();
+    c.conns
+        .update(cx, |p, cx| p.load_relations(&db, "public", true, cx));
+    wait_for(cx, "inline error", |cx| {
+        rows(cx, &c)
+            .iter()
+            .any(|r| matches!(r.kind, RowKind::Error { .. }))
+    });
+    c.sidebar
+        .update(cx, |s, cx| s.toggle(&db_id("saveslot_two"), cx));
+    wait_for(cx, "other database loads", |cx| {
+        c.conns.read_with(cx, |p, _| {
+            p.cache
+                .per_db
+                .get("saveslot_two")
+                .is_some_and(|d| matches!(d.schemas, Load::Loaded { .. }))
+        })
+    });
+    assert!(
+        rows(cx, &c)
+            .iter()
+            .any(|r| r.id == schema_id("saveslot_two", "public"))
+    );
+}
+
+/// Phase 10: a SQLite connection made through the form ("New file…" = create mode) is saved with
+/// its file in the recent list, opens the workspace, and lists the file's tables under `main`.
+#[gpui_kit::test]
+fn a_new_sqlite_file_connection_opens_the_workspace_and_lists_its_tables(cx: &mut TestAppContext) {
+    use saveslot_core::{Capabilities, SqliteOpenMode};
+    let store = setup(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("phase10_app.sqlite");
+    let (window, view) = open(cx);
+    let manager = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        manager.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = manager
+        .read_with(cx, |m, _| m.form())
+        .expect("form is open");
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            let mut v = f.values(cx);
+            v.engine = EngineKind::Sqlite;
+            v.file_path = file.to_string_lossy().into_owned();
+            v.open_mode = SqliteOpenMode::Create;
+            f.set_values(&v, w, cx);
+        })
+    })
+    .unwrap();
+    form.update(cx, |f, cx| f.save(cx));
+    cx.run_until_parked();
+    let saved = store.load_connections().profiles;
+    assert_eq!(
+        saved.len(),
+        1,
+        "{:?}",
+        form.read_with(cx, |f, _| f.error.clone())
+    );
+    assert_eq!(saved[0].engine, EngineKind::Sqlite);
+    assert_eq!(saved[0].name, "phase10_app.sqlite");
+    assert_eq!(
+        cx.update(|cx| cx.global::<AppState>().settings.state.recent_files.clone()),
+        vec![file.clone()]
+    );
+
+    cx.update_window(window, |_, w, cx| {
+        manager.update(cx, |m, cx| m.connect_selected(w, cx))
+    })
+    .unwrap();
+    wait_for(cx, "workspace", |cx| {
+        view.read_with(cx, |v, _| matches!(v.screen, Screen::Workspace))
+    });
+    assert!(file.is_file(), "create mode made the file");
+    let ws = view.read_with(cx, |v, _| v.workspace.clone().unwrap());
+    let c = Connected {
+        window,
+        view,
+        sidebar: ws.read_with(cx, |w, _| w.sidebar.clone()),
+        conns: ws.read_with(cx, |w, _| w.conns.clone()),
+        ws,
+    };
+    let session = c.conns.read_with(cx, |p, _| p.session.clone());
+    assert!(
+        session
+            .info()
+            .capabilities
+            .contains(Capabilities::LOCAL_FILE)
+    );
+
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = done.clone();
+    cx.background_executor
+        .spawn(async move {
+            let r = session
+                .execute(
+                    "CREATE TABLE phase10_items (id INTEGER PRIMARY KEY, name TEXT)",
+                    saveslot_core::ExecOptions::default(),
+                )
+                .await;
+            assert!(r.is_ok());
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        })
+        .detach();
+    wait_for(cx, "table created", |_| {
+        done.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    c.sidebar.update(cx, |s, cx| s.refresh(cx));
+    wait_for(cx, "table listed", |cx| {
+        has_label(&rows(cx, &c), "phase10_items")
+    });
+    assert!(has_label(&rows(cx, &c), "main"));
+}

@@ -1,0 +1,90 @@
+# SaveSlot
+
+Native Rust database client for PostgreSQL, CockroachDB and SQLite, built on GPUI + GPUI Kit (`gpui-kit =0.12.0`). Work is planned phase by phase in `docs/phases/vX.Y/phase-N-*.md` (one folder per release; v0.1 is phases 0–8);
+design lives in `docs/design.md`; decisions in `docs/decisions/ADR-NNN-*.md` (next free number: ADR-019). User docs in `docs/user/`.
+
+## Commands
+
+```bash
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace            # needs the test servers (env vars below)
+./scripts/check-deps.sh           # enforces the dependency rules
+```
+
+Integration and UI tests read `SAVESLOT_TEST_PG_URL`, `SAVESLOT_TEST_PG_TLS_URL`, `SAVESLOT_TEST_CRDB_URL`, `SAVESLOT_TEST_CRDB_TLS_URL`. A test whose variable is unset skips itself.
+Everything that touches the database must pass on **both** PostgreSQL and CockroachDB, and on SQLite where the feature applies (the conformance suite runs on all three).
+
+## 1. Coding standards
+
+- Verify before claiming done: fmt, clippy (`-D warnings`) and the full test suite must pass. Run flaky-prone (async/UI) suites more than once.
+- Report outcomes honestly: say what was not verified (e.g. UI never seen in a real window, behaviour only exercised by direct action dispatch).
+- Keep changes scoped to the request. No drive-by refactors, no speculative features, no dead code kept "for later". Delete unused code instead of `#[allow(dead_code)]`.
+- Test-only helpers are `#[cfg(test)]`. Tests use unique table names per test (tests share servers) and clean up after themselves; serialise tests that share a table.
+- Prefer pure, unit/property-tested logic in `saveslot-core`; UI tests only prove wiring.
+- Comments explain *why* (constraints, server quirks, invariants), not what. Module docs (`//!`) state purpose and boundaries.
+- Don't mark a phase doc complete, commit or push unless asked. When asked to commit, end the message with the attribution line required by the session.
+- Every non-obvious decision (protocol, SQL strategy, safety trade-off) gets an ADR; every user-visible feature gets a page in `docs/user/`.
+
+## 2. Rust standards
+
+- Edition 2024, MSRV 1.100 (`rust-version` in `Cargo.toml`), stable toolchain with rustfmt + clippy. Format with `cargo fmt --all`; don't hand-format around it.
+- No `unwrap`/`expect`/`panic!`/indexing that can fail on user, server or file data. `expect` is acceptable only for true invariants, with a message that states the invariant.
+- Errors are typed enums per layer (`thiserror`-style), carry context (SQLSTATE, which change/statement), and are mapped to user-facing text at the UI edge only. Large `Err` variants may use `#[allow(clippy::result_large_err)]` at the function, not the crate.
+- Never `unsafe` without a documented safety argument and an ADR.
+- Use iterators and `let`-chains where they read clearer; collapse nested `if` per clippy. Avoid complex inline types: name them with `type` aliases.
+- Async: futures returned from the driver are executor-agnostic. No blocking calls inside async code or on the GPUI main thread.
+- Slice and string handling must respect UTF-8 boundaries; never split `&str` by byte offset without `is_char_boundary` (lexers and cell previews are fuzz/property-tested for this).
+- Public API surface is minimal: `pub(crate)`/`pub(super)` by default; re-export deliberately from `lib.rs`/`mod.rs`.
+- Dependencies: add sparingly, pin exact versions where the ecosystem is unstable (GPUI Kit is pinned `=0.12.0`).
+
+## 3. Architecture guardrails
+
+Crates and their direction of dependency (arrows = "may depend on"):
+
+`saveslot-app` → `saveslot-pg`, `saveslot-store`, `saveslot-core`; `saveslot-pg` → `saveslot-core`, `saveslot-net`, `saveslot-sqlite`; `saveslot-sqlite` → `saveslot-core`; `saveslot-store` → `saveslot-core`; `saveslot-net` has no workspace dependencies. `saveslot-conformance` (tests only) → `saveslot-pg`, `saveslot-core`.
+
+- **`saveslot-core`**: pure model, SQL generation, planning (`edit`, `describe`, lexer). No I/O, no UI, no async runtime. Anything decidable without a connection lives here and is unit/property tested.
+- **`saveslot-pg`**: driver. `DriverRuntime` (tokio) owns all I/O; `SessionHandle` is an actor with commands. Values travel as text protocol (ADR-003). SQLite sessions are the same handle served by a `saveslot-sqlite::Engine` on a dedicated OS thread (ADR-018).
+- **`saveslot-sqlite`**: synchronous SQLite engine (rusqlite): open modes, introspection, apply, streaming, interrupt. No runtime, no UI.
+- **`saveslot-conformance`**: the engine-generic driver suite; every engine passes the same tests through `SessionHandle`. SQLite always runs; PG/CRDB need the env vars.
+- **`saveslot-store`**: config, keychain, the local SQLite database (`saveslot.db`: history, console drafts), password-source lookups, export files.
+- **`saveslot-net`**: proxy transports (SOCKS5, HTTP CONNECT). No GPUI, no database knowledge.
+- **`saveslot-app`**: the only crate that may depend on GPUI / GPUI Kit. It must not own or spawn a tokio runtime and must not depend on `tokio`/`tokio-postgres` directly (`scripts/check-deps.sh` enforces this).
+- UI never builds SQL by string concatenation of user data; it asks `saveslot-core` for plans and `saveslot-pg` to execute them.
+- Table descriptions (`TableDescription`/`RowIdentity`, ADR-009) are the contract for what is editable; don't re-derive identity in the UI.
+- Bounded reads only: the editor fetches with `SELECT * FROM (<stmt>) AS saveslot_t LIMIT n+1`; no server-side cursors (CockroachDB cursors are eager and uncancellable, ADR-008).
+- Cancellation must be reliable: use `cancel_until_idle` for cancel paths (cancel is re-sent until the session is idle).
+- Server differences are explicit: the UI branches on `Capabilities`, never on `EngineKind` (ADR-017; `check-deps.sh` enforces it). SQL shape comes from `saveslot_core::Dialect`; catalog queries branch on the engine in the drivers. Keep catalog queries filtered by regclass oid on CockroachDB (name filters are slow).
+- GPUI: state in entities, async work via `cx.spawn`/`spawn_in`, actions + key contexts for input (defined in `actions.rs`/`keymap.rs`), no work in `render`. Use child modules (`mod x;` inside the parent file) when a submodule needs private fields.
+
+## 4. Nomenclature guidelines
+
+- Product name is **SaveSlot** (ADR-001); crates `saveslot-*`; binary `saveslot`; env vars `SAVESLOT_*`.
+- Rust naming: `snake_case` functions/modules/files, `UpperCamelCase` types/traits/enum variants, `SCREAMING_SNAKE_CASE` consts, no abbreviation beyond established ones (`crdb`, `pg`, `ui`, `sql`, `tx`).
+- Domain vocabulary (use consistently in code, UI text and docs): *profile* (saved connection), *session* (live connection actor), *relation* (table/view/etc.), *row identity* / *row key*, *change set*, *plan*, *apply*, *conflict*, *ambiguous commit*, *pending changes*.
+- Actions are verb-first UpperCamelCase (`EditCell`, `ApplyChanges`); key contexts are `CTX_*` constants; test-only accessors end in `_for_test`.
+- Tests are named as sentences describing behaviour (`a_concurrent_change_marks_the_row_and_nothing_is_applied`); test tables are prefixed `phaseN_`.
+- Files: phase docs `phase-N-<topic>.md`, ADRs `ADR-NNN-<topic>.md`, user docs `docs/user/<topic>.md` (kebab-case).
+- UI copy: sentence case, plain language, say what happened and what to do next; errors name the cell/row/statement and the SQLSTATE.
+
+## 5. Safe practices
+
+**Data safety (the product's core promise)**
+- Never write to a user's database without an explicit apply step. Edits are buffered; review shows the exact SQL; production-tagged profiles need an explicit confirmation.
+- All applied changes run in one transaction; roll back on any error. Optimistic checks (`IS NOT DISTINCT FROM`) on every edited column and the row identity prevent lost updates; a row-count mismatch is a conflict, never silently ignored.
+- Parameterise values (`$n::text::<type>`); quote identifiers with `quote_ident`; the literal "Copy SQL" path uses `quote_literal` and the lexer so strings/comments are never mis-substituted.
+- Retry only serialization failures (40001), bounded with backoff and jitter. **Never retry an ambiguous commit** (connection lost at COMMIT, 40003): refresh, keep the changes, tell the user.
+- Read-only profiles and non-editable relations must refuse at the planner and at the session, before `BEGIN`.
+- Guard destructive UI paths (sort, filter, refresh, close tab, disconnect, quit) when pending changes exist.
+
+**Secrets and privacy**
+- Passwords live in the OS keychain, never in config files, logs, history, test output or commit messages. History records placeholders, not values.
+- Don't log row data or connection strings with credentials. Redact in error messages.
+- TLS defaults must stay secure; weakening verification requires an explicit user setting and an ADR.
+
+**Working in the repo**
+- Tests may only create/drop objects with `phaseN_`/test prefixes on the dedicated test servers; never run destructive SQL against anything else. Don't point tests at a user's real database.
+- Don't commit `.env`, credentials, or local settings. Check `git status` before committing; don't force-push or rewrite pushed history without being asked.
+- Before deleting or overwriting files or data, look at the target first.
+- Run long or hanging commands in the background with a timeout; cancel stale database sessions that would hang later tests.

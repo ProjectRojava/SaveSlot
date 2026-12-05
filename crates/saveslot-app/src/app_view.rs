@@ -1,0 +1,325 @@
+//! Root content view: switches between the connection manager and the workspace and
+//! handles app-wide actions.
+
+use gpui_kit::component::theme::ActiveTheme as _;
+use gpui_kit::{
+    AnyView, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, div,
+};
+use saveslot_core::{ConnectionProfile, Secret};
+use saveslot_pg::SessionHandle;
+use saveslot_store::WindowState;
+
+use crate::actions::*;
+use crate::connection_manager::{ConnectionManager, ManagerEvent};
+use crate::i18n::t;
+use crate::notify::{Notice, Severity, notify};
+use crate::profile_connections::{ProfileConnections, ProfileEvent};
+use crate::state::AppState;
+use crate::theme;
+use crate::workspace::{Workspace, WorkspaceEvent};
+use gpui_kit::component::{TitleBar, WindowExt as _, v_flex};
+
+pub enum Screen {
+    Connections,
+    Workspace,
+}
+
+pub struct AppView {
+    pub screen: Screen,
+    pub connections: Entity<ConnectionManager>,
+    pub workspace: Option<Entity<Workspace>>,
+    focus: FocusHandle,
+    _subs: Vec<Subscription>,
+    workspace_subs: Vec<Subscription>,
+}
+
+impl AppView {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        // Persist geometry whenever the window moves or resizes.
+        cx.observe_window_bounds(window, |_, window, cx| {
+            let b = window.bounds();
+            cx.global_mut::<AppState>().remember_window(WindowState {
+                x: b.origin.x.into(),
+                y: b.origin.y.into(),
+                width: b.size.width.into(),
+                height: b.size.height.into(),
+            });
+        })
+        .detach();
+        // The window's close button: unapplied edits get an Apply / Discard / Cancel prompt first.
+        let me = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            me.update(cx, |v, cx| v.guard_quit(window, cx))
+                .unwrap_or(true)
+        });
+        let connections = cx.new(ConnectionManager::new);
+        let sub = cx.subscribe_in(&connections, window, Self::on_manager_event);
+        let manager_focus = connections.read(cx).focus_handle(cx);
+        window.focus(&manager_focus, cx);
+        Self {
+            screen: Screen::Connections,
+            connections,
+            workspace: None,
+            focus,
+            _subs: vec![sub],
+            workspace_subs: Vec::new(),
+        }
+    }
+
+    /// May the app close now? With unapplied table edits this opens the Apply / Discard / Cancel
+    /// dialog instead and returns `false`; "Discard" quits afterwards.
+    pub fn guard_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(ws) = self.workspace.clone() else {
+            return true;
+        };
+        // Whatever the user answers below, the consoles' text is kept for the next start.
+        ws.update(cx, |w, cx| w.save_drafts(cx));
+        let manager = crate::task_manager::TaskManager::global(cx);
+        let titles = manager.read(cx).active_titles();
+        if !titles.is_empty() {
+            let n = titles.len();
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let list = titles
+                    .iter()
+                    .take(5)
+                    .map(|t| format!("• {t}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let more = if n > 5 {
+                    format!("\n{}", t!("tasks-quit-more", count = n - 5))
+                } else {
+                    String::new()
+                };
+                alert
+                    .title(t!("tasks-quit-title"))
+                    .description(format!("{list}{more}\n{}", t!("tasks-quit-description")))
+                    .ok_text(t!("tasks-quit-ok"))
+                    .cancel_text(t!("tasks-quit-keep"))
+                    .show_cancel(true)
+                    .on_ok(|_, _, cx| {
+                        cx.global::<AppState>().flush();
+                        cx.quit();
+                        true
+                    })
+            });
+            return false;
+        }
+        let Some(data) = ws.read(cx).first_pending(cx) else {
+            return true;
+        };
+        data.update(cx, |d, cx| {
+            d.guard_pending(
+                window,
+                cx,
+                std::rc::Rc::new(|_, _, cx| {
+                    cx.global::<AppState>().flush();
+                    cx.quit();
+                }),
+            );
+        });
+        false
+    }
+
+    pub fn show_crash_notice(&mut self, window: &mut Window, cx: &mut Context<Self>, count: usize) {
+        notify(
+            window,
+            cx,
+            Notice::new(
+                Severity::Warning,
+                "SaveSlot crashed last time",
+                format!("{count} crash report(s) were saved in the data directory."),
+            ),
+        );
+    }
+
+    fn on_manager_event(
+        &mut self,
+        _: &Entity<ConnectionManager>,
+        ev: &ManagerEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            ManagerEvent::Opened {
+                profile,
+                password,
+                session,
+            } => {
+                self.open_workspace(
+                    profile.clone(),
+                    password.clone(),
+                    session.clone(),
+                    window,
+                    cx,
+                );
+            }
+        }
+    }
+
+    /// Bootstrap: create the `ProfileConnections` entity and switch to the workspace.
+    pub fn open_workspace(
+        &mut self,
+        profile: ConnectionProfile,
+        password: Option<Secret>,
+        session: SessionHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let conns = cx.new(|cx| ProfileConnections::new(profile, password, session, cx));
+        let ws = cx.new(|cx| Workspace::new(conns.clone(), window, cx));
+        let s1 = cx.subscribe_in(
+            &ws,
+            window,
+            |this, _, ev: &WorkspaceEvent, window, cx| match ev {
+                WorkspaceEvent::Closed => this.close_workspace(window, cx),
+            },
+        );
+        let s2 = cx.subscribe_in(
+            &conns,
+            window,
+            |_, _, ev: &ProfileEvent, window, cx| match ev {
+                ProfileEvent::ConnectionLost => notify(
+                    window,
+                    cx,
+                    Notice::new(
+                        Severity::Error,
+                        "Connection lost",
+                        "The database connection was closed. Use Reconnect.",
+                    ),
+                ),
+                ProfileEvent::Notice(m) => notify(
+                    window,
+                    cx,
+                    Notice::new(Severity::Warning, "Session limit", m.to_string()),
+                ),
+                ProfileEvent::Reconnected => notify(
+                    window,
+                    cx,
+                    Notice::new(Severity::Success, "Reconnected", "The connection is back."),
+                ),
+            },
+        );
+        self.workspace_subs = vec![s1, s2];
+        let restored = ws.read(cx).restored_consoles;
+        self.workspace = Some(ws);
+        self.screen = Screen::Workspace;
+        if restored > 0 {
+            notify(
+                window,
+                cx,
+                Notice::new(
+                    Severity::Info,
+                    "Consoles restored",
+                    format!(
+                        "{restored} console{} from your last session {} back, with the text you had typed.",
+                        if restored == 1 { "" } else { "s" },
+                        if restored == 1 { "is" } else { "are" }
+                    ),
+                ),
+            );
+        }
+        cx.notify();
+    }
+
+    pub fn close_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace = None;
+        self.workspace_subs.clear();
+        self.screen = Screen::Connections;
+        window.set_window_title("SaveSlot");
+        let f = self.connections.read(cx).focus_handle(cx);
+        window.focus(&f, cx);
+        cx.notify();
+    }
+
+    fn current_view(&self) -> AnyView {
+        match (&self.screen, &self.workspace) {
+            (Screen::Workspace, Some(ws)) => ws.clone().into(),
+            _ => self.connections.clone().into(),
+        }
+    }
+}
+
+impl Focusable for AppView {
+    fn focus_handle(&self, _: &gpui_kit::App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for AppView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Client-side decorations (Wayland, and X11 without a window manager frame) leave the
+        // app to draw the window controls; the title bar also moves and double-click-maximises.
+        let content = v_flex()
+            .size_full()
+            .child(TitleBar::new().child(saveslot_store::APP_NAME))
+            .child(div().flex_1().min_h_0().child(self.current_view()));
+        div()
+            .id("app")
+            .track_focus(&self.focus)
+            .size_full()
+            .bg(cx.theme().background)
+            .on_action(cx.listener(|this, _: &Quit, window, cx| {
+                if this.guard_quit(window, cx) {
+                    cx.global::<AppState>().flush();
+                    cx.quit();
+                }
+            }))
+            .on_action(cx.listener(|_, _: &ToggleTheme, window, cx| {
+                let dark = theme::toggle(cx);
+                let state = cx.global_mut::<AppState>();
+                state.remember_dark(dark);
+                // An explicit Light/Dark setting follows the toggle, or the next start would
+                // undo it; `System` keeps using the remembered toggle instead.
+                let general = &mut state.settings.user.general;
+                if general.theme != saveslot_store::ThemeChoice::System {
+                    general.theme = if dark {
+                        saveslot_store::ThemeChoice::Dark
+                    } else {
+                        saveslot_store::ThemeChoice::Light
+                    };
+                    let (store, user) = (state.store.clone(), state.settings.user.clone());
+                    if let Err(e) = store.save_settings(&user) {
+                        notify(
+                            window,
+                            cx,
+                            Notice::new(
+                                Severity::Warning,
+                                "Theme not saved",
+                                format!("It applies until you quit: {e}"),
+                            ),
+                        );
+                    }
+                }
+                cx.notify();
+            }))
+            .on_action(cx.listener(|_, _: &ShowShortcuts, window, cx| {
+                crate::help::open_shortcuts(window, cx);
+            }))
+            .on_action(cx.listener(|_, _: &ShowAbout, window, cx| {
+                crate::help::open_about(window, cx);
+            }))
+            .on_action(cx.listener(|_, _: &ReportBug, _, cx| crate::help::report_bug(cx)))
+            .on_action(cx.listener(|_, _: &OpenSettings, window, cx| {
+                crate::settings_view::open_settings(window, cx);
+            }))
+            .on_action(cx.listener(|_, _: &ShowTestNotification, window, cx| {
+                notify(
+                    window,
+                    cx,
+                    Notice::new(
+                        Severity::Info,
+                        "Hello from SaveSlot",
+                        "This is a test notification.",
+                    ),
+                );
+            }))
+            .on_action(cx.listener(|_, _: &ForcePanic, _, _| {
+                // Debug-only hook to exercise the crash handler; release builds ignore the action.
+                #[cfg(debug_assertions)]
+                panic!("forced panic (crash-handler check)");
+            }))
+            .child(content)
+    }
+}

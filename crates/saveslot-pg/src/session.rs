@@ -1,0 +1,1172 @@
+//! Session actor + handle (design §6.3). The handle's futures await only `tokio::sync`
+//! primitives, which are executor-agnostic, so GPUI can poll them on its own executor.
+
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use saveslot_core::{
+    Cell, ColumnMeta, ConnectErrorKind, ConnectionProfile, CoreError, DbError, EngineKind,
+    ResultSet, Secret, ServerInfo, TlsMode, TlsState, TxStatus,
+};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+use tokio_postgres::config::SslMode;
+use tokio_postgres::tls::MakeTlsConnect;
+use tokio_postgres::{CancelToken, Client, NoTls, SimpleQueryMessage};
+
+use crate::DriverRuntime;
+use crate::classify::{classify_sqlstate, connect_error};
+use crate::exec::{NoticeQueue, exec_statement};
+use crate::tls::{RustlsConnector, client_config};
+
+mod sqlite;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionState {
+    Idle,
+    Busy,
+    /// The connection is gone (server stopped, network drop).
+    Broken,
+}
+
+type Reply<T> = oneshot::Sender<Result<T, CoreError>>;
+
+enum Command {
+    Ping {
+        reply: Reply<Duration>,
+    },
+    Query {
+        sql: String,
+        max_rows: usize,
+        timeout: Option<Duration>,
+        reply: Reply<Arc<ResultSet>>,
+    },
+    /// Apply an edit plan atomically (see `apply.rs`).
+    Apply {
+        plan: saveslot_core::EditPlan,
+        opts: saveslot_core::ApplyOptions,
+        reply: oneshot::Sender<Result<saveslot_core::ApplyOutcome, saveslot_core::ApplyError>>,
+    },
+    /// Run one editor statement (bounded fetch, notices, transaction tracking).
+    Exec {
+        sql: String,
+        opts: saveslot_core::ExecOptions,
+        reply: oneshot::Sender<saveslot_core::ExecResult>,
+    },
+    /// Parameterised query (`$n` placeholders bound as text); every column must be cast to text.
+    Params {
+        sql: String,
+        params: Vec<String>,
+        reply: Reply<Arc<ResultSet>>,
+    },
+    /// Stream a row-returning statement to `out` in batches (see `stream.rs`).
+    Stream {
+        sql: String,
+        batch_rows: usize,
+        snapshot: bool,
+        out: mpsc::Sender<saveslot_core::StreamEvent>,
+    },
+    /// Fake-session only: sleep then reply with one row (used by the UI demo and tests).
+    Sleep {
+        dur: Duration,
+        reply: Reply<Arc<ResultSet>>,
+    },
+    /// Engine-specific work for a SQLite session; any other actor drops it (`SessionClosed`).
+    Sqlite(sqlite::SqliteJob),
+    Close,
+}
+
+/// Aborts the wrapped task when dropped: dropping a GPUI task that awaits a connect also stops
+/// the connect future on the driver runtime.
+struct AbortOnDrop(JoinHandle<()>);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// How to reach the server through a proxy: used to connect and again for every cancel request.
+#[derive(Clone)]
+pub(crate) struct ProxyDial {
+    proxy: saveslot_net::ProxyConfig,
+    host: String,
+    port: u16,
+    timeout: Duration,
+}
+
+impl ProxyDial {
+    fn from_profile(p: &ConnectionProfile) -> Option<Self> {
+        use saveslot_core::Transport;
+        let (kind, host, port, user) = match &p.transport {
+            Transport::Direct => return None,
+            Transport::Socks5 { host, port, user } => {
+                (saveslot_net::ProxyKind::Socks5, host, port, user)
+            }
+            Transport::HttpConnect { host, port, user } => {
+                (saveslot_net::ProxyKind::HttpConnect, host, port, user)
+            }
+        };
+        Some(Self {
+            proxy: saveslot_net::ProxyConfig {
+                kind,
+                host: host.clone(),
+                port: *port,
+                user: user.clone(),
+                password: p.proxy_password.as_ref().map(|s| s.expose().to_owned()),
+            },
+            host: p.host.clone(),
+            port: p.port,
+            timeout: p.connect_timeout(),
+        })
+    }
+
+    async fn dial(&self) -> Result<tokio::net::TcpStream, CoreError> {
+        saveslot_net::connect_via(&self.proxy, &self.host, self.port, self.timeout)
+            .await
+            .map_err(|e| CoreError::Connect {
+                kind: ConnectErrorKind::Proxy,
+                details: e.to_string(),
+            })
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum Canceller {
+    Plain(CancelToken),
+    Tls(CancelToken, RustlsConnector),
+    /// Through a proxy: cancel requests need their own tunnel.
+    Proxied(CancelToken, ProxyDial, Option<RustlsConnector>),
+    /// Flag polled by the fake session's long-running statements.
+    Fake(Arc<AtomicBool>),
+    /// `sqlite3_interrupt`: stops the statement running on the engine's thread.
+    Sqlite(Arc<saveslot_sqlite::InterruptHandle>),
+}
+
+impl Canceller {
+    pub(crate) async fn fire(&self) -> Result<(), CoreError> {
+        match self {
+            Canceller::Plain(t) => t.cancel_query(NoTls).await.map_err(|e| to_core(&e)),
+            Canceller::Tls(t, c) => t.cancel_query(c.clone()).await.map_err(|e| to_core(&e)),
+            Canceller::Proxied(t, dial, tls) => {
+                let stream = dial.dial().await?;
+                match tls {
+                    None => t.cancel_query_raw(stream, NoTls).await,
+                    Some(c) => {
+                        let mut c = c.clone();
+                        let connect = MakeTlsConnect::<tokio::net::TcpStream>::make_tls_connect(
+                            &mut c, &dial.host,
+                        )
+                        .map_err(|e| CoreError::Invalid(e.to_string()))?;
+                        t.cancel_query_raw(stream, connect).await
+                    }
+                }
+                .map_err(|e| to_core(&e))
+            }
+            Canceller::Fake(f) => {
+                f.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+            Canceller::Sqlite(h) => {
+                h.interrupt();
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Connect, spawn the connection task and return the client with its wire canceller.
+async fn raw_connect(
+    profile: &ConnectionProfile,
+    password: Option<Secret>,
+    state_tx: Arc<watch::Sender<SessionState>>,
+    notices: NoticeQueue,
+) -> Result<(Client, Canceller, TlsState), CoreError> {
+    profile.validate()?;
+    let mut cfg = tokio_postgres::Config::new();
+    cfg.host(&profile.host)
+        .port(profile.port)
+        .user(&profile.user)
+        .dbname(&profile.database)
+        .application_name("SaveSlot")
+        .keepalives(true)
+        .keepalives_idle(Duration::from_secs(60))
+        .connect_timeout(profile.connect_timeout());
+    if let Some(pw) = &password {
+        cfg.password(pw.expose());
+    }
+    if let Some(opts) = profile.options.get("options") {
+        cfg.options(opts);
+    }
+    cfg.ssl_mode(match profile.tls.mode {
+        TlsMode::Disable => SslMode::Disable,
+        TlsMode::Prefer => SslMode::Prefer,
+        _ => SslMode::Require,
+    });
+    let dial = ProxyDial::from_profile(profile);
+    if profile.tls.mode == TlsMode::Disable {
+        let (c, cancel) = match &dial {
+            None => {
+                let (c, conn) = cfg.connect(NoTls).await.map_err(|e| connect_error(&e))?;
+                spawn_connection(conn, state_tx, notices);
+                let t = c.cancel_token();
+                (c, Canceller::Plain(t))
+            }
+            Some(d) => {
+                let stream = d.dial().await?;
+                let (c, conn) = cfg
+                    .connect_raw(stream, NoTls)
+                    .await
+                    .map_err(|e| connect_error(&e))?;
+                spawn_connection(conn, state_tx, notices);
+                let t = c.cancel_token();
+                (c, Canceller::Proxied(t, d.clone(), None))
+            }
+        };
+        Ok((c, cancel, TlsState::Off))
+    } else {
+        let connector = RustlsConnector::new(client_config(&profile.tls)?);
+        let (c, via) = match &dial {
+            None => {
+                let (c, conn) = cfg
+                    .connect(connector.clone())
+                    .await
+                    .map_err(|e| connect_error(&e))?;
+                spawn_connection(conn, state_tx, notices);
+                (c, None)
+            }
+            Some(d) => {
+                let stream = d.dial().await?;
+                let mut maker = connector.clone();
+                let tls = MakeTlsConnect::<tokio::net::TcpStream>::make_tls_connect(
+                    &mut maker,
+                    &profile.host,
+                )
+                .map_err(|e| CoreError::Invalid(e.to_string()))?;
+                let (c, conn) = cfg
+                    .connect_raw(stream, tls)
+                    .await
+                    .map_err(|e| connect_error(&e))?;
+                spawn_connection(conn, state_tx, notices);
+                (c, Some(d.clone()))
+            }
+        };
+        let tls_state = if !connector.handshaken() {
+            TlsState::Off
+        } else if profile.tls.mode.verifies() {
+            TlsState::Verified
+        } else {
+            TlsState::Unverified
+        };
+        let cancel = match via {
+            None => Canceller::Tls(c.cancel_token(), connector),
+            Some(d) => Canceller::Proxied(c.cancel_token(), d, Some(connector)),
+        };
+        Ok((c, cancel, tls_state))
+    }
+}
+
+/// Receiving end of [`SessionHandle::stream`]. Dropping it cancels the statement.
+pub struct RowStream {
+    rx: mpsc::Receiver<saveslot_core::StreamEvent>,
+}
+
+impl RowStream {
+    /// The next event; after `Done` or `Failed` the stream is finished.
+    pub async fn next(&mut self) -> saveslot_core::StreamEvent {
+        self.rx
+            .recv()
+            .await
+            .unwrap_or(saveslot_core::StreamEvent::Failed(CoreError::SessionClosed))
+    }
+}
+
+/// Cheap, cloneable handle to a session actor running on the [`DriverRuntime`].
+/// When the last handle is dropped the actor stops and the connection closes.
+#[derive(Clone)]
+pub struct SessionHandle {
+    tx: mpsc::Sender<Command>,
+    cancel: Canceller,
+    state: watch::Receiver<SessionState>,
+    info: Arc<ServerInfo>,
+    /// Transaction status after the last editor statement (`TxStatus::to_u8`).
+    tx_status: Arc<AtomicU8>,
+}
+
+impl SessionHandle {
+    /// Connect, run session init and detect the engine. Dropping the returned future aborts the
+    /// connection attempt. SQLite profiles open their file on a thread of their own (no runtime).
+    pub async fn connect(
+        rt: &DriverRuntime,
+        profile: &ConnectionProfile,
+        password: Option<Secret>,
+    ) -> Result<Self, CoreError> {
+        if profile.engine == EngineKind::Sqlite {
+            return Self::connect_sqlite(profile).await;
+        }
+        let profile = profile.clone();
+        let (tx_res, rx_res) = oneshot::channel();
+        // The connect needs the tokio reactor, so it runs on the driver runtime; the caller only
+        // awaits a oneshot.
+        let join = rt.spawn(async move {
+            let _ = tx_res.send(Self::connect_inner(profile, password).await);
+        });
+        let _guard = AbortOnDrop(join);
+        rx_res.await.map_err(|_| CoreError::Cancelled)?
+    }
+
+    async fn connect_inner(
+        profile: ConnectionProfile,
+        password: Option<Secret>,
+    ) -> Result<Self, CoreError> {
+        let timeout = profile.connect_timeout();
+        match tokio::time::timeout(timeout, Self::connect_untimed(&profile, password)).await {
+            Ok(r) => r,
+            Err(_) => Err(CoreError::Connect {
+                kind: ConnectErrorKind::Timeout,
+                details: format!(
+                    "no response from {}:{} within {}s",
+                    profile.host,
+                    profile.port,
+                    timeout.as_secs()
+                ),
+            }),
+        }
+    }
+
+    async fn connect_untimed(
+        profile: &ConnectionProfile,
+        password: Option<Secret>,
+    ) -> Result<Self, CoreError> {
+        let notices: NoticeQueue = Arc::new(Mutex::new(Vec::new()));
+        let (st_tx, state_rx) = watch::channel(SessionState::Idle);
+        let state_tx = Arc::new(st_tx);
+        let (client, cancel, tls_state) =
+            raw_connect(profile, password.clone(), state_tx.clone(), notices.clone()).await?;
+
+        init_session(&client, profile)
+            .await
+            .map_err(as_connect_error)?;
+        let info = Arc::new(
+            detect_info(&client, tls_state, profile.read_only)
+                .await
+                .map_err(as_connect_error)?,
+        );
+
+        let (tx, mut rx) = mpsc::channel::<Command>(16);
+        let tx_status = Arc::new(AtomicU8::new(0));
+        let (actor_tx_status, actor_cancel) = (tx_status.clone(), cancel.clone());
+        let crdb = info.engine == EngineKind::Cockroach;
+        let keepalive = (profile.session.keepalive_secs > 0)
+            .then(|| Duration::from_secs(profile.session.keepalive_secs));
+        tokio::spawn(async move {
+            let mut tx_state = TxStatus::Idle;
+            loop {
+                // While idle, optionally ping so NATs, proxies and the server's own idle limits
+                // see traffic. A session inside a transaction is left alone.
+                let next = match keepalive {
+                    Some(every) => tokio::select! {
+                        c = rx.recv() => c,
+                        () = tokio::time::sleep(every) => {
+                            if tx_state == TxStatus::Idle {
+                                let _ = client.simple_query("SELECT 1").await;
+                            }
+                            continue;
+                        }
+                    },
+                    None => rx.recv().await,
+                };
+                let Some(cmd) = next else { break };
+                match cmd {
+                    Command::Exec { sql, opts, reply } => {
+                        let _ = state_tx.send(SessionState::Busy);
+                        let mut fut = std::pin::pin!(exec_statement(
+                            &client,
+                            crdb,
+                            &notices,
+                            &mut tx_state,
+                            &sql,
+                            opts
+                        ));
+                        let mut timed_out = false;
+                        let mut res = match opts.statement_timeout {
+                            Some(d) => tokio::select! {
+                                r = &mut fut => r,
+                                _ = tokio::time::sleep(d) => {
+                                    // Cancel server-side, then let the statement finish with 57014.
+                                    timed_out = true;
+                                    let _ = actor_cancel.fire().await;
+                                    fut.await
+                                }
+                            },
+                            None => fut.await,
+                        };
+                        if timed_out
+                            && let saveslot_core::StatementOutcome::Error(e) = &mut res.outcome
+                            && e.sqlstate == "57014"
+                        {
+                            e.message = format!(
+                                "statement timeout: cancelled after {}s",
+                                opts.statement_timeout.map_or(0, |d| d.as_secs())
+                            );
+                        }
+                        actor_tx_status.store(res.tx.to_u8(), Ordering::SeqCst);
+                        if *state_tx.borrow() == SessionState::Busy {
+                            let _ = state_tx.send(SessionState::Idle);
+                        }
+                        let _ = reply.send(res);
+                    }
+                    Command::Apply { plan, opts, reply } => {
+                        let _ = state_tx.send(SessionState::Busy);
+                        let res = crate::apply::apply_plan(&client, crdb, &plan, opts).await;
+                        if *state_tx.borrow() == SessionState::Busy {
+                            let _ = state_tx.send(SessionState::Idle);
+                        }
+                        let _ = reply.send(res);
+                    }
+                    Command::Ping { reply } => {
+                        let t = Instant::now();
+                        let r = client
+                            .simple_query("")
+                            .await
+                            .map(|_| t.elapsed())
+                            .map_err(|e| to_core(&e));
+                        let _ = reply.send(r);
+                    }
+                    Command::Query {
+                        sql,
+                        max_rows,
+                        timeout,
+                        reply,
+                    } => {
+                        let _ = state_tx.send(SessionState::Busy);
+                        // Per-request timeout (off unless the caller asks). The statement may keep
+                        // running server-side; callers can follow up with `cancel`.
+                        let res = match timeout {
+                            Some(d) => tokio::time::timeout(d, run_query(&client, &sql, max_rows))
+                                .await
+                                .unwrap_or(Err(CoreError::Timeout)),
+                            None => run_query(&client, &sql, max_rows).await,
+                        };
+                        if *state_tx.borrow() == SessionState::Busy {
+                            let _ = state_tx.send(SessionState::Idle);
+                        }
+                        // The requester may have been dropped; that is not an error.
+                        let _ = reply.send(res);
+                    }
+                    Command::Stream {
+                        sql,
+                        batch_rows,
+                        snapshot,
+                        out,
+                    } => {
+                        let _ = state_tx.send(SessionState::Busy);
+                        crate::stream::run_stream(
+                            &client,
+                            crdb,
+                            &sql,
+                            batch_rows,
+                            snapshot,
+                            &out,
+                            &actor_cancel,
+                        )
+                        .await;
+                        if *state_tx.borrow() == SessionState::Busy {
+                            let _ = state_tx.send(SessionState::Idle);
+                        }
+                    }
+                    Command::Params { sql, params, reply } => {
+                        let _ = state_tx.send(SessionState::Busy);
+                        let res = run_params(&client, &sql, &params).await;
+                        if *state_tx.borrow() == SessionState::Busy {
+                            let _ = state_tx.send(SessionState::Idle);
+                        }
+                        let _ = reply.send(res);
+                    }
+                    Command::Sleep { reply, .. } => {
+                        let _ = reply.send(Err(CoreError::Invalid("not a fake session".into())));
+                    }
+                    // Dropping the job drops its reply: the caller sees `SessionClosed`.
+                    Command::Sqlite(_) => {}
+                    Command::Close => break,
+                }
+            }
+            // `client` drops here: the connection task ends and the socket closes.
+        });
+        Ok(Self {
+            tx,
+            cancel,
+            state: state_rx,
+            info,
+            tx_status,
+        })
+    }
+
+    /// A session with no database behind it: `sleep` waits then answers. For UI demos/tests.
+    pub fn fake(rt: &DriverRuntime) -> Self {
+        let (tx, mut rx) = mpsc::channel::<Command>(16);
+        let (_state_tx, state_rx) = watch::channel(SessionState::Idle);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let tx_status = Arc::new(AtomicU8::new(0));
+        let (fake_cancelled, fake_tx) = (cancelled.clone(), tx_status.clone());
+        rt.spawn(async move {
+            while let Some(cmd) = rx.recv().await {
+                match cmd {
+                    Command::Apply { plan, reply, .. } => {
+                        let _ = reply.send(Ok(saveslot_core::ApplyOutcome {
+                            statements: plan.statements.len(),
+                            attempts: 1,
+                            inserted: vec![],
+                        }));
+                    }
+                    Command::Exec { sql, reply, .. } => {
+                        let started = Instant::now();
+                        let lower = sql.to_lowercase();
+                        fake_cancelled.store(false, Ordering::SeqCst);
+                        // "sleep 300" waits (cancellable); "error" fails; begin/commit/rollback move the tx state.
+                        let ms: u64 = lower
+                            .split("sleep ")
+                            .nth(1)
+                            .and_then(|r| r.split_whitespace().next())
+                            .and_then(|n| {
+                                n.trim_matches(|c: char| !c.is_ascii_digit()).parse().ok()
+                            })
+                            .unwrap_or(0);
+                        let mut cancelled = false;
+                        for _ in 0..(ms / 10) {
+                            if fake_cancelled.load(Ordering::SeqCst) {
+                                cancelled = true;
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                        let first = lower.split_whitespace().next().unwrap_or("");
+                        let mut tx = TxStatus::from_u8(fake_tx.load(Ordering::SeqCst));
+                        let outcome = if cancelled {
+                            saveslot_core::StatementOutcome::Error(fake_error(
+                                "57014",
+                                "canceling statement due to user request",
+                                None,
+                            ))
+                        } else if lower.contains("error") {
+                            if tx == TxStatus::InTransaction {
+                                tx = TxStatus::Failed;
+                            }
+                            saveslot_core::StatementOutcome::Error(fake_error(
+                                "42601",
+                                "syntax error at or near \"error\"",
+                                Some(1),
+                            ))
+                        } else {
+                            match first {
+                                "begin" => {
+                                    tx = TxStatus::InTransaction;
+                                    saveslot_core::StatementOutcome::Command {
+                                        tag: "BEGIN".into(),
+                                        rows_affected: 0,
+                                    }
+                                }
+                                "commit" | "rollback" => {
+                                    tx = TxStatus::Idle;
+                                    saveslot_core::StatementOutcome::Command {
+                                        tag: first.to_uppercase(),
+                                        rows_affected: 0,
+                                    }
+                                }
+                                "update" | "insert" | "delete" | "create" | "drop" | "alter" => {
+                                    saveslot_core::StatementOutcome::Command {
+                                        tag: saveslot_core::sql::command_tag(&sql, 1),
+                                        rows_affected: 1,
+                                    }
+                                }
+                                _ => saveslot_core::StatementOutcome::Rows(Arc::new(ResultSet {
+                                    columns: vec![ColumnMeta {
+                                        name: "ok".into(),
+                                        type_oid: 25,
+                                        type_name: Some("text".into()),
+                                        origin: None,
+                                    }],
+                                    rows: vec![vec![Cell::text("fake")]],
+                                    ..Default::default()
+                                })),
+                            }
+                        };
+                        fake_tx.store(tx.to_u8(), Ordering::SeqCst);
+                        let _ = reply.send(saveslot_core::ExecResult {
+                            outcome,
+                            elapsed: started.elapsed(),
+                            notices: vec![],
+                            tx,
+                        });
+                    }
+                    Command::Sleep { dur, reply } => {
+                        tokio::time::sleep(dur).await;
+                        let rs = ResultSet {
+                            columns: vec![ColumnMeta {
+                                name: "ok".into(),
+                                type_oid: 25,
+                                type_name: Some("text".into()),
+                                origin: None,
+                            }],
+                            rows: vec![vec![Cell::text("fake")]],
+                            ..Default::default()
+                        };
+                        let _ = reply.send(Ok(Arc::new(rs)));
+                    }
+                    Command::Query { reply, .. } => {
+                        let _ = reply.send(Ok(Arc::new(ResultSet::default())));
+                    }
+                    Command::Ping { reply } => {
+                        let _ = reply.send(Ok(Duration::ZERO));
+                    }
+                    Command::Stream { out, .. } => {
+                        let _ = out
+                            .send(saveslot_core::StreamEvent::Failed(CoreError::Invalid(
+                                "not a real session".into(),
+                            )))
+                            .await;
+                    }
+                    Command::Params { reply, .. } => {
+                        let _ = reply.send(Ok(Arc::new(ResultSet::default())));
+                    }
+                    Command::Sqlite(_) => {}
+                    Command::Close => break,
+                }
+            }
+        });
+        let info = Arc::new(ServerInfo {
+            engine: EngineKind::Postgres,
+            capabilities: EngineKind::Postgres.capabilities(),
+            version_string: "fake".into(),
+            server_version: "0".into(),
+            current_user: "fake".into(),
+            current_database: "fake".into(),
+            tls: TlsState::Off,
+            read_only: false,
+        });
+        Self {
+            tx,
+            cancel: Canceller::Fake(cancelled),
+            state: state_rx,
+            info,
+            tx_status,
+        }
+    }
+
+    pub fn info(&self) -> &Arc<ServerInfo> {
+        &self.info
+    }
+
+    pub fn state(&self) -> SessionState {
+        *self.state.borrow()
+    }
+
+    /// A receiver for liveness changes. `changed().await` is executor-agnostic.
+    pub fn watch_state(&self) -> watch::Receiver<SessionState> {
+        self.state.clone()
+    }
+
+    /// Round-trip time of an empty statement.
+    pub async fn ping(&self) -> Result<Duration, CoreError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Command::Ping { reply })
+            .await
+            .map_err(|_| CoreError::SessionClosed)?;
+        rx.await.map_err(|_| CoreError::SessionClosed)?
+    }
+
+    /// Run `sql`, returning at most `max_rows` rows (text values).
+    pub async fn query(&self, sql: &str, max_rows: usize) -> Result<Arc<ResultSet>, CoreError> {
+        self.query_timeout(sql, max_rows, None).await
+    }
+
+    /// Like [`query`](Self::query) with an optional per-request timeout (`CoreError::Timeout`).
+    pub async fn query_timeout(
+        &self,
+        sql: &str,
+        max_rows: usize,
+        timeout: Option<Duration>,
+    ) -> Result<Arc<ResultSet>, CoreError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Command::Query {
+                sql: sql.to_owned(),
+                max_rows,
+                timeout,
+                reply,
+            })
+            .await
+            .map_err(|_| CoreError::SessionClosed)?;
+        rx.await.map_err(|_| CoreError::SessionClosed)?
+    }
+
+    /// Stream a row-returning statement. Use a dedicated session: it stays busy until the stream
+    /// ends, and a cancelled export leaves it unfit for reuse (close it afterwards).
+    ///
+    /// `snapshot` (CockroachDB only) reads a slightly stale, contention-free snapshot.
+    pub async fn stream(
+        &self,
+        sql: &str,
+        batch_rows: usize,
+        snapshot: bool,
+    ) -> Result<RowStream, CoreError> {
+        let (out, rx) = mpsc::channel(2);
+        self.tx
+            .send(Command::Stream {
+                sql: sql.to_owned(),
+                batch_rows,
+                snapshot,
+                out,
+            })
+            .await
+            .map_err(|_| CoreError::SessionClosed)?;
+        Ok(RowStream { rx })
+    }
+
+    /// Run one editor statement: bounded row fetch, command tag, notices, transaction status.
+    pub async fn execute(
+        &self,
+        sql: &str,
+        opts: saveslot_core::ExecOptions,
+    ) -> Result<saveslot_core::ExecResult, CoreError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Command::Exec {
+                sql: sql.to_owned(),
+                opts,
+                reply,
+            })
+            .await
+            .map_err(|_| CoreError::SessionClosed)?;
+        rx.await.map_err(|_| CoreError::SessionClosed)
+    }
+
+    /// Apply buffered edits in one transaction. Refuses read-only sessions before `BEGIN`.
+    #[allow(clippy::result_large_err)]
+    pub async fn apply(
+        &self,
+        plan: saveslot_core::EditPlan,
+        opts: saveslot_core::ApplyOptions,
+    ) -> Result<saveslot_core::ApplyOutcome, saveslot_core::ApplyError> {
+        if self.info().read_only {
+            return Err(saveslot_core::ApplyError::ReadOnly);
+        }
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Command::Apply { plan, opts, reply })
+            .await
+            .map_err(|_| saveslot_core::ApplyError::Session("the session is closed".into()))?;
+        rx.await
+            .map_err(|_| saveslot_core::ApplyError::Session("the session is closed".into()))?
+    }
+
+    /// Transaction status after the last [`execute`](Self::execute).
+    pub fn tx_status(&self) -> TxStatus {
+        TxStatus::from_u8(self.tx_status.load(Ordering::SeqCst))
+    }
+
+    /// Run a parameterised statement; every selected column must be `::text`.
+    pub async fn query_params(
+        &self,
+        sql: &str,
+        params: Vec<String>,
+    ) -> Result<Arc<ResultSet>, CoreError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Command::Params {
+                sql: sql.to_owned(),
+                params,
+                reply,
+            })
+            .await
+            .map_err(|_| CoreError::SessionClosed)?;
+        rx.await.map_err(|_| CoreError::SessionClosed)?
+    }
+
+    pub async fn sleep(&self, dur: Duration) -> Result<Arc<ResultSet>, CoreError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Command::Sleep { dur, reply })
+            .await
+            .map_err(|_| CoreError::SessionClosed)?;
+        rx.await.map_err(|_| CoreError::SessionClosed)?
+    }
+
+    /// Out-of-band cancel over a separate socket; bypasses the command queue.
+    /// The future is driven on `rt`, so it can be called (and awaited) from the UI thread.
+    pub async fn cancel(&self, rt: &DriverRuntime) -> Result<(), CoreError> {
+        let cancel = self.cancel.clone();
+        let (tx, rx) = oneshot::channel();
+        rt.spawn(async move {
+            let _ = tx.send(cancel.fire().await);
+        });
+        match rx.await {
+            Ok(r) => r,
+            Err(_) => Err(CoreError::SessionClosed),
+        }
+    }
+
+    /// Cancel and keep cancelling until the running statement ends (or `max` passes).
+    ///
+    /// A cancel request only reaches a statement that is already executing: one sent while the
+    /// driver is between the steps of a statement (prepare, cursor setup) is silently lost, so it is
+    /// re-sent every 400 ms. Returns once the session is idle again.
+    pub async fn cancel_until_idle(
+        &self,
+        rt: &DriverRuntime,
+        max: Duration,
+    ) -> Result<(), CoreError> {
+        let deadline = Instant::now() + max;
+        loop {
+            self.cancel(rt).await?;
+            // Wait on the state channel with a timer on the driver runtime (executor-agnostic).
+            let mut rx = self.state.clone();
+            let (tx, done) = oneshot::channel::<()>();
+            rt.spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_millis(400), async {
+                    while *rx.borrow_and_update() == SessionState::Busy {
+                        if rx.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .await;
+                let _ = tx.send(());
+            });
+            let _ = done.await;
+            if self.state() != SessionState::Busy || Instant::now() >= deadline {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Ask the actor to stop (best effort, never blocks).
+    pub fn close(&self) {
+        let _ = self.tx.try_send(Command::Close);
+    }
+}
+
+fn spawn_connection<S, T>(
+    mut conn: tokio_postgres::Connection<S, T>,
+    state: Arc<watch::Sender<SessionState>>,
+    notices: NoticeQueue,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        // Drive the connection and keep server notices for the next statement result.
+        loop {
+            match std::future::poll_fn(|cx| conn.poll_message(cx)).await {
+                Some(Ok(tokio_postgres::AsyncMessage::Notice(n))) => {
+                    let mut q = notices.lock().unwrap_or_else(|e| e.into_inner());
+                    if q.len() < 1_000 {
+                        q.push(saveslot_core::Notice {
+                            severity: n.severity().to_owned(),
+                            code: Some(n.code().code().to_owned()),
+                            message: n.message().to_owned(),
+                            detail: n.detail().map(str::to_owned),
+                        });
+                    }
+                }
+                Some(Ok(_)) => {}
+                Some(Err(e)) => {
+                    tracing::warn!(error = %e, "connection ended");
+                    break;
+                }
+                None => break,
+            }
+        }
+        let _ = state.send(SessionState::Broken);
+    });
+}
+
+/// During connect, a server error such as "database does not exist" (CockroachDB reports it on the
+/// first query rather than at login) is a classified connect failure, not a query error.
+fn as_connect_error(e: CoreError) -> CoreError {
+    match e {
+        CoreError::Db(db) => match classify_sqlstate(&db.sqlstate) {
+            ConnectErrorKind::Other => CoreError::Db(db),
+            kind => CoreError::Connect {
+                kind,
+                details: format!("{} (SQLSTATE {})", db.message, db.sqlstate),
+            },
+        },
+        other => other,
+    }
+}
+
+/// Time zone names are placed in a `SET` statement, so only plain names are accepted.
+fn safe_timezone(s: &str) -> &str {
+    let ok = !s.is_empty()
+        && s.len() <= 64
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '/' | '+' | '-' | ':'));
+    if ok { s } else { "UTC" }
+}
+
+/// Design §6.5. Each `SET` is tolerant (logged and skipped) except read-only enforcement.
+async fn init_session(client: &Client, profile: &ConnectionProfile) -> Result<(), CoreError> {
+    let read_only = profile.read_only;
+    let timezone = profile
+        .options
+        .get(saveslot_core::OPT_TIMEZONE)
+        .map_or("UTC", |s| safe_timezone(s));
+    let timeout_ms: u64 = profile
+        .options
+        .get(saveslot_core::OPT_STATEMENT_TIMEOUT_MS)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let mut sets = vec![
+        format!(
+            "SET application_name = {}",
+            saveslot_core::quote_literal(&profile.session.application_name())
+        ),
+        "SET DateStyle = 'ISO, YMD'".to_owned(),
+        "SET IntervalStyle = 'postgres'".to_owned(),
+        "SET extra_float_digits = 3".to_owned(),
+        "SET bytea_output = 'hex'".to_owned(),
+        format!("SET TimeZone = '{timezone}'"),
+    ];
+    if timeout_ms > 0 {
+        sets.push(format!("SET statement_timeout = {timeout_ms}"));
+    }
+    // The profile's own options come last, so they win over the global settings above.
+    sets.extend(profile.session.set_statements());
+    for set in sets.iter().map(String::as_str) {
+        if let Err(e) = client.simple_query(set).await {
+            tracing::warn!(statement = set, error = %e, "session setting rejected; skipped");
+        }
+    }
+    if read_only {
+        client
+            .simple_query("SET default_transaction_read_only = on")
+            .await
+            .map_err(|e| CoreError::Connect {
+                kind: ConnectErrorKind::Other,
+                details: format!("could not enforce read-only mode ({e}); refusing to connect"),
+            })?;
+    }
+    run_startup_script(client, &profile.session.startup_script).await
+}
+
+/// Run the profile's startup script one statement at a time. A failure names the line (of the
+/// script) and the server's message, and fails the connection.
+async fn run_startup_script(client: &Client, script: &str) -> Result<(), CoreError> {
+    for span in saveslot_core::sql::split(script) {
+        let text = span.text(script);
+        if let Err(e) = client.simple_query(text).await {
+            let line = script[..span.byte_range.start].matches('\n').count() + 1;
+            let why = match e.as_db_error() {
+                Some(d) => format!("{} (SQLSTATE {})", d.message(), d.code().code()),
+                None => e.to_string(),
+            };
+            return Err(CoreError::Connect {
+                kind: ConnectErrorKind::Other,
+                details: format!("the startup script failed at line {line}: {why}"),
+            });
+        }
+    }
+    Ok(())
+}
+
+async fn detect_info(
+    client: &Client,
+    tls: TlsState,
+    read_only: bool,
+) -> Result<ServerInfo, CoreError> {
+    let rows = text_rows(client, "select version(), current_user, current_database()").await?;
+    let row = rows
+        .first()
+        .ok_or_else(|| CoreError::Invalid("empty version() result".into()))?;
+    let get = |i: usize| row.get(i).cloned().flatten().unwrap_or_default();
+    // CockroachDB accepts a connection to a database that does not exist (errors only appear on
+    // the first query), so check explicitly.
+    let exists = text_rows(
+        client,
+        "select 1 from pg_catalog.pg_database where datname = current_database()",
+    )
+    .await?;
+    if exists.is_empty() {
+        return Err(CoreError::Connect {
+            kind: ConnectErrorKind::DatabaseNotFound,
+            details: format!("database \"{}\" does not exist", get(2)),
+        });
+    }
+    let version_string = get(0);
+    let engine = if version_string.contains("CockroachDB") {
+        EngineKind::Cockroach
+    } else {
+        EngineKind::Postgres
+    };
+    let server_version = match engine {
+        EngineKind::Cockroach => parse_crdb_version(&version_string),
+        _ => text_rows(client, "SHOW server_version")
+            .await
+            .ok()
+            .and_then(|r| r.first().and_then(|r| r.first().cloned().flatten()))
+            .and_then(|v| v.split_whitespace().next().map(str::to_owned))
+            .unwrap_or_else(|| parse_pg_version(&version_string)),
+    };
+    Ok(ServerInfo {
+        engine,
+        capabilities: engine.capabilities(),
+        version_string,
+        server_version,
+        current_user: get(1),
+        current_database: get(2),
+        tls,
+        read_only,
+    })
+}
+
+/// `CockroachDB CCL v26.4.0 (x86_64-pc-linux-gnu, ...)` -> `v26.4.0`
+pub fn parse_crdb_version(s: &str) -> String {
+    s.split_whitespace()
+        .find(|w| w.starts_with('v') && w[1..].chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .unwrap_or("unknown")
+        .to_owned()
+}
+
+/// `PostgreSQL 18.7 (Debian ...) on x86_64...` -> `18.7`
+pub fn parse_pg_version(s: &str) -> String {
+    s.split_whitespace().nth(1).unwrap_or("unknown").to_owned()
+}
+
+async fn text_rows(client: &Client, sql: &str) -> Result<Vec<Vec<Option<String>>>, CoreError> {
+    let msgs = client.simple_query(sql).await.map_err(|e| to_core(&e))?;
+    Ok(msgs
+        .into_iter()
+        .filter_map(|m| match m {
+            SimpleQueryMessage::Row(r) => {
+                Some((0..r.len()).map(|i| r.get(i).map(str::to_owned)).collect())
+            }
+            _ => None,
+        })
+        .collect())
+}
+
+async fn run_params(
+    client: &Client,
+    sql: &str,
+    params: &[String],
+) -> Result<Arc<ResultSet>, CoreError> {
+    let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = params
+        .iter()
+        .map(|p| p as &(dyn tokio_postgres::types::ToSql + Sync))
+        .collect();
+    let rows = client.query(sql, &refs).await.map_err(|e| to_core(&e))?;
+    let mut rs = ResultSet::default();
+    for row in &rows {
+        if rs.columns.is_empty() {
+            rs.columns = row
+                .columns()
+                .iter()
+                .map(|c| ColumnMeta {
+                    name: c.name().to_owned(),
+                    type_oid: c.type_().oid(),
+                    type_name: Some(c.type_().name().to_owned()),
+                    origin: None,
+                })
+                .collect();
+        }
+        let mut cells = Vec::with_capacity(row.len());
+        for i in 0..row.len() {
+            let v: Option<String> = row.try_get(i).map_err(|e| to_core(&e))?;
+            cells.push(v.map_or(Cell::Null, Cell::text));
+        }
+        rs.rows.push(cells);
+    }
+    Ok(Arc::new(rs))
+}
+
+async fn run_query(
+    client: &Client,
+    sql: &str,
+    max_rows: usize,
+) -> Result<Arc<ResultSet>, CoreError> {
+    let msgs = client.simple_query(sql).await.map_err(|e| to_core(&e))?;
+    let mut rs = ResultSet::default();
+    for m in msgs {
+        match m {
+            SimpleQueryMessage::Row(row) => {
+                if rs.columns.is_empty() {
+                    rs.columns = row
+                        .columns()
+                        .iter()
+                        .map(|c| ColumnMeta {
+                            name: c.name().to_owned(),
+                            type_oid: 0,
+                            type_name: None,
+                            origin: None,
+                        })
+                        .collect();
+                }
+                if rs.rows.len() >= max_rows {
+                    rs.truncated = true;
+                    continue;
+                }
+                rs.rows.push(
+                    (0..row.len())
+                        .map(|i| row.get(i).map_or(Cell::Null, Cell::text))
+                        .collect(),
+                );
+            }
+            SimpleQueryMessage::CommandComplete(n) => rs.command_tag = Some(format!("{n} rows")),
+            _ => {}
+        }
+    }
+    Ok(Arc::new(rs))
+}
+
+fn fake_error(code: &str, msg: &str, position: Option<u32>) -> DbError {
+    DbError {
+        sqlstate: code.into(),
+        severity: "ERROR".into(),
+        message: msg.into(),
+        detail: None,
+        hint: None,
+        position,
+        context: None,
+    }
+}
+
+/// Convert a query-time error: server errors keep their diagnostics, others are classified.
+pub(crate) fn to_core(e: &tokio_postgres::Error) -> CoreError {
+    if let Some(db) = e.as_db_error() {
+        return CoreError::from(DbError {
+            sqlstate: db.code().code().to_owned(),
+            severity: db.severity().to_owned(),
+            message: db.message().to_owned(),
+            detail: db.detail().map(str::to_owned),
+            hint: db.hint().map(str::to_owned),
+            position: match db.position() {
+                Some(tokio_postgres::error::ErrorPosition::Original(p)) => Some(*p),
+                _ => None,
+            },
+            context: db.where_().map(str::to_owned),
+        });
+    }
+    connect_error(e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_parsing() {
+        assert_eq!(
+            parse_crdb_version(
+                "CockroachDB CCL v26.4.0 (x86_64-pc-linux-gnu, built 2026/11/10, go1.26.10)"
+            ),
+            "v26.4.0"
+        );
+        assert_eq!(
+            parse_pg_version("PostgreSQL 18.7 (Debian 18.7-1) on x86_64"),
+            "18.7"
+        );
+        assert_eq!(parse_crdb_version("garbage"), "unknown");
+    }
+}

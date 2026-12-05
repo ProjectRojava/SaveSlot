@@ -1,0 +1,60 @@
+# Settings and shortcuts
+
+Open **Settings** from the toolbar, the application menu (macOS), or Ctrl/Cmd+`,`. Values are saved to `settings.toml` in the config folder (the dialog has a button to open it). Out-of-range values are corrected when you save.
+
+| Setting | What it does | Applies |
+|---|---|---|
+| Theme | Dark (default), light, or System (follow the operating system) | immediately |
+| Light theme / Dark theme | which theme is used in each mode | immediately |
+| SaveSlot Pastel hue | colour of the SaveSlot Pastel themes (preset swatches, or 0–359°) | immediately |
+| Interface size | 100–200 % | immediately (fixed-size labels don't scale) |
+| Editor font, size, line height, ligatures | the SQL editor's text (size scales with the interface size; empty font = default monospace) | immediately |
+| Rows per page | table viewer page size (50–5,000) | tabs opened afterwards |
+| Max rows in query results | default row cap (100–100,000) | query tabs opened afterwards |
+| NULL is shown as | text shown for NULL in grids | immediately |
+| Session time zone | `TimeZone` of database sessions, e.g. `UTC`, `Europe/Berlin` | new connections |
+| Sessions per connection | metadata session limit (2–32) | next connection |
+| Statement timeout | seconds, 0 = off; not applied to exports | new connections |
+| Idle transaction warning | minutes, 0 = never | consoles opened afterwards |
+| History size | newest N statements kept | next start |
+| Log level | `error` … `trace` | next start |
+
+The window has a **category list** on the left and a **search box** on top: typing filters every category by label or by key (`data.page_size`). **Modified only** shows what differs from the default, and **Reset** puts one setting back without touching the others.
+
+Saving keeps your comments, key order and formatting in `settings.toml`; only changed values are rewritten.
+
+**Clear history…** deletes every saved statement after a confirmation.
+
+## Themes
+
+Built-in themes:
+
+| | Light | Dark |
+|---|---|---|
+| SaveSlot | SaveSlot Pastel Light | SaveSlot Pastel Dark (the default) |
+| Classic | Solarized Light, Gruvbox Light, One Light, Catppuccin Latte, GitHub Light | Solarized Dark, Gruvbox Dark, One Dark, Catppuccin Mocha, GitHub Dark, Nord, Dracula, Tokyo Night |
+| Plain | Default Light | Default Dark |
+
+**SaveSlot Pastel hue** recolours both SaveSlot Pastel themes: the background tint, buttons, selection and SQL keywords follow the hue. Pick a swatch, or type any hue in degrees (0 red, 120 green, 250 lavender, the default). Red, amber and green keep their meaning (errors, warnings, success) whatever the hue. The classic themes are not affected.
+
+Ctrl/Cmd+Alt+T switches between light and dark. When Theme is set to Light or Dark, switching also changes that setting, so the app starts in the same mode next time.
+
+### Your own themes
+1. In Settings, click **Open themes folder** (`themes/` in the config folder).
+2. Add a theme file (`.json`). The format is the gpui-component theme format: a set with a `name` and a `themes` list. Each theme has a `name`, a `mode` (`light` or `dark`) and `colors`. The default theme in the [gpui-kit repository](https://github.com/longbridge/gpui-kit) (`default-theme.json`) is a good starting point. Keys a file leaves out keep the library defaults.
+3. Reopen Settings and pick the theme under **Light theme** or **Dark theme**.
+
+Corners are always square, whatever a theme file says. A file that cannot be read or parsed is listed in Settings, and so is a theme that reuses an existing name; the rest still load. If the theme named in `settings.toml` is missing, the built-in theme for that mode is used.
+
+## Keyboard shortcuts
+
+Press **F1** (or Ctrl/Cmd+`/`) for the list of every shortcut, grouped by where it works. You can add your own in `settings.toml`:
+
+```toml
+[keybindings]
+"ctrl-alt-q" = "NewQueryTab"
+```
+
+The value is an action name as used by the shortcut list (`NewQueryTab`, `ToggleTheme`, `ExportData`, …). Entries with an unknown action or an invalid key are skipped and logged. Custom shortcuts work everywhere (they are not tied to a focus area).
+
+`saveslot --perf` prints a timing summary (connect, tree load, describe, page fetch, query, export) when the app quits.

@@ -1,0 +1,88 @@
+{
+  "description": {
+    "checks": [],
+    "columns": [
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "a",
+        "nullable": false,
+        "ordinal": 1,
+        "type_name": "bigint",
+        "type_oid": 20
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "b",
+        "nullable": true,
+        "ordinal": 2,
+        "type_name": "bigint",
+        "type_oid": 20
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "c",
+        "nullable": false,
+        "ordinal": 3,
+        "type_name": "bigint",
+        "type_oid": 20
+      }
+    ],
+    "comment": null,
+    "foreign_keys": [],
+    "indexes": [
+      {
+        "columns": [
+          "c ASC",
+          "a ASC"
+        ],
+        "definition": "CREATE UNIQUE INDEX cpk_pkey ON public.cpk USING btree (c ASC, a ASC)",
+        "include": [],
+        "is_constraint": true,
+        "method": "prefix",
+        "name": "cpk_pkey",
+        "predicate": null,
+        "primary": true,
+        "size_bytes": null,
+        "unique": true
+      }
+    ],
+    "kind": "Table",
+    "object": {
+      "database": "db",
+      "name": "cpk",
+      "schema": "public"
+    },
+    "partition": null,
+    "partition_of": null,
+    "primary_key": {
+      "columns": [
+        "c",
+        "a"
+      ],
+      "definition": "PRIMARY KEY (c ASC, a ASC)",
+      "name": "cpk_pkey"
+    },
+    "referenced_by": [],
+    "row_identity": {
+      "PrimaryKey": [
+        "c",
+        "a"
+      ]
+    },
+    "unique_keys": [],
+    "view_definition": null
+  },
+  "server_major": "26"
+}

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=SaveSlot
+GenericName=Database client
+Comment=A native client for PostgreSQL and CockroachDB
+Exec=saveslot
+Icon=saveslot
+Terminal=false
+Categories=Development;Database;
+Keywords=postgres;postgresql;cockroachdb;sql;database;
+StartupWMClass=saveslot

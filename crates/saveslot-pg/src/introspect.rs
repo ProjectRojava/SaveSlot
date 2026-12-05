@@ -1,0 +1,203 @@
+//! Schema introspection on top of [`SessionHandle`] (design §7.3).
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use saveslot_core::{
+    CoreError, DatabaseInfo, EngineKind, PageRequest, RelationInfo, RelationKind, ResultSet,
+    SchemaInfo, TableColumn, build_count_query, build_page_query, dialect_for, is_system_database,
+    is_system_schema,
+};
+
+use crate::catalog::{Catalog, QueryId};
+use crate::session::SessionHandle;
+
+fn cell(row: &[saveslot_core::Cell], i: usize) -> Option<String> {
+    row.get(i).and_then(|c| c.as_str()).map(str::to_owned)
+}
+
+impl SessionHandle {
+    /// Catalog queries for this session (PostgreSQL-wire engines).
+    pub fn catalog(&self) -> Catalog {
+        Catalog::from_info(self.info())
+    }
+
+    /// SQLite sessions introspect on the engine's thread instead of through catalog queries.
+    pub(crate) fn is_sqlite(&self) -> bool {
+        self.info().engine == EngineKind::Sqlite
+    }
+
+    pub async fn list_databases(&self) -> Result<Vec<DatabaseInfo>, CoreError> {
+        if self.is_sqlite() {
+            return self.on_sqlite(|e| Ok(e.list_databases())).await;
+        }
+        let engine = self.info().engine;
+        let rs = self.run_query_id(QueryId::ListDatabases, &[]).await?;
+        Ok(rs
+            .rows
+            .iter()
+            .filter_map(|r| {
+                let name = cell(r, 0)?;
+                Some(DatabaseInfo {
+                    is_system: is_system_database(engine, &name),
+                    owner: cell(r, 1),
+                    comment: cell(r, 2).filter(|c| !c.is_empty()),
+                    name,
+                })
+            })
+            .collect())
+    }
+
+    pub async fn list_schemas(&self) -> Result<Vec<SchemaInfo>, CoreError> {
+        if self.is_sqlite() {
+            return self.on_sqlite(|e| e.list_schemas()).await;
+        }
+        let rs = self.run_query_id(QueryId::ListSchemas, &[]).await?;
+        Ok(rs
+            .rows
+            .iter()
+            .filter_map(|r| {
+                let name = cell(r, 0)?;
+                Some(SchemaInfo {
+                    is_system: is_system_schema(&name),
+                    owner: cell(r, 1),
+                    name,
+                })
+            })
+            .collect())
+    }
+
+    pub async fn list_relations(&self, schema: &str) -> Result<Vec<RelationInfo>, CoreError> {
+        if self.is_sqlite() {
+            let schema = schema.to_owned();
+            return self.on_sqlite(move |e| e.list_relations(&schema)).await;
+        }
+        let rs = self.run_query_id(QueryId::ListRelations, &[schema]).await?;
+        Ok(rs
+            .rows
+            .iter()
+            .filter_map(|r| {
+                let name = cell(r, 0)?;
+                let kind = RelationKind::from_relkind(&cell(r, 1)?)?;
+                let parent = match (cell(r, 2), cell(r, 3)) {
+                    (Some(s), Some(n)) => Some((s, n)),
+                    _ => None,
+                };
+                Some(RelationInfo {
+                    name,
+                    kind,
+                    parent,
+                    estimated_rows: cell(r, 4)
+                        .and_then(|v| v.parse::<i64>().ok())
+                        .filter(|n| *n >= 0),
+                    comment: cell(r, 5).filter(|c| !c.is_empty()),
+                    has_row_identity: None,
+                })
+            })
+            .collect())
+    }
+
+    /// Estimated row count of one table (`None` = unknown).
+    pub async fn estimate_rows(&self, schema: &str, table: &str) -> Result<Option<i64>, CoreError> {
+        // SQLite keeps no row estimates (`sqlite_stat1` only after ANALYZE, and per index).
+        if self.is_sqlite() {
+            return Ok(None);
+        }
+        let rs = self
+            .run_query_id(QueryId::EstimateRows, &[schema, table])
+            .await?;
+        Ok(rs
+            .rows
+            .first()
+            .and_then(|r| cell(r, 0))
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|n| *n >= 0))
+    }
+
+    /// Columns (including hidden ones) with types and primary-key positions.
+    pub async fn table_columns(
+        &self,
+        schema: &str,
+        table: &str,
+    ) -> Result<Vec<TableColumn>, CoreError> {
+        if self.is_sqlite() {
+            let (schema, table) = (schema.to_owned(), table.to_owned());
+            return self
+                .on_sqlite(move |e| e.table_columns(&schema, &table))
+                .await;
+        }
+        let rs = self
+            .run_query_id(QueryId::TableColumns, &[schema, table])
+            .await?;
+        Ok(rs
+            .rows
+            .iter()
+            .filter_map(|r| {
+                Some(TableColumn {
+                    name: cell(r, 0)?,
+                    type_name: cell(r, 1)?,
+                    type_oid: cell(r, 2)?.parse().ok()?,
+                    hidden: cell(r, 3).as_deref() == Some("true"),
+                    pk_position: cell(r, 4).and_then(|v| v.parse().ok()),
+                    not_null: cell(r, 5).as_deref() == Some("true"),
+                })
+            })
+            .collect())
+    }
+
+    /// Fetch one page as text. `meta` supplies the type information for the selected columns.
+    pub async fn fetch_page(
+        &self,
+        req: &PageRequest,
+        meta: &[TableColumn],
+    ) -> Result<(Arc<ResultSet>, Duration), CoreError> {
+        let q = build_page_query(dialect_for(self.info().engine), req)?;
+        let started = Instant::now();
+        let rs = self.query_params(&q.sql, q.params).await?;
+        let mut out = ResultSet {
+            rows: rs.rows.clone(),
+            ..Default::default()
+        };
+        out.columns = req
+            .columns
+            .iter()
+            .map(|name| {
+                let m = meta.iter().find(|c| &c.name == name);
+                saveslot_core::ColumnMeta {
+                    name: name.clone(),
+                    type_oid: m.map_or(0, |m| m.type_oid),
+                    type_name: m.map(|m| m.type_name.clone()),
+                    origin: None,
+                }
+            })
+            .collect();
+        out.truncated = rs.rows.len() >= req.limit as usize;
+        Ok((Arc::new(out), started.elapsed()))
+    }
+
+    /// Exact `count(*)` honouring the filter. Cancel with [`SessionHandle::cancel`].
+    pub async fn count_exact(
+        &self,
+        table: &saveslot_core::RelationRef,
+        filter: &Option<String>,
+    ) -> Result<i64, CoreError> {
+        let sql = build_count_query(dialect_for(self.info().engine), table, filter)?;
+        let rs = self.query_params(&sql, vec![]).await?;
+        rs.rows
+            .first()
+            .and_then(|r| cell(r, 0))
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(|| CoreError::Invalid("count returned no value".into()))
+    }
+
+    async fn run_query_id(
+        &self,
+        id: QueryId,
+        params: &[&str],
+    ) -> Result<std::sync::Arc<saveslot_core::ResultSet>, CoreError> {
+        debug_assert_eq!(params.len(), id.param_count());
+        let sql = self.catalog().sql(id);
+        self.query_params(sql, params.iter().map(|s| (*s).to_owned()).collect())
+            .await
+    }
+}

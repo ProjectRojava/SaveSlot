@@ -1,0 +1,85 @@
+{
+  "description": {
+    "checks": [],
+    "columns": [
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "a",
+        "nullable": true,
+        "ordinal": 1,
+        "type_name": "bigint",
+        "type_oid": 20
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "b",
+        "nullable": true,
+        "ordinal": 2,
+        "type_name": "text",
+        "type_oid": 25
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": "unique_rowid()",
+        "generated": "None",
+        "hidden": true,
+        "name": "rowid",
+        "nullable": false,
+        "ordinal": 3,
+        "type_name": "bigint",
+        "type_oid": 20
+      }
+    ],
+    "comment": null,
+    "foreign_keys": [],
+    "indexes": [
+      {
+        "columns": [
+          "rowid ASC"
+        ],
+        "definition": "CREATE UNIQUE INDEX s5_nopk_pkey ON public.s5_nopk USING btree (rowid ASC)",
+        "include": [],
+        "is_constraint": true,
+        "method": "prefix",
+        "name": "s5_nopk_pkey",
+        "predicate": null,
+        "primary": true,
+        "size_bytes": null,
+        "unique": true
+      }
+    ],
+    "kind": "Table",
+    "object": {
+      "database": "db",
+      "name": "s5_nopk",
+      "schema": "public"
+    },
+    "partition": null,
+    "partition_of": null,
+    "primary_key": {
+      "columns": [
+        "rowid"
+      ],
+      "definition": "PRIMARY KEY (rowid ASC)",
+      "name": "s5_nopk_pkey"
+    },
+    "referenced_by": [],
+    "row_identity": {
+      "PrimaryKey": [
+        "rowid"
+      ]
+    },
+    "unique_keys": [],
+    "view_definition": null
+  },
+  "server_major": "26"
+}

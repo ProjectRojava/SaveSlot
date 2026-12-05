@@ -1,0 +1,70 @@
+//! Thin notification helper over `window.push_notification`.
+//! Info/success auto-dismiss; warnings and errors stay until dismissed.
+
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::notification::Notification;
+use gpui_kit::{App, SharedString, Window};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+impl Severity {
+    pub fn sticky(self) -> bool {
+        matches!(self, Severity::Warning | Severity::Error)
+    }
+}
+
+pub struct Notice {
+    pub severity: Severity,
+    pub title: String,
+    pub body: String,
+}
+
+impl Notice {
+    pub fn new(severity: Severity, title: impl Into<String>, body: impl Into<String>) -> Self {
+        Self {
+            severity,
+            title: title.into(),
+            body: body.into(),
+        }
+    }
+}
+
+/// Marker type that namespaces notification ids.
+struct NoticeKey;
+
+pub fn notify(window: &mut Window, cx: &mut App, notice: Notice) {
+    let message = notice.body.clone();
+    let n = match notice.severity {
+        Severity::Info => Notification::info(message),
+        Severity::Success => Notification::success(message),
+        Severity::Warning => Notification::warning(message),
+        Severity::Error => Notification::error(message),
+    }
+    // The id is the text itself: the same notice shown twice is one notification, not a stack.
+    .id1::<NoticeKey>(SharedString::from(format!(
+        "{}\n{}",
+        notice.title, notice.body
+    )))
+    .title(notice.title)
+    .autohide(!notice.severity.sticky());
+    window.push_notification(n, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_and_warnings_are_sticky() {
+        assert!(Severity::Error.sticky());
+        assert!(Severity::Warning.sticky());
+        assert!(!Severity::Info.sticky());
+        assert!(!Severity::Success.sticky());
+    }
+}

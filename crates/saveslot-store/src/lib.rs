@@ -1,0 +1,391 @@
+//! Persistent app state: directories, `state.json` (window geometry), crash markers.
+
+use std::fs;
+
+mod auth_source;
+mod connections;
+mod db;
+mod drafts;
+mod export_file;
+mod fsutil;
+mod history;
+mod secrets;
+mod settings;
+
+pub use auth_source::{
+    AuthError, COMMAND_TIMEOUT, pgpass_path, resolve_external, resolve_with, run_command,
+};
+pub use connections::{CONNECTIONS_VERSION, LoadedConnections};
+pub use db::LocalDb;
+pub use drafts::{Draft, DraftStore, MAX_DRAFT_CHARS};
+pub use export_file::{ExportSink, default_export_dir};
+pub use fsutil::atomic_write;
+pub use history::{DEFAULT_MAX_ENTRIES, HistoryEntry, HistoryQuery, HistoryStore, MAX_SQL_CHARS};
+pub use secrets::{
+    KeyringSecretStore, MemorySecretStore, SecretError, SecretStore, open_secret_store,
+};
+pub use settings::{
+    Advanced, Connections, DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, DEFAULT_PASTEL_HUE, Data,
+    General, History, LoadedSettings, SETTINGS_VERSION, ThemeChoice, UserSettings,
+};
+use std::path::{Path, PathBuf};
+
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+
+/// Application identifiers (ADR-001).
+pub const APP_NAME: &str = "SaveSlot";
+pub const BIN_NAME: &str = "saveslot";
+pub const KEYCHAIN_SERVICE: &str = "dev.saveslot.SaveSlot";
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("json: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("serialize: {0}")]
+    Serialize(String),
+    #[error("local database: {0}")]
+    Db(#[from] rusqlite::Error),
+}
+
+/// Window geometry remembered between launches.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WindowState {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Default for WindowState {
+    fn default() -> Self {
+        Self {
+            x: 100.0,
+            y: 100.0,
+            width: 1280.0,
+            height: 800.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AppStateFile {
+    #[serde(default)]
+    pub window: Option<WindowState>,
+    #[serde(default)]
+    pub dark_mode: Option<bool>,
+    /// Profile id -> unix seconds of the last successful connect (list sort order).
+    #[serde(default)]
+    pub last_used: std::collections::BTreeMap<String, u64>,
+    /// Width of the schema sidebar in logical pixels.
+    #[serde(default)]
+    pub sidebar_width: Option<f32>,
+    /// Column widths per table (`profile/db/schema.table` -> column name -> px).
+    #[serde(default)]
+    pub column_widths: std::collections::BTreeMap<String, std::collections::BTreeMap<String, f32>>,
+    /// Last 10 filters per table.
+    /// Fraction of the query tab height given to the editor.
+    #[serde(default)]
+    pub query_split: Option<f32>,
+    #[serde(default)]
+    pub recent_filters: std::collections::BTreeMap<String, Vec<String>>,
+    /// Database files used in connections (SQLite), newest first.
+    #[serde(default)]
+    pub recent_files: Vec<PathBuf>,
+}
+
+/// How many recent database files are kept.
+pub const RECENT_FILES: usize = 10;
+
+impl AppStateFile {
+    /// Move `path` to the front of the recent files (once), keeping at most [`RECENT_FILES`].
+    pub fn remember_file(&mut self, path: &std::path::Path) {
+        self.recent_files.retain(|p| p != path);
+        self.recent_files.insert(0, path.to_path_buf());
+        self.recent_files.truncate(RECENT_FILES);
+    }
+}
+
+/// Rooted at a config dir and a data dir (separate on Linux, same on some platforms).
+#[derive(Debug, Clone)]
+pub struct Store {
+    pub config_dir: PathBuf,
+    pub data_dir: PathBuf,
+}
+
+impl Store {
+    pub fn new(config_dir: PathBuf, data_dir: PathBuf) -> Self {
+        Self {
+            config_dir,
+            data_dir,
+        }
+    }
+
+    /// Honours `SAVESLOT_CONFIG_DIR` / `SAVESLOT_DATA_DIR` (used by tests), else platform defaults.
+    pub fn from_env() -> Option<Self> {
+        let cfg = std::env::var_os("SAVESLOT_CONFIG_DIR").map(std::path::PathBuf::from);
+        let data = std::env::var_os("SAVESLOT_DATA_DIR").map(std::path::PathBuf::from);
+        match (cfg, data) {
+            (Some(c), Some(d)) => Some(Self::new(c, d)),
+            (Some(c), None) => Some(Self::new(c.clone(), c.join("data"))),
+            (None, d) => {
+                let mut s = Self::platform_default()?;
+                if let Some(d) = d {
+                    s.data_dir = d;
+                }
+                Some(s)
+            }
+        }
+    }
+
+    /// Platform default locations.
+    pub fn platform_default() -> Option<Self> {
+        let d = ProjectDirs::from("dev", "saveslot", APP_NAME)?;
+        Some(Self::new(
+            d.config_dir().to_path_buf(),
+            d.data_dir().to_path_buf(),
+        ))
+    }
+
+    pub fn log_dir(&self) -> PathBuf {
+        self.data_dir.join("logs")
+    }
+
+    pub fn crash_dir(&self) -> PathBuf {
+        self.data_dir.join("crashes")
+    }
+
+    /// Where user theme files (`*.json`, gpui-component theme sets) live.
+    pub fn themes_dir(&self) -> PathBuf {
+        self.config_dir.join("themes")
+    }
+
+    /// The `*.json` files in [`Store::themes_dir`], sorted by path, each with its contents or why it
+    /// could not be read. Parsing is the UI's job (the format belongs to the UI toolkit). A missing
+    /// folder is no themes; files over 1 MiB are refused rather than read.
+    pub fn read_theme_files(&self) -> Vec<(PathBuf, std::io::Result<String>)> {
+        const MAX_THEME_FILE: u64 = 1024 * 1024;
+        let Ok(entries) = std::fs::read_dir(self.themes_dir()) else {
+            return Vec::new();
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "json"))
+            .collect();
+        paths.sort();
+        paths
+            .into_iter()
+            .map(|p| {
+                let read = std::fs::metadata(&p).and_then(|m| {
+                    if m.len() > MAX_THEME_FILE {
+                        Err(std::io::Error::other("larger than 1 MiB"))
+                    } else {
+                        std::fs::read_to_string(&p)
+                    }
+                });
+                (p, read)
+            })
+            .collect()
+    }
+
+    fn state_path(&self) -> PathBuf {
+        self.config_dir.join("state.json")
+    }
+
+    /// Load `state.json`; missing or corrupt files yield defaults (never fatal).
+    pub fn load_state(&self) -> AppStateFile {
+        fs::read_to_string(self.state_path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    /// Atomic write (temp file + rename).
+    pub fn save_state(&self, state: &AppStateFile) -> Result<(), StoreError> {
+        atomic_write(
+            &self.state_path(),
+            &serde_json::to_vec_pretty(state)?,
+            false,
+        )?;
+        Ok(())
+    }
+
+    /// Crash files not yet acknowledged, oldest first.
+    pub fn pending_crashes(&self) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = fs::read_dir(self.crash_dir())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| is_unacked_crash(p))
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Mark a crash file as seen by renaming it `*.txt.seen`.
+    pub fn acknowledge_crash(&self, path: &Path) -> Result<(), StoreError> {
+        fs::rename(path, path.with_extension("txt.seen"))?;
+        Ok(())
+    }
+}
+
+fn is_unacked_crash(p: &Path) -> bool {
+    p.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("crash-") && n.ends_with(".txt"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn theme_files_are_the_json_files_in_the_themes_folder_in_order() {
+        let d = tempfile::tempdir().unwrap();
+        let s = super::Store::new(d.path().join("cfg"), d.path().join("data"));
+        assert!(s.read_theme_files().is_empty(), "no folder, no themes");
+        std::fs::create_dir_all(s.themes_dir()).unwrap();
+        std::fs::write(s.themes_dir().join("b.json"), "{}").unwrap();
+        std::fs::write(s.themes_dir().join("a.json"), "[]").unwrap();
+        std::fs::write(s.themes_dir().join("notes.txt"), "x").unwrap();
+        std::fs::write(
+            s.themes_dir().join("huge.json"),
+            vec![b' '; 1024 * 1024 + 1],
+        )
+        .unwrap();
+        let files = s.read_theme_files();
+        let names: Vec<_> = files
+            .iter()
+            .map(|(p, r)| (p.file_name().unwrap().to_owned(), r.is_ok()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                ("a.json".into(), true),
+                ("b.json".into(), true),
+                ("huge.json".into(), false)
+            ]
+        );
+    }
+
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::new(d.path().join("cfg"), d.path().join("data"));
+        (d, s)
+    }
+
+    #[test]
+    fn state_round_trip() {
+        let (_d, s) = store();
+        assert_eq!(s.load_state(), AppStateFile::default());
+        let st = AppStateFile {
+            window: Some(WindowState {
+                x: 1.0,
+                y: 2.0,
+                width: 3.0,
+                height: 4.0,
+            }),
+            dark_mode: Some(true),
+            last_used: Default::default(),
+            sidebar_width: Some(300.0),
+            column_widths: Default::default(),
+            recent_filters: Default::default(),
+            query_split: None,
+            recent_files: vec![PathBuf::from("/data/app.db")],
+        };
+        s.save_state(&st).unwrap();
+        assert_eq!(s.load_state(), st);
+    }
+
+    #[test]
+    fn corrupt_state_falls_back_to_default() {
+        let (_d, s) = store();
+        fs::create_dir_all(&s.config_dir).unwrap();
+        fs::write(s.config_dir.join("state.json"), "{nope").unwrap();
+        assert_eq!(s.load_state(), AppStateFile::default());
+    }
+
+    #[test]
+    fn crash_ack_flow() {
+        let (_d, s) = store();
+        fs::create_dir_all(s.crash_dir()).unwrap();
+        let p = s.crash_dir().join("crash-1.txt");
+        fs::write(&p, "boom").unwrap();
+        assert_eq!(s.pending_crashes(), vec![p.clone()]);
+        s.acknowledge_crash(&p).unwrap();
+        assert!(s.pending_crashes().is_empty());
+    }
+
+    /// Phase 8 secret-leak audit: write every kind of file the store owns from a profile that came
+    /// from a URL full of secrets, then search the whole directory for them.
+    #[test]
+    fn no_file_the_store_writes_contains_a_password() {
+        let (d, s) = store();
+        let (p, pw) = saveslot_core::ConnectionProfile::from_url(
+            "postgresql://alice:Hunter2-pw@db.example.com:5432/app?password=Q-Query-pw&sslpassword=K-Key-pw&passfile=%2Fhome%2Fx%2Fpgpass&sslmode=require",
+        )
+        .unwrap();
+        assert_eq!(pw.as_deref(), Some("Hunter2-pw"));
+        s.save_connections(std::slice::from_ref(&p), &[]).unwrap();
+        s.save_settings(&UserSettings::default()).unwrap();
+        s.save_state(&AppStateFile::default()).unwrap();
+        let (db, _) = s.open_db();
+        let h = s.history(db.clone(), 100);
+        h.append(HistoryEntry {
+            ts: 1,
+            profile_id: p.id.to_string(),
+            database: p.database.clone(),
+            sql: "select 1".into(),
+            duration_ms: 1,
+            outcome: "ok".into(),
+            rows: Some(1),
+            truncated: false,
+        })
+        .unwrap();
+        fs::create_dir_all(s.crash_dir()).unwrap();
+        fs::write(s.crash_dir().join("crash-1.txt"), format!("{p:?}")).unwrap();
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(d.path(), &mut files);
+        assert!(files.len() >= 4, "{files:?}");
+        for f in files {
+            // Bytes, not text: `saveslot.db` is binary.
+            let bytes = fs::read(&f).unwrap();
+            for secret in ["Hunter2-pw", "Q-Query-pw", "K-Key-pw", "pgpass"] {
+                let found = bytes.windows(secret.len()).any(|w| w == secret.as_bytes());
+                assert!(!found, "{secret} found in {}", f.display());
+            }
+        }
+    }
+
+    #[test]
+    fn recent_files_keep_the_newest_once_and_at_most_ten() {
+        let mut st = AppStateFile::default();
+        for i in 0..12 {
+            st.remember_file(std::path::Path::new(&format!("/f{i}.db")));
+        }
+        st.remember_file(std::path::Path::new("/f5.db"));
+        assert_eq!(st.recent_files.len(), RECENT_FILES);
+        assert_eq!(st.recent_files[0], PathBuf::from("/f5.db"));
+        assert_eq!(st.recent_files[1], PathBuf::from("/f11.db"));
+        assert_eq!(
+            st.recent_files
+                .iter()
+                .filter(|p| p.ends_with("f5.db"))
+                .count(),
+            1
+        );
+    }
+}

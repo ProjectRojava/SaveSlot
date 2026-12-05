@@ -1,0 +1,19 @@
+name: Feature request
+description: Suggest something new (planned for after 0.1 unless it fixes a gap in an existing workflow)
+labels: ["post-0.1", "enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like SaveSlot to do?
+  - type: dropdown
+    id: db
+    attributes:
+      label: Database
+      options: ["PostgreSQL", "CockroachDB", "Both"]

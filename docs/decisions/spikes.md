@@ -1,0 +1,59 @@
+# Phase 0 spike outcomes
+
+Throwaway code lives in `spikes/` (excluded from the workspace). Environment: Ubuntu, Wayland session, Rust 1.100.1, GPUI Kit 0.12.0
+(gpui-pre 0.3.15), PostgreSQL 18.7, CockroachDB v26.4.0.
+
+| # | Topic | Result |
+|---|---|---|
+| S1 | Text values | **Pass** (PG + CRDB). See [ADR-003](ADR-003-value-transport.md) |
+| S2 | Column origin | **Pass**. `table_oid()` + `column_id()` from `prepare()` on both |
+| S3 | Bounded fetch | **Pass with a rule:** cursor + `FETCH n`. Stream-and-drop wedges the connection |
+| S4 | Cancel | **Pass.** pgwire cancel works on both; `CANCEL QUERY` fallback also works |
+| S5 | TLS (rustls) | **Pass** (done in Phase 1): PG `verify-full` with a self-signed CA, secure CRDB with client certs, wrong CA classified. See [ADR-005](ADR-005-connections-and-tls.md) |
+| S6 | `DataTable` fitness | **Pass (go)**, with gaps below |
+| S7 | Runtime bridge | **Pass** |
+| S8 | Editor | **Partially assessed** (API only); visual checks deferred to Phase 4 start |
+| S9 | Platforms | **Partial**: Linux/Wayland only. See [ADR-004](ADR-004-msrv-edition-platforms.md) |
+
+## S6 `DataTable` fitness (go)
+
+Spike: `spikes/grid` (`tests/s6.rs` headless harness, `src/bin/live.rs` real window), release build, synthetic data.
+
+- **Scale (headless harness, CPU layout/prepaint, 300 scroll steps each):**
+  100k×30 p50 20.2 ms / p95 26.4 ms; 100k×**150** p50 21.2 ms / p95 26.7 ms; **1M**×30 p50 21.1 ms / p95 24.2 ms.
+  Frame cost is flat in row count *and* column count: both axes are virtualized (~1.2k cells rendered per frame; the table
+  reports `visible_rows_changed` and `visible_columns_changed` ranges). Memory +14–22 MB (delegate holds no row data here).
+  The 20 ms figure is the test harness' full render pass and is not a real frame rate.
+- **Real window (Wayland, release), continuous programmatic scroll over 100k×30 for 4 s:** 316 frames,
+  **p50 12.2 ms, p95 14.0 ms** (≈ 80 fps), worst frame 45 ms (startup). Meets the 60 fps target on the dev machine.
+  Not measured on macOS/Windows or on a software renderer.
+- **Header content:** `TableDelegate::render_th` is a per-column hook returning any element (name + dimmed type + PK icon: OK).
+- **Selection:** row / column / **cell** modes exist (`cell_selectable`, `TableEvent` for select / double-click / right-click).
+  **No rectangular multi-cell range selection.** *Fallback:* delegate keeps its own `Range`-based selection from shift-click / drag
+  events and paints it in `render_td` (design §9.3).
+- **Paging:** `has_more` / `load_more` / `load_more_threshold` / `loading` / `visible_rows_changed` are present: enough to drive
+  on-demand paging with placeholder rows.
+- **Inline editing:** `render_td` may return any element (so an `Input` can be placed in a cell). Focus / Enter / Esc / Tab behaviour
+  was **not exercised**; to be confirmed at the start of Phase 6, with a fallback of an overlay editor positioned over the cell.
+- **Other available hooks:** column resize/move/fixed columns, sorting delegate, `context_menu`, `cell_text` for export, `scroll_to_row/col`.
+
+## S7 runtime bridge (pass)
+
+- GPUI `cx.spawn` awaits `SessionHandle` futures backed by an actor on `DriverRuntime` (UI test
+  `async_demo_completes_through_driver_runtime`, plus the shell's "Async demo" button).
+- Handle futures are executor-agnostic: awaited by a tokio-free executor in `tests/runtime_bridge.rs` and `tests/select_one.rs`
+  (a real `select 1` on PG and CRDB), so no "no reactor running" panic.
+- Dropping a request mid-flight leaves the actor serving (`dropping_a_request_mid_flight_does_not_poison_the_actor`); a dropped
+  superseded GPUI task is covered by the stored `Option<Task<()>>` pattern.
+- Cancel from a foreign thread cancels a real `pg_sleep(30)` on PG and CRDB (`tests/cancel.rs`, SQLSTATE 57014, session reusable).
+- `DriverRuntime::shutdown(2 s)` returns in under 2.5 s even with a 60 s request in flight; later requests fail with `SessionClosed`.
+  The app calls it from `cx.on_app_quit`.
+- Not tested: a full app quit under a real window with the runtime busy (only the unit-level shutdown).
+
+## S8 editor (partial)
+
+From the API (not a visual check): `gpui-component`'s input module has a code-editor mode (`code_editor`, language `"sql"` with the
+`tree-sitter-sql` feature, compiled and linked in the app), a `DiagnosticSet` (`diagnostics_mut`) usable for the error underline,
+and a `cursor_position()` getter. No explicit per-line decoration API was found for "current statement" highlighting. *Fallback:*
+selection range or a diagnostic of `Hint` severity. Highlighting quality on `$$` bodies, `::casts`, `E''` strings and CRDB syntax,
+and 5k-line performance, **have not been checked** and are the first task of Phase 4.

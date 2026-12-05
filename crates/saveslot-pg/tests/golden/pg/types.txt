@@ -1,0 +1,79 @@
+# columns: name | type
+id | bigint
+i | integer
+n | numeric(20,6)
+f | double precision
+b | boolean
+t | text
+ba | bytea
+ts | timestamp with time zone
+iv | interval
+j | jsonb
+u | uuid
+ia | integer[]
+ip | inet
+tr | tsrange
+
+# row 1
+id = "1"
+i = "42"
+n = "12345.678901"
+f = "0.1"
+b = "true"
+t = "hello"
+ba = "\\xdeadbeef"
+ts = "2024-02-29 12:34:56.789+00"
+iv = "1 day 02:03:04"
+j = "{\"a\": [1, 2, {\"b\": null}]}"
+u = "123e4567-e89b-12d3-a456-426614174000"
+ia = "{1,2,NULL,4}"
+ip = "192.168.0.1/24"
+tr = "[\"2024-01-01 00:00:00\",\"2024-02-01 00:00:00\")"
+
+# row 2
+id = "2"
+i = NULL
+n = NULL
+f = NULL
+b = NULL
+t = NULL
+ba = NULL
+ts = NULL
+iv = NULL
+j = NULL
+u = NULL
+ia = NULL
+ip = NULL
+tr = NULL
+
+# row 3
+id = "3"
+i = "-1"
+n = "-0.000001"
+f = "1e+308"
+b = "false"
+t = ""
+ba = "\\x"
+ts = "infinity"
+iv = "-1 years -2 mons"
+j = "[]"
+u = "00000000-0000-0000-0000-000000000000"
+ia = "{}"
+ip = "::1/128"
+tr = "empty"
+
+# row 4
+id = "4"
+i = "0"
+n = "0.000000"
+f = "NaN"
+b = "true"
+t = "unicode: héllo 表 😀"
+ba = <200002 bytes> \xababababababababababababababababababab…
+ts = "1999-12-31 18:29:59+00"
+iv = "00:00:00"
+j = "\"str\""
+u = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+ia = "{{1,2},{3,4}}"
+ip = "10.0.0.0/8"
+tr = "(,)"

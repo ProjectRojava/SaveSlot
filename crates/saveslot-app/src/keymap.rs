@@ -1,0 +1,588 @@
+//! Key bindings: one table is the source of truth for the defaults, the shortcut overlay, the
+//! conflict test and the `[keybindings]` overrides from `settings.toml`.
+//!
+//! Key contexts: `Workspace`, `Sidebar`, `DataGrid`, `CellEdit`, `DataFilter`, `SqlEditor`,
+//! `ConnectionManager`. A key with no context is global.
+
+use std::collections::BTreeMap;
+
+use gpui_kit::{App, KeyBinding, KeyBindingContextPredicate};
+
+pub const CTX_WORKSPACE: &str = "Workspace";
+pub const CTX_SQL_EDITOR: &str = "SqlEditor";
+pub const CTX_DATA_GRID: &str = "DataGrid";
+pub const CTX_CELL_EDIT: &str = "CellEdit";
+pub const CTX_DATA_FILTER: &str = "DataFilter";
+pub const CTX_SIDEBAR: &str = "Sidebar";
+pub const CTX_CONNECTION_MANAGER: &str = "ConnectionManager";
+
+/// Platform modifier: `cmd` on macOS, `ctrl` elsewhere.
+#[cfg(target_os = "macos")]
+macro_rules! m {
+    ($k:literal) => {
+        concat!("cmd-", $k)
+    };
+}
+#[cfg(not(target_os = "macos"))]
+macro_rules! m {
+    ($k:literal) => {
+        concat!("ctrl-", $k)
+    };
+}
+
+/// One default binding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Binding {
+    pub keys: &'static str,
+    /// Action name without the `saveslot::` namespace.
+    pub action: &'static str,
+    pub context: Option<&'static str>,
+    /// Shown in the shortcut overlay.
+    pub help: &'static str,
+}
+
+const fn b(
+    keys: &'static str,
+    action: &'static str,
+    context: Option<&'static str>,
+    help: &'static str,
+) -> Binding {
+    Binding {
+        keys,
+        action,
+        context,
+        help,
+    }
+}
+
+pub const DEFAULT_BINDINGS: &[Binding] = &[
+    // Global
+    b(m!("q"), "Quit", None, "Quit SaveSlot"),
+    b(
+        m!("alt-t"),
+        "ToggleTheme",
+        None,
+        "Switch light / dark theme",
+    ),
+    b("f1", "ShowShortcuts", None, "Show keyboard shortcuts"),
+    b(m!("/"), "ShowShortcuts", None, "Show keyboard shortcuts"),
+    b(m!(","), "OpenSettings", None, "Open settings"),
+    b(
+        m!("shift-n"),
+        "ShowTestNotification",
+        None,
+        "Show a test notification",
+    ),
+    // Connection manager
+    b(
+        m!("n"),
+        "NewConnection",
+        Some(CTX_CONNECTION_MANAGER),
+        "New connection",
+    ),
+    b("enter", "Connect", Some(CTX_CONNECTION_MANAGER), "Connect"),
+    b(
+        m!("e"),
+        "EditConnection",
+        Some(CTX_CONNECTION_MANAGER),
+        "Edit connection",
+    ),
+    b(
+        m!("d"),
+        "DuplicateConnection",
+        Some(CTX_CONNECTION_MANAGER),
+        "Duplicate connection",
+    ),
+    b(
+        "delete",
+        "DeleteConnection",
+        Some(CTX_CONNECTION_MANAGER),
+        "Delete connection",
+    ),
+    b(
+        "escape",
+        "CancelConnect",
+        Some(CTX_CONNECTION_MANAGER),
+        "Cancel connecting",
+    ),
+    // Workspace
+    b(
+        m!("shift-w"),
+        "Disconnect",
+        Some(CTX_WORKSPACE),
+        "Disconnect",
+    ),
+    b(m!("r"), "Reconnect", Some(CTX_WORKSPACE), "Reconnect"),
+    b(
+        m!("f"),
+        "FocusSidebarFilter",
+        Some(CTX_WORKSPACE),
+        "Filter the schema tree",
+    ),
+    b("f5", "Refresh", Some(CTX_WORKSPACE), "Refresh"),
+    b(m!("w"), "CloseTab", Some(CTX_WORKSPACE), "Close tab"),
+    b(
+        m!("shift-pageup"),
+        "MoveTabLeft",
+        Some(CTX_WORKSPACE),
+        "Move tab left",
+    ),
+    b(
+        m!("shift-pagedown"),
+        "MoveTabRight",
+        Some(CTX_WORKSPACE),
+        "Move tab right",
+    ),
+    b(m!("t"), "NewQueryTab", Some(CTX_WORKSPACE), "New query tab"),
+    // Schema tree
+    b("up", "SidebarUp", Some(CTX_SIDEBAR), "Previous item"),
+    b("down", "SidebarDown", Some(CTX_SIDEBAR), "Next item"),
+    b(
+        "left",
+        "SidebarLeft",
+        Some(CTX_SIDEBAR),
+        "Collapse / go to parent",
+    ),
+    b("right", "SidebarRight", Some(CTX_SIDEBAR), "Expand"),
+    b(
+        "enter",
+        "SidebarActivate",
+        Some(CTX_SIDEBAR),
+        "Open the selected item",
+    ),
+    // Data grid
+    b(
+        m!("c"),
+        "CopySelection",
+        Some(CTX_DATA_GRID),
+        "Copy selection",
+    ),
+    b(
+        m!("shift-c"),
+        "CopyWithHeaders",
+        Some(CTX_DATA_GRID),
+        "Copy selection with headers",
+    ),
+    b(
+        "shift-up",
+        "ExtendUp",
+        Some(CTX_DATA_GRID),
+        "Extend selection up",
+    ),
+    b(
+        "shift-down",
+        "ExtendDown",
+        Some(CTX_DATA_GRID),
+        "Extend selection down",
+    ),
+    b(
+        "shift-left",
+        "ExtendLeft",
+        Some(CTX_DATA_GRID),
+        "Extend selection left",
+    ),
+    b(
+        "shift-right",
+        "ExtendRight",
+        Some(CTX_DATA_GRID),
+        "Extend selection right",
+    ),
+    b("enter", "EditCell", Some(CTX_DATA_GRID), "Edit the cell"),
+    b("f2", "EditCell", Some(CTX_DATA_GRID), "Edit the cell"),
+    b(
+        m!("shift-n"),
+        "SetNull",
+        Some(CTX_DATA_GRID),
+        "Set the cell to NULL",
+    ),
+    b(
+        m!("delete"),
+        "DeleteRow",
+        Some(CTX_DATA_GRID),
+        "Delete the row",
+    ),
+    b(
+        m!("insert"),
+        "InsertRow",
+        Some(CTX_DATA_GRID),
+        "Insert a row",
+    ),
+    b(
+        m!("s"),
+        "ApplyChanges",
+        Some(CTX_DATA_GRID),
+        "Review and apply changes",
+    ),
+    b(
+        "space",
+        "ToggleBool",
+        Some(CTX_DATA_GRID),
+        "Cycle a boolean: true, false, NULL",
+    ),
+    b(
+        m!("shift-e"),
+        "ExportData",
+        Some(CTX_DATA_GRID),
+        "Export the table",
+    ),
+    // In-cell editor
+    b(
+        "escape",
+        "CancelCellEdit",
+        Some(CTX_CELL_EDIT),
+        "Cancel the edit",
+    ),
+    b(
+        "tab",
+        "CommitAndNext",
+        Some(CTX_CELL_EDIT),
+        "Commit and edit the next cell",
+    ),
+    b(
+        "shift-tab",
+        "CommitAndPrevious",
+        Some(CTX_CELL_EDIT),
+        "Commit and edit the previous cell",
+    ),
+    // Filter bar
+    b(
+        "escape",
+        "RevertFilter",
+        Some(CTX_DATA_FILTER),
+        "Revert to the applied filter",
+    ),
+    // SQL editor
+    b(
+        m!("enter"),
+        "RunStatement",
+        Some(CTX_SQL_EDITOR),
+        "Run the statement under the cursor",
+    ),
+    b(
+        m!("shift-enter"),
+        "RunAll",
+        Some(CTX_SQL_EDITOR),
+        "Run the whole script",
+    ),
+    b(
+        "escape",
+        "CancelQuery",
+        Some(CTX_SQL_EDITOR),
+        "Cancel the running query",
+    ),
+    b(
+        m!("alt-enter"),
+        "CommitTransaction",
+        Some(CTX_SQL_EDITOR),
+        "Commit the open transaction",
+    ),
+    b(
+        m!("h"),
+        "ToggleHistory",
+        Some(CTX_SQL_EDITOR),
+        "Show or hide the query history",
+    ),
+];
+
+/// Actions that are deliberately reachable only from a menu, a button or a dialog.
+#[cfg(test)]
+pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
+    (
+        "NewFolder",
+        "button and folder context menu in the connection list",
+    ),
+    ("RenameFolder", "folder context menu in the connection list"),
+    ("DeleteFolder", "folder context menu in the connection list"),
+    (
+        "CycleFolderColor",
+        "folder context menu in the connection list",
+    ),
+    (
+        "MoveToFolder",
+        "connection context menu in the connection list",
+    ),
+    ("TestConnection", "button in the connection form"),
+    ("RunAsyncDemo", "developer demo button"),
+    ("ForcePanic", "developer crash-handler check"),
+    ("BackToConnections", "button; Disconnect has the shortcut"),
+    ("RollbackTransaction", "toolbar button in the query tab"),
+    ("SetDefault", "cell context menu"),
+    ("RevertCell", "cell context menu"),
+    ("RevertRow", "cell context menu"),
+    ("DiscardChanges", "toolbar button"),
+    ("CommitCellEdit", "Enter inside the cell editor"),
+    ("CopyAsCsv", "grid context menu"),
+    ("CopyAsJson", "grid context menu"),
+    ("CopyAsSqlIn", "grid context menu"),
+    ("InspectCell", "grid context menu"),
+    ("ToggleHiddenColumns", "status bar button"),
+    ("CountExact", "status bar button"),
+    ("CancelLoad", "status bar button"),
+    ("OpenData", "tree context menu"),
+    ("OpenStructure", "tree context menu"),
+    ("CopyName", "tree context menu"),
+    ("CopyQualifiedName", "tree context menu"),
+    ("SelectStarQuery", "tree context menu"),
+    ("ExportRelation", "tree context menu"),
+    ("ShowAbout", "settings dialog, Help menu"),
+    ("ReportBug", "About dialog, Help menu"),
+];
+
+/// Human name of a key context for the overlay.
+pub fn context_title(ctx: Option<&str>) -> &'static str {
+    match ctx {
+        None => "Everywhere",
+        Some(CTX_CONNECTION_MANAGER) => "Connections",
+        Some(CTX_WORKSPACE) => "Workspace",
+        Some(CTX_SIDEBAR) => "Schema tree",
+        Some(CTX_DATA_GRID) => "Data grid",
+        Some(CTX_CELL_EDIT) => "While editing a cell",
+        Some(CTX_DATA_FILTER) => "Filter bar",
+        Some(CTX_SQL_EDITOR) => "SQL editor",
+        Some(_) => "Other",
+    }
+}
+
+/// A key as people read it: `ctrl-shift-e` → `Ctrl+Shift+E`.
+pub fn display_keys(keys: &str) -> String {
+    keys.split('-')
+        .map(|p| match p {
+            "ctrl" => "Ctrl".to_owned(),
+            "cmd" => "Cmd".to_owned(),
+            "alt" => "Alt".to_owned(),
+            "shift" => "Shift".to_owned(),
+            "pageup" => "PageUp".to_owned(),
+            "pagedown" => "PageDown".to_owned(),
+            p if p.len() > 1 => {
+                let mut c = p.chars();
+                c.next()
+                    .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                    .unwrap_or_default()
+            }
+            p => p.to_uppercase(),
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+/// Is `keys` a sequence of real chords (`ctrl-shift-e`, `g d`)? GPUI accepts any word as a key, so a
+/// typo like `ctrl-alt-wx` would silently bind nothing useful.
+pub fn chord_problem(keys: &str) -> Option<String> {
+    const NAMED: &[&str] = &[
+        "enter",
+        "escape",
+        "tab",
+        "space",
+        "backspace",
+        "delete",
+        "insert",
+        "home",
+        "end",
+        "pageup",
+        "pagedown",
+        "up",
+        "down",
+        "left",
+        "right",
+    ];
+    if keys.trim().is_empty() {
+        return Some("no key given".into());
+    }
+    for chord in keys.split_whitespace() {
+        let mut parts: Vec<&str> = chord.split('-').collect();
+        // A literal `-` key ends the chord (`ctrl--`).
+        let key = if chord == "-" {
+            parts.clear();
+            "-"
+        } else if chord.ends_with("--") {
+            parts.truncate(parts.len().saturating_sub(2));
+            "-"
+        } else {
+            parts.pop().unwrap_or_default()
+        };
+        for m in &parts {
+            if ![
+                "ctrl",
+                "alt",
+                "shift",
+                "cmd",
+                "super",
+                "win",
+                "fn",
+                "secondary",
+            ]
+            .contains(m)
+            {
+                return Some(format!("unknown modifier `{m}` in `{chord}`"));
+            }
+        }
+        let is_function = key
+            .strip_prefix('f')
+            .and_then(|n| n.parse::<u8>().ok())
+            .is_some_and(|n| (1..=24).contains(&n));
+        if !(key.chars().count() == 1 || NAMED.contains(&key) || is_function) {
+            return Some(format!("unknown key `{key}` in `{chord}`"));
+        }
+    }
+    None
+}
+
+fn build(cx: &App, keys: &str, action: &str, context: Option<&str>) -> Result<KeyBinding, String> {
+    if let Some(p) = chord_problem(keys) {
+        return Err(p);
+    }
+    let act = cx
+        .build_action(&format!("saveslot::{action}"), None)
+        .map_err(|_| format!("`{action}` is not an action"))?;
+    let predicate = match context {
+        Some(c) => Some(std::rc::Rc::new(
+            KeyBindingContextPredicate::parse(c).map_err(|e| format!("context `{c}`: {e}"))?,
+        )),
+        None => None,
+    };
+    KeyBinding::load(keys, act, predicate, false, None, cx)
+        .map_err(|e| format!("`{keys}` is not a valid key: {e}"))
+}
+
+pub fn bind_keys(cx: &mut App) {
+    let built: Vec<KeyBinding> = DEFAULT_BINDINGS
+        .iter()
+        .filter_map(|d| match build(cx, d.keys, d.action, d.context) {
+            Ok(k) => Some(k),
+            Err(e) => {
+                tracing::error!("default key binding {} → {}: {e}", d.keys, d.action);
+                None
+            }
+        })
+        .collect();
+    cx.bind_keys(built);
+}
+
+/// Problems with the default table: names that are not actions, bad keys or bad contexts.
+#[cfg(test)]
+pub fn validate_defaults(cx: &App) -> Vec<String> {
+    DEFAULT_BINDINGS
+        .iter()
+        .filter_map(|d| build(cx, d.keys, d.action, d.context).err())
+        .collect()
+}
+
+/// Apply `[keybindings]` from `settings.toml` after the defaults (chord → action name). Overrides are
+/// global; they win over a default only where GPUI's context rules let them. Returns a description
+/// of every entry that could not be applied.
+pub fn apply_overrides(cx: &mut App, overrides: &BTreeMap<String, String>) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut built = Vec::new();
+    for (keys, action) in overrides {
+        match build(cx, keys, action, None) {
+            Ok(k) => built.push(k),
+            Err(e) => problems.push(format!("{keys} = \"{action}\": {e}")),
+        }
+    }
+    cx.bind_keys(built);
+    problems
+}
+
+#[cfg(test)]
+/// Pairs of defaults that claim the same keys in the same context for different actions.
+pub fn conflicts(bindings: &[Binding]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, a) in bindings.iter().enumerate() {
+        for c in &bindings[i + 1..] {
+            if a.keys == c.keys && a.context == c.context && a.action != c.action {
+                out.push(format!(
+                    "{} in {}: {} and {}",
+                    a.keys,
+                    context_title(a.context),
+                    a.action,
+                    c.action
+                ));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_two_actions_share_keys_in_one_context() {
+        assert_eq!(conflicts(DEFAULT_BINDINGS), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_conflict_check_catches_a_clash() {
+        let clash = [
+            b("ctrl-x", "A", Some("C"), ""),
+            b("ctrl-x", "B", Some("C"), ""),
+            b("ctrl-x", "B", Some("D"), ""),
+        ];
+        assert_eq!(conflicts(&clash).len(), 1);
+    }
+
+    #[test]
+    fn keys_overlapping_across_contexts_are_the_known_ones() {
+        // The same chord in different contexts is how GPUI scopes keys: the innermost focused context
+        // wins. This list is the audit: a new overlap has to be added here on purpose.
+        let mut overlaps: Vec<(&str, Vec<&str>)> = Vec::new();
+        for (i, a) in DEFAULT_BINDINGS.iter().enumerate() {
+            for c in &DEFAULT_BINDINGS[i + 1..] {
+                if a.keys == c.keys && a.context != c.context {
+                    let mut ctxs = vec![context_title(a.context), context_title(c.context)];
+                    ctxs.sort_unstable();
+                    match overlaps.iter_mut().find(|(k, _)| *k == a.keys) {
+                        Some((_, v)) => {
+                            v.extend(ctxs);
+                            v.sort_unstable();
+                            v.dedup();
+                        }
+                        None => overlaps.push((a.keys, ctxs)),
+                    }
+                }
+            }
+        }
+        overlaps.sort();
+        let names: Vec<&str> = overlaps.iter().map(|(k, _)| *k).collect();
+        let known = ["enter", "escape", m!("shift-n")];
+        for n in &names {
+            assert!(known.contains(n), "unreviewed overlapping chord: {n}");
+        }
+    }
+
+    #[test]
+    fn chords_are_checked() {
+        for ok in [
+            "ctrl-shift-e",
+            "f1",
+            "escape",
+            "ctrl-/",
+            "ctrl-,",
+            "g d",
+            "ctrl--",
+            "alt-pageup",
+            "f24",
+        ] {
+            assert_eq!(chord_problem(ok), None, "{ok}");
+        }
+        for bad in ["", "not a key", "ctrl-alt-wx", "hyper-x", "f25", "ctrl-"] {
+            assert!(chord_problem(bad).is_some(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn every_default_chord_is_valid() {
+        for d in DEFAULT_BINDINGS {
+            assert_eq!(chord_problem(d.keys), None, "{}", d.keys);
+        }
+    }
+
+    #[test]
+    fn keys_are_readable() {
+        assert_eq!(display_keys("ctrl-shift-e"), "Ctrl+Shift+E");
+        assert_eq!(display_keys("f5"), "F5");
+        assert_eq!(display_keys("ctrl-pageup"), "Ctrl+PageUp");
+        assert_eq!(display_keys("escape"), "Escape");
+    }
+}

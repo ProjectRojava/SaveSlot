@@ -1,0 +1,205 @@
+{
+  "description": {
+    "checks": [],
+    "columns": [
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "id",
+        "nullable": false,
+        "ordinal": 1,
+        "type_name": "bigint",
+        "type_oid": 20
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "i",
+        "nullable": true,
+        "ordinal": 2,
+        "type_name": "integer",
+        "type_oid": 23
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "n",
+        "nullable": true,
+        "ordinal": 3,
+        "type_name": "numeric(20,6)",
+        "type_oid": 1700
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "f",
+        "nullable": true,
+        "ordinal": 4,
+        "type_name": "double precision",
+        "type_oid": 701
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "b",
+        "nullable": true,
+        "ordinal": 5,
+        "type_name": "boolean",
+        "type_oid": 16
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "t",
+        "nullable": true,
+        "ordinal": 6,
+        "type_name": "text",
+        "type_oid": 25
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "ba",
+        "nullable": true,
+        "ordinal": 7,
+        "type_name": "bytea",
+        "type_oid": 17
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "ts",
+        "nullable": true,
+        "ordinal": 8,
+        "type_name": "timestamp with time zone",
+        "type_oid": 1184
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "iv",
+        "nullable": true,
+        "ordinal": 9,
+        "type_name": "interval",
+        "type_oid": 1186
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "j",
+        "nullable": true,
+        "ordinal": 10,
+        "type_name": "jsonb",
+        "type_oid": 3802
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "u",
+        "nullable": true,
+        "ordinal": 11,
+        "type_name": "uuid",
+        "type_oid": 2950
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "ia",
+        "nullable": true,
+        "ordinal": 12,
+        "type_name": "integer[]",
+        "type_oid": 1007
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "ip",
+        "nullable": true,
+        "ordinal": 13,
+        "type_name": "inet",
+        "type_oid": 869
+      }
+    ],
+    "comment": null,
+    "foreign_keys": [],
+    "indexes": [
+      {
+        "columns": [
+          "id ASC"
+        ],
+        "definition": "CREATE UNIQUE INDEX types_demo_pkey ON public.types_demo USING btree (id ASC)",
+        "include": [],
+        "is_constraint": true,
+        "method": "prefix",
+        "name": "types_demo_pkey",
+        "predicate": null,
+        "primary": true,
+        "size_bytes": null,
+        "unique": true
+      }
+    ],
+    "kind": "Table",
+    "object": {
+      "database": "db",
+      "name": "types_demo",
+      "schema": "public"
+    },
+    "partition": null,
+    "partition_of": null,
+    "primary_key": {
+      "columns": [
+        "id"
+      ],
+      "definition": "PRIMARY KEY (id ASC)",
+      "name": "types_demo_pkey"
+    },
+    "referenced_by": [],
+    "row_identity": {
+      "PrimaryKey": [
+        "id"
+      ]
+    },
+    "unique_keys": [],
+    "view_definition": null
+  },
+  "server_major": "26"
+}

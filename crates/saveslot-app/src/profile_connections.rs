@@ -1,0 +1,563 @@
+//! `ProfileConnections`: owns the metadata sessions of one profile (one per database, opened
+//! lazily, capped and LRU-evicted) and the shared [`SchemaCache`].
+
+use std::collections::HashMap;
+
+use gpui_kit::{AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
+use saveslot_core::{
+    ConnectionProfile, CoreError, Load, PoolEntry, SchemaCache, Secret, pick_eviction,
+};
+use saveslot_pg::{SessionHandle, SessionState};
+
+use crate::connect::describe_failure;
+use crate::state::AppState;
+
+pub enum ProfileEvent {
+    ConnectionLost,
+    Reconnected,
+    /// A notice for the user (e.g. the session cap was reached).
+    Notice(SharedString),
+}
+
+impl EventEmitter<ProfileEvent> for ProfileConnections {}
+
+/// What a session is used for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionKind {
+    /// Schema browsing (one per database).
+    Metadata,
+    /// A console or data tab; may be shared by several consoles.
+    Console,
+}
+
+/// A session as the Services window shows it.
+pub struct SessionRow {
+    pub kind: SessionKind,
+    pub database: String,
+    pub handle: SessionHandle,
+    /// Tab ids using this session (owner first). Empty for metadata sessions.
+    pub consoles: Vec<u64>,
+}
+
+struct PooledSession {
+    handle: SessionHandle,
+    last_used: u64,
+}
+
+pub struct ProfileConnections {
+    pub profile: ConnectionProfile,
+    password: Option<Secret>,
+    /// The session opened at connect time (the profile's default database).
+    pub session: SessionHandle,
+    sessions: HashMap<String, PooledSession>,
+    /// Dedicated per-tab sessions for table data, so a slow page fetch never blocks the tree.
+    data_sessions: HashMap<u64, SessionHandle>,
+    /// Console tab → the console whose session it shares (a shared transaction).
+    attachments: HashMap<u64, u64>,
+    tick: u64,
+    pub max_sessions: usize,
+    pub cache: SchemaCache,
+    pub lost: bool,
+    pub reconnecting: bool,
+    pub reconnect_error: Option<SharedString>,
+    watch_task: Option<Task<()>>,
+    reconnect_task: Option<Task<()>>,
+    load_tasks: Vec<Task<()>>,
+}
+
+impl ProfileConnections {
+    pub fn new(
+        profile: ConnectionProfile,
+        password: Option<Secret>,
+        session: SessionHandle,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let primary = session.info().current_database.clone();
+        let mut sessions = HashMap::new();
+        sessions.insert(
+            primary,
+            PooledSession {
+                handle: session.clone(),
+                last_used: 0,
+            },
+        );
+        let mut this = Self {
+            profile,
+            password,
+            session,
+            sessions,
+            data_sessions: HashMap::new(),
+            attachments: HashMap::new(),
+            tick: 0,
+            max_sessions: cx
+                .global::<AppState>()
+                .settings
+                .user
+                .connections
+                .max_sessions,
+            cache: SchemaCache::default(),
+            lost: false,
+            reconnecting: false,
+            reconnect_error: None,
+            watch_task: None,
+            reconnect_task: None,
+            load_tasks: Vec::new(),
+        };
+        this.watch(cx);
+        this
+    }
+
+    pub fn primary_database(&self) -> String {
+        self.session.info().current_database.clone()
+    }
+
+    /// Number of open metadata sessions (shown in the status bar).
+    pub fn session_count(&self) -> usize {
+        if self.lost {
+            0
+        } else {
+            self.sessions.len() + self.data_sessions.len()
+        }
+    }
+
+    #[cfg(test)]
+    pub fn session_databases(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.sessions.keys().cloned().collect();
+        v.sort();
+        v
+    }
+
+    pub fn busy(&self) -> bool {
+        self.sessions
+            .values()
+            .any(|s| s.handle.state() == SessionState::Busy)
+            || self
+                .data_sessions
+                .values()
+                .any(|s| s.state() == SessionState::Busy)
+    }
+
+    /// Profile (pointing at `db`) and password for opening an extra session.
+    pub fn connection_params(&self, db: &str) -> (ConnectionProfile, Option<Secret>) {
+        let mut p = self.profile.clone();
+        p.database = db.to_owned();
+        (p, self.password.clone())
+    }
+
+    pub fn register_data_session(&mut self, tab: u64, s: SessionHandle, cx: &mut Context<Self>) {
+        self.data_sessions.insert(tab, s);
+        cx.notify();
+    }
+
+    /// A console's session closes with it, unless other consoles share it: then the first of them
+    /// takes it over (the connection and any open transaction live on).
+    pub fn close_data_session(&mut self, tab: u64, cx: &mut Context<Self>) {
+        if self.attachments.remove(&tab).is_some() {
+            cx.notify();
+            return;
+        }
+        let Some(s) = self.data_sessions.remove(&tab) else {
+            return;
+        };
+        let mut sharers: Vec<u64> = self
+            .attachments
+            .iter()
+            .filter(|(_, owner)| **owner == tab)
+            .map(|(t, _)| *t)
+            .collect();
+        sharers.sort_unstable();
+        if let Some((&heir, rest)) = sharers.split_first() {
+            self.attachments.remove(&heir);
+            for t in rest {
+                self.attachments.insert(*t, heir);
+            }
+            self.data_sessions.insert(heir, s);
+        } else {
+            s.close();
+        }
+        cx.notify();
+    }
+
+    /// Does `tab` run on a session that another console uses too?
+    pub fn shares_session(&self, tab: u64) -> bool {
+        self.attachments.contains_key(&tab) || self.attachments.values().any(|o| *o == tab)
+    }
+
+    /// Make console `tab` use the session of console `owner`. `None` when `owner` has no session.
+    pub fn attach(
+        &mut self,
+        tab: u64,
+        owner: u64,
+        cx: &mut Context<Self>,
+    ) -> Option<SessionHandle> {
+        let owner = self.attachments.get(&owner).copied().unwrap_or(owner);
+        if owner == tab {
+            return None;
+        }
+        let s = self.data_sessions.get(&owner)?.clone();
+        self.attachments.insert(tab, owner);
+        cx.notify();
+        Some(s)
+    }
+
+    /// One row per session, for the Services window.
+    pub fn session_rows(&self) -> Vec<SessionRow> {
+        let mut rows: Vec<SessionRow> = self
+            .sessions
+            .iter()
+            .map(|(db, p)| SessionRow {
+                kind: SessionKind::Metadata,
+                database: db.clone(),
+                handle: p.handle.clone(),
+                consoles: vec![],
+            })
+            .collect();
+        rows.sort_by(|a, b| a.database.cmp(&b.database));
+        let mut owners: Vec<u64> = self.data_sessions.keys().copied().collect();
+        owners.sort_unstable();
+        for owner in owners {
+            let mut consoles = vec![owner];
+            let mut shared: Vec<u64> = self
+                .attachments
+                .iter()
+                .filter(|(_, o)| **o == owner)
+                .map(|(t, _)| *t)
+                .collect();
+            shared.sort_unstable();
+            consoles.extend(shared);
+            let handle = self.data_sessions[&owner].clone();
+            rows.push(SessionRow {
+                kind: SessionKind::Console,
+                database: handle.info().current_database.clone(),
+                handle,
+                consoles,
+            });
+        }
+        rows
+    }
+
+    // ---- liveness --------------------------------------------------------------------------
+
+    /// Watch the primary session's liveness; emits `ConnectionLost` when the connection ends.
+    fn watch(&mut self, cx: &mut Context<Self>) {
+        let mut rx = self.session.watch_state();
+        self.watch_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                if *rx.borrow_and_update() == SessionState::Broken {
+                    break;
+                }
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+            this.update(cx, |this, cx| {
+                this.lost = true;
+                cx.emit(ProfileEvent::ConnectionLost);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Re-run the bootstrap (connect + init) for this profile.
+    pub fn reconnect(&mut self, cx: &mut Context<Self>) {
+        if self.reconnecting {
+            return;
+        }
+        self.reconnecting = true;
+        self.reconnect_error = None;
+        let rt = cx.global::<AppState>().runtime.clone();
+        let (profile, password) = (self.profile.clone(), self.password.clone());
+        self.reconnect_task = Some(cx.spawn(async move |this, cx| {
+            let res = SessionHandle::connect(&rt, &profile, password).await;
+            this.update(cx, |this, cx| {
+                this.reconnecting = false;
+                match res {
+                    Ok(s) => {
+                        for p in this.sessions.values() {
+                            p.handle.close();
+                        }
+                        this.sessions.clear();
+                        this.sessions.insert(
+                            s.info().current_database.clone(),
+                            PooledSession {
+                                handle: s.clone(),
+                                last_used: 0,
+                            },
+                        );
+                        this.session = s;
+                        this.lost = false;
+                        this.cache.mark_all_stale();
+                        this.watch(cx);
+                        cx.emit(ProfileEvent::Reconnected);
+                    }
+                    Err(e) => {
+                        let (title, hint, _) = describe_failure(&e, this.profile.expected_flavor);
+                        this.reconnect_error = Some(format!("{title}. {hint}").into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    pub fn close(&mut self) {
+        for p in self.sessions.values() {
+            p.handle.close();
+        }
+        for s in self.data_sessions.values() {
+            s.close();
+        }
+        self.session.close();
+    }
+
+    // ---- per-database sessions ---------------------------------------------------------------
+
+    /// An existing live session for `db`, marking it recently used.
+    fn existing_session(&mut self, db: &str) -> Option<SessionHandle> {
+        self.tick += 1;
+        let tick = self.tick;
+        let broken = self
+            .sessions
+            .get(db)
+            .is_some_and(|p| p.handle.state() == SessionState::Broken);
+        if broken && db != self.primary_database() {
+            self.sessions.remove(db);
+        }
+        let p = self.sessions.get_mut(db)?;
+        p.last_used = tick;
+        Some(p.handle.clone())
+    }
+
+    /// Make room for a new session: close the least-recently-used idle one at the cap.
+    fn make_room(&mut self, for_db: &str) -> Result<(), String> {
+        let entries: Vec<PoolEntry> = self
+            .sessions
+            .iter()
+            .map(|(db, p)| PoolEntry {
+                database: db.clone(),
+                last_used: p.last_used,
+                busy: p.handle.state() == SessionState::Busy,
+            })
+            .collect();
+        match pick_eviction(&entries, self.max_sessions, for_db) {
+            Ok(None) => Ok(()),
+            Ok(Some(victim)) => {
+                if let Some(p) = self.sessions.remove(&victim) {
+                    p.handle.close();
+                }
+                Ok(())
+            }
+            Err(()) => Err(format!(
+                "Session limit reached ({}): close a database or wait for running queries to finish.",
+                self.max_sessions
+            )),
+        }
+    }
+
+    /// Open (or reuse) the metadata session for `db`.
+    async fn session_for(
+        this: &WeakEntity<Self>,
+        cx: &mut AsyncApp,
+        db: &str,
+    ) -> Result<SessionHandle, CoreError> {
+        let step = this.update(cx, |t, cx| {
+            if let Some(s) = t.existing_session(db) {
+                return Ok(Ok(s));
+            }
+            match t.make_room(db) {
+                Ok(()) => {
+                    let mut p = t.profile.clone();
+                    p.database = db.to_owned();
+                    let rt = cx.global::<AppState>().runtime.clone();
+                    Ok(Err((p, t.password.clone(), rt)))
+                }
+                Err(msg) => {
+                    cx.emit(ProfileEvent::Notice(msg.clone().into()));
+                    Err(CoreError::Invalid(msg))
+                }
+            }
+        });
+        let (profile, password, rt) = match step {
+            Ok(Ok(Ok(s))) => return Ok(s),
+            Ok(Ok(Err(args))) => args,
+            Ok(Err(e)) => return Err(e),
+            Err(_) => return Err(CoreError::Cancelled),
+        };
+        let handle = SessionHandle::connect(&rt, &profile, password).await?;
+        this.update(cx, |t, cx| {
+            t.tick += 1;
+            let tick = t.tick;
+            t.sessions.insert(
+                db.to_owned(),
+                PooledSession {
+                    handle: handle.clone(),
+                    last_used: tick,
+                },
+            );
+            cx.notify();
+        })
+        .ok();
+        Ok(handle)
+    }
+
+    /// Describe a relation on the metadata session of `db`, plus its DDL (a DDL failure does not hide
+    /// the structure).
+    pub async fn describe(
+        this: &WeakEntity<Self>,
+        cx: &mut AsyncApp,
+        db: &str,
+        schema: &str,
+        table: &str,
+    ) -> Result<(saveslot_core::TableDescription, Result<String, CoreError>), CoreError> {
+        let s = Self::session_for(this, cx, db).await?;
+        let d = s.describe_table(db, schema, table).await?;
+        let ddl = s.table_ddl(&d).await;
+        Ok((d, ddl))
+    }
+
+    /// Remember whether the relation is editable, for the sidebar lock badge.
+    pub fn record_row_identity(
+        &mut self,
+        d: &saveslot_core::TableDescription,
+        cx: &mut Context<Self>,
+    ) {
+        let o = &d.object;
+        if self.cache.set_row_identity(
+            &o.database,
+            &o.schema,
+            &o.name,
+            d.row_identity.is_editable(),
+        ) {
+            cx.notify();
+        }
+    }
+
+    // ---- cache loading ---------------------------------------------------------------------
+
+    fn spawn_load<F, Fut>(&mut self, cx: &mut Context<Self>, f: F)
+    where
+        F: FnOnce(WeakEntity<Self>, AsyncApp) -> Fut + 'static,
+        Fut: std::future::Future<Output = ()> + 'static,
+    {
+        self.load_tasks.retain(|t| !t.is_ready());
+        let task = cx.spawn(async move |this, cx| f(this, cx.clone()).await);
+        self.load_tasks.push(task);
+    }
+
+    fn failure_text(e: &CoreError) -> String {
+        match e {
+            CoreError::Db(d) => d.message.clone(),
+            other => {
+                let (title, hint, details) = describe_failure(other, None);
+                if details.is_empty() {
+                    format!("{title}. {hint}")
+                } else {
+                    format!("{title}: {details}")
+                }
+            }
+        }
+    }
+
+    /// Load the database list (no-op unless unloaded/stale or `force`).
+    pub fn load_databases(&mut self, force: bool, cx: &mut Context<Self>) {
+        if self.cache.databases.is_loading()
+            || !(force
+                || self.cache.databases.needs_load()
+                || matches!(self.cache.databases, Load::Unloaded))
+        {
+            return;
+        }
+        self.cache.databases = Load::Loading;
+        let primary = self.primary_database();
+        self.spawn_load(cx, move |this, mut cx| async move {
+            let res = match Self::session_for(&this, &mut cx, &primary).await {
+                Ok(s) => s.list_databases().await,
+                Err(e) => Err(e),
+            };
+            this.update(&mut cx, |t, cx| {
+                t.cache.databases = match res {
+                    Ok(v) => Load::loaded(v),
+                    Err(e) => Load::Failed(Self::failure_text(&e)),
+                };
+                cx.notify();
+            })
+            .ok();
+        });
+        cx.notify();
+    }
+
+    pub fn load_schemas(&mut self, db: &str, force: bool, cx: &mut Context<Self>) {
+        let l = &self.cache.db(db).schemas;
+        if l.is_loading() || !(force || l.needs_load() || matches!(l, Load::Unloaded)) {
+            return;
+        }
+        self.cache.db(db).schemas = Load::Loading;
+        let db = db.to_owned();
+        self.spawn_load(cx, move |this, mut cx| async move {
+            let res = match Self::session_for(&this, &mut cx, &db).await {
+                Ok(s) => s.list_schemas().await,
+                Err(e) => Err(e),
+            };
+            this.update(&mut cx, |t, cx| {
+                t.cache.db(&db).schemas = match res {
+                    Ok(v) => Load::loaded(v),
+                    Err(e) => Load::Failed(Self::failure_text(&e)),
+                };
+                cx.notify();
+            })
+            .ok();
+        });
+        cx.notify();
+    }
+
+    pub fn load_relations(&mut self, db: &str, schema: &str, force: bool, cx: &mut Context<Self>) {
+        let cur = self.cache.db(db).relations.get(schema);
+        let proceed = match cur {
+            None => true,
+            Some(l) => !l.is_loading() && (force || l.needs_load() || matches!(l, Load::Unloaded)),
+        };
+        if !proceed {
+            return;
+        }
+        self.cache
+            .db(db)
+            .relations
+            .insert(schema.to_owned(), Load::Loading);
+        let (db, schema) = (db.to_owned(), schema.to_owned());
+        self.spawn_load(cx, move |this, mut cx| async move {
+            let started = std::time::Instant::now();
+            let res = match Self::session_for(&this, &mut cx, &db).await {
+                Ok(s) => s.list_relations(&schema).await,
+                Err(e) => Err(e),
+            };
+            crate::perf::since("tree_load", started);
+            this.update(&mut cx, |t, cx| {
+                t.cache.db(&db).relations.insert(
+                    schema,
+                    match res {
+                        Ok(v) => Load::loaded(v),
+                        Err(e) => Load::Failed(Self::failure_text(&e)),
+                    },
+                );
+                cx.notify();
+            })
+            .ok();
+        });
+        cx.notify();
+    }
+
+    /// `DdlExecuted { database }` (emitted by `QueryTab` in Phase 4): everything there may be stale.
+    pub fn ddl_executed(&mut self, db: &str, cx: &mut Context<Self>) {
+        self.cache.mark_database_stale(db);
+        cx.notify();
+    }
+
+    /// `RowsChanged { table }` (Phase 6): only the row estimate is affected.
+    pub fn rows_changed(&mut self, db: &str, schema: &str, cx: &mut Context<Self>) {
+        self.cache.mark_estimate_stale(db, schema);
+        cx.notify();
+    }
+}

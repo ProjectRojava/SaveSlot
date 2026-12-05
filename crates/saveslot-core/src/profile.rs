@@ -1,0 +1,837 @@
+//! Connection profiles: model, validation and `postgres://` URL parse/format.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use serde::{Deserialize, Serialize};
+use url::Url;
+use uuid::Uuid;
+
+use crate::error::CoreError;
+use crate::model::ServerFlavor;
+use crate::session_options::SessionOptions;
+
+pub const DEFAULT_PG_PORT: u16 = 5432;
+/// Port hint shown for CockroachDB.
+pub const DEFAULT_CRDB_PORT: u16 = 26257;
+
+/// Environment colour tag.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "rgb", rename_all = "lowercase")]
+pub enum EnvTag {
+    #[default]
+    None,
+    Dev,
+    Staging,
+    Prod,
+    Custom([u8; 3]),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AuthMethod {
+    /// Password (kept in the keychain).
+    #[default]
+    Password,
+    /// Client certificate (CockroachDB `--certs-dir` style).
+    Cert,
+    None,
+}
+
+/// How the connection reaches the server. Only the proxy's address and user name are saved; its
+/// password lives in the keychain, like the database password.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Transport {
+    #[default]
+    Direct,
+    Socks5 {
+        host: String,
+        port: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user: Option<String>,
+    },
+    HttpConnect {
+        host: String,
+        port: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user: Option<String>,
+    },
+}
+
+impl Transport {
+    pub fn is_default(&self) -> bool {
+        *self == Transport::Direct
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Transport::Direct => "Direct",
+            Transport::Socks5 { .. } => "SOCKS5 proxy",
+            Transport::HttpConnect { .. } => "HTTP proxy (CONNECT)",
+        }
+    }
+}
+
+/// Where the password comes from when `auth` is `Password`. Only the *reference* is saved (an
+/// environment variable name, a command line); the secret itself never is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum AuthSource {
+    /// The OS keychain, or the session when there is none (the default).
+    #[default]
+    Keychain,
+    /// Ask at every connect; nothing is remembered.
+    AskEveryTime,
+    /// Ask once; remembered in memory until SaveSlot quits.
+    RememberUntilRestart,
+    /// `~/.pgpass` (`PGPASSFILE`): the first line matching host, port, database and user.
+    PgPass,
+    /// The value of an environment variable.
+    EnvVar { name: String },
+    /// The first line of a command's output (for example `op read op://vault/db/password`).
+    /// Run without a shell; 10 s limit; the output is never logged or saved.
+    Command { program: String, args: Vec<String> },
+}
+
+impl AuthSource {
+    pub fn is_default(&self) -> bool {
+        *self == AuthSource::Keychain
+    }
+
+    /// True for sources SaveSlot resolves itself (no prompt, no keychain).
+    pub fn is_external(&self) -> bool {
+        matches!(
+            self,
+            AuthSource::PgPass | AuthSource::EnvVar { .. } | AuthSource::Command { .. }
+        )
+    }
+
+    /// Short name for lists and the form.
+    pub fn label(&self) -> &'static str {
+        match self {
+            AuthSource::Keychain => "Keychain",
+            AuthSource::AskEveryTime => "Ask every time",
+            AuthSource::RememberUntilRestart => "Ask once per run",
+            AuthSource::PgPass => "~/.pgpass",
+            AuthSource::EnvVar { .. } => "Environment variable",
+            AuthSource::Command { .. } => "Command",
+        }
+    }
+}
+
+/// Split a command line into program and arguments: whitespace separated, with `'…'` and `"…"`
+/// quoting and `\` escapes inside double quotes. No shell is involved, so `$VAR`, pipes and `*` are
+/// literal text.
+pub fn split_command_line(line: &str) -> Result<Vec<String>, String> {
+    let (mut out, mut cur, mut started) = (Vec::new(), String::new(), false);
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                started = true;
+                loop {
+                    match chars.next() {
+                        Some('\'') => break,
+                        Some(c) => cur.push(c),
+                        None => return Err("a single quote is not closed".into()),
+                    }
+                }
+            }
+            '"' => {
+                started = true;
+                loop {
+                    match chars.next() {
+                        Some('"') => break,
+                        Some('\\') => match chars.next() {
+                            Some(c @ ('"' | '\\')) => cur.push(c),
+                            Some(c) => {
+                                cur.push('\\');
+                                cur.push(c);
+                            }
+                            None => return Err("a double quote is not closed".into()),
+                        },
+                        Some(c) => cur.push(c),
+                        None => return Err("a double quote is not closed".into()),
+                    }
+                }
+            }
+            c if c.is_whitespace() => {
+                if started {
+                    out.push(std::mem::take(&mut cur));
+                    started = false;
+                }
+            }
+            c => {
+                started = true;
+                cur.push(c);
+            }
+        }
+    }
+    if started {
+        out.push(cur);
+    }
+    Ok(out)
+}
+
+/// The inverse for display and editing: quote anything that needs it.
+pub fn join_command_line(parts: &[String]) -> String {
+    parts
+        .iter()
+        .map(|p| {
+            if !p.is_empty() && !p.contains(|c: char| c.is_whitespace() || c == '"' || c == '\'') {
+                p.clone()
+            } else {
+                format!("\"{}\"", p.replace('\\', "\\\\").replace('"', "\\\""))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TlsMode {
+    Disable,
+    #[default]
+    Prefer,
+    Require,
+    VerifyCa,
+    VerifyFull,
+}
+
+impl TlsMode {
+    pub const ALL: [TlsMode; 5] = [
+        TlsMode::Disable,
+        TlsMode::Prefer,
+        TlsMode::Require,
+        TlsMode::VerifyCa,
+        TlsMode::VerifyFull,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TlsMode::Disable => "disable",
+            TlsMode::Prefer => "prefer",
+            TlsMode::Require => "require",
+            TlsMode::VerifyCa => "verify-ca",
+            TlsMode::VerifyFull => "verify-full",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "disable" => TlsMode::Disable,
+            // libpq's "allow" is closest to prefer for our purposes.
+            "prefer" | "allow" => TlsMode::Prefer,
+            "require" => TlsMode::Require,
+            "verify-ca" => TlsMode::VerifyCa,
+            "verify-full" => TlsMode::VerifyFull,
+            _ => return None,
+        })
+    }
+
+    pub fn verifies(self) -> bool {
+        matches!(self, TlsMode::VerifyCa | TlsMode::VerifyFull)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TlsConfig {
+    pub mode: TlsMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_cert: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_key: Option<PathBuf>,
+}
+
+/// Keys in `ConnectionProfile::options` that SaveSlot itself sets for one connection attempt from the
+/// user's settings. They are never persisted and are not sent to the server as connection options.
+pub const OPT_TIMEZONE: &str = "saveslot.timezone";
+pub const OPT_STATEMENT_TIMEOUT_MS: &str = "saveslot.statement_timeout_ms";
+
+/// A saved connection. Secrets are never stored here (they live in the OS keychain).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionProfile {
+    pub id: Uuid,
+    pub name: String,
+    /// Which driver opens it. PostgreSQL also covers CockroachDB (detected on connect).
+    #[serde(default, skip_serializing_if = "is_postgres")]
+    pub engine: crate::EngineKind,
+    /// SQLite only: the file and how to open it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sqlite: Option<SqliteSettings>,
+    #[serde(default)]
+    pub color: EnvTag,
+    /// Folder path like `Prod/EU`; `None` is the root of the connection list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    pub host: String,
+    pub port: u16,
+    pub database: String,
+    pub user: String,
+    #[serde(default)]
+    pub auth: AuthMethod,
+    /// Direct, or through a proxy.
+    #[serde(default, skip_serializing_if = "Transport::is_default")]
+    pub transport: Transport,
+    /// The proxy password for this connection attempt. Never saved (it lives in the keychain) and
+    /// printed as `Secret(<redacted>)`.
+    #[serde(skip)]
+    pub proxy_password: Option<crate::Secret>,
+    /// Timeouts, extra `SET`s, startup script and keep-alive for this profile's sessions.
+    #[serde(default, skip_serializing_if = "SessionOptions::is_default")]
+    pub session: SessionOptions,
+    /// Where the password comes from (`auth = "password"` only).
+    #[serde(default, skip_serializing_if = "AuthSource::is_default")]
+    pub auth_source: AuthSource,
+    #[serde(default)]
+    pub tls: TlsConfig,
+    #[serde(default)]
+    pub read_only: bool,
+    /// Seconds.
+    #[serde(default = "default_timeout")]
+    pub connect_timeout: u64,
+    /// Extra connection parameters, e.g. `options = "--cluster=foo"` for CRDB Serverless routing.
+    #[serde(default)]
+    pub options: BTreeMap<String, String>,
+    /// Informational only.
+    #[serde(default)]
+    pub expected_flavor: Option<ServerFlavor>,
+}
+
+fn is_postgres(e: &crate::EngineKind) -> bool {
+    *e == crate::EngineKind::Postgres
+}
+
+/// How a SQLite file is opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SqliteOpenMode {
+    /// The file must exist.
+    #[default]
+    ReadWrite,
+    /// Opened with `SQLITE_OPEN_READONLY`: every write fails in SQLite itself.
+    ReadOnly,
+    /// Created when missing.
+    Create,
+}
+
+/// `PRAGMA journal_mode` set on open; `Default` leaves the file's mode alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JournalMode {
+    #[default]
+    Default,
+    Wal,
+    Delete,
+    Truncate,
+    Persist,
+    Memory,
+}
+
+impl JournalMode {
+    pub fn pragma_value(self) -> Option<&'static str> {
+        Some(match self {
+            JournalMode::Default => return None,
+            JournalMode::Wal => "WAL",
+            JournalMode::Delete => "DELETE",
+            JournalMode::Truncate => "TRUNCATE",
+            JournalMode::Persist => "PERSIST",
+            JournalMode::Memory => "MEMORY",
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SqliteSettings {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub open_mode: SqliteOpenMode,
+    #[serde(default)]
+    pub journal_mode: JournalMode,
+    /// `PRAGMA foreign_keys` (SQLite's own default is off; SaveSlot turns it on).
+    #[serde(default = "yes")]
+    pub foreign_keys: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl SqliteSettings {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            open_mode: SqliteOpenMode::ReadWrite,
+            journal_mode: JournalMode::Default,
+            foreign_keys: true,
+        }
+    }
+}
+
+fn default_timeout() -> u64 {
+    10
+}
+
+/// Query parameters that carry secrets (`sslpassword`, `passfile`, tokens, …): dropped, never stored.
+fn is_secret_key(k: &str) -> bool {
+    let k = k.to_ascii_lowercase();
+    [
+        "password", "passfile", "secret", "token", "apikey", "api_key",
+    ]
+    .iter()
+    .any(|s| k.contains(s))
+}
+
+impl ConnectionProfile {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            engine: crate::EngineKind::Postgres,
+            sqlite: None,
+            color: EnvTag::None,
+            folder: None,
+            host: "localhost".into(),
+            port: DEFAULT_PG_PORT,
+            database: "postgres".into(),
+            user: "postgres".into(),
+            auth: AuthMethod::Password,
+            auth_source: AuthSource::Keychain,
+            session: SessionOptions::default(),
+            transport: Transport::Direct,
+            proxy_password: None,
+            tls: TlsConfig::default(),
+            read_only: false,
+            connect_timeout: default_timeout(),
+            options: BTreeMap::new(),
+            expected_flavor: None,
+        }
+    }
+
+    pub fn connect_timeout(&self) -> Duration {
+        Duration::from_secs(self.connect_timeout.max(1))
+    }
+
+    /// A profile for a SQLite file.
+    pub fn sqlite(name: impl Into<String>, settings: SqliteSettings) -> Self {
+        let mut p = Self::new(name);
+        p.engine = crate::EngineKind::Sqlite;
+        p.read_only = settings.open_mode == SqliteOpenMode::ReadOnly;
+        p.sqlite = Some(settings);
+        p.database = "main".into();
+        // A file has no login; the password and TLS fields do not apply.
+        p.auth = AuthMethod::None;
+        p
+    }
+
+    /// `user@host:port/db`, or the file path for SQLite.
+    pub fn summary(&self) -> String {
+        if let Some(s) = self.sqlite.as_ref().filter(|_| !self.engine.is_networked()) {
+            return s.path.display().to_string();
+        }
+        format!(
+            "{}@{}:{}/{}",
+            self.user, self.host, self.port, self.database
+        )
+    }
+
+    pub fn is_local(&self) -> bool {
+        matches!(self.host.as_str(), "localhost" | "127.0.0.1" | "::1")
+    }
+
+    fn validate_file(&self) -> Result<(), CoreError> {
+        let bad = |m: String| Err(CoreError::Invalid(m));
+        let Some(s) = &self.sqlite else {
+            return bad(format!(
+                "{} needs a database file",
+                self.engine.display_name()
+            ));
+        };
+        if s.path.as_os_str().is_empty() {
+            return bad("choose a database file".into());
+        }
+        if s.open_mode != SqliteOpenMode::Create && !s.path.is_file() {
+            return bad(format!("database file not found: {}", s.path.display()));
+        }
+        if self.read_only && s.open_mode == SqliteOpenMode::Create {
+            return bad("a read-only connection cannot create the file".into());
+        }
+        Ok(())
+    }
+
+    /// Validate the profile. Checks that files exist when TLS needs them.
+    pub fn validate(&self) -> Result<(), CoreError> {
+        let bad = |m: &str| Err(CoreError::Invalid(m.to_owned()));
+        if self.name.trim().is_empty() {
+            return bad("name must not be empty");
+        }
+        if !self.engine.is_networked() {
+            return self.validate_file();
+        }
+        if self.host.trim().is_empty() {
+            return bad("host must not be empty");
+        }
+        if self.user.trim().is_empty() {
+            return bad("user must not be empty");
+        }
+        if self.port == 0 {
+            return bad("port must be between 1 and 65535");
+        }
+        self.session.validate()?;
+        match &self.transport {
+            Transport::Socks5 { host, port, .. } | Transport::HttpConnect { host, port, .. }
+                if host.trim().is_empty() || *port == 0 =>
+            {
+                return bad("the proxy needs a host and a port");
+            }
+            _ => {}
+        }
+        match &self.auth_source {
+            AuthSource::EnvVar { name }
+                if name.is_empty()
+                    || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+            {
+                return bad("the environment variable name may only contain letters, digits and _");
+            }
+            AuthSource::Command { program, .. } if program.trim().is_empty() => {
+                return bad("the password command must name a program");
+            }
+            _ => {}
+        }
+        for (label, path) in [
+            ("CA file", &self.tls.ca_path),
+            ("client certificate", &self.tls.client_cert),
+            ("client key", &self.tls.client_key),
+        ] {
+            if let Some(p) = path
+                && self.tls.mode != TlsMode::Disable
+                && !p.is_file()
+            {
+                return Err(CoreError::Invalid(format!(
+                    "{label} not found: {}",
+                    p.display()
+                )));
+            }
+        }
+        if self.tls.client_cert.is_some() != self.tls.client_key.is_some() {
+            return bad("client certificate and client key must be set together");
+        }
+        if self.auth == AuthMethod::Cert
+            && (self.tls.client_cert.is_none() || self.tls.mode == TlsMode::Disable)
+        {
+            return bad("certificate authentication needs TLS and a client certificate + key");
+        }
+        Ok(())
+    }
+
+    /// Parse a `postgres://` / `postgresql://` URL. The password (if any) is returned separately
+    /// so the caller can put it in the keychain, never in the profile.
+    pub fn from_url(url: &str) -> Result<(Self, Option<String>), CoreError> {
+        let u =
+            Url::parse(url.trim()).map_err(|e| CoreError::Invalid(format!("invalid URL: {e}")))?;
+        if !matches!(u.scheme(), "postgres" | "postgresql" | "cockroachdb") {
+            return Err(CoreError::Invalid(
+                "URL must start with postgres:// or postgresql://".into(),
+            ));
+        }
+        let dec = |s: &str| percent_decode_str(s).decode_utf8_lossy().into_owned();
+        let host = u
+            .host_str()
+            .map(|h| h.trim_matches(['[', ']']).to_owned())
+            .unwrap_or_default();
+        let mut p = ConnectionProfile::new(host.clone());
+        p.host = if host.is_empty() {
+            "localhost".into()
+        } else {
+            host
+        };
+        p.port = u.port().unwrap_or(DEFAULT_PG_PORT);
+        let path = dec(u.path().trim_start_matches('/'));
+        if !path.is_empty() {
+            p.database = path;
+        }
+        if !u.username().is_empty() {
+            p.user = dec(u.username());
+        }
+        let mut password = u.password().map(dec);
+        // libpq default is `prefer`.
+        p.tls.mode = TlsMode::Prefer;
+        for (k, v) in u.query_pairs() {
+            let v = v.into_owned();
+            match k.as_ref() {
+                "sslmode" => {
+                    p.tls.mode = TlsMode::parse(&v)
+                        .ok_or_else(|| CoreError::Invalid(format!("unsupported sslmode `{v}`")))?
+                }
+                "sslrootcert" => p.tls.ca_path = Some(PathBuf::from(v)),
+                "sslcert" => p.tls.client_cert = Some(PathBuf::from(v)),
+                "sslkey" => p.tls.client_key = Some(PathBuf::from(v)),
+                "connect_timeout" => {
+                    if let Ok(n) = v.parse() {
+                        p.connect_timeout = n;
+                    }
+                }
+                // libpq also accepts the password as a query parameter. It must never end up in
+                // `options`, which is saved to `connections.toml`.
+                "password" => {
+                    if password.is_none() && !v.is_empty() {
+                        password = Some(v);
+                    }
+                }
+                other if is_secret_key(other) => {}
+                _ => {
+                    p.options.insert(k.into_owned(), v);
+                }
+            }
+        }
+        p.auth = if password.is_some() {
+            AuthMethod::Password
+        } else {
+            AuthMethod::None
+        };
+        if p.tls.client_cert.is_some() && password.is_none() {
+            p.auth = AuthMethod::Cert;
+        }
+        if p.port == DEFAULT_CRDB_PORT {
+            p.expected_flavor = Some(ServerFlavor::Cockroach);
+        }
+        Ok((p, password))
+    }
+
+    /// Format as a URL. Never includes a password.
+    pub fn to_url(&self) -> String {
+        const KEEP: &AsciiSet = &NON_ALPHANUMERIC
+            .remove(b'-')
+            .remove(b'_')
+            .remove(b'.')
+            .remove(b'~');
+        let enc = |s: &str| utf8_percent_encode(s, KEEP).to_string();
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        let mut q: Vec<(String, String)> = vec![("sslmode".into(), self.tls.mode.as_str().into())];
+        let path = |p: &Option<PathBuf>| p.as_ref().map(|p| p.to_string_lossy().into_owned());
+        if let Some(v) = path(&self.tls.ca_path) {
+            q.push(("sslrootcert".into(), v));
+        }
+        if let Some(v) = path(&self.tls.client_cert) {
+            q.push(("sslcert".into(), v));
+        }
+        if let Some(v) = path(&self.tls.client_key) {
+            q.push(("sslkey".into(), v));
+        }
+        for (k, v) in &self.options {
+            q.push((k.clone(), v.clone()));
+        }
+        let query: Vec<String> = q
+            .iter()
+            .map(|(k, v)| format!("{}={}", enc(k), enc(v)))
+            .collect();
+        format!(
+            "postgresql://{}@{}:{}/{}?{}",
+            enc(&self.user),
+            host,
+            self.port,
+            enc(&self.database),
+            query.join("&")
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_crdb_cloud_style_url() {
+        let (p, pw) = ConnectionProfile::from_url(
+            "postgresql://alice:s%40cret@free-tier.gcp-us-central1.cockroachlabs.cloud:26257/defaultdb?sslmode=verify-full&sslrootcert=/path/ca.crt&options=--cluster%3Dmy-cluster-1234",
+        )
+        .unwrap();
+        assert_eq!(p.user, "alice");
+        assert_eq!(pw.as_deref(), Some("s@cret"));
+        assert_eq!(p.host, "free-tier.gcp-us-central1.cockroachlabs.cloud");
+        assert_eq!(p.port, 26257);
+        assert_eq!(p.database, "defaultdb");
+        assert_eq!(p.tls.mode, TlsMode::VerifyFull);
+        assert_eq!(p.tls.ca_path, Some(PathBuf::from("/path/ca.crt")));
+        // `options` passes through unchanged.
+        assert_eq!(
+            p.options.get("options").map(String::as_str),
+            Some("--cluster=my-cluster-1234")
+        );
+        assert_eq!(p.expected_flavor, Some(ServerFlavor::Cockroach));
+    }
+
+    #[test]
+    fn spec_example_url() {
+        let (p, pw) = ConnectionProfile::from_url(
+            "postgresql://user:pw@host:26257/db?sslmode=verify-full&sslrootcert=/path/ca.crt",
+        )
+        .unwrap();
+        assert_eq!(
+            (p.user.as_str(), pw.as_deref(), p.host.as_str(), p.port),
+            ("user", Some("pw"), "host", 26257)
+        );
+        assert_eq!(p.database, "db");
+        assert_eq!(p.tls.mode, TlsMode::VerifyFull);
+    }
+
+    #[test]
+    fn defaults_and_postgres_scheme() {
+        let (p, pw) = ConnectionProfile::from_url("postgres://me@localhost").unwrap();
+        assert_eq!(
+            (p.port, p.database.as_str(), p.tls.mode),
+            (5432, "postgres", TlsMode::Prefer)
+        );
+        assert!(pw.is_none());
+        assert_eq!(p.auth, AuthMethod::None);
+    }
+
+    #[test]
+    fn rejects_bad_urls() {
+        assert!(ConnectionProfile::from_url("mysql://x@y/z").is_err());
+        assert!(ConnectionProfile::from_url("not a url").is_err());
+        assert!(ConnectionProfile::from_url("postgres://x@y/z?sslmode=bogus").is_err());
+    }
+
+    #[test]
+    fn command_lines_split_without_a_shell_and_round_trip() {
+        let v = |s: &str| split_command_line(s).unwrap();
+        assert_eq!(
+            v("op read op://vault/db/password"),
+            ["op", "read", "op://vault/db/password"]
+        );
+        assert_eq!(
+            v(r#"  pass  show "my db"   'it'"'"'s'  "#),
+            ["pass", "show", "my db", "it's"]
+        );
+        assert_eq!(
+            v("echo $HOME | cat *"),
+            ["echo", "$HOME", "|", "cat", "*"],
+            "no shell expansion"
+        );
+        assert_eq!(
+            v(r#"x "a \"quoted\" \\ word""#),
+            ["x", r#"a "quoted" \ word"#]
+        );
+        assert_eq!(v(r#"x """#), ["x", ""], "an empty quoted argument is kept");
+        assert!(v("").is_empty());
+        assert!(split_command_line("x 'open").is_err());
+        assert!(split_command_line("x \"open").is_err());
+        let parts = vec![
+            "op".to_owned(),
+            "a b".into(),
+            "q\"x".into(),
+            "".into(),
+            "C:\\dir".into(),
+        ];
+        assert_eq!(
+            split_command_line(&join_command_line(&parts)).unwrap(),
+            parts
+        );
+    }
+
+    #[test]
+    fn auth_sources_are_validated_and_saved_as_references_only() {
+        let mut p = ConnectionProfile::new("x");
+        p.auth_source = AuthSource::EnvVar {
+            name: "PGPASSWORD; rm".into(),
+        };
+        assert!(p.validate().is_err());
+        p.auth_source = AuthSource::EnvVar {
+            name: "DB_PASSWORD".into(),
+        };
+        assert!(p.validate().is_ok());
+        p.auth_source = AuthSource::Command {
+            program: " ".into(),
+            args: vec![],
+        };
+        assert!(p.validate().is_err());
+        p.auth_source = AuthSource::Command {
+            program: "op".into(),
+            args: vec!["read".into(), "op://v/i/pw".into()],
+        };
+        assert!(p.validate().is_ok());
+        let json = serde_json::to_string(&p).unwrap();
+        let back: ConnectionProfile = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.auth_source, p.auth_source);
+        // Profiles saved before this field existed mean the keychain, and the default is not written.
+        let plain = serde_json::to_value(ConnectionProfile::new("y")).unwrap();
+        assert!(plain.get("auth_source").is_none());
+        let back: ConnectionProfile = serde_json::from_value(plain).unwrap();
+        assert!(back.auth_source.is_default());
+    }
+
+    #[test]
+    fn a_password_in_the_query_string_is_a_password_not_an_option() {
+        let (p, pw) = ConnectionProfile::from_url(
+            "postgresql://u@h/db?password=Hunter2&sslpassword=KeyPass&passfile=/x&options=--cluster%3Dc",
+        )
+        .unwrap();
+        assert_eq!(pw.as_deref(), Some("Hunter2"));
+        assert_eq!(p.auth, AuthMethod::Password);
+        let dump = format!("{p:?} {}", p.to_url());
+        for secret in ["Hunter2", "KeyPass", "passfile"] {
+            assert!(!dump.contains(secret), "{secret} leaked: {dump}");
+        }
+        assert_eq!(p.options.get("options").unwrap(), "--cluster=c");
+        // The userinfo password wins over a query one.
+        let (_, pw) = ConnectionProfile::from_url("postgresql://u:A@h/db?password=B").unwrap();
+        assert_eq!(pw.as_deref(), Some("A"));
+    }
+
+    #[test]
+    fn format_never_contains_password_and_round_trips() {
+        let (p, _) = ConnectionProfile::from_url(
+            "postgresql://al%20ice:pw@h:26257/my%2Fdb?sslmode=verify-ca&sslrootcert=/a%20b/ca.crt&options=--cluster%3Dx",
+        )
+        .unwrap();
+        let url = p.to_url();
+        assert!(!url.contains("pw@") && !url.contains(":pw"));
+        let (q, pw) = ConnectionProfile::from_url(&url).unwrap();
+        assert!(pw.is_none());
+        assert_eq!(
+            (q.user, q.host, q.port, q.database, q.tls, q.options),
+            (p.user, p.host, p.port, p.database, p.tls, p.options)
+        );
+    }
+
+    #[test]
+    fn ipv6_host() {
+        let (p, _) = ConnectionProfile::from_url("postgres://u@[::1]:5433/d").unwrap();
+        assert_eq!((p.host.as_str(), p.port), ("::1", 5433));
+        assert!(p.to_url().contains("[::1]:5433"));
+    }
+
+    #[test]
+    fn validation() {
+        let mut p = ConnectionProfile::new("x");
+        assert!(p.validate().is_ok());
+        p.name = " ".into();
+        assert!(p.validate().is_err());
+        p.name = "x".into();
+        p.port = 0;
+        assert!(p.validate().is_err());
+        p.port = 5432;
+        p.tls.mode = TlsMode::VerifyFull;
+        p.tls.ca_path = Some("/definitely/not/here.crt".into());
+        assert!(
+            p.validate()
+                .unwrap_err()
+                .to_string()
+                .contains("CA file not found")
+        );
+        p.tls.ca_path = None;
+        p.tls.client_cert = Some("/x".into());
+        assert!(p.validate().is_err());
+    }
+}

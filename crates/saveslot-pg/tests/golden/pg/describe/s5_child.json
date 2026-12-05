@@ -1,0 +1,131 @@
+{
+  "description": {
+    "checks": [
+      {
+        "definition": "CHECK ((tag <> ''::text))",
+        "name": "tag_not_empty"
+      }
+    ],
+    "columns": [
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "IdentityByDefault",
+        "hidden": false,
+        "name": "id",
+        "nullable": false,
+        "ordinal": 1,
+        "type_name": "integer",
+        "type_oid": 23
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "parent_id",
+        "nullable": false,
+        "ordinal": 2,
+        "type_name": "integer",
+        "type_oid": 23
+      },
+      {
+        "collation": null,
+        "comment": null,
+        "default": null,
+        "generated": "None",
+        "hidden": false,
+        "name": "tag",
+        "nullable": false,
+        "ordinal": 3,
+        "type_name": "text",
+        "type_oid": 25
+      }
+    ],
+    "comment": null,
+    "foreign_keys": [
+      {
+        "columns": [
+          "parent_id"
+        ],
+        "definition": "FOREIGN KEY (parent_id) REFERENCES s5_parent(id) ON DELETE CASCADE",
+        "name": "s5_child_parent_id_fkey",
+        "on_delete": "CASCADE",
+        "on_update": "NO ACTION",
+        "ref_columns": [
+          "id"
+        ],
+        "ref_schema": "public",
+        "ref_table": "s5_parent",
+        "schema": "public",
+        "table": "s5_child"
+      }
+    ],
+    "indexes": [
+      {
+        "columns": [
+          "parent_id",
+          "tag"
+        ],
+        "definition": "CREATE UNIQUE INDEX s5_child_parent_id_tag_key ON public.s5_child USING btree (parent_id, tag)",
+        "include": [],
+        "is_constraint": true,
+        "method": "btree",
+        "name": "s5_child_parent_id_tag_key",
+        "predicate": null,
+        "primary": false,
+        "size_bytes": null,
+        "unique": true
+      },
+      {
+        "columns": [
+          "id"
+        ],
+        "definition": "CREATE UNIQUE INDEX s5_child_pkey ON public.s5_child USING btree (id)",
+        "include": [],
+        "is_constraint": true,
+        "method": "btree",
+        "name": "s5_child_pkey",
+        "predicate": null,
+        "primary": true,
+        "size_bytes": null,
+        "unique": true
+      }
+    ],
+    "kind": "Table",
+    "object": {
+      "database": "db",
+      "name": "s5_child",
+      "schema": "public"
+    },
+    "partition": null,
+    "partition_of": null,
+    "primary_key": {
+      "columns": [
+        "id"
+      ],
+      "definition": "PRIMARY KEY (id)",
+      "name": "s5_child_pkey"
+    },
+    "referenced_by": [],
+    "row_identity": {
+      "PrimaryKey": [
+        "id"
+      ]
+    },
+    "unique_keys": [
+      {
+        "columns": [
+          "parent_id",
+          "tag"
+        ],
+        "definition": "UNIQUE (parent_id, tag)",
+        "name": "s5_child_parent_id_tag_key"
+      }
+    ],
+    "view_definition": null
+  },
+  "server_major": "18"
+}

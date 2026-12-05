@@ -1,0 +1,17 @@
+[package]
+name = "saveslot-sqlite"
+description = "SQLite engine for SaveSlot: synchronous calls on one connection (rusqlite)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+saveslot-core.workspace = true
+rusqlite = { workspace = true, features = ["column_decltype", "hooks"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

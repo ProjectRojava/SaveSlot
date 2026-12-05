@@ -1,0 +1,136 @@
+//! Database engines and what each can do (ADR-017). The UI asks [`Capabilities`], never which
+//! engine it talks to; the engine kind is for drivers, dialects and labels.
+
+use serde::{Deserialize, Serialize};
+
+/// The engine behind a profile or session. PostgreSQL and CockroachDB share the wire driver; the
+/// kind of such a session is detected on connect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EngineKind {
+    #[default]
+    Postgres,
+    Cockroach,
+    Sqlite,
+    /// Planned (roadmap §6.2); no driver yet.
+    MySql,
+    /// Planned (roadmap §6.2); no driver yet.
+    MariaDb,
+}
+
+impl EngineKind {
+    /// Product name for labels.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            EngineKind::Postgres => "PostgreSQL",
+            EngineKind::Cockroach => "CockroachDB",
+            EngineKind::Sqlite => "SQLite",
+            EngineKind::MySql => "MySQL",
+            EngineKind::MariaDb => "MariaDB",
+        }
+    }
+
+    /// Engines reached over the network (host, port, TLS, proxies, passwords).
+    pub fn is_networked(self) -> bool {
+        self.capabilities().contains(Capabilities::NETWORK)
+    }
+
+    pub fn capabilities(self) -> Capabilities {
+        use Capabilities as C;
+        let pg_wire = C::NETWORK
+            | C::TRANSACTIONS
+            | C::SAVEPOINTS
+            | C::ISOLATION_LEVELS
+            | C::MULTIPLE_DATABASES
+            | C::SCHEMAS
+            | C::SERVER_CANCEL
+            | C::STATEMENT_TIMEOUT
+            | C::COMMENTS
+            | C::RETURNING
+            | C::UPDATE_DEFAULT
+            | C::ROLES
+            | C::NOTICES;
+        match self {
+            EngineKind::Postgres => {
+                pg_wire | C::MATERIALIZED_VIEWS | C::PARTITIONS | C::REPEATABLE_READ
+            }
+            EngineKind::Cockroach => pg_wire | C::SNAPSHOT_READS,
+            // Attached databases appear as schemas; cancel is `sqlite3_interrupt`, which is local.
+            EngineKind::Sqlite => {
+                C::TRANSACTIONS
+                    | C::SAVEPOINTS
+                    | C::SCHEMAS
+                    | C::SERVER_CANCEL
+                    | C::STATEMENT_TIMEOUT
+                    | C::RETURNING
+                    | C::LOCAL_FILE
+            }
+            EngineKind::MySql | EngineKind::MariaDb => C::NONE,
+        }
+    }
+}
+
+/// What an engine supports. A small bit set (no dependency for a dozen flags).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Capabilities(u32);
+
+impl Capabilities {
+    pub const NONE: Self = Self(0);
+    /// Host, port, TLS, proxies and passwords apply.
+    pub const NETWORK: Self = Self(1);
+    /// The database is a local file (path, open mode).
+    pub const LOCAL_FILE: Self = Self(1 << 1);
+    pub const TRANSACTIONS: Self = Self(1 << 2);
+    pub const SAVEPOINTS: Self = Self(1 << 3);
+    /// `BEGIN ISOLATION LEVEL …` is meaningful.
+    pub const ISOLATION_LEVELS: Self = Self(1 << 4);
+    pub const REPEATABLE_READ: Self = Self(1 << 5);
+    /// One data source holds several databases, each needing its own session.
+    pub const MULTIPLE_DATABASES: Self = Self(1 << 6);
+    pub const SCHEMAS: Self = Self(1 << 7);
+    /// A running statement can be interrupted from outside the session.
+    pub const SERVER_CANCEL: Self = Self(1 << 8);
+    pub const STATEMENT_TIMEOUT: Self = Self(1 << 9);
+    /// `COMMENT ON …`.
+    pub const COMMENTS: Self = Self(1 << 10);
+    pub const RETURNING: Self = Self(1 << 11);
+    /// `UPDATE … SET col = DEFAULT`.
+    pub const UPDATE_DEFAULT: Self = Self(1 << 12);
+    pub const ROLES: Self = Self(1 << 13);
+    /// Server notices (`RAISE NOTICE`).
+    pub const NOTICES: Self = Self(1 << 14);
+    pub const MATERIALIZED_VIEWS: Self = Self(1 << 15);
+    pub const PARTITIONS: Self = Self(1 << 16);
+    /// Contention-free historical reads (CockroachDB `AS OF SYSTEM TIME`).
+    pub const SNAPSHOT_READS: Self = Self(1 << 17);
+
+    pub fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+impl std::ops::BitOr for Capabilities {
+    type Output = Self;
+    fn bitor(self, rhs: Self) -> Self {
+        Self(self.0 | rhs.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capabilities_separate_the_engines() {
+        let pg = EngineKind::Postgres.capabilities();
+        let crdb = EngineKind::Cockroach.capabilities();
+        let lite = EngineKind::Sqlite.capabilities();
+        assert!(pg.contains(Capabilities::NETWORK | Capabilities::REPEATABLE_READ));
+        assert!(!crdb.contains(Capabilities::REPEATABLE_READ));
+        assert!(crdb.contains(Capabilities::SNAPSHOT_READS));
+        assert!(lite.contains(Capabilities::LOCAL_FILE | Capabilities::RETURNING));
+        assert!(!lite.contains(Capabilities::NETWORK));
+        assert!(!lite.contains(Capabilities::UPDATE_DEFAULT));
+        assert!(EngineKind::MySql.capabilities() == Capabilities::NONE);
+    }
+}
