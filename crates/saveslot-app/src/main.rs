@@ -52,7 +52,7 @@ mod workspace;
 
 use std::sync::Arc;
 
-use gpui_kit::component::Root;
+use gpui_kit::component::{Root, TitleBar};
 use gpui_kit::{
     AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
 };
@@ -132,9 +132,9 @@ fn main() {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
                 title: Some(APP_NAME.into()),
-                ..Default::default()
+                ..TitleBar::title_bar_options()
             }),
-            ..Default::default()
+            ..TitleBar::window_options()
         };
         let window = gpui_kit::open_window(options, cx, move |window, cx| {
             theme::init_theme(

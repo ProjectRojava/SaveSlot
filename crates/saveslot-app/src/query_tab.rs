@@ -1292,7 +1292,6 @@ fn tx_badge(
         div()
             .px_2()
             .py_px()
-            .rounded_md()
             .bg(color.opacity(0.2))
             .child(Label::new(text).text_color(color))
             .into_any_element(),

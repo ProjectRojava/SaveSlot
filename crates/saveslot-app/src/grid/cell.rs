@@ -71,7 +71,7 @@ pub fn render_cell(cell: &GridCell, edit: &EditState, in_range: bool, cx: &App) 
     }
     if cell.is_null {
         el.child(
-            div().px_1().rounded_sm().bg(theme.muted).child(
+            div().px_1().bg(theme.muted).child(
                 Label::new(null_text(cx, &cell.text))
                     .italic()
                     .text_color(theme.muted_foreground)
@@ -103,12 +103,6 @@ pub fn render_placeholder(row: usize, cx: &App) -> AnyElement {
         .px_2()
         .flex()
         .items_center()
-        .child(
-            div()
-                .h(px(8.))
-                .w(px(w))
-                .rounded_sm()
-                .bg(theme.muted.opacity(0.7)),
-        )
+        .child(div().h(px(8.)).w(px(w)).bg(theme.muted.opacity(0.7)))
         .into_any_element()
 }

@@ -237,7 +237,6 @@ impl StructureTab {
                     Cell::Muted(t) => Label::new(t).text_color(muted).into_any_element(),
                     Cell::Tag(t) => div()
                         .px_1()
-                        .rounded_sm()
                         .bg(cx.theme().muted)
                         .child(Label::new(t).text_size(px(10.)))
                         .into_any_element(),

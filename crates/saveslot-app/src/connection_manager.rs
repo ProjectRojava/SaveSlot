@@ -550,7 +550,7 @@ impl Render for ConnectionManager {
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                let mut chip = div().w(px(6.)).h_full().rounded_sm();
+                let mut chip = div().w(px(6.)).h_full();
                 if let Some(color) = env_color(p.color, dark) {
                     chip = chip.bg(color);
                 }

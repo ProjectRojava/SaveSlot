@@ -4,7 +4,9 @@ Open **Settings** from the toolbar, the application menu (macOS), or Ctrl/Cmd+`,
 
 | Setting | What it does | Applies |
 |---|---|---|
-| Theme | System, light or dark | immediately |
+| Theme | Dark (default), light, or System (follow the operating system) | immediately |
+| Light theme / Dark theme | which theme is used in each mode | immediately |
+| SaveSlot Pastel hue | colour of the SaveSlot Pastel themes (preset swatches, or 0–359°) | immediately |
 | Interface size | 100–200 % | immediately (fixed-size labels don't scale) |
 | Rows per page | table viewer page size (50–5,000) | tabs opened afterwards |
 | Max rows in query results | default row cap (100–100,000) | query tabs opened afterwards |
@@ -16,6 +18,27 @@ Open **Settings** from the toolbar, the application menu (macOS), or Ctrl/Cmd+`,
 | Log level | `error` … `trace` | next start |
 
 **Clear history…** deletes every saved statement after a confirmation.
+
+## Themes
+
+Built-in themes:
+
+| | Light | Dark |
+|---|---|---|
+| SaveSlot | SaveSlot Pastel Light | SaveSlot Pastel Dark (the default) |
+| Classic | Solarized Light, Gruvbox Light, One Light, Catppuccin Latte, GitHub Light | Solarized Dark, Gruvbox Dark, One Dark, Catppuccin Mocha, GitHub Dark, Nord, Dracula, Tokyo Night |
+| Plain | Default Light | Default Dark |
+
+**SaveSlot Pastel hue** recolours both SaveSlot Pastel themes: the background tint, buttons, selection and SQL keywords follow the hue. Pick a swatch, or type any hue in degrees (0 red, 120 green, 250 lavender, the default). Red, amber and green keep their meaning (errors, warnings, success) whatever the hue. The classic themes are not affected.
+
+Ctrl/Cmd+Alt+T switches between light and dark. When Theme is set to Light or Dark, switching also changes that setting, so the app starts in the same mode next time.
+
+### Your own themes
+1. In Settings, click **Open themes folder** (`themes/` in the config folder).
+2. Add a theme file (`.json`). The format is the gpui-component theme format: a set with a `name` and a `themes` list. Each theme has a `name`, a `mode` (`light` or `dark`) and `colors`. The default theme in the [gpui-kit repository](https://github.com/longbridge/gpui-kit) (`default-theme.json`) is a good starting point. Keys a file leaves out keep the library defaults.
+3. Reopen Settings and pick the theme under **Light theme** or **Dark theme**.
+
+Corners are always square, whatever a theme file says. A file that cannot be read or parsed is listed in Settings, and so is a theme that reuses an existing name; the rest still load. If the theme named in `settings.toml` is missing, the built-in theme for that mode is used.
 
 ## Keyboard shortcuts
 

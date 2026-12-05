@@ -16,16 +16,31 @@ pub const SETTINGS_VERSION: u32 = 1;
 #[serde(rename_all = "lowercase")]
 pub enum ThemeChoice {
     /// The remembered light/dark toggle, else the operating system's appearance.
-    #[default]
     System,
     Light,
+    #[default]
     Dark,
 }
+
+/// Built-in theme used in light mode unless `general.light_theme` names another.
+pub const DEFAULT_LIGHT_THEME: &str = "SaveSlot Pastel Light";
+/// Built-in theme used in dark mode unless `general.dark_theme` names another.
+pub const DEFAULT_DARK_THEME: &str = "SaveSlot Pastel Dark";
+/// Hue (degrees) of the SaveSlot pastel themes unless `general.pastel_hue` says otherwise (lavender).
+pub const DEFAULT_PASTEL_HUE: u16 = 250;
+/// Theme names longer than this are not real names (a pasted file, say): back to the default.
+const MAX_THEME_NAME: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct General {
     pub theme: ThemeChoice,
+    /// Name of the theme used in light mode (built-in, or from a file in `<config>/themes/`).
+    pub light_theme: String,
+    /// Name of the theme used in dark mode.
+    pub dark_theme: String,
+    /// Hue (0–359 degrees) the SaveSlot pastel themes, light and dark, are generated from.
+    pub pastel_hue: u16,
     /// Interface scale in percent (100–200).
     pub ui_font_percent: u32,
 }
@@ -85,7 +100,10 @@ pub struct UserSettings {
 impl Default for General {
     fn default() -> Self {
         Self {
-            theme: ThemeChoice::System,
+            theme: ThemeChoice::Dark,
+            light_theme: DEFAULT_LIGHT_THEME.into(),
+            dark_theme: DEFAULT_DARK_THEME.into(),
+            pastel_hue: DEFAULT_PASTEL_HUE,
             ui_font_percent: 100,
         }
     }
@@ -158,6 +176,14 @@ impl UserSettings {
         let d = Self::default();
         self.version = SETTINGS_VERSION;
         self.general.ui_font_percent = self.general.ui_font_percent.clamp(100, 200);
+        self.general.pastel_hue %= 360;
+        let bad_name = |n: &str| n.trim().is_empty() || n.chars().count() > MAX_THEME_NAME;
+        if bad_name(&self.general.light_theme) {
+            self.general.light_theme = d.general.light_theme;
+        }
+        if bad_name(&self.general.dark_theme) {
+            self.general.dark_theme = d.general.dark_theme;
+        }
         self.data.page_size = self.data.page_size.clamp(50, 5_000);
         self.data.max_result_rows = self.data.max_result_rows.clamp(100, 100_000);
         if self.data.null_text.chars().count() > 16 {
@@ -289,6 +315,16 @@ mod tests {
     }
 
     #[test]
+    fn dark_is_the_default_theme() {
+        let g = UserSettings::default().general;
+        assert_eq!(g.theme, ThemeChoice::Dark);
+        assert_eq!(
+            (g.light_theme.as_str(), g.dark_theme.as_str()),
+            (DEFAULT_LIGHT_THEME, DEFAULT_DARK_THEME)
+        );
+    }
+
+    #[test]
     fn partial_files_fill_in_defaults_and_unknown_keys_are_ignored() {
         let (_d, s) = store();
         fs::create_dir_all(&s.config_dir).unwrap();
@@ -309,13 +345,15 @@ mod tests {
         fs::create_dir_all(&s.config_dir).unwrap();
         fs::write(
             s.config_dir.join("settings.toml"),
-            "[general]\nui_font_percent = 900\n[data]\npage_size = 1\nmax_result_rows = 999999999\n\
+            "[general]\nui_font_percent = 900\nlight_theme = \"  \"\npastel_hue = 370\n[data]\npage_size = 1\nmax_result_rows = 999999999\n\
              null_text = \"a very long replacement text\"\ntimezone = \"UTC'; drop table x; --\"\n\
              [connections]\nmax_sessions = 0\n[advanced]\nlog_level = \"loud\"\n",
         )
         .unwrap();
         let l = s.load_settings().settings;
         assert_eq!(l.general.ui_font_percent, 200);
+        assert_eq!(l.general.light_theme, DEFAULT_LIGHT_THEME);
+        assert_eq!(l.general.pastel_hue, 10, "370 degrees is 10");
         assert_eq!(l.data.page_size, 50);
         assert_eq!(l.data.max_result_rows, 100_000);
         assert_eq!(l.data.null_text.chars().count(), 16);
