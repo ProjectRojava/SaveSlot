@@ -272,11 +272,14 @@ pub struct PlannedStatement {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EditPlan {
     pub statements: Vec<PlannedStatement>,
+    /// The engine the statements were written for (literals in the copyable script differ).
+    pub engine: crate::EngineKind,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PlanOptions {
     pub read_only: bool,
+    pub engine: crate::EngineKind,
 }
 
 /// Types whose text form is unstable or too large to compare in an optimistic check.
@@ -300,7 +303,7 @@ fn comparable(col: &ColumnDef, original: &Option<String>) -> bool {
     if NO_COMPARE_TYPES.iter().any(|n| t == *n) {
         return false;
     }
-    !(t == "bytea" && original.as_ref().is_some_and(|v| v.len() > MAX_COMPARE_HEX))
+    !((t == "bytea" || t == "blob") && original.as_ref().is_some_and(|v| v.len() > MAX_COMPARE_HEX))
 }
 
 fn writable(col: &ColumnDef) -> Result<(), PlanError> {
@@ -320,19 +323,27 @@ fn writable(col: &ColumnDef) -> Result<(), PlanError> {
 
 struct Binder {
     params: Vec<Option<String>>,
+    dialect: &'static dyn crate::Dialect,
 }
 
 impl Binder {
-    /// `$n::text::<type>`
-    fn typed(&mut self, value: Option<String>, ty: &str) -> String {
-        self.params.push(value);
-        format!("${}::text::{ty}", self.params.len())
+    fn new(dialect: &'static dyn crate::Dialect) -> Self {
+        Self {
+            params: Vec::new(),
+            dialect,
+        }
     }
 
-    /// `$n::text` (for `IS NOT DISTINCT FROM`)
+    /// A value of `ty`, bound as text (`$n::text::<type>` on PostgreSQL).
+    fn typed(&mut self, value: Option<String>, ty: &str) -> String {
+        self.params.push(value);
+        self.dialect.typed_param(self.params.len(), ty)
+    }
+
+    /// A value compared as text (for `IS NOT DISTINCT FROM`).
     fn text(&mut self, value: Option<String>) -> String {
         self.params.push(value);
-        format!("${}::text", self.params.len())
+        self.dialect.text_param(self.params.len())
     }
 }
 
@@ -357,8 +368,14 @@ pub fn plan(
         desc.column(name)
             .ok_or_else(|| PlanError::UnknownColumn(name.to_owned()))
     };
+    let dialect = crate::dialect_for(opts.engine);
     let table = format!("{}.{}", q(&desc.object.schema), q(&desc.object.name));
-    let mut out = EditPlan::default();
+    let mut out = EditPlan {
+        statements: Vec::new(),
+        engine: opts.engine,
+    };
+    let as_text = |c: &str| dialect.text_expr(&q(c));
+    let one = dialect.text_expr("1");
 
     let identity_where = |b: &mut Binder, key: &RowKey| -> Result<Vec<String>, PlanError> {
         if key.0.len() != id_cols.len() {
@@ -381,7 +398,7 @@ pub fn plan(
 
     // DELETE
     for (key, d) in cs.deletes() {
-        let mut b = Binder { params: Vec::new() };
+        let mut b = Binder::new(dialect);
         let mut conds = identity_where(&mut b, key)?;
         for (c, orig) in &d.originals {
             if id_cols.contains(c) {
@@ -389,15 +406,15 @@ pub fn plan(
             }
             if comparable(col(c)?, orig) {
                 conds.push(format!(
-                    "{}::text IS NOT DISTINCT FROM {}",
-                    q(c),
+                    "{} IS NOT DISTINCT FROM {}",
+                    as_text(c),
                     b.text(orig.clone())
                 ));
             }
         }
         out.statements.push(PlannedStatement {
             sql: format!(
-                "DELETE FROM {table} WHERE {} RETURNING 1::text",
+                "DELETE FROM {table} WHERE {} RETURNING {one}",
                 conds.join(" AND ")
             ),
             params: b.params,
@@ -410,7 +427,7 @@ pub fn plan(
 
     // UPDATE
     for (key, u) in cs.updates() {
-        let mut b = Binder { params: Vec::new() };
+        let mut b = Binder::new(dialect);
         let mut sets = Vec::new();
         for (c, input) in &u.set {
             let def = col(c)?;
@@ -420,7 +437,13 @@ pub fn plan(
                     format!("{} = {}", q(c), b.typed(Some(v.clone()), &def.type_name))
                 }
                 CellInput::Null => format!("{} = NULL", q(c)),
-                CellInput::Default => format!("{} = DEFAULT", q(c)),
+                CellInput::Default if dialect.update_default() => format!("{} = DEFAULT", q(c)),
+                CellInput::Default => {
+                    return Err(PlanError::ColumnNotWritable {
+                        column: c.clone(),
+                        why: "this database cannot set a column back to its default in an update",
+                    });
+                }
             });
         }
         // The WHERE clause uses the ORIGINAL identity, so editing a key column updates the row in place.
@@ -431,15 +454,15 @@ pub fn plan(
             }
             if comparable(col(c)?, orig) {
                 conds.push(format!(
-                    "{}::text IS NOT DISTINCT FROM {}",
-                    q(c),
+                    "{} IS NOT DISTINCT FROM {}",
+                    as_text(c),
                     b.text(orig.clone())
                 ));
             }
         }
         out.statements.push(PlannedStatement {
             sql: format!(
-                "UPDATE {table} SET {} WHERE {} RETURNING 1::text",
+                "UPDATE {table} SET {} WHERE {} RETURNING {one}",
                 sets.join(", "),
                 conds.join(" AND ")
             ),
@@ -460,11 +483,11 @@ pub fn plan(
         .collect();
     let returning_sql = returning
         .iter()
-        .map(|c| format!("{}::text", q(c)))
+        .map(|c| as_text(c))
         .collect::<Vec<_>>()
         .join(", ");
     for (id, row) in cs.inserts() {
-        let mut b = Binder { params: Vec::new() };
+        let mut b = Binder::new(dialect);
         let (mut cols, mut vals) = (Vec::new(), Vec::new());
         for (c, input) in &row.values {
             let def = col(c)?;
@@ -515,8 +538,13 @@ pub fn quote_literal(s: &str) -> String {
 }
 
 impl PlannedStatement {
-    /// The statement with every parameter replaced by an escaped literal (display and copy only).
+    /// The statement with every parameter replaced by an escaped PostgreSQL literal.
     pub fn to_literal_sql(&self) -> String {
+        self.to_literal_sql_for(&crate::dialect::PostgresDialect)
+    }
+
+    /// The statement with every parameter replaced by an escaped literal (display and copy only).
+    pub fn to_literal_sql_for(&self, dialect: &dyn crate::Dialect) -> String {
         let mut out = String::with_capacity(self.sql.len() + 32);
         for t in tokenize(&self.sql) {
             let text = &self.sql[t.range.clone()];
@@ -526,7 +554,7 @@ impl PlannedStatement {
                     .ok()
                     .and_then(|n| self.params.get(n - 1))
             {
-                out.push_str(&quote_literal(v));
+                out.push_str(&dialect.literal(v));
             } else if t.kind == TokenKind::Param {
                 out.push_str("NULL");
             } else {
@@ -542,7 +570,7 @@ impl EditPlan {
     pub fn to_literal_script(&self) -> String {
         let mut s = String::from("BEGIN;\n");
         for st in &self.statements {
-            s.push_str(&st.to_literal_sql());
+            s.push_str(&st.to_literal_sql_for(crate::dialect_for(self.engine)));
             s.push_str(";\n");
         }
         s.push_str("COMMIT;\n");
@@ -1042,7 +1070,14 @@ mod tests {
         cs.set_cell(&key(&["1"]), "name", None, CellInput::Value("x".into()))
             .unwrap();
         assert_eq!(
-            plan(&users(), &cs, PlanOptions { read_only: true }),
+            plan(
+                &users(),
+                &cs,
+                PlanOptions {
+                    read_only: true,
+                    ..Default::default()
+                }
+            ),
             Err(PlanError::ReadOnlyProfile)
         );
         let d = desc(

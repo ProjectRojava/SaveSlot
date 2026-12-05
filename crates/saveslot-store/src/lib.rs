@@ -91,6 +91,21 @@ pub struct AppStateFile {
     pub query_split: Option<f32>,
     #[serde(default)]
     pub recent_filters: std::collections::BTreeMap<String, Vec<String>>,
+    /// Database files used in connections (SQLite), newest first.
+    #[serde(default)]
+    pub recent_files: Vec<PathBuf>,
+}
+
+/// How many recent database files are kept.
+pub const RECENT_FILES: usize = 10;
+
+impl AppStateFile {
+    /// Move `path` to the front of the recent files (once), keeping at most [`RECENT_FILES`].
+    pub fn remember_file(&mut self, path: &std::path::Path) {
+        self.recent_files.retain(|p| p != path);
+        self.recent_files.insert(0, path.to_path_buf());
+        self.recent_files.truncate(RECENT_FILES);
+    }
 }
 
 /// Rooted at a config dir and a data dir (separate on Linux, same on some platforms).
@@ -279,6 +294,7 @@ mod tests {
             column_widths: Default::default(),
             recent_filters: Default::default(),
             query_split: None,
+            recent_files: vec![PathBuf::from("/data/app.db")],
         };
         s.save_state(&st).unwrap();
         assert_eq!(s.load_state(), st);
@@ -352,5 +368,24 @@ mod tests {
                 assert!(!found, "{secret} found in {}", f.display());
             }
         }
+    }
+
+    #[test]
+    fn recent_files_keep_the_newest_once_and_at_most_ten() {
+        let mut st = AppStateFile::default();
+        for i in 0..12 {
+            st.remember_file(std::path::Path::new(&format!("/f{i}.db")));
+        }
+        st.remember_file(std::path::Path::new("/f5.db"));
+        assert_eq!(st.recent_files.len(), RECENT_FILES);
+        assert_eq!(st.recent_files[0], PathBuf::from("/f5.db"));
+        assert_eq!(st.recent_files[1], PathBuf::from("/f11.db"));
+        assert_eq!(
+            st.recent_files
+                .iter()
+                .filter(|p| p.ends_with("f5.db"))
+                .count(),
+            1
+        );
     }
 }

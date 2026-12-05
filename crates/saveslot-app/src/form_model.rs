@@ -4,8 +4,47 @@ use std::path::PathBuf;
 
 use saveslot_core::{
     AuthMethod, AuthSource, ConnectionProfile, CoreError, DEFAULT_CRDB_PORT, DEFAULT_PG_PORT,
-    EnvTag, TlsMode,
+    EngineKind, EnvTag, SqliteOpenMode, SqliteSettings, TlsMode,
 };
+
+/// The engine choices, in the order the form lists them. PostgreSQL and CockroachDB share one
+/// entry: the engine is detected on connect.
+pub const ENGINE_CHOICES: [&str; 2] = ["PostgreSQL / CockroachDB", "SQLite file"];
+
+pub fn engine_choice(e: EngineKind) -> &'static str {
+    if e == EngineKind::Sqlite {
+        ENGINE_CHOICES[1]
+    } else {
+        ENGINE_CHOICES[0]
+    }
+}
+
+pub fn engine_from_choice(name: &str) -> EngineKind {
+    if name == ENGINE_CHOICES[1] {
+        EngineKind::Sqlite
+    } else {
+        EngineKind::Postgres
+    }
+}
+
+/// How a SQLite file is opened, in the order the form lists them.
+pub const OPEN_MODES: [&str; 3] = ["Read and write", "Read only", "Create the file if missing"];
+
+pub fn open_mode_name(m: SqliteOpenMode) -> &'static str {
+    match m {
+        SqliteOpenMode::ReadWrite => OPEN_MODES[0],
+        SqliteOpenMode::ReadOnly => OPEN_MODES[1],
+        SqliteOpenMode::Create => OPEN_MODES[2],
+    }
+}
+
+pub fn open_mode_from_name(name: &str) -> SqliteOpenMode {
+    match OPEN_MODES.iter().position(|n| *n == name) {
+        Some(1) => SqliteOpenMode::ReadOnly,
+        Some(2) => SqliteOpenMode::Create,
+        _ => SqliteOpenMode::ReadWrite,
+    }
+}
 
 /// The password source choices, in the order the form lists them.
 pub const AUTH_SOURCES: [&str; 6] = [
@@ -103,6 +142,11 @@ pub const COLOR_CHOICES: [&str; 4] = ["none", "dev", "staging", "prod"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormValues {
+    /// Postgres stands for both wire engines (CockroachDB is detected on connect).
+    pub engine: EngineKind,
+    /// SQLite: the database file and how to open it.
+    pub file_path: String,
+    pub open_mode: SqliteOpenMode,
     pub name: String,
     /// Folder path as typed (`Prod/EU`); empty is the root.
     pub folder: String,
@@ -162,6 +206,17 @@ impl FormValues {
                 .unwrap_or_default()
         };
         Self {
+            engine: if p.engine.is_networked() {
+                EngineKind::Postgres
+            } else {
+                p.engine
+            },
+            file_path: p
+                .sqlite
+                .as_ref()
+                .map(|s| s.path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            open_mode: p.sqlite.as_ref().map(|s| s.open_mode).unwrap_or_default(),
             name: p.name.clone(),
             folder: p.folder.clone().unwrap_or_default(),
             host: p.host.clone(),
@@ -232,6 +287,9 @@ impl FormValues {
 
     /// Build a profile, starting from `base` (keeps id, options, timeout, ...).
     pub fn to_profile(&self, base: &ConnectionProfile) -> Result<ConnectionProfile, CoreError> {
+        if !self.engine.is_networked() {
+            return self.to_file_profile(base);
+        }
         let port: u16 =
             self.port.trim().parse().map_err(|_| {
                 CoreError::Invalid("port must be a number between 1 and 65535".into())
@@ -292,6 +350,43 @@ impl FormValues {
         if p.port == DEFAULT_CRDB_PORT && p.expected_flavor.is_none() {
             p.expected_flavor = Some(saveslot_core::ServerFlavor::Cockroach);
         }
+        p.engine = EngineKind::Postgres;
+        p.sqlite = None;
+        p.validate()?;
+        Ok(p)
+    }
+
+    /// A SQLite profile: the file, open mode and the fields that still apply (name, folder,
+    /// colour, read-only, startup script). Server, TLS, route and password fields are ignored.
+    fn to_file_profile(&self, base: &ConnectionProfile) -> Result<ConnectionProfile, CoreError> {
+        let path = PathBuf::from(self.file_path.trim());
+        let mut settings = base
+            .sqlite
+            .clone()
+            .unwrap_or_else(|| SqliteSettings::new(PathBuf::new()));
+        settings.path = path.clone();
+        settings.open_mode = self.open_mode;
+        let mut p = base.clone();
+        p.name = match self.name.trim() {
+            // An unnamed file connection is named after the file.
+            "" => path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            n => n.to_owned(),
+        };
+        p.folder =
+            saveslot_core::folders::normalize_path(&self.folder).map_err(CoreError::Invalid)?;
+        p.engine = self.engine;
+        p.sqlite = Some(settings);
+        p.database = "main".into();
+        p.auth = AuthMethod::None;
+        p.read_only = self.read_only || self.open_mode == SqliteOpenMode::ReadOnly;
+        p.color = self.color;
+        p.transport = saveslot_core::Transport::Direct;
+        p.proxy_password = None;
+        p.expected_flavor = None;
+        p.session.startup_script = self.startup_script.trim_end().to_owned();
         p.validate()?;
         Ok(p)
     }
@@ -530,5 +625,76 @@ mod tests {
         f.password = "TopSecret".into();
         let p = f.to_profile(&base).unwrap();
         assert!(!format!("{p:?}").contains("TopSecret"));
+    }
+
+    #[test]
+    fn a_sqlite_form_builds_a_file_profile_and_ignores_the_server_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("app.db");
+        let base = ConnectionProfile::new("");
+        let mut f = FormValues::from_profile(&base);
+        f.engine = EngineKind::Sqlite;
+        f.file_path = file.to_string_lossy().into_owned();
+        f.port = "not a port".into();
+        // The file does not exist yet: only the create mode accepts that.
+        assert!(f.to_profile(&base).is_err());
+        f.open_mode = SqliteOpenMode::Create;
+        let p = f.to_profile(&base).unwrap();
+        assert_eq!(p.engine, EngineKind::Sqlite);
+        assert_eq!(
+            p.name, "app.db",
+            "an unnamed file connection is named after the file"
+        );
+        assert_eq!(p.auth, AuthMethod::None);
+        assert_eq!(
+            p.sqlite.as_ref().map(|s| s.path.clone()),
+            Some(file.clone())
+        );
+        let back = FormValues::from_profile(&p);
+        assert_eq!(back.engine, EngineKind::Sqlite);
+        assert_eq!(back.open_mode, SqliteOpenMode::Create);
+        assert_eq!(back.file_path, f.file_path);
+
+        f.read_only = true;
+        assert!(
+            f.to_profile(&base).is_err(),
+            "read-only cannot create the file"
+        );
+        std::fs::write(&file, b"").unwrap();
+        f.open_mode = SqliteOpenMode::ReadOnly;
+        f.read_only = false;
+        assert!(f.to_profile(&base).unwrap().read_only);
+    }
+
+    #[test]
+    fn switching_a_file_profile_back_to_a_server_drops_the_file_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("x.db");
+        std::fs::write(&file, b"").unwrap();
+        let base = ConnectionProfile::sqlite("x", SqliteSettings::new(file));
+        let mut f = FormValues::from_profile(&base);
+        f.engine = EngineKind::Postgres;
+        f.host = "db".into();
+        f.port = "5432".into();
+        f.database = "app".into();
+        f.user = "me".into();
+        let p = f.to_profile(&base).unwrap();
+        assert_eq!(p.engine, EngineKind::Postgres);
+        assert!(p.sqlite.is_none());
+        assert_eq!(p.database, "app");
+    }
+
+    #[test]
+    fn engine_and_open_mode_names_round_trip() {
+        for e in [EngineKind::Postgres, EngineKind::Sqlite] {
+            assert_eq!(engine_from_choice(engine_choice(e)), e);
+        }
+        for m in [
+            SqliteOpenMode::ReadWrite,
+            SqliteOpenMode::ReadOnly,
+            SqliteOpenMode::Create,
+        ] {
+            assert_eq!(open_mode_from_name(open_mode_name(m)), m);
+        }
     }
 }

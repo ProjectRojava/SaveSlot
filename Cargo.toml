@@ -15,6 +15,7 @@ saveslot-core = { path = "crates/saveslot-core" }
 saveslot-pg = { path = "crates/saveslot-pg" }
 saveslot-store = { path = "crates/saveslot-store" }
 saveslot-net = { path = "crates/saveslot-net" }
+saveslot-sqlite = { path = "crates/saveslot-sqlite" }
 
 async-trait = "0.1"
 percent-encoding = "2"

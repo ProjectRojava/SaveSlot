@@ -2,14 +2,9 @@
 
 use std::time::Duration;
 
-use saveslot_core::{ConnectErrorKind, CoreError, ServerFlavor, ServerInfo, TlsState};
-
-pub fn flavor_name(f: ServerFlavor) -> &'static str {
-    match f {
-        ServerFlavor::Postgres => "PostgreSQL",
-        ServerFlavor::Cockroach => "CockroachDB",
-    }
-}
+use saveslot_core::{
+    Capabilities, ConnectErrorKind, CoreError, ServerFlavor, ServerInfo, TlsState,
+};
 
 pub fn tls_label(t: TlsState) -> &'static str {
     match t {
@@ -19,13 +14,17 @@ pub fn tls_label(t: TlsState) -> &'static str {
     }
 }
 
-/// `✓ CockroachDB v26.4.0 · TLS verified · 120 ms`
+/// `✓ CockroachDB v26.4.0 · TLS verified · 120 ms`; a local file has no TLS part.
 pub fn success_summary(info: &ServerInfo, elapsed: Duration) -> String {
+    let tls = if info.capabilities.contains(Capabilities::NETWORK) {
+        format!(" · {}", tls_label(info.tls))
+    } else {
+        String::new()
+    };
     format!(
-        "✓ {} {} · {} · {} ms",
-        flavor_name(info.flavor),
+        "✓ {} {}{tls} · {} ms",
+        info.engine.display_name(),
         info.server_version,
-        tls_label(info.tls),
         elapsed.as_millis()
     )
 }
@@ -68,10 +67,12 @@ pub fn describe_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use saveslot_core::EngineKind;
 
-    fn info(flavor: ServerFlavor, tls: TlsState) -> ServerInfo {
+    fn info(engine: EngineKind, tls: TlsState) -> ServerInfo {
         ServerInfo {
-            flavor,
+            engine,
+            capabilities: engine.capabilities(),
             version_string: String::new(),
             server_version: "v26.4.0".into(),
             current_user: "root".into(),
@@ -85,10 +86,17 @@ mod tests {
     fn summary_matches_the_spec_format() {
         assert_eq!(
             success_summary(
-                &info(ServerFlavor::Cockroach, TlsState::Verified),
+                &info(EngineKind::Cockroach, TlsState::Verified),
                 Duration::from_millis(120)
             ),
             "✓ CockroachDB v26.4.0 · TLS verified · 120 ms"
+        );
+        assert_eq!(
+            success_summary(
+                &info(EngineKind::Sqlite, TlsState::Off),
+                Duration::from_millis(3)
+            ),
+            "✓ SQLite v26.4.0 · 3 ms"
         );
     }
 

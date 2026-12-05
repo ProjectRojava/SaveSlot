@@ -313,7 +313,8 @@ impl DataTab {
         let read_only = d
             .read_only_reason()
             .is_some_and(|r| r.contains("read-only") && r.contains("connection"));
-        plan(desc, d.changes(), PlanOptions { read_only })
+        let engine = self.conns.read(cx).session.info().engine;
+        plan(desc, d.changes(), PlanOptions { read_only, engine })
     }
 
     /// `Ctrl+S`: show what would be written and let the user apply it.

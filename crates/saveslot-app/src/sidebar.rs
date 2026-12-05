@@ -85,21 +85,26 @@ impl SchemaSidebar {
         this
     }
 
-    /// Initial state: the default database expanded, with its `public` schema open.
+    /// Initial state: the default database expanded, with its default schema (`public`, SQLite's
+    /// `main`) open.
     fn bootstrap(&mut self, cx: &mut Context<Self>) {
-        let db = self.conns.read(cx).primary_database();
+        let (db, schema) = {
+            let c = self.conns.read(cx);
+            let engine = c.session.info().engine;
+            (
+                c.primary_database(),
+                saveslot_core::dialect_for(engine).default_schema(),
+            )
+        };
         self.expanded.insert(db_id(&db));
         self.conns.update(cx, |c, cx| {
             c.load_databases(false, cx);
             c.load_schemas(&db, false, cx);
-            c.load_relations(&db, "public", false, cx);
+            c.load_relations(&db, schema, false, cx);
         });
-        self.expanded.insert(schema_id(&db, "public"));
-        self.expanded.insert(group_id(
-            &db,
-            "public",
-            saveslot_core::RelationGroup::Tables,
-        ));
+        self.expanded.insert(schema_id(&db, schema));
+        self.expanded
+            .insert(group_id(&db, schema, saveslot_core::RelationGroup::Tables));
         self.rebuild(cx);
     }
 
@@ -389,6 +394,7 @@ fn row_icon(kind: &RowKind, expanded: Option<bool>) -> IconName {
             RelationKind::View => IconName::Eye,
             RelationKind::MaterializedView => IconName::Layers,
             RelationKind::ForeignTable => IconName::Server,
+            RelationKind::VirtualTable => IconName::Table,
         },
         RowKind::Spinner => IconName::Loader,
         RowKind::Error { .. } => IconName::TriangleAlert,

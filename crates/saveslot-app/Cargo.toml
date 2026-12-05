@@ -25,6 +25,7 @@ serde_json.workspace = true
 
 [dev-dependencies]
 gpui-kit = { version = "=0.12.0", features = ["test-support"] }
+tempfile = "3"
 
 [lints]
 workspace = true
@@ -34,7 +35,7 @@ name = "saveslot"
 maintainer = "SaveSlot contributors <https://github.com/ProjectRojava/SaveSlot/issues>"
 copyright = "SaveSlot contributors"
 license-file = ["../../LICENSE", "0"]
-extended-description = "A native client for PostgreSQL and CockroachDB."
+extended-description = "A native client for PostgreSQL, CockroachDB and SQLite."
 section = "database"
 priority = "optional"
 depends = "libc6, libvulkan1, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, libfreetype6, libwayland-client0, libx11-xcb1, libxcb1"

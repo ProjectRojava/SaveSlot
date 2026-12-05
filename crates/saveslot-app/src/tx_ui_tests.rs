@@ -148,9 +148,9 @@ fn the_isolation_level_is_applied_and_the_picker_follows_the_server(cx: &mut Tes
             .read_with(cx, |q, cx| q.first_cell_for_test(cx))
             .unwrap_or_default();
         assert_eq!(shown.to_lowercase(), "serializable", "{var}");
-        // Cycling visits only levels the flavor supports and wraps around.
-        let flavor = c.conns.read_with(cx, |p, _| p.session.info().flavor);
-        let allowed = Isolation::available(flavor);
+        // Cycling visits only levels the engine supports and wraps around.
+        let caps = c.conns.read_with(cx, |p, _| p.session.info().capabilities);
+        let allowed = Isolation::available(caps);
         q.update(cx, |q, _| q.isolation = Isolation::Default);
         let mut seen = vec![];
         for _ in 0..allowed.len() {

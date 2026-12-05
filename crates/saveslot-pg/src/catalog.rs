@@ -1,8 +1,9 @@
-//! All PostgreSQL vs CockroachDB differences live here (design §4.2, §7.3). Introspection SQL
-//! files are embedded with `include_str!`; the CockroachDB variant falls back to the PG file when
-//! it does not override it.
+//! Catalog queries of the PostgreSQL-wire engines (design §4.2, §7.3): PostgreSQL vs CockroachDB
+//! differences in introspection live here. The SQL files are embedded with `include_str!`; the
+//! CockroachDB variant falls back to the PG file when it does not override it. SQL *shape*
+//! (quoting, casts) is `saveslot_core::Dialect`; SQLite introspects in `saveslot-sqlite`.
 
-use saveslot_core::{ServerFlavor, ServerInfo};
+use saveslot_core::{EngineKind, ServerInfo};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum QueryId {
@@ -49,31 +50,24 @@ impl QueryId {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Dialect {
+pub enum Catalog {
     Postgres(String),
     Cockroach(String),
 }
 
-impl Dialect {
+impl Catalog {
     pub fn from_info(info: &ServerInfo) -> Self {
-        match info.flavor {
-            ServerFlavor::Postgres => Dialect::Postgres(info.server_version.clone()),
-            ServerFlavor::Cockroach => Dialect::Cockroach(info.server_version.clone()),
-        }
-    }
-
-    pub fn flavor(&self) -> ServerFlavor {
-        match self {
-            Dialect::Postgres(_) => ServerFlavor::Postgres,
-            Dialect::Cockroach(_) => ServerFlavor::Cockroach,
+        match info.engine {
+            EngineKind::Cockroach => Catalog::Cockroach(info.server_version.clone()),
+            _ => Catalog::Postgres(info.server_version.clone()),
         }
     }
 
     /// The SQL text for `id`. Every statement is parameterised with `$n` placeholders.
     pub fn sql(&self, id: QueryId) -> &'static str {
         match self {
-            Dialect::Postgres(_) => pg_sql(id),
-            Dialect::Cockroach(_) => crdb_sql(id).unwrap_or_else(|| pg_sql(id)),
+            Catalog::Postgres(_) => pg_sql(id),
+            Catalog::Cockroach(_) => crdb_sql(id).unwrap_or_else(|| pg_sql(id)),
         }
     }
 }
@@ -121,8 +115,8 @@ mod tests {
             let sql = pg_sql(id);
             assert!(sql.to_lowercase().contains("select"), "{id:?}");
             for d in [
-                Dialect::Postgres("18".into()),
-                Dialect::Cockroach("v26".into()),
+                Catalog::Postgres("18".into()),
+                Catalog::Cockroach("v26".into()),
             ] {
                 let sql = d.sql(id);
                 let max = (1..=9)
@@ -136,7 +130,7 @@ mod tests {
 
     #[test]
     fn cockroach_falls_back_to_pg_when_not_overridden() {
-        let c = Dialect::Cockroach("v26".into());
+        let c = Catalog::Cockroach("v26".into());
         assert_eq!(c.sql(QueryId::ListSchemas), pg_sql(QueryId::ListSchemas));
         assert_ne!(
             c.sql(QueryId::ListRelations),

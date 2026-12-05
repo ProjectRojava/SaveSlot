@@ -259,6 +259,12 @@ pub const OPT_STATEMENT_TIMEOUT_MS: &str = "saveslot.statement_timeout_ms";
 pub struct ConnectionProfile {
     pub id: Uuid,
     pub name: String,
+    /// Which driver opens it. PostgreSQL also covers CockroachDB (detected on connect).
+    #[serde(default, skip_serializing_if = "is_postgres")]
+    pub engine: crate::EngineKind,
+    /// SQLite only: the file and how to open it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sqlite: Option<SqliteSettings>,
     #[serde(default)]
     pub color: EnvTag,
     /// Folder path like `Prod/EU`; `None` is the root of the connection list.
@@ -298,6 +304,76 @@ pub struct ConnectionProfile {
     pub expected_flavor: Option<ServerFlavor>,
 }
 
+fn is_postgres(e: &crate::EngineKind) -> bool {
+    *e == crate::EngineKind::Postgres
+}
+
+/// How a SQLite file is opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SqliteOpenMode {
+    /// The file must exist.
+    #[default]
+    ReadWrite,
+    /// Opened with `SQLITE_OPEN_READONLY`: every write fails in SQLite itself.
+    ReadOnly,
+    /// Created when missing.
+    Create,
+}
+
+/// `PRAGMA journal_mode` set on open; `Default` leaves the file's mode alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JournalMode {
+    #[default]
+    Default,
+    Wal,
+    Delete,
+    Truncate,
+    Persist,
+    Memory,
+}
+
+impl JournalMode {
+    pub fn pragma_value(self) -> Option<&'static str> {
+        Some(match self {
+            JournalMode::Default => return None,
+            JournalMode::Wal => "WAL",
+            JournalMode::Delete => "DELETE",
+            JournalMode::Truncate => "TRUNCATE",
+            JournalMode::Persist => "PERSIST",
+            JournalMode::Memory => "MEMORY",
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SqliteSettings {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub open_mode: SqliteOpenMode,
+    #[serde(default)]
+    pub journal_mode: JournalMode,
+    /// `PRAGMA foreign_keys` (SQLite's own default is off; SaveSlot turns it on).
+    #[serde(default = "yes")]
+    pub foreign_keys: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl SqliteSettings {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            open_mode: SqliteOpenMode::ReadWrite,
+            journal_mode: JournalMode::Default,
+            foreign_keys: true,
+        }
+    }
+}
+
 fn default_timeout() -> u64 {
     10
 }
@@ -317,6 +393,8 @@ impl ConnectionProfile {
         Self {
             id: Uuid::new_v4(),
             name: name.into(),
+            engine: crate::EngineKind::Postgres,
+            sqlite: None,
             color: EnvTag::None,
             folder: None,
             host: "localhost".into(),
@@ -340,8 +418,23 @@ impl ConnectionProfile {
         Duration::from_secs(self.connect_timeout.max(1))
     }
 
-    /// `user@host:port/db`
+    /// A profile for a SQLite file.
+    pub fn sqlite(name: impl Into<String>, settings: SqliteSettings) -> Self {
+        let mut p = Self::new(name);
+        p.engine = crate::EngineKind::Sqlite;
+        p.read_only = settings.open_mode == SqliteOpenMode::ReadOnly;
+        p.sqlite = Some(settings);
+        p.database = "main".into();
+        // A file has no login; the password and TLS fields do not apply.
+        p.auth = AuthMethod::None;
+        p
+    }
+
+    /// `user@host:port/db`, or the file path for SQLite.
     pub fn summary(&self) -> String {
+        if let Some(s) = self.sqlite.as_ref().filter(|_| !self.engine.is_networked()) {
+            return s.path.display().to_string();
+        }
         format!(
             "{}@{}:{}/{}",
             self.user, self.host, self.port, self.database
@@ -352,11 +445,34 @@ impl ConnectionProfile {
         matches!(self.host.as_str(), "localhost" | "127.0.0.1" | "::1")
     }
 
+    fn validate_file(&self) -> Result<(), CoreError> {
+        let bad = |m: String| Err(CoreError::Invalid(m));
+        let Some(s) = &self.sqlite else {
+            return bad(format!(
+                "{} needs a database file",
+                self.engine.display_name()
+            ));
+        };
+        if s.path.as_os_str().is_empty() {
+            return bad("choose a database file".into());
+        }
+        if s.open_mode != SqliteOpenMode::Create && !s.path.is_file() {
+            return bad(format!("database file not found: {}", s.path.display()));
+        }
+        if self.read_only && s.open_mode == SqliteOpenMode::Create {
+            return bad("a read-only connection cannot create the file".into());
+        }
+        Ok(())
+    }
+
     /// Validate the profile. Checks that files exist when TLS needs them.
     pub fn validate(&self) -> Result<(), CoreError> {
         let bad = |m: &str| Err(CoreError::Invalid(m.to_owned()));
         if self.name.trim().is_empty() {
             return bad("name must not be empty");
+        }
+        if !self.engine.is_networked() {
+            return self.validate_file();
         }
         if self.host.trim().is_empty() {
             return bad("host must not be empty");

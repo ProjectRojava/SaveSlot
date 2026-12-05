@@ -933,7 +933,7 @@ impl QueryTab {
         if self.tx.is_open() {
             return;
         }
-        let levels = Isolation::available(self.conns.read(cx).session.info().flavor);
+        let levels = Isolation::available(self.conns.read(cx).session.info().capabilities);
         let i = levels
             .iter()
             .position(|l| *l == self.isolation)

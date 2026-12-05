@@ -133,7 +133,8 @@ impl ConnectionManager {
         cx: &mut Context<Self>,
     ) {
         let persistent = cx.global::<AppState>().keychain_persistent;
-        let form = cx.new(|cx| ConnectionForm::new(profile, persistent, window, cx));
+        let recent = cx.global::<AppState>().settings.state.recent_files.clone();
+        let form = cx.new(|cx| ConnectionForm::new(profile, persistent, recent, window, cx));
         self.form_sub = Some(cx.subscribe_in(&form, window, Self::on_form_event));
         self.form = Some(form);
         cx.notify();
@@ -219,6 +220,20 @@ impl ConnectionManager {
                 self.profiles.insert(0, profile);
                 self.selected = Some(0);
             }
+        }
+        if let Some(s) = self
+            .selected_profile()
+            .filter(|p| {
+                p.engine
+                    .capabilities()
+                    .contains(saveslot_core::Capabilities::LOCAL_FILE)
+            })
+            .and_then(|p| p.sqlite.as_ref())
+        {
+            let path = s.path.clone();
+            let st = cx.global_mut::<AppState>();
+            st.settings.state.remember_file(&path);
+            st.flush();
         }
         self.persist(cx);
         cx.notify();

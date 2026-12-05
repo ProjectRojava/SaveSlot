@@ -6639,11 +6639,21 @@ dependencies = [
  "saveslot-pg",
  "saveslot-store",
  "serde_json",
+ "tempfile",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
  "unic-langid",
  "uuid",
+]
+
+[[package]]
+name = "saveslot-conformance"
+version = "0.1.0-beta.1"
+dependencies = [
+ "saveslot-core",
+ "saveslot-pg",
+ "tempfile",
 ]
 
 [[package]]
@@ -6679,12 +6689,22 @@ dependencies = [
  "rustls-native-certs",
  "saveslot-core",
  "saveslot-net",
+ "saveslot-sqlite",
  "serde_json",
  "tokio",
  "tokio-postgres",
  "tokio-rustls",
  "tracing",
  "webpki-roots",
+]
+
+[[package]]
+name = "saveslot-sqlite"
+version = "0.1.0-beta.1"
+dependencies = [
+ "rusqlite",
+ "saveslot-core",
+ "tempfile",
 ]
 
 [[package]]

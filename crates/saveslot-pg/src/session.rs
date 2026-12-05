@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use saveslot_core::{
-    Cell, ColumnMeta, ConnectErrorKind, ConnectionProfile, CoreError, DbError, ResultSet, Secret,
-    ServerFlavor, ServerInfo, TlsMode, TlsState, TxStatus,
+    Cell, ColumnMeta, ConnectErrorKind, ConnectionProfile, CoreError, DbError, EngineKind,
+    ResultSet, Secret, ServerInfo, TlsMode, TlsState, TxStatus,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -19,6 +19,8 @@ use crate::DriverRuntime;
 use crate::classify::{classify_sqlstate, connect_error};
 use crate::exec::{NoticeQueue, exec_statement};
 use crate::tls::{RustlsConnector, client_config};
+
+mod sqlite;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionState {
@@ -70,6 +72,8 @@ enum Command {
         dur: Duration,
         reply: Reply<Arc<ResultSet>>,
     },
+    /// Engine-specific work for a SQLite session; any other actor drops it (`SessionClosed`).
+    Sqlite(sqlite::SqliteJob),
     Close,
 }
 
@@ -135,6 +139,8 @@ pub(crate) enum Canceller {
     Proxied(CancelToken, ProxyDial, Option<RustlsConnector>),
     /// Flag polled by the fake session's long-running statements.
     Fake(Arc<AtomicBool>),
+    /// `sqlite3_interrupt`: stops the statement running on the engine's thread.
+    Sqlite(Arc<saveslot_sqlite::InterruptHandle>),
 }
 
 impl Canceller {
@@ -159,6 +165,10 @@ impl Canceller {
             }
             Canceller::Fake(f) => {
                 f.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+            Canceller::Sqlite(h) => {
+                h.interrupt();
                 Ok(())
             }
         }
@@ -284,13 +294,16 @@ pub struct SessionHandle {
 }
 
 impl SessionHandle {
-    /// Connect, run session init and detect the server flavor. Dropping the returned future
-    /// aborts the connection attempt.
+    /// Connect, run session init and detect the engine. Dropping the returned future aborts the
+    /// connection attempt. SQLite profiles open their file on a thread of their own (no runtime).
     pub async fn connect(
         rt: &DriverRuntime,
         profile: &ConnectionProfile,
         password: Option<Secret>,
     ) -> Result<Self, CoreError> {
+        if profile.engine == EngineKind::Sqlite {
+            return Self::connect_sqlite(profile).await;
+        }
         let profile = profile.clone();
         let (tx_res, rx_res) = oneshot::channel();
         // The connect needs the tokio reactor, so it runs on the driver runtime; the caller only
@@ -343,7 +356,7 @@ impl SessionHandle {
         let (tx, mut rx) = mpsc::channel::<Command>(16);
         let tx_status = Arc::new(AtomicU8::new(0));
         let (actor_tx_status, actor_cancel) = (tx_status.clone(), cancel.clone());
-        let crdb = info.flavor == ServerFlavor::Cockroach;
+        let crdb = info.engine == EngineKind::Cockroach;
         let keepalive = (profile.session.keepalive_secs > 0)
             .then(|| Duration::from_secs(profile.session.keepalive_secs));
         tokio::spawn(async move {
@@ -473,6 +486,8 @@ impl SessionHandle {
                     Command::Sleep { reply, .. } => {
                         let _ = reply.send(Err(CoreError::Invalid("not a fake session".into())));
                     }
+                    // Dropping the job drops its reply: the caller sees `SessionClosed`.
+                    Command::Sqlite(_) => {}
                     Command::Close => break,
                 }
             }
@@ -614,12 +629,14 @@ impl SessionHandle {
                     Command::Params { reply, .. } => {
                         let _ = reply.send(Ok(Arc::new(ResultSet::default())));
                     }
+                    Command::Sqlite(_) => {}
                     Command::Close => break,
                 }
             }
         });
         let info = Arc::new(ServerInfo {
-            flavor: ServerFlavor::Postgres,
+            engine: EngineKind::Postgres,
+            capabilities: EngineKind::Postgres.capabilities(),
             version_string: "fake".into(),
             server_version: "0".into(),
             current_user: "fake".into(),
@@ -978,14 +995,14 @@ async fn detect_info(
         });
     }
     let version_string = get(0);
-    let flavor = if version_string.contains("CockroachDB") {
-        ServerFlavor::Cockroach
+    let engine = if version_string.contains("CockroachDB") {
+        EngineKind::Cockroach
     } else {
-        ServerFlavor::Postgres
+        EngineKind::Postgres
     };
-    let server_version = match flavor {
-        ServerFlavor::Cockroach => parse_crdb_version(&version_string),
-        ServerFlavor::Postgres => text_rows(client, "SHOW server_version")
+    let server_version = match engine {
+        EngineKind::Cockroach => parse_crdb_version(&version_string),
+        _ => text_rows(client, "SHOW server_version")
             .await
             .ok()
             .and_then(|r| r.first().and_then(|r| r.first().cloned().flatten()))
@@ -993,7 +1010,8 @@ async fn detect_info(
             .unwrap_or_else(|| parse_pg_version(&version_string)),
     };
     Ok(ServerInfo {
-        flavor,
+        engine,
+        capabilities: engine.capabilities(),
         version_string,
         server_version,
         current_user: get(1),
