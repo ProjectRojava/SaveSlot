@@ -230,18 +230,23 @@ fn only_a_few_exports_run_at_once(cx: &mut TestAppContext) {
             .unwrap(),
         );
     }
-    let e = start(
+    // A third export waits instead of being refused ...
+    let (t3, queued) = start(
         cx,
         var,
         job("select 1", &dir.join("x.csv"), ExportOptions::default()),
     )
-    .err()
     .unwrap();
-    assert!(e.contains("already running"), "{e}");
+    assert_eq!(
+        t3.read_with(cx, |t, _| t.get(queued).unwrap().status.clone()),
+        ExportStatus::Queued
+    );
     for (t, id) in &running {
         t.update(cx, |t, cx| t.cancel(*id, cx));
         finish(cx, t, *id);
     }
+    // ... and starts by itself when a slot frees up.
+    assert_eq!(finish(cx, &t3, queued), ExportStatus::Done);
     // Slots free up again.
     let (t, id) = start(
         cx,

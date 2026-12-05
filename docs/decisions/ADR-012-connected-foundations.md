@@ -1,6 +1,6 @@
 # ADR-012: Local store, password sources, proxies, transaction modes and console drafts (Phase 9, first slice)
 
-- **Status:** Accepted. Phase 9 is only partly implemented; this ADR covers what exists. SSH tunnels, cloud IAM tokens, the dockable shell, the task manager and the services window are **not** done (see "Not done").
+- **Status:** Accepted. Phase 9 is only partly implemented; this ADR covers what exists. SSH tunnels, cloud IAM tokens, the dockable shell are **not** done; folders, the task manager, the services window and the new Settings window are in ADR-016.
 
 ## Local store (`saveslot.db`)
 `rusqlite` with the `bundled` feature (SQLite with FTS5; no system library needed on any OS). WAL mode, one connection behind a mutex (every operation is a short statement), `PRAGMA user_version` migrations applied in order and append-only.

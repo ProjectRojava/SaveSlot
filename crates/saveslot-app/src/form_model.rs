@@ -104,6 +104,8 @@ pub const COLOR_CHOICES: [&str; 4] = ["none", "dev", "staging", "prod"];
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormValues {
     pub name: String,
+    /// Folder path as typed (`Prod/EU`); empty is the root.
+    pub folder: String,
     pub host: String,
     pub port: String,
     pub database: String,
@@ -161,6 +163,7 @@ impl FormValues {
         };
         Self {
             name: p.name.clone(),
+            folder: p.folder.clone().unwrap_or_default(),
             host: p.host.clone(),
             port: p.port.to_string(),
             database: p.database.clone(),
@@ -209,6 +212,7 @@ impl FormValues {
     pub fn apply_url(&mut self, url: &str) -> Result<(), CoreError> {
         let (p, pw) = ConnectionProfile::from_url(url)?;
         let keep_name = std::mem::take(&mut self.name);
+        let keep_folder = std::mem::take(&mut self.folder);
         let keep_save = self.save_password;
         let keep_ro = self.read_only;
         let keep_color = self.color;
@@ -218,6 +222,7 @@ impl FormValues {
         } else {
             keep_name
         };
+        self.folder = keep_folder;
         self.save_password = keep_save;
         self.read_only = keep_ro;
         self.color = keep_color;
@@ -234,6 +239,8 @@ impl FormValues {
         let opt = |s: &str| (!s.trim().is_empty()).then(|| PathBuf::from(s.trim()));
         let mut p = base.clone();
         p.name = self.name.trim().to_owned();
+        p.folder =
+            saveslot_core::folders::normalize_path(&self.folder).map_err(CoreError::Invalid)?;
         p.host = self.host.trim().to_owned();
         p.port = port;
         p.database = self.database.trim().to_owned();

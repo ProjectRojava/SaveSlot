@@ -47,6 +47,19 @@ pub struct General {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct Editor {
+    /// Font of the SQL editor; empty = the platform's monospace font.
+    pub font_family: String,
+    /// Size in pixels at 100 % interface size (8–32).
+    pub font_size: u32,
+    /// Line height in percent of the font size (100–250).
+    pub line_height_percent: u32,
+    /// Combine glyph sequences such as `->` into ligatures (font permitting).
+    pub ligatures: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Data {
     /// Rows per page in the table viewer.
     pub page_size: usize,
@@ -89,6 +102,7 @@ pub struct Advanced {
 pub struct UserSettings {
     pub version: u32,
     pub general: General,
+    pub editor: Editor,
     pub data: Data,
     pub connections: Connections,
     pub history: History,
@@ -105,6 +119,17 @@ impl Default for General {
             dark_theme: DEFAULT_DARK_THEME.into(),
             pastel_hue: DEFAULT_PASTEL_HUE,
             ui_font_percent: 100,
+        }
+    }
+}
+
+impl Default for Editor {
+    fn default() -> Self {
+        Self {
+            font_family: String::new(),
+            font_size: 13,
+            line_height_percent: 150,
+            ligatures: false,
         }
     }
 }
@@ -152,6 +177,7 @@ impl Default for UserSettings {
         Self {
             version: SETTINGS_VERSION,
             general: General::default(),
+            editor: Editor::default(),
             data: Data::default(),
             connections: Connections::default(),
             history: History::default(),
@@ -184,6 +210,9 @@ impl UserSettings {
         if bad_name(&self.general.dark_theme) {
             self.general.dark_theme = d.general.dark_theme;
         }
+        self.editor.font_size = self.editor.font_size.clamp(8, 32);
+        self.editor.line_height_percent = self.editor.line_height_percent.clamp(100, 250);
+        self.editor.font_family = self.editor.font_family.trim().chars().take(100).collect();
         self.data.page_size = self.data.page_size.clamp(50, 5_000);
         self.data.max_result_rows = self.data.max_result_rows.clamp(100, 100_000);
         if self.data.null_text.chars().count() > 16 {
@@ -204,6 +233,53 @@ impl UserSettings {
             self.advanced.log_level = d.advanced.log_level;
         }
         self
+    }
+
+    /// Every setting as `section.key` → value (the keys the Settings window edits). Key bindings
+    /// are edited in the file and not listed.
+    pub fn flat(&self) -> BTreeMap<String, toml::Value> {
+        let mut out = BTreeMap::new();
+        if let Ok(toml::Value::Table(t)) = toml::Value::try_from(self) {
+            for (section, v) in t {
+                if let toml::Value::Table(inner) = v
+                    && section != "keybindings"
+                {
+                    for (k, v) in inner {
+                        out.insert(format!("{section}.{k}"), v);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Keys whose value differs from the default.
+    pub fn modified_keys(&self) -> Vec<String> {
+        let defaults = Self::default().flat();
+        self.flat()
+            .into_iter()
+            .filter(|(k, v)| defaults.get(k) != Some(v))
+            .map(|(k, _)| k)
+            .collect()
+    }
+
+    /// Set `key` (`section.key`) back to its default. Unknown keys change nothing.
+    pub fn reset_key(&mut self, key: &str) {
+        let Some(default) = Self::default().flat().remove(key) else {
+            return;
+        };
+        let Some((section, name)) = key.split_once('.') else {
+            return;
+        };
+        let Ok(toml::Value::Table(mut t)) = toml::Value::try_from(&*self) else {
+            return;
+        };
+        if let Some(toml::Value::Table(inner)) = t.get_mut(section) {
+            inner.insert(name.to_owned(), default);
+        }
+        if let Ok(s) = toml::Value::Table(t).try_into::<UserSettings>() {
+            *self = s.sanitized();
+        }
     }
 
     /// Put the session-level settings into a profile used to open a connection ("applies to new
@@ -278,11 +354,79 @@ impl Store {
         }
     }
 
+    /// Write `settings`, keeping the comments, key order and formatting of the existing file:
+    /// only values that changed are touched. Without a usable existing file a fresh one is written.
     pub fn save_settings(&self, settings: &UserSettings) -> Result<(), StoreError> {
-        let text = toml::to_string_pretty(&settings.clone().sanitized())
-            .map_err(|e| StoreError::Serialize(e.to_string()))?;
+        let settings = settings.clone().sanitized();
+        let fresh = || -> Result<String, StoreError> {
+            toml::to_string_pretty(&settings).map_err(|e| StoreError::Serialize(e.to_string()))
+        };
+        let existing = fs::read_to_string(self.settings_path()).unwrap_or_default();
+        let text = match existing.parse::<toml_edit::DocumentMut>() {
+            Ok(mut doc) if !existing.trim().is_empty() => {
+                merge_into(&mut doc, &settings);
+                doc.to_string()
+            }
+            _ => fresh()?,
+        };
         atomic_write(&self.settings_path(), text.as_bytes(), true)?;
         Ok(())
+    }
+}
+
+/// Update `doc` to hold `settings`, replacing only values that differ.
+fn merge_into(doc: &mut toml_edit::DocumentMut, settings: &UserSettings) {
+    use toml_edit::{Item, Table};
+    doc["version"] = toml_edit::value(i64::from(settings.version));
+    let Ok(toml::Value::Table(all)) = toml::Value::try_from(settings) else {
+        return;
+    };
+    for (section, v) in all {
+        let toml::Value::Table(inner) = v else {
+            continue;
+        };
+        // An inline or missing table is replaced by a regular one.
+        if !doc.get(&section).is_some_and(Item::is_table) {
+            doc[&section] = Item::Table(Table::new());
+        }
+        let Some(table) = doc[&section].as_table_mut() else {
+            continue;
+        };
+        if section == "keybindings" {
+            table.clear();
+        }
+        for (key, value) in inner {
+            let new = to_edit_value(&value);
+            let same = table
+                .get(&key)
+                .and_then(Item::as_value)
+                .is_some_and(|old| old.to_string().trim() == new.to_string().trim());
+            if !same {
+                // Keep the comment above the key: only the value is replaced.
+                let decor = table
+                    .get(&key)
+                    .and_then(Item::as_value)
+                    .map(|v| v.decor().clone());
+                let mut new = new;
+                if let Some(d) = decor {
+                    *new.decor_mut() = d;
+                }
+                table[&key] = Item::Value(new);
+            }
+        }
+    }
+}
+
+fn to_edit_value(v: &toml::Value) -> toml_edit::Value {
+    match v {
+        toml::Value::String(s) => s.as_str().into(),
+        toml::Value::Integer(i) => (*i).into(),
+        toml::Value::Float(f) => (*f).into(),
+        toml::Value::Boolean(b) => (*b).into(),
+        other => other
+            .to_string()
+            .parse::<toml_edit::Value>()
+            .unwrap_or_else(|_| "".into()),
     }
 }
 
@@ -411,5 +555,60 @@ mod tests {
         for bad in ["", "a b", "x'y", "a;b", "é", &"x".repeat(65)] {
             assert!(!valid_timezone(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn saving_keeps_comments_and_untouched_values_and_changes_only_what_differs() {
+        let (_d, store) = store();
+        std::fs::create_dir_all(&store.config_dir).unwrap();
+        let path = store.config_dir.join("settings.toml");
+        std::fs::write(
+            &path,
+            "# my notes\nversion = 1\n\n[data]\n# keep this small\npage_size = 200 # trailing\nnull_text = \"∅\"\n\n[keybindings]\n",
+        )
+        .unwrap();
+        let mut s = store.load_settings().settings;
+        s.data.max_result_rows = 5_000;
+        store.save_settings(&s).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# my notes"), "{text}");
+        assert!(text.contains("# keep this small"), "{text}");
+        assert!(text.contains("page_size = 200 # trailing"), "{text}");
+        assert!(text.contains("max_result_rows = 5000"), "{text}");
+        assert_eq!(store.load_settings().settings.data.max_result_rows, 5_000);
+
+        s.data.page_size = 300;
+        store.save_settings(&s).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("page_size = 300 # trailing"), "{text}");
+    }
+
+    #[test]
+    fn modified_keys_and_reset_work_per_setting() {
+        let mut s = UserSettings::default();
+        assert!(s.modified_keys().is_empty());
+        s.data.page_size = 1_000;
+        s.editor.ligatures = true;
+        s.editor.font_size = 18;
+        assert_eq!(
+            s.modified_keys(),
+            ["data.page_size", "editor.font_size", "editor.ligatures"]
+        );
+        s.reset_key("editor.font_size");
+        s.reset_key("nonsense.key");
+        assert_eq!(s.editor.font_size, 13);
+        assert_eq!(s.modified_keys(), ["data.page_size", "editor.ligatures"]);
+    }
+
+    #[test]
+    fn editor_settings_are_clamped() {
+        let mut s = UserSettings::default();
+        s.editor.font_size = 400;
+        s.editor.line_height_percent = 5;
+        let s = s.sanitized();
+        assert_eq!(
+            (s.editor.font_size, s.editor.line_height_percent),
+            (32, 100)
+        );
     }
 }

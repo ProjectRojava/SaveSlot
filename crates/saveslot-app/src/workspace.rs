@@ -31,6 +31,7 @@ use crate::query_tab::{QueryEvent, QueryTab};
 use crate::sidebar::{SchemaSidebar, SidebarEvent};
 use crate::state::AppState;
 use crate::tabs::{SubView, TableTab, TableTabEvent};
+use crate::task_manager::TaskManager;
 use crate::theme::{env_color, is_dark};
 
 pub enum WorkspaceEvent {
@@ -43,6 +44,15 @@ impl EventEmitter<WorkspaceEvent> for Workspace {}
 pub enum TabView {
     Table(Box<RelationRef>, Entity<TableTab>),
     Query(Entity<QueryTab>),
+}
+
+/// A tab as the Services window sees it.
+#[derive(Clone)]
+pub struct TabInfo {
+    pub id: u64,
+    pub title: String,
+    pub is_console: bool,
+    pub active: bool,
 }
 
 pub struct WorkspaceTab {
@@ -169,12 +179,14 @@ impl Workspace {
                     ExportStatus::Failed(m) => {
                         Notice::new(Severity::Error, "Export failed", m.clone())
                     }
-                    ExportStatus::Running => return,
+                    ExportStatus::Queued | ExportStatus::Running => return,
                 };
                 notify(window, cx, notice);
             }),
         );
         subs.push(cx.observe(&tasks, |_, _, cx| cx.notify()));
+        let manager = TaskManager::global(cx);
+        subs.push(cx.observe(&manager, |_, _, cx| cx.notify()));
         subs.push(cx.subscribe_in(
             &db_select,
             window,
@@ -381,6 +393,43 @@ impl Workspace {
     }
 
     /// Open a new SQL editor tab bound to `database`, optionally prefilled.
+    pub fn tab_infos(&self, _cx: &gpui_kit::App) -> Vec<TabInfo> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| TabInfo {
+                id: t.id,
+                title: t.title.clone(),
+                is_console: matches!(t.view, TabView::Query(_)),
+                active: self.active == Some(i),
+            })
+            .collect()
+    }
+
+    fn active_console(&self) -> Option<Entity<QueryTab>> {
+        match &self.tabs.get(self.active?)?.view {
+            TabView::Query(q) => Some(q.clone()),
+            TabView::Table(..) => None,
+        }
+    }
+
+    /// Run the active console on the session of console `owner` (shared transaction).
+    pub fn attach_active_console(
+        &mut self,
+        owner: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let q = self.active_console().ok_or("Select a console first.")?;
+        q.update(cx, |q, cx| q.attach_to(owner, window, cx))
+    }
+
+    pub fn detach_active_console(&mut self, cx: &mut Context<Self>) {
+        if let Some(q) = self.active_console() {
+            q.update(cx, |q, cx| q.detach(cx));
+        }
+    }
+
     pub fn new_query_tab(
         &mut self,
         database: String,
@@ -779,29 +828,38 @@ impl Render for Workspace {
                 info.current_user, info.current_database
             )))
             .left(Label::new(tls_label(info.tls)))
-            .right(Label::new(format!(
-                "{sessions} session{}",
-                if sessions == 1 { "" } else { "s" }
-            )));
-        let (running, total_tasks) = {
-            let t = ExportTasks::global(cx).read(cx);
-            (t.running(), t.tasks.len())
+            .right({
+                let (conns, ws) = (self.conns.clone(), cx.entity().downgrade());
+                Button::new("services")
+                    .ghost()
+                    .xsmall()
+                    .label(crate::i18n::t!("services-sessions", count = sessions))
+                    .on_click(move |_, window, cx| {
+                        crate::services::open_services(conns.clone(), ws.clone(), window, cx)
+                    })
+            });
+        let (active, total_tasks, fraction) = {
+            let t = TaskManager::global(cx).read(cx);
+            (t.active(), t.tasks().len(), t.aggregate_fraction())
         };
         if total_tasks > 0 {
             status = status.right(
-                Button::new("exports")
+                Button::new("tasks")
                     .ghost()
                     .xsmall()
                     .icon(IconName::Download)
-                    .label(if running > 0 {
+                    .label(if active > 0 {
+                        let pct = fraction
+                            .map(|f| format!(", {:.0}%", f * 100.0))
+                            .unwrap_or_default();
                         format!(
-                            "{running} export{} running",
-                            if running == 1 { "" } else { "s" }
+                            "{}{pct}",
+                            crate::i18n::t!("tasks-status-bar", count = active)
                         )
                     } else {
-                        "Exports".to_owned()
+                        crate::i18n::t!("tasks-status-bar-idle")
                     })
-                    .on_click(|_, window, cx| crate::export_list::open_export_list(window, cx)),
+                    .on_click(|_, window, cx| crate::task_list::open_task_list(window, cx)),
             );
         }
         if info.read_only {

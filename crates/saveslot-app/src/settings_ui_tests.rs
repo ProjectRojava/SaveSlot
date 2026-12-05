@@ -309,3 +309,41 @@ fn an_empty_table_knows_it_is_empty_so_the_grid_can_say_so(cx: &mut TestAppConte
     });
     assert!(!table.read_with(cx, |t, _| t.delegate().known_empty()));
 }
+
+#[gpui_kit::test]
+fn a_setting_can_be_reset_on_its_own_and_the_editor_font_is_saved(cx: &mut TestAppContext) {
+    let store = setup(cx);
+    let (window, _view) = open(cx);
+    let view = cx
+        .update_window(window, |_, w, cx| cx.new(|cx| SettingsView::new(w, cx)))
+        .unwrap();
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| {
+            v.set_text_for_test("page_size", "900", w, cx);
+            v.set_text_for_test("font_size", "18", w, cx);
+            v.set_text_for_test("font_family", "Fira Code", w, cx);
+        })
+    })
+    .unwrap();
+    assert_eq!(
+        view.read_with(cx, |v, cx| v.modified_for_test(cx)),
+        ["data.page_size", "editor.font_family", "editor.font_size"]
+    );
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| v.reset_for_test("data.page_size", w, cx))
+    })
+    .unwrap();
+    assert_eq!(
+        view.read_with(cx, |v, cx| v.modified_for_test(cx)),
+        ["editor.font_family", "editor.font_size"],
+        "only that setting went back to its default"
+    );
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| v.save_for_test(w, cx))
+    })
+    .unwrap();
+    let saved = store.load_settings().settings;
+    assert_eq!(saved.editor.font_size, 18);
+    assert_eq!(saved.editor.font_family, "Fira Code");
+    assert_eq!(saved.data.page_size, UserSettings::default().data.page_size);
+}

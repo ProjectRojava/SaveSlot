@@ -12,6 +12,7 @@ use saveslot_store::WindowState;
 
 use crate::actions::*;
 use crate::connection_manager::{ConnectionManager, ManagerEvent};
+use crate::i18n::t;
 use crate::notify::{Notice, Severity, notify};
 use crate::profile_connections::{ProfileConnections, ProfileEvent};
 use crate::state::AppState;
@@ -75,16 +76,27 @@ impl AppView {
         };
         // Whatever the user answers below, the consoles' text is kept for the next start.
         ws.update(cx, |w, cx| w.save_drafts(cx));
-        let running = crate::export::ExportTasks::global(cx).read(cx).running();
-        if running > 0 {
+        let manager = crate::task_manager::TaskManager::global(cx);
+        let titles = manager.read(cx).active_titles();
+        if !titles.is_empty() {
+            let n = titles.len();
             window.open_alert_dialog(cx, move |alert, _, _| {
+                let list = titles
+                    .iter()
+                    .take(5)
+                    .map(|t| format!("• {t}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let more = if n > 5 {
+                    format!("\n{}", t!("tasks-quit-more", count = n - 5))
+                } else {
+                    String::new()
+                };
                 alert
-                    .title("Exports are running")
-                    .description(format!(
-                        "{running} export{} will be cancelled and the partial file removed if you quit now.",
-                        if running == 1 { "" } else { "s" }
-                    ))
-                    .ok_text("Quit anyway")
+                    .title(t!("tasks-quit-title"))
+                    .description(format!("{list}{more}\n{}", t!("tasks-quit-description")))
+                    .ok_text(t!("tasks-quit-ok"))
+                    .cancel_text(t!("tasks-quit-keep"))
                     .show_cancel(true)
                     .on_ok(|_, _, cx| {
                         cx.global::<AppState>().flush();

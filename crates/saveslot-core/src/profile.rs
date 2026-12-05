@@ -261,6 +261,9 @@ pub struct ConnectionProfile {
     pub name: String,
     #[serde(default)]
     pub color: EnvTag,
+    /// Folder path like `Prod/EU`; `None` is the root of the connection list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     pub host: String,
     pub port: u16,
     pub database: String,
@@ -315,6 +318,7 @@ impl ConnectionProfile {
             id: Uuid::new_v4(),
             name: name.into(),
             color: EnvTag::None,
+            folder: None,
             host: "localhost".into(),
             port: DEFAULT_PG_PORT,
             database: "postgres".into(),

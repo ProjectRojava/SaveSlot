@@ -13,6 +13,13 @@ SaveSlot connects to **PostgreSQL** and **CockroachDB** (stub: expanded before t
 
 Double-click a row (or press Enter) to connect. Right-click for Edit, Duplicate and Delete. Esc cancels a connect in progress.
 
+## Folders
+
+Group connections in folders. Type a path in the *Folder* field (`Prod/EU`; up to 8 levels), or right-click a connection → **Move to folder…**.
+**New folder** (toolbar) creates an empty folder; right-click a folder to rename it, delete it, or cycle its colour (none → Dev → Staging → Prod).
+A connection without a colour of its own takes its folder's colour, including the production confirmations that go with it.
+Deleting a folder moves its connections and sub-folders up one level; nothing is deleted. Click a folder to collapse it.
+
 ## TLS modes
 
 | Mode | Behaviour |

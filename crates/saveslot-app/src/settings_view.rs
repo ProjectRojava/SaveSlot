@@ -13,6 +13,7 @@ use gpui_kit::{
 };
 use saveslot_store::{ThemeChoice, UserSettings};
 
+use crate::i18n::t;
 use crate::notify::{Notice, Severity, notify};
 use crate::state::AppState;
 use crate::theme;
@@ -37,6 +38,54 @@ pub struct SettingsView {
     history_max: Entity<InputState>,
     history_days: Entity<InputState>,
     pastel_hue: Entity<InputState>,
+    font_family: Entity<InputState>,
+    font_size: Entity<InputState>,
+    line_height: Entity<InputState>,
+    idle_warning: Entity<InputState>,
+    search: Entity<InputState>,
+    category: Category,
+    modified_only: bool,
+    _subs: Vec<gpui_kit::Subscription>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Category {
+    General,
+    Editor,
+    Data,
+    Connections,
+    History,
+    Advanced,
+}
+
+impl Category {
+    const ALL: [Category; 6] = [
+        Category::General,
+        Category::Editor,
+        Category::Data,
+        Category::Connections,
+        Category::History,
+        Category::Advanced,
+    ];
+
+    fn label(self) -> String {
+        t!(match self {
+            Category::General => "settings-cat-general",
+            Category::Editor => "settings-cat-editor",
+            Category::Data => "settings-cat-data",
+            Category::Connections => "settings-cat-connections",
+            Category::History => "settings-cat-history",
+            Category::Advanced => "settings-cat-advanced",
+        })
+    }
+}
+
+/// One row of the form. `key` is the `settings.toml` key (`None` for buttons that are not settings).
+struct Field {
+    key: Option<&'static str>,
+    category: Category,
+    label: &'static str,
+    control: gpui_kit::AnyElement,
 }
 
 fn input(window: &mut Window, cx: &mut Context<SettingsView>, v: String) -> Entity<InputState> {
@@ -49,7 +98,31 @@ impl SettingsView {
         let theme_problems = theme::reload_catalog(cx);
         let catalog = cx.global::<theme::ThemeCatalog>();
         let theme_names = [catalog.names(false), catalog.names(true)];
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("settings-search")));
+        let subs = vec![cx.subscribe(
+            &search,
+            |_, _, ev: &gpui_kit::component::input::InputEvent, cx| {
+                if matches!(ev, gpui_kit::component::input::InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        )];
         Self {
+            search,
+            category: Category::General,
+            modified_only: false,
+            _subs: subs,
+            font_family: input(window, cx, draft.editor.font_family.clone()),
+            font_size: input(window, cx, draft.editor.font_size.to_string()),
+            line_height: input(window, cx, draft.editor.line_height_percent.to_string()),
+            idle_warning: input(
+                window,
+                cx,
+                draft
+                    .connections
+                    .idle_transaction_warning_minutes
+                    .to_string(),
+            ),
             theme_names,
             theme_problems,
             page_size: input(window, cx, draft.data.page_size.to_string()),
@@ -87,6 +160,13 @@ impl SettingsView {
         s.history.max_entries = num(text(&self.history_max), s.history.max_entries);
         s.history.max_age_days = num(text(&self.history_days), s.history.max_age_days);
         s.general.pastel_hue = num(text(&self.pastel_hue), s.general.pastel_hue);
+        s.editor.font_family = text(&self.font_family);
+        s.editor.font_size = num(text(&self.font_size), s.editor.font_size);
+        s.editor.line_height_percent = num(text(&self.line_height), s.editor.line_height_percent);
+        s.connections.idle_transaction_warning_minutes = num(
+            text(&self.idle_warning),
+            s.connections.idle_transaction_warning_minutes,
+        );
         s.sanitized()
     }
 
@@ -112,6 +192,10 @@ impl SettingsView {
             "timeout" => &self.timeout,
             "history_days" => &self.history_days,
             "pastel_hue" => &self.pastel_hue,
+            "font_family" => &self.font_family,
+            "font_size" => &self.font_size,
+            "line_height" => &self.line_height,
+            "idle_warning" => &self.idle_warning,
             _ => &self.history_max,
         };
         let t = text.to_owned();
@@ -146,6 +230,53 @@ impl SettingsView {
                 "Time zone and statement timeout apply to new connections. Page size, row limit, session limit and history size apply to tabs and sessions opened from now on.",
             ),
         );
+    }
+
+    /// Put the text fields back in step with `d` (after a reset).
+    fn load_inputs(&self, d: &UserSettings, window: &mut Window, cx: &mut Context<Self>) {
+        let pairs = [
+            (&self.page_size, d.data.page_size.to_string()),
+            (&self.max_rows, d.data.max_result_rows.to_string()),
+            (&self.null_text, d.data.null_text.clone()),
+            (&self.timezone, d.data.timezone.clone()),
+            (&self.max_sessions, d.connections.max_sessions.to_string()),
+            (
+                &self.timeout,
+                d.connections.statement_timeout_secs.to_string(),
+            ),
+            (&self.history_max, d.history.max_entries.to_string()),
+            (&self.history_days, d.history.max_age_days.to_string()),
+            (&self.pastel_hue, d.general.pastel_hue.to_string()),
+            (&self.font_family, d.editor.font_family.clone()),
+            (&self.font_size, d.editor.font_size.to_string()),
+            (&self.line_height, d.editor.line_height_percent.to_string()),
+            (
+                &self.idle_warning,
+                d.connections.idle_transaction_warning_minutes.to_string(),
+            ),
+        ];
+        for (e, v) in pairs {
+            e.update(cx, |s, cx| s.set_value(v, window, cx));
+        }
+    }
+
+    /// Set one setting back to its default.
+    fn reset(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let mut d = self.collect(cx);
+        d.reset_key(key);
+        self.load_inputs(&d, window, cx);
+        self.draft = d;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn reset_for_test(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset(key, window, cx);
+    }
+
+    #[cfg(test)]
+    pub fn modified_for_test(&self, cx: &gpui_kit::App) -> Vec<String> {
+        self.collect(cx).modified_keys()
     }
 
     fn clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -189,18 +320,6 @@ fn apply(s: &UserSettings, window: &mut Window, cx: &mut gpui_kit::App) {
             theme::init_theme(window, None, cx);
         }
     }
-}
-
-fn row(label: &'static str, control: impl IntoElement) -> impl IntoElement {
-    h_flex()
-        .gap_3()
-        .items_center()
-        .child(div().w(px(200.)).child(Label::new(label)))
-        .child(control)
-}
-
-fn heading(text: &'static str, cx: &Context<SettingsView>) -> impl IntoElement {
-    Label::new(text).text_color(cx.theme().muted_foreground)
 }
 
 impl Render for SettingsView {
@@ -314,85 +433,219 @@ impl Render for SettingsView {
             store.themes_dir(),
         );
 
-        v_flex()
-            .id("settings")
-            .gap_2()
-            .w_full()
-            .max_h(px(560.))
-            .overflow_y_scroll()
-            .child(heading("General", cx))
-            .child(row("Theme", themes))
-            .child(row("Light theme", light_picker))
-            .child(row("Dark theme", dark_picker))
-            .child(row("SaveSlot Pastel hue", swatches))
-            .children(self.theme_problems.iter().map(|p| {
-                Label::new(format!("Theme file not used: {p}"))
-                    .text_color(cx.theme().danger)
-                    .text_size(px(12.))
-            }))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(Button::new("open-themes").small().label("Open themes folder").on_click(
-                        move |_, _, cx| {
-                            // The folder may not exist yet; revealing it is still the useful thing.
-                            let _ = std::fs::create_dir_all(&themes_dir);
-                            cx.reveal_path(&themes_dir)
-                        },
-                    ))
+        let toggle = |id: &'static str,
+                      on: bool,
+                      cx: &mut Context<Self>,
+                      set: fn(&mut UserSettings, bool)| {
+            h_flex()
+                .gap_1()
+                .children(
+                    [(true, "On"), (false, "Off")]
+                        .into_iter()
+                        .map(move |(v, label)| {
+                            let b = Button::new((id, usize::from(v))).small().label(label);
+                            let b = if on == v { b.primary() } else { b.ghost() };
+                            b.on_click(cx.listener(move |this, _, _, cx| {
+                                set(&mut this.draft, v);
+                                cx.notify();
+                            }))
+                        }),
+                )
+        };
+        let ligatures = toggle("ligatures", self.draft.editor.ligatures, cx, |d, v| {
+            d.editor.ligatures = v
+        });
+
+        let note = |text: &'static str| {
+            Label::new(text)
+                .text_color(muted)
+                .text_size(px(12.))
+                .into_any_element()
+        };
+        let fields: Vec<Field> = vec![
+            Field { key: Some("general.theme"), category: Category::General, label: "Theme", control: themes.into_any_element() },
+            Field { key: Some("general.light_theme"), category: Category::General, label: "Light theme", control: light_picker.into_any_element() },
+            Field { key: Some("general.dark_theme"), category: Category::General, label: "Dark theme", control: dark_picker.into_any_element() },
+            Field { key: Some("general.pastel_hue"), category: Category::General, label: "SaveSlot Pastel hue", control: swatches.into_any_element() },
+            Field {
+                key: None,
+                category: Category::General,
+                label: "Theme files",
+                control: v_flex()
+                    .gap_1()
+                    .children(self.theme_problems.iter().map(|p| {
+                        Label::new(format!("Theme file not used: {p}"))
+                            .text_color(cx.theme().danger)
+                            .text_size(px(12.))
+                    }))
                     .child(
-                        Label::new("Add theme files (.json), then reopen Settings to pick them.")
-                            .text_color(muted)
-                            .text_size(px(12.)),
-                    ),
-            )
-            .child(row("Interface size", sizes))
-            .child(heading("Data", cx))
-            .child(row("Rows per page", field(&self.page_size)))
-            .child(row("Max rows in query results", field(&self.max_rows)))
-            .child(row("NULL is shown as", field(&self.null_text)))
-            .child(row("Session time zone", field(&self.timezone)))
-            .child(heading("Connections", cx))
-            .child(row("Sessions per connection", field(&self.max_sessions)))
-            .child(row("Statement timeout (seconds, 0 = off)", field(&self.timeout)))
-            .child(
-                Label::new("Time zone and statement timeout apply to new connections.")
-                    .text_color(muted)
-                    .text_size(px(12.)),
-            )
-            .child(heading("History", cx))
-            .child(row("Keep at most (entries)", field(&self.history_max)))
-            .child(row("Delete older than (days, 0 = never)", field(&self.history_days)))
-            .child(
-                Button::new("clear-history")
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(Button::new("open-themes").small().label("Open themes folder").on_click(
+                                move |_, _, cx| {
+                                    // The folder may not exist yet; revealing it is still the useful thing.
+                                    let _ = std::fs::create_dir_all(&themes_dir);
+                                    cx.reveal_path(&themes_dir)
+                                },
+                            ))
+                            .child(note("Add theme files (.json), then reopen Settings to pick them.")),
+                    )
+                    .into_any_element(),
+            },
+            Field { key: Some("general.ui_font_percent"), category: Category::General, label: "Interface size", control: sizes.into_any_element() },
+            Field { key: Some("editor.font_family"), category: Category::Editor, label: "Editor font (empty = default monospace)", control: field(&self.font_family).into_any_element() },
+            Field { key: Some("editor.font_size"), category: Category::Editor, label: "Editor font size", control: field(&self.font_size).into_any_element() },
+            Field { key: Some("editor.line_height_percent"), category: Category::Editor, label: "Line height (% of font size)", control: field(&self.line_height).into_any_element() },
+            Field { key: Some("editor.ligatures"), category: Category::Editor, label: "Font ligatures", control: ligatures.into_any_element() },
+            Field { key: Some("data.page_size"), category: Category::Data, label: "Rows per page", control: field(&self.page_size).into_any_element() },
+            Field { key: Some("data.max_result_rows"), category: Category::Data, label: "Max rows in query results", control: field(&self.max_rows).into_any_element() },
+            Field { key: Some("data.null_text"), category: Category::Data, label: "NULL is shown as", control: field(&self.null_text).into_any_element() },
+            Field { key: Some("data.timezone"), category: Category::Data, label: "Session time zone", control: field(&self.timezone).into_any_element() },
+            Field { key: Some("connections.max_sessions"), category: Category::Connections, label: "Sessions per connection", control: field(&self.max_sessions).into_any_element() },
+            Field { key: Some("connections.statement_timeout_secs"), category: Category::Connections, label: "Statement timeout (seconds, 0 = off)", control: field(&self.timeout).into_any_element() },
+            Field { key: Some("connections.idle_transaction_warning_minutes"), category: Category::Connections, label: "Warn about an idle transaction after (minutes, 0 = never)", control: field(&self.idle_warning).into_any_element() },
+            Field { key: Some("history.max_entries"), category: Category::History, label: "Keep at most (entries)", control: field(&self.history_max).into_any_element() },
+            Field { key: Some("history.max_age_days"), category: Category::History, label: "Delete older than (days, 0 = never)", control: field(&self.history_days).into_any_element() },
+            Field {
+                key: None,
+                category: Category::History,
+                label: "Clear history",
+                control: Button::new("clear-history")
                     .small()
                     .label("Clear history…")
-                    .on_click(cx.listener(|this, _, window, cx| this.clear_history(window, cx))),
-            )
-            .child(heading("Advanced", cx))
-            .child(row("Log level (next start)", levels))
-            .child(
-                h_flex()
+                    .on_click(cx.listener(|this, _, window, cx| this.clear_history(window, cx)))
+                    .into_any_element(),
+            },
+            Field { key: Some("advanced.log_level"), category: Category::Advanced, label: "Log level (next start)", control: levels.into_any_element() },
+            Field {
+                key: None,
+                category: Category::Advanced,
+                label: "Folders",
+                control: h_flex()
                     .gap_2()
-                    .child(Button::new("open-config").small().label("Open config folder").on_click(
-                        {
-                            let p = cfg_dir.clone();
-                            move |_, _, cx| cx.reveal_path(&p)
-                        },
-                    ))
+                    .child(Button::new("open-config").small().label("Open config folder").on_click({
+                        let p = cfg_dir.clone();
+                        move |_, _, cx| cx.reveal_path(&p)
+                    }))
                     .child(Button::new("open-logs").small().label("Open log folder").on_click(
                         move |_, _, cx| cx.reveal_path(&log_dir),
                     ))
                     .child(Button::new("about").small().label("About").on_click(
                         |_, window, cx| crate::help::open_about(window, cx),
-                    )),
-            )
+                    ))
+                    .into_any_element(),
+            },
+            Field {
+                key: None,
+                category: Category::Advanced,
+                label: "Keyboard shortcuts",
+                control: note("Override shortcuts in settings.toml under [keybindings] (F1 shows the current ones).")
+                    .into_any_element(),
+            },
+        ];
+
+        // Filtering: a search or the Modified filter looks across every category; otherwise the
+        // selected category is shown.
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let modified = self.collect(cx).modified_keys();
+        let searching = !query.is_empty() || self.modified_only;
+        let shown: Vec<Field> = fields
+            .into_iter()
+            .filter(|f| {
+                if searching {
+                    let hit = query.is_empty()
+                        || f.label.to_lowercase().contains(&query)
+                        || f.key.is_some_and(|k| k.contains(&query));
+                    let mod_ok = !self.modified_only
+                        || f.key.is_some_and(|k| modified.iter().any(|m| m == k));
+                    hit && mod_ok
+                } else {
+                    f.category == self.category
+                }
+            })
+            .collect();
+
+        let mut form = v_flex()
+            .id("settings-form")
+            .gap_2()
+            .flex_1()
+            .max_h(px(460.))
+            .overflow_y_scroll();
+        if shown.is_empty() {
+            form = form.child(Label::new(t!("settings-nothing-found")).text_color(muted));
+        }
+        let mut last = None;
+        for (i, f) in shown.into_iter().enumerate() {
+            if searching && last != Some(f.category as usize) {
+                last = Some(f.category as usize);
+                form = form.child(Label::new(f.category.label()).text_color(muted));
+            }
+            let mut line = h_flex()
+                .gap_3()
+                .items_center()
+                .child(div().w(px(200.)).child(Label::new(f.label)))
+                .child(div().flex_1().child(f.control));
+            if let Some(key) = f.key
+                && modified.iter().any(|m| m == key)
+            {
+                line = line.child(
+                    Button::new(("reset", i))
+                        .small()
+                        .ghost()
+                        .label(t!("settings-reset"))
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.reset(key, window, cx)),
+                        ),
+                );
+            }
+            form = form.child(line);
+        }
+
+        let tree = v_flex()
+            .gap_1()
+            .w(px(130.))
+            .children(Category::ALL.into_iter().map(|c| {
+                let b = Button::new(("category", c as usize))
+                    .small()
+                    .label(c.label());
+                let b = if !searching && self.category == c {
+                    b.primary()
+                } else {
+                    b.ghost()
+                };
+                b.on_click(cx.listener(move |this, _, _, cx| {
+                    this.category = c;
+                    this.modified_only = false;
+                    cx.notify();
+                }))
+            }));
+
+        v_flex()
+            .id("settings")
+            .gap_2()
+            .w_full()
             .child(
-                Label::new("Keyboard shortcuts can be overridden in settings.toml under [keybindings] (press F1 to see the current ones).")
-                    .text_color(muted)
-                    .text_size(px(12.)),
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().child(Input::new(&self.search)))
+                    .child({
+                        let b = Button::new("modified-only")
+                            .small()
+                            .label(t!("settings-modified-only"));
+                        let b = if self.modified_only {
+                            b.primary()
+                        } else {
+                            b.ghost()
+                        };
+                        b.on_click(cx.listener(|this, _, _, cx| {
+                            this.modified_only = !this.modified_only;
+                            cx.notify();
+                        }))
+                    }),
             )
+            .child(h_flex().gap_3().items_start().child(tree).child(form))
             .child(
                 h_flex()
                     .gap_2()
@@ -400,14 +653,14 @@ impl Render for SettingsView {
                     .child(
                         Button::new("settings-cancel")
                             .small()
-                            .label("Cancel")
+                            .label(t!("settings-cancel"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(
                         Button::new("settings-save")
                             .small()
                             .primary()
-                            .label("Save")
+                            .label(t!("settings-save"))
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                     ),
             )
@@ -417,6 +670,8 @@ impl Render for SettingsView {
 pub fn open_settings(window: &mut Window, cx: &mut gpui_kit::App) {
     let view = cx.new(|cx| SettingsView::new(window, cx));
     window.open_dialog(cx, move |d, _, _| {
-        d.title("Settings").width(px(640.)).child(view.clone())
+        d.title(t!("settings-title"))
+            .width(px(820.))
+            .child(view.clone())
     });
 }

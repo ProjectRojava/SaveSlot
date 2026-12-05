@@ -123,6 +123,103 @@ fn toggling_the_theme_is_saved_and_loads_the_named_square_theme(cx: &mut TestApp
     );
 }
 
+/// Folders (CN-1): created, filled through the connection form's folder field, renamed, coloured
+/// and deleted from the connection manager, and kept across a restart.
+#[gpui_kit::test]
+fn folders_group_connections_and_survive_a_restart(cx: &mut TestAppContext) {
+    use saveslot_core::folders;
+    let store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+
+    conns.update(cx, |m, cx| {
+        for name in ["pg-eu", "pg-us", "loose"] {
+            let mut p = ConnectionProfile::new(name);
+            p.folder = (name != "loose").then(|| "Prod/EU".to_owned());
+            m.save_profile(p, None, false, cx);
+        }
+        m.create_folder(None, "Archive", cx).unwrap();
+        assert!(
+            m.create_folder(None, "Archive", cx).is_err(),
+            "no duplicates"
+        );
+        assert!(
+            m.create_folder(None, " / ", cx).is_err(),
+            "a name is required"
+        );
+        m.create_folder(Some("Archive"), "2025", cx).unwrap();
+        m.cycle_folder_color("Prod", cx);
+    });
+    let saved = store.load_connections();
+    assert_eq!(
+        saved
+            .profiles
+            .iter()
+            .filter(|p| p.folder.as_deref() == Some("Prod/EU"))
+            .count(),
+        2
+    );
+    let paths: Vec<_> = saved.folders.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["Archive", "Archive/2025", "Prod"]);
+    assert_eq!(saved.folders[2].color, Some(saveslot_core::EnvTag::Dev));
+
+    // Rename moves everything inside, including the folder colour entry.
+    conns.update(cx, |m, cx| m.rename_folder("Prod", "Live", cx).unwrap());
+    let saved = store.load_connections();
+    assert!(
+        saved
+            .profiles
+            .iter()
+            .any(|p| p.folder.as_deref() == Some("Live/EU"))
+    );
+    assert!(saved.folders.iter().any(|f| f.path == "Live"));
+    assert!(!saved.folders.iter().any(|f| f.path == "Prod"));
+
+    // Inheritance: an uncoloured profile in Live/EU shows Live's colour.
+    assert_eq!(
+        folders::effective_color(saveslot_core::EnvTag::None, Some("Live/EU"), &saved.folders),
+        saveslot_core::EnvTag::Dev
+    );
+
+    // Deleting a folder keeps its connections, moved up a level.
+    conns.update(cx, |m, cx| m.delete_folder("Live/EU", cx));
+    let saved = store.load_connections();
+    assert_eq!(saved.profiles.len(), 3, "nothing is deleted with a folder");
+    assert_eq!(
+        saved
+            .profiles
+            .iter()
+            .filter(|p| p.folder.as_deref() == Some("Live"))
+            .count(),
+        2
+    );
+
+    // Moving the selected connection, and the actions reach the manager.
+    conns.update(cx, |m, cx| {
+        m.selected = m.profiles.iter().position(|p| p.name == "loose");
+        m.move_selected_to_folder("Archive/2025", cx).unwrap();
+        assert!(m.move_selected_to_folder("a/b/c/d/e/f/g/h/i", cx).is_err());
+    });
+    assert!(
+        store
+            .load_connections()
+            .profiles
+            .iter()
+            .any(|p| p.name == "loose" && p.folder.as_deref() == Some("Archive/2025"))
+    );
+    cx.update_window(window, |_, w, cx| {
+        w.dispatch_action(Box::new(crate::actions::NewFolder), cx)
+    })
+    .unwrap();
+    assert!(
+        cx.update_window(window, |_, w, cx| {
+            gpui_kit::component::WindowExt::has_active_dialog(w, cx)
+        })
+        .unwrap(),
+        "New folder asks for a name"
+    );
+}
+
 /// Design §6.1: the async demo awaits a driver-runtime actor and updates via WeakEntity.
 #[gpui_kit::test]
 fn async_demo_completes_through_driver_runtime(cx: &mut TestAppContext) {

@@ -520,3 +520,44 @@ fn count_cell(cx: &mut TestAppContext, q: &Entity<QueryTab>) -> String {
         _ => "?".into(),
     })
 }
+
+#[gpui_kit::test]
+fn consoles_can_share_a_session_and_the_last_one_keeps_it_when_the_owner_closes(
+    cx: &mut TestAppContext,
+) {
+    let (window, ws, q1) = fake_workspace(cx);
+    let q2 = new_query(cx, window, &ws, None);
+    let conns = ws.read_with(cx, |w, _| w.conns.clone());
+    let rt = cx.update(|cx| cx.global::<AppState>().runtime.clone());
+    let (t1, t2) = (
+        q1.read_with(cx, |q, _| q.tab_id_for_test()),
+        q2.read_with(cx, |q, _| q.tab_id_for_test()),
+    );
+    let s1 = SessionHandle::fake(&rt);
+    conns.update(cx, |c, cx| c.register_data_session(t1, s1, cx));
+    assert!(!conns.read_with(cx, |c, _| c.shares_session(t1)));
+
+    let res = cx
+        .update_window(window, |_, w, cx| {
+            q2.update(cx, |q, cx| q.attach_to(t1, w, cx))
+        })
+        .unwrap();
+    assert_eq!(res, Ok(()));
+    assert!(conns.read_with(cx, |c, _| c.shares_session(t1) && c.shares_session(t2)));
+    let rows = conns.read_with(cx, |c, _| c.session_rows());
+    let console_rows: Vec<_> = rows.iter().filter(|r| !r.consoles.is_empty()).collect();
+    assert_eq!(console_rows.len(), 1, "one session, two consoles");
+    assert_eq!(console_rows[0].consoles, vec![t1, t2]);
+
+    // The owner goes away: the other console inherits the live session.
+    conns.update(cx, |c, cx| c.close_data_session(t1, cx));
+    assert!(!conns.read_with(cx, |c, _| c.shares_session(t2)));
+    let rows = conns.read_with(cx, |c, _| c.session_rows());
+    let console_rows: Vec<_> = rows.iter().filter(|r| !r.consoles.is_empty()).collect();
+    assert_eq!(console_rows.len(), 1);
+    assert_eq!(console_rows[0].consoles, vec![t2]);
+
+    q2.update(cx, |q, cx| q.detach(cx));
+    let rows = conns.read_with(cx, |c, _| c.session_rows());
+    assert!(rows.iter().all(|r| r.consoles.is_empty()));
+}

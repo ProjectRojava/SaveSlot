@@ -46,6 +46,7 @@ pub struct ConnectionForm {
     base: ConnectionProfile,
     is_new: bool,
     name: Entity<InputState>,
+    folder: Entity<InputState>,
     url: Entity<InputState>,
     host: Entity<InputState>,
     port: Entity<InputState>,
@@ -159,6 +160,7 @@ impl ConnectionForm {
             base: base.clone(),
             is_new,
             name: input(window, cx, "Connection name"),
+            folder: input(window, cx, "Folder, e.g. Prod/EU (empty: no folder)"),
             url: input(
                 window,
                 cx,
@@ -218,6 +220,7 @@ impl ConnectionForm {
     pub fn values(&self, cx: &gpui_kit::App) -> FormValues {
         FormValues {
             name: Self::text(&self.name, cx),
+            folder: Self::text(&self.folder, cx),
             host: Self::text(&self.host, cx),
             port: Self::text(&self.port, cx),
             database: Self::text(&self.database, cx),
@@ -275,6 +278,7 @@ impl ConnectionForm {
             e.update(cx, |s, cx| s.set_value(t, window, cx));
         };
         set(&self.name, &v.name, window, cx);
+        set(&self.folder, &v.folder, window, cx);
         set(&self.host, &v.host, window, cx);
         set(&self.port, &v.port, window, cx);
         set(&self.database, &v.database, window, cx);
@@ -513,6 +517,7 @@ impl Render for ConnectionForm {
             ))
             .child(section("GENERAL"))
             .child(field("Name", Input::new(&self.name), cx))
+            .child(field("Folder", Input::new(&self.folder), cx))
             .child(field("Environment colour", Select::new(&self.color), cx))
             .child(
                 Switch::new("read-only")
