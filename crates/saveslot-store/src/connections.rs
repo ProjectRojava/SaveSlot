@@ -4,7 +4,7 @@
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use saveslot_core::ConnectionProfile;
+use saveslot_core::{ConnectionProfile, FolderMeta};
 use serde::{Deserialize, Serialize};
 
 use crate::fsutil::atomic_write;
@@ -17,12 +17,16 @@ struct ConnectionsFile {
     version: u32,
     #[serde(default)]
     connections: Vec<ConnectionProfile>,
+    /// Folders with a colour or no profiles; others exist through their profiles' `folder`.
+    #[serde(default, rename = "folders", skip_serializing_if = "Vec::is_empty")]
+    folders: Vec<FolderMeta>,
 }
 
 /// Result of loading: profiles plus an optional user-facing notice.
 #[derive(Debug, Default)]
 pub struct LoadedConnections {
     pub profiles: Vec<ConnectionProfile>,
+    pub folders: Vec<FolderMeta>,
     pub notice: Option<String>,
 }
 
@@ -43,6 +47,7 @@ impl Store {
             Err(e) => {
                 return LoadedConnections {
                     profiles: vec![],
+                    folders: vec![],
                     notice: Some(format!("Could not read connections.toml: {e}")),
                 };
             }
@@ -50,6 +55,7 @@ impl Store {
         match toml::from_str::<ConnectionsFile>(&text) {
             Ok(f) if f.version <= CONNECTIONS_VERSION => LoadedConnections {
                 profiles: f.connections,
+                folders: f.folders,
                 notice: None,
             },
             other => {
@@ -70,6 +76,7 @@ impl Store {
                 tracing::warn!(?moved, "connections.toml unusable: {why}");
                 LoadedConnections {
                     profiles: vec![],
+                    folders: vec![],
                     notice: Some(format!(
                         "connections.toml was ignored because {why}. It was kept as {}.",
                         moved
@@ -82,10 +89,15 @@ impl Store {
         }
     }
 
-    pub fn save_connections(&self, profiles: &[ConnectionProfile]) -> Result<(), StoreError> {
+    pub fn save_connections(
+        &self,
+        profiles: &[ConnectionProfile],
+        folders: &[FolderMeta],
+    ) -> Result<(), StoreError> {
         let file = ConnectionsFile {
             version: CONNECTIONS_VERSION,
             connections: profiles.to_vec(),
+            folders: folders.to_vec(),
         };
         let text =
             toml::to_string_pretty(&file).map_err(|e| StoreError::Serialize(e.to_string()))?;
@@ -118,14 +130,45 @@ mod tests {
         let (_d, s) = store();
         assert!(s.load_connections().profiles.is_empty());
         let a = sample();
-        s.save_connections(std::slice::from_ref(&a)).unwrap();
+        s.save_connections(std::slice::from_ref(&a), &[]).unwrap();
         let l = s.load_connections();
         assert_eq!(l.profiles, vec![a.clone()]);
         assert!(l.notice.is_none());
         // second save creates a backup of the first
-        s.save_connections(&[]).unwrap();
+        s.save_connections(&[], &[]).unwrap();
         assert!(s.config_dir.join("connections.toml.bak").exists());
         assert!(!s.config_dir.join("connections.toml.tmp").exists());
+    }
+
+    #[test]
+    fn folders_and_a_profiles_folder_round_trip_and_old_files_still_load() {
+        let (_d, s) = store();
+        let mut a = sample();
+        a.folder = Some("Prod/EU".into());
+        let folders = vec![
+            FolderMeta {
+                path: "Prod".into(),
+                color: Some(EnvTag::Prod),
+            },
+            FolderMeta {
+                path: "Empty".into(),
+                color: None,
+            },
+        ];
+        s.save_connections(std::slice::from_ref(&a), &folders)
+            .unwrap();
+        let l = s.load_connections();
+        assert_eq!((l.profiles, l.folders), (vec![a], folders));
+
+        // A file from before folders existed has neither key.
+        fs::write(
+            s.config_dir.join("connections.toml"),
+            "version = 1\n[[connections]]\nid = \"6f1b0f9e-0000-4000-8000-000000000001\"\nname = \"old\"\nhost = \"h\"\nport = 5432\ndatabase = \"d\"\nuser = \"u\"\n",
+        )
+        .unwrap();
+        let l = s.load_connections();
+        assert!(l.notice.is_none(), "{:?}", l.notice);
+        assert_eq!((l.profiles[0].folder.clone(), l.folders.len()), (None, 0));
     }
 
     #[test]
@@ -134,7 +177,7 @@ mod tests {
         let (p, pw) =
             ConnectionProfile::from_url("postgresql://u:SuperSecretPw1@h:5432/d").unwrap();
         assert_eq!(pw.as_deref(), Some("SuperSecretPw1"));
-        s.save_connections(&[p]).unwrap();
+        s.save_connections(&[p], &[]).unwrap();
         let text = fs::read_to_string(s.config_dir.join("connections.toml")).unwrap();
         assert!(!text.contains("SuperSecretPw1"));
         assert!(text.contains("version = 1"));

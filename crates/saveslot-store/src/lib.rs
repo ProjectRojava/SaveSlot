@@ -313,7 +313,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(pw.as_deref(), Some("Hunter2-pw"));
-        s.save_connections(std::slice::from_ref(&p)).unwrap();
+        s.save_connections(std::slice::from_ref(&p), &[]).unwrap();
         s.save_settings(&UserSettings::default()).unwrap();
         s.save_state(&AppStateFile::default()).unwrap();
         let (db, _) = s.open_db();

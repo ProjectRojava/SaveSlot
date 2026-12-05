@@ -1,6 +1,7 @@
 //! Connection manager screen: profile list, side-panel form, test/connect with spinner + cancel.
 //! Also hosts the design §6.1 async pattern demo.
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
@@ -12,11 +13,12 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    AnyElement, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
-use saveslot_core::{ConnectionProfile, CoreError, Secret};
+use saveslot_core::folders::{self, Row};
+use saveslot_core::{ConnectionProfile, CoreError, EnvTag, FolderMeta, Secret};
 use saveslot_pg::SessionHandle;
 use uuid::Uuid;
 
@@ -47,6 +49,11 @@ struct Failure {
 
 pub struct ConnectionManager {
     pub profiles: Vec<ConnectionProfile>,
+    /// Folders with a colour, or without profiles (others exist through their profiles).
+    pub folders: Vec<FolderMeta>,
+    collapsed: BTreeSet<String>,
+    /// The folder row last clicked: target of New subfolder, Rename, Delete and Colour.
+    selected_folder: Option<String>,
     pub selected: Option<usize>,
     form: Option<Entity<ConnectionForm>>,
     form_sub: Option<Subscription>,
@@ -70,6 +77,9 @@ impl ConnectionManager {
         let loaded = cx.global::<AppState>().store.load_connections();
         let mut this = Self {
             profiles: loaded.profiles,
+            folders: loaded.folders,
+            collapsed: BTreeSet::new(),
+            selected_folder: None,
             selected: None,
             form: None,
             form_sub: None,
@@ -98,7 +108,7 @@ impl ConnectionManager {
         if let Err(e) = cx
             .global::<AppState>()
             .store
-            .save_connections(&self.profiles)
+            .save_connections(&self.profiles, &self.folders)
         {
             tracing::error!(error = %e, "could not save connections.toml");
             self.failure = Some(Failure {
@@ -258,6 +268,197 @@ impl ConnectionManager {
         });
     }
 
+    // ---- folders ---------------------------------------------------------------------------
+
+    /// Create the folder `input` (a path; relative names go under `base`).
+    pub fn create_folder(
+        &mut self,
+        base: Option<&str>,
+        input: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let path = self.resolve_folder_input(base, input)?;
+        if folders::all_paths(&self.profiles, &self.folders).contains(&path) {
+            return Err(format!("A folder named \"{path}\" already exists."));
+        }
+        folders::add_folder(&mut self.folders, &path);
+        self.selected_folder = Some(path);
+        self.persist(cx);
+        cx.notify();
+        Ok(())
+    }
+
+    /// Rename or move the folder `from` to the path `input`.
+    pub fn rename_folder(
+        &mut self,
+        from: &str,
+        input: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let to = self.resolve_folder_input(None, input)?;
+        folders::move_folder(&mut self.profiles, &mut self.folders, from, &to)?;
+        self.collapsed = self
+            .collapsed
+            .iter()
+            .filter_map(|c| folders::rebase(c, from, Some(&to)))
+            .collect();
+        self.selected_folder = Some(to);
+        self.persist(cx);
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn delete_folder(&mut self, path: &str, cx: &mut Context<Self>) {
+        folders::delete_folder(&mut self.profiles, &mut self.folders, path);
+        self.collapsed.remove(path);
+        self.selected_folder = folders::parent(path).map(str::to_owned);
+        self.persist(cx);
+        cx.notify();
+    }
+
+    /// Next colour for a folder: none, dev, staging, prod, none…
+    pub fn cycle_folder_color(&mut self, path: &str, cx: &mut Context<Self>) {
+        let current = self
+            .folders
+            .iter()
+            .find(|f| f.path == path)
+            .and_then(|f| f.color)
+            .unwrap_or(EnvTag::None);
+        let next = match current {
+            EnvTag::None => EnvTag::Dev,
+            EnvTag::Dev => EnvTag::Staging,
+            EnvTag::Staging => EnvTag::Prod,
+            EnvTag::Prod | EnvTag::Custom(_) => EnvTag::None,
+        };
+        folders::add_folder(&mut self.folders, path);
+        if let Some(f) = self.folders.iter_mut().find(|f| f.path == path) {
+            f.color = (next != EnvTag::None).then_some(next);
+        }
+        self.persist(cx);
+        cx.notify();
+    }
+
+    /// Put the selected connection in the folder `input` (empty: the root).
+    pub fn move_selected_to_folder(
+        &mut self,
+        input: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let target = folders::normalize_path(input)?;
+        let Some(i) = self.selected else {
+            return Ok(());
+        };
+        self.profiles[i].folder = target;
+        self.persist(cx);
+        cx.notify();
+        Ok(())
+    }
+
+    fn toggle_folder(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.selected_folder = Some(path.to_owned());
+        if !self.collapsed.remove(path) {
+            self.collapsed.insert(path.to_owned());
+        }
+        cx.notify();
+    }
+
+    fn resolve_folder_input(&self, base: Option<&str>, input: &str) -> Result<String, String> {
+        let typed = folders::normalize_path(input)?.ok_or("Type a folder name.")?;
+        let full = match base {
+            Some(b) => format!("{b}/{typed}"),
+            None => typed,
+        };
+        folders::normalize_path(&full)?.ok_or_else(|| "Type a folder name.".into())
+    }
+
+    /// Ask for a folder path and hand it to `apply`; a refusal is shown in a notification.
+    fn prompt_folder(
+        &mut self,
+        title: &'static str,
+        initial: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        apply: impl Fn(&mut Self, &str, &mut Context<Self>) -> Result<(), String> + 'static,
+    ) {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Folder, e.g. Prod/EU")
+                .default_value(initial)
+        });
+        let me = cx.entity();
+        let apply = std::rc::Rc::new(apply);
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (me, apply, input) = (me.clone(), apply.clone(), input.clone());
+            alert
+                .title(title)
+                .description(
+                    v_flex()
+                        .gap_2()
+                        .child(Label::new("Use / for nested folders."))
+                        .child(Input::new(&input)),
+                )
+                .ok_text("OK")
+                .show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    let typed = input.read(cx).value().to_string();
+                    let result = me.update(cx, |m, cx| apply(m, &typed, cx));
+                    match result {
+                        Ok(()) => true,
+                        Err(msg) => {
+                            crate::notify::notify(
+                                window,
+                                cx,
+                                crate::notify::Notice::new(
+                                    crate::notify::Severity::Warning,
+                                    "Folder not changed",
+                                    msg,
+                                ),
+                            );
+                            false
+                        }
+                    }
+                })
+        });
+    }
+
+    pub fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let base = self.selected_folder.clone();
+        self.prompt_folder(
+            "New folder",
+            String::new(),
+            window,
+            cx,
+            move |m, text, cx| m.create_folder(base.as_deref(), text, cx),
+        );
+    }
+
+    pub fn rename_selected_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(from) = self.selected_folder.clone() else {
+            return;
+        };
+        self.prompt_folder(
+            "Rename or move folder",
+            from.clone(),
+            window,
+            cx,
+            move |m, text, cx| m.rename_folder(&from, text, cx),
+        );
+    }
+
+    pub fn move_selected_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.selected_profile() else {
+            return;
+        };
+        let current = p.folder.clone().unwrap_or_default();
+        self.prompt_folder(
+            "Move connection to folder",
+            current,
+            window,
+            cx,
+            |m, text, cx| m.move_selected_to_folder(text, cx),
+        );
+    }
+
     // ---- connect / test --------------------------------------------------------------------
 
     /// Start connecting to the selected profile, prompting for a password when none is stored.
@@ -386,6 +587,9 @@ impl ConnectionManager {
             .user
             .apply_to_profile(&mut profile);
         cx.global::<AppState>().with_proxy_secret(&mut profile);
+        // A folder's colour applies to the connection too (tint, production confirmations).
+        profile.color =
+            folders::effective_color(profile.color, profile.folder.as_deref(), &self.folders);
         self.failure = None;
         self.connecting = Some(profile.name.clone());
         let rt = cx.global::<AppState>().runtime.clone();
@@ -545,47 +749,120 @@ impl Render for ConnectionManager {
         let border = cx.theme().border;
         let selected_bg = cx.theme().accent;
 
-        let rows: Vec<_> = self
-            .profiles
-            .iter()
+        let tree = folders::rows(&self.profiles, &self.folders, &self.collapsed);
+        let rows: Vec<AnyElement> = tree
+            .into_iter()
             .enumerate()
-            .map(|(i, p)| {
-                let mut chip = div().w(px(6.)).h_full();
-                if let Some(color) = env_color(p.color, dark) {
-                    chip = chip.bg(color);
+            .map(|(n, row)| match row {
+                Row::Folder {
+                    path,
+                    depth,
+                    count,
+                    collapsed,
+                } => {
+                    let own = self
+                        .folders
+                        .iter()
+                        .find(|f| f.path == path)
+                        .and_then(|f| f.color)
+                        .unwrap_or(EnvTag::None);
+                    let mut chip = div().w(px(6.)).h_full();
+                    if let Some(color) = env_color(own, dark) {
+                        chip = chip.bg(color);
+                    }
+                    let is_sel = self.selected_folder.as_deref() == Some(path.as_str());
+                    let click_path = path.clone();
+                    let select_path = path.clone();
+                    h_flex()
+                        .id(("folder", n))
+                        .gap_3()
+                        .pl(px(12. + 20. * depth as f32))
+                        .pr_3()
+                        .h(px(36.))
+                        .border_b_1()
+                        .border_color(border)
+                        .when_selected(is_sel, selected_bg)
+                        .child(chip)
+                        .child(Icon::new(if collapsed {
+                            IconName::Folder
+                        } else {
+                            IconName::FolderOpen
+                        }))
+                        .child(Label::new(folders::leaf(&path).to_owned()))
+                        .child(Label::new(count.to_string()).text_color(muted))
+                        .child(div().flex_1())
+                        .child(Label::new(env_label(own)).text_color(muted))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.toggle_folder(&click_path, cx)
+                        }))
+                        .on_mouse_down(
+                            gpui_kit::MouseButton::Right,
+                            cx.listener(move |this, _, _, cx| {
+                                // The context menu acts on the folder under the pointer.
+                                this.selected_folder = Some(select_path.clone());
+                                cx.notify();
+                            }),
+                        )
+                        .context_menu(|menu, _, _| {
+                            menu.menu("New subfolder…", Box::new(NewFolder))
+                                .menu("Rename or move…", Box::new(RenameFolder))
+                                .menu("Change colour", Box::new(CycleFolderColor))
+                                .menu("Delete folder", Box::new(DeleteFolder))
+                        })
+                        .into_any_element()
                 }
-                let is_sel = self.selected == Some(i);
-                h_flex()
-                    .id(("conn", i))
-                    .gap_3()
-                    .px_3()
-                    .h(px(56.))
-                    .border_b_1()
-                    .border_color(border)
-                    .when_selected(is_sel, selected_bg)
-                    .child(chip)
-                    .child(Icon::new(IconName::Database))
-                    .child(
-                        v_flex()
-                            .child(Label::new(p.name.clone()))
-                            .child(Label::new(p.summary()).text_color(muted)),
-                    )
-                    .child(div().flex_1())
-                    .child(Label::new(env_label(p.color)).text_color(muted))
-                    .children(p.read_only.then(|| Icon::new(IconName::Lock)))
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                        this.selected = Some(i);
-                        if ev.click_count() >= 2 {
-                            this.connect_selected(window, cx);
-                        }
-                        cx.notify();
-                    }))
-                    .context_menu(|menu, _, _| {
-                        menu.menu("Connect", Box::new(Connect))
-                            .menu("Edit…", Box::new(EditConnection))
-                            .menu("Duplicate", Box::new(DuplicateConnection))
-                            .menu("Delete…", Box::new(DeleteConnection))
-                    })
+                Row::Profile { index: i, depth } => {
+                    let p = &self.profiles[i];
+                    let shown =
+                        folders::effective_color(p.color, p.folder.as_deref(), &self.folders);
+                    let mut chip = div().w(px(6.)).h_full();
+                    if let Some(color) = env_color(shown, dark) {
+                        chip = chip.bg(color);
+                    }
+                    let is_sel = self.selected == Some(i);
+                    h_flex()
+                        .id(("conn", i))
+                        .gap_3()
+                        .pl(px(12. + 20. * depth as f32))
+                        .pr_3()
+                        .h(px(56.))
+                        .border_b_1()
+                        .border_color(border)
+                        .when_selected(is_sel, selected_bg)
+                        .child(chip)
+                        .child(Icon::new(IconName::Database))
+                        .child(
+                            v_flex()
+                                .child(Label::new(p.name.clone()))
+                                .child(Label::new(p.summary()).text_color(muted)),
+                        )
+                        .child(div().flex_1())
+                        .child(Label::new(env_label(shown)).text_color(muted))
+                        .children(p.read_only.then(|| Icon::new(IconName::Lock)))
+                        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                            this.selected = Some(i);
+                            this.selected_folder = None;
+                            if ev.click_count() >= 2 {
+                                this.connect_selected(window, cx);
+                            }
+                            cx.notify();
+                        }))
+                        .on_mouse_down(
+                            gpui_kit::MouseButton::Right,
+                            cx.listener(move |this, _, _, cx| {
+                                this.selected = Some(i);
+                                cx.notify();
+                            }),
+                        )
+                        .context_menu(|menu, _, _| {
+                            menu.menu("Connect", Box::new(Connect))
+                                .menu("Edit…", Box::new(EditConnection))
+                                .menu("Duplicate", Box::new(DuplicateConnection))
+                                .menu("Move to folder…", Box::new(MoveToFolder))
+                                .menu("Delete…", Box::new(DeleteConnection))
+                        })
+                        .into_any_element()
+                }
             })
             .collect();
 
@@ -594,7 +871,7 @@ impl Render for ConnectionManager {
             .id("conn-list")
             .overflow_y_scroll()
             .children(rows);
-        if self.profiles.is_empty() {
+        if self.profiles.is_empty() && self.folders.is_empty() {
             list = list.child(
                 v_flex().p_6().gap_2().child(Label::new("No connections yet")).child(
                     Label::new("Create one with “New connection”, or paste a postgresql:// URL in the form.").text_color(muted),
@@ -623,6 +900,13 @@ impl Render for ConnectionManager {
                     .ghost()
                     .label("Settings")
                     .on_click(|_, window, cx| crate::settings_view::open_settings(window, cx)),
+            )
+            .child(
+                Button::new("new-folder")
+                    .ghost()
+                    .icon(IconName::Folder)
+                    .label("New folder")
+                    .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx))),
             )
             .child(
                 Button::new("new")
@@ -707,6 +991,23 @@ impl Render for ConnectionManager {
             .on_action(
                 cx.listener(|this, _: &DuplicateConnection, _, cx| this.duplicate_selected(cx)),
             )
+            .on_action(cx.listener(|this, _: &NewFolder, window, cx| this.new_folder(window, cx)))
+            .on_action(cx.listener(|this, _: &RenameFolder, window, cx| {
+                this.rename_selected_folder(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DeleteFolder, _, cx| {
+                if let Some(p) = this.selected_folder.clone() {
+                    this.delete_folder(&p, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CycleFolderColor, _, cx| {
+                if let Some(p) = this.selected_folder.clone() {
+                    this.cycle_folder_color(&p, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &MoveToFolder, window, cx| {
+                this.move_selected_connection(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &DeleteConnection, window, cx| {
                 this.confirm_delete_selected(window, cx)
             }))

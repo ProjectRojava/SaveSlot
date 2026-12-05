@@ -22,3 +22,14 @@ An export uses its own connection, so browsing stays responsive. The status bar 
 The file is written as `<name>.partial` and renamed when it finishes. Cancelling or a failure removes it and never touches an existing file with the same name. Two exports can run at once. Quitting with an export running asks first.
 
 Exports are read-only (the connection is in a read-only transaction) and ignore the statement timeout from your settings. They do not include grid edits you have not applied.
+
+## Background tasks
+
+Exports run as background tasks. At most two run at once; more wait in the queue ("Waiting for a free slot") and start by themselves.
+The status bar shows how many tasks are active and their combined progress; click it to open **Background tasks**, which lists queued, running and the last 50 finished tasks with rows, speed and time, and has **Cancel** and **Show in folder**.
+Quitting while tasks are active lists them and asks: **Cancel all and quit** or **Keep running**.
+
+## Services
+
+Click the session count in the status bar to open **Services**: every open session with its state (Idle, Busy, In transaction, Transaction failed, Broken). **Cancel** interrupts a running statement, **Reconnect** appears when the connection is lost.
+With a console active you can **Attach** it to another console's session: both then share one transaction (they show "Shared session"). **Detach** gives the console its own session again. Closing the console that owns a shared session hands the session to the next console.

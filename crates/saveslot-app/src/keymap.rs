@@ -287,6 +287,20 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
 /// Actions that are deliberately reachable only from a menu, a button or a dialog.
 #[cfg(test)]
 pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
+    (
+        "NewFolder",
+        "button and folder context menu in the connection list",
+    ),
+    ("RenameFolder", "folder context menu in the connection list"),
+    ("DeleteFolder", "folder context menu in the connection list"),
+    (
+        "CycleFolderColor",
+        "folder context menu in the connection list",
+    ),
+    (
+        "MoveToFolder",
+        "connection context menu in the connection list",
+    ),
     ("TestConnection", "button in the connection form"),
     ("RunAsyncDemo", "developer demo button"),
     ("ForcePanic", "developer crash-handler check"),

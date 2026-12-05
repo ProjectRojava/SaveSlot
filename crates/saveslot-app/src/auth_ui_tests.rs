@@ -51,7 +51,7 @@ fn a_password_command_connects_and_the_password_is_written_nowhere(cx: &mut Test
         m.selected = Some(0);
     });
     store
-        .save_connections(std::slice::from_ref(&profile))
+        .save_connections(std::slice::from_ref(&profile), &[])
         .unwrap();
     cx.update_window(window, |_, w, cx| {
         manager.update(cx, |m, cx| m.connect_selected(w, cx))

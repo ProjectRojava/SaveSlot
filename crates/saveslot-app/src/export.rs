@@ -2,12 +2,15 @@
 //! responsive, streams rows into a `.partial` file from a background thread, and reports progress
 //! through atomics that a throttled ticker (≤ 10 updates a second) turns into UI notifications.
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
+use saveslot_core::tasks::{KEEP_FINISHED, TaskKind, TaskState};
 use saveslot_core::{
     ConnectionProfile, CoreError, ExportOptions, RowWriter, Secret, StreamEvent, writer,
 };
@@ -15,6 +18,7 @@ use saveslot_pg::SessionHandle;
 use saveslot_store::ExportSink;
 
 use crate::state::AppState;
+use crate::task_manager::{NewTask, TaskManager};
 
 /// Concurrent exports allowed; each holds one extra connection for its whole run.
 pub const MAX_CONCURRENT_EXPORTS: usize = 2;
@@ -38,6 +42,8 @@ pub struct ExportJob {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExportStatus {
+    /// Waiting for a free slot (`MAX_CONCURRENT_EXPORTS`).
+    Queued,
     Running,
     Done,
     Failed(String),
@@ -48,6 +54,11 @@ impl ExportStatus {
     pub fn is_running(&self) -> bool {
         *self == ExportStatus::Running
     }
+
+    /// Queued or running: not finished yet.
+    pub fn is_active(&self) -> bool {
+        matches!(self, ExportStatus::Queued | ExportStatus::Running)
+    }
 }
 
 pub struct ExportTask {
@@ -57,10 +68,10 @@ pub struct ExportTask {
     pub rows: Arc<AtomicU64>,
     pub bytes: Arc<AtomicU64>,
     pub started: Instant,
-    /// Frozen when the export ends.
-    pub elapsed: Option<Duration>,
     cancel: Arc<AtomicBool>,
     session: Option<SessionHandle>,
+    /// What a queued export needs once it gets a slot.
+    pending: Option<(ConnectionProfile, Option<Secret>)>,
     _task: Option<Task<()>>,
 }
 
@@ -72,16 +83,6 @@ impl ExportTask {
     pub fn bytes(&self) -> u64 {
         self.bytes.load(Ordering::Relaxed)
     }
-
-    pub fn elapsed(&self) -> Duration {
-        self.elapsed.unwrap_or_else(|| self.started.elapsed())
-    }
-
-    /// Rows per second so far.
-    pub fn rate(&self) -> f64 {
-        let s = self.elapsed().as_secs_f64();
-        if s > 0.0 { self.rows() as f64 / s } else { 0.0 }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -92,7 +93,6 @@ pub enum ExportEvent {
 #[derive(Default)]
 pub struct ExportTasks {
     pub tasks: Vec<ExportTask>,
-    next_id: u64,
     ticker: Option<Task<()>>,
 }
 
@@ -127,7 +127,8 @@ impl ExportTasks {
         self.tasks.iter().find(|t| t.id == id)
     }
 
-    /// Start `job` on a new session to `profile` (already pointing at the right database).
+    /// Queue `job` on a new session to `profile` (already pointing at the right database). It starts
+    /// at once when a slot is free; otherwise it waits and the next finishing export starts it.
     pub fn start(
         &mut self,
         job: ExportJob,
@@ -135,22 +136,70 @@ impl ExportTasks {
         password: Option<Secret>,
         cx: &mut Context<Self>,
     ) -> Result<u64, String> {
-        if self.running() >= MAX_CONCURRENT_EXPORTS {
-            return Err(format!(
-                "{MAX_CONCURRENT_EXPORTS} exports are already running. Wait for one to finish or cancel it."
-            ));
-        }
-        let id = self.next_id;
-        self.next_id += 1;
         let (rows, bytes) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
         let cancel = Arc::new(AtomicBool::new(false));
+        // The cancel hook needs the id the manager hands out, so it reads it through a cell.
+        let id_cell = Rc::new(Cell::new(0));
+        let (weak, cell) = (cx.weak_entity(), id_cell.clone());
+        let id = TaskManager::global(cx).update(cx, |m, cx| {
+            m.register(
+                NewTask {
+                    kind: TaskKind::Export,
+                    title: job.title.clone(),
+                    detail: job.scope.clone(),
+                    unit: "rows",
+                    result: Some(job.path.clone()),
+                },
+                move |cx| {
+                    if let Some(tasks) = weak.upgrade() {
+                        tasks.update(cx, |t, cx| t.cancel(cell.get(), cx));
+                    }
+                },
+                cx,
+            )
+        });
+        id_cell.set(id);
+        self.tasks.push(ExportTask {
+            id,
+            job,
+            status: ExportStatus::Queued,
+            rows,
+            bytes,
+            started: Instant::now(),
+            cancel,
+            session: None,
+            pending: Some((profile, password)),
+            _task: None,
+        });
+        if self.running() < MAX_CONCURRENT_EXPORTS {
+            // A bad destination is reported to the caller, not left as a failed row.
+            if let Err(e) = self.launch(id, cx) {
+                self.tasks.retain(|t| t.id != id);
+                TaskManager::global(cx)
+                    .update(cx, |m, cx| m.finish(id, TaskState::Failed(e.clone()), cx));
+                return Err(e);
+            }
+        }
+        self.ensure_ticker(cx);
+        cx.notify();
+        Ok(id)
+    }
+
+    /// Open the file and the session for a queued export and run it.
+    fn launch(&mut self, id: u64, cx: &mut Context<Self>) -> Result<(), String> {
         let runtime = cx.global::<AppState>().runtime.clone();
-
+        let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) else {
+            return Ok(());
+        };
+        let Some((profile, password)) = t.pending.take() else {
+            return Ok(());
+        };
         // Create the file first: a bad destination fails here, before any connection is made.
-        let sink = ExportSink::create(&job.path, bytes.clone())
-            .map_err(|e| format!("Cannot write {}: {e}", job.path.display()))?;
-
-        let (j, r2, c2) = (job.clone(), rows.clone(), cancel.clone());
+        let sink = ExportSink::create(&t.job.path, t.bytes.clone())
+            .map_err(|e| format!("Cannot write {}: {e}", t.job.path.display()))?;
+        t.status = ExportStatus::Running;
+        t.started = Instant::now();
+        let (j, r2, c2) = (t.job.clone(), t.rows.clone(), t.cancel.clone());
         let task = cx.spawn(async move |this, cx| {
             // Connect on the driver runtime (executor-agnostic future).
             let session = match SessionHandle::connect(&runtime, &profile, password).await {
@@ -175,53 +224,50 @@ impl ExportTasks {
             session.close();
             this.update(cx, |t, cx| t.finish(id, outcome, cx)).ok();
         });
-        self.tasks.push(ExportTask {
-            id,
-            job,
-            status: ExportStatus::Running,
-            rows,
-            bytes,
-            started: Instant::now(),
-            elapsed: None,
-            cancel,
-            session: None,
-            _task: Some(task),
-        });
-        self.ensure_ticker(cx);
-        cx.notify();
-        Ok(id)
+        if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+            t._task = Some(task);
+        }
+        TaskManager::global(cx).update(cx, |m, cx| m.start(id, cx));
+        Ok(())
     }
 
     /// Stop an export: the statement is cancelled on the server and the partial file is removed.
+    /// A queued export simply never starts.
     pub fn cancel(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(t) = self
-            .tasks
-            .iter()
-            .find(|t| t.id == id && t.status.is_running())
-        else {
+        let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) else {
             return;
         };
-        t.cancel.store(true, Ordering::SeqCst);
-        if let Some(s) = t.session.clone() {
-            let rt = cx.global::<AppState>().runtime.clone();
-            cx.background_spawn(async move {
-                let _ = s.cancel_until_idle(&rt, Duration::from_secs(10)).await;
-            })
-            .detach();
+        match t.status {
+            ExportStatus::Queued => {
+                t.pending = None;
+                self.settle(id, Outcome::Cancelled, cx);
+            }
+            ExportStatus::Running => {
+                t.cancel.store(true, Ordering::SeqCst);
+                if let Some(s) = t.session.clone() {
+                    let rt = cx.global::<AppState>().runtime.clone();
+                    cx.background_spawn(async move {
+                        let _ = s.cancel_until_idle(&rt, Duration::from_secs(10)).await;
+                    })
+                    .detach();
+                }
+                cx.notify();
+            }
+            _ => {}
         }
-        cx.notify();
     }
 
-    /// Remove finished tasks from the list.
-    pub fn clear_finished(&mut self, cx: &mut Context<Self>) {
-        self.tasks.retain(|t| t.status.is_running());
-        cx.notify();
-    }
-
-    fn finish(&mut self, id: u64, outcome: Outcome, cx: &mut Context<Self>) {
+    /// Record how an export ended (for the list, the manager and the notification).
+    fn settle(&mut self, id: u64, outcome: Outcome, cx: &mut Context<Self>) {
+        let state = match &outcome {
+            Outcome::Done => TaskState::Done,
+            Outcome::Cancelled => TaskState::Cancelled,
+            Outcome::Failed(m) => TaskState::Failed(m.clone()),
+        };
         if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
-            t.elapsed = Some(t.started.elapsed());
-            crate::perf::since("export", t.started);
+            if t.status == ExportStatus::Running {
+                crate::perf::since("export", t.started);
+            }
             t.status = match outcome {
                 Outcome::Done => ExportStatus::Done,
                 Outcome::Cancelled => ExportStatus::Cancelled,
@@ -229,9 +275,39 @@ impl ExportTasks {
             };
             t.session = None;
             t._task = None;
+            let rows = t.rows();
+            TaskManager::global(cx).update(cx, |m, cx| {
+                m.set_progress(id, rows, None, cx);
+                m.finish(id, state, cx);
+            });
+        }
+        // Keep the list bounded: drop the oldest finished exports.
+        let finished = self.tasks.iter().filter(|t| !t.status.is_active()).count();
+        for _ in KEEP_FINISHED..finished {
+            if let Some(i) = self.tasks.iter().position(|t| !t.status.is_active()) {
+                self.tasks.remove(i);
+            }
         }
         cx.emit(ExportEvent::Finished { id });
         cx.notify();
+    }
+
+    fn finish(&mut self, id: u64, outcome: Outcome, cx: &mut Context<Self>) {
+        self.settle(id, outcome, cx);
+        // A slot is free: start what was waiting.
+        while self.running() < MAX_CONCURRENT_EXPORTS {
+            let Some(next) = self
+                .tasks
+                .iter()
+                .find(|t| t.status == ExportStatus::Queued)
+                .map(|t| t.id)
+            else {
+                break;
+            };
+            if let Err(e) = self.launch(next, cx) {
+                self.settle(next, Outcome::Failed(e), cx);
+            }
+        }
     }
 
     /// While anything runs, publish progress a few times a second (never per row or batch).
@@ -246,6 +322,12 @@ impl ExportTasks {
                     .update(cx, |t, cx| {
                         let running = t.running() > 0;
                         if running {
+                            let manager = TaskManager::global(cx);
+                            manager.update(cx, |m, cx| {
+                                for x in t.tasks.iter().filter(|x| x.status.is_running()) {
+                                    m.set_progress(x.id, x.rows(), None, cx);
+                                }
+                            });
                             cx.notify();
                         } else {
                             t.ticker = None;

@@ -16,12 +16,12 @@ mod data_ui_tests;
 mod edit_ui_tests;
 mod export;
 mod export_dialog;
-mod export_list;
 #[cfg(test)]
 mod export_ui_tests;
 mod form_model;
 mod grid;
 mod help;
+mod i18n;
 mod inspector;
 mod keymap;
 mod logging;
@@ -34,6 +34,7 @@ mod query_ui_tests;
 #[cfg(test)]
 mod restore_ui_tests;
 mod review;
+mod services;
 #[cfg(test)]
 mod settings_ui_tests;
 mod settings_view;
@@ -43,6 +44,8 @@ mod structure;
 #[cfg(test)]
 mod structure_ui_tests;
 mod tabs;
+mod task_list;
+mod task_manager;
 mod theme;
 #[cfg(test)]
 mod tx_ui_tests;

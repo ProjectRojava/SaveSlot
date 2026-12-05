@@ -8,14 +8,20 @@ Open **Settings** from the toolbar, the application menu (macOS), or Ctrl/Cmd+`,
 | Light theme / Dark theme | which theme is used in each mode | immediately |
 | SaveSlot Pastel hue | colour of the SaveSlot Pastel themes (preset swatches, or 0–359°) | immediately |
 | Interface size | 100–200 % | immediately (fixed-size labels don't scale) |
+| Editor font, size, line height, ligatures | the SQL editor's text (size scales with the interface size; empty font = default monospace) | immediately |
 | Rows per page | table viewer page size (50–5,000) | tabs opened afterwards |
 | Max rows in query results | default row cap (100–100,000) | query tabs opened afterwards |
 | NULL is shown as | text shown for NULL in grids | immediately |
 | Session time zone | `TimeZone` of database sessions, e.g. `UTC`, `Europe/Berlin` | new connections |
 | Sessions per connection | metadata session limit (2–32) | next connection |
 | Statement timeout | seconds, 0 = off; not applied to exports | new connections |
+| Idle transaction warning | minutes, 0 = never | consoles opened afterwards |
 | History size | newest N statements kept | next start |
 | Log level | `error` … `trace` | next start |
+
+The window has a **category list** on the left and a **search box** on top: typing filters every category by label or by key (`data.page_size`). **Modified only** shows what differs from the default, and **Reset** puts one setting back without touching the others.
+
+Saving keeps your comments, key order and formatting in `settings.toml`; only changed values are rewritten.
 
 **Clear history…** deletes every saved statement after a confirmation.
 

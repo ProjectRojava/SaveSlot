@@ -21,6 +21,24 @@ pub enum ProfileEvent {
 
 impl EventEmitter<ProfileEvent> for ProfileConnections {}
 
+/// What a session is used for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionKind {
+    /// Schema browsing (one per database).
+    Metadata,
+    /// A console or data tab; may be shared by several consoles.
+    Console,
+}
+
+/// A session as the Services window shows it.
+pub struct SessionRow {
+    pub kind: SessionKind,
+    pub database: String,
+    pub handle: SessionHandle,
+    /// Tab ids using this session (owner first). Empty for metadata sessions.
+    pub consoles: Vec<u64>,
+}
+
 struct PooledSession {
     handle: SessionHandle,
     last_used: u64,
@@ -34,6 +52,8 @@ pub struct ProfileConnections {
     sessions: HashMap<String, PooledSession>,
     /// Dedicated per-tab sessions for table data, so a slow page fetch never blocks the tree.
     data_sessions: HashMap<u64, SessionHandle>,
+    /// Console tab → the console whose session it shares (a shared transaction).
+    attachments: HashMap<u64, u64>,
     tick: u64,
     pub max_sessions: usize,
     pub cache: SchemaCache,
@@ -67,6 +87,7 @@ impl ProfileConnections {
             session,
             sessions,
             data_sessions: HashMap::new(),
+            attachments: HashMap::new(),
             tick: 0,
             max_sessions: cx
                 .global::<AppState>()
@@ -128,11 +149,91 @@ impl ProfileConnections {
         cx.notify();
     }
 
+    /// A console's session closes with it, unless other consoles share it: then the first of them
+    /// takes it over (the connection and any open transaction live on).
     pub fn close_data_session(&mut self, tab: u64, cx: &mut Context<Self>) {
-        if let Some(s) = self.data_sessions.remove(&tab) {
-            s.close();
+        if self.attachments.remove(&tab).is_some() {
             cx.notify();
+            return;
         }
+        let Some(s) = self.data_sessions.remove(&tab) else {
+            return;
+        };
+        let mut sharers: Vec<u64> = self
+            .attachments
+            .iter()
+            .filter(|(_, owner)| **owner == tab)
+            .map(|(t, _)| *t)
+            .collect();
+        sharers.sort_unstable();
+        if let Some((&heir, rest)) = sharers.split_first() {
+            self.attachments.remove(&heir);
+            for t in rest {
+                self.attachments.insert(*t, heir);
+            }
+            self.data_sessions.insert(heir, s);
+        } else {
+            s.close();
+        }
+        cx.notify();
+    }
+
+    /// Does `tab` run on a session that another console uses too?
+    pub fn shares_session(&self, tab: u64) -> bool {
+        self.attachments.contains_key(&tab) || self.attachments.values().any(|o| *o == tab)
+    }
+
+    /// Make console `tab` use the session of console `owner`. `None` when `owner` has no session.
+    pub fn attach(
+        &mut self,
+        tab: u64,
+        owner: u64,
+        cx: &mut Context<Self>,
+    ) -> Option<SessionHandle> {
+        let owner = self.attachments.get(&owner).copied().unwrap_or(owner);
+        if owner == tab {
+            return None;
+        }
+        let s = self.data_sessions.get(&owner)?.clone();
+        self.attachments.insert(tab, owner);
+        cx.notify();
+        Some(s)
+    }
+
+    /// One row per session, for the Services window.
+    pub fn session_rows(&self) -> Vec<SessionRow> {
+        let mut rows: Vec<SessionRow> = self
+            .sessions
+            .iter()
+            .map(|(db, p)| SessionRow {
+                kind: SessionKind::Metadata,
+                database: db.clone(),
+                handle: p.handle.clone(),
+                consoles: vec![],
+            })
+            .collect();
+        rows.sort_by(|a, b| a.database.cmp(&b.database));
+        let mut owners: Vec<u64> = self.data_sessions.keys().copied().collect();
+        owners.sort_unstable();
+        for owner in owners {
+            let mut consoles = vec![owner];
+            let mut shared: Vec<u64> = self
+                .attachments
+                .iter()
+                .filter(|(_, o)| **o == owner)
+                .map(|(t, _)| *t)
+                .collect();
+            shared.sort_unstable();
+            consoles.extend(shared);
+            let handle = self.data_sessions[&owner].clone();
+            rows.push(SessionRow {
+                kind: SessionKind::Console,
+                database: handle.info().current_database.clone(),
+                handle,
+                consoles,
+            });
+        }
+        rows
     }
 
     // ---- liveness --------------------------------------------------------------------------

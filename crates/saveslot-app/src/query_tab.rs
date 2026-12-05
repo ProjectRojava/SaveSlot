@@ -358,6 +358,11 @@ impl QueryTab {
         self.run.as_ref().map_or(0, |r| r.current)
     }
 
+    #[cfg(test)]
+    pub fn tab_id_for_test(&self) -> u64 {
+        self.tab_id
+    }
+
     pub fn is_running(&self) -> bool {
         self.run.is_some()
     }
@@ -505,10 +510,10 @@ impl QueryTab {
                     statement_timeout: None,
                 };
                 // Manual and Smart consoles open the transaction for the user.
-                let plan = this
-                    .update(cx, |t, _| (t.tx_mode, t.isolation, t.tx.is_open()))
-                    .ok();
-                if let Some((mode, isolation, open)) = plan
+                let plan = this.update(cx, |t, _| (t.tx_mode, t.isolation)).ok();
+                // The live status: another console may share this session and have opened a transaction.
+                let open = session.tx_status().is_open();
+                if let Some((mode, isolation)) = plan
                     && let Some(begin) = saveslot_core::begin_before(
                         mode,
                         open,
@@ -1020,10 +1025,52 @@ impl QueryTab {
         self.rebind(db, window, cx);
     }
 
+    /// Run this console on the session of console `owner` (a shared transaction).
+    pub fn attach_to(
+        &mut self,
+        owner: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let tab = self.tab_id;
+        if owner == tab {
+            return Ok(());
+        }
+        if self.run.is_some() || self.tx_open() {
+            return Err("Finish the running statement and transaction first.".into());
+        }
+        // Give up this console's own session first (another sharer inherits it).
+        self.conns.update(cx, |c, cx| c.close_data_session(tab, cx));
+        self.session = None;
+        let Some(s) = self.conns.update(cx, |c, cx| c.attach(tab, owner, cx)) else {
+            return Err("That console no longer has a session.".into());
+        };
+        self.database = s.info().current_database.clone();
+        let name = self.database.clone();
+        self.db_select
+            .update(cx, |s, cx| s.set_selected_value(&name, window, cx));
+        self.tx = s.tx_status();
+        self.session = Some(s);
+        cx.notify();
+        Ok(())
+    }
+
+    /// Stop sharing: the next run opens a session of its own.
+    pub fn detach(&mut self, cx: &mut Context<Self>) {
+        let tab = self.tab_id;
+        self.conns.update(cx, |c, cx| c.close_data_session(tab, cx));
+        self.session = None;
+        self.tx = TxStatus::Idle;
+        cx.notify();
+    }
+
     /// Roll back (if needed) and close this tab's session. Used by the close-with-transaction dialog.
     pub fn rollback_and_close_session(&mut self, cx: &mut Context<Self>) {
         let tab = self.tab_id;
-        if let Some(s) = self.session.take() {
+        // A shared session belongs to the other consoles too: leave it (and its transaction) be.
+        let shared = self.conns.read(cx).shares_session(tab);
+        let own = self.session.take();
+        if let Some(s) = own.filter(|_| !shared) {
             let rt = cx.global::<AppState>().runtime.clone();
             // Closing the connection rolls an open transaction back server-side; make it explicit too.
             rt.spawn(async move {
@@ -1388,6 +1435,18 @@ impl Render for QueryTab {
                             .on_click(cx.listener(|this, _, w, cx| this.rollback(w, cx))),
                     );
         }
+        if self.conns.read(cx).shares_session(self.tab_id) {
+            // Label rather than tooltip: the transaction is shared too, which people must notice.
+            toolbar = toolbar.child(
+                h_flex()
+                    .gap_1()
+                    .child(Icon::new(IconName::Link).text_color(cx.theme().muted_foreground))
+                    .child(
+                        Label::new(crate::i18n::t!("console-shared-session"))
+                            .text_color(cx.theme().muted_foreground),
+                    ),
+            );
+        }
         toolbar = toolbar
             .child(div().w(px(150.)).child(Select::new(&self.db_select)))
             .child(
@@ -1660,11 +1719,23 @@ impl Render for QueryTab {
             .query_split
             .unwrap_or(0.45)
             .clamp(0.15, 0.85);
-        let editor_panel = v_flex().size_full().child(
-            Editor::new(&self.editor)
-                .h(gpui_kit::relative(1.))
-                .bordered(false),
-        );
+        // The editor's own font settings ride on top of the theme's monospace defaults.
+        let (ed, ui_percent) = {
+            let u = &cx.global::<AppState>().settings.user;
+            (u.editor.clone(), u.general.ui_font_percent)
+        };
+        let mut editor = Editor::new(&self.editor)
+            .h(gpui_kit::relative(1.))
+            .bordered(false)
+            .text_size(px(ed.font_size as f32 * ui_percent as f32 / 100.0))
+            .line_height(gpui_kit::relative(ed.line_height_percent as f32 / 100.0));
+        if !ed.font_family.is_empty() {
+            editor = editor.font_family(ed.font_family.clone());
+        }
+        if !ed.ligatures {
+            editor = editor.font_features(gpui_kit::FontFeatures::disable_ligatures());
+        }
+        let editor_panel = v_flex().size_full().child(editor);
         let main = v_resizable("query-split")
             .with_state(&self.split_state)
             .child(

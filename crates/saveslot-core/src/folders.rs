@@ -1,0 +1,456 @@
+//! Data source folders (CN-1): a profile lives at a folder path like `Prod/EU`; folders nest and can
+//! carry a colour tag that their profiles inherit. Pure logic, no I/O: path rules, the flattened
+//! tree the connection manager draws, rename/move/delete, and colour inheritance.
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{ConnectionProfile, EnvTag};
+
+/// Deepest nesting allowed (`a/b/c/d/e/f/g/h`).
+pub const MAX_FOLDER_DEPTH: usize = 8;
+/// Longest single folder name, in characters.
+pub const MAX_FOLDER_NAME: usize = 64;
+
+/// A folder as saved: its path, and an optional colour its profiles inherit.
+/// Folders that only exist as a profile's path need no entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderMeta {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<EnvTag>,
+}
+
+/// Clean a user-typed folder path: segments are trimmed, empty ones dropped (`" /a//b/ "` is
+/// `a/b`). `Ok(None)` is the root (no folder). Errors say what to fix.
+pub fn normalize_path(input: &str) -> Result<Option<String>, String> {
+    let segments: Vec<&str> = input
+        .split('/')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segments.is_empty() {
+        return Ok(None);
+    }
+    if segments.len() > MAX_FOLDER_DEPTH {
+        return Err(format!(
+            "Folders can nest at most {MAX_FOLDER_DEPTH} levels."
+        ));
+    }
+    for s in &segments {
+        if s.chars().count() > MAX_FOLDER_NAME {
+            return Err(format!(
+                "A folder name can have at most {MAX_FOLDER_NAME} characters."
+            ));
+        }
+        if s.chars().any(char::is_control) {
+            return Err("A folder name cannot contain control characters.".into());
+        }
+    }
+    Ok(Some(segments.join("/")))
+}
+
+/// The folder a path sits in (`a/b` is in `a`; `a` is in the root).
+pub fn parent(path: &str) -> Option<&str> {
+    path.rsplit_once('/').map(|(p, _)| p)
+}
+
+/// The last segment of a path.
+pub fn leaf(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |(_, l)| l)
+}
+
+/// `path` equals `folder` or lies inside it.
+pub fn is_within(path: &str, folder: &str) -> bool {
+    path == folder
+        || path
+            .strip_prefix(folder)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Move `path` when the folder `from` is renamed or moved to `to` (`None` = the root). A path
+/// outside `from` is returned unchanged.
+pub fn rebase(path: &str, from: &str, to: Option<&str>) -> Option<String> {
+    if !is_within(path, from) {
+        return Some(path.to_owned());
+    }
+    let rest = &path[from.len()..];
+    match to {
+        Some(to) => Some(format!("{to}{rest}")),
+        None => {
+            let rest = rest.trim_start_matches('/');
+            (!rest.is_empty()).then(|| rest.to_owned())
+        }
+    }
+}
+
+/// The colour a profile shows: its own when set, otherwise the nearest folder colour above it.
+pub fn effective_color(own: EnvTag, folder: Option<&str>, folders: &[FolderMeta]) -> EnvTag {
+    if own != EnvTag::None {
+        return own;
+    }
+    let mut at = folder;
+    while let Some(path) = at {
+        if let Some(c) = folders
+            .iter()
+            .find(|f| f.path == path)
+            .and_then(|f| f.color)
+            .filter(|c| *c != EnvTag::None)
+        {
+            return c;
+        }
+        at = parent(path);
+    }
+    EnvTag::None
+}
+
+/// Every folder path that exists: declared ones, those named by profiles, and all their ancestors.
+pub fn all_paths(profiles: &[ConnectionProfile], folders: &[FolderMeta]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let named = profiles
+        .iter()
+        .filter_map(|p| p.folder.as_deref())
+        .chain(folders.iter().map(|f| f.path.as_str()));
+    for path in named {
+        let mut acc = String::new();
+        for seg in path.split('/') {
+            if !acc.is_empty() {
+                acc.push('/');
+            }
+            acc.push_str(seg);
+            out.insert(acc.clone());
+        }
+    }
+    out
+}
+
+/// One line of the connection list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Row {
+    Folder {
+        path: String,
+        depth: usize,
+        /// Profiles in this folder and below.
+        count: usize,
+        collapsed: bool,
+    },
+    /// An index into the profile slice.
+    Profile { index: usize, depth: usize },
+}
+
+/// The list the connection manager draws: root profiles first, then each folder (alphabetical,
+/// case-insensitive) with its sub-folders and profiles. Profiles keep their order in `profiles`.
+/// Everything under a folder in `collapsed` is left out, the folder row stays.
+pub fn rows(
+    profiles: &[ConnectionProfile],
+    folders: &[FolderMeta],
+    collapsed: &BTreeSet<String>,
+) -> Vec<Row> {
+    let paths = all_paths(profiles, folders);
+    let mut out = Vec::new();
+    fn walk(
+        at: Option<&str>,
+        depth: usize,
+        profiles: &[ConnectionProfile],
+        paths: &BTreeSet<String>,
+        collapsed: &BTreeSet<String>,
+        out: &mut Vec<Row>,
+    ) {
+        for (index, p) in profiles.iter().enumerate() {
+            if p.folder.as_deref() == at {
+                out.push(Row::Profile { index, depth });
+            }
+        }
+        let mut children: Vec<&String> = paths.iter().filter(|p| parent(p) == at).collect();
+        children.sort_by_key(|p| leaf(p).to_lowercase());
+        for path in children {
+            let count = profiles
+                .iter()
+                .filter(|p| p.folder.as_deref().is_some_and(|f| is_within(f, path)))
+                .count();
+            let is_collapsed = collapsed.contains(path.as_str());
+            out.push(Row::Folder {
+                path: path.clone(),
+                depth,
+                count,
+                collapsed: is_collapsed,
+            });
+            if !is_collapsed {
+                walk(Some(path), depth + 1, profiles, paths, collapsed, out);
+            }
+        }
+    }
+    // Root profiles come first, then folders: walk(None) pushes in that order too.
+    walk(None, 0, profiles, &paths, collapsed, &mut out);
+    out
+}
+
+/// Create the folder `path` (all its ancestors exist implicitly). No-op if it exists already.
+pub fn add_folder(folders: &mut Vec<FolderMeta>, path: &str) {
+    if !folders.iter().any(|f| f.path == path) {
+        folders.push(FolderMeta {
+            path: path.to_owned(),
+            color: None,
+        });
+    }
+}
+
+/// Rename or move the folder `from` (with everything in it) to `to`. Refuses a target that is
+/// inside the folder itself or already exists.
+pub fn move_folder(
+    profiles: &mut [ConnectionProfile],
+    folders: &mut [FolderMeta],
+    from: &str,
+    to: &str,
+) -> Result<(), String> {
+    if from == to {
+        return Ok(());
+    }
+    if is_within(to, from) {
+        return Err("A folder cannot be moved into itself.".into());
+    }
+    if all_paths(profiles, folders).contains(to) {
+        return Err(format!("A folder named \"{to}\" already exists."));
+    }
+    for p in profiles.iter_mut() {
+        if let Some(f) = p.folder.as_deref() {
+            p.folder = rebase(f, from, Some(to));
+        }
+    }
+    for f in folders.iter_mut() {
+        if let Some(np) = rebase(&f.path, from, Some(to)) {
+            f.path = np;
+        }
+    }
+    Ok(())
+}
+
+/// Where `path` ends up when the folder `deleted` is removed: the folder itself becomes its parent,
+/// anything below it keeps its own sub-path under that parent.
+fn lift(path: &str, deleted: &str) -> Option<String> {
+    let up = parent(deleted);
+    if path == deleted {
+        return up.map(str::to_owned);
+    }
+    let sub = &path[deleted.len() + 1..];
+    Some(match up {
+        Some(u) => format!("{u}/{sub}"),
+        None => sub.to_owned(),
+    })
+}
+
+/// Delete the folder `path`. Nothing else is lost: its profiles and sub-folders move up to the
+/// parent folder (or the root).
+pub fn delete_folder(
+    profiles: &mut [ConnectionProfile],
+    folders: &mut Vec<FolderMeta>,
+    path: &str,
+) {
+    for p in profiles.iter_mut() {
+        if let Some(f) = p.folder.as_deref().filter(|f| is_within(f, path)) {
+            p.folder = lift(f, path);
+        }
+    }
+    folders.retain(|f| f.path != path);
+    for f in folders.iter_mut() {
+        if is_within(&f.path, path)
+            && let Some(np) = lift(&f.path, path)
+        {
+            f.path = np;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(name: &str, folder: Option<&str>) -> ConnectionProfile {
+        let mut p = ConnectionProfile::new(name);
+        p.folder = folder.map(str::to_owned);
+        p
+    }
+
+    fn names(profiles: &[ConnectionProfile], rows: &[Row]) -> Vec<String> {
+        rows.iter()
+            .map(|r| match r {
+                Row::Folder { path, depth, .. } => format!("{}[{path}]", "  ".repeat(*depth)),
+                Row::Profile { index, depth } => {
+                    format!("{}{}", "  ".repeat(*depth), profiles[*index].name)
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn paths_are_cleaned_and_bad_ones_explained() {
+        assert_eq!(normalize_path(" /Prod // EU /"), Ok(Some("Prod/EU".into())));
+        assert_eq!(normalize_path("   "), Ok(None));
+        assert!(normalize_path("a/b/c/d/e/f/g/h/i").is_err());
+        assert!(normalize_path(&"x".repeat(65)).is_err());
+        assert!(normalize_path("a\u{7}b").is_err());
+        assert_eq!(
+            normalize_path("Prod/Zürich 🌍"),
+            Ok(Some("Prod/Zürich 🌍".into()))
+        );
+    }
+
+    #[test]
+    fn rows_list_root_profiles_then_folders_alphabetically_with_counts() {
+        let profiles = [
+            p("zeta", Some("Prod/EU")),
+            p("loose", None),
+            p("alpha", Some("dev")),
+            p("beta", Some("Prod")),
+        ];
+        let folders = [FolderMeta {
+            path: "Archive".into(),
+            color: None,
+        }];
+        let r = rows(&profiles, &folders, &BTreeSet::new());
+        assert_eq!(
+            names(&profiles, &r),
+            [
+                "loose",
+                "[Archive]",
+                "[dev]",
+                "  alpha",
+                "[Prod]",
+                "  beta",
+                "  [Prod/EU]",
+                "    zeta"
+            ]
+        );
+        assert!(
+            matches!(&r[4], Row::Folder { count: 2, .. }),
+            "Prod holds beta and zeta"
+        );
+        assert!(
+            matches!(&r[1], Row::Folder { count: 0, .. }),
+            "an empty folder is listed"
+        );
+    }
+
+    #[test]
+    fn a_collapsed_folder_hides_everything_below_it() {
+        let profiles = [p("a", Some("x")), p("b", Some("x/y"))];
+        let collapsed = BTreeSet::from(["x".to_owned()]);
+        let r = rows(&profiles, &[], &collapsed);
+        assert_eq!(names(&profiles, &r), ["[x]"]);
+        assert!(matches!(
+            &r[0],
+            Row::Folder {
+                collapsed: true,
+                count: 2,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn colour_comes_from_the_profile_else_the_nearest_folder_above() {
+        let folders = [
+            FolderMeta {
+                path: "Prod".into(),
+                color: Some(EnvTag::Prod),
+            },
+            FolderMeta {
+                path: "Prod/EU".into(),
+                color: None,
+            },
+            FolderMeta {
+                path: "Prod/Lab".into(),
+                color: Some(EnvTag::Dev),
+            },
+        ];
+        assert_eq!(
+            effective_color(EnvTag::None, Some("Prod/EU"), &folders),
+            EnvTag::Prod
+        );
+        assert_eq!(
+            effective_color(EnvTag::None, Some("Prod/Lab"), &folders),
+            EnvTag::Dev
+        );
+        assert_eq!(
+            effective_color(EnvTag::Staging, Some("Prod/EU"), &folders),
+            EnvTag::Staging
+        );
+        assert_eq!(effective_color(EnvTag::None, None, &folders), EnvTag::None);
+        assert_eq!(
+            effective_color(EnvTag::None, Some("Other"), &folders),
+            EnvTag::None
+        );
+    }
+
+    #[test]
+    fn renaming_a_folder_moves_its_profiles_and_sub_folders() {
+        let mut profiles = vec![
+            p("a", Some("Prod")),
+            p("b", Some("Prod/EU")),
+            p("c", Some("Production")),
+        ];
+        let mut folders = vec![FolderMeta {
+            path: "Prod/EU".into(),
+            color: Some(EnvTag::Prod),
+        }];
+        move_folder(&mut profiles, &mut folders, "Prod", "Live").unwrap();
+        assert_eq!(profiles[0].folder.as_deref(), Some("Live"));
+        assert_eq!(profiles[1].folder.as_deref(), Some("Live/EU"));
+        assert_eq!(
+            profiles[2].folder.as_deref(),
+            Some("Production"),
+            "a longer name is not inside"
+        );
+        assert_eq!(folders[0].path, "Live/EU");
+    }
+
+    #[test]
+    fn moving_a_folder_into_itself_or_onto_an_existing_one_is_refused() {
+        let mut profiles = vec![p("a", Some("x")), p("b", Some("y"))];
+        let mut folders = Vec::new();
+        assert!(move_folder(&mut profiles, &mut folders, "x", "x/inner").is_err());
+        assert!(move_folder(&mut profiles, &mut folders, "x", "y").is_err());
+        assert_eq!(profiles[0].folder.as_deref(), Some("x"), "nothing changed");
+    }
+
+    #[test]
+    fn deleting_a_folder_keeps_every_profile_and_moves_contents_up() {
+        let mut profiles = vec![
+            p("a", Some("Prod")),
+            p("b", Some("Prod/EU")),
+            p("c", Some("Prod/EU/West")),
+            p("d", Some("Other")),
+        ];
+        let mut folders = vec![FolderMeta {
+            path: "Prod/EU".into(),
+            color: Some(EnvTag::Prod),
+        }];
+        delete_folder(&mut profiles, &mut folders, "Prod/EU");
+        assert_eq!(profiles[0].folder.as_deref(), Some("Prod"));
+        assert_eq!(
+            profiles[1].folder.as_deref(),
+            Some("Prod"),
+            "moved up one level"
+        );
+        assert_eq!(profiles[2].folder.as_deref(), Some("Prod/West"));
+        assert_eq!(profiles[3].folder.as_deref(), Some("Other"));
+        assert!(folders.is_empty());
+
+        delete_folder(&mut profiles, &mut folders, "Prod");
+        assert_eq!(
+            profiles[0].folder, None,
+            "a top-level folder's profiles go to the root"
+        );
+        assert_eq!(profiles[2].folder.as_deref(), Some("West"));
+        assert_eq!(profiles.len(), 4);
+    }
+
+    #[test]
+    fn rebase_only_touches_paths_inside_the_folder() {
+        assert_eq!(rebase("a/b", "a", Some("z")), Some("z/b".into()));
+        assert_eq!(rebase("ab", "a", Some("z")), Some("ab".into()));
+        assert_eq!(rebase("a", "a", None), None);
+        assert_eq!(rebase("a/b", "a", None), Some("b".into()));
+    }
+}
