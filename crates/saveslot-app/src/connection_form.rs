@@ -75,6 +75,9 @@ pub struct ConnectionForm {
     keychain_persistent: bool,
     /// Validation or paste error shown under the form.
     pub error: Option<SharedString>,
+    /// Why the pasted URL was rejected; shown under the URL box, which is at the top of a long
+    /// scrolling form (the general error is at the bottom and easy to miss).
+    url_error: Option<SharedString>,
     /// Outcome of the last connection test (rendered under the buttons).
     pub test_result: Option<Result<SharedString, (SharedString, SharedString)>>,
     pub testing: bool,
@@ -192,6 +195,7 @@ impl ConnectionForm {
             read_only: base.read_only,
             keychain_persistent,
             error: None,
+            url_error: None,
             test_result: None,
             testing: false,
             _subs: Vec::new(),
@@ -326,6 +330,20 @@ impl ConnectionForm {
         self.paste_url(window, cx);
     }
 
+    #[cfg(test)]
+    pub fn url_error_for_test(&self) -> Option<&str> {
+        self.url_error.as_deref()
+    }
+
+    #[cfg(test)]
+    pub fn focus_url_for_test(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let url = url.to_owned();
+        self.url.update(cx, |s, cx| {
+            s.set_value(url, window, cx);
+            s.focus(window, cx);
+        });
+    }
+
     fn paste_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url = Self::text(&self.url, cx);
         if url.trim().is_empty() {
@@ -335,10 +353,11 @@ impl ConnectionForm {
         match v.apply_url(&url) {
             Ok(()) => {
                 self.error = None;
+                self.url_error = None;
                 self.set_values(&v, window, cx);
                 self.url.update(cx, |s, cx| s.set_value("", window, cx));
             }
-            Err(e) => self.error = Some(e.to_string().into()),
+            Err(e) => self.url_error = Some(e.to_string().into()),
         }
         cx.notify();
     }
@@ -485,7 +504,11 @@ impl Render for ConnectionForm {
             )
             .child(field(
                 "Paste URL (Enter to apply)",
-                Input::new(&self.url),
+                v_flex().gap_1().child(Input::new(&self.url)).children(
+                    self.url_error
+                        .as_ref()
+                        .map(|e| Label::new(e.clone()).text_color(cx.theme().danger)),
+                ),
                 cx,
             ))
             .child(section("GENERAL"))

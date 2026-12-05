@@ -17,7 +17,7 @@ use crate::profile_connections::{ProfileConnections, ProfileEvent};
 use crate::state::AppState;
 use crate::theme;
 use crate::workspace::{Workspace, WorkspaceEvent};
-use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::{TitleBar, WindowExt as _, v_flex};
 
 pub enum Screen {
     Connections,
@@ -237,6 +237,12 @@ impl Focusable for AppView {
 
 impl Render for AppView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Client-side decorations (Wayland, and X11 without a window manager frame) leave the
+        // app to draw the window controls; the title bar also moves and double-click-maximises.
+        let content = v_flex()
+            .size_full()
+            .child(TitleBar::new().child(saveslot_store::APP_NAME))
+            .child(div().flex_1().min_h_0().child(self.current_view()));
         div()
             .id("app")
             .track_focus(&self.focus)
@@ -248,9 +254,32 @@ impl Render for AppView {
                     cx.quit();
                 }
             }))
-            .on_action(cx.listener(|_, _: &ToggleTheme, _, cx| {
+            .on_action(cx.listener(|_, _: &ToggleTheme, window, cx| {
                 let dark = theme::toggle(cx);
-                cx.global_mut::<AppState>().remember_dark(dark);
+                let state = cx.global_mut::<AppState>();
+                state.remember_dark(dark);
+                // An explicit Light/Dark setting follows the toggle, or the next start would
+                // undo it; `System` keeps using the remembered toggle instead.
+                let general = &mut state.settings.user.general;
+                if general.theme != saveslot_store::ThemeChoice::System {
+                    general.theme = if dark {
+                        saveslot_store::ThemeChoice::Dark
+                    } else {
+                        saveslot_store::ThemeChoice::Light
+                    };
+                    let (store, user) = (state.store.clone(), state.settings.user.clone());
+                    if let Err(e) = store.save_settings(&user) {
+                        notify(
+                            window,
+                            cx,
+                            Notice::new(
+                                Severity::Warning,
+                                "Theme not saved",
+                                format!("It applies until you quit: {e}"),
+                            ),
+                        );
+                    }
+                }
                 cx.notify();
             }))
             .on_action(cx.listener(|_, _: &ShowShortcuts, window, cx| {
@@ -279,6 +308,6 @@ impl Render for AppView {
                 #[cfg(debug_assertions)]
                 panic!("forced panic (crash-handler check)");
             }))
-            .child(self.current_view())
+            .child(content)
     }
 }

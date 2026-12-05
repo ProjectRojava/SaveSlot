@@ -449,7 +449,6 @@ fn render_row(
             .child(
                 div()
                     .bg(theme.warning.opacity(0.35))
-                    .rounded_sm()
                     .child(Label::new(row.label[r.clone()].to_owned())),
             )
             .child(Label::new(row.label[r.end..].to_owned()))

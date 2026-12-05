@@ -48,7 +48,109 @@ Unsigned builds · `OFFSET` paging is slow deep into huge tables · no editing o
 
 ## Build from source
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). In short: Rust 1.100+, the GPUI system libraries for your OS, then `cargo run -p saveslot-app`.
+Three steps on every OS: **1.** install Rust, **2.** install the system libraries GPUI needs, **3.** clone and run.
+
+### 1. Install Rust (1.100 or newer)
+
+Install [rustup](https://rustup.rs), the Rust toolchain manager. The repo's `rust-toolchain.toml` then picks the stable toolchain with `rustfmt` and `clippy` automatically.
+
+```bash
+# Linux and macOS
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+On Windows, download and run `rustup-init.exe` from <https://rustup.rs>. Then open a **new** terminal and check:
+
+```bash
+rustc --version    # must be 1.100 or newer; if older, run: rustup update stable
+```
+
+### 2. Install system libraries
+
+**Ubuntu / Debian**
+
+```bash
+sudo apt-get update
+sudo apt-get install -y build-essential pkg-config libfontconfig-dev libfreetype-dev \
+  libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev \
+  libvulkan-dev libssl-dev libasound2-dev libdbus-1-dev mesa-vulkan-drivers
+```
+
+**Fedora** (package names are the closest equivalents; not verified in CI)
+
+```bash
+sudo dnf install -y gcc gcc-c++ make pkgconf-pkg-config fontconfig-devel freetype-devel \
+  wayland-devel libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel vulkan-loader-devel \
+  openssl-devel alsa-lib-devel dbus-devel mesa-vulkan-drivers
+```
+
+**Arch** (not verified in CI)
+
+```bash
+sudo pacman -S --needed base-devel pkgconf fontconfig freetype2 wayland libxkbcommon \
+  libxkbcommon-x11 libxcb vulkan-icd-loader openssl alsa-lib dbus vulkan-mesa-layers
+```
+
+On Linux you also need a working Vulkan driver (`vulkaninfo` should list a GPU). If linking fails with `unable to find library -lxkbcommon-x11`, see the workaround in [CONTRIBUTING.md](CONTRIBUTING.md#linux-build-dependencies-gpui).
+
+**macOS 15 or newer** (Apple Silicon or Intel)
+
+```bash
+xcode-select --install
+```
+
+**Windows 10 or newer**
+
+1. Install [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) with the **Desktop development with C++** workload (the MSVC toolchain and a Windows SDK).
+2. Install [CMake](https://cmake.org/download/) and make sure `cmake` is on your `PATH` (`cmake --version` works in a new terminal).
+3. Use PowerShell or the "x64 Native Tools Command Prompt"; the commands below are the same.
+
+### 3. Get the code and run it
+
+```bash
+git clone https://github.com/ProjectRojava/SaveSlot.git
+cd SaveSlot
+cargo run -p saveslot-app --release     # first build downloads and compiles dependencies; it takes several minutes
+```
+
+Drop `--release` for faster compiles while developing (the app is slower). Add `-- --verbose` for debug logs, or set `SAVESLOT_LOG` (for example `SAVESLOT_LOG=debug`) to choose the log filter. To build the binary without running it:
+
+```bash
+cargo build -p saveslot-app --release   # result: target/release/saveslot (saveslot.exe on Windows)
+```
+
+### Command-line cheat sheet
+
+| Task | Command |
+|---|---|
+| Run the app | `cargo run -p saveslot-app` |
+| Format | `cargo fmt --all` |
+| Lint (warnings are errors) | `cargo clippy --workspace --all-targets -- -D warnings` |
+| Run all tests | `cargo test --workspace` |
+| Run one crate's tests | `cargo test -p saveslot-core` |
+| Check dependency rules | `./scripts/check-deps.sh` |
+| Licenses and advisories | `cargo install cargo-deny && cargo deny check` |
+| Package for this OS | `./scripts/package.sh` |
+
+Tests that need a database **skip themselves** when their environment variable is unset, so `cargo test --workspace` works without any server, but then it does not exercise the driver.
+
+### Optional: local test databases
+
+You need [Docker](https://docs.docker.com/get-docker/) with Compose. A PostgreSQL 15+ and a CockroachDB server are started with the repo's compose file; use only these throwaway servers for tests, never a real database.
+
+```bash
+docker compose -f dev/docker-compose.yml up -d --wait
+export SAVESLOT_TEST_PG_URL=postgresql://saveslot:saveslot@localhost:54320/saveslot
+export SAVESLOT_TEST_CRDB_URL='postgresql://root@localhost:26258/defaultdb?sslmode=disable'
+cargo test --workspace
+docker compose -f dev/docker-compose.yml down -v     # stop and delete the data
+```
+
+On Windows PowerShell set the variables with `$env:SAVESLOT_TEST_PG_URL = "postgresql://saveslot:saveslot@localhost:54320/saveslot"` (and likewise for `SAVESLOT_TEST_CRDB_URL`).
+
+With [`just`](https://github.com/casey/just) and `psql` installed there are shortcuts: `just db-up`, `just db-seed` (sample data), `just test-int` (tests with all URLs set), `just db-up-secure` (adds the TLS servers; see `dev/certs/README.md`), `just db-down`.
+
+More detail on the architecture, checks before a PR and releases is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Documentation
 

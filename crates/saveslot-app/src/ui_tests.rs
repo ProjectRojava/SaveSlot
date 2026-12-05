@@ -93,6 +93,36 @@ fn toggle_theme_action_flips_the_theme(cx: &mut TestAppContext) {
     assert!(!cx.update(|cx| theme::is_dark(cx)));
 }
 
+/// With an explicit Light/Dark setting the toggle is saved, so the next start keeps it; the theme
+/// named for each mode is the one loaded, with square corners.
+#[gpui_kit::test]
+fn toggling_the_theme_is_saved_and_loads_the_named_square_theme(cx: &mut TestAppContext) {
+    use gpui_kit::component::theme::Theme;
+    use saveslot_store::{DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, ThemeChoice};
+    let store = setup(cx);
+    let (window, _view) = open(cx);
+    cx.update(|cx| theme::set_dark(true, cx));
+    let name = |cx: &mut TestAppContext| cx.read(|cx| Theme::global(cx).theme_name().to_string());
+    assert_eq!(name(cx), DEFAULT_DARK_THEME);
+    assert_eq!(
+        cx.read(|cx| f32::from(Theme::global(cx).radius)),
+        0.0,
+        "no round corners"
+    );
+
+    cx.dispatch_action(window, ToggleTheme);
+    assert_eq!(name(cx), DEFAULT_LIGHT_THEME);
+    assert_eq!(
+        store.load_settings().settings.general.theme,
+        ThemeChoice::Light
+    );
+    cx.dispatch_action(window, ToggleTheme);
+    assert_eq!(
+        store.load_settings().settings.general.theme,
+        ThemeChoice::Dark
+    );
+}
+
 /// Design §6.1: the async demo awaits a driver-runtime actor and updates via WeakEntity.
 #[gpui_kit::test]
 fn async_demo_completes_through_driver_runtime(cx: &mut TestAppContext) {
@@ -251,6 +281,44 @@ fn a_failed_connect_shows_a_classified_error(cx: &mut TestAppContext) {
         conns.read_with(cx, |c, _| c.failure_title()).as_deref(),
         Some("Connection refused")
     );
+}
+
+/// Pressing Enter in the URL box (a real keystroke, not a direct call) applies the URL even
+/// though an ancestor key context binds Enter to `Connect`.
+#[gpui_kit::test]
+fn pressing_enter_in_the_url_box_fills_the_form(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let _store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            f.focus_url_for_test("postgresql://u:pw@localhost:26257/cas?ssl=disable", w, cx)
+        });
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.simulate_keystrokes(window, "enter");
+    let v = form.read_with(cx, |f, cx| f.values(cx));
+    assert_eq!(
+        (v.host.as_str(), v.port.as_str(), v.database.as_str()),
+        ("localhost", "26257", "cas")
+    );
+
+    // A URL that cannot be parsed reports next to the URL box and leaves the fields alone.
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            f.paste("cas_owner:pw@localhost:26257/cas", w, cx)
+        });
+    })
+    .unwrap();
+    assert!(form.read_with(cx, |f, _| f.url_error_for_test().is_some()));
+    assert_eq!(form.read_with(cx, |f, cx| f.values(cx).host), "localhost");
 }
 
 /// Acceptance 7: pasting a URL fills the form; saving through the form persists the profile and

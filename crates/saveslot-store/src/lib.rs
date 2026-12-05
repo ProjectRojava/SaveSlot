@@ -25,8 +25,8 @@ pub use secrets::{
     KeyringSecretStore, MemorySecretStore, SecretError, SecretStore, open_secret_store,
 };
 pub use settings::{
-    Advanced, Connections, Data, General, History, LoadedSettings, SETTINGS_VERSION, ThemeChoice,
-    UserSettings,
+    Advanced, Connections, DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, DEFAULT_PASTEL_HUE, Data,
+    General, History, LoadedSettings, SETTINGS_VERSION, ThemeChoice, UserSettings,
 };
 use std::path::{Path, PathBuf};
 
@@ -142,6 +142,39 @@ impl Store {
         self.data_dir.join("crashes")
     }
 
+    /// Where user theme files (`*.json`, gpui-component theme sets) live.
+    pub fn themes_dir(&self) -> PathBuf {
+        self.config_dir.join("themes")
+    }
+
+    /// The `*.json` files in [`Store::themes_dir`], sorted by path, each with its contents or why it
+    /// could not be read. Parsing is the UI's job (the format belongs to the UI toolkit). A missing
+    /// folder is no themes; files over 1 MiB are refused rather than read.
+    pub fn read_theme_files(&self) -> Vec<(PathBuf, std::io::Result<String>)> {
+        const MAX_THEME_FILE: u64 = 1024 * 1024;
+        let Ok(entries) = std::fs::read_dir(self.themes_dir()) else {
+            return Vec::new();
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "json"))
+            .collect();
+        paths.sort();
+        paths
+            .into_iter()
+            .map(|p| {
+                let read = std::fs::metadata(&p).and_then(|m| {
+                    if m.len() > MAX_THEME_FILE {
+                        Err(std::io::Error::other("larger than 1 MiB"))
+                    } else {
+                        std::fs::read_to_string(&p)
+                    }
+                });
+                (p, read)
+            })
+            .collect()
+    }
+
     fn state_path(&self) -> PathBuf {
         self.config_dir.join("state.json")
     }
@@ -192,6 +225,35 @@ fn is_unacked_crash(p: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn theme_files_are_the_json_files_in_the_themes_folder_in_order() {
+        let d = tempfile::tempdir().unwrap();
+        let s = super::Store::new(d.path().join("cfg"), d.path().join("data"));
+        assert!(s.read_theme_files().is_empty(), "no folder, no themes");
+        std::fs::create_dir_all(s.themes_dir()).unwrap();
+        std::fs::write(s.themes_dir().join("b.json"), "{}").unwrap();
+        std::fs::write(s.themes_dir().join("a.json"), "[]").unwrap();
+        std::fs::write(s.themes_dir().join("notes.txt"), "x").unwrap();
+        std::fs::write(
+            s.themes_dir().join("huge.json"),
+            vec![b' '; 1024 * 1024 + 1],
+        )
+        .unwrap();
+        let files = s.read_theme_files();
+        let names: Vec<_> = files
+            .iter()
+            .map(|(p, r)| (p.file_name().unwrap().to_owned(), r.is_ok()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                ("a.json".into(), true),
+                ("b.json".into(), true),
+                ("huge.json".into(), false)
+            ]
+        );
+    }
+
     use super::*;
 
     fn store() -> (tempfile::TempDir, Store) {

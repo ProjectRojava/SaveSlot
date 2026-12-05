@@ -157,6 +157,74 @@ fn saving_settings_persists_applies_and_clamps(cx: &mut TestAppContext) {
     );
 }
 
+/// Picking a classic theme and a pastel hue in Settings reaches the live theme: the colours parse
+/// (including the semi-transparent hover shades) and the pastel hue regenerates the pastel theme.
+#[gpui_kit::test]
+fn a_classic_theme_and_the_pastel_hue_apply_from_settings(cx: &mut TestAppContext) {
+    use gpui_kit::component::theme::Theme;
+    let store = setup(cx);
+    let (window, _view) = open(cx);
+    let save = |cx: &mut TestAppContext, f: fn(&mut UserSettings), hue: &str| {
+        let view = cx
+            .update_window(window, |_, w, cx| cx.new(|cx| SettingsView::new(w, cx)))
+            .unwrap();
+        view.update(cx, |v, _| v.set_for_test(f));
+        let hue = hue.to_owned();
+        cx.update_window(window, |_, w, cx| {
+            view.update(cx, |v, cx| {
+                v.set_text_for_test("pastel_hue", &hue, w, cx);
+                v.save_for_test(w, cx);
+            })
+        })
+        .unwrap();
+    };
+    let colors = |cx: &mut TestAppContext| {
+        cx.read(|cx| {
+            let t = Theme::global(cx);
+            (
+                t.theme_name().to_string(),
+                t.background,
+                t.primary,
+                t.primary_hover,
+            )
+        })
+    };
+
+    save(
+        cx,
+        |s| {
+            s.general.theme = ThemeChoice::Dark;
+            s.general.dark_theme = "Nord".into();
+        },
+        "250",
+    );
+    let (name, bg, primary, hover) = colors(cx);
+    assert_eq!(name, "Nord");
+    assert_eq!(bg, gpui_kit::Hsla::from(gpui_kit::rgb(0x2e3440)));
+    assert_eq!(primary, gpui_kit::Hsla::from(gpui_kit::rgb(0x88c0d0)));
+    assert!(
+        hover.a < 1.0 && hover.a > 0.8,
+        "hover shade parsed: {hover:?}"
+    );
+
+    save(
+        cx,
+        |s| s.general.dark_theme = saveslot_store::DEFAULT_DARK_THEME.into(),
+        "250",
+    );
+    let (_, _, lavender, _) = colors(cx);
+    save(cx, |_| {}, "145");
+    let (name, _, mint, _) = colors(cx);
+    assert_eq!(name, saveslot_store::DEFAULT_DARK_THEME);
+    assert_ne!(lavender, mint, "the hue changes the pastel primary");
+    assert!(
+        (mint.h * 360.0 - 145.0).abs() < 2.0,
+        "primary hue {}",
+        mint.h * 360.0
+    );
+    assert_eq!(store.load_settings().settings.general.pastel_hue, 145);
+}
+
 #[gpui_kit::test]
 fn null_text_follows_the_setting(cx: &mut TestAppContext) {
     setup(cx);
