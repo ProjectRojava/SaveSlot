@@ -1,0 +1,451 @@
+//! The data of the object model. Serialized with postcard, which is not self-describing: no
+//! `skip_serializing_if`, `flatten` or untagged enums here, and new fields change `MODEL_VERSION`.
+
+use saveslot_core::EngineKind;
+use serde::{Deserialize, Serialize};
+
+/// Bump on every change to a serialized type; stored models of another version are discarded.
+pub const MODEL_VERSION: u32 = 1;
+
+/// Stable identity of an object: the catalog and OID where the engine has them (a `pg_class` and
+/// a `pg_proc` row may share an OID number, so the catalog is part of the id), else the qualified
+/// name path.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ObjectId {
+    Oid { class: u32, oid: u32 },
+    Path(Vec<String>),
+}
+
+impl ObjectId {
+    /// An id from a path such as `["main", "orders"]`.
+    pub fn path<I, S>(parts: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        ObjectId::Path(parts.into_iter().map(Into::into).collect())
+    }
+}
+
+/// How much of an object was loaded. `Names < Structure < Sources`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Level {
+    /// Object names and kinds.
+    Names,
+    /// Plus columns, keys, indexes, constraints and routine signatures.
+    Structure,
+    /// Plus bodies and definitions, grants and comments.
+    Sources,
+}
+
+impl Level {
+    pub const ALL: [Level; 3] = [Level::Names, Level::Structure, Level::Sources];
+
+    pub fn number(self) -> u8 {
+        match self {
+            Level::Names => 1,
+            Level::Structure => 2,
+            Level::Sources => 3,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Level::Names => "Names",
+            Level::Structure => "Structure",
+            Level::Sources => "Sources",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ObjectKind {
+    Table,
+    PartitionedTable,
+    View,
+    MaterializedView,
+    ForeignTable,
+    /// SQLite virtual table: shown, read-only.
+    VirtualTable,
+    Sequence,
+    Function,
+    Procedure,
+    Aggregate,
+    Type,
+    Domain,
+    Collation,
+    Operator,
+    Trigger,
+    Rule,
+    Policy,
+    Extension,
+    // Database-level objects (see `DatabaseModel::shared`).
+    EventTrigger,
+    ForeignDataWrapper,
+    ForeignServer,
+    Publication,
+    Subscription,
+    /// CockroachDB.
+    Region,
+    Job,
+    Changefeed,
+}
+
+impl ObjectKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            ObjectKind::Table => "table",
+            ObjectKind::PartitionedTable => "partitioned table",
+            ObjectKind::View => "view",
+            ObjectKind::MaterializedView => "materialized view",
+            ObjectKind::ForeignTable => "foreign table",
+            ObjectKind::VirtualTable => "virtual table",
+            ObjectKind::Sequence => "sequence",
+            ObjectKind::Function => "function",
+            ObjectKind::Procedure => "procedure",
+            ObjectKind::Aggregate => "aggregate",
+            ObjectKind::Type => "type",
+            ObjectKind::Domain => "domain",
+            ObjectKind::Collation => "collation",
+            ObjectKind::Operator => "operator",
+            ObjectKind::Trigger => "trigger",
+            ObjectKind::Rule => "rule",
+            ObjectKind::Policy => "policy",
+            ObjectKind::Extension => "extension",
+            ObjectKind::EventTrigger => "event trigger",
+            ObjectKind::ForeignDataWrapper => "foreign data wrapper",
+            ObjectKind::ForeignServer => "foreign server",
+            ObjectKind::Publication => "publication",
+            ObjectKind::Subscription => "subscription",
+            ObjectKind::Region => "region",
+            ObjectKind::Job => "job",
+            ObjectKind::Changefeed => "changefeed",
+        }
+    }
+
+    /// Objects that hold rows (the explorer opens them as data).
+    pub fn is_relation(self) -> bool {
+        matches!(
+            self,
+            ObjectKind::Table
+                | ObjectKind::PartitionedTable
+                | ObjectKind::View
+                | ObjectKind::MaterializedView
+                | ObjectKind::ForeignTable
+                | ObjectKind::VirtualTable
+        )
+    }
+
+    /// Database-level kinds live in [`DatabaseModel::shared`], not in a schema.
+    pub fn is_database_level(self) -> bool {
+        matches!(
+            self,
+            ObjectKind::EventTrigger
+                | ObjectKind::ForeignDataWrapper
+                | ObjectKind::ForeignServer
+                | ObjectKind::Publication
+                | ObjectKind::Subscription
+                | ObjectKind::Region
+                | ObjectKind::Job
+                | ObjectKind::Changefeed
+        )
+    }
+}
+
+/// What every object has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectMeta {
+    pub id: ObjectId,
+    pub name: String,
+    pub kind: ObjectKind,
+    pub owner: Option<String>,
+    /// Loaded at [`Level::Sources`].
+    pub comment: Option<String>,
+    /// Unix seconds of the introspection that produced this object.
+    pub introspected_at: u64,
+    pub level: Level,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Object {
+    pub meta: ObjectMeta,
+    pub body: Body,
+}
+
+/// Per-kind details. Kinds without structured fields yet carry `Generic`: attributes and source
+/// text are enough to browse them (a later phase adds fields when it needs them).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Body {
+    /// Level `Names`: nothing beyond the metadata.
+    None,
+    Table(TableBody),
+    View(ViewBody),
+    Routine(RoutineBody),
+    Trigger(TriggerBody),
+    Generic(GenericBody),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableBody {
+    pub columns: Vec<Column>,
+    pub constraints: Vec<Constraint>,
+    pub indexes: Vec<Index>,
+    pub partition: Option<Partition>,
+    pub grants: Vec<Grant>,
+    /// Badges: row-level security on, unlogged.
+    pub row_security: bool,
+    pub unlogged: bool,
+    /// The row identity SaveSlot edits by when there is no primary key (SQLite/CockroachDB `rowid`).
+    pub hidden_row_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewBody {
+    pub columns: Vec<Column>,
+    /// Materialized views have indexes.
+    pub indexes: Vec<Index>,
+    /// Loaded at `Sources`.
+    pub definition: Option<String>,
+    pub grants: Vec<Grant>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Column {
+    pub ordinal: u32,
+    pub name: String,
+    pub type_name: String,
+    pub nullable: bool,
+    pub default: Option<String>,
+    /// `GENERATED ALWAYS AS (…) STORED`, identity, … as a short text.
+    pub generated: Option<String>,
+    pub hidden: bool,
+    pub collation: Option<String>,
+    pub comment: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConstraintKind {
+    PrimaryKey,
+    Unique,
+    ForeignKey,
+    Check,
+    Exclusion,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForeignRef {
+    pub schema: String,
+    pub table: String,
+    pub columns: Vec<String>,
+    pub on_update: String,
+    pub on_delete: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Constraint {
+    pub name: String,
+    pub kind: ConstraintKind,
+    pub columns: Vec<String>,
+    /// The engine's own definition text, e.g. `CHECK ((qty > 0))`.
+    pub definition: String,
+    pub foreign: Option<ForeignRef>,
+    pub deferrable: bool,
+    pub validated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Index {
+    pub name: String,
+    pub columns: Vec<String>,
+    pub unique: bool,
+    pub primary: bool,
+    pub method: String,
+    pub predicate: Option<String>,
+    /// `CREATE INDEX …` as the engine reports it.
+    pub definition: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Partition {
+    /// `range`, `list`, `hash` of a partitioned table, if it is one.
+    pub strategy: Option<String>,
+    pub key: Option<String>,
+    /// If this table is a partition: its parent and bound (`FOR VALUES …`).
+    pub parent: Option<(String, String)>,
+    pub bound: Option<String>,
+    /// `(schema, table)` of the direct partitions.
+    pub children: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grant {
+    pub grantee: String,
+    pub privilege: String,
+    pub grantable: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutineBody {
+    /// `(integer, text)` argument list as the engine shows it.
+    pub arguments: String,
+    pub returns: Option<String>,
+    pub language: Option<String>,
+    /// Full `CREATE OR REPLACE` text at `Sources`.
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggerBody {
+    /// `(schema, table)` the trigger fires on.
+    pub table: (String, String),
+    pub timing: String,
+    pub events: Vec<String>,
+    pub enabled: bool,
+    pub definition: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenericBody {
+    pub attrs: Vec<(String, String)>,
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DependencyKind {
+    Normal,
+    Auto,
+    Internal,
+    Extension,
+}
+
+/// `from` depends on `to` (a view on its base table).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Dependency {
+    pub from: ObjectId,
+    pub to: ObjectId,
+    pub kind: DependencyKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchemaModel {
+    pub name: String,
+    pub owner: Option<String>,
+    /// The level the schema was introspected at (all its objects have at least this).
+    pub level: Level,
+    pub introspected_at: u64,
+    /// Cheap change detector (ADR-019); `None` when the engine has none.
+    pub fingerprint: Option<String>,
+    pub objects: Vec<Object>,
+    /// Edges whose `from` is an object of this schema.
+    pub dependencies: Vec<Dependency>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatabaseModel {
+    pub name: String,
+    pub schemas: Vec<SchemaModel>,
+    /// Database-level objects (foreign data wrappers, publications, regions, …).
+    pub shared: Vec<Object>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataSourceModel {
+    pub model_version: u32,
+    pub engine: EngineKind,
+    pub databases: Vec<DatabaseModel>,
+}
+
+impl DataSourceModel {
+    pub fn new(engine: EngineKind) -> Self {
+        Self {
+            model_version: MODEL_VERSION,
+            engine,
+            databases: Vec::new(),
+        }
+    }
+
+    pub fn database(&self, name: &str) -> Option<&DatabaseModel> {
+        self.databases.iter().find(|d| d.name == name)
+    }
+
+    pub fn database_mut(&mut self, name: &str) -> &mut DatabaseModel {
+        match self.databases.iter().position(|d| d.name == name) {
+            Some(i) => &mut self.databases[i],
+            None => {
+                self.databases.push(DatabaseModel {
+                    name: name.to_owned(),
+                    schemas: Vec::new(),
+                    shared: Vec::new(),
+                });
+                self.databases.last_mut().expect("just pushed")
+            }
+        }
+    }
+}
+
+impl DatabaseModel {
+    pub fn schema(&self, name: &str) -> Option<&SchemaModel> {
+        self.schemas.iter().find(|s| s.name == name)
+    }
+
+    /// Replace the schema of the same name (or add it), keeping the others: the incremental update
+    /// after a refresh.
+    pub fn upsert_schema(&mut self, schema: SchemaModel) {
+        match self.schemas.iter().position(|s| s.name == schema.name) {
+            Some(i) => self.schemas[i] = schema,
+            None => self.schemas.push(schema),
+        }
+    }
+}
+
+impl SchemaModel {
+    pub fn new(name: impl Into<String>, level: Level) -> Self {
+        Self {
+            name: name.into(),
+            owner: None,
+            level,
+            introspected_at: 0,
+            fingerprint: None,
+            objects: Vec::new(),
+            dependencies: Vec::new(),
+        }
+    }
+}
+
+impl Object {
+    pub fn named(id: ObjectId, name: &str, kind: ObjectKind, level: Level) -> Self {
+        Object {
+            meta: ObjectMeta {
+                id,
+                name: name.to_owned(),
+                kind,
+                owner: None,
+                comment: None,
+                introspected_at: 0,
+                level,
+            },
+            body: Body::None,
+        }
+    }
+
+    /// The source text the object has, if any (view definition, routine or trigger body).
+    pub fn source(&self) -> Option<&str> {
+        match &self.body {
+            Body::View(v) => v.definition.as_deref(),
+            Body::Routine(r) => r.source.as_deref(),
+            Body::Trigger(t) => t.definition.as_deref(),
+            Body::Generic(g) => g.source.as_deref(),
+            Body::None | Body::Table(_) => None,
+        }
+    }
+}
+
+/// Sizes of one relation, loaded on demand (never cached: they change with every write).
+/// `None` = the engine cannot tell cheaply.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RelationStats {
+    /// Table, indexes and TOAST.
+    pub total_bytes: Option<u64>,
+    pub table_bytes: Option<u64>,
+    pub index_bytes: Option<u64>,
+}

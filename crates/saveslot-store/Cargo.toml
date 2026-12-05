@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 saveslot-core.workspace = true
+saveslot-model.workspace = true
 directories.workspace = true
 keyring.workspace = true
 rusqlite.workspace = true
@@ -20,6 +21,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+saveslot-model = { workspace = true, features = ["testing"] }
 tempfile = "3"
 
 [lints]

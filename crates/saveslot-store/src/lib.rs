@@ -9,6 +9,7 @@ mod drafts;
 mod export_file;
 mod fsutil;
 mod history;
+mod model_store;
 mod secrets;
 mod settings;
 
@@ -21,6 +22,7 @@ pub use drafts::{Draft, DraftStore, MAX_DRAFT_CHARS};
 pub use export_file::{ExportSink, default_export_dir};
 pub use fsutil::atomic_write;
 pub use history::{DEFAULT_MAX_ENTRIES, HistoryEntry, HistoryQuery, HistoryStore, MAX_SQL_CHARS};
+pub use model_store::ModelStore;
 pub use secrets::{
     KeyringSecretStore, MemorySecretStore, SecretError, SecretStore, open_secret_store,
 };

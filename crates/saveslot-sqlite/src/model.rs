@@ -1,0 +1,163 @@
+//! Fill the object model from a SQLite schema (phase 10.5/10.6). One call per schema: the
+//! pipeline above steps through schemas one at a time.
+
+use saveslot_core::{CoreError, RelationKind};
+use saveslot_model::{
+    Body, GenericBody, Level, Object, ObjectId, ObjectKind, RelationStats, SchemaModel,
+    TriggerBody, ViewBody, body_from_description, kind_of,
+};
+
+use crate::Engine;
+
+impl Engine {
+    /// The change detector of one schema: SQLite bumps `schema_version` on every schema change.
+    pub fn schema_fingerprint(&self, schema: &str) -> Result<String, CoreError> {
+        // A statement, not `pragma_schema_version(…)`: that function takes no schema argument.
+        let quoted = self.check_schema(schema)?;
+        let rows = self.rows(&format!("PRAGMA {quoted}.schema_version"), &[])?;
+        rows.first()
+            .and_then(|r| r.first().cloned().flatten())
+            .ok_or_else(|| CoreError::Invalid(format!("no schema named {schema}")))
+    }
+
+    /// Pages used by a table and by its indexes, from the `dbstat` virtual table. A SQLite built
+    /// without it reports nothing rather than failing.
+    pub fn relation_stats(&self, schema: &str, name: &str) -> Result<RelationStats, CoreError> {
+        let quoted = self.check_schema(schema)?;
+        let sum = |sql: String| -> Option<u64> {
+            let rows = self.rows(&sql, &[schema, name]).ok()?;
+            rows.first()?.first()?.as_deref()?.parse().ok()
+        };
+        let table = sum(
+            "SELECT coalesce(sum(pgsize), 0) FROM dbstat WHERE schema = $1 AND name = $2"
+                .to_owned(),
+        );
+        let total = sum(format!(
+            "SELECT coalesce(sum(pgsize), 0) FROM dbstat WHERE schema = $1 AND name IN \
+             (SELECT name FROM {quoted}.sqlite_schema WHERE tbl_name = $2)"
+        ));
+        Ok(RelationStats {
+            total_bytes: total,
+            table_bytes: table,
+            index_bytes: total.zip(table).map(|(t, b)| t.saturating_sub(b)),
+        })
+    }
+
+    /// Introspect `schema` up to `level`. `now` (unix seconds) stamps the objects.
+    pub fn introspect_schema(
+        &self,
+        schema: &str,
+        level: Level,
+        now: u64,
+    ) -> Result<SchemaModel, CoreError> {
+        let mut out = SchemaModel::new(schema, level);
+        out.introspected_at = now;
+        out.fingerprint = Some(self.schema_fingerprint(schema)?);
+        for rel in self.list_relations(schema)? {
+            let mut o = Object::named(
+                ObjectId::path([schema, rel.name.as_str()]),
+                &rel.name,
+                kind_of(rel.kind),
+                level,
+            );
+            o.meta.introspected_at = now;
+            if level >= Level::Structure {
+                // SQLite lets a table be dropped under a view; describing that view fails. It is
+                // still listed (with no columns) so the rest of the schema can be browsed.
+                o.body = match self.describe(schema, &rel.name) {
+                    Ok(d) => body_from_description(&d, level >= Level::Sources),
+                    Err(_) if rel.kind == RelationKind::View => Body::View(ViewBody::default()),
+                    Err(e) => return Err(e),
+                };
+                if let Body::Table(t) = &mut o.body
+                    && rel.kind == RelationKind::VirtualTable
+                {
+                    // Shown, never edited: it has no constraints or identity of its own.
+                    t.constraints.clear();
+                }
+            }
+            out.objects.push(o);
+        }
+        for (name, table, sql) in self.triggers(schema)? {
+            let mut o = Object::named(
+                ObjectId::path([schema, name.as_str()]),
+                &name,
+                ObjectKind::Trigger,
+                level,
+            );
+            o.meta.introspected_at = now;
+            if level >= Level::Structure {
+                let (timing, events) = trigger_parts(&sql);
+                o.body = Body::Trigger(TriggerBody {
+                    table: (schema.to_owned(), table),
+                    timing,
+                    events,
+                    enabled: true,
+                    definition: (level >= Level::Sources).then_some(sql),
+                });
+            }
+            out.objects.push(o);
+        }
+        // SQLite keeps no catalog of dependencies; foreign keys and triggers become edges in the
+        // model index, and parser-derived view edges arrive with Phase 11.
+        for o in &mut out.objects {
+            if let (Level::Sources, Body::None) = (level, &o.body) {
+                o.body = Body::Generic(GenericBody::default());
+            }
+        }
+        Ok(out)
+    }
+
+    /// `(name, table, create statement)` of the schema's triggers.
+    fn triggers(&self, schema: &str) -> Result<Vec<(String, String, String)>, CoreError> {
+        let quoted = self.check_schema(schema)?;
+        let rows = self.rows(
+            &format!(
+                "SELECT name, tbl_name, sql FROM {quoted}.sqlite_schema WHERE type = 'trigger' ORDER BY name"
+            ),
+            &[],
+        )?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                let get = |i: usize| r.get(i).cloned().flatten();
+                Some((get(0)?, get(1)?, get(2).unwrap_or_default()))
+            })
+            .collect())
+    }
+}
+
+/// Timing and events from the head of a `CREATE TRIGGER` statement (`… AFTER INSERT OR UPDATE ON t`).
+fn trigger_parts(sql: &str) -> (String, Vec<String>) {
+    let upper = sql.to_ascii_uppercase();
+    let head = upper.split(" ON ").next().unwrap_or("");
+    let words: Vec<&str> = head.split_whitespace().collect();
+    let timing = if words.windows(2).any(|w| w == ["INSTEAD", "OF"]) {
+        "INSTEAD OF"
+    } else if words.contains(&"BEFORE") {
+        "BEFORE"
+    } else {
+        "AFTER"
+    };
+    let events = ["INSERT", "UPDATE", "DELETE"]
+        .into_iter()
+        .filter(|e| words.contains(e))
+        .map(str::to_owned)
+        .collect();
+    (timing.to_owned(), events)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trigger_timing_and_events_are_read_from_the_statement_head() {
+        let (t, e) = trigger_parts("CREATE TRIGGER x AFTER INSERT ON orders BEGIN SELECT 1; END");
+        assert_eq!((t.as_str(), e), ("AFTER", vec!["INSERT".to_owned()]));
+        let (t, e) = trigger_parts("create trigger y instead of delete on v begin select 1; end");
+        assert_eq!((t.as_str(), e), ("INSTEAD OF", vec!["DELETE".to_owned()]));
+        let (t, _) = trigger_parts("CREATE TRIGGER z BEFORE UPDATE OF a ON t BEGIN SELECT 1; END");
+        assert_eq!(t, "BEFORE");
+    }
+}

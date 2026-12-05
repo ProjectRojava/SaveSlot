@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 saveslot-core.workspace = true
+saveslot-model.workspace = true
 rusqlite = { workspace = true, features = ["column_decltype", "hooks"] }
 
 [dev-dependencies]

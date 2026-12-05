@@ -50,6 +50,29 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     ",
+    // 2: the cached object model (ADR-019): one postcard blob per schema, plus one per database
+    // for its database-level objects. `model_version` is also inside the blob; the column lets the
+    // cache be cleared by version without decoding.
+    "
+    CREATE TABLE model_schema (
+        profile_id TEXT NOT NULL,
+        database TEXT NOT NULL,
+        schema TEXT NOT NULL,
+        model_version INTEGER NOT NULL,
+        level INTEGER NOT NULL,
+        fingerprint TEXT,
+        introspected_at INTEGER NOT NULL,
+        blob BLOB NOT NULL,
+        PRIMARY KEY (profile_id, database, schema)
+    ) WITHOUT ROWID;
+    CREATE TABLE model_shared (
+        profile_id TEXT NOT NULL,
+        database TEXT NOT NULL,
+        introspected_at INTEGER NOT NULL,
+        blob BLOB NOT NULL,
+        PRIMARY KEY (profile_id, database)
+    ) WITHOUT ROWID;
+    ",
 ];
 
 pub struct LocalDb {

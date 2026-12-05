@@ -141,6 +141,28 @@ mod tests {
     }
 
     #[test]
+    fn visibility_patterns_round_trip_and_are_written_only_when_set() {
+        let (_d, s) = store();
+        let mut p = sample();
+        s.save_connections(std::slice::from_ref(&p), &[]).unwrap();
+        let text = std::fs::read_to_string(s.config_dir.join("connections.toml")).unwrap();
+        assert!(!text.contains("visibility"), "the default is not written");
+
+        p.visibility.schemas.include = vec!["app_*".into()];
+        p.visibility.schemas.exclude = vec!["app_tmp_*".into()];
+        p.visibility.databases.exclude = vec!["template*".into()];
+        s.save_connections(std::slice::from_ref(&p), &[]).unwrap();
+        let text = std::fs::read_to_string(s.config_dir.join("connections.toml")).unwrap();
+        // The table names the user manual shows.
+        assert!(text.contains("[connections.visibility.schemas]"), "{text}");
+        assert!(
+            text.contains("[connections.visibility.databases]"),
+            "{text}"
+        );
+        assert_eq!(s.load_connections().profiles, vec![p]);
+    }
+
+    #[test]
     fn folders_and_a_profiles_folder_round_trip_and_old_files_still_load() {
         let (_d, s) = store();
         let mut a = sample();

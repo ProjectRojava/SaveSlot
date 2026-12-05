@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 fail=0
 
-for toml in crates/saveslot-core/Cargo.toml crates/saveslot-pg/Cargo.toml crates/saveslot-sqlite/Cargo.toml crates/saveslot-store/Cargo.toml crates/saveslot-net/Cargo.toml crates/saveslot-conformance/Cargo.toml; do
+for toml in crates/saveslot-core/Cargo.toml crates/saveslot-pg/Cargo.toml crates/saveslot-sqlite/Cargo.toml crates/saveslot-model/Cargo.toml crates/saveslot-store/Cargo.toml crates/saveslot-net/Cargo.toml crates/saveslot-conformance/Cargo.toml; do
   if grep -Eiq '^\s*(gpui|gpui-kit|gpui-component|gpui-pre|gpui_)' "$toml"; then
     echo "ERROR: $toml depends on GPUI (only saveslot-app may)"; fail=1
   fi
@@ -28,7 +28,7 @@ if grep -rEn 'EngineKind::|ServerFlavor::' crates/saveslot-app/src | grep -Ev "^
 fi
 
 # Dependency tree check (authoritative): no gpui crate reachable from the non-UI crates.
-for c in saveslot-core saveslot-pg saveslot-sqlite saveslot-store; do
+for c in saveslot-core saveslot-model saveslot-pg saveslot-sqlite saveslot-store; do
   if cargo tree -p "$c" --prefix none -e normal 2>/dev/null | grep -Eiq '^(gpui|gpui-)'; then
     echo "ERROR: $c transitively depends on GPUI"; fail=1
   fi

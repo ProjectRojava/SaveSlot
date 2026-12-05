@@ -19,12 +19,28 @@ fn all_queries_execute(url: Option<String>) {
     let Some(url) = url else { return };
     let (_rt, s) = connect(&url);
     let d = s.catalog();
+    // The object-model queries filter by the schema's oid (as text), not its name.
+    let oid = common::block_on(s.query_params(d.sql(QueryId::NamespaceOid), vec!["public".into()]))
+        .unwrap()
+        .rows[0][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
     for id in QueryId::ALL {
-        let params: Vec<String> = ["public", "types_demo"]
-            .iter()
-            .take(id.param_count())
-            .map(|s| s.to_string())
-            .collect();
+        let by_name = !format!("{id:?}").starts_with("Model") || id == QueryId::ModelRelationStats;
+        let params: Vec<String> = if by_name {
+            ["public", "types_demo"]
+                .iter()
+                .take(id.param_count())
+                .map(|s| s.to_string())
+                .collect()
+        } else {
+            [oid.as_str(), "false"]
+                .iter()
+                .take(id.param_count())
+                .map(|s| s.to_string())
+                .collect()
+        };
         common::block_on(s.query_params(d.sql(id), params))
             .unwrap_or_else(|e| panic!("{id:?} failed: {e}"));
     }

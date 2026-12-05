@@ -1,0 +1,753 @@
+//! Object-model introspection for PostgreSQL-wire engines (phase 10.6): runs the `model_*` catalog
+//! queries of a schema and maps the rows to [`saveslot_model`] objects. SQLite runs the same
+//! entry points on its engine thread.
+//!
+//! Every query is filtered by the schema's namespace oid and reads one catalog family, so a schema
+//! costs a fixed number of round trips whatever its size (about ten at `Structure`, thirteen at
+//! `Sources`).
+
+use std::collections::HashMap;
+
+use saveslot_core::{CoreError, EngineKind, dialect_for, parse_fk_actions, parse_index_def};
+use saveslot_model::{
+    Body, Column, Constraint, ConstraintKind, Dependency, DependencyKind, ForeignRef, GenericBody,
+    Grant, Index, Level, Object, ObjectId, ObjectKind, Partition, RelationStats, RoutineBody,
+    SchemaModel, TableBody, TriggerBody, ViewBody,
+};
+
+use crate::catalog::QueryId;
+use crate::session::SessionHandle;
+
+/// A `pg_class` row: the catalog number, the same for every engine of this family.
+const CLASS_RELATION: u32 = 1259;
+const CLASS_TRIGGER: u32 = 2620;
+const CLASS_RULE: u32 = 2618;
+const CLASS_POLICY: u32 = 3256;
+const CLASS_TYPE: u32 = 1247;
+
+/// Separates the elements of an aggregated list inside one text cell (never part of a name).
+const LIST_SEPARATOR: char = '\u{1f}';
+
+type Row = Vec<saveslot_core::Cell>;
+
+fn text(row: &Row, i: usize) -> Option<&str> {
+    row.get(i).and_then(|c| c.as_str())
+}
+
+fn string(row: &Row, i: usize) -> Option<String> {
+    text(row, i).map(str::to_owned)
+}
+
+fn flag(row: &Row, i: usize) -> bool {
+    matches!(text(row, i), Some("true" | "t"))
+}
+
+fn number(row: &Row, i: usize) -> Option<u32> {
+    text(row, i)?.parse().ok()
+}
+
+fn list(row: &Row, i: usize) -> Vec<String> {
+    text(row, i)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.split(LIST_SEPARATOR).map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
+/// `(class, oid)` key of an object of this schema.
+type Key = (u32, u32);
+
+fn object_id(key: Key) -> ObjectId {
+    ObjectId::Oid {
+        class: key.0,
+        oid: key.1,
+    }
+}
+
+impl SessionHandle {
+    /// The change detector of `schema` (ADR-019): equal values mean nothing in the schema changed.
+    pub async fn schema_fingerprint(&self, schema: &str) -> Result<String, CoreError> {
+        if self.is_sqlite() {
+            let schema = schema.to_owned();
+            return self.on_sqlite(move |e| e.schema_fingerprint(&schema)).await;
+        }
+        let ns = self.namespace_oid(schema).await?;
+        let rs = self.run_query_id(QueryId::ModelFingerprint, &[&ns]).await?;
+        rs.rows
+            .first()
+            .and_then(|r| string(r, 0))
+            .ok_or_else(|| CoreError::Invalid(format!("no fingerprint for schema {schema}")))
+    }
+
+    /// One schema's objects up to `level`. `now` (unix seconds) stamps the result.
+    pub async fn introspect_schema(
+        &self,
+        schema: &str,
+        level: Level,
+        now: u64,
+    ) -> Result<SchemaModel, CoreError> {
+        if self.is_sqlite() {
+            let schema = schema.to_owned();
+            return self
+                .on_sqlite(move |e| e.introspect_schema(&schema, level, now))
+                .await;
+        }
+        let ns = self.namespace_oid(schema).await?;
+        // The fingerprint is taken first: a change racing with the reads below makes the next check
+        // differ, so the model is refreshed rather than wrongly trusted.
+        let fingerprint = self
+            .run_query_id(QueryId::ModelFingerprint, &[&ns])
+            .await?
+            .rows
+            .first()
+            .and_then(|r| string(r, 0));
+        let mut out = SchemaModel::new(schema, level);
+        out.introspected_at = now;
+        out.fingerprint = fingerprint;
+        out.owner = self
+            .list_schemas()
+            .await?
+            .into_iter()
+            .find(|s| s.name == schema)
+            .and_then(|s| s.owner);
+
+        let mut b = Builder::new(schema, level, now);
+        for r in &self.run_query_id(QueryId::ModelObjects, &[&ns]).await?.rows {
+            b.object(r);
+        }
+        if level >= Level::Structure {
+            for r in &self.run_query_id(QueryId::ModelColumns, &[&ns]).await?.rows {
+                b.column(r);
+            }
+            for r in &self
+                .run_query_id(QueryId::ModelConstraints, &[&ns])
+                .await?
+                .rows
+            {
+                b.constraint(r);
+            }
+            for r in &self.run_query_id(QueryId::ModelIndexes, &[&ns]).await?.rows {
+                b.index(r);
+            }
+            for r in &self
+                .run_query_id(QueryId::ModelPartitions, &[&ns])
+                .await?
+                .rows
+            {
+                b.partition(r);
+            }
+            for r in &self
+                .run_query_id(QueryId::ModelTableFlags, &[&ns])
+                .await?
+                .rows
+            {
+                b.table_flags(r);
+            }
+            let sources = if level >= Level::Sources {
+                "true"
+            } else {
+                "false"
+            };
+            for r in &self
+                .run_query_id(QueryId::ModelRoutines, &[&ns, sources])
+                .await?
+                .rows
+            {
+                b.routine(r);
+            }
+            out.dependencies = b.dependencies(
+                &self
+                    .run_query_id(QueryId::ModelDependencies, &[&ns])
+                    .await?
+                    .rows,
+            );
+        }
+        if level >= Level::Sources {
+            for r in &self.run_query_id(QueryId::ModelSources, &[&ns]).await?.rows {
+                b.source(r);
+            }
+            for r in &self
+                .run_query_id(QueryId::ModelComments, &[&ns])
+                .await?
+                .rows
+            {
+                b.comment(r);
+            }
+            for r in &self.run_query_id(QueryId::ModelGrants, &[&ns]).await?.rows {
+                b.grant(r);
+            }
+        }
+        out.objects = b.finish();
+        Ok(out)
+    }
+
+    /// Database-level objects (foreign data wrappers, publications, regions, …). A server that
+    /// refuses to list them (privileges, a version without the catalog) yields none: the schema
+    /// model does not depend on them.
+    pub async fn introspect_shared(&self, now: u64) -> Result<Vec<Object>, CoreError> {
+        if self.is_sqlite() {
+            return Ok(Vec::new());
+        }
+        let rs = match self.run_query_id(QueryId::ModelShared, &[]).await {
+            Ok(rs) => rs,
+            Err(CoreError::SessionClosed) => return Err(CoreError::SessionClosed),
+            Err(e) => {
+                tracing::warn!("database-level objects not listed: {e}");
+                return Ok(Vec::new());
+            }
+        };
+        Ok(rs
+            .rows
+            .iter()
+            .filter_map(|r| shared_object(r, now))
+            .collect())
+    }
+
+    /// Sizes of one relation, read when the user asks (they change with every write, so they are
+    /// not part of the cached model).
+    pub async fn relation_stats(
+        &self,
+        schema: &str,
+        name: &str,
+    ) -> Result<RelationStats, CoreError> {
+        if self.is_sqlite() {
+            let (schema, name) = (schema.to_owned(), name.to_owned());
+            return self
+                .on_sqlite(move |e| e.relation_stats(&schema, &name))
+                .await;
+        }
+        if self.info().engine == EngineKind::Cockroach {
+            // CockroachDB has no per-table size function: the ranges holding the table are the
+            // closest measure. Identifiers cannot be bound here, so they are quoted.
+            let dialect = dialect_for(EngineKind::Cockroach);
+            let sql = format!(
+                "SELECT coalesce(sum(range_size), 0)::text FROM [SHOW RANGES FROM TABLE {}.{} WITH DETAILS]",
+                dialect.quote_ident(schema)?,
+                dialect.quote_ident(name)?
+            );
+            let rs = self.query_params(&sql, Vec::new()).await?;
+            return Ok(RelationStats {
+                total_bytes: rs.rows.first().and_then(|r| text(r, 0)?.parse().ok()),
+                ..RelationStats::default()
+            });
+        }
+        let rs = self
+            .run_query_id(QueryId::ModelRelationStats, &[schema, name])
+            .await?;
+        let at = |i| rs.rows.first().and_then(|r| text(r, i)?.parse().ok());
+        Ok(RelationStats {
+            total_bytes: at(0),
+            table_bytes: at(1),
+            index_bytes: at(2),
+        })
+    }
+
+    async fn namespace_oid(&self, schema: &str) -> Result<String, CoreError> {
+        let rs = self.run_query_id(QueryId::NamespaceOid, &[schema]).await?;
+        rs.rows
+            .first()
+            .and_then(|r| string(r, 0))
+            .ok_or_else(|| CoreError::Invalid(format!("no schema named {schema}")))
+    }
+}
+
+fn shared_object(r: &Row, now: u64) -> Option<Object> {
+    let kind = match text(r, 0)? {
+        "fdw" => ObjectKind::ForeignDataWrapper,
+        "server" => ObjectKind::ForeignServer,
+        "publication" => ObjectKind::Publication,
+        "subscription" => ObjectKind::Subscription,
+        "event trigger" => ObjectKind::EventTrigger,
+        "region" => ObjectKind::Region,
+        "changefeed" => ObjectKind::Changefeed,
+        "job" => ObjectKind::Job,
+        _ => return None,
+    };
+    let class = number(r, 1)?;
+    let name = string(r, 3)?;
+    // Regions and changefeed jobs have no catalog oid: they are identified by their name path.
+    let id = match (class, number(r, 2)) {
+        (class, Some(oid)) if class != 0 => ObjectId::Oid { class, oid },
+        _ => ObjectId::path([kind.label(), name.as_str()]),
+    };
+    let mut o = Object::named(id, &name, kind, Level::Structure);
+    o.meta.introspected_at = now;
+    o.meta.owner = string(r, 4);
+    let attrs = [("detail", string(r, 5)), ("options", string(r, 6))]
+        .into_iter()
+        .filter_map(|(k, v)| Some((k.to_owned(), v?)))
+        .collect();
+    o.body = Body::Generic(GenericBody {
+        attrs,
+        source: None,
+    });
+    Some(o)
+}
+
+/// Accumulates the rows of one schema. Objects are kept in query order; every detail row finds its
+/// object by `(class, oid)`.
+struct Builder {
+    schema: String,
+    level: Level,
+    now: u64,
+    objects: Vec<Object>,
+    at: HashMap<Key, usize>,
+    /// Relation name → its index, for partition children and trigger targets.
+    relations: HashMap<String, usize>,
+}
+
+impl Builder {
+    fn new(schema: &str, level: Level, now: u64) -> Self {
+        Self {
+            schema: schema.to_owned(),
+            level,
+            now,
+            objects: Vec::new(),
+            at: HashMap::new(),
+            relations: HashMap::new(),
+        }
+    }
+
+    fn finish(self) -> Vec<Object> {
+        self.objects
+    }
+
+    fn get(&mut self, key: Key) -> Option<&mut Object> {
+        let i = *self.at.get(&key)?;
+        self.objects.get_mut(i)
+    }
+
+    /// `kind, class, oid, name, owner, extra1, extra2`.
+    fn object(&mut self, r: &Row) {
+        let (Some(kind), Some(class), Some(oid), Some(name)) =
+            (text(r, 0), number(r, 1), number(r, 2), string(r, 3))
+        else {
+            return;
+        };
+        let extra1 = text(r, 5).unwrap_or_default();
+        let extra2 = text(r, 6).unwrap_or_default();
+        let (kind, body) = match kind {
+            "class" => {
+                let kind = match extra1 {
+                    "r" => ObjectKind::Table,
+                    "p" => ObjectKind::PartitionedTable,
+                    "v" => ObjectKind::View,
+                    "m" => ObjectKind::MaterializedView,
+                    "f" => ObjectKind::ForeignTable,
+                    "S" => ObjectKind::Sequence,
+                    _ => return,
+                };
+                (kind, self.empty_body(kind))
+            }
+            "proc" => {
+                let kind = match extra1 {
+                    "p" => ObjectKind::Procedure,
+                    "a" => ObjectKind::Aggregate,
+                    _ => ObjectKind::Function,
+                };
+                (kind, self.empty_body(kind))
+            }
+            "type" => {
+                let kind = if extra1 == "d" {
+                    ObjectKind::Domain
+                } else {
+                    ObjectKind::Type
+                };
+                (kind, self.attrs_body([("type", type_label(extra1))]))
+            }
+            "collation" => (ObjectKind::Collation, self.attrs_body::<0>([])),
+            "operator" => (ObjectKind::Operator, self.attrs_body::<0>([])),
+            "extension" => (
+                ObjectKind::Extension,
+                self.attrs_body([("version", extra1)]),
+            ),
+            "trigger" => {
+                let (enabled, tgtype) = extra2.split_once(':').unwrap_or((extra2, "0"));
+                let (timing, events) = trigger_parts(tgtype.parse().unwrap_or(0));
+                let body = if self.level >= Level::Structure {
+                    Body::Trigger(TriggerBody {
+                        table: (self.schema.clone(), extra1.to_owned()),
+                        timing,
+                        events,
+                        enabled: enabled != "D",
+                        definition: None,
+                    })
+                } else {
+                    Body::None
+                };
+                (ObjectKind::Trigger, body)
+            }
+            "rule" => (ObjectKind::Rule, self.attrs_body([("table", extra1)])),
+            "policy" => (ObjectKind::Policy, self.attrs_body([("table", extra1)])),
+            _ => return,
+        };
+        let mut o = Object::named(object_id((class, oid)), &name, kind, self.level);
+        o.meta.introspected_at = self.now;
+        o.meta.owner = string(r, 4);
+        o.body = body;
+        let i = self.objects.len();
+        if kind.is_relation() {
+            self.relations.insert(name, i);
+        }
+        self.at.insert((class, oid), i);
+        self.objects.push(o);
+    }
+
+    fn empty_body(&self, kind: ObjectKind) -> Body {
+        if self.level < Level::Structure {
+            return Body::None;
+        }
+        match kind {
+            ObjectKind::Table | ObjectKind::PartitionedTable | ObjectKind::ForeignTable => {
+                Body::Table(TableBody::default())
+            }
+            ObjectKind::View | ObjectKind::MaterializedView => Body::View(ViewBody::default()),
+            ObjectKind::Function | ObjectKind::Procedure | ObjectKind::Aggregate => {
+                Body::Routine(RoutineBody::default())
+            }
+            _ => Body::Generic(GenericBody::default()),
+        }
+    }
+
+    fn attrs_body<const N: usize>(&self, attrs: [(&str, &str); N]) -> Body {
+        if self.level < Level::Structure {
+            return Body::None;
+        }
+        Body::Generic(GenericBody {
+            attrs: attrs
+                .into_iter()
+                .filter(|(_, v)| !v.is_empty())
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect(),
+            source: None,
+        })
+    }
+
+    fn relation(&mut self, oid: u32) -> Option<&mut Object> {
+        self.get((CLASS_RELATION, oid))
+    }
+
+    /// `relation, attnum, name, type, not null, default, identity, generated, hidden, collation`.
+    fn column(&mut self, r: &Row) {
+        let (Some(rel), Some(ordinal), Some(name), Some(type_name)) =
+            (number(r, 0), number(r, 1), string(r, 2), string(r, 3))
+        else {
+            return;
+        };
+        let expr = string(r, 5);
+        let identity = match text(r, 6) {
+            Some("a") => Some("GENERATED ALWAYS AS IDENTITY".to_owned()),
+            Some("d") => Some("GENERATED BY DEFAULT AS IDENTITY".to_owned()),
+            _ => None,
+        };
+        let stored = text(r, 7) == Some("s");
+        // For a generated column the stored expression is the generation, not a default.
+        let (default, generated) = match (stored, identity) {
+            (true, _) => (
+                None,
+                expr.map(|e| format!("GENERATED ALWAYS AS ({e}) STORED")),
+            ),
+            (false, identity) => (expr, identity),
+        };
+        let col = Column {
+            ordinal,
+            name,
+            type_name,
+            nullable: !flag(r, 4),
+            default,
+            generated,
+            hidden: flag(r, 8),
+            collation: string(r, 9),
+            comment: None,
+        };
+        match self.relation(rel).map(|o| &mut o.body) {
+            Some(Body::Table(t)) => t.columns.push(col),
+            Some(Body::View(v)) => v.columns.push(col),
+            _ => {}
+        }
+    }
+
+    /// `relation, name, type, definition, columns, ref schema, ref table, ref columns, deferrable,
+    /// validated`.
+    fn constraint(&mut self, r: &Row) {
+        let (Some(rel), Some(name), Some(kind), Some(definition)) =
+            (number(r, 0), string(r, 1), text(r, 2), string(r, 3))
+        else {
+            return;
+        };
+        let kind = match kind {
+            "p" => ConstraintKind::PrimaryKey,
+            "u" => ConstraintKind::Unique,
+            "f" => ConstraintKind::ForeignKey,
+            "x" => ConstraintKind::Exclusion,
+            _ => ConstraintKind::Check,
+        };
+        let foreign = match (kind, string(r, 5), string(r, 6)) {
+            (ConstraintKind::ForeignKey, Some(schema), Some(table)) => {
+                let (on_update, on_delete) = parse_fk_actions(&definition);
+                Some(ForeignRef {
+                    schema,
+                    table,
+                    columns: list(r, 7),
+                    on_update,
+                    on_delete,
+                })
+            }
+            _ => None,
+        };
+        let c = Constraint {
+            name,
+            kind,
+            columns: list(r, 4),
+            definition,
+            foreign,
+            deferrable: flag(r, 8),
+            validated: flag(r, 9),
+        };
+        if let Some(Body::Table(t)) = self.relation(rel).map(|o| &mut o.body) {
+            t.constraints.push(c);
+        }
+    }
+
+    /// `relation, name, unique, primary, method, definition`.
+    fn index(&mut self, r: &Row) {
+        let (Some(rel), Some(name), Some(definition)) = (number(r, 0), string(r, 1), string(r, 5))
+        else {
+            return;
+        };
+        let (columns, _, predicate) = parse_index_def(&definition);
+        // CockroachDB spells the default direction out (`qty ASC`); the model names the column.
+        let columns = columns
+            .into_iter()
+            .map(|c| c.strip_suffix(" ASC").map_or(c.clone(), str::to_owned))
+            .collect();
+        let idx = Index {
+            name,
+            columns,
+            unique: flag(r, 2),
+            primary: flag(r, 3),
+            method: string(r, 4).unwrap_or_default(),
+            predicate,
+            definition,
+        };
+        match self.relation(rel).map(|o| &mut o.body) {
+            Some(Body::Table(t)) => t.indexes.push(idx),
+            Some(Body::View(v)) => v.indexes.push(idx),
+            _ => {}
+        }
+    }
+
+    /// `relation, partition key, parent schema, parent table, bound`.
+    fn partition(&mut self, r: &Row) {
+        let Some(rel) = number(r, 0) else { return };
+        let (strategy, key) = match string(r, 1) {
+            Some(k) => match k.split_once(' ') {
+                Some((s, rest)) => (Some(s.to_lowercase()), Some(rest.to_owned())),
+                None => (Some(k.to_lowercase()), None),
+            },
+            None => (None, None),
+        };
+        let parent = string(r, 2).zip(string(r, 3));
+        let name = self.relation(rel).map(|o| o.meta.name.clone());
+        // Rows arrive in any order: a partition may be seen before its parent, so merge into
+        // whatever the parent already collected instead of replacing it.
+        if let Some(Body::Table(t)) = self.relation(rel).map(|o| &mut o.body) {
+            let p = t.partition.get_or_insert_with(Partition::default);
+            p.strategy = strategy;
+            p.key = key;
+            p.parent = parent.clone();
+            p.bound = string(r, 4);
+        }
+        // The parent lists its partitions; only parents of this schema are known here.
+        if let (Some((schema, parent)), Some(name)) = (parent, name)
+            && schema == self.schema
+            && let Some(&i) = self.relations.get(&parent)
+            && let Some(Object {
+                body: Body::Table(t),
+                ..
+            }) = self.objects.get_mut(i)
+        {
+            let child = (self.schema.clone(), name);
+            t.partition
+                .get_or_insert_with(Partition::default)
+                .children
+                .push(child);
+        }
+    }
+
+    /// `relation, row security, unlogged`.
+    fn table_flags(&mut self, r: &Row) {
+        let Some(rel) = number(r, 0) else { return };
+        let (security, unlogged) = (flag(r, 1), flag(r, 2));
+        if let Some(Body::Table(t)) = self.relation(rel).map(|o| &mut o.body) {
+            t.row_security = security;
+            t.unlogged = unlogged;
+        }
+    }
+
+    /// `oid, arguments, result, language, definition`.
+    fn routine(&mut self, r: &Row) {
+        let Some(oid) = number(r, 0) else { return };
+        let body = RoutineBody {
+            arguments: format!("({})", text(r, 1).unwrap_or_default()),
+            returns: string(r, 2),
+            language: string(r, 3),
+            source: string(r, 4),
+        };
+        if let Some(o) = self.get((1255, oid)) {
+            o.body = Body::Routine(body);
+        }
+    }
+
+    /// `kind, oid, definition`.
+    fn source(&mut self, r: &Row) {
+        let (Some(kind), Some(oid), Some(def)) = (text(r, 0), number(r, 1), string(r, 2)) else {
+            return;
+        };
+        let class = match kind {
+            "view" => CLASS_RELATION,
+            "trigger" => CLASS_TRIGGER,
+            "rule" => CLASS_RULE,
+            "policy" => CLASS_POLICY,
+            _ => CLASS_TYPE,
+        };
+        match self.get((class, oid)).map(|o| &mut o.body) {
+            Some(Body::View(v)) => v.definition = Some(def),
+            Some(Body::Trigger(t)) => t.definition = Some(def),
+            Some(Body::Generic(g)) => g.source = Some(def),
+            _ => {}
+        }
+    }
+
+    /// `catalog, object, sub-id, text`. A column comment (`sub-id` > 0) lands on the column.
+    fn comment(&mut self, r: &Row) {
+        let (Some(class), Some(oid), Some(sub), Some(comment)) =
+            (number(r, 0), number(r, 1), number(r, 2), string(r, 3))
+        else {
+            return;
+        };
+        let Some(o) = self.get((class, oid)) else {
+            return;
+        };
+        if sub == 0 {
+            o.meta.comment = Some(comment);
+            return;
+        }
+        let cols = match &mut o.body {
+            Body::Table(t) => &mut t.columns,
+            Body::View(v) => &mut v.columns,
+            _ => return,
+        };
+        if let Some(c) = cols.iter_mut().find(|c| c.ordinal == sub) {
+            c.comment = Some(comment);
+        }
+    }
+
+    /// `relation, grantee, privilege, grantable`.
+    fn grant(&mut self, r: &Row) {
+        let (Some(rel), Some(grantee), Some(privilege)) =
+            (number(r, 0), string(r, 1), string(r, 2))
+        else {
+            return;
+        };
+        let g = Grant {
+            grantee,
+            privilege,
+            grantable: flag(r, 3),
+        };
+        match self.relation(rel).map(|o| &mut o.body) {
+            Some(Body::Table(t)) => t.grants.push(g),
+            Some(Body::View(v)) => v.grants.push(g),
+            _ => {}
+        }
+    }
+
+    /// `from catalog, from oid, to catalog, to oid, type`. Edges from objects outside the schema
+    /// (or into one the model does not know) are dropped when the source is unknown; targets in other
+    /// schemas are kept by id.
+    fn dependencies(&self, rows: &[Row]) -> Vec<Dependency> {
+        let mut seen = std::collections::HashSet::new();
+        rows.iter()
+            .filter_map(|r| {
+                let from = (number(r, 0)?, number(r, 1)?);
+                let to = (number(r, 2)?, number(r, 3)?);
+                if from == to || !self.at.contains_key(&from) {
+                    return None;
+                }
+                let kind = match text(r, 4)? {
+                    "a" => DependencyKind::Auto,
+                    "i" => DependencyKind::Internal,
+                    "e" => DependencyKind::Extension,
+                    _ => DependencyKind::Normal,
+                };
+                let d = Dependency {
+                    from: object_id(from),
+                    to: object_id(to),
+                    kind,
+                };
+                seen.insert(d.clone()).then_some(d)
+            })
+            .collect()
+    }
+}
+
+fn type_label(typtype: &str) -> &'static str {
+    match typtype {
+        "e" => "enum",
+        "d" => "domain",
+        "c" => "composite",
+        "r" => "range",
+        "m" => "multirange",
+        _ => "base",
+    }
+}
+
+/// Timing and events from `pg_trigger.tgtype` (bit 1 = BEFORE, 6 = INSTEAD OF; 2, 3, 4 and 5 =
+/// INSERT, DELETE, UPDATE, TRUNCATE).
+fn trigger_parts(tgtype: u32) -> (String, Vec<String>) {
+    let timing = if tgtype & 0b100_0000 != 0 {
+        "INSTEAD OF"
+    } else if tgtype & 0b10 != 0 {
+        "BEFORE"
+    } else {
+        "AFTER"
+    };
+    let events = [
+        (0b100, "INSERT"),
+        (0b1000, "DELETE"),
+        (0b1_0000, "UPDATE"),
+        (0b10_0000, "TRUNCATE"),
+    ]
+    .into_iter()
+    .filter(|(bit, _)| tgtype & bit != 0)
+    .map(|(_, e)| e.to_owned())
+    .collect();
+    (timing.to_owned(), events)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trigger_types_decode_to_timing_and_events() {
+        // BEFORE INSERT OR UPDATE, row level: 1 + 2 + 4 + 16.
+        assert_eq!(
+            trigger_parts(23),
+            ("BEFORE".into(), vec!["INSERT".into(), "UPDATE".into()])
+        );
+        // AFTER DELETE, statement level.
+        assert_eq!(trigger_parts(8), ("AFTER".into(), vec!["DELETE".into()]));
+        // INSTEAD OF UPDATE, row level: 1 + 64 + 16.
+        assert_eq!(
+            trigger_parts(81),
+            ("INSTEAD OF".into(), vec!["UPDATE".into()])
+        );
+    }
+
+    #[test]
+    fn list_cells_split_on_the_unit_separator() {
+        let row: Row = vec![saveslot_core::Cell::Text("a\u{1f}b c".into())];
+        assert_eq!(list(&row, 0), vec!["a".to_owned(), "b c".to_owned()]);
+        assert!(list(&row, 1).is_empty());
+    }
+}

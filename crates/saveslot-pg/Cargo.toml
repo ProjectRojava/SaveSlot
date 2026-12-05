@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 saveslot-core.workspace = true
 saveslot-net.workspace = true
+saveslot-model.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "net"] }

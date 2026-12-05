@@ -23,7 +23,11 @@ struct RawColumn {
 }
 
 impl Engine {
-    fn rows(&self, sql: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CoreError> {
+    pub(crate) fn rows(
+        &self,
+        sql: &str,
+        params: &[&str],
+    ) -> Result<Vec<Vec<Option<String>>>, CoreError> {
         let params: Vec<Option<String>> = params.iter().map(|p| Some((*p).to_owned())).collect();
         let err = |e: rusqlite::Error| CoreError::from(crate::error::db_error(&e, sql));
         let mut stmt = self.conn().prepare(sql).map_err(err)?;
@@ -66,7 +70,7 @@ impl Engine {
             .collect())
     }
 
-    fn check_schema(&self, schema: &str) -> Result<String, CoreError> {
+    pub(crate) fn check_schema(&self, schema: &str) -> Result<String, CoreError> {
         let known = self.list_schemas()?.iter().any(|s| s.name == schema);
         if !known {
             return Err(CoreError::Invalid(format!("no schema named {schema}")));

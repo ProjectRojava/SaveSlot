@@ -1,7 +1,7 @@
 # SaveSlot
 
 Native Rust database client for PostgreSQL, CockroachDB and SQLite, built on GPUI + GPUI Kit (`gpui-kit =0.12.0`). Work is planned phase by phase in `docs/phases/vX.Y/phase-N-*.md` (one folder per release; v0.1 is phases 0–8);
-design lives in `docs/design.md`; decisions in `docs/decisions/ADR-NNN-*.md` (next free number: ADR-019). User docs in `docs/user/`.
+design lives in `docs/design.md`; decisions in `docs/decisions/ADR-NNN-*.md` (next free number: ADR-020). User docs in `docs/user/`.
 
 ## Commands
 
@@ -42,13 +42,14 @@ Everything that touches the database must pass on **both** PostgreSQL and Cockro
 
 Crates and their direction of dependency (arrows = "may depend on"):
 
-`saveslot-app` → `saveslot-pg`, `saveslot-store`, `saveslot-core`; `saveslot-pg` → `saveslot-core`, `saveslot-net`, `saveslot-sqlite`; `saveslot-sqlite` → `saveslot-core`; `saveslot-store` → `saveslot-core`; `saveslot-net` has no workspace dependencies. `saveslot-conformance` (tests only) → `saveslot-pg`, `saveslot-core`.
+`saveslot-app` → `saveslot-pg`, `saveslot-store`, `saveslot-core`; `saveslot-pg` → `saveslot-core`, `saveslot-model`, `saveslot-net`, `saveslot-sqlite`; `saveslot-sqlite` → `saveslot-core`, `saveslot-model`; `saveslot-model` → `saveslot-core`; `saveslot-store` → `saveslot-core`, `saveslot-model`; `saveslot-net` has no workspace dependencies. `saveslot-conformance` (tests only) → `saveslot-pg`, `saveslot-model`, `saveslot-core`.
 
 - **`saveslot-core`**: pure model, SQL generation, planning (`edit`, `describe`, lexer). No I/O, no UI, no async runtime. Anything decidable without a connection lives here and is unit/property tested.
 - **`saveslot-pg`**: driver. `DriverRuntime` (tokio) owns all I/O; `SessionHandle` is an actor with commands. Values travel as text protocol (ADR-003). SQLite sessions are the same handle served by a `saveslot-sqlite::Engine` on a dedicated OS thread (ADR-018).
+- **`saveslot-model`**: the typed object model (databases, schemas, every object kind, dependency edges), its lookup index, versioned per-schema codec, level choice and refresh decisions (ADR-019). Pure data and logic: drivers fill it, the store keeps it, the UI reads it.
 - **`saveslot-sqlite`**: synchronous SQLite engine (rusqlite): open modes, introspection, apply, streaming, interrupt. No runtime, no UI.
 - **`saveslot-conformance`**: the engine-generic driver suite; every engine passes the same tests through `SessionHandle`. SQLite always runs; PG/CRDB need the env vars.
-- **`saveslot-store`**: config, keychain, the local SQLite database (`saveslot.db`: history, console drafts), password-source lookups, export files.
+- **`saveslot-store`**: config, keychain, the local SQLite database (`saveslot.db`: history, console drafts, the cached object model), password-source lookups, export files.
 - **`saveslot-net`**: proxy transports (SOCKS5, HTTP CONNECT). No GPUI, no database knowledge.
 - **`saveslot-app`**: the only crate that may depend on GPUI / GPUI Kit. It must not own or spawn a tokio runtime and must not depend on `tokio`/`tokio-postgres` directly (`scripts/check-deps.sh` enforces this).
 - UI never builds SQL by string concatenation of user data; it asks `saveslot-core` for plans and `saveslot-pg` to execute them.
