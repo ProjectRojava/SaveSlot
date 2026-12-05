@@ -1,0 +1,27 @@
+schema main (Sources)
+  table account
+    column id INTEGER not null
+    column region_id INTEGER
+    column email TEXT not null
+    column balance REAL default 0
+    constraint account_pkey PrimaryKey: PRIMARY KEY ("id")
+    constraint sqlite_autoindex_account_1 Unique: UNIQUE (email)
+    constraint account_fk0 ForeignKey: FOREIGN KEY ("region_id") REFERENCES "region" ("code") ON UPDATE NO ACTION ON DELETE NO ACTION
+    index account_region (region_id)
+    index sqlite_autoindex_account_1 (email) unique
+  table audit
+    column msg TEXT
+    column rowid INTEGER not null hidden
+  table region
+    column code INTEGER not null
+    column name TEXT not null
+    constraint region_pkey PrimaryKey: PRIMARY KEY ("code")
+  view rich_account
+    column id INTEGER
+    column email TEXT
+    | CREATE VIEW rich_account AS SELECT id, email FROM account WHERE balance > 100
+  virtual table note
+    column body 
+  trigger account_audit
+    on main.account AFTER INSERT
+    | CREATE TRIGGER account_audit AFTER INSERT ON account BEGIN INSERT INTO audit VALUES ('new'); END

@@ -10,6 +10,7 @@
 mod apply;
 mod error;
 mod introspect;
+mod model;
 mod values;
 
 use std::time::{Duration, Instant};

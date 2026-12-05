@@ -1,0 +1,75 @@
+schema model_kinds (Sources)
+  table account
+    comment: Accounts
+    column id bigint not null GENERATED ALWAYS AS IDENTITY
+    column region_id bigint
+    column email text not null -- Login e-mail
+    column mood model_kinds.mood default 'ok'::model_kinds.mood
+    column qty bigint not null default 1
+    column total bigint GENERATED ALWAYS AS (qty * 2) STORED
+    column note text
+    column crdb_internal_note_shard_16 bigint not null default mod(fnv32(md5(crdb_internal.datums_to_bytes(note))), 16) hidden
+    constraint account_email_key Unique: UNIQUE (email ASC)
+    constraint account_pkey PrimaryKey: PRIMARY KEY (id ASC)
+    constraint account_region_id_fkey ForeignKey: FOREIGN KEY (region_id) REFERENCES model_other.region(id) ON DELETE SET NULL
+    constraint check_crdb_internal_note_shard_16 Check: CHECK ((crdb_internal_note_shard_16 IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)))
+    constraint check_qty Check: CHECK ((qty > 0))
+    index account_email_key (email) unique
+    index account_hash (note)
+    index account_lower_email (lower(email)) where qty > 0
+    index account_pkey (id) unique primary
+    grant SELECT to PUBLIC
+  table nokey
+    column k bigint
+    column v text
+    column rowid bigint not null default unique_rowid() hidden
+    constraint nokey_pkey PrimaryKey: PRIMARY KEY (rowid ASC)
+    index nokey_pkey (rowid) unique primary
+  view rich_accounts
+    column id bigint
+    column email text
+    column region text
+    | CREATE VIEW model_kinds.rich_accounts AS
+    | SELECT a.id, a.email, r.name AS region FROM defaultdb.model_kinds.account AS a LEFT JOIN defaultdb.model_other.region AS r ON r.id = a.region_id;
+  materialized view account_counts
+    column region_id bigint
+    column n bigint
+    column rowid bigint
+    | CREATE MATERIALIZED VIEW model_kinds.account_counts AS
+    | SELECT region_id, count(*) AS n FROM defaultdb.model_kinds.account GROUP BY region_id;
+  sequence account_id_seq
+  sequence ticket_seq
+  function double_it
+    (x int8) returns Some("int8") language Some("sql")
+    | CREATE FUNCTION model_kinds.double_it(x INT8)
+    | 	RETURNS INT8
+    | 	IMMUTABLE
+    | 	NOT LEAKPROOF
+    | 	CALLED ON NULL INPUT
+    | 	LANGUAGE SQL
+    | 	SECURITY INVOKER
+    | 	AS $$
+    | 		SELECT x * 2;
+    | 	$$
+  procedure bump
+    (IN x int8) returns None language Some("sql")
+    | CREATE PROCEDURE model_kinds.bump(x INT8)
+    | 	LANGUAGE SQL
+    | 	SECURITY INVOKER
+    | 	AS $$
+    | 		SELECT 1;
+    | 	$$
+  type mood
+    type: enum
+    | CREATE TYPE model_kinds.mood AS ENUM ('sad', 'ok', 'happy')
+ dependencies:
+  model_kinds.account_counts -> model_kinds.account (Normal)
+  model_kinds.account_id_seq -> model_kinds.account (Internal)
+  model_kinds.rich_accounts -> model_kinds.account (Normal)
+  model_kinds.rich_accounts -> model_other.region (Normal)
+schema model_other (Sources)
+  table region
+    column id bigint not null
+    column name text not null
+    constraint region_pkey PrimaryKey: PRIMARY KEY (id ASC)
+    index region_pkey (id) unique primary

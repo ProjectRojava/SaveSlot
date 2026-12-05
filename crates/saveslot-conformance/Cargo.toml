@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 saveslot-core.workspace = true
 saveslot-pg.workspace = true
+saveslot-model.workspace = true
 tempfile = "3"
 
 [lints]

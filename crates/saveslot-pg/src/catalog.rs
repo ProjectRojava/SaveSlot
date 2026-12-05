@@ -22,10 +22,26 @@ pub enum QueryId {
     DescribeIndexes,
     DescribeChildren,
     ViewDefinition,
+    // Object model queries (`$1` = schema name for `NamespaceOid`, else the schema's oid as text).
+    NamespaceOid,
+    ModelObjects,
+    ModelColumns,
+    ModelConstraints,
+    ModelIndexes,
+    ModelPartitions,
+    ModelTableFlags,
+    ModelRoutines,
+    ModelSources,
+    ModelComments,
+    ModelGrants,
+    ModelDependencies,
+    ModelFingerprint,
+    ModelShared,
+    ModelRelationStats,
 }
 
 impl QueryId {
-    pub const ALL: [QueryId; 11] = [
+    pub const ALL: [QueryId; 26] = [
         QueryId::ListDatabases,
         QueryId::ListSchemas,
         QueryId::ListRelations,
@@ -37,13 +53,40 @@ impl QueryId {
         QueryId::DescribeIndexes,
         QueryId::DescribeChildren,
         QueryId::ViewDefinition,
+        QueryId::NamespaceOid,
+        QueryId::ModelObjects,
+        QueryId::ModelColumns,
+        QueryId::ModelConstraints,
+        QueryId::ModelIndexes,
+        QueryId::ModelPartitions,
+        QueryId::ModelTableFlags,
+        QueryId::ModelRoutines,
+        QueryId::ModelSources,
+        QueryId::ModelComments,
+        QueryId::ModelGrants,
+        QueryId::ModelDependencies,
+        QueryId::ModelFingerprint,
+        QueryId::ModelShared,
+        QueryId::ModelRelationStats,
     ];
 
     /// Number of bind parameters the query expects.
     pub fn param_count(self) -> usize {
         match self {
-            QueryId::ListDatabases | QueryId::ListSchemas => 0,
-            QueryId::ListRelations => 1,
+            QueryId::ListDatabases | QueryId::ListSchemas | QueryId::ModelShared => 0,
+            QueryId::ListRelations
+            | QueryId::NamespaceOid
+            | QueryId::ModelObjects
+            | QueryId::ModelColumns
+            | QueryId::ModelConstraints
+            | QueryId::ModelIndexes
+            | QueryId::ModelPartitions
+            | QueryId::ModelTableFlags
+            | QueryId::ModelSources
+            | QueryId::ModelComments
+            | QueryId::ModelGrants
+            | QueryId::ModelDependencies
+            | QueryId::ModelFingerprint => 1,
             _ => 2,
         }
     }
@@ -85,6 +128,21 @@ pub fn pg_sql(id: QueryId) -> &'static str {
         QueryId::DescribeIndexes => include_str!("queries/pg/describe_indexes.sql"),
         QueryId::DescribeChildren => include_str!("queries/pg/describe_children.sql"),
         QueryId::ViewDefinition => include_str!("queries/pg/view_definition.sql"),
+        QueryId::NamespaceOid => include_str!("queries/pg/namespace_oid.sql"),
+        QueryId::ModelObjects => include_str!("queries/pg/model_objects.sql"),
+        QueryId::ModelColumns => include_str!("queries/pg/model_columns.sql"),
+        QueryId::ModelConstraints => include_str!("queries/pg/model_constraints.sql"),
+        QueryId::ModelIndexes => include_str!("queries/pg/model_indexes.sql"),
+        QueryId::ModelPartitions => include_str!("queries/pg/model_partitions.sql"),
+        QueryId::ModelTableFlags => include_str!("queries/pg/model_table_flags.sql"),
+        QueryId::ModelRoutines => include_str!("queries/pg/model_routines.sql"),
+        QueryId::ModelSources => include_str!("queries/pg/model_sources.sql"),
+        QueryId::ModelComments => include_str!("queries/pg/model_comments.sql"),
+        QueryId::ModelGrants => include_str!("queries/pg/model_grants.sql"),
+        QueryId::ModelDependencies => include_str!("queries/pg/model_dependencies.sql"),
+        QueryId::ModelFingerprint => include_str!("queries/pg/model_fingerprint.sql"),
+        QueryId::ModelShared => include_str!("queries/pg/model_shared.sql"),
+        QueryId::ModelRelationStats => include_str!("queries/pg/model_relation_stats.sql"),
     }
 }
 
@@ -98,10 +156,25 @@ pub fn crdb_sql(id: QueryId) -> Option<&'static str> {
         QueryId::DescribeRelation => include_str!("queries/crdb/describe_relation.sql"),
         QueryId::DescribeColumns => include_str!("queries/crdb/describe_columns.sql"),
         QueryId::DescribeChildren => include_str!("queries/crdb/describe_children.sql"),
-        QueryId::DescribeConstraints | QueryId::DescribeIndexes | QueryId::ViewDefinition => {
-            return None;
-        }
-        QueryId::ListSchemas => return None,
+        QueryId::ModelColumns => include_str!("queries/crdb/model_columns.sql"),
+        QueryId::ModelSources => include_str!("queries/crdb/model_sources.sql"),
+        QueryId::ModelComments => include_str!("queries/crdb/model_comments.sql"),
+        QueryId::ModelDependencies => include_str!("queries/crdb/model_dependencies.sql"),
+        QueryId::ModelFingerprint => include_str!("queries/crdb/model_fingerprint.sql"),
+        QueryId::ModelShared => include_str!("queries/crdb/model_shared.sql"),
+        QueryId::DescribeConstraints
+        | QueryId::DescribeIndexes
+        | QueryId::ViewDefinition
+        | QueryId::ListSchemas
+        | QueryId::NamespaceOid
+        | QueryId::ModelObjects
+        | QueryId::ModelConstraints
+        | QueryId::ModelIndexes
+        | QueryId::ModelPartitions
+        | QueryId::ModelTableFlags
+        | QueryId::ModelRoutines
+        | QueryId::ModelRelationStats
+        | QueryId::ModelGrants => return None,
     })
 }
 

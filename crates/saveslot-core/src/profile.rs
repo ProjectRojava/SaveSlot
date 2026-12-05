@@ -302,6 +302,12 @@ pub struct ConnectionProfile {
     /// Informational only.
     #[serde(default)]
     pub expected_flavor: Option<ServerFlavor>,
+    /// Which databases and schemas to show and introspect (CN-13).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::visibility::Visibility::is_default"
+    )]
+    pub visibility: crate::visibility::Visibility,
 }
 
 fn is_postgres(e: &crate::EngineKind) -> bool {
@@ -411,6 +417,7 @@ impl ConnectionProfile {
             connect_timeout: default_timeout(),
             options: BTreeMap::new(),
             expected_flavor: None,
+            visibility: Default::default(),
         }
     }
 

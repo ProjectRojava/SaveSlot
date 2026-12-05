@@ -23,6 +23,7 @@ pub mod session_options;
 pub mod sql;
 pub mod tasks;
 pub mod tx_mode;
+pub mod visibility;
 
 pub use copy::*;
 pub use describe::*;
@@ -46,3 +47,4 @@ pub use session_options::{SessionOptions, SetOption, format_extra_sets, parse_ex
 pub use tx_mode::{
     Isolation, Savepoints, StatementClass, TxMode, begin_before, classify_statement,
 };
+pub use visibility::{PatternList, Visibility, glob_match};

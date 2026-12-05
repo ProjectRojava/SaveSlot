@@ -54,6 +54,21 @@ or `BEGIN READ WRITE`. Use a database role without write privileges when that ma
 
 A corrupt `connections.toml` is renamed `connections.toml.corrupt-<timestamp>` and SaveSlot starts with an empty list.
 
+## Hiding databases and schemas
+
+A profile in `connections.toml` can list which databases and schemas SaveSlot loads, with patterns where `*` matches any text and `?` one character (case does not matter). An *exclude* match always wins, and an empty *include* list admits every name. Excluded schemas are never read from the server, which keeps very large databases quick.
+
+```toml
+[connections.visibility.schemas]
+include = ["app_*", "public"]
+exclude = ["app_tmp_*"]
+
+[connections.visibility.databases]
+exclude = ["template*"]
+```
+
+There is no settings screen for this yet. The explorer that uses it arrives in a later release.
+
 ## Errors
 
 | Error | Usual cause |

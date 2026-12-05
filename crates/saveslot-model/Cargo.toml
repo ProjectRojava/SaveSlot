@@ -1,0 +1,23 @@
+[package]
+name = "saveslot-model"
+description = "The typed, serializable database object model (ADR-019). Pure data; no I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+saveslot-core.workspace = true
+serde.workspace = true
+postcard.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest = "1"
+
+[features]
+# The synthetic large model (`synthetic`) for other crates' tests and spikes.
+testing = []
+
+[lints]
+workspace = true

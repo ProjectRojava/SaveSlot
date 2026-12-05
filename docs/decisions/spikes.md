@@ -57,3 +57,12 @@ From the API (not a visual check): `gpui-component`'s input module has a code-ed
 and a `cursor_position()` getter. No explicit per-line decoration API was found for "current statement" highlighting. *Fallback:*
 selection range or a diagnostic of `Hint` severity. Highlighting quality on `$$` bodies, `::casts`, `E''` strings and CRDB syntax,
 and 5k-line performance, **have not been checked** and are the first task of Phase 4.
+
+## S12 model storage and S13 fingerprints (Phase 10, pass)
+
+Results and decisions are in ADR-019. In short: one postcard blob per schema in `saveslot.db` loads the
+10k-table model in 59 ms (a normalized objects+columns layout: 102 ms, 164 ms to save); schema fingerprints
+(catalog `xmin` aggregates on PostgreSQL, a content hash on CockroachDB, `schema_version` on SQLite) had zero
+false negatives over 91, 148 and 146 random DDL operations. The harness stays as a test
+(`saveslot-conformance/tests/fingerprint.rs`); the storage measurement is an ignored test
+(`saveslot-store/tests/spike_s12_model_storage.rs`). Not measured: CockroachDB at 10k tables.

@@ -190,7 +190,7 @@ impl SessionHandle {
             .ok_or_else(|| CoreError::Invalid("count returned no value".into()))
     }
 
-    async fn run_query_id(
+    pub(crate) async fn run_query_id(
         &self,
         id: QueryId,
         params: &[&str],

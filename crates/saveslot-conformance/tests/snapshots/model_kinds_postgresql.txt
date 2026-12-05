@@ -1,0 +1,194 @@
+schema model_kinds (Sources)
+  (38 extension members and helpers hidden)
+  table account
+    comment: Accounts
+    column id integer not null GENERATED ALWAYS AS IDENTITY
+    column region_id integer
+    column email text not null -- Login e-mail
+    column mood model_kinds.mood default 'ok'::model_kinds.mood
+    column qty model_kinds.posint default 1
+    column total integer GENERATED ALWAYS AS (((qty)::integer * 2)) STORED
+    column note text collate C
+    constraint account_email_key Unique: UNIQUE (email)
+    constraint account_pkey PrimaryKey: PRIMARY KEY (id)
+    constraint account_region_id_fkey ForeignKey: FOREIGN KEY (region_id) REFERENCES model_other.region(id) ON DELETE SET NULL
+    index account_email_key (email) unique
+    index account_lower_email (lower(email)) where (qty)::integer > 0
+    index account_pkey (id) unique primary
+    grant SELECT to PUBLIC
+    row security
+  table event_2024
+    column at timestamp with time zone not null
+    column kind text
+    partition strategy=None key=None parent=Some(("model_kinds", "event")) bound=Some("FOR VALUES FROM ('2024-01-01 00:00:00+00') TO ('2025-01-01 00:00:00+00')") children=[]
+  table scratch
+    column k integer
+    column v text
+    unlogged
+  partitioned table event
+    column at timestamp with time zone not null
+    column kind text
+    partition strategy=Some("range") key=Some("(at)") parent=None bound=None children=[("model_kinds", "event_2024")]
+  view rich_accounts
+    column id integer
+    column email text
+    column region text
+    | CREATE VIEW model_kinds.rich_accounts AS
+    |  SELECT a.id,
+    |     a.email,
+    |     r.name AS region
+    |    FROM model_kinds.account a
+    |      LEFT JOIN model_other.region r ON r.id = a.region_id;
+  materialized view account_counts
+    column region_id integer
+    column n bigint
+    index account_counts_region (region_id)
+    | CREATE MATERIALIZED VIEW model_kinds.account_counts AS
+    |  SELECT region_id,
+    |     count(*) AS n
+    |    FROM model_kinds.account
+    |   GROUP BY region_id;
+  foreign table remote_t
+    column id integer
+  sequence account_id_seq
+  sequence ticket_seq
+  function double_it
+    (x integer) returns Some("integer") language Some("sql")
+    | CREATE OR REPLACE FUNCTION model_kinds.double_it(x integer)
+    |  RETURNS integer
+    |  LANGUAGE sql
+    |  IMMUTABLE
+    | AS $function$select x * 2$function$
+  function nc_eq
+    (a text, b text) returns Some("boolean") language Some("sql")
+    | CREATE OR REPLACE FUNCTION model_kinds.nc_eq(a text, b text)
+    |  RETURNS boolean
+    |  LANGUAGE sql
+    | AS $function$select lower(a) = lower(b)$function$
+  function sfunc
+    (state integer, v integer) returns Some("integer") language Some("sql")
+    | CREATE OR REPLACE FUNCTION model_kinds.sfunc(state integer, v integer)
+    |  RETURNS integer
+    |  LANGUAGE sql
+    | AS $function$select state + v$function$
+  function touch
+    () returns Some("trigger") language Some("plpgsql")
+    | CREATE OR REPLACE FUNCTION model_kinds.touch()
+    |  RETURNS trigger
+    |  LANGUAGE plpgsql
+    | AS $function$ begin new.note := coalesce(new.note, 'x'); return new; end $function$
+  procedure bump
+    (IN x integer) returns None language Some("sql")
+    | CREATE OR REPLACE PROCEDURE model_kinds.bump(IN x integer)
+    |  LANGUAGE sql
+    | AS $procedure$select 1$procedure$
+  aggregate total_of
+    (integer) returns Some("integer") language Some("internal")
+  type mood
+    type: enum
+    | CREATE TYPE model_kinds.mood AS ENUM ('sad', 'ok', 'happy')
+  type pair
+    type: composite
+    | CREATE TYPE model_kinds.pair AS (a integer, b text)
+  type span
+    type: range
+    | CREATE TYPE model_kinds.span AS RANGE (SUBTYPE = integer)
+  domain posint
+    type: domain
+    | CREATE DOMAIN model_kinds.posint AS integer CHECK ((VALUE > 0))
+  collation nocase
+  operator %(text,text)
+  operator %>(text,text)
+  operator %>>(text,text)
+  operator <%(text,text)
+  operator <->(text,text)
+  operator <->>(text,text)
+  operator <->>>(text,text)
+  operator <<%(text,text)
+  operator <<->(text,text)
+  operator <<<->(text,text)
+  operator ===(text,text)
+  trigger account_touch
+    on model_kinds.account BEFORE INSERT OR UPDATE
+    | CREATE TRIGGER account_touch BEFORE INSERT OR UPDATE ON model_kinds.account FOR EACH ROW EXECUTE FUNCTION model_kinds.touch()
+  rule scratch_ignore
+    table: scratch
+    | CREATE RULE scratch_ignore AS
+    |     ON DELETE TO model_kinds.scratch
+    |    WHERE old.k = '-1'::integer DO INSTEAD NOTHING;
+  policy account_own
+    table: account
+    | CREATE POLICY account_own ON model_kinds.account AS PERMISSIVE FOR SELECT USING (((qty)::integer > 0))
+  extension pg_trgm
+    comment: text similarity measurement and index searching based on trigrams
+    version: 1.6
+ dependencies:
+  model_kinds.account -> model_kinds.mood (Normal)
+  model_kinds.account -> model_kinds.posint (Normal)
+  model_kinds.account_counts -> model_kinds.account (Normal)
+  model_kinds.account_id_seq -> model_kinds.account (Internal)
+  model_kinds.account_touch -> model_kinds.account (Auto)
+  model_kinds.account_touch -> model_kinds.touch (Normal)
+  model_kinds.event_2024 -> model_kinds.event (Auto)
+  model_kinds.gin_extract_query_trgm -> model_kinds.pg_trgm (Extension)
+  model_kinds.gin_extract_value_trgm -> model_kinds.pg_trgm (Extension)
+  model_kinds.gin_trgm_consistent -> model_kinds.pg_trgm (Extension)
+  model_kinds.gin_trgm_triconsistent -> model_kinds.pg_trgm (Extension)
+  model_kinds.gtrgm -> model_kinds.gtrgm_in (Normal)
+  model_kinds.gtrgm -> model_kinds.gtrgm_out (Normal)
+  model_kinds.gtrgm -> model_kinds.pg_trgm (Extension)
+  model_kinds.gtrgm_compress -> model_kinds.pg_trgm (Extension)
+  model_kinds.gtrgm_consistent -> model_kinds.pg_trgm (Extension)
+  model_kinds.gtrgm_decompress -> model_kinds.pg_trgm (Extension)
+  model_kinds.gtrgm_distance -> model_kinds.pg_trgm (Extension)
+  model_kinds.gtrgm_in -> model_kinds.gtrgm (Normal)
+  model_kinds.gtrgm_in -> model_kinds.pg_trgm (Extension)
+  model_kinds.gtrgm_options -> model_kinds.pg_trgm (Extension)
+  model_kinds.gtrgm_out -> model_kinds.gtrgm (Normal)
+  model_kinds.gtrgm_out -> model_kinds.pg_trgm (Extension)
+  model_kinds.gtrgm_penalty -> model_kinds.pg_trgm (Extension)
+  model_kinds.gtrgm_picksplit -> model_kinds.pg_trgm (Extension)
+  model_kinds.gtrgm_same -> model_kinds.gtrgm (Normal)
+  model_kinds.gtrgm_same -> model_kinds.pg_trgm (Extension)
+  model_kinds.gtrgm_union -> model_kinds.gtrgm (Normal)
+  model_kinds.gtrgm_union -> model_kinds.pg_trgm (Extension)
+  model_kinds.rich_accounts -> model_kinds.account (Normal)
+  model_kinds.rich_accounts -> model_other.region (Normal)
+  model_kinds.set_limit -> model_kinds.pg_trgm (Extension)
+  model_kinds.show_limit -> model_kinds.pg_trgm (Extension)
+  model_kinds.show_trgm -> model_kinds.pg_trgm (Extension)
+  model_kinds.similarity -> model_kinds.pg_trgm (Extension)
+  model_kinds.similarity_dist -> model_kinds.pg_trgm (Extension)
+  model_kinds.similarity_op -> model_kinds.pg_trgm (Extension)
+  model_kinds.span -> model_kinds.span (Internal)
+  model_kinds.span -> model_kinds.span (Normal)
+  model_kinds.span_multirange -> model_kinds.span (Internal)
+  model_kinds.span_multirange -> model_kinds.span (Normal)
+  model_kinds.span_multirange -> model_kinds.span_multirange (Internal)
+  model_kinds.span_multirange -> model_kinds.span_multirange (Normal)
+  model_kinds.strict_word_similarity -> model_kinds.pg_trgm (Extension)
+  model_kinds.strict_word_similarity_commutator_op -> model_kinds.pg_trgm (Extension)
+  model_kinds.strict_word_similarity_dist_commutator_op -> model_kinds.pg_trgm (Extension)
+  model_kinds.strict_word_similarity_dist_op -> model_kinds.pg_trgm (Extension)
+  model_kinds.strict_word_similarity_op -> model_kinds.pg_trgm (Extension)
+  model_kinds.total_of -> model_kinds.sfunc (Normal)
+  model_kinds.word_similarity -> model_kinds.pg_trgm (Extension)
+  model_kinds.word_similarity_commutator_op -> model_kinds.pg_trgm (Extension)
+  model_kinds.word_similarity_dist_commutator_op -> model_kinds.pg_trgm (Extension)
+  model_kinds.word_similarity_dist_op -> model_kinds.pg_trgm (Extension)
+  model_kinds.word_similarity_op -> model_kinds.pg_trgm (Extension)
+schema model_other (Sources)
+  table region
+    column id integer not null
+    column name text not null
+    constraint region_pkey PrimaryKey: PRIMARY KEY (id)
+    index region_pkey (id) unique primary
+shared (database level):
+  foreign data wrapper model_fdw
+  foreign server model_srv
+    detail: model_fdw
+    options: host=example.invalid
+  publication model_pub
+  event trigger model_evt
+    detail: ddl_command_end
+    options: model_evt_fn
