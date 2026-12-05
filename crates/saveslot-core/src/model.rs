@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-/// Which server family a session talks to. Detected on connect from `version()`.
+/// PostgreSQL-wire family a profile expects (informational, for error hints). Sessions report
+/// the detected [`EngineKind`](crate::EngineKind) instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ServerFlavor {
@@ -12,10 +13,22 @@ pub enum ServerFlavor {
     Cockroach,
 }
 
+impl ServerFlavor {
+    pub fn engine(self) -> crate::EngineKind {
+        match self {
+            ServerFlavor::Postgres => crate::EngineKind::Postgres,
+            ServerFlavor::Cockroach => crate::EngineKind::Cockroach,
+        }
+    }
+}
+
 /// Facts about a connected server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerInfo {
-    pub flavor: ServerFlavor,
+    /// The engine actually connected to (CockroachDB is detected from `version()`).
+    pub engine: crate::EngineKind,
+    /// What the engine supports: the UI branches on these, never on `engine`.
+    pub capabilities: crate::Capabilities,
     /// Raw `version()` output.
     pub version_string: String,
     /// Short version, e.g. `18.7` or `v26.4.0`.

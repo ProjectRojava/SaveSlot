@@ -1,5 +1,6 @@
 //! Table paging: column metadata, page requests and the SQL builder (pure, snapshot-tested).
 
+use crate::dialect::Dialect;
 use crate::error::CoreError;
 use crate::schema::RelationRef;
 use crate::sql::quote_ident;
@@ -109,9 +110,9 @@ pub fn build_export_query(
     ))
 }
 
-/// Build the page query. Every column is cast `::text` so any type can be displayed (design §7.2);
+/// Build the page query. Every column is turned into text so any type can be displayed (design §7.2);
 /// `LIMIT`/`OFFSET` are bound parameters.
-pub fn build_page_query(req: &PageRequest) -> Result<PageQuery, CoreError> {
+pub fn build_page_query(d: &dyn Dialect, req: &PageRequest) -> Result<PageQuery, CoreError> {
     if req.columns.is_empty() {
         return Err(CoreError::Invalid(
             "a page needs at least one column".into(),
@@ -120,7 +121,7 @@ pub fn build_page_query(req: &PageRequest) -> Result<PageQuery, CoreError> {
     let select: Result<Vec<String>, _> = req
         .columns
         .iter()
-        .map(|c| q(c).map(|qc| format!("{qc}::text AS {qc}")))
+        .map(|c| q(c).map(|qc| format!("{} AS {qc}", d.text_expr(&qc))))
         .collect();
     let order: Vec<(String, Dir)> = if req.order.is_empty() {
         req.default_order
@@ -132,12 +133,14 @@ pub fn build_page_query(req: &PageRequest) -> Result<PageQuery, CoreError> {
     };
     let order_sql = order_by_sql(&order)?;
     let sql = format!(
-        "SELECT {}\nFROM {}.{} AS \"_t\"{}{}\nLIMIT $1::text::bigint OFFSET $2::text::bigint",
+        "SELECT {}\nFROM {}.{} AS \"_t\"{}{}\nLIMIT {} OFFSET {}",
         select?.join(", "),
         q(&req.table.schema)?,
         q(&req.table.name)?,
         where_clause(&req.filter),
         order_sql,
+        d.typed_param(1, "bigint"),
+        d.typed_param(2, "bigint"),
     );
     Ok(PageQuery {
         sql,
@@ -147,11 +150,13 @@ pub fn build_page_query(req: &PageRequest) -> Result<PageQuery, CoreError> {
 
 /// `SELECT count(*) …` for the exact row count (honours the filter).
 pub fn build_count_query(
+    d: &dyn Dialect,
     table: &RelationRef,
     filter: &Option<String>,
 ) -> Result<String, CoreError> {
     Ok(format!(
-        "SELECT count(*)::text FROM {}.{} AS \"_t\"{}",
+        "SELECT {} FROM {}.{} AS \"_t\"{}",
+        d.text_expr("count(*)"),
         q(&table.schema)?,
         q(&table.name)?,
         where_clause(filter)
@@ -219,7 +224,7 @@ mod tests {
 
     #[test]
     fn plain_page_without_pk_has_no_order_by() {
-        let q = build_page_query(&req()).unwrap();
+        let q = build_page_query(&crate::dialect::PostgresDialect, &req()).unwrap();
         assert_eq!(
             q.sql,
             "SELECT \"id\"::text AS \"id\", \"e-mail\"::text AS \"e-mail\"\nFROM \"public\".\"users\" AS \"_t\"\nLIMIT $1::text::bigint OFFSET $2::text::bigint"
@@ -232,7 +237,7 @@ mod tests {
         let mut r = req();
         r.default_order = vec!["id".into()];
         assert!(
-            build_page_query(&r)
+            build_page_query(&crate::dialect::PostgresDialect, &r)
                 .unwrap()
                 .sql
                 .contains("\nORDER BY \"_t\".\"id\" ASC\n")
@@ -247,7 +252,7 @@ mod tests {
         let mut r = req();
         r.default_order = pk.iter().map(|s| s.to_string()).collect();
         assert!(
-            build_page_query(&r)
+            build_page_query(&crate::dialect::PostgresDialect, &r)
                 .unwrap()
                 .sql
                 .contains("ORDER BY \"_t\".\"c\" ASC, \"_t\".\"a\" ASC")
@@ -259,11 +264,13 @@ mod tests {
         let mut r = req();
         r.default_order = vec!["id".into()];
         r.order = vec![("e-mail".into(), Dir::Desc)];
-        let sql = build_page_query(&r).unwrap().sql;
+        let sql = build_page_query(&crate::dialect::PostgresDialect, &r)
+            .unwrap()
+            .sql;
         assert!(sql.contains("ORDER BY \"_t\".\"e-mail\" DESC") && !sql.contains("\"id\" ASC"));
         r.order = vec![("e-mail".into(), Dir::Desc), ("id".into(), Dir::Asc)];
         assert!(
-            build_page_query(&r)
+            build_page_query(&crate::dialect::PostgresDialect, &r)
                 .unwrap()
                 .sql
                 .contains("ORDER BY \"_t\".\"e-mail\" DESC, \"_t\".\"id\" ASC")
@@ -274,13 +281,20 @@ mod tests {
     fn filter_is_wrapped_in_parentheses() {
         let mut r = req();
         r.filter = Some("  email is null or id > 5  ".into());
-        let sql = build_page_query(&r).unwrap().sql;
+        let sql = build_page_query(&crate::dialect::PostgresDialect, &r)
+            .unwrap()
+            .sql;
         assert!(
             sql.contains("\nWHERE (email is null or id > 5)\n")
                 || sql.contains("\nWHERE (email is null or id > 5)")
         );
         r.filter = Some("   ".into());
-        assert!(!build_page_query(&r).unwrap().sql.contains("WHERE"));
+        assert!(
+            !build_page_query(&crate::dialect::PostgresDialect, &r)
+                .unwrap()
+                .sql
+                .contains("WHERE")
+        );
     }
 
     #[test]
@@ -288,14 +302,18 @@ mod tests {
         let mut r = req();
         r.table.name = "t\"; drop table x; --".into();
         r.columns = vec!["a\"b".into()];
-        let sql = build_page_query(&r).unwrap().sql;
+        let sql = build_page_query(&crate::dialect::PostgresDialect, &r)
+            .unwrap()
+            .sql;
         assert!(sql.contains("\"t\"\"; drop table x; --\"") && sql.contains("\"a\"\"b\"::text"));
     }
 
     #[test]
     fn hidden_columns_are_simply_not_listed() {
         // The caller drops hidden columns from `columns` (e.g. rowid); the builder never uses `*`.
-        let sql = build_page_query(&req()).unwrap().sql;
+        let sql = build_page_query(&crate::dialect::PostgresDialect, &req())
+            .unwrap()
+            .sql;
         assert!(!sql.contains('*') && !sql.contains("rowid"));
     }
 
@@ -303,15 +321,19 @@ mod tests {
     fn no_columns_is_an_error_and_count_honours_the_filter() {
         let mut r = req();
         r.columns.clear();
-        assert!(build_page_query(&r).is_err());
+        assert!(build_page_query(&crate::dialect::PostgresDialect, &r).is_err());
         assert_eq!(
-            build_count_query(&req().table, &None).unwrap(),
+            build_count_query(&crate::dialect::PostgresDialect, &req().table, &None).unwrap(),
             "SELECT count(*)::text FROM \"public\".\"users\" AS \"_t\""
         );
         assert!(
-            build_count_query(&req().table, &Some("a = 1".into()))
-                .unwrap()
-                .ends_with("WHERE (a = 1)")
+            build_count_query(
+                &crate::dialect::PostgresDialect,
+                &req().table,
+                &Some("a = 1".into())
+            )
+            .unwrap()
+            .ends_with("WHERE (a = 1)")
         );
     }
 }

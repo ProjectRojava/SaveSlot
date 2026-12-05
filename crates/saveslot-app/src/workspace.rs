@@ -18,11 +18,11 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
-use saveslot_core::RelationRef;
+use saveslot_core::{Capabilities, RelationRef};
 use saveslot_store::DraftStore;
 
 use crate::actions::*;
-use crate::connect::{flavor_name, tls_label};
+use crate::connect::tls_label;
 use crate::export::{ExportEvent, ExportStatus, ExportTasks, human_bytes};
 use crate::keymap::CTX_WORKSPACE;
 use crate::notify::{Notice, Severity, notify};
@@ -816,28 +816,33 @@ impl Render for Workspace {
         };
         main = main.child(div().flex_1().child(content));
 
-        // Status bar: flavor + version, user, database, session count, read-only badge, env tint.
-        let mut status = StatusBar::new()
-            .left(Label::new(format!(
-                "{} {}",
-                flavor_name(info.flavor),
-                info.server_version
-            )))
-            .left(Label::new(format!(
-                "{}@{}",
-                info.current_user, info.current_database
-            )))
-            .left(Label::new(tls_label(info.tls)))
-            .right({
-                let (conns, ws) = (self.conns.clone(), cx.entity().downgrade());
-                Button::new("services")
-                    .ghost()
-                    .xsmall()
-                    .label(crate::i18n::t!("services-sessions", count = sessions))
-                    .on_click(move |_, window, cx| {
-                        crate::services::open_services(conns.clone(), ws.clone(), window, cx)
-                    })
-            });
+        // Status bar: engine + version, user@database (or the file), TLS, session count, read-only
+        // badge, env tint.
+        let mut status = StatusBar::new().left(Label::new(format!(
+            "{} {}",
+            info.engine.display_name(),
+            info.server_version
+        )));
+        status = if info.capabilities.contains(Capabilities::LOCAL_FILE) {
+            status.left(Label::new(profile.summary()))
+        } else {
+            status
+                .left(Label::new(format!(
+                    "{}@{}",
+                    info.current_user, info.current_database
+                )))
+                .left(Label::new(tls_label(info.tls)))
+        };
+        status = status.right({
+            let (conns, ws) = (self.conns.clone(), cx.entity().downgrade());
+            Button::new("services")
+                .ghost()
+                .xsmall()
+                .label(crate::i18n::t!("services-sessions", count = sessions))
+                .on_click(move |_, window, cx| {
+                    crate::services::open_services(conns.clone(), ws.clone(), window, cx)
+                })
+        });
         let (active, total_tasks, fraction) = {
             let t = TaskManager::global(cx).read(cx);
             (t.active(), t.tasks().len(), t.aggregate_fraction())

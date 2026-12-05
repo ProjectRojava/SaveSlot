@@ -1,0 +1,286 @@
+//! SQL shape per engine (ADR-017): quoting, how values travel as text, placeholders, literals.
+//! Statement builders (`page`, `edit`) take a `&dyn Dialect`; catalog queries stay in the drivers.
+//!
+//! Every engine binds values as text with `$n` placeholders. PostgreSQL and CockroachDB cast in
+//! SQL (`$n::text::<type>`); SQLite binds the text and lets the column's affinity convert it (a
+//! `CAST` would silently turn invalid input such as `abc` into `0`).
+
+use crate::engine::EngineKind;
+use crate::error::CoreError;
+
+pub trait Dialect: Send + Sync + std::fmt::Debug {
+    fn engine(&self) -> EngineKind;
+
+    /// `"name"`, doubling embedded quotes. All supported engines accept the SQL-standard form.
+    fn quote_ident(&self, name: &str) -> Result<String, CoreError> {
+        crate::sql::quote_ident(name)
+    }
+
+    /// How the engine folds an unquoted identifier, for name lookups.
+    fn fold_case(&self, name: &str) -> String {
+        name.to_lowercase()
+    }
+
+    /// `expr` as text, the same text the driver returns for the value (used by the page query and
+    /// by optimistic checks, which compare text).
+    fn text_expr(&self, expr: &str) -> String;
+
+    /// Parameter `n` (1-based, bound as text) used as a value of `type_name`.
+    fn typed_param(&self, n: usize, type_name: &str) -> String;
+
+    /// Parameter `n` used as text (for comparing with [`text_expr`](Self::text_expr)).
+    fn text_param(&self, n: usize) -> String;
+
+    /// A string literal (for the copyable script; never executed by SaveSlot).
+    fn literal(&self, value: &str) -> String;
+
+    /// The schema unqualified names resolve to on a fresh session (opened first in the sidebar).
+    fn default_schema(&self) -> &'static str {
+        "public"
+    }
+
+    /// Type names offered for new columns and completion.
+    fn type_catalog(&self) -> &'static [&'static str];
+
+    /// Statement that makes a session read-only, when the engine enforces it with SQL. `None` means
+    /// the driver enforces it another way (SQLite opens the file read-only).
+    fn read_only_session_sql(&self) -> Option<&'static str>;
+
+    /// `EXPLAIN` for `stmt` (`analyze` runs it). `None` when the engine has no such form.
+    fn explain_sql(&self, stmt: &str, analyze: bool) -> Option<String>;
+
+    /// Whether `UPDATE … SET col = DEFAULT` is valid.
+    fn update_default(&self) -> bool {
+        self.engine()
+            .capabilities()
+            .contains(crate::Capabilities::UPDATE_DEFAULT)
+    }
+}
+
+#[derive(Debug)]
+pub struct PostgresDialect;
+#[derive(Debug)]
+pub struct CockroachDialect;
+#[derive(Debug)]
+pub struct SqliteDialect;
+
+/// The dialect of an engine. Engines without a driver get PostgreSQL's (never used to run SQL).
+pub fn dialect_for(engine: EngineKind) -> &'static dyn Dialect {
+    match engine {
+        EngineKind::Cockroach => &CockroachDialect,
+        EngineKind::Sqlite => &SqliteDialect,
+        EngineKind::Postgres | EngineKind::MySql | EngineKind::MariaDb => &PostgresDialect,
+    }
+}
+
+const PG_TYPES: &[&str] = &[
+    "bigint",
+    "boolean",
+    "bytea",
+    "date",
+    "double precision",
+    "integer",
+    "interval",
+    "jsonb",
+    "numeric",
+    "real",
+    "smallint",
+    "text",
+    "time",
+    "timestamp",
+    "timestamp with time zone",
+    "uuid",
+    "varchar",
+];
+
+fn pg_literal(value: &str) -> String {
+    crate::edit::quote_literal(value)
+}
+
+impl Dialect for PostgresDialect {
+    fn engine(&self) -> EngineKind {
+        EngineKind::Postgres
+    }
+    fn text_expr(&self, expr: &str) -> String {
+        format!("{expr}::text")
+    }
+    fn typed_param(&self, n: usize, type_name: &str) -> String {
+        format!("${n}::text::{type_name}")
+    }
+    fn text_param(&self, n: usize) -> String {
+        format!("${n}::text")
+    }
+    fn literal(&self, value: &str) -> String {
+        pg_literal(value)
+    }
+    fn type_catalog(&self) -> &'static [&'static str] {
+        PG_TYPES
+    }
+    fn read_only_session_sql(&self) -> Option<&'static str> {
+        Some("SET default_transaction_read_only = on")
+    }
+    fn explain_sql(&self, stmt: &str, analyze: bool) -> Option<String> {
+        Some(if analyze {
+            format!("EXPLAIN (ANALYZE, BUFFERS) {stmt}")
+        } else {
+            format!("EXPLAIN {stmt}")
+        })
+    }
+}
+
+impl Dialect for CockroachDialect {
+    fn engine(&self) -> EngineKind {
+        EngineKind::Cockroach
+    }
+    fn text_expr(&self, expr: &str) -> String {
+        PostgresDialect.text_expr(expr)
+    }
+    fn typed_param(&self, n: usize, type_name: &str) -> String {
+        PostgresDialect.typed_param(n, type_name)
+    }
+    fn text_param(&self, n: usize) -> String {
+        PostgresDialect.text_param(n)
+    }
+    fn literal(&self, value: &str) -> String {
+        pg_literal(value)
+    }
+    fn type_catalog(&self) -> &'static [&'static str] {
+        PG_TYPES
+    }
+    fn read_only_session_sql(&self) -> Option<&'static str> {
+        PostgresDialect.read_only_session_sql()
+    }
+    fn explain_sql(&self, stmt: &str, analyze: bool) -> Option<String> {
+        Some(if analyze {
+            format!("EXPLAIN ANALYZE {stmt}")
+        } else {
+            format!("EXPLAIN {stmt}")
+        })
+    }
+}
+
+/// SQLite column affinity from a declared type (the rules of the SQLite manual, §3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Affinity {
+    Integer,
+    Text,
+    Blob,
+    Real,
+    Numeric,
+}
+
+impl Affinity {
+    pub fn of(declared: &str) -> Self {
+        let t = declared.to_ascii_uppercase();
+        if t.contains("INT") {
+            Affinity::Integer
+        } else if t.contains("CHAR") || t.contains("CLOB") || t.contains("TEXT") {
+            Affinity::Text
+        } else if t.contains("BLOB") || t.trim().is_empty() {
+            Affinity::Blob
+        } else if t.contains("REAL") || t.contains("FLOA") || t.contains("DOUB") {
+            Affinity::Real
+        } else {
+            Affinity::Numeric
+        }
+    }
+
+    /// The storage class a value of this affinity normally has (`typeof()` spelling).
+    pub fn storage_class(self) -> &'static str {
+        match self {
+            Affinity::Integer => "integer",
+            Affinity::Text => "text",
+            Affinity::Blob => "blob",
+            Affinity::Real => "real",
+            Affinity::Numeric => "numeric",
+        }
+    }
+}
+
+impl Dialect for SqliteDialect {
+    fn engine(&self) -> EngineKind {
+        EngineKind::Sqlite
+    }
+    /// Blobs become `\x` + lower-case hex (as PostgreSQL shows `bytea`), everything else SQLite's
+    /// own text conversion. The driver formats values the same way.
+    fn text_expr(&self, expr: &str) -> String {
+        format!(
+            "CASE WHEN typeof({expr}) = 'blob' THEN '\\x' || lower(hex({expr})) ELSE CAST({expr} AS TEXT) END"
+        )
+    }
+    fn typed_param(&self, n: usize, _type_name: &str) -> String {
+        format!("${n}")
+    }
+    fn text_param(&self, n: usize) -> String {
+        format!("${n}")
+    }
+    /// Backslashes are not special in SQLite strings.
+    fn literal(&self, value: &str) -> String {
+        format!("'{}'", value.replace('\'', "''"))
+    }
+    fn default_schema(&self) -> &'static str {
+        "main"
+    }
+    fn type_catalog(&self) -> &'static [&'static str] {
+        &["INTEGER", "REAL", "TEXT", "BLOB", "NUMERIC"]
+    }
+    fn read_only_session_sql(&self) -> Option<&'static str> {
+        None
+    }
+    fn explain_sql(&self, stmt: &str, analyze: bool) -> Option<String> {
+        (!analyze).then(|| format!("EXPLAIN QUERY PLAN {stmt}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn affinity_follows_the_sqlite_rules() {
+        assert_eq!(Affinity::of("INTEGER"), Affinity::Integer);
+        assert_eq!(Affinity::of("bigint"), Affinity::Integer);
+        // "CHARINT" contains INT: rule 1 wins, as in SQLite.
+        assert_eq!(Affinity::of("CHARINT"), Affinity::Integer);
+        assert_eq!(Affinity::of("VARCHAR(20)"), Affinity::Text);
+        assert_eq!(Affinity::of(""), Affinity::Blob);
+        assert_eq!(Affinity::of("DOUBLE PRECISION"), Affinity::Real);
+        assert_eq!(Affinity::of("DECIMAL(10,2)"), Affinity::Numeric);
+        assert_eq!(Affinity::of("DATETIME"), Affinity::Numeric);
+    }
+
+    #[test]
+    fn values_travel_as_text_in_every_dialect() {
+        assert_eq!(
+            dialect_for(EngineKind::Postgres).typed_param(2, "integer"),
+            "$2::text::integer"
+        );
+        assert_eq!(
+            dialect_for(EngineKind::Sqlite).typed_param(2, "INTEGER"),
+            "$2"
+        );
+        assert_eq!(
+            dialect_for(EngineKind::Sqlite).literal("a\\b'c"),
+            "'a\\b''c'"
+        );
+        assert_eq!(
+            dialect_for(EngineKind::Postgres).literal("a\\b"),
+            "E'a\\\\b'"
+        );
+        assert!(
+            dialect_for(EngineKind::Sqlite)
+                .read_only_session_sql()
+                .is_none()
+        );
+        assert_eq!(dialect_for(EngineKind::Sqlite).default_schema(), "main");
+        assert_eq!(
+            dialect_for(EngineKind::Cockroach).default_schema(),
+            "public"
+        );
+        assert!(
+            dialect_for(EngineKind::Sqlite)
+                .explain_sql("select 1", true)
+                .is_none()
+        );
+    }
+}

@@ -6,7 +6,7 @@
 //! * **Smart:** reads run auto-committed; the first write or DDL statement starts a transaction and
 //!   the console stays in it until commit or rollback.
 
-use crate::model::ServerFlavor;
+use crate::engine::Capabilities;
 use crate::sql::{TokenKind, quote_ident, tokenize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -58,21 +58,25 @@ impl Isolation {
         }
     }
 
-    /// The levels worth offering on a server flavor. CockroachDB only has the two it implements
-    /// (`READ COMMITTED` must also be enabled on the cluster: the server says if it is not).
-    pub fn available(flavor: ServerFlavor) -> &'static [Isolation] {
-        match flavor {
-            ServerFlavor::Postgres => &[
+    /// The levels worth offering. CockroachDB only has the two it implements (`READ COMMITTED`
+    /// must also be enabled on the cluster: the server says if it is not); SQLite transactions
+    /// are always serializable, so only the default is offered.
+    pub fn available(caps: Capabilities) -> &'static [Isolation] {
+        if !caps.contains(Capabilities::ISOLATION_LEVELS) {
+            &[Isolation::Default]
+        } else if caps.contains(Capabilities::REPEATABLE_READ) {
+            &[
                 Isolation::Default,
                 Isolation::ReadCommitted,
                 Isolation::RepeatableRead,
                 Isolation::Serializable,
-            ],
-            ServerFlavor::Cockroach => &[
+            ]
+        } else {
+            &[
                 Isolation::Default,
                 Isolation::ReadCommitted,
                 Isolation::Serializable,
-            ],
+            ]
         }
     }
 
@@ -276,6 +280,7 @@ impl Savepoints {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::EngineKind;
     use StatementClass::*;
 
     #[test]
@@ -363,11 +368,18 @@ mod tests {
 
     #[test]
     fn isolation_levels_depend_on_the_server() {
-        assert!(Isolation::available(ServerFlavor::Postgres).contains(&Isolation::RepeatableRead));
         assert!(
-            !Isolation::available(ServerFlavor::Cockroach).contains(&Isolation::RepeatableRead)
+            Isolation::available(EngineKind::Postgres.capabilities())
+                .contains(&Isolation::RepeatableRead)
         );
-        assert!(Isolation::available(ServerFlavor::Cockroach).contains(&Isolation::ReadCommitted));
+        assert!(
+            !Isolation::available(EngineKind::Cockroach.capabilities())
+                .contains(&Isolation::RepeatableRead)
+        );
+        assert!(
+            Isolation::available(EngineKind::Cockroach.capabilities())
+                .contains(&Isolation::ReadCommitted)
+        );
     }
 
     #[test]

@@ -27,7 +27,8 @@ pub struct ExportRequest {
     pub sql: String,
     pub profile: ConnectionProfile,
     pub password: Option<Secret>,
-    pub crdb: bool,
+    /// The engine offers contention-free snapshot reads (CockroachDB follower reads).
+    pub snapshot_reads: bool,
 }
 
 pub struct ExportDialog {
@@ -134,7 +135,7 @@ impl ExportDialog {
             sql: self.req.sql.clone(),
             options,
             path,
-            snapshot: self.snapshot && self.req.crdb,
+            snapshot: self.snapshot && self.req.snapshot_reads,
         };
         let (profile, password) = (self.req.profile.clone(), self.req.password.clone());
         let tasks = ExportTasks::global(cx);
@@ -270,7 +271,7 @@ impl Render for ExportDialog {
                 |d, v| d.options.json.typed = v,
             ));
         }
-        if self.req.crdb {
+        if self.req.snapshot_reads {
             body = body.child(flag(
                 "snapshot",
                 "Consistent snapshot, slightly stale (follower read; avoids retries on busy clusters)",
@@ -348,7 +349,11 @@ pub fn request_for(
         sql,
         profile,
         password,
-        crdb: c.session.info().flavor == saveslot_core::ServerFlavor::Cockroach,
+        snapshot_reads: c
+            .session
+            .info()
+            .capabilities
+            .contains(saveslot_core::Capabilities::SNAPSHOT_READS),
     }
 }
 

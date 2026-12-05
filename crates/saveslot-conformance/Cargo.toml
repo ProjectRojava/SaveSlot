@@ -1,0 +1,16 @@
+[package]
+name = "saveslot-conformance"
+description = "Driver conformance suite: the same tests for every engine, through SessionHandle."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+saveslot-core.workspace = true
+saveslot-pg.workspace = true
+tempfile = "3"
+
+[lints]
+workspace = true

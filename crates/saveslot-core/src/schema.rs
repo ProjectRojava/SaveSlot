@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
-use crate::model::ServerFlavor;
+use crate::engine::EngineKind;
 
 // ---- introspection results -------------------------------------------------------------------
 
@@ -32,6 +32,8 @@ pub enum RelationKind {
     View,
     MaterializedView,
     ForeignTable,
+    /// SQLite virtual table (FTS, R*Tree, …): listed, read-only.
+    VirtualTable,
 }
 
 impl RelationKind {
@@ -54,6 +56,7 @@ impl RelationKind {
             Self::View => RelationGroup::Views,
             Self::MaterializedView => RelationGroup::MaterializedViews,
             Self::ForeignTable => RelationGroup::ForeignTables,
+            Self::VirtualTable => RelationGroup::VirtualTables,
         }
     }
 }
@@ -64,14 +67,16 @@ pub enum RelationGroup {
     Views,
     MaterializedViews,
     ForeignTables,
+    VirtualTables,
 }
 
 impl RelationGroup {
-    pub const ALL: [RelationGroup; 4] = [
+    pub const ALL: [RelationGroup; 5] = [
         Self::Tables,
         Self::Views,
         Self::MaterializedViews,
         Self::ForeignTables,
+        Self::VirtualTables,
     ];
 
     pub fn label(self) -> &'static str {
@@ -80,6 +85,7 @@ impl RelationGroup {
             Self::Views => "Views",
             Self::MaterializedViews => "Materialized Views",
             Self::ForeignTables => "Foreign Tables",
+            Self::VirtualTables => "Virtual Tables",
         }
     }
 
@@ -89,6 +95,7 @@ impl RelationGroup {
             Self::Views => "views",
             Self::MaterializedViews => "matviews",
             Self::ForeignTables => "foreign",
+            Self::VirtualTables => "virtual",
         }
     }
 }
@@ -133,17 +140,18 @@ impl RelationRef {
     }
 }
 
-pub fn is_system_database(flavor: ServerFlavor, name: &str) -> bool {
-    match flavor {
-        ServerFlavor::Postgres => name.starts_with("template"),
-        ServerFlavor::Cockroach => matches!(name, "system" | "defaultdb" | "postgres"),
+pub fn is_system_database(engine: EngineKind, name: &str) -> bool {
+    match engine {
+        EngineKind::Cockroach => matches!(name, "system" | "defaultdb" | "postgres"),
+        EngineKind::Sqlite => false,
+        _ => name.starts_with("template"),
     }
 }
 
 pub fn is_system_schema(name: &str) -> bool {
     matches!(
         name,
-        "pg_catalog" | "information_schema" | "crdb_internal" | "pg_extension"
+        "pg_catalog" | "information_schema" | "crdb_internal" | "pg_extension" | "temp"
     ) || name.starts_with("pg_toast")
         || name.starts_with("pg_temp_")
         || name.starts_with("pg_toast_temp_")
@@ -1155,10 +1163,10 @@ mod tests {
 
     #[test]
     fn system_classification() {
-        assert!(is_system_database(ServerFlavor::Postgres, "template0"));
-        assert!(!is_system_database(ServerFlavor::Postgres, "postgres"));
-        assert!(is_system_database(ServerFlavor::Cockroach, "system"));
-        assert!(is_system_database(ServerFlavor::Cockroach, "defaultdb"));
+        assert!(is_system_database(EngineKind::Postgres, "template0"));
+        assert!(!is_system_database(EngineKind::Postgres, "postgres"));
+        assert!(is_system_database(EngineKind::Cockroach, "system"));
+        assert!(is_system_database(EngineKind::Cockroach, "defaultdb"));
         assert!(
             is_system_schema("pg_catalog")
                 && is_system_schema("crdb_internal")

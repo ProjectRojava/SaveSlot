@@ -6,7 +6,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use saveslot_core::{
-    ConnectErrorKind, ConnectionProfile, CoreError, Secret, ServerFlavor, TlsMode, TlsState,
+    ConnectErrorKind, ConnectionProfile, CoreError, EngineKind, Secret, TlsMode, TlsState,
 };
 use saveslot_pg::{DriverRuntime, SessionHandle};
 
@@ -33,7 +33,7 @@ fn detects_postgres_flavor_and_version() {
     let rt = rt();
     let s = common::block_on(common::connect_url(&rt, &url)).unwrap();
     let i = s.info();
-    assert_eq!(i.flavor, ServerFlavor::Postgres);
+    assert_eq!(i.engine, EngineKind::Postgres);
     assert!(
         i.server_version.chars().next().unwrap().is_ascii_digit(),
         "{}",
@@ -54,7 +54,7 @@ fn detects_cockroach_flavor_and_version() {
     };
     let rt = rt();
     let s = common::block_on(common::connect_url(&rt, &url)).unwrap();
-    assert_eq!(s.info().flavor, ServerFlavor::Cockroach);
+    assert_eq!(s.info().engine, EngineKind::Cockroach);
     assert!(
         s.info().server_version.starts_with('v'),
         "{}",
@@ -175,7 +175,7 @@ fn crdb_secure_with_client_cert() {
     p.tls.client_key = Some(dir.join("client.root.key"));
     p.auth = saveslot_core::AuthMethod::Cert;
     let s = common::block_on(SessionHandle::connect(&rt, &p, pw)).unwrap();
-    assert_eq!(s.info().flavor, ServerFlavor::Cockroach);
+    assert_eq!(s.info().engine, EngineKind::Cockroach);
     assert_eq!(s.info().tls, TlsState::Verified);
     assert_eq!(s.info().current_user, "root");
 }

@@ -2,12 +2,12 @@
 
 use saveslot_core::sql::quote_ident;
 use saveslot_core::{
-    CheckDef, ColumnDef, CoreError, DdlOptions, ForeignKeyDef, Generated, IndexDef, KeyDef,
-    ObjectRef, PartitionChild, PartitionInfo, PartitionOf, RelationKind, ServerFlavor,
-    TableDescription, format_pg_ddl, parse_fk_actions, parse_index_def, resolve_row_identity,
+    CheckDef, ColumnDef, CoreError, DdlOptions, EngineKind, ForeignKeyDef, Generated, IndexDef,
+    KeyDef, ObjectRef, PartitionChild, PartitionInfo, PartitionOf, RelationKind, TableDescription,
+    format_pg_ddl, parse_fk_actions, parse_index_def, resolve_row_identity,
 };
 
-use crate::dialect::QueryId;
+use crate::catalog::QueryId;
 use crate::session::SessionHandle;
 
 fn cell(row: &[saveslot_core::Cell], i: usize) -> Option<String> {
@@ -34,7 +34,7 @@ impl SessionHandle {
         schema: &str,
         table: &str,
     ) -> Result<std::sync::Arc<saveslot_core::ResultSet>, CoreError> {
-        let sql = self.dialect().sql(id);
+        let sql = self.catalog().sql(id);
         self.query_params(sql, vec![schema.to_owned(), table.to_owned()])
             .await
     }
@@ -46,7 +46,11 @@ impl SessionHandle {
         schema: &str,
         table: &str,
     ) -> Result<TableDescription, CoreError> {
-        let crdb = self.info().flavor == ServerFlavor::Cockroach;
+        if self.is_sqlite() {
+            let (schema, table) = (schema.to_owned(), table.to_owned());
+            return self.on_sqlite(move |e| e.describe(&schema, &table)).await;
+        }
+        let crdb = self.info().engine == EngineKind::Cockroach;
         let rel = self
             .describe_query(QueryId::DescribeRelation, schema, table)
             .await?;
@@ -270,12 +274,17 @@ impl SessionHandle {
         })
     }
 
-    /// `CREATE` statement(s) for the relation. CockroachDB: `SHOW CREATE` as is. PostgreSQL: reconstructed
-    /// (no server-side function), with a header listing what is omitted.
+    /// `CREATE` statement(s) for the relation. CockroachDB: `SHOW CREATE` as is. SQLite: the
+    /// statements it stored. PostgreSQL: reconstructed (no server-side function), with a header
+    /// listing what is omitted.
     pub async fn table_ddl(&self, d: &TableDescription) -> Result<String, CoreError> {
         let info = self.info().clone();
-        match info.flavor {
-            ServerFlavor::Cockroach => {
+        match info.engine {
+            EngineKind::Sqlite => {
+                let (schema, table) = (d.object.schema.clone(), d.object.name.clone());
+                self.on_sqlite(move |e| e.ddl(&schema, &table)).await
+            }
+            EngineKind::Cockroach => {
                 let sql = format!(
                     "select create_statement::text from [show create {}.{}]",
                     quote_ident(&d.object.schema)?,
@@ -284,7 +293,7 @@ impl SessionHandle {
                 let rs = self.query_params(&sql, vec![]).await?;
                 Ok(rs.rows.first().and_then(|r| cell(r, 0)).unwrap_or_default())
             }
-            ServerFlavor::Postgres => {
+            _ => {
                 let server = format!("PostgreSQL {}", info.server_version);
                 Ok(format_pg_ddl(
                     d,

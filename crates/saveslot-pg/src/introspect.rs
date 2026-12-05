@@ -4,11 +4,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use saveslot_core::{
-    CoreError, DatabaseInfo, PageRequest, RelationInfo, RelationKind, ResultSet, SchemaInfo,
-    TableColumn, build_count_query, build_page_query, is_system_database, is_system_schema,
+    CoreError, DatabaseInfo, EngineKind, PageRequest, RelationInfo, RelationKind, ResultSet,
+    SchemaInfo, TableColumn, build_count_query, build_page_query, dialect_for, is_system_database,
+    is_system_schema,
 };
 
-use crate::dialect::{Dialect, QueryId};
+use crate::catalog::{Catalog, QueryId};
 use crate::session::SessionHandle;
 
 fn cell(row: &[saveslot_core::Cell], i: usize) -> Option<String> {
@@ -16,12 +17,21 @@ fn cell(row: &[saveslot_core::Cell], i: usize) -> Option<String> {
 }
 
 impl SessionHandle {
-    pub fn dialect(&self) -> Dialect {
-        Dialect::from_info(self.info())
+    /// Catalog queries for this session (PostgreSQL-wire engines).
+    pub fn catalog(&self) -> Catalog {
+        Catalog::from_info(self.info())
+    }
+
+    /// SQLite sessions introspect on the engine's thread instead of through catalog queries.
+    pub(crate) fn is_sqlite(&self) -> bool {
+        self.info().engine == EngineKind::Sqlite
     }
 
     pub async fn list_databases(&self) -> Result<Vec<DatabaseInfo>, CoreError> {
-        let flavor = self.info().flavor;
+        if self.is_sqlite() {
+            return self.on_sqlite(|e| Ok(e.list_databases())).await;
+        }
+        let engine = self.info().engine;
         let rs = self.run_query_id(QueryId::ListDatabases, &[]).await?;
         Ok(rs
             .rows
@@ -29,7 +39,7 @@ impl SessionHandle {
             .filter_map(|r| {
                 let name = cell(r, 0)?;
                 Some(DatabaseInfo {
-                    is_system: is_system_database(flavor, &name),
+                    is_system: is_system_database(engine, &name),
                     owner: cell(r, 1),
                     comment: cell(r, 2).filter(|c| !c.is_empty()),
                     name,
@@ -39,6 +49,9 @@ impl SessionHandle {
     }
 
     pub async fn list_schemas(&self) -> Result<Vec<SchemaInfo>, CoreError> {
+        if self.is_sqlite() {
+            return self.on_sqlite(|e| e.list_schemas()).await;
+        }
         let rs = self.run_query_id(QueryId::ListSchemas, &[]).await?;
         Ok(rs
             .rows
@@ -55,6 +68,10 @@ impl SessionHandle {
     }
 
     pub async fn list_relations(&self, schema: &str) -> Result<Vec<RelationInfo>, CoreError> {
+        if self.is_sqlite() {
+            let schema = schema.to_owned();
+            return self.on_sqlite(move |e| e.list_relations(&schema)).await;
+        }
         let rs = self.run_query_id(QueryId::ListRelations, &[schema]).await?;
         Ok(rs
             .rows
@@ -82,6 +99,10 @@ impl SessionHandle {
 
     /// Estimated row count of one table (`None` = unknown).
     pub async fn estimate_rows(&self, schema: &str, table: &str) -> Result<Option<i64>, CoreError> {
+        // SQLite keeps no row estimates (`sqlite_stat1` only after ANALYZE, and per index).
+        if self.is_sqlite() {
+            return Ok(None);
+        }
         let rs = self
             .run_query_id(QueryId::EstimateRows, &[schema, table])
             .await?;
@@ -99,6 +120,12 @@ impl SessionHandle {
         schema: &str,
         table: &str,
     ) -> Result<Vec<TableColumn>, CoreError> {
+        if self.is_sqlite() {
+            let (schema, table) = (schema.to_owned(), table.to_owned());
+            return self
+                .on_sqlite(move |e| e.table_columns(&schema, &table))
+                .await;
+        }
         let rs = self
             .run_query_id(QueryId::TableColumns, &[schema, table])
             .await?;
@@ -124,7 +151,7 @@ impl SessionHandle {
         req: &PageRequest,
         meta: &[TableColumn],
     ) -> Result<(Arc<ResultSet>, Duration), CoreError> {
-        let q = build_page_query(req)?;
+        let q = build_page_query(dialect_for(self.info().engine), req)?;
         let started = Instant::now();
         let rs = self.query_params(&q.sql, q.params).await?;
         let mut out = ResultSet {
@@ -154,7 +181,7 @@ impl SessionHandle {
         table: &saveslot_core::RelationRef,
         filter: &Option<String>,
     ) -> Result<i64, CoreError> {
-        let sql = build_count_query(table, filter)?;
+        let sql = build_count_query(dialect_for(self.info().engine), table, filter)?;
         let rs = self.query_params(&sql, vec![]).await?;
         rs.rows
             .first()
@@ -169,7 +196,7 @@ impl SessionHandle {
         params: &[&str],
     ) -> Result<std::sync::Arc<saveslot_core::ResultSet>, CoreError> {
         debug_assert_eq!(params.len(), id.param_count());
-        let sql = self.dialect().sql(id);
+        let sql = self.catalog().sql(id);
         self.query_params(sql, params.iter().map(|s| (*s).to_owned()).collect())
             .await
     }

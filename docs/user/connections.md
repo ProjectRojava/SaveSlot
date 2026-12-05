@@ -1,6 +1,7 @@
 # Connections
 
-SaveSlot connects to **PostgreSQL** and **CockroachDB** (stub: expanded before the beta release).
+SaveSlot connects to **PostgreSQL** and **CockroachDB** (stub: expanded before the beta release). It also opens
+**SQLite** files: see [SQLite files](sqlite.md).
 
 ## Creating a connection
 

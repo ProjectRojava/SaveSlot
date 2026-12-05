@@ -4,8 +4,8 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use saveslot_core::{CoreError, RelationKind, ServerFlavor};
-use saveslot_pg::dialect::QueryId;
+use saveslot_core::{CoreError, EngineKind, RelationKind};
+use saveslot_pg::catalog::QueryId;
 use saveslot_pg::{DriverRuntime, SessionHandle};
 
 fn connect(url: &str) -> (DriverRuntime, SessionHandle) {
@@ -18,7 +18,7 @@ fn connect(url: &str) -> (DriverRuntime, SessionHandle) {
 fn all_queries_execute(url: Option<String>) {
     let Some(url) = url else { return };
     let (_rt, s) = connect(&url);
-    let d = s.dialect();
+    let d = s.catalog();
     for id in QueryId::ALL {
         let params: Vec<String> = ["public", "types_demo"]
             .iter()
@@ -100,7 +100,7 @@ fn cockroach_databases_schemas_and_relations() {
         return;
     };
     let (_rt, s) = connect(&url);
-    assert_eq!(s.info().flavor, ServerFlavor::Cockroach);
+    assert_eq!(s.info().engine, EngineKind::Cockroach);
     let dbs = common::block_on(s.list_databases()).unwrap();
     let sys = |n: &str| {
         dbs.iter()

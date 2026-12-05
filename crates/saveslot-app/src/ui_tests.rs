@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{AppContext as _, TestAppContext};
-use saveslot_core::{ConnectionProfile, Secret, ServerFlavor, TlsMode};
+use saveslot_core::{ConnectionProfile, EngineKind, Secret, TlsMode};
 use saveslot_pg::{DriverRuntime, SessionHandle};
 use saveslot_store::{MemorySecretStore, SecretStore as _, Store};
 
@@ -295,8 +295,8 @@ fn connect_opens_the_workspace_then_survives_loss_and_reconnects(cx: &mut TestAp
     let ws = view.read_with(cx, |v, _| v.workspace.clone()).unwrap();
     let pc = ws.read_with(cx, |w, _| w.conns.clone());
     assert_eq!(
-        pc.read_with(cx, |c, _| c.session.info().flavor),
-        ServerFlavor::Postgres
+        pc.read_with(cx, |c, _| c.session.info().engine),
+        EngineKind::Postgres
     );
 
     // Kill our backend from the outside: the banner state must flip within seconds.
@@ -330,8 +330,8 @@ fn connect_opens_the_workspace_then_survives_loss_and_reconnects(cx: &mut TestAp
         pc.read_with(cx, |c, _| !c.lost && !c.reconnecting)
     });
     assert_eq!(
-        pc.read_with(cx, |c, _| c.session.info().flavor),
-        ServerFlavor::Postgres
+        pc.read_with(cx, |c, _| c.session.info().engine),
+        EngineKind::Postgres
     );
 
     // Disconnect returns to the manager.
@@ -847,4 +847,95 @@ fn an_introspection_error_shows_inline_and_other_nodes_still_work(cx: &mut TestA
             .iter()
             .any(|r| r.id == schema_id("saveslot_two", "public"))
     );
+}
+
+/// Phase 10: a SQLite connection made through the form ("New file…" = create mode) is saved with
+/// its file in the recent list, opens the workspace, and lists the file's tables under `main`.
+#[gpui_kit::test]
+fn a_new_sqlite_file_connection_opens_the_workspace_and_lists_its_tables(cx: &mut TestAppContext) {
+    use saveslot_core::{Capabilities, SqliteOpenMode};
+    let store = setup(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("phase10_app.sqlite");
+    let (window, view) = open(cx);
+    let manager = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        manager.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = manager
+        .read_with(cx, |m, _| m.form())
+        .expect("form is open");
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            let mut v = f.values(cx);
+            v.engine = EngineKind::Sqlite;
+            v.file_path = file.to_string_lossy().into_owned();
+            v.open_mode = SqliteOpenMode::Create;
+            f.set_values(&v, w, cx);
+        })
+    })
+    .unwrap();
+    form.update(cx, |f, cx| f.save(cx));
+    cx.run_until_parked();
+    let saved = store.load_connections().profiles;
+    assert_eq!(
+        saved.len(),
+        1,
+        "{:?}",
+        form.read_with(cx, |f, _| f.error.clone())
+    );
+    assert_eq!(saved[0].engine, EngineKind::Sqlite);
+    assert_eq!(saved[0].name, "phase10_app.sqlite");
+    assert_eq!(
+        cx.update(|cx| cx.global::<AppState>().settings.state.recent_files.clone()),
+        vec![file.clone()]
+    );
+
+    cx.update_window(window, |_, w, cx| {
+        manager.update(cx, |m, cx| m.connect_selected(w, cx))
+    })
+    .unwrap();
+    wait_for(cx, "workspace", |cx| {
+        view.read_with(cx, |v, _| matches!(v.screen, Screen::Workspace))
+    });
+    assert!(file.is_file(), "create mode made the file");
+    let ws = view.read_with(cx, |v, _| v.workspace.clone().unwrap());
+    let c = Connected {
+        window,
+        view,
+        sidebar: ws.read_with(cx, |w, _| w.sidebar.clone()),
+        conns: ws.read_with(cx, |w, _| w.conns.clone()),
+        ws,
+    };
+    let session = c.conns.read_with(cx, |p, _| p.session.clone());
+    assert!(
+        session
+            .info()
+            .capabilities
+            .contains(Capabilities::LOCAL_FILE)
+    );
+
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = done.clone();
+    cx.background_executor
+        .spawn(async move {
+            let r = session
+                .execute(
+                    "CREATE TABLE phase10_items (id INTEGER PRIMARY KEY, name TEXT)",
+                    saveslot_core::ExecOptions::default(),
+                )
+                .await;
+            assert!(r.is_ok());
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        })
+        .detach();
+    wait_for(cx, "table created", |_| {
+        done.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    c.sidebar.update(cx, |s, cx| s.refresh(cx));
+    wait_for(cx, "table listed", |cx| {
+        has_label(&rows(cx, &c), "phase10_items")
+    });
+    assert!(has_label(&rows(cx, &c), "main"));
 }

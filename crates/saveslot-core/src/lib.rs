@@ -2,9 +2,11 @@
 
 pub mod copy;
 pub mod describe;
+pub mod dialect;
 pub mod display;
 pub mod driver;
 pub mod edit;
+pub mod engine;
 pub mod error;
 pub mod exec;
 pub mod export;
@@ -24,8 +26,10 @@ pub mod tx_mode;
 
 pub use copy::*;
 pub use describe::*;
+pub use dialect::{Affinity, Dialect, dialect_for};
 pub use display::*;
 pub use edit::*;
+pub use engine::{Capabilities, EngineKind};
 pub use error::{ConnectErrorKind, CoreError, DbError};
 pub use exec::*;
 pub use export::*;

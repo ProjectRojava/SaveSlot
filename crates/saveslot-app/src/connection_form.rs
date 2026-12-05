@@ -1,4 +1,8 @@
 //! The connection form (side panel): General, Server and TLS sections, URL paste, Save/Test.
+//! Engines without network access (SQLite) show a File section instead of Server, TLS and Route;
+//! which sections apply is decided by the engine's capabilities.
+
+use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -14,11 +18,12 @@ use gpui_kit::{
     ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Window, div, px,
 };
-use saveslot_core::{ConnectionProfile, Secret, TlsMode};
+use saveslot_core::{Capabilities, ConnectionProfile, Secret, SqliteOpenMode, TlsMode};
 
 use crate::form_model::{
-    AUTH_SOURCES, COLOR_CHOICES, FormValues, ROUTES, auth_source_name, color_from_name,
-    color_index, port_hint, route_name,
+    AUTH_SOURCES, COLOR_CHOICES, ENGINE_CHOICES, FormValues, OPEN_MODES, ROUTES, auth_source_name,
+    color_from_name, color_index, engine_choice, engine_from_choice, open_mode_from_name,
+    open_mode_name, port_hint, route_name,
 };
 
 /// What the form asks its owner to do.
@@ -40,11 +45,18 @@ enum PathField {
     Ca,
     Cert,
     Key,
+    /// The SQLite database file.
+    Database,
 }
 
 pub struct ConnectionForm {
     base: ConnectionProfile,
     is_new: bool,
+    engine: Entity<SelectState<Vec<&'static str>>>,
+    file_path: Entity<InputState>,
+    open_mode: Entity<SelectState<Vec<&'static str>>>,
+    /// Recently used database files, newest first (from `state.json`).
+    recent_files: Vec<PathBuf>,
     name: Entity<InputState>,
     folder: Entity<InputState>,
     url: Entity<InputState>,
@@ -100,11 +112,26 @@ impl ConnectionForm {
     pub fn new(
         profile: Option<ConnectionProfile>,
         keychain_persistent: bool,
+        recent_files: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let is_new = profile.is_none();
         let base = profile.unwrap_or_else(|| ConnectionProfile::new(""));
+        let engine = cx.new(|cx| {
+            let ix = ENGINE_CHOICES
+                .iter()
+                .position(|n| *n == engine_choice(base.engine))
+                .unwrap_or(0);
+            SelectState::new(
+                ENGINE_CHOICES.to_vec(),
+                Some(IndexPath::new(ix)),
+                window,
+                cx,
+            )
+        });
+        let open_mode =
+            cx.new(|cx| SelectState::new(OPEN_MODES.to_vec(), Some(IndexPath::new(0)), window, cx));
         let password = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
@@ -159,6 +186,10 @@ impl ConnectionForm {
         let mut this = Self {
             base: base.clone(),
             is_new,
+            engine,
+            file_path: input(window, cx, "/path/to/database.sqlite"),
+            open_mode,
+            recent_files,
             name: input(window, cx, "Connection name"),
             folder: input(window, cx, "Folder, e.g. Prod/EU (empty: no folder)"),
             url: input(
@@ -219,6 +250,21 @@ impl ConnectionForm {
 
     pub fn values(&self, cx: &gpui_kit::App) -> FormValues {
         FormValues {
+            engine: engine_from_choice(
+                self.engine
+                    .read(cx)
+                    .selected_value()
+                    .copied()
+                    .unwrap_or(ENGINE_CHOICES[0]),
+            ),
+            file_path: Self::text(&self.file_path, cx),
+            open_mode: open_mode_from_name(
+                self.open_mode
+                    .read(cx)
+                    .selected_value()
+                    .copied()
+                    .unwrap_or(OPEN_MODES[0]),
+            ),
             name: Self::text(&self.name, cx),
             folder: Self::text(&self.folder, cx),
             host: Self::text(&self.host, cx),
@@ -277,6 +323,13 @@ impl ConnectionForm {
             let t = t.to_owned();
             e.update(cx, |s, cx| s.set_value(t, window, cx));
         };
+        let engine = engine_choice(v.engine);
+        self.engine
+            .update(cx, |s, cx| s.set_selected_value(&engine, window, cx));
+        set(&self.file_path, &v.file_path, window, cx);
+        let mode = open_mode_name(v.open_mode);
+        self.open_mode
+            .update(cx, |s, cx| s.set_selected_value(&mode, window, cx));
         set(&self.name, &v.name, window, cx);
         set(&self.folder, &v.folder, window, cx);
         set(&self.host, &v.host, window, cx);
@@ -447,8 +500,47 @@ impl ConnectionForm {
             PathField::Ca => &self.ca,
             PathField::Cert => &self.cert,
             PathField::Key => &self.key,
+            PathField::Database => &self.file_path,
         };
         target.update(cx, |s, cx| s.set_value(path, window, cx));
+    }
+
+    /// "New file…": pick where to create a database; the file is created on first connect.
+    fn new_database_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = PathBuf::from(Self::text(&self.file_path, cx).trim());
+        let dir = current
+            .parent()
+            .filter(|p| p.is_dir())
+            .map(PathBuf::from)
+            .or_else(std::env::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let rx = cx.prompt_for_new_path(&dir, Some("database.sqlite"));
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(p))) = rx.await {
+                this.update_in(cx, |this, window, cx| {
+                    this.pick_file(p, SqliteOpenMode::Create, window, cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Use `path` as the database file, opened with `mode`.
+    fn pick_file(
+        &mut self,
+        path: PathBuf,
+        mode: SqliteOpenMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = path.to_string_lossy().into_owned();
+        self.file_path
+            .update(cx, |s, cx| s.set_value(text, window, cx));
+        let mode = open_mode_name(mode);
+        self.open_mode
+            .update(cx, |s, cx| s.set_selected_value(&mode, window, cx));
+        cx.notify();
     }
 }
 
@@ -490,7 +582,9 @@ impl Render for ConnectionForm {
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
         let section = |t: &'static str| Label::new(t).text_size(px(13.)).text_color(muted);
-        let tls_mode = self.values(cx).tls_mode;
+        let values = self.values(cx);
+        let tls_mode = values.tls_mode;
+        let caps = values.engine.capabilities();
 
         let mut col = v_flex()
             .id("connection-form")
@@ -506,7 +600,9 @@ impl Render for ConnectionForm {
                 })
                 .text_size(px(16.)),
             )
-            .child(field(
+            .child(field("Database type", Select::new(&self.engine), cx));
+        if caps.contains(Capabilities::NETWORK) {
+            col = col.child(field(
                 "Paste URL (Enter to apply)",
                 v_flex().gap_1().child(Input::new(&self.url)).children(
                     self.url_error
@@ -514,7 +610,9 @@ impl Render for ConnectionForm {
                         .map(|e| Label::new(e.clone()).text_color(cx.theme().danger)),
                 ),
                 cx,
-            ))
+            ));
+        }
+        col = col
             .child(section("GENERAL"))
             .child(field("Name", Input::new(&self.name), cx))
             .child(field("Folder", Input::new(&self.folder), cx))
@@ -527,7 +625,52 @@ impl Render for ConnectionForm {
                         this.read_only = *v;
                         cx.notify();
                     })),
-            )
+            );
+        if caps.contains(Capabilities::LOCAL_FILE) {
+            col =
+                col.child(section("FILE")).child(field(
+                    "Database file",
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().child(Input::new(&self.file_path)))
+                        .child(Button::new("browse-db").label("Browse…").small().on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.browse(PathField::Database, window, cx)
+                            }),
+                        ))
+                        .child(Button::new("new-db").label("New file…").small().on_click(
+                            cx.listener(|this, _, window, cx| this.new_database_file(window, cx)),
+                        )),
+                    cx,
+                ));
+            col = col.child(field("Open", Select::new(&self.open_mode), cx));
+            if !self.recent_files.is_empty() {
+                let recent = self.recent_files.iter().enumerate().map(|(i, p)| {
+                    let path = p.clone();
+                    Button::new(("recent-db", i))
+                        .ghost()
+                        .xsmall()
+                        .label(p.to_string_lossy().into_owned())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.pick_file(path.clone(), SqliteOpenMode::ReadWrite, window, cx)
+                        }))
+                });
+                col = col.child(field(
+                    "Recent files",
+                    v_flex().items_start().children(recent),
+                    cx,
+                ));
+            }
+            col = col.child(section("SESSION")).child(field(
+                "Startup script (runs once per new session; a failure fails the connection)",
+                div()
+                    .h(px(110.))
+                    .child(Editor::new(&self.startup_script).h(gpui_kit::relative(1.))),
+                cx,
+            ));
+            return self.render_footer(col, cx);
+        }
+        col = col
             .child(section("SERVER"))
             .child(field("Host", Input::new(&self.host), cx))
             .child(field("Port", Input::new(&self.port), cx))
@@ -656,6 +799,18 @@ impl Render for ConnectionForm {
                     .child(Editor::new(&self.startup_script).h(gpui_kit::relative(1.))),
                 cx,
             ));
+        self.render_footer(col, cx)
+    }
+}
+
+impl ConnectionForm {
+    /// Error, test result and the Save / Test / Cancel buttons.
+    fn render_footer(
+        &self,
+        mut col: gpui_kit::Stateful<gpui_kit::Div>,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
         if let Some(e) = &self.error {
             col = col.child(Label::new(e.clone()).text_color(danger));
         }

@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{ObjectRef, ServerFlavor};
+use crate::model::ObjectRef;
 use crate::schema::RelationKind;
 use crate::sql::quote_ident;
 
@@ -196,6 +196,7 @@ pub fn resolve_row_identity(
         RelationKind::View => return none("views are read-only"),
         RelationKind::MaterializedView => return none("materialized views are read-only"),
         RelationKind::ForeignTable => return none("foreign tables are read-only"),
+        RelationKind::VirtualTable => return none("virtual tables are read-only"),
         RelationKind::Table | RelationKind::PartitionedTable => {}
     }
     if let Some(pk) = primary_key
@@ -490,14 +491,6 @@ pub fn sql_literal(s: &str) -> String {
         format!("E'{}'", s.replace('\\', "\\\\").replace('\'', "''"))
     } else {
         format!("'{}'", s.replace('\'', "''"))
-    }
-}
-
-/// Header text for a flavor (used by the UI when CockroachDB's own statement is shown).
-pub fn flavor_label(f: ServerFlavor) -> &'static str {
-    match f {
-        ServerFlavor::Postgres => "PostgreSQL",
-        ServerFlavor::Cockroach => "CockroachDB",
     }
 }
 
