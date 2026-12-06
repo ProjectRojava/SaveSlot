@@ -110,6 +110,17 @@ impl ModelIndex {
         db.schemas.get(si)?.objects.get(oi)
     }
 
+    /// The schema name and object of `id`.
+    pub fn locate<'a>(
+        &self,
+        db: &'a DatabaseModel,
+        id: &ObjectId,
+    ) -> Option<(&'a str, &'a Object)> {
+        let (si, oi) = *self.by_id.get(id)?;
+        let schema = db.schemas.get(si)?;
+        Some((schema.name.as_str(), schema.objects.get(oi)?))
+    }
+
     /// Objects named `name` in `schema`, matched the way the engine matches unquoted names.
     pub fn find<'a>(
         &self,

@@ -6,14 +6,18 @@ mod actions;
 mod app_view;
 #[cfg(test)]
 mod auth_ui_tests;
+mod comment_dialog;
 mod connect;
 mod connection_form;
 mod connection_manager;
 mod data_tab;
 #[cfg(test)]
 mod data_ui_tests;
+mod deps_tab;
 #[cfg(test)]
 mod edit_ui_tests;
+#[cfg(test)]
+mod explorer_ui_tests;
 mod export;
 mod export_dialog;
 #[cfg(test)]
@@ -22,10 +26,13 @@ mod form_model;
 mod grid;
 mod help;
 mod i18n;
+mod info_tab;
 mod inspector;
+mod jobs_tab;
 mod keymap;
 mod logging;
 mod notify;
+mod palette;
 mod perf;
 mod profile_connections;
 mod query_tab;

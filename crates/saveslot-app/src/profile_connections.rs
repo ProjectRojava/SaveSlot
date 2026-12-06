@@ -65,10 +65,14 @@ pub struct ProfileConnections {
     pub models: HashMap<String, DbModelState>,
     /// The explorer shows system objects: models include the engine's own schemas.
     include_system_schemas: bool,
+    /// Per-schema introspection level chosen in the explorer, `(database, schema)` → level.
+    level_overrides: HashMap<(String, String), saveslot_model::Level>,
     pub lost: bool,
     pub reconnecting: bool,
     pub reconnect_error: Option<SharedString>,
     watch_task: Option<Task<()>>,
+    /// Periodic schema check (see `Connections::schema_refresh_minutes`).
+    refresh_task: Option<Task<()>>,
     reconnect_task: Option<Task<()>>,
     load_tasks: Vec<Task<()>>,
 }
@@ -106,14 +110,18 @@ impl ProfileConnections {
             cache: SchemaCache::default(),
             models: HashMap::new(),
             include_system_schemas: false,
+            level_overrides: HashMap::new(),
             lost: false,
             reconnecting: false,
             reconnect_error: None,
             watch_task: None,
+            refresh_task: None,
             reconnect_task: None,
             load_tasks: Vec::new(),
         };
+        this.load_level_overrides(cx);
         this.watch(cx);
+        this.start_refresh_timer(cx);
         this
     }
 

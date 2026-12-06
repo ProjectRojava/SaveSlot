@@ -80,6 +80,9 @@ pub struct Connections {
     pub statement_timeout_secs: u64,
     /// Warn when a console has had a transaction open and idle this many minutes; 0 = never.
     pub idle_transaction_warning_minutes: u64,
+    /// Re-check the schemas of open databases for outside changes this often (minutes); 0 = only
+    /// on connect, after your own DDL and on refresh.
+    pub schema_refresh_minutes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,6 +154,7 @@ impl Default for Connections {
             max_sessions: 8,
             statement_timeout_secs: 0,
             idle_transaction_warning_minutes: 5,
+            schema_refresh_minutes: 0,
         }
     }
 }
@@ -226,6 +230,8 @@ impl UserSettings {
             self.connections.statement_timeout_secs.min(86_400);
         self.connections.idle_transaction_warning_minutes =
             self.connections.idle_transaction_warning_minutes.min(1_440);
+        self.connections.schema_refresh_minutes =
+            self.connections.schema_refresh_minutes.min(1_440);
         self.history.max_entries = self.history.max_entries.clamp(100, 1_000_000);
         self.history.max_age_days = self.history.max_age_days.min(36_500);
         if !["error", "warn", "info", "debug", "trace"].contains(&self.advanced.log_level.as_str())

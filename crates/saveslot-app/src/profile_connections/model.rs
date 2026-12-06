@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gpui_kit::{AppContext as _, Context, Task};
+use gpui_kit::{AppContext as _, AsyncApp, Context, Task, WeakEntity};
 use saveslot_core::{CoreError, dialect_for};
-use saveslot_model::{DatabaseModel, ModelIndex};
+use saveslot_model::{DatabaseModel, JobAction, JobInfo, Level, ModelIndex, RelationStats};
 use saveslot_pg::{PipelineOptions, Progress};
 use saveslot_store::ModelStore;
 
@@ -54,6 +54,127 @@ impl ProfileConnections {
         index.get(model, id)?.source().map(str::to_owned)
     }
 
+    /// Sizes and the row estimate of a relation, read now (they change with every write, so they
+    /// are never cached). A part the engine cannot tell is `None`.
+    pub async fn relation_info(
+        this: &WeakEntity<Self>,
+        cx: &mut AsyncApp,
+        db: &str,
+        schema: &str,
+        name: &str,
+    ) -> Result<(RelationStats, Option<i64>), CoreError> {
+        let s = Self::session_for(this, cx, db).await?;
+        let stats = s.relation_stats(schema, name).await?;
+        let estimate = s.estimate_rows(schema, name).await.ok().flatten();
+        Ok((stats, estimate))
+    }
+
+    /// Run one statement on the metadata session of `db` (the explorer's own edits: comments,
+    /// job control). A statement error comes back as its text, with the SQLSTATE.
+    pub async fn run_statement(
+        this: &WeakEntity<Self>,
+        cx: &mut AsyncApp,
+        db: &str,
+        sql: &str,
+    ) -> Result<(), String> {
+        let s = Self::session_for(this, cx, db)
+            .await
+            .map_err(|e| crate::grid::error_text(&e))?;
+        match s
+            .execute(sql, saveslot_core::ExecOptions::default())
+            .await
+            .map_err(|e| crate::grid::error_text(&e))?
+            .outcome
+        {
+            saveslot_core::StatementOutcome::Error(e) => {
+                Err(format!("{} (SQLSTATE {})", e.message, e.sqlstate))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn overrides_key(&self) -> String {
+        format!("levels:{}", self.profile.id)
+    }
+
+    /// The saved per-schema levels of this profile (a JSON list in `saveslot.db`).
+    pub(super) fn load_level_overrides(&mut self, cx: &mut Context<Self>) {
+        let json = cx.global::<AppState>().db.kv_get(&self.overrides_key());
+        if let Some(list) =
+            json.and_then(|j| serde_json::from_str::<Vec<(String, String, Level)>>(&j).ok())
+        {
+            self.level_overrides = list.into_iter().map(|(d, s, l)| ((d, s), l)).collect();
+        }
+    }
+
+    fn overrides_for(&self, db: &str) -> std::collections::HashMap<String, Level> {
+        self.level_overrides
+            .iter()
+            .filter(|((d, _), _)| d == db)
+            .map(|((_, s), l)| (s.clone(), *l))
+            .collect()
+    }
+
+    pub fn schema_level(&self, db: &str, schema: &str) -> Option<Level> {
+        self.level_overrides
+            .get(&(db.to_owned(), schema.to_owned()))
+            .copied()
+    }
+
+    /// Read `schema` at `level` from now on (`None` returns to the default by object count), and
+    /// read it again if the stored model is not deep enough.
+    pub fn set_schema_level(
+        &mut self,
+        db: &str,
+        schema: &str,
+        level: Option<Level>,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (db.to_owned(), schema.to_owned());
+        match level {
+            Some(l) => self.level_overrides.insert(key, l),
+            None => self.level_overrides.remove(&key),
+        };
+        let mut list: Vec<(&String, &String, Level)> = self
+            .level_overrides
+            .iter()
+            .map(|((d, s), l)| (d, s, *l))
+            .collect();
+        list.sort();
+        if let Ok(json) = serde_json::to_string(&list)
+            && let Err(e) = cx
+                .global::<AppState>()
+                .db
+                .kv_set(&self.overrides_key(), &json)
+        {
+            tracing::warn!("schema levels could not be saved: {e}");
+        }
+        self.load_model(db, true, cx);
+    }
+
+    /// The server's jobs, read now.
+    pub async fn list_jobs(
+        this: &WeakEntity<Self>,
+        cx: &mut AsyncApp,
+        db: &str,
+    ) -> Result<Vec<JobInfo>, CoreError> {
+        Self::session_for(this, cx, db).await?.list_jobs().await
+    }
+
+    /// Pause, resume or cancel a job.
+    pub async fn control_job(
+        this: &WeakEntity<Self>,
+        cx: &mut AsyncApp,
+        db: &str,
+        id: &str,
+        action: JobAction,
+    ) -> Result<(), CoreError> {
+        Self::session_for(this, cx, db)
+            .await?
+            .control_job(id, action)
+            .await
+    }
+
     /// Include (or drop) the engine's own schemas in every model; loaded models are refreshed, and
     /// only the schemas that are new to them are read.
     pub fn set_include_system_schemas(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -65,6 +186,42 @@ impl ProfileConnections {
         for db in loaded {
             self.load_model(&db, true, cx);
         }
+    }
+
+    /// Every minute, count towards the user's interval and re-check the loaded models when it is
+    /// up. Only schemas whose fingerprint changed are read again, so a check is cheap.
+    pub(super) fn start_refresh_timer(&mut self, cx: &mut Context<Self>) {
+        self.refresh_task = Some(cx.spawn(async move |this, cx| {
+            let mut waited = 0u64;
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(60))
+                    .await;
+                let alive = this.update(cx, |t, cx| {
+                    let minutes = cx
+                        .global::<AppState>()
+                        .settings
+                        .user
+                        .connections
+                        .schema_refresh_minutes;
+                    waited += 1;
+                    if minutes == 0 {
+                        waited = 0;
+                    } else if waited >= minutes {
+                        waited = 0;
+                        if !t.lost && !t.reconnecting {
+                            let loaded: Vec<String> = t.models.keys().cloned().collect();
+                            for db in loaded {
+                                t.load_model(&db, true, cx);
+                            }
+                        }
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        }));
     }
 
     /// Stop every running introspection (the connection is going away).
@@ -99,6 +256,7 @@ impl ProfileConnections {
         let options = PipelineOptions {
             visibility: self.profile.visibility.clone(),
             include_system_schemas: self.include_system_schemas,
+            level_overrides: self.overrides_for(&db_name),
             ..PipelineOptions::default()
         };
         let store = ModelStore::new(cx.global::<AppState>().db.clone());

@@ -564,6 +564,7 @@ fn postgres_default_database_expands_to_schema_contents(cx: &mut TestAppContext)
     let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
+    c.sidebar.update(cx, |s, cx| s.set_all_databases(true, cx));
     wait_for(cx, "tables listed", |cx| {
         has_label(&rows(cx, &c), "types_demo")
     });
@@ -606,6 +607,7 @@ fn cockroach_hides_internal_schemas_and_system_database(cx: &mut TestAppContext)
     let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_CRDB_URL") else {
         return;
     };
+    c.sidebar.update(cx, |s, cx| s.set_all_databases(true, cx));
     wait_for(cx, "tables listed", |cx| {
         has_label(&rows(cx, &c), "types_demo")
     });
@@ -630,6 +632,11 @@ fn expanding_a_second_database_opens_a_second_session(cx: &mut TestAppContext) {
     let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
+    assert!(
+        !has_label(&rows(cx, &c), "saveslot_two"),
+        "other databases are opt-in"
+    );
+    c.sidebar.update(cx, |s, cx| s.set_all_databases(true, cx));
     wait_for(cx, "database list", |cx| {
         has_label(&rows(cx, &c), "saveslot_two")
     });
@@ -854,6 +861,7 @@ fn a_failed_refresh_keeps_the_old_model_and_other_databases_still_work(cx: &mut 
     let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
+    c.sidebar.update(cx, |s, cx| s.set_all_databases(true, cx));
     wait_for(cx, "database list and model", |cx| {
         has_label(&rows(cx, &c), "saveslot_two") && has_label(&rows(cx, &c), "types_demo")
     });

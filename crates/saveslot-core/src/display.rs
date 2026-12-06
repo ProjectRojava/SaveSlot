@@ -136,6 +136,34 @@ pub fn format_bytes(n: usize) -> String {
     }
 }
 
+/// A size of a relation or index: bytes up to terabytes (`format_bytes` stops at megabytes, which
+/// is enough for cell previews but not for tables).
+pub fn format_size(n: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = n as f64;
+    let mut u = 0;
+    while v >= 1024.0 && u < UNITS.len() - 1 {
+        v /= 1024.0;
+        u += 1;
+    }
+    if u == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.1} {}", UNITS[u])
+    }
+}
+
+/// "just now", "5 minutes ago", "2 days ago" for an age in seconds.
+pub fn format_age(secs: u64) -> String {
+    let (n, unit) = match secs {
+        0..=59 => return "just now".to_owned(),
+        60..=3599 => (secs / 60, "minute"),
+        3600..=86_399 => (secs / 3600, "hour"),
+        _ => (secs / 86_400, "day"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+}
+
 /// Collapse whitespace outside string literals, leaving every token (numbers!) untouched.
 pub fn json_compact(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -289,6 +317,18 @@ pub fn hex_dump(hex: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sizes_and_ages_read_naturally() {
+        use super::{format_age, format_size};
+        assert_eq!(format_size(512), "512 B");
+        assert_eq!(format_size(1536), "1.5 KB");
+        assert_eq!(format_size(3 * 1024 * 1024 * 1024), "3.0 GB");
+        assert_eq!(format_age(5), "just now");
+        assert_eq!(format_age(60), "1 minute ago");
+        assert_eq!(format_age(7200), "2 hours ago");
+        assert_eq!(format_age(86_400 * 3), "3 days ago");
+    }
+
     use super::*;
 
     fn t(s: &str) -> Cell {

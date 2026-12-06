@@ -15,19 +15,26 @@ use std::time::Duration;
 
 use gpui_kit::{
     AnyView, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
+    InteractiveElement as _, IntoElement, ModifiersChangedEvent, MouseButton, ParentElement as _,
+    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
-use saveslot_core::{Capabilities, RelationRef};
+use saveslot_core::{Capabilities, History, RelationRef};
+use saveslot_model::{ObjectId, relation_kind_of};
 use saveslot_store::DraftStore;
 
 use crate::actions::*;
 use crate::connect::tls_label;
+use crate::deps_tab::DepsTab;
 use crate::export::{ExportEvent, ExportStatus, ExportTasks, human_bytes};
+use crate::jobs_tab::JobsTab;
 use crate::keymap::CTX_WORKSPACE;
 use crate::notify::{Notice, Severity, notify};
+use crate::palette::{
+    PaletteEvent, PaletteTab, SearchPalette, Target, close_palette, open_palette,
+};
 use crate::profile_connections::ProfileConnections;
 use crate::query_tab::{QueryEvent, QueryTab};
+use crate::settings_view::open_settings_for;
 use crate::sidebar::{ObjectRef, SchemaSidebar, SidebarEvent};
 use crate::source_tab::{SourceTab, SourceTabEvent, fetch_source};
 use crate::state::AppState;
@@ -46,6 +53,8 @@ pub enum TabView {
     Table(Box<RelationRef>, Entity<TableTab>),
     Query(Entity<QueryTab>),
     Source(Entity<SourceTab>),
+    Deps(Entity<DepsTab>),
+    Jobs(Entity<JobsTab>),
 }
 
 /// A tab as the Services window sees it.
@@ -70,21 +79,21 @@ impl WorkspaceTab {
     pub fn object(&self) -> Option<&RelationRef> {
         match &self.view {
             TabView::Table(o, _) => Some(o),
-            TabView::Query(_) | TabView::Source(_) => None,
+            TabView::Query(_) | TabView::Source(_) | TabView::Deps(_) | TabView::Jobs(_) => None,
         }
     }
 
     pub fn table_view(&self) -> Option<&Entity<TableTab>> {
         match &self.view {
             TabView::Table(_, v) => Some(v),
-            TabView::Query(_) | TabView::Source(_) => None,
+            TabView::Query(_) | TabView::Source(_) | TabView::Deps(_) | TabView::Jobs(_) => None,
         }
     }
 
     pub fn query_view(&self) -> Option<&Entity<QueryTab>> {
         match &self.view {
             TabView::Query(v) => Some(v),
-            TabView::Table(..) | TabView::Source(_) => None,
+            TabView::Table(..) | TabView::Source(_) | TabView::Deps(_) | TabView::Jobs(_) => None,
         }
     }
 }
@@ -110,6 +119,11 @@ pub struct Workspace {
     pub restored_consoles: usize,
     /// The window title last set (avoids touching the platform every frame).
     last_title: String,
+    /// Tabs in the order they were visited (Back / Forward).
+    nav: History<u64>,
+    /// Objects chosen in the palette or opened from the explorer, newest first.
+    recent: Vec<ObjectId>,
+    last_shift: Option<std::time::Instant>,
     _subs: Vec<Subscription>,
 }
 
@@ -153,8 +167,25 @@ impl Workspace {
                     );
                     crate::export_dialog::open_export_dialog(req, window, cx);
                 }
-                SidebarEvent::ShowSource(o) => this.open_source(o.clone(), window, cx),
+                SidebarEvent::ShowSource(o) => {
+                    this.remember_object(&o.id);
+                    this.open_source(o.clone(), window, cx)
+                }
                 SidebarEvent::CopyDdl(o) => this.copy_ddl(o.clone(), window, cx),
+                SidebarEvent::ShowDependencies(o) => this.open_dependencies(o.clone(), cx),
+                SidebarEvent::EditComment {
+                    object,
+                    column,
+                    current,
+                } => crate::comment_dialog::open_comment_dialog(
+                    this.conns.clone(),
+                    object.clone(),
+                    column.clone(),
+                    current.clone(),
+                    window,
+                    cx,
+                ),
+                SidebarEvent::OpenJobs { database } => this.open_jobs(database.clone(), cx),
             },
         ));
         let tasks = ExportTasks::global(cx);
@@ -230,12 +261,137 @@ impl Workspace {
             draft_task: None,
             restored_consoles: 0,
             last_title: String::new(),
+            nav: History::default(),
+            recent: Vec::new(),
+            last_shift: None,
             _subs: subs,
         };
         this.sync_database_list(window, cx);
         this.restore_consoles(window, cx);
         this.start_draft_saver(cx);
         this
+    }
+
+    /// Show tab `ix` and remember it for Back / Forward.
+    fn set_active(&mut self, ix: usize) {
+        self.active = Some(ix);
+        if let Some(t) = self.tabs.get(ix) {
+            self.nav.visit(t.id);
+        }
+    }
+
+    fn navigate(&mut self, back: bool, cx: &mut Context<Self>) {
+        let open: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
+        let usable = |id: &u64| open.contains(id);
+        let target = if back {
+            self.nav.back(usable)
+        } else {
+            self.nav.forward(usable)
+        };
+        if let Some(ix) = target.and_then(|id| self.tabs.iter().position(|t| t.id == id)) {
+            self.active = Some(ix);
+            cx.notify();
+        }
+    }
+
+    /// Two presses of Shift within 400 ms open Search Everywhere.
+    fn shift_pressed(
+        &mut self,
+        ev: &ModifiersChangedEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let m = ev.modifiers;
+        let only_shift = m.shift && !m.control && !m.alt && !m.platform && !m.function;
+        if !only_shift {
+            if m.modified() {
+                self.last_shift = None;
+            }
+            return;
+        }
+        let now = std::time::Instant::now();
+        match self.last_shift.take() {
+            Some(t) if now.duration_since(t) < std::time::Duration::from_millis(400) => {
+                self.open_search(PaletteTab::All, window, cx);
+            }
+            _ => self.last_shift = Some(now),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn navigate_for_test(&mut self, back: bool, cx: &mut Context<Self>) {
+        self.navigate(back, cx)
+    }
+
+    fn remember_object(&mut self, id: &ObjectId) {
+        self.recent.retain(|r| r != id);
+        self.recent.insert(0, id.clone());
+        self.recent.truncate(30);
+    }
+
+    pub(crate) fn open_search(
+        &mut self,
+        tab: PaletteTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SearchPalette> {
+        let favorites = self.sidebar.read(cx).favorites.clone();
+        let palette = open_palette(&self.conns, tab, favorites, self.recent.clone(), window, cx);
+        self._subs.push(cx.subscribe_in(
+            &palette,
+            window,
+            |this, _, PaletteEvent::Choose(t): &PaletteEvent, window, cx| {
+                this.choose_target(t.clone(), window, cx)
+            },
+        ));
+        palette
+    }
+
+    fn choose_target(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        close_palette(window, cx);
+        match target {
+            Target::Object(o) => self.go_to_object(&o, None, window, cx),
+            Target::Source { object, line } => self.go_to_object(&object, Some(line), window, cx),
+            Target::Action(name) => {
+                if let Ok(action) = cx.build_action(&format!("saveslot::{name}"), None) {
+                    window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
+                }
+            }
+            Target::Setting(label) => open_settings_for(label, window, cx),
+        }
+    }
+
+    /// Open `o` (a relation's data, another object's source) and show it in the explorer. With a
+    /// `line`, open the source at that line.
+    pub fn go_to_object(
+        &mut self,
+        o: &ObjectRef,
+        line: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.remember_object(&o.id);
+        self.sidebar.update(cx, |s, cx| s.reveal_object(o, cx));
+        match (line, relation_kind_of(o.kind)) {
+            (None, Some(kind)) => {
+                let target = RelationRef {
+                    database: o.database.clone(),
+                    schema: o.schema.clone(),
+                    name: o.name.clone(),
+                    kind,
+                };
+                self.open_relation(target, SubView::Data, window, cx)
+            }
+            _ => {
+                self.open_source(o.clone(), window, cx);
+                if let Some(line) = line
+                    && let Some(TabView::Source(v)) =
+                        self.active.and_then(|a| self.tabs.get(a)).map(|t| &t.view)
+                {
+                    v.update(cx, |v, cx| v.go_to_line(line, cx));
+                }
+            }
+        }
     }
 
     fn profile_key(&self, cx: &gpui_kit::App) -> String {
@@ -268,7 +424,7 @@ impl Workspace {
             self.restored_consoles += 1;
         }
         // Start on the first restored console, not the last one opened.
-        self.active = Some(0);
+        self.set_active(0);
         cx.notify();
     }
 
@@ -366,7 +522,7 @@ impl Workspace {
                     cx.notify();
                 });
             }
-            self.active = Some(ix);
+            self.set_active(ix);
         } else {
             let id = self.next_tab_id;
             self.next_tab_id += 1;
@@ -391,7 +547,7 @@ impl Workspace {
                 dirty: false,
                 draft_slot: None,
             });
-            self.active = Some(self.tabs.len() - 1);
+            self.set_active(self.tabs.len() - 1);
         }
         cx.notify();
     }
@@ -402,7 +558,7 @@ impl Workspace {
         if let Some(ix) = self.tabs.iter().position(|t| {
             t.title == title && matches!(&t.view, TabView::Source(v) if v.read(cx).is_for(&object))
         }) {
-            self.active = Some(ix);
+            self.set_active(ix);
             cx.notify();
             return;
         }
@@ -426,8 +582,59 @@ impl Workspace {
             dirty: false,
             draft_slot: None,
         });
-        self.active = Some(self.tabs.len() - 1);
+        self.set_active(self.tabs.len() - 1);
         cx.notify();
+    }
+
+    fn push_tab(&mut self, title: String, view: TabView, cx: &mut Context<Self>) {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self.tabs.push(WorkspaceTab {
+            id,
+            title,
+            view,
+            dirty: false,
+            draft_slot: None,
+        });
+        self.set_active(self.tabs.len() - 1);
+        cx.notify();
+    }
+
+    /// Open (or focus) the dependencies view of a model object.
+    fn open_dependencies(&mut self, object: ObjectRef, cx: &mut Context<Self>) {
+        let existing = self
+            .tabs
+            .iter()
+            .position(|t| matches!(&t.view, TabView::Deps(v) if v.read(cx).is_for(&object)));
+        if let Some(ix) = existing {
+            self.set_active(ix);
+            cx.notify();
+            return;
+        }
+        let title = format!("{} (dependencies)", object.name);
+        let conns = self.conns.clone();
+        let view = cx.new(|cx| DepsTab::new(conns, object, cx));
+        self.push_tab(title, TabView::Deps(view), cx);
+    }
+
+    /// Open (or focus) the job list of a database.
+    fn open_jobs(&mut self, database: String, cx: &mut Context<Self>) {
+        let existing = self
+            .tabs
+            .iter()
+            .position(|t| matches!(&t.view, TabView::Jobs(v) if v.read(cx).database() == database));
+        if let Some(ix) = existing {
+            self.set_active(ix);
+            if let TabView::Jobs(v) = &self.tabs[ix].view {
+                v.update(cx, |j, cx| j.refresh(cx));
+            }
+            cx.notify();
+            return;
+        }
+        let conns = self.conns.clone();
+        let db = database.clone();
+        let view = cx.new(|cx| JobsTab::new(conns, db, cx));
+        self.push_tab(format!("Jobs ({database})"), TabView::Jobs(view), cx);
     }
 
     /// Copy an object's DDL to the clipboard, saying so (or why not).
@@ -467,7 +674,7 @@ impl Workspace {
     fn active_console(&self) -> Option<Entity<QueryTab>> {
         match &self.tabs.get(self.active?)?.view {
             TabView::Query(q) => Some(q.clone()),
-            TabView::Table(..) | TabView::Source(_) => None,
+            TabView::Table(..) | TabView::Source(_) | TabView::Deps(_) | TabView::Jobs(_) => None,
         }
     }
 
@@ -540,7 +747,7 @@ impl Workspace {
             dirty: false,
             draft_slot,
         });
-        self.active = Some(self.tabs.len() - 1);
+        self.set_active(self.tabs.len() - 1);
         cx.notify();
     }
 
@@ -632,6 +839,8 @@ impl Workspace {
             return;
         }
         let closed = self.tabs.remove(ix);
+        let open: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
+        self.nav.retain(|id| open.contains(id));
         // Closing a console on purpose discards its draft; quitting or crashing keeps it.
         if let Some(slot) = closed.draft_slot {
             let _ = self.drafts.delete(&self.profile_key(cx), slot);
@@ -664,13 +873,13 @@ impl Workspace {
             return;
         }
         self.tabs.swap(a, to as usize);
-        self.active = Some(to as usize);
+        self.set_active(to as usize);
         cx.notify();
     }
 
     pub fn select_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
         if ix < self.tabs.len() {
-            self.active = Some(ix);
+            self.set_active(ix);
             cx.notify();
         }
     }
@@ -864,6 +1073,8 @@ impl Render for Workspace {
                 TabView::Table(_, v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Query(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Source(v) => AnyView::from(v.clone()).into_any_element(),
+                TabView::Deps(v) => AnyView::from(v.clone()).into_any_element(),
+                TabView::Jobs(v) => AnyView::from(v.clone()).into_any_element(),
             },
             None => div()
                 .p_6()
@@ -977,6 +1188,23 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &MoveTabLeft, _, cx| this.move_active_tab(-1, cx)))
             .on_action(cx.listener(|this, _: &MoveTabRight, _, cx| this.move_active_tab(1, cx)))
+            .on_action(cx.listener(|this, _: &GoToObject, window, cx| {
+                this.open_search(PaletteTab::Objects, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FindAction, window, cx| {
+                this.open_search(PaletteTab::Actions, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SearchEverywhere, window, cx| {
+                this.open_search(PaletteTab::All, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SearchSources, window, cx| {
+                this.open_search(PaletteTab::Sources, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NavigateBack, _, cx| this.navigate(true, cx)))
+            .on_action(cx.listener(|this, _: &NavigateForward, _, cx| this.navigate(false, cx)))
+            .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, window, cx| {
+                this.shift_pressed(ev, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &FocusSidebarFilter, window, cx| {
                 this.sidebar.update(cx, |s, cx| s.focus_filter(window, cx));
             }))

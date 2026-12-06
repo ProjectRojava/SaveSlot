@@ -9,10 +9,22 @@ SaveSlot reads a database's structure once and keeps a copy on disk. When you re
 - **Navigate:** arrow keys move and expand/collapse, Enter opens the selected table or view.
 - **Open:** a table opens in a tab with **Data** and **Structure** views. Right-click for *SELECT \* in new query tab*, *Export*, *Copy name*, *Copy qualified name*, *View source* and *Copy DDL*.
 - **View source / Copy DDL:** *View source* opens a read-only tab with the object's definition: the `CREATE` statement of a table, the body of a view, routine or trigger. The tab can copy the text or open it in a new query tab. *Copy DDL* puts the same text on the clipboard.
+- **Quick documentation:** Ctrl+Q shows a panel for the selected object: columns, keys, partitioning, comment, owner, and for relations the row estimate and size. Press Ctrl+Q again or the close button to hide it.
+- **Info tab:** a table's Info tab shows its owner, comment, when SaveSlot last read its structure, the row estimate and its sizes (table, indexes, total; on CockroachDB also the number of ranges). Sizes are read from the server each time the tab opens.
+- **Dependencies:** *Dependencies* opens a tab with what the object depends on and what uses it, followed up to six levels deep, as lists or as a layered graph. Cycles are marked, not repeated.
+- **Edit comment…:** shows the comment, the exact `COMMENT ON …` statement and a Run button. Nothing runs before Run; production connections also need the confirmation box. Not available on read-only connections or on engines without comments (SQLite).
+- **Read at level:** a schema's context menu sets how much SaveSlot reads of it: names only, structure, or structure and sources. Large schemas default to names only. A lower level does not discard what is already stored.
 - **Favorites:** *Add to or remove from favorites* pins an object to a Favorites group at the top of its database. Favorites are remembered per connection.
 - **Badges:** a lock on a table means rows cannot be edited (no primary key or non-null unique constraint, or it is a view). See [Editing data](editing-data.md).
+- **Show all databases:** by default only the database you are in is listed (PostgreSQL and CockroachDB). The database button beside the filter lists every database of the server; opening one starts its own session. The choice is remembered per connection.
 - **View options** (buttons beside the filter): show system objects (system schemas, system databases and objects that belong to extensions), show empty groups, and sort by kind instead of by name.
-- **Databases:** other databases of the server are listed under the one you are in; expanding one opens its own session. System databases sit in a collapsed *System* folder.
+- **System databases** sit in a collapsed *System* folder once all databases are shown.
+- **Find anything:** Ctrl/Cmd+N goes to an object, Ctrl/Cmd+K searches everywhere; see [Search and navigation](search-and-navigation.md).
+- **Column comments:** *Edit comment…* is also on a column row and runs `COMMENT ON COLUMN …`.
 - **Tabs:** Ctrl/Cmd+W closes a tab; Ctrl/Cmd+Shift+PageUp/PageDown moves it. Ctrl/Cmd+Shift+W disconnects, Ctrl/Cmd+R reconnects.
 
 Partition levels are listed under their parent table on PostgreSQL. CockroachDB has no partition-inheritance metadata, so none are shown there.
+
+## CockroachDB
+- **Jobs:** the *Jobs* node under *Database objects* opens the server's job list (type, status, progress, description). Pause, resume and cancel ask for confirmation first. The list is read when the tab opens and on Refresh.
+- **Regions and changefeeds** are listed under *Database objects*; a changefeed is also a job and can be paused or cancelled from the Jobs tab.

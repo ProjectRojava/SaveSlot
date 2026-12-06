@@ -478,6 +478,8 @@ mod explorer {
             hide_empty_groups: true,
             sort: SortBy::Name,
             favorites: &fav,
+            all_databases: true,
+            jobs: false,
         };
         tweak(&mut o);
         build_explorer(db, &ix, d, &o)
@@ -487,6 +489,48 @@ mod explorer {
         rows.iter()
             .map(|r| format!("{}{}", "  ".repeat(r.depth), r.label))
             .collect()
+    }
+
+    #[test]
+    fn regions_changefeeds_and_jobs_are_database_level_nodes_the_filter_can_select() {
+        let mut db = model();
+        db.shared = ["us-east1", "eu-west1"]
+            .iter()
+            .map(|r| {
+                Object::named(
+                    ObjectId::path(["region", r]),
+                    r,
+                    ObjectKind::Region,
+                    Level::Structure,
+                )
+            })
+            .chain([Object::named(
+                ObjectId::path(["changefeed", "7"]),
+                "orders feed",
+                ObjectKind::Changefeed,
+                Level::Structure,
+            )])
+            .collect();
+        let all = rows(&db, &["db:app", "db:app/shared"], "", |o| o.jobs = true);
+        let l = labels(&all);
+        let at = l.iter().position(|x| x == "  Database objects").unwrap();
+        assert_eq!(
+            &l[at..],
+            [
+                "  Database objects",
+                "    Jobs",
+                "    eu-west1",
+                "    us-east1",
+                "    orders feed"
+            ]
+        );
+        let regions = rows(&db, &["db:app"], "kind:region", |o| o.jobs = true);
+        let l = labels(&regions);
+        assert!(l.contains(&"    us-east1".to_owned()), "{l:?}");
+        assert!(
+            !l.iter()
+                .any(|x| x.trim() == "orders feed" || x.trim() == "Jobs")
+        );
     }
 
     #[test]
@@ -660,6 +704,8 @@ mod explorer {
                 hide_empty_groups: true,
                 sort: SortBy::Name,
                 favorites: &fav,
+                all_databases: true,
+                jobs: false,
             },
         );
         let l = labels(&r);
@@ -695,6 +741,8 @@ mod explorer {
             hide_empty_groups: true,
             sort: SortBy::Name,
             favorites: &fav,
+            all_databases: true,
+            jobs: false,
         };
         let dbs = saveslot_core::Load::loaded(vec![
             db_info("app", false),
@@ -758,5 +806,293 @@ mod explorer {
         assert!(!lock("orders"), "a primary key makes rows editable");
         assert!(lock("event"), "no key");
         assert!(lock("big_orders"), "a view");
+    }
+}
+
+mod docs {
+    use saveslot_core::EngineKind;
+    use saveslot_core::dialect_for;
+
+    use crate::*;
+
+    fn model() -> (DatabaseModel, ModelIndex) {
+        let mut db = DatabaseModel {
+            name: "d".into(),
+            schemas: vec![],
+            shared: vec![],
+        };
+        let mut s = SchemaModel::new("public", Level::Structure);
+        let ids: Vec<ObjectId> = (1..=3)
+            .map(|i| ObjectId::Oid {
+                class: 1259,
+                oid: i,
+            })
+            .collect();
+        for (id, (n, k)) in ids.iter().zip([
+            ("base", ObjectKind::Table),
+            ("v1", ObjectKind::View),
+            ("v2", ObjectKind::View),
+        ]) {
+            s.objects
+                .push(Object::named(id.clone(), n, k, Level::Structure));
+        }
+        let dep = |a: usize, b: usize| Dependency {
+            from: ids[a].clone(),
+            to: ids[b].clone(),
+            kind: DependencyKind::Normal,
+        };
+        s.dependencies = vec![dep(1, 0), dep(2, 1), dep(0, 2)];
+        db.schemas.push(s);
+        let ix = ModelIndex::build(&db, dialect_for(EngineKind::Postgres));
+        (db, ix)
+    }
+
+    #[test]
+    fn dependency_trees_walk_both_directions_and_stop_at_cycles() {
+        let (db, ix) = model();
+        let base = ObjectId::Oid {
+            class: 1259,
+            oid: 1,
+        };
+        let used = dependency_rows(&db, &ix, &base, DepDirection::UsedBy, 10);
+        let labels: Vec<(usize, &str, bool)> = used
+            .iter()
+            .map(|r| (r.depth, r.label.as_str(), r.cycle))
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                (0, "public.v1", false),
+                (1, "public.v2", false),
+                (2, "public.base", true)
+            ]
+        );
+        let deps = dependency_rows(&db, &ix, &base, DepDirection::DependsOn, 1);
+        assert_eq!(deps.len(), 1, "depth limit");
+    }
+
+    #[test]
+    fn comment_statements_quote_names_and_remove_with_null() {
+        let (db, ix) = model();
+        let d = dialect_for(EngineKind::Postgres);
+        let (schema, t) = ix
+            .locate(
+                &db,
+                &ObjectId::Oid {
+                    class: 1259,
+                    oid: 1,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            comment_on_sql(d, schema, t, None, "it's").unwrap().unwrap(),
+            "COMMENT ON TABLE \"public\".\"base\" IS 'it''s'"
+        );
+        assert_eq!(
+            comment_on_sql(d, schema, t, Some("a\"b"), "")
+                .unwrap()
+                .unwrap(),
+            "COMMENT ON COLUMN \"public\".\"base\".\"a\"\"b\" IS NULL"
+        );
+        let (s2, f) = (
+            "public",
+            Object::named(
+                ObjectId::path(["x"]),
+                "f",
+                ObjectKind::Trigger,
+                Level::Names,
+            ),
+        );
+        assert_eq!(comment_on_sql(d, s2, &f, None, "c").unwrap(), None);
+    }
+
+    #[test]
+    fn quick_docs_name_the_object_and_its_keys() {
+        let (db, ix) = model();
+        let q = quick_doc(
+            &db,
+            &ix,
+            &ObjectId::Oid {
+                class: 1259,
+                oid: 2,
+            },
+        )
+        .unwrap();
+        assert_eq!(q.title, "public.v1");
+        assert_eq!(q.subtitle, "view");
+    }
+}
+
+mod search {
+    use std::collections::HashSet;
+
+    use crate::synthetic::{Shape, large_model};
+    use crate::*;
+
+    fn names(ix: &SearchIndex, hits: &[Hit]) -> Vec<String> {
+        hits.iter()
+            .map(|h| ix.entries()[h.entry].name.clone())
+            .collect()
+    }
+
+    fn index_of(names: &[(&str, ObjectKind, Option<&str>)]) -> SearchIndex {
+        let mut s = SchemaModel::new("public", Level::Sources);
+        for (i, (n, k, src)) in names.iter().enumerate() {
+            let mut o = Object::named(
+                ObjectId::Oid {
+                    class: 1259,
+                    oid: i as u32,
+                },
+                n,
+                *k,
+                Level::Sources,
+            );
+            if let Some(t) = src {
+                o.body = Body::View(ViewBody {
+                    definition: Some((*t).to_owned()),
+                    ..ViewBody::default()
+                });
+            }
+            s.objects.push(o);
+        }
+        let db = DatabaseModel {
+            name: "d".into(),
+            schemas: vec![s],
+            shared: vec![],
+        };
+        SearchIndex::build([&db])
+    }
+
+    #[test]
+    fn underscore_and_camel_hump_queries_find_the_object() {
+        for (name, query) in [
+            ("order_items", "ord_it"),
+            ("order_items", "oi"),
+            ("OrderItemLine", "oil"),
+            ("OrderItemLine", "OrIt"),
+            ("order_items", "ordit"),
+            ("order_items", "ORDER_ITEMS"),
+        ] {
+            assert!(fuzzy_match(name, query).is_some(), "{query} vs {name}");
+        }
+        assert!(fuzzy_match("order_items", "xyz").is_none());
+        assert!(fuzzy_match("ab", "abc").is_none());
+    }
+
+    #[test]
+    fn exact_beats_prefix_beats_segments_beats_fuzzy() {
+        let ix = index_of(&[
+            ("xx_orders_yy", ObjectKind::Table, None),
+            ("o_r_d_e_r_s", ObjectKind::Table, None),
+            ("orders_archive", ObjectKind::Table, None),
+            ("orders", ObjectKind::Table, None),
+            ("ord_ers_zz", ObjectKind::Table, None),
+        ]);
+        let hits = ix.search("orders", Boosts::default(), 10);
+        let got = names(&ix, &hits);
+        assert_eq!(&got[..3], ["orders", "orders_archive", "xx_orders_yy"]);
+        assert!(got.contains(&"o_r_d_e_r_s".to_owned()));
+    }
+
+    #[test]
+    fn highlights_are_valid_byte_ranges_for_multibyte_names() {
+        let (_, hl) = fuzzy_match("straße_größe", "gr").unwrap();
+        let name = "straße_größe";
+        for r in hl {
+            assert!(name.is_char_boundary(r.start) && name.is_char_boundary(r.end));
+        }
+    }
+
+    #[test]
+    fn favorites_and_recents_lift_an_object_within_its_tier() {
+        let ix = index_of(&[
+            ("order_a", ObjectKind::Table, None),
+            ("order_b", ObjectKind::Table, None),
+        ]);
+        let b = ObjectId::Oid {
+            class: 1259,
+            oid: 1,
+        };
+        let fav: HashSet<ObjectId> = [b.clone()].into();
+        let hits = ix.search(
+            "order",
+            Boosts {
+                favorites: Some(&fav),
+                recent: &[],
+            },
+            10,
+        );
+        assert_eq!(names(&ix, &hits)[0], "order_b");
+        let recent = [ObjectId::Oid {
+            class: 1259,
+            oid: 0,
+        }];
+        let hits = ix.search(
+            "order",
+            Boosts {
+                favorites: None,
+                recent: &recent,
+            },
+            10,
+        );
+        assert_eq!(names(&ix, &hits)[0], "order_a");
+    }
+
+    #[test]
+    fn kind_and_schema_qualifiers_narrow_the_search() {
+        let ix = index_of(&[
+            ("orders", ObjectKind::Table, None),
+            ("orders_v", ObjectKind::View, Some("select 1")),
+        ]);
+        let hits = ix.search("kind:view orders", Boosts::default(), 10);
+        assert_eq!(names(&ix, &hits), ["orders_v"]);
+        let hits = ix.search("pub.ord", Boosts::default(), 10);
+        assert_eq!(hits.len(), 2);
+        assert!(ix.search("nope.ord", Boosts::default(), 10).is_empty());
+    }
+
+    #[test]
+    fn source_search_reports_the_line_and_the_match() {
+        let ix = index_of(&[
+            (
+                "v1",
+                ObjectKind::View,
+                Some("select a,\n  Total_Amount\nfrom t"),
+            ),
+            ("v2", ObjectKind::View, Some("select 1")),
+            ("t", ObjectKind::Table, None),
+        ]);
+        assert_eq!(ix.searchable_sources(), 2);
+        let hits = ix.search_sources("total_amount", 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!((hits[0].line, hits[0].range.clone()), (2, 2..14));
+        assert_eq!(&hits[0].text[hits[0].range.clone()], "Total_Amount");
+        assert!(ix.search_sources("", 10).is_empty());
+    }
+
+    #[test]
+    fn searching_the_large_model_stays_interactive() {
+        let db = large_model(Shape::LARGE);
+        let t = std::time::Instant::now();
+        let ix = SearchIndex::build([&db]);
+        let built = t.elapsed();
+        let t = std::time::Instant::now();
+        let hits = ix.search("t_05_0", Boosts::default(), 50);
+        let objects = t.elapsed();
+        let t = std::time::Instant::now();
+        let _ = ix.search_sources("select", 50);
+        let sources = t.elapsed();
+        let t = std::time::Instant::now();
+        let _ = ix.search_sources("zzz_not_there", 50);
+        let miss = t.elapsed();
+        eprintln!(
+            "{} entries: build {built:?}, object search {objects:?}, source hit {sources:?}, source miss {miss:?}",
+            ix.len()
+        );
+        assert!(!hits.is_empty());
+        let budget = if cfg!(debug_assertions) { 1500 } else { 150 };
+        for d in [objects, miss] {
+            assert!(d.as_millis() < budget, "{d:?}");
+        }
     }
 }

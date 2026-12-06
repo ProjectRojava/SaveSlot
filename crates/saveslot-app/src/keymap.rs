@@ -15,6 +15,17 @@ pub const CTX_CELL_EDIT: &str = "CellEdit";
 pub const CTX_DATA_FILTER: &str = "DataFilter";
 pub const CTX_SIDEBAR: &str = "Sidebar";
 pub const CTX_CONNECTION_MANAGER: &str = "ConnectionManager";
+pub const CTX_PALETTE: &str = "SearchPalette";
+
+/// Back / forward: Ctrl+Alt+arrows, Cmd+[ and Cmd+] on macOS.
+#[cfg(target_os = "macos")]
+const BACK_KEYS: &str = "cmd-[";
+#[cfg(not(target_os = "macos"))]
+const BACK_KEYS: &str = "ctrl-alt-left";
+#[cfg(target_os = "macos")]
+const FORWARD_KEYS: &str = "cmd-]";
+#[cfg(not(target_os = "macos"))]
+const FORWARD_KEYS: &str = "ctrl-alt-right";
 
 /// Platform modifier: `cmd` on macOS, `ctrl` elsewhere.
 #[cfg(target_os = "macos")]
@@ -134,6 +145,42 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
         "Move tab right",
     ),
     b(m!("t"), "NewQueryTab", Some(CTX_WORKSPACE), "New query tab"),
+    b(m!("n"), "GoToObject", Some(CTX_WORKSPACE), "Go to object"),
+    b(
+        m!("shift-a"),
+        "FindAction",
+        Some(CTX_WORKSPACE),
+        "Find action",
+    ),
+    b(
+        m!("k"),
+        "SearchEverywhere",
+        Some(CTX_WORKSPACE),
+        "Search everywhere (also: press Shift twice)",
+    ),
+    b(
+        m!("shift-f"),
+        "SearchSources",
+        Some(CTX_WORKSPACE),
+        "Search in view, routine and trigger sources",
+    ),
+    b(BACK_KEYS, "NavigateBack", Some(CTX_WORKSPACE), "Back"),
+    b(
+        FORWARD_KEYS,
+        "NavigateForward",
+        Some(CTX_WORKSPACE),
+        "Forward",
+    ),
+    // Search palette
+    b("up", "PaletteUp", Some(CTX_PALETTE), "Previous result"),
+    b("down", "PaletteDown", Some(CTX_PALETTE), "Next result"),
+    b("tab", "PaletteNextTab", Some(CTX_PALETTE), "Next tab"),
+    b(
+        "shift-tab",
+        "PalettePreviousTab",
+        Some(CTX_PALETTE),
+        "Previous tab",
+    ),
     // Schema tree
     b("up", "SidebarUp", Some(CTX_SIDEBAR), "Previous item"),
     b("down", "SidebarDown", Some(CTX_SIDEBAR), "Next item"),
@@ -149,6 +196,12 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
         "SidebarActivate",
         Some(CTX_SIDEBAR),
         "Open the selected item",
+    ),
+    b(
+        "ctrl-q",
+        "QuickDocumentation",
+        Some(CTX_SIDEBAR),
+        "Quick documentation",
     ),
     // Data grid
     b(
@@ -285,7 +338,6 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
 ];
 
 /// Actions that are deliberately reachable only from a menu, a button or a dialog.
-#[cfg(test)]
 pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     (
         "NewFolder",
@@ -327,9 +379,76 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("ShowSource", "tree context menu"),
     ("CopyDdl", "tree context menu"),
     ("ToggleFavorite", "tree context menu"),
+    ("ShowDependencies", "tree context menu"),
+    ("EditComment", "tree context menu"),
+    ("OpenInfo", "tree context menu"),
+    ("ReadSchemaNames", "schema context menu"),
+    ("ReadSchemaStructure", "schema context menu"),
+    ("ReadSchemaSources", "schema context menu"),
+    ("ResetSchemaLevel", "schema context menu"),
     ("ShowAbout", "settings dialog, Help menu"),
     ("ReportBug", "About dialog, Help menu"),
 ];
+
+/// One entry of "Find Action": every action with the keys it is bound to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionEntry {
+    /// Name without the `saveslot::` namespace.
+    pub action: &'static str,
+    /// `CopyQualifiedName` → "Copy qualified name".
+    pub title: String,
+    /// Display form of each chord, overrides from `settings.toml` included.
+    pub keys: Vec<String>,
+    /// Where the action is available (the key context, or how it is reached when unbound).
+    pub where_: String,
+}
+
+/// `CopyQualifiedName` → "Copy qualified name".
+pub fn humanize(action: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in action.chars().enumerate() {
+        if c.is_uppercase() && i > 0 {
+            out.push(' ');
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Every action, bound ones first by title, then the unbound ones.
+pub fn action_entries(overrides: &BTreeMap<String, String>) -> Vec<ActionEntry> {
+    let mut out: Vec<ActionEntry> = Vec::new();
+    for d in DEFAULT_BINDINGS {
+        match out.iter_mut().find(|e| e.action == d.action) {
+            Some(e) => e.keys.push(display_keys(d.keys)),
+            None => out.push(ActionEntry {
+                action: d.action,
+                title: humanize(d.action),
+                keys: vec![display_keys(d.keys)],
+                where_: context_title(d.context).to_owned(),
+            }),
+        }
+    }
+    for (chord, action) in overrides {
+        if let Some(e) = out.iter_mut().find(|e| e.action == action.as_str()) {
+            e.keys.push(display_keys(chord));
+        }
+    }
+    for (action, how) in UNBOUND_ACTIONS {
+        if !out.iter().any(|e| e.action == *action) {
+            out.push(ActionEntry {
+                action,
+                title: humanize(action),
+                keys: Vec::new(),
+                where_: (*how).to_owned(),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.title.cmp(&b.title));
+    out
+}
 
 /// Human name of a key context for the overlay.
 pub fn context_title(ctx: Option<&str>) -> &'static str {
@@ -338,6 +457,7 @@ pub fn context_title(ctx: Option<&str>) -> &'static str {
         Some(CTX_CONNECTION_MANAGER) => "Connections",
         Some(CTX_WORKSPACE) => "Workspace",
         Some(CTX_SIDEBAR) => "Schema tree",
+        Some(CTX_PALETTE) => "Search",
         Some(CTX_DATA_GRID) => "Data grid",
         Some(CTX_CELL_EDIT) => "While editing a cell",
         Some(CTX_DATA_FILTER) => "Filter bar",
@@ -548,10 +668,47 @@ mod tests {
         }
         overlaps.sort();
         let names: Vec<&str> = overlaps.iter().map(|(k, _)| *k).collect();
-        let known = ["enter", "escape", m!("shift-n")];
+        // `ctrl-q` is Quit on Linux/Windows and Quick documentation while the explorer has focus
+        // (the roadmap's key); the focused context wins.
+        // The search palette's arrows and tab keys apply only while the palette has focus.
+        let known = [
+            "enter",
+            "escape",
+            m!("shift-n"),
+            "ctrl-q",
+            m!("n"),
+            "tab",
+            "up",
+            "down",
+            "shift-tab",
+        ];
         for n in &names {
             assert!(known.contains(n), "unreviewed overlapping chord: {n}");
         }
+    }
+
+    #[test]
+    fn find_action_lists_every_action_once_with_its_keys() {
+        let none = BTreeMap::new();
+        let all = action_entries(&none);
+        let mut names: Vec<&str> = all.iter().map(|e| e.action).collect();
+        names.sort_unstable();
+        let before = names.len();
+        names.dedup();
+        assert_eq!(before, names.len(), "an action is listed twice");
+        let find = all.iter().find(|e| e.action == "FindAction").unwrap();
+        assert_eq!(find.title, "Find action");
+        assert!(find.keys.iter().any(|k| k.contains("Shift+A")));
+        assert!(
+            all.iter()
+                .any(|e| e.action == "CopyDdl" && e.keys.is_empty())
+        );
+        let mut o = BTreeMap::new();
+        o.insert("ctrl-alt-f".to_owned(), "FindAction".to_owned());
+        let with = action_entries(&o);
+        let f = with.iter().find(|e| e.action == "FindAction").unwrap();
+        assert!(f.keys.iter().any(|k| k == "Ctrl+Alt+F"));
+        assert_eq!(humanize("OpenData"), "Open data");
     }
 
     #[test]

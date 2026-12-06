@@ -23,6 +23,8 @@ pub enum NodeKind {
         retry_of: String,
     },
     Hint,
+    /// The live list of the server's background jobs (opens a tab; not part of the model).
+    Jobs,
     Favorites,
     /// The database-level objects (foreign data wrappers, publications, regions, …).
     SharedGroup,
@@ -231,6 +233,10 @@ pub struct ExplorerOptions<'a> {
     pub hide_empty_groups: bool,
     pub sort: SortBy,
     pub favorites: &'a HashSet<ObjectId>,
+    /// List every database of the server, not only the one the session is in (EX-11).
+    pub all_databases: bool,
+    /// The engine has background jobs worth a node of their own (CockroachDB).
+    pub jobs: bool,
 }
 
 pub fn database_id(db: &str) -> String {
@@ -292,7 +298,7 @@ impl ParsedFilter {
 
     /// `kind:view` matches "view" and "materialized view"; `kind:mat` matches by prefix of any
     /// word of the kind's label.
-    fn kind_matches(&self, kind: ObjectKind) -> bool {
+    pub(crate) fn kind_matches(&self, kind: ObjectKind) -> bool {
         let Some(w) = &self.kind_word else {
             return true;
         };
@@ -355,7 +361,25 @@ fn database_rows(
         let sub = schema_rows(db, schema, index, dialect, opts, filter, system);
         body.extend(sub);
     }
-    let shared = shared_rows(db, opts, filter);
+    let mut shared = shared_rows(db, opts, filter);
+    if opts.jobs
+        && filter
+            .kind_word
+            .as_deref()
+            .is_none_or(|w| "job".starts_with(w))
+        && (filter.text.is_empty() || match_range("Jobs", &filter.text).is_some())
+    {
+        let mut r = row(
+            format!("db:{}/jobs", db.name),
+            2,
+            NodeKind::Jobs,
+            "Jobs",
+            None,
+            None,
+        );
+        r.database = Some(db.name.clone());
+        shared.insert(0, r);
+    }
     if !shared.is_empty() {
         let id = format!("db:{}/shared", db.name);
         let expanded = opts.expanded.contains(&id) || !filter.is_empty();
@@ -677,6 +701,7 @@ fn object_with_children(
     let sections = sections_of(db, schema, o, opts);
     r.expanded = (!sections.is_empty()).then(|| opts.expanded.contains(&r.id));
     let (oid, expanded) = (r.id.clone(), r.expanded == Some(true));
+    let database = r.database.clone();
     out.push(r);
     if !expanded {
         return;
@@ -699,6 +724,11 @@ fn object_with_children(
             for mut c in children {
                 c.depth = depth + 2;
                 c.schema.get_or_insert_with(|| schema.name.clone());
+                // A column row names its object, so its comment can be edited.
+                if c.kind == NodeKind::Column {
+                    c.object = Some(o.meta.id.clone());
+                    c.database = database.clone();
+                }
                 c.id = format!("{sid}/{}", c.id);
                 out.push(c);
             }
@@ -881,6 +911,7 @@ pub fn build_data_source(
     let filter = ParsedFilter::parse(opts.filter);
     let (system, user): (Vec<_>, Vec<_>) = dbs
         .iter()
+        .filter(|d| opts.all_databases || pinned_db.is_none_or(|p| p == d.name))
         .partition(|d| d.is_system && pinned_db != Some(d.name.as_str()));
     let emit =
         |d: &saveslot_core::DatabaseInfo, base: usize, out: &mut Vec<ExplorerRow>| match states

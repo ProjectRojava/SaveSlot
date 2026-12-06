@@ -5,9 +5,11 @@
 
 mod codec;
 mod convert;
+mod docs;
 mod index;
 mod levels;
 mod refresh;
+mod search;
 #[cfg(any(test, feature = "testing"))]
 pub mod synthetic;
 mod tree;
@@ -15,9 +17,11 @@ mod types;
 
 pub use codec::{CodecError, decode_schema, decode_shared, encode_schema, encode_shared};
 pub use convert::{body_from_description, kind_of, relation_kind_of};
+pub use docs::{DepDirection, DepRow, QuickDoc, comment_on_sql, dependency_rows, quick_doc};
 pub use index::ModelIndex;
 pub use levels::{NAMES_ONLY_ABOVE, choose_level};
 pub use refresh::{RefreshAction, decide, wanted_level};
+pub use search::{Boosts, Hit, SearchEntry, SearchIndex, SourceHit, fuzzy_match};
 pub use tree::{
     Badge, DbState, ExplorerOptions, ExplorerRow, Group, NodeKind, ParsedFilter,
     SYSTEM_DATABASES_ID, Section, SortBy, build_data_source, build_explorer, database_id,
