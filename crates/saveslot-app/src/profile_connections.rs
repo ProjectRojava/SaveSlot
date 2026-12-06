@@ -12,6 +12,10 @@ use saveslot_pg::{SessionHandle, SessionState};
 use crate::connect::describe_failure;
 use crate::state::AppState;
 
+mod model;
+
+pub use model::{DbModelState, ModelPhase};
+
 pub enum ProfileEvent {
     ConnectionLost,
     Reconnected,
@@ -57,6 +61,10 @@ pub struct ProfileConnections {
     tick: u64,
     pub max_sessions: usize,
     pub cache: SchemaCache,
+    /// The object model of every database opened in the explorer (ADR-019).
+    pub models: HashMap<String, DbModelState>,
+    /// The explorer shows system objects: models include the engine's own schemas.
+    include_system_schemas: bool,
     pub lost: bool,
     pub reconnecting: bool,
     pub reconnect_error: Option<SharedString>,
@@ -96,6 +104,8 @@ impl ProfileConnections {
                 .connections
                 .max_sessions,
             cache: SchemaCache::default(),
+            models: HashMap::new(),
+            include_system_schemas: false,
             lost: false,
             reconnecting: false,
             reconnect_error: None,
@@ -288,6 +298,10 @@ impl ProfileConnections {
                         this.session = s;
                         this.lost = false;
                         this.cache.mark_all_stale();
+                        let opened: Vec<String> = this.models.keys().cloned().collect();
+                        for db in opened {
+                            this.load_model(&db, true, cx);
+                        }
                         this.watch(cx);
                         cx.emit(ProfileEvent::Reconnected);
                     }
@@ -304,6 +318,7 @@ impl ProfileConnections {
     }
 
     pub fn close(&mut self) {
+        self.cancel_models();
         for p in self.sessions.values() {
             p.handle.close();
         }
@@ -489,69 +504,13 @@ impl ProfileConnections {
         cx.notify();
     }
 
-    pub fn load_schemas(&mut self, db: &str, force: bool, cx: &mut Context<Self>) {
-        let l = &self.cache.db(db).schemas;
-        if l.is_loading() || !(force || l.needs_load() || matches!(l, Load::Unloaded)) {
-            return;
-        }
-        self.cache.db(db).schemas = Load::Loading;
-        let db = db.to_owned();
-        self.spawn_load(cx, move |this, mut cx| async move {
-            let res = match Self::session_for(&this, &mut cx, &db).await {
-                Ok(s) => s.list_schemas().await,
-                Err(e) => Err(e),
-            };
-            this.update(&mut cx, |t, cx| {
-                t.cache.db(&db).schemas = match res {
-                    Ok(v) => Load::loaded(v),
-                    Err(e) => Load::Failed(Self::failure_text(&e)),
-                };
-                cx.notify();
-            })
-            .ok();
-        });
-        cx.notify();
-    }
-
-    pub fn load_relations(&mut self, db: &str, schema: &str, force: bool, cx: &mut Context<Self>) {
-        let cur = self.cache.db(db).relations.get(schema);
-        let proceed = match cur {
-            None => true,
-            Some(l) => !l.is_loading() && (force || l.needs_load() || matches!(l, Load::Unloaded)),
-        };
-        if !proceed {
-            return;
-        }
-        self.cache
-            .db(db)
-            .relations
-            .insert(schema.to_owned(), Load::Loading);
-        let (db, schema) = (db.to_owned(), schema.to_owned());
-        self.spawn_load(cx, move |this, mut cx| async move {
-            let started = std::time::Instant::now();
-            let res = match Self::session_for(&this, &mut cx, &db).await {
-                Ok(s) => s.list_relations(&schema).await,
-                Err(e) => Err(e),
-            };
-            crate::perf::since("tree_load", started);
-            this.update(&mut cx, |t, cx| {
-                t.cache.db(&db).relations.insert(
-                    schema,
-                    match res {
-                        Ok(v) => Load::loaded(v),
-                        Err(e) => Load::Failed(Self::failure_text(&e)),
-                    },
-                );
-                cx.notify();
-            })
-            .ok();
-        });
-        cx.notify();
-    }
-
     /// `DdlExecuted { database }` (emitted by `QueryTab` in Phase 4): everything there may be stale.
     pub fn ddl_executed(&mut self, db: &str, cx: &mut Context<Self>) {
         self.cache.mark_database_stale(db);
+        // Only schemas whose fingerprint changed are read again, so this is cheap.
+        if self.models.contains_key(db) {
+            self.load_model(db, true, cx);
+        }
         cx.notify();
     }
 

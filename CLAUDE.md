@@ -42,7 +42,7 @@ Everything that touches the database must pass on **both** PostgreSQL and Cockro
 
 Crates and their direction of dependency (arrows = "may depend on"):
 
-`saveslot-app` → `saveslot-pg`, `saveslot-store`, `saveslot-core`; `saveslot-pg` → `saveslot-core`, `saveslot-model`, `saveslot-net`, `saveslot-sqlite`; `saveslot-sqlite` → `saveslot-core`, `saveslot-model`; `saveslot-model` → `saveslot-core`; `saveslot-store` → `saveslot-core`, `saveslot-model`; `saveslot-net` has no workspace dependencies. `saveslot-conformance` (tests only) → `saveslot-pg`, `saveslot-model`, `saveslot-core`.
+`saveslot-app` → `saveslot-pg`, `saveslot-store`, `saveslot-model`, `saveslot-core`; `saveslot-pg` → `saveslot-core`, `saveslot-model`, `saveslot-net`, `saveslot-sqlite`; `saveslot-sqlite` → `saveslot-core`, `saveslot-model`; `saveslot-model` → `saveslot-core`; `saveslot-store` → `saveslot-core`, `saveslot-model`; `saveslot-net` has no workspace dependencies. `saveslot-conformance` (tests only) → `saveslot-pg`, `saveslot-model`, `saveslot-core`.
 
 - **`saveslot-core`**: pure model, SQL generation, planning (`edit`, `describe`, lexer). No I/O, no UI, no async runtime. Anything decidable without a connection lives here and is unit/property tested.
 - **`saveslot-pg`**: driver. `DriverRuntime` (tokio) owns all I/O; `SessionHandle` is an actor with commands. Values travel as text protocol (ADR-003). SQLite sessions are the same handle served by a `saveslot-sqlite::Engine` on a dedicated OS thread (ADR-018).

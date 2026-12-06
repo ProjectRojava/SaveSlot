@@ -10,13 +10,19 @@ mod levels;
 mod refresh;
 #[cfg(any(test, feature = "testing"))]
 pub mod synthetic;
+mod tree;
 mod types;
 
 pub use codec::{CodecError, decode_schema, decode_shared, encode_schema, encode_shared};
-pub use convert::{body_from_description, kind_of};
+pub use convert::{body_from_description, kind_of, relation_kind_of};
 pub use index::ModelIndex;
 pub use levels::{NAMES_ONLY_ABOVE, choose_level};
 pub use refresh::{RefreshAction, decide, wanted_level};
+pub use tree::{
+    Badge, DbState, ExplorerOptions, ExplorerRow, Group, NodeKind, ParsedFilter,
+    SYSTEM_DATABASES_ID, Section, SortBy, build_data_source, build_explorer, database_id,
+    group_node_id, object_node_id, schema_node_id,
+};
 pub use types::*;
 
 #[cfg(test)]

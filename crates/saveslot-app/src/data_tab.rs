@@ -114,14 +114,6 @@ impl DataTab {
         let object = self.object.clone();
         let (profile, password) = self.conns.read(cx).connection_params(&object.database);
         let rt = cx.global::<AppState>().runtime.clone();
-        let estimate = self
-            .conns
-            .read(cx)
-            .cache
-            .relations(&object.database, &object.schema)
-            .and_then(|l| l.data())
-            .and_then(|rels| rels.iter().find(|r| r.name == object.name))
-            .and_then(|r| r.estimated_rows);
         self.init_task = Some(cx.spawn_in(window, async move |this, cx| {
             let session = match SessionHandle::connect(&rt, &profile, password).await {
                 Ok(s) => s,
@@ -143,15 +135,11 @@ impl DataTab {
                 .await
                 .ok();
             crate::perf::since("describe", described);
-            // The sidebar cache may not have this schema yet: ask the server directly.
-            let estimate = match estimate {
-                Some(e) => Some(e),
-                None => session
-                    .estimate_rows(&object.schema, &object.name)
-                    .await
-                    .ok()
-                    .flatten(),
-            };
+            let estimate = session
+                .estimate_rows(&object.schema, &object.name)
+                .await
+                .ok()
+                .flatten();
             this.update_in(cx, |t, window, cx| match cols {
                 Ok(cols) if cols.is_empty() => {
                     t.phase =

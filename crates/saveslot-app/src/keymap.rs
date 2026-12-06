@@ -324,6 +324,9 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("CopyQualifiedName", "tree context menu"),
     ("SelectStarQuery", "tree context menu"),
     ("ExportRelation", "tree context menu"),
+    ("ShowSource", "tree context menu"),
+    ("CopyDdl", "tree context menu"),
+    ("ToggleFavorite", "tree context menu"),
     ("ShowAbout", "settings dialog, Help menu"),
     ("ReportBug", "About dialog, Help menu"),
 ];
