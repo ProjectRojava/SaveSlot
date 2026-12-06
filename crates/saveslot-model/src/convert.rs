@@ -155,3 +155,16 @@ pub fn body_from_description(d: &TableDescription, with_sources: bool) -> Body {
         }),
     }
 }
+
+/// The relation kind of an object that holds rows (the grid opens these), else `None`.
+pub fn relation_kind_of(kind: ObjectKind) -> Option<RelationKind> {
+    Some(match kind {
+        ObjectKind::Table => RelationKind::Table,
+        ObjectKind::PartitionedTable => RelationKind::PartitionedTable,
+        ObjectKind::View => RelationKind::View,
+        ObjectKind::MaterializedView => RelationKind::MaterializedView,
+        ObjectKind::ForeignTable => RelationKind::ForeignTable,
+        ObjectKind::VirtualTable => RelationKind::VirtualTable,
+        _ => return None,
+    })
+}

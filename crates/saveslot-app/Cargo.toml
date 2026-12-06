@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 saveslot-core.workspace = true
+saveslot-model.workspace = true
 saveslot-pg.workspace = true
 saveslot-store.workspace = true
 fluent-bundle.workspace = true

@@ -139,7 +139,7 @@ fn views_show_their_definition(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn tables_without_a_usable_key_get_a_lock_in_the_sidebar(cx: &mut TestAppContext) {
+fn tables_without_a_usable_key_get_a_lock_in_the_explorer(cx: &mut TestAppContext) {
     let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
@@ -149,13 +149,9 @@ fn tables_without_a_usable_key_get_a_lock_in_the_sidebar(cx: &mut TestAppContext
     };
     assert_eq!(
         lock(cx, "s5_nopk"),
-        Some(false),
-        "unknown until the table has been described"
+        Some(true),
+        "the model already knows the table has no usable key"
     );
-    open_sub(cx, &c, "s5_nopk", RelationKind::Table, SubView::Structure);
-    wait_for(cx, "lock", |cx| lock(cx, "s5_nopk") == Some(true));
-    open_sub(cx, &c, "s5_parent", RelationKind::Table, SubView::Structure);
-    cx.run_until_parked();
     assert_eq!(
         lock(cx, "s5_parent"),
         Some(false),

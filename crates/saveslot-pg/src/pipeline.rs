@@ -143,7 +143,7 @@ impl SessionHandle {
             wanted
         } else {
             let names = self
-                .introspect_schema_retrying(schema, Level::Names, now)
+                .introspect_schema_retrying(schema, Level::Names, now, fingerprint.clone())
                 .await?;
             let level = choose_level(names.objects.len(), false, None);
             if level == Level::Names {
@@ -151,7 +151,7 @@ impl SessionHandle {
             }
             level
         };
-        self.introspect_schema_retrying(schema, level, now)
+        self.introspect_schema_retrying(schema, level, now, fingerprint)
             .await
             .map(Some)
     }
@@ -163,10 +163,15 @@ impl SessionHandle {
         schema: &str,
         level: Level,
         now: u64,
+        fingerprint: Option<String>,
     ) -> Result<SchemaModel, CoreError> {
-        match self.introspect_schema(schema, level, now).await {
+        match self
+            .introspect_schema_at(schema, level, now, fingerprint.clone())
+            .await
+        {
             Err(CoreError::Db(e)) if matches!(e.sqlstate.as_str(), "XX000" | "42P01") => {
-                self.introspect_schema(schema, level, now).await
+                self.introspect_schema_at(schema, level, now, fingerprint)
+                    .await
             }
             other => other,
         }

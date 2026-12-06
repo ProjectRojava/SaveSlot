@@ -28,7 +28,8 @@ use crate::keymap::CTX_WORKSPACE;
 use crate::notify::{Notice, Severity, notify};
 use crate::profile_connections::ProfileConnections;
 use crate::query_tab::{QueryEvent, QueryTab};
-use crate::sidebar::{SchemaSidebar, SidebarEvent};
+use crate::sidebar::{ObjectRef, SchemaSidebar, SidebarEvent};
+use crate::source_tab::{SourceTab, SourceTabEvent, fetch_source};
 use crate::state::AppState;
 use crate::tabs::{SubView, TableTab, TableTabEvent};
 use crate::task_manager::TaskManager;
@@ -44,6 +45,7 @@ impl EventEmitter<WorkspaceEvent> for Workspace {}
 pub enum TabView {
     Table(Box<RelationRef>, Entity<TableTab>),
     Query(Entity<QueryTab>),
+    Source(Entity<SourceTab>),
 }
 
 /// A tab as the Services window sees it.
@@ -68,21 +70,21 @@ impl WorkspaceTab {
     pub fn object(&self) -> Option<&RelationRef> {
         match &self.view {
             TabView::Table(o, _) => Some(o),
-            TabView::Query(_) => None,
+            TabView::Query(_) | TabView::Source(_) => None,
         }
     }
 
     pub fn table_view(&self) -> Option<&Entity<TableTab>> {
         match &self.view {
             TabView::Table(_, v) => Some(v),
-            TabView::Query(_) => None,
+            TabView::Query(_) | TabView::Source(_) => None,
         }
     }
 
     pub fn query_view(&self) -> Option<&Entity<QueryTab>> {
         match &self.view {
             TabView::Query(v) => Some(v),
-            TabView::Table(..) => None,
+            TabView::Table(..) | TabView::Source(_) => None,
         }
     }
 }
@@ -151,6 +153,8 @@ impl Workspace {
                     );
                     crate::export_dialog::open_export_dialog(req, window, cx);
                 }
+                SidebarEvent::ShowSource(o) => this.open_source(o.clone(), window, cx),
+                SidebarEvent::CopyDdl(o) => this.copy_ddl(o.clone(), window, cx),
             },
         ));
         let tasks = ExportTasks::global(cx);
@@ -392,6 +396,60 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Open (or focus) the read-only source tab of a model object.
+    fn open_source(&mut self, object: ObjectRef, window: &mut Window, cx: &mut Context<Self>) {
+        let title = format!("{} (source)", object.name);
+        if let Some(ix) = self.tabs.iter().position(|t| {
+            t.title == title && matches!(&t.view, TabView::Source(v) if v.read(cx).is_for(&object))
+        }) {
+            self.active = Some(ix);
+            cx.notify();
+            return;
+        }
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let conns = self.conns.clone();
+        let view = cx.new(|cx| SourceTab::new(object, conns, cx));
+        self._subs.push(cx.subscribe_in(
+            &view,
+            window,
+            |this, _, ev: &SourceTabEvent, window, cx| match ev {
+                SourceTabEvent::OpenQuery { database, sql } => {
+                    this.new_query_tab(database.clone(), Some(sql.clone()), window, cx)
+                }
+            },
+        ));
+        self.tabs.push(WorkspaceTab {
+            id,
+            title,
+            view: TabView::Source(view),
+            dirty: false,
+            draft_slot: None,
+        });
+        self.active = Some(self.tabs.len() - 1);
+        cx.notify();
+    }
+
+    /// Copy an object's DDL to the clipboard, saying so (or why not).
+    fn copy_ddl(&mut self, object: ObjectRef, window: &mut Window, cx: &mut Context<Self>) {
+        let fetch = fetch_source(&self.conns, &object, cx);
+        cx.spawn_in(window, async move |_, cx| {
+            let res = fetch.await;
+            cx.update(|window, cx| {
+                let notice = match res {
+                    Ok(text) => {
+                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+                        Notice::new(Severity::Success, "DDL copied", object.name.clone())
+                    }
+                    Err(e) => Notice::new(Severity::Error, "Could not copy the DDL", e),
+                };
+                notify(window, cx, notice);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Open a new SQL editor tab bound to `database`, optionally prefilled.
     pub fn tab_infos(&self, _cx: &gpui_kit::App) -> Vec<TabInfo> {
         self.tabs
@@ -409,7 +467,7 @@ impl Workspace {
     fn active_console(&self) -> Option<Entity<QueryTab>> {
         match &self.tabs.get(self.active?)?.view {
             TabView::Query(q) => Some(q.clone()),
-            TabView::Table(..) => None,
+            TabView::Table(..) | TabView::Source(_) => None,
         }
     }
 
@@ -805,6 +863,7 @@ impl Render for Workspace {
             Some(t) => match &t.view {
                 TabView::Table(_, v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Query(v) => AnyView::from(v.clone()).into_any_element(),
+                TabView::Source(v) => AnyView::from(v.clone()).into_any_element(),
             },
             None => div()
                 .p_6()

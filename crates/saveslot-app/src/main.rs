@@ -39,6 +39,7 @@ mod services;
 mod settings_ui_tests;
 mod settings_view;
 mod sidebar;
+mod source_tab;
 mod state;
 mod structure;
 #[cfg(test)]

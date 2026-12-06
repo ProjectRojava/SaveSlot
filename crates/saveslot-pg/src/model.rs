@@ -85,6 +85,18 @@ impl SessionHandle {
         level: Level,
         now: u64,
     ) -> Result<SchemaModel, CoreError> {
+        self.introspect_schema_at(schema, level, now, None).await
+    }
+
+    /// [`Self::introspect_schema`] with a fingerprint the caller took just before (the pipeline
+    /// reads it once per schema: on CockroachDB it costs seconds for a schema of hundreds of tables).
+    pub(crate) async fn introspect_schema_at(
+        &self,
+        schema: &str,
+        level: Level,
+        now: u64,
+        known_fingerprint: Option<String>,
+    ) -> Result<SchemaModel, CoreError> {
         if self.is_sqlite() {
             let schema = schema.to_owned();
             return self
@@ -94,12 +106,15 @@ impl SessionHandle {
         let ns = self.namespace_oid(schema).await?;
         // The fingerprint is taken first: a change racing with the reads below makes the next check
         // differ, so the model is refreshed rather than wrongly trusted.
-        let fingerprint = self
-            .run_query_id(QueryId::ModelFingerprint, &[&ns])
-            .await?
-            .rows
-            .first()
-            .and_then(|r| string(r, 0));
+        let fingerprint = match known_fingerprint {
+            Some(f) => Some(f),
+            None => self
+                .run_query_id(QueryId::ModelFingerprint, &[&ns])
+                .await?
+                .rows
+                .first()
+                .and_then(|r| string(r, 0)),
+        };
         let mut out = SchemaModel::new(schema, level);
         out.introspected_at = now;
         out.fingerprint = fingerprint;

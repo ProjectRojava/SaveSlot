@@ -6669,6 +6669,7 @@ dependencies = [
  "fluent-bundle",
  "gpui-kit",
  "saveslot-core",
+ "saveslot-model",
  "saveslot-pg",
  "saveslot-store",
  "serde_json",
