@@ -54,7 +54,7 @@ impl EngineKind {
             EngineKind::Postgres => {
                 pg_wire | C::MATERIALIZED_VIEWS | C::PARTITIONS | C::REPEATABLE_READ
             }
-            EngineKind::Cockroach => pg_wire | C::SNAPSHOT_READS,
+            EngineKind::Cockroach => pg_wire | C::SNAPSHOT_READS | C::JOBS,
             // Attached databases appear as schemas; cancel is `sqlite3_interrupt`, which is local.
             EngineKind::Sqlite => {
                 C::TRANSACTIONS
@@ -103,6 +103,8 @@ impl Capabilities {
     pub const PARTITIONS: Self = Self(1 << 16);
     /// Contention-free historical reads (CockroachDB `AS OF SYSTEM TIME`).
     pub const SNAPSHOT_READS: Self = Self(1 << 17);
+    /// Background jobs that can be listed, paused, resumed and cancelled (CockroachDB).
+    pub const JOBS: Self = Self(1 << 18);
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0

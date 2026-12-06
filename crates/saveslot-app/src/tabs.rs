@@ -11,6 +11,7 @@ use gpui_kit::{
 use saveslot_core::RelationRef;
 
 use crate::data_tab::DataTab;
+use crate::info_tab::InfoTab;
 use crate::profile_connections::ProfileConnections;
 use crate::structure::{Mode, StructureEvent, StructureTab};
 
@@ -19,16 +20,23 @@ pub enum SubView {
     Data,
     Structure,
     Ddl,
+    Info,
 }
 
 impl SubView {
-    pub const ALL: [SubView; 3] = [SubView::Data, SubView::Structure, SubView::Ddl];
+    pub const ALL: [SubView; 4] = [
+        SubView::Data,
+        SubView::Structure,
+        SubView::Ddl,
+        SubView::Info,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             SubView::Data => "Data",
             SubView::Structure => "Structure",
             SubView::Ddl => "DDL",
+            SubView::Info => "Info",
         }
     }
 }
@@ -52,6 +60,7 @@ pub struct TableTab {
     pub sub: SubView,
     pub data: Entity<DataTab>,
     pub structure: Entity<StructureTab>,
+    pub info: Entity<InfoTab>,
     _sub: Subscription,
 }
 
@@ -65,6 +74,7 @@ impl TableTab {
         cx: &mut Context<Self>,
     ) -> Self {
         let data = cx.new(|cx| DataTab::new(conns.clone(), tab_id, object.clone(), window, cx));
+        let info = cx.new(|_| InfoTab::new(conns.clone(), object.clone()));
         let structure = cx.new(|_| StructureTab::new(conns, object.clone()));
         // The description is cheap and also feeds the sidebar's lock badge, so load it right away.
         structure.update(cx, |s, cx| s.ensure_loaded(cx));
@@ -80,6 +90,7 @@ impl TableTab {
             sub,
             data,
             structure,
+            info,
             _sub: sub_handle,
         }
     }
@@ -104,6 +115,10 @@ impl Render for TableTab {
         let buttons: Vec<_> = buttons.collect();
         let body: AnyElement = match current {
             SubView::Data => AnyView::from(self.data.clone()).into_any_element(),
+            SubView::Info => {
+                self.info.update(cx, |i, cx| i.ensure_loaded(cx));
+                AnyView::from(self.info.clone()).into_any_element()
+            }
             other => {
                 let mode = if other == SubView::Ddl {
                     Mode::Ddl

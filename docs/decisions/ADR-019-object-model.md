@@ -27,11 +27,11 @@ cheap to keep fresh on a database with tens of thousands of objects.
 - Members of an extension and helpers the server creates (range constructors, `Internal` dependency) stay in the
   model; `ModelIndex::is_member` is what the explorer uses to hide them by default. Dropping them at
   introspection would break "used by" answers and cost a catalog join per query.
-- Comments, grants, view text and routine bodies exist only at level `Sources`.
+- Grants, view text and routine bodies exist only at level `Sources`. Comments are read from `Structure` up (one cheap query per schema): the explorer shows them in quick documentation and the comment editor starts from them.
 
 ### Levels and the pipeline
-- `Names` (kinds and names), `Structure` (columns, keys, indexes, partitions, routine signatures, dependencies),
-  `Sources` (bodies, comments, grants). CN-14: a schema of more than 2,000 objects is read at `Names`, a pinned
+- `Names` (kinds and names), `Structure` (columns, keys, indexes, partitions, comments, routine signatures, dependencies),
+  `Sources` (bodies, grants). CN-14: a schema of more than 2,000 objects is read at `Names`, a pinned
   or opened schema at `Sources`, an explicit per-schema level beats both (`choose_level`).
 - An unknown schema is first read at `Names` to count it; only then is the deeper pass chosen.
 - `SessionHandle::introspect_database` steps through the visible schemas one at a time, reports
@@ -98,6 +98,14 @@ A schema's fingerprint is a cheap value that changes whenever its model would.
 17,000 objects: `Names` 5.2 s, default (`Structure`) 11.3 s, `Sources` 12.3 s; checking 40 unchanged schemas by
 fingerprint 3.0 s. The phase target (Level 2 in under 30 s, in the background) holds with margin. CockroachDB was
 not measured at this size.
+Re-measured with the explorer in place (debug build): `Names` 2.9 s, default 8.8 s, `Sources` 10.7 s,
+fingerprint check 2.8 s.
+
+### S13 at length
+A run of 1,000 random DDL operations on PostgreSQL applied 842 of them (the rest were invalid on the current
+state): no false negatives, one false positive. SQLite applied 569 with no false positive. CockroachDB, where
+each statement takes seconds, ran 150 (104 applied): none missed. The default per-run length stays at 200
+(60 on CockroachDB) as the regression check.
 
 ## Consequences
 - Adding an object kind or field changes `MODEL_VERSION`; stored models are dropped, never migrated.

@@ -4,6 +4,23 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.3.0] - Unreleased
+
+Phase 10 ("Model"): an object model, a new explorer, SQLite and search.
+
+### Added
+- **Object model:** every database is read into a typed model (tables, views, routines, triggers, types, sequences, dependencies) and cached in `saveslot.db`. The explorer opens from the cache, then reads only the schemas that changed.
+- **Explorer:** objects grouped by kind with columns, indexes, keys, triggers and partitions, badges (PK, FK, unique, partitioned, RLS, unlogged, virtual), favorites, a `kind:` filter, system objects on request, and all databases of a server on request.
+- **Object tools:** view source and Copy DDL, quick documentation (Ctrl+Q), an Info tab with sizes, a Dependencies tab, editing comments of objects and columns with a preview, and a read level per schema (names, structure, sources).
+- **Schema checks:** an optional interval (Settings → Connections) re-checks open databases for changes made by other clients; off by default.
+- **CockroachDB:** a Jobs tab with pause, resume and cancel, and ranges per table.
+- **SQLite:** open, create and browse SQLite files, with the same editing and export as the other engines (see `docs/user/sqlite.md`).
+- **Search and navigation:** Go to Object (Ctrl+N), Find Action (Ctrl+Shift+A), Search Everywhere (Ctrl+K or Shift twice), search in sources (Ctrl+Shift+F) and Back/Forward between tabs (see `docs/user/search-and-navigation.md`).
+
+## [0.2.0] - Unreleased
+
+Phase 9 ("Connected"): connection options, transactions, the local database and the shell.
+
 ### Added
 - **Password sources:** ask every time, `~/.pgpass`, an environment variable, or a command (no shell, 10 s limit, output never saved or logged) instead of the keychain.
 - **Proxies:** connect through SOCKS5 or HTTP CONNECT proxies, with TLS inside the tunnel and working cancel.
@@ -11,6 +28,11 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - **Transaction modes** (Auto-commit, Manual, Smart; Smart by default for PROD connections), isolation levels, savepoints, a "Tx open 12s · 3 statements" badge and an idle-transaction warning. Ctrl+Alt+Enter commits.
 - **Local database** (`saveslot.db`, SQLite): query history now uses full-text search, with result filters and age-based retention; `history.jsonl` is imported automatically.
 - **Console restore:** consoles and their text come back after a crash or restart.
+- **Connection folders:** group profiles in nested folders, with a colour tag that children inherit.
+- **Background tasks:** exports queue as tasks with progress in the status bar; quitting lists running tasks.
+- **Services window:** every session with its state, Cancel and Reconnect; consoles can share a session (and its transaction).
+- **Settings window:** categories, search, a "Modified" filter and per-setting reset; saving keeps the comments in `settings.toml`. Editor font, size, line height and ligatures.
+- **Localization groundwork:** user-visible text is moving into a Fluent bundle (`en-US`).
 
 ## [0.1.0-beta.1] - Unreleased
 
@@ -45,4 +67,6 @@ First public beta. SaveSlot is a native desktop client for PostgreSQL and Cockro
 - Screen reader support has **not** been verified on any platform.
 - Several design §14 performance targets have not been measured yet (see `docs/perf/beta-baseline.md`).
 
+[0.3.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.3.0
+[0.2.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.2.0
 [0.1.0-beta.1]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.1.0-beta.1

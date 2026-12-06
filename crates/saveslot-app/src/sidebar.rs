@@ -24,10 +24,11 @@ use gpui_kit::{
     ScrollStrategy, StatefulInteractiveElement as _, Styled as _, Subscription,
     UniformListScrollHandle, Window, div, px, uniform_list,
 };
-use saveslot_core::{RelationRef, dialect_for};
+use saveslot_core::{Capabilities, RelationRef, dialect_for, format_size, group_digits};
 use saveslot_model::{
-    Badge, DbState, ExplorerOptions, ExplorerRow, Group, NodeKind, ObjectId, ObjectKind, SortBy,
-    build_data_source, database_id, group_node_id, relation_kind_of, schema_node_id,
+    Badge, DbState, ExplorerOptions, ExplorerRow, Group, Level, NodeKind, ObjectId, ObjectKind,
+    QuickDoc, SortBy, build_data_source, database_id, group_node_id, object_node_id,
+    relation_kind_of, schema_node_id,
 };
 
 use crate::actions::*;
@@ -59,6 +60,19 @@ pub enum SidebarEvent {
     ShowSource(ObjectRef),
     /// Put the object's DDL on the clipboard.
     CopyDdl(ObjectRef),
+    /// Open the "Depends on" / "Used by" view of the object.
+    ShowDependencies(ObjectRef),
+    /// Edit the object's comment (`current` is the text it has now).
+    EditComment {
+        object: ObjectRef,
+        /// Set to comment on one column of `object`.
+        column: Option<String>,
+        current: String,
+    },
+    /// Open the server's job list of a database.
+    OpenJobs {
+        database: String,
+    },
 }
 
 impl EventEmitter<SidebarEvent> for SchemaSidebar {}
@@ -75,6 +89,10 @@ pub struct SchemaSidebar {
     pub hide_empty_groups: bool,
     pub sort: SortBy,
     pub favorites: HashSet<ObjectId>,
+    /// List every database of the server, not only the current one (saved per profile).
+    pub all_databases: bool,
+    /// Quick documentation of the selected object (`Ctrl+Q`).
+    quick: Option<QuickPanel>,
     filter: Entity<InputState>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
@@ -95,6 +113,7 @@ impl SchemaSidebar {
         });
         let s2 = cx.observe(&conns, |this, _, cx| this.rebuild(cx));
         let favorites = load_favorites(&conns, cx);
+        let all_databases = load_flag(&conns, "alldbs", cx);
         let mut this = Self {
             conns,
             expanded: HashSet::new(),
@@ -105,6 +124,8 @@ impl SchemaSidebar {
             hide_empty_groups: true,
             sort: SortBy::Name,
             favorites,
+            all_databases,
+            quick: None,
             filter,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
@@ -169,6 +190,8 @@ impl SchemaSidebar {
                     hide_empty_groups: self.hide_empty_groups,
                     sort: self.sort,
                     favorites: &self.favorites,
+                    all_databases: self.all_databases,
+                    jobs: c.session.info().capabilities.contains(Capabilities::JOBS),
                 },
                 Some(&pinned),
             )
@@ -185,6 +208,26 @@ impl SchemaSidebar {
                     && r.detail.is_none()
                 {
                     r.detail = Some(p);
+                }
+            }
+        }
+        {
+            let c = self.conns.read(cx);
+            for r in rows
+                .iter_mut()
+                .filter(|r| matches!(r.kind, NodeKind::Schema { .. }))
+            {
+                if let Some(l) = r
+                    .database
+                    .as_ref()
+                    .and_then(|d| c.schema_level(d, &r.label))
+                {
+                    let base = r
+                        .detail
+                        .take()
+                        .map(|d| format!("{d} · "))
+                        .unwrap_or_default();
+                    r.detail = Some(format!("{base}{}", l.label().to_lowercase()));
                 }
             }
         }
@@ -303,6 +346,19 @@ impl SchemaSidebar {
         }
     }
 
+    /// Expand the database, schema and group holding `object` and select it (Go to Object).
+    pub fn reveal_object(&mut self, object: &ObjectRef, cx: &mut Context<Self>) {
+        let db = &object.database;
+        self.expanded.insert(database_id(db));
+        self.expanded.insert(schema_node_id(db, &object.schema));
+        if let Some(g) = Group::of(object.kind) {
+            self.expanded.insert(group_node_id(db, &object.schema, g));
+        }
+        self.conns.update(cx, |c, cx| c.load_model(db, false, cx));
+        self.rebuild(cx);
+        self.select(&object_node_id(db, &object.id), cx);
+    }
+
     fn on_row_click(&mut self, id: String, clicks: usize, cx: &mut Context<Self>) {
         self.select(&id, cx);
         let Some(row) = self.rows.iter().find(|r| r.id == id).cloned() else {
@@ -331,7 +387,11 @@ impl SchemaSidebar {
         let Some(row) = self.selected_row() else {
             return;
         };
-        if let Some(target) = self.relation_of(&row) {
+        if row.kind == NodeKind::Jobs {
+            if let Some(database) = row.database {
+                cx.emit(SidebarEvent::OpenJobs { database });
+            }
+        } else if let Some(target) = self.relation_of(&row) {
             cx.emit(SidebarEvent::Open {
                 target,
                 sub: SubView::Data,
@@ -438,6 +498,139 @@ impl SchemaSidebar {
         }
     }
 
+    /// `Ctrl+Q`: the facts about the selected object next to the tree; sizes follow from the
+    /// server. A second press closes the panel.
+    pub fn quick_documentation(&mut self, cx: &mut Context<Self>) {
+        if self.quick.take().is_some() {
+            cx.notify();
+            return;
+        }
+        let Some(o) = self.selected_row().and_then(|r| self.object_ref(&r)) else {
+            return;
+        };
+        let doc = {
+            let c = self.conns.read(cx);
+            c.models
+                .get(&o.database)
+                .and_then(|m| Some((m.model.as_deref()?, m.index.as_deref()?)))
+                .and_then(|(model, index)| saveslot_model::quick_doc(model, index, &o.id))
+        };
+        let Some(doc) = doc else { return };
+        let task = relation_kind_of(o.kind).map(|_| {
+            let weak = self.conns.downgrade();
+            cx.spawn(async move |this, cx| {
+                let res =
+                    ProfileConnections::relation_info(&weak, cx, &o.database, &o.schema, &o.name)
+                        .await;
+                this.update(cx, |t, cx| {
+                    if let (Some(q), Ok((stats, estimate))) = (t.quick.as_mut(), res) {
+                        if let Some(e) = estimate {
+                            q.extra.push(("Rows (estimate)".into(), group_digits(e)));
+                        }
+                        if let Some(b) = stats.total_bytes {
+                            q.extra.push(("Size".into(), format_size(b)));
+                        }
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+        });
+        self.quick = Some(QuickPanel {
+            doc,
+            extra: Vec::new(),
+            _task: task,
+        });
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn quick_for_test(&self) -> Option<(String, Vec<(String, String)>)> {
+        let q = self.quick.as_ref()?;
+        Some((
+            q.doc.title.clone(),
+            q.doc.lines.iter().chain(&q.extra).cloned().collect(),
+        ))
+    }
+
+    fn selected_object(&self) -> Option<ObjectRef> {
+        self.selected_row().and_then(|r| self.object_ref(&r))
+    }
+
+    fn edit_comment(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self.selected_row() else {
+            return;
+        };
+        let column = (row.kind == NodeKind::Column).then(|| row.label.clone());
+        let object = match &column {
+            Some(_) => self.column_parent(&row, cx),
+            None => self.object_ref(&row),
+        };
+        let Some(object) = object else { return };
+        let (current, can) = {
+            let c = self.conns.read(cx);
+            let found = c
+                .models
+                .get(&object.database)
+                .and_then(|m| Some((m.model.as_deref()?, m.index.as_deref()?)))
+                .and_then(|(model, index)| index.get(model, &object.id));
+            let current = match (&column, found) {
+                (Some(name), Some(o)) => o.column_comment(name),
+                (None, Some(o)) => o.meta.comment.clone(),
+                _ => None,
+            }
+            .unwrap_or_default();
+            let info = c.session.info();
+            (
+                current,
+                info.capabilities.contains(Capabilities::COMMENTS) && !info.read_only,
+            )
+        };
+        if can {
+            cx.emit(SidebarEvent::EditComment {
+                object,
+                column,
+                current,
+            });
+        }
+    }
+
+    /// The table or view a column row belongs to.
+    fn column_parent(&self, row: &ExplorerRow, cx: &App) -> Option<ObjectRef> {
+        let (database, id) = (row.database.clone()?, row.object.clone()?);
+        let c = self.conns.read(cx);
+        let st = c.models.get(&database)?;
+        let object = st.index.as_deref()?.get(st.model.as_deref()?, &id)?;
+        Some(ObjectRef {
+            database,
+            schema: row.schema.clone().unwrap_or_default(),
+            name: object.meta.name.clone(),
+            kind: object.meta.kind,
+            id,
+        })
+    }
+
+    /// Read the selected schema at `level` (`None`: by object count again).
+    fn set_schema_level(&mut self, level: Option<Level>, cx: &mut Context<Self>) {
+        let Some(row) = self.selected_row() else {
+            return;
+        };
+        if !matches!(row.kind, NodeKind::Schema { .. }) {
+            return;
+        }
+        if let Some(db) = row.database {
+            self.conns
+                .update(cx, |c, cx| c.set_schema_level(&db, &row.label, level, cx));
+        }
+    }
+
+    /// Show every database of the server, or only the current one.
+    pub fn set_all_databases(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.all_databases = on;
+        save_flag(&self.conns, "alldbs", on, cx);
+        self.rebuild(cx);
+    }
+
     pub fn toggle_favorite(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.selected_row().and_then(|r| r.object) else {
             return;
@@ -448,6 +641,29 @@ impl SchemaSidebar {
         save_favorites(&self.conns, &self.favorites, cx);
         self.rebuild(cx);
     }
+}
+
+fn load_flag(conns: &Entity<ProfileConnections>, name: &str, cx: &App) -> bool {
+    cx.global::<AppState>()
+        .db
+        .kv_get(&format!("{name}:{}", conns.read(cx).profile.id))
+        .is_some_and(|v| v == "1")
+}
+
+fn save_flag(conns: &Entity<ProfileConnections>, name: &str, on: bool, cx: &App) {
+    if let Err(e) = cx.global::<AppState>().db.kv_set(
+        &format!("{name}:{}", conns.read(cx).profile.id),
+        if on { "1" } else { "0" },
+    ) {
+        tracing::warn!("{name} could not be saved: {e}");
+    }
+}
+
+/// The quick documentation panel: the model's facts, then the sizes once the server answered.
+struct QuickPanel {
+    doc: QuickDoc,
+    extra: Vec<(String, String)>,
+    _task: Option<gpui_kit::Task<()>>,
 }
 
 fn favorites_key(conns: &Entity<ProfileConnections>, cx: &App) -> String {
@@ -512,6 +728,7 @@ fn row_icon(kind: &NodeKind, expanded: Option<bool>) -> IconName {
         NodeKind::Spinner => IconName::Loader,
         NodeKind::Error { .. } => IconName::TriangleAlert,
         NodeKind::Hint => IconName::Info,
+        NodeKind::Jobs => IconName::Clock,
     }
 }
 
@@ -521,6 +738,15 @@ fn badge_text(badges: &[Badge]) -> String {
         .map(|b| b.label())
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+#[derive(Clone, Copy)]
+enum MenuKind {
+    Schema,
+    Relation,
+    Object,
+    Column,
+    Other,
 }
 
 fn render_row(
@@ -618,6 +844,14 @@ fn render_row(
     if matches!(row.kind, NodeKind::Error { .. }) {
         el = el.child(Label::new("Retry").text_color(accent).text_size(px(11.)));
     }
+    let menu_kind = match &row.kind {
+        NodeKind::Schema { .. } => MenuKind::Schema,
+        NodeKind::Object(k) | NodeKind::Shared(k) if k.is_relation() => MenuKind::Relation,
+        NodeKind::Partition => MenuKind::Relation,
+        NodeKind::Object(_) | NodeKind::Shared(_) | NodeKind::Trigger => MenuKind::Object,
+        NodeKind::Column => MenuKind::Column,
+        _ => MenuKind::Other,
+    };
     let v1 = view.clone();
     let v2 = view.clone();
     let id2 = id.clone();
@@ -633,17 +867,42 @@ fn render_row(
             window.focus(&this.focus, cx);
         });
     })
-    .context_menu(|menu, _, _| {
-        menu.menu("Open data", Box::new(OpenData))
+    .context_menu(move |menu, _, _| match menu_kind {
+        MenuKind::Schema => menu
+            .menu("Read names only", Box::new(ReadSchemaNames))
+            .menu("Read structure", Box::new(ReadSchemaStructure))
+            .menu("Read structure and sources", Box::new(ReadSchemaSources))
+            .menu(
+                "Choose the level by object count",
+                Box::new(ResetSchemaLevel),
+            )
+            .menu("Refresh", Box::new(Refresh)),
+        MenuKind::Relation => menu
+            .menu("Open data", Box::new(OpenData))
             .menu("Open structure", Box::new(OpenStructure))
+            .menu("Info and sizes", Box::new(OpenInfo))
             .menu("View source", Box::new(ShowSource))
             .menu("Copy DDL", Box::new(CopyDdl))
+            .menu("Dependencies", Box::new(ShowDependencies))
+            .menu("Quick documentation", Box::new(QuickDocumentation))
+            .menu("Edit comment…", Box::new(EditComment))
             .menu("Copy name", Box::new(CopyName))
             .menu("Copy qualified name", Box::new(CopyQualifiedName))
             .menu("SELECT * in new query tab", Box::new(SelectStarQuery))
             .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
             .menu("Export…", Box::new(ExportRelation))
-            .menu("Refresh", Box::new(Refresh))
+            .menu("Refresh", Box::new(Refresh)),
+        MenuKind::Object => menu
+            .menu("View source", Box::new(ShowSource))
+            .menu("Copy DDL", Box::new(CopyDdl))
+            .menu("Dependencies", Box::new(ShowDependencies))
+            .menu("Quick documentation", Box::new(QuickDocumentation))
+            .menu("Edit comment…", Box::new(EditComment))
+            .menu("Copy name", Box::new(CopyName))
+            .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
+            .menu("Refresh", Box::new(Refresh)),
+        MenuKind::Column => menu.menu("Edit comment…", Box::new(EditComment)),
+        MenuKind::Other => menu.menu("Refresh", Box::new(Refresh)),
     })
     .into_any_element()
 }
@@ -727,6 +986,30 @@ impl Render for SchemaSidebar {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleFavorite, _, cx| this.toggle_favorite(cx)))
+            .on_action(
+                cx.listener(|this, _: &QuickDocumentation, _, cx| this.quick_documentation(cx)),
+            )
+            .on_action(cx.listener(|this, _: &ShowDependencies, _, cx| {
+                if let Some(o) = this.selected_object() {
+                    cx.emit(SidebarEvent::ShowDependencies(o));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &EditComment, _, cx| this.edit_comment(cx)))
+            .on_action(
+                cx.listener(|this, _: &OpenInfo, _, cx| this.open_selected(SubView::Info, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ReadSchemaNames, _, cx| {
+                this.set_schema_level(Some(Level::Names), cx)
+            }))
+            .on_action(cx.listener(|this, _: &ReadSchemaStructure, _, cx| {
+                this.set_schema_level(Some(Level::Structure), cx)
+            }))
+            .on_action(cx.listener(|this, _: &ReadSchemaSources, _, cx| {
+                this.set_schema_level(Some(Level::Sources), cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &ResetSchemaLevel, _, cx| this.set_schema_level(None, cx)),
+            )
             .child(
                 h_flex()
                     .gap_1()
@@ -734,6 +1017,24 @@ impl Render for SchemaSidebar {
                     .border_b_1()
                     .border_color(border)
                     .child(div().flex_1().child(Input::new(&self.filter)))
+                    .children(
+                        self.conns
+                            .read(cx)
+                            .session
+                            .info()
+                            .capabilities
+                            .contains(Capabilities::MULTIPLE_DATABASES)
+                            .then(|| {
+                                self.view_toggle(
+                                    "sidebar-all-dbs",
+                                    IconName::Database,
+                                    "Show all databases of the server",
+                                    self.all_databases,
+                                    |this, cx| this.set_all_databases(!this.all_databases, cx),
+                                    cx,
+                                )
+                            }),
+                    )
                     .child(self.view_toggle(
                         "sidebar-system",
                         IconName::Eye,
@@ -776,6 +1077,7 @@ impl Render for SchemaSidebar {
                     ),
             )
             .child(list)
+            .children(self.quick.as_ref().map(|q| quick_panel(q, cx)))
     }
 }
 
@@ -802,6 +1104,49 @@ impl SchemaSidebar {
         let h = self.filter.read(cx).focus_handle(cx);
         window.focus(&h, cx);
     }
+}
+
+fn quick_panel(q: &QuickPanel, cx: &mut Context<SchemaSidebar>) -> impl IntoElement + use<> {
+    let (border, muted) = (cx.theme().border, cx.theme().muted_foreground);
+    let mut col = v_flex()
+        .id("quick-doc")
+        .max_h(px(260.))
+        .overflow_y_scroll()
+        .gap_1()
+        .p_2()
+        .border_t_1()
+        .border_color(border)
+        .child(
+            h_flex()
+                .child(div().flex_1().child(Label::new(q.doc.title.clone())))
+                .child(
+                    Button::new("quick-close")
+                        .small()
+                        .ghost()
+                        .icon(IconName::X)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.quick = None;
+                            cx.notify();
+                        })),
+                ),
+        )
+        .child(Label::new(q.doc.subtitle.clone()).text_color(muted));
+    if let Some(c) = &q.doc.comment {
+        col = col.child(Label::new(c.clone()));
+    }
+    for (k, v) in q.doc.lines.iter().chain(&q.extra) {
+        col = col.child(
+            h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(110.))
+                        .child(Label::new(k.clone()).text_color(muted)),
+                )
+                .child(Label::new(v.clone())),
+        );
+    }
+    col
 }
 
 /// Id of the nearest preceding row with a smaller depth.

@@ -42,6 +42,7 @@ pub struct SettingsView {
     font_size: Entity<InputState>,
     line_height: Entity<InputState>,
     idle_warning: Entity<InputState>,
+    schema_refresh: Entity<InputState>,
     search: Entity<InputState>,
     category: Category,
     modified_only: bool,
@@ -123,6 +124,11 @@ impl SettingsView {
                     .idle_transaction_warning_minutes
                     .to_string(),
             ),
+            schema_refresh: input(
+                window,
+                cx,
+                draft.connections.schema_refresh_minutes.to_string(),
+            ),
             theme_names,
             theme_problems,
             page_size: input(window, cx, draft.data.page_size.to_string()),
@@ -167,6 +173,10 @@ impl SettingsView {
             text(&self.idle_warning),
             s.connections.idle_transaction_warning_minutes,
         );
+        s.connections.schema_refresh_minutes = num(
+            text(&self.schema_refresh),
+            s.connections.schema_refresh_minutes,
+        );
         s.sanitized()
     }
 
@@ -196,6 +206,7 @@ impl SettingsView {
             "font_size" => &self.font_size,
             "line_height" => &self.line_height,
             "idle_warning" => &self.idle_warning,
+            "schema_refresh" => &self.schema_refresh,
             _ => &self.history_max,
         };
         let t = text.to_owned();
@@ -253,6 +264,10 @@ impl SettingsView {
             (
                 &self.idle_warning,
                 d.connections.idle_transaction_warning_minutes.to_string(),
+            ),
+            (
+                &self.schema_refresh,
+                d.connections.schema_refresh_minutes.to_string(),
             ),
         ];
         for (e, v) in pairs {
@@ -505,6 +520,7 @@ impl Render for SettingsView {
             Field { key: Some("connections.max_sessions"), category: Category::Connections, label: "Sessions per connection", control: field(&self.max_sessions).into_any_element() },
             Field { key: Some("connections.statement_timeout_secs"), category: Category::Connections, label: "Statement timeout (seconds, 0 = off)", control: field(&self.timeout).into_any_element() },
             Field { key: Some("connections.idle_transaction_warning_minutes"), category: Category::Connections, label: "Warn about an idle transaction after (minutes, 0 = never)", control: field(&self.idle_warning).into_any_element() },
+            Field { key: Some("connections.schema_refresh_minutes"), category: Category::Connections, label: "Check schemas for outside changes every (minutes, 0 = off)", control: field(&self.schema_refresh).into_any_element() },
             Field { key: Some("history.max_entries"), category: Category::History, label: "Keep at most (entries)", control: field(&self.history_max).into_any_element() },
             Field { key: Some("history.max_age_days"), category: Category::History, label: "Delete older than (days, 0 = never)", control: field(&self.history_days).into_any_element() },
             Field {
@@ -665,6 +681,69 @@ impl Render for SettingsView {
                     ),
             )
     }
+}
+
+/// Every setting the dialog offers, for "Search everywhere": key, label, category. Keep in step
+/// with the fields built in `render` (the test below checks the labels).
+pub const SETTING_ENTRIES: &[(&str, &str, &str)] = &[
+    ("general.theme", "Theme", "General"),
+    ("general.light_theme", "Light theme", "General"),
+    ("general.dark_theme", "Dark theme", "General"),
+    ("general.pastel_hue", "SaveSlot Pastel hue", "General"),
+    ("general.ui_font_percent", "Interface size", "General"),
+    ("editor.font_family", "Editor font", "Editor"),
+    ("editor.font_size", "Editor font size", "Editor"),
+    ("editor.line_height_percent", "Line height", "Editor"),
+    ("editor.ligatures", "Font ligatures", "Editor"),
+    ("data.page_size", "Rows per page", "Data"),
+    ("data.max_result_rows", "Max rows in query results", "Data"),
+    ("data.null_text", "NULL is shown as", "Data"),
+    ("data.timezone", "Session time zone", "Data"),
+    (
+        "connections.max_sessions",
+        "Sessions per connection",
+        "Connections",
+    ),
+    (
+        "connections.statement_timeout_secs",
+        "Statement timeout",
+        "Connections",
+    ),
+    (
+        "connections.idle_transaction_warning_minutes",
+        "Idle transaction warning",
+        "Connections",
+    ),
+    (
+        "connections.schema_refresh_minutes",
+        "Check schemas for outside changes",
+        "Connections",
+    ),
+    (
+        "history.max_entries",
+        "History: keep at most (entries)",
+        "History",
+    ),
+    (
+        "history.max_age_days",
+        "History: delete older than (days)",
+        "History",
+    ),
+    ("advanced.log_level", "Log level", "Advanced"),
+];
+
+/// Open the settings dialog with `query` typed into its search box.
+pub fn open_settings_for(query: &str, window: &mut Window, cx: &mut gpui_kit::App) {
+    let view = cx.new(|cx| SettingsView::new(window, cx));
+    let q = query.to_owned();
+    view.update(cx, |v, cx| {
+        v.search.update(cx, |s, cx| s.set_value(q, window, cx));
+    });
+    window.open_dialog(cx, move |d, _, _| {
+        d.title(t!("settings-title"))
+            .width(px(820.))
+            .child(view.clone())
+    });
 }
 
 pub fn open_settings(window: &mut Window, cx: &mut gpui_kit::App) {

@@ -1,0 +1,487 @@
+//! Go to Object, Find Action, Search Everywhere and search in sources (NAV-1…NAV-5): one palette
+//! with tabs. Matching is `saveslot_model::SearchIndex` for objects and sources and the same fuzzy
+//! matcher for actions and settings; the palette only collects input and shows results.
+
+use std::collections::HashSet;
+use std::ops::Range;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::theme::ActiveTheme as _;
+use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+};
+use saveslot_model::{Boosts, ObjectId, SearchIndex, fuzzy_match};
+
+use crate::actions::*;
+use crate::keymap::{ActionEntry, CTX_PALETTE, action_entries};
+use crate::profile_connections::ProfileConnections;
+use crate::settings_view::SETTING_ENTRIES;
+use crate::sidebar::ObjectRef;
+use crate::state::AppState;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaletteTab {
+    All,
+    Objects,
+    Actions,
+    Settings,
+    Sources,
+}
+
+impl PaletteTab {
+    pub const ALL: [PaletteTab; 5] = [
+        PaletteTab::All,
+        PaletteTab::Objects,
+        PaletteTab::Actions,
+        PaletteTab::Settings,
+        PaletteTab::Sources,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            PaletteTab::All => "All",
+            PaletteTab::Objects => "Objects",
+            PaletteTab::Actions => "Actions",
+            PaletteTab::Settings => "Settings",
+            PaletteTab::Sources => "Sources",
+        }
+    }
+
+    fn placeholder(self) -> &'static str {
+        match self {
+            PaletteTab::All => "Search objects, actions and settings",
+            PaletteTab::Objects => "Go to object (kind:view, schema.name, ord_it)",
+            PaletteTab::Actions => "Find action",
+            PaletteTab::Settings => "Find setting",
+            PaletteTab::Sources => "Search in view, routine and trigger sources",
+        }
+    }
+}
+
+/// What choosing a result does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Target {
+    Object(ObjectRef),
+    Action(&'static str),
+    /// The label of a setting; the settings dialog opens with it in the search box.
+    Setting(&'static str),
+    Source {
+        object: ObjectRef,
+        line: usize,
+    },
+}
+
+pub enum PaletteEvent {
+    Choose(Target),
+}
+
+impl EventEmitter<PaletteEvent> for SearchPalette {}
+
+/// A setting entry with its match score and highlighted ranges.
+type ScoredSetting = (
+    i32,
+    &'static (&'static str, &'static str, &'static str),
+    Vec<Range<usize>>,
+);
+
+#[derive(Debug, Clone)]
+struct ResultRow {
+    title: String,
+    detail: String,
+    tag: &'static str,
+    highlight: Vec<Range<usize>>,
+    target: Target,
+}
+
+/// Actions that are not for people: developer demos and the palette's own keys.
+fn offered(a: &ActionEntry) -> bool {
+    !a.action.starts_with("Palette")
+        && !a.where_.contains("developer")
+        && !matches!(
+            a.action,
+            "ShowTestNotification" | "ForcePanic" | "RunAsyncDemo"
+        )
+}
+
+pub struct SearchPalette {
+    input: Entity<InputState>,
+    tab: PaletteTab,
+    index: SearchIndex,
+    actions: Vec<ActionEntry>,
+    favorites: HashSet<ObjectId>,
+    recent: Vec<ObjectId>,
+    results: Vec<ResultRow>,
+    selected: usize,
+    /// Objects without source text in the index, shown beside source results.
+    note: Option<String>,
+    focus: FocusHandle,
+    _subs: Vec<Subscription>,
+}
+
+impl SearchPalette {
+    pub fn new(
+        conns: &Entity<ProfileConnections>,
+        tab: PaletteTab,
+        favorites: HashSet<ObjectId>,
+        recent: Vec<ObjectId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let index = {
+            let c = conns.read(cx);
+            SearchIndex::build(c.models.values().filter_map(|m| m.model.as_deref()))
+        };
+        let overrides = cx.global::<AppState>().settings.user.keybindings.clone();
+        let actions: Vec<ActionEntry> = action_entries(&overrides)
+            .into_iter()
+            .filter(offered)
+            .collect();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(tab.placeholder()));
+        let s1 = cx.subscribe(&input, |this: &mut Self, _, ev: &InputEvent, cx| match ev {
+            InputEvent::Change => this.refresh(cx),
+            InputEvent::PressEnter { .. } => this.choose(cx),
+            _ => {}
+        });
+        let mut this = Self {
+            input,
+            tab,
+            index,
+            actions,
+            favorites,
+            recent,
+            results: Vec::new(),
+            selected: 0,
+            note: None,
+            focus: cx.focus_handle(),
+            _subs: vec![s1],
+        };
+        this.refresh(cx);
+        this
+    }
+
+    pub fn focus_input(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let h = self.input.read(cx).focus_handle(cx);
+        window.focus(&h, cx);
+    }
+
+    #[cfg(test)]
+    pub fn set_query_for_test(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let t = text.to_owned();
+        self.input.update(cx, |s, cx| s.set_value(t, window, cx));
+        self.refresh(cx);
+    }
+
+    fn set_tab(&mut self, tab: PaletteTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = tab;
+        self.input
+            .update(cx, |s, cx| s.set_placeholder(tab.placeholder(), window, cx));
+        self.refresh(cx);
+    }
+
+    fn query(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
+    }
+
+    fn object_rows(&self, q: &str, limit: usize) -> Vec<ResultRow> {
+        let boosts = Boosts {
+            favorites: Some(&self.favorites),
+            recent: &self.recent,
+        };
+        self.index
+            .search(q, boosts, limit)
+            .into_iter()
+            .map(|h| {
+                let e = &self.index.entries()[h.entry];
+                ResultRow {
+                    title: e.name.clone(),
+                    detail: format!("{} · {}", e.kind.label(), e.qualified()),
+                    tag: "Object",
+                    highlight: h.highlight,
+                    target: Target::Object(ObjectRef {
+                        database: e.database.clone(),
+                        schema: e.schema.clone(),
+                        name: e.name.clone(),
+                        kind: e.kind,
+                        id: e.id.clone(),
+                    }),
+                }
+            })
+            .collect()
+    }
+
+    fn action_rows(&self, q: &str, limit: usize) -> Vec<ResultRow> {
+        let mut scored: Vec<(i32, &ActionEntry, Vec<Range<usize>>)> = self
+            .actions
+            .iter()
+            .filter_map(|a| fuzzy_match(&a.title, q).map(|(s, h)| (s, a, h)))
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
+        scored
+            .into_iter()
+            .take(limit)
+            .map(|(_, a, h)| ResultRow {
+                title: a.title.clone(),
+                detail: if a.keys.is_empty() {
+                    a.where_.clone()
+                } else {
+                    a.keys.join("  ·  ")
+                },
+                tag: "Action",
+                highlight: h,
+                target: Target::Action(a.action),
+            })
+            .collect()
+    }
+
+    fn setting_rows(&self, q: &str, limit: usize) -> Vec<ResultRow> {
+        let mut scored: Vec<ScoredSetting> = SETTING_ENTRIES
+            .iter()
+            .filter_map(|e| fuzzy_match(e.1, q).map(|(s, h)| (s, e, h)))
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.1.cmp(b.1.1)));
+        scored
+            .into_iter()
+            .take(limit)
+            .map(|(_, e, h)| ResultRow {
+                title: e.1.to_owned(),
+                detail: format!("Settings · {}", e.2),
+                tag: "Setting",
+                highlight: h,
+                target: Target::Setting(e.1),
+            })
+            .collect()
+    }
+
+    fn source_rows(&mut self, q: &str, limit: usize) -> Vec<ResultRow> {
+        let total = self.index.len();
+        let with = self.index.searchable_sources();
+        self.note = (!q.trim().is_empty()).then(|| {
+            format!(
+                "Searching the source of {with} objects; the structure of {total} objects is known."
+            )
+        });
+        self.index
+            .search_sources(q, limit)
+            .into_iter()
+            .map(|h| {
+                let e = &self.index.entries()[h.entry];
+                ResultRow {
+                    title: h.text.trim().to_owned(),
+                    detail: format!("{} · {}:{}", e.kind.label(), e.qualified(), h.line),
+                    tag: "Source",
+                    highlight: {
+                        let lead = h.text.len() - h.text.trim_start().len();
+                        std::iter::once(
+                            h.range.start.saturating_sub(lead)..h.range.end.saturating_sub(lead),
+                        )
+                        .collect()
+                    },
+                    target: Target::Source {
+                        object: ObjectRef {
+                            database: e.database.clone(),
+                            schema: e.schema.clone(),
+                            name: e.name.clone(),
+                            kind: e.kind,
+                            id: e.id.clone(),
+                        },
+                        line: h.line,
+                    },
+                }
+            })
+            .collect()
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let q = self.query(cx);
+        self.note = None;
+        self.results = if q.trim().is_empty() && self.tab != PaletteTab::Objects {
+            Vec::new()
+        } else {
+            match self.tab {
+                PaletteTab::Objects => self.object_rows(&q, 50),
+                PaletteTab::Actions => self.action_rows(&q, 50),
+                PaletteTab::Settings => self.setting_rows(&q, 50),
+                PaletteTab::Sources => self.source_rows(&q, 50),
+                PaletteTab::All => {
+                    let mut v = self.object_rows(&q, 8);
+                    v.extend(self.action_rows(&q, 5));
+                    v.extend(self.setting_rows(&q, 3));
+                    v
+                }
+            }
+        };
+        self.selected = 0;
+        cx.notify();
+    }
+
+    fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.results.is_empty() {
+            return;
+        }
+        let n = self.results.len() as isize;
+        self.selected = (self.selected as isize + delta).rem_euclid(n) as usize;
+        cx.notify();
+    }
+
+    fn cycle_tab(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = PaletteTab::ALL
+            .iter()
+            .position(|t| *t == self.tab)
+            .unwrap_or(0) as isize;
+        let next = (ix + delta).rem_euclid(PaletteTab::ALL.len() as isize) as usize;
+        self.set_tab(PaletteTab::ALL[next], window, cx);
+    }
+
+    fn choose(&mut self, cx: &mut Context<Self>) {
+        if let Some(r) = self.results.get(self.selected) {
+            cx.emit(PaletteEvent::Choose(r.target.clone()));
+        }
+    }
+
+    #[cfg(test)]
+    pub fn results_for_test(&self) -> Vec<(String, Target)> {
+        self.results
+            .iter()
+            .map(|r| (r.title.clone(), r.target.clone()))
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub fn state_for_test(&self) -> (PaletteTab, usize) {
+        (self.tab, self.selected)
+    }
+
+    #[cfg(test)]
+    pub fn choose_for_test(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.selected = ix;
+        self.choose(cx)
+    }
+}
+
+fn highlighted(text: &str, ranges: &[Range<usize>], cx: &App) -> gpui_kit::AnyElement {
+    let hl = cx.theme().warning.opacity(0.35);
+    let mut row = h_flex();
+    let mut at = 0;
+    for r in ranges {
+        if r.start < at
+            || r.end > text.len()
+            || !text.is_char_boundary(r.start)
+            || !text.is_char_boundary(r.end)
+        {
+            continue;
+        }
+        if r.start > at {
+            row = row.child(Label::new(text[at..r.start].to_owned()));
+        }
+        row = row.child(div().bg(hl).child(Label::new(text[r.clone()].to_owned())));
+        at = r.end;
+    }
+    if at < text.len() {
+        row = row.child(Label::new(text[at..].to_owned()));
+    }
+    row.into_any_element()
+}
+
+impl Focusable for SearchPalette {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for SearchPalette {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (muted, accent, border) = {
+            let t = cx.theme();
+            (t.muted_foreground, t.accent, t.border)
+        };
+        let tabs = PaletteTab::ALL.iter().map(|t| {
+            let t = *t;
+            let b = Button::new(SharedString::from(format!("palette-{}", t.label())))
+                .small()
+                .label(t.label());
+            let b = if t == self.tab {
+                b.primary()
+            } else {
+                b.ghost()
+            };
+            b.on_click(cx.listener(move |this, _, window, cx| this.set_tab(t, window, cx)))
+        });
+        let mut list = v_flex()
+            .id("palette-results")
+            .max_h(px(380.))
+            .overflow_y_scroll();
+        for (i, r) in self.results.iter().enumerate() {
+            let mut row = h_flex()
+                .id(SharedString::from(format!("palette-row-{i}")))
+                .gap_2()
+                .px_2()
+                .h(px(30.))
+                .cursor_pointer()
+                .child(div().w(px(56.)).child(Label::new(r.tag).text_color(muted)))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(highlighted(&r.title, &r.highlight, cx)),
+                )
+                .child(Label::new(r.detail.clone()).text_color(muted))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected = i;
+                    this.choose(cx);
+                }));
+            if i == self.selected {
+                row = row.bg(accent);
+            }
+            list = list.child(row);
+        }
+        let empty = self.results.is_empty();
+        let query_empty = self.query(cx).trim().is_empty();
+        v_flex()
+            .key_context(CTX_PALETTE)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &PaletteUp, _, cx| this.move_selection(-1, cx)))
+            .on_action(cx.listener(|this, _: &PaletteDown, _, cx| this.move_selection(1, cx)))
+            .on_action(
+                cx.listener(|this, _: &PaletteNextTab, window, cx| this.cycle_tab(1, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &PalettePreviousTab, window, cx| {
+                this.cycle_tab(-1, window, cx)
+            }))
+            .gap_2()
+            .p_2()
+            .child(Input::new(&self.input))
+            .child(h_flex().gap_1().children(tabs))
+            .child(div().border_t_1().border_color(border).child(list))
+            .children(
+                (empty && !query_empty).then(|| Label::new("Nothing matches.").text_color(muted)),
+            )
+            .children(self.note.clone().map(|n| Label::new(n).text_color(muted)))
+    }
+}
+
+/// Open the palette on `tab`, prefilled with `query`.
+pub fn open_palette(
+    conns: &Entity<ProfileConnections>,
+    tab: PaletteTab,
+    favorites: HashSet<ObjectId>,
+    recent: Vec<ObjectId>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<SearchPalette> {
+    let palette = cx.new(|cx| SearchPalette::new(conns, tab, favorites, recent, window, cx));
+    let p = palette.clone();
+    window.open_dialog(cx, move |d, _, _| {
+        d.title("Search").width(px(720.)).child(p.clone())
+    });
+    palette.update(cx, |p, cx| p.focus_input(window, cx));
+    palette
+}
+
+/// Close the palette's dialog.
+pub fn close_palette(window: &mut Window, cx: &mut App) {
+    window.close_dialog(cx);
+}

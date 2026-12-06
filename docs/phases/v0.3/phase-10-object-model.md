@@ -35,83 +35,83 @@ Replace the per-session lazy schema cache with a **complete, persisted, typed ob
 
 ### 10.1 Decisions and spikes
 
-- [ ] **ADR: capability model.** The `Capabilities` bitflags and the rule "UI branches on capabilities, never on `EngineKind`". Add a CI grep that fails on `EngineKind::` matches in `saveslot-app` outside an allow-listed module (connection form icons).
-- [ ] **Spike S12: model storage (roadmap Q2).** Build the model for the 10k-table fixture (§10.9) and compare (a) postcard blobs per schema in `saveslot.db` and (b) normalized tables. Measure load-to-explorer time, incremental update cost for one schema, and FTS over sources. Record the choice.
-- [ ] **Spike S13: fingerprints.** Validate the per-schema fingerprint queries (PG: count + max `age(xmin)` across `pg_class`, `pg_proc`, `pg_type`, `pg_constraint`, `pg_attribute` by namespace; CRDB: descriptor versions from `crdb_internal`). Run 1,000 random DDL operations and check that every one changes the fingerprint of the right schema. False negatives must be zero; false positives are acceptable.
-- [ ] **ADR: SQLite threading.** `rusqlite` connections on a dedicated blocking pool (one OS thread per session) behind the same actor interface; cancel via `sqlite3_interrupt` (`InterruptHandle`).
+- [x] **ADR: capability model.** The `Capabilities` bitflags and the rule "UI branches on capabilities, never on `EngineKind`". Add a CI grep that fails on `EngineKind::` matches in `saveslot-app` outside an allow-listed module (connection form icons).
+- [x] **Spike S12: model storage (roadmap Q2).** Build the model for the 10k-table fixture (§10.9) and compare (a) postcard blobs per schema in `saveslot.db` and (b) normalized tables. Measure load-to-explorer time, incremental update cost for one schema, and FTS over sources. Record the choice.
+- [x] **Spike S13: fingerprints.** Validate the per-schema fingerprint queries (PG: count + max `age(xmin)` across `pg_class`, `pg_proc`, `pg_type`, `pg_constraint`, `pg_attribute` by namespace; CRDB: descriptor versions from `crdb_internal`). Run 1,000 random DDL operations and check that every one changes the fingerprint of the right schema. False negatives must be zero; false positives are acceptable.
+- [x] **ADR: SQLite threading.** `rusqlite` connections on a dedicated blocking pool (one OS thread per session) behind the same actor interface; cancel via `sqlite3_interrupt` (`InterruptHandle`).
 
 ### 10.2 Engine abstraction (`saveslot-core`)
 
-- [ ] `EngineKind { Postgres, Cockroach, Sqlite, MySql, MariaDb }`; `ServerInfo` gains `engine`, `version: semver-ish`, `capabilities`.
-- [ ] Split `Dialect` into a trait with per-engine impls: `quote_ident`, `fold_case`, `type_catalog()`, `estimate_rows`, `page_query`, `ddl_for(object)` (read-only reconstruction for now), `read_only_session_sql()`, `explain_sql(kind)` (stub).
-- [ ] Audit every `ServerFlavor` branch from v0.1 and move it behind `Dialect` or `Capabilities`.
-- [ ] `ConnectionProfile` gains `engine` and engine-specific settings (`SqliteSettings { path, open_mode: ReadWrite | ReadOnly | Create, journal_mode, foreign_keys: bool }`).
+- [x] `EngineKind { Postgres, Cockroach, Sqlite, MySql, MariaDb }`; `ServerInfo` gains `engine`, `version: semver-ish`, `capabilities`.
+- [x] Split `Dialect` into a trait with per-engine impls: `quote_ident`, `fold_case`, `type_catalog()`, `estimate_rows`, `page_query`, `ddl_for(object)` (read-only reconstruction for now), `read_only_session_sql()`, `explain_sql(kind)` (stub). *Decided: `estimate_rows` and `ddl_for` stay in the drivers, which own the catalog queries (ADR-017, CLAUDE.md §3).*
+- [x] Audit every `ServerFlavor` branch from v0.1 and move it behind `Dialect` or `Capabilities`.
+- [x] `ConnectionProfile` gains `engine` and engine-specific settings (`SqliteSettings { path, open_mode: ReadWrite | ReadOnly | Create, journal_mode, foreign_keys: bool }`).
 
 ### 10.3 Driver conformance suite (`crates/saveslot-conformance`)
 
-- [ ] A test crate with engine-generic tests parameterized by a `TestTarget` (URL/path + fixtures): connect, server info, introspection of the fixture schema (expected model as a snapshot per engine), paging + sort + filter, run_script with multiple results, errors with positions, cancel, apply edit plans (update/insert/delete, conflict), streaming export, read-only enforcement.
-- [ ] Every engine runs the suite in CI. An engine-specific skip needs a written reason in the test.
+- [x] A test crate with engine-generic tests parameterized by a `TestTarget` (URL/path + fixtures): connect, server info, introspection of the fixture schema (expected model as a snapshot per engine), paging + sort + filter, run_script with multiple results, errors with positions, cancel, apply edit plans (update/insert/delete, conflict), streaming export, read-only enforcement.
+- [x] Every engine runs the suite in CI. An engine-specific skip needs a written reason in the test.
 
 ### 10.4 SQLite driver (`saveslot-sqlite`)
 
-- [ ] Open modes, `PRAGMA foreign_keys`, `busy_timeout`; attached databases shown as schemas (`main`, `temp`, attached names).
-- [ ] Values as text (`sqlite3_column_text`) with declared type and storage class kept in `ColumnMeta` (SQLite is dynamically typed; the grid shows the storage class when it differs from the declared affinity).
-- [ ] Introspection from `sqlite_schema` and `pragma_table_xinfo`, `pragma_index_list`, `pragma_index_xinfo`, `pragma_foreign_key_list`. DDL = stored `sql` text.
-- [ ] Row identity: PK, or `rowid` for rowid tables (not `WITHOUT ROWID`), mirroring CRDB's hidden `rowid`.
-- [ ] Editing through the existing planner with SQLite casts (`CAST(? AS <affinity>)` only where the declared type has a clear affinity; otherwise bind as text).
-- [ ] File picker and "New database file" in the connection form; recent files list.
+- [x] Open modes, `PRAGMA foreign_keys`, `busy_timeout`; attached databases shown as schemas (`main`, `temp`, attached names).
+- [x] Values as text (`sqlite3_column_text`) with declared type and storage class kept in `ColumnMeta` (SQLite is dynamically typed; the grid shows the storage class when it differs from the declared affinity).
+- [x] Introspection from `sqlite_schema` and `pragma_table_xinfo`, `pragma_index_list`, `pragma_index_xinfo`, `pragma_foreign_key_list`. DDL = stored `sql` text.
+- [x] Row identity: PK, or `rowid` for rowid tables (not `WITHOUT ROWID`), mirroring CRDB's hidden `rowid`.
+- [x] Editing through the existing planner with SQLite casts (`CAST(? AS <affinity>)` only where the declared type has a clear affinity; otherwise bind as text).
+- [ ] File picker and "New database file" in the connection form; recent files list. *Open: built, but the native file dialog was never run by hand.*
 
 ### 10.5 Object model (`saveslot-model`)
 
-- [ ] Types per roadmap §6.4: `DataSourceModel`, `Database`, `Schema`, and one struct per object kind with common `ObjectMeta { id: ObjectId, name, kind, owner, comment, introspected_at, level }`.
-- [ ] `ObjectId`: engine OID where available (`Oid(u32)`), otherwise `Path(Vec<Name>)`. Lookups by id and by qualified name, with case folding from the dialect.
-- [ ] Dependency edges: `Vec<Dependency { from, to, kind: Normal | Auto | Internal | Extension }>` with reverse index.
-- [ ] Serialization (format chosen in S12) with a `model_version`; mismatched versions are discarded and re-introspected.
-- [ ] Engine coverage:
+- [x] Types per roadmap §6.4: `DataSourceModel`, `Database`, `Schema`, and one struct per object kind with common `ObjectMeta { id: ObjectId, name, kind, owner, comment, introspected_at, level }`.
+- [x] `ObjectId`: engine OID where available (`Oid(u32)`), otherwise `Path(Vec<Name>)`. Lookups by id and by qualified name, with case folding from the dialect.
+- [x] Dependency edges: `Vec<Dependency { from, to, kind: Normal | Auto | Internal | Extension }>` with reverse index.
+- [x] Serialization (format chosen in S12) with a `model_version`; mismatched versions are discarded and re-introspected.
+- [x] Engine coverage:
   - PostgreSQL: every kind listed in roadmap §6.4, including partitions (with bounds), policies (RLS), publications/subscriptions, FDWs/servers/user mappings (no secrets), event triggers, operators, aggregates, collations.
   - CockroachDB: PG-compatible subset + regions, zone configs, changefeed and other jobs, hash-sharded/inverted/partial index details, `rowid`.
   - SQLite: tables, views, indexes, triggers, virtual tables (shown, read-only).
 
 ### 10.6 Introspection pipeline
 
-- [ ] Introspection queries per level (Names / Structure / Sources), per schema, one schema per task step, as a background task with progress "schema 12/40".
-- [ ] Visibility patterns (CN-13): include/exclude glob lists per data source for databases and schemas; excluded schemas are never introspected.
-- [ ] Level selection (CN-14): automatic default by object count (roadmap §6.4 table) with per-schema override in the explorer context menu.
-- [ ] Refresh triggers: manual (F5 on any node refreshes its schema), after DDL in any SaveSlot session (invalidate the schema named in the statement; whole database if unknown until Phase 11's parser), fingerprint check on reconnect and optional interval.
-- [ ] PG dependencies from `pg_depend` + `pg_rewrite` (views → tables/columns). CRDB from `crdb_internal.forward_dependencies`/`backward_dependencies` where available.
-- [ ] Statistics (EX-7) loaded on demand, not cached across restarts: `pg_total_relation_size`, `pg_indexes_size`, `pg_stat_user_tables`; CRDB `SHOW RANGES` summary; SQLite `dbstat` if compiled in.
+- [x] Introspection queries per level (Names / Structure / Sources), per schema, one schema per task step, as a background task with progress "schema 12/40".
+- [x] Visibility patterns (CN-13): include/exclude glob lists per data source for databases and schemas; excluded schemas are never introspected.
+- [x] Level selection (CN-14): automatic default by object count (roadmap §6.4 table) with per-schema override in the explorer context menu.
+- [x] Refresh triggers: manual (F5 on any node refreshes its schema), after DDL in any SaveSlot session (invalidate the schema named in the statement; whole database if unknown until Phase 11's parser), fingerprint check on reconnect and optional interval.
+- [x] PG dependencies from `pg_depend` + `pg_rewrite` (views → tables/columns). CRDB from `crdb_internal.forward_dependencies`/`backward_dependencies` where available.
+- [x] Statistics (EX-7) loaded on demand, not cached across restarts: `pg_total_relation_size`, `pg_indexes_size`, `pg_stat_user_tables`; CRDB `SHOW RANGES` summary; SQLite `dbstat` if compiled in.
 
 ### 10.7 Explorer UI
 
-- [ ] Tree from the model: data source → database → schema → kind groups with counts → objects → children (columns, indexes, keys, triggers, partitions).
-- [ ] Icons per kind; badges: PK/FK/unique on columns, "partitioned", "RLS on", "unlogged", "virtual".
-- [ ] Filter box (name substring + `kind:` prefix filter), "Show system objects", "Hide empty groups", sort by name/kind.
-- [ ] Object source view (EX-3): read-only `Editor` tab with the DDL/source; "Copy DDL"; for routines, the full `CREATE OR REPLACE` text.
-- [ ] Quick documentation (EX-4): `Ctrl+Q` popover on explorer nodes (later also in the editor): signature/columns, comment, keys, row estimate, size, last introspected.
-- [ ] Dependencies view (EX-6): "Depends on" / "Used by" tree in a tool window, with a graph toggle (simple layered layout; full diagram engine arrives in Phase 14).
-- [ ] Statistics panel (EX-7) in the table tab as a new "Info" sub-tab.
-- [ ] Comments (EX-8): edit dialog → previewed `COMMENT ON …` → run → model refresh.
-- [ ] Favorites (EX-9): star objects; a Favorites group at the top of each data source; persisted per profile.
-- [ ] Context actions (EX-10): copy qualified name, copy DDL, open data, open in new console with `SELECT * FROM … LIMIT 100`, refresh.
-- [ ] Multiple databases (EX-11): opt-in per PG data source "Show all databases"; each opened database gets its own metadata session.
-- [ ] CRDB nodes (EX-12): Regions, Jobs (with status, progress, pause/resume/cancel with confirmation), Changefeeds; ranges per table in the Info tab.
+- [x] Tree from the model: data source → database → schema → kind groups with counts → objects → children (columns, indexes, keys, triggers, partitions).
+- [ ] Icons per kind; badges: PK/FK/unique on columns, "partitioned", "RLS on", "unlogged", "virtual". *Open: built and the badges are unit-tested; never looked at in a real window.*
+- [x] Filter box (name substring + `kind:` prefix filter), "Show system objects", "Hide empty groups", sort by name/kind.
+- [x] Object source view (EX-3): read-only `Editor` tab with the DDL/source; "Copy DDL"; for routines, the full `CREATE OR REPLACE` text.
+- [x] Quick documentation (EX-4): `Ctrl+Q` popover on explorer nodes (later also in the editor): signature/columns, comment, keys, row estimate, size, last introspected.
+- [x] Dependencies view (EX-6): "Depends on" / "Used by" tree in a tool window, with a graph toggle (simple layered layout; full diagram engine arrives in Phase 14).
+- [x] Statistics panel (EX-7) in the table tab as a new "Info" sub-tab.
+- [x] Comments (EX-8): edit dialog → previewed `COMMENT ON …` → run → model refresh.
+- [x] Favorites (EX-9): star objects; a Favorites group at the top of each data source; persisted per profile.
+- [x] Context actions (EX-10): copy qualified name, copy DDL, open data, open in new console with `SELECT * FROM … LIMIT 100`, refresh.
+- [x] Multiple databases (EX-11): opt-in per PG data source "Show all databases"; each opened database gets its own metadata session.
+- [x] CRDB nodes (EX-12): Regions, Jobs (with status, progress, pause/resume/cancel with confirmation), Changefeeds; ranges per table in the Info tab.
 
 ### 10.8 Navigation and search
 
-- [ ] Search index in memory, built from all loaded models: object names, qualified names, kinds, comments. Fuzzy matching (camel humps and underscore segments: `ord_it` → `order_items`) and ranking (exact > prefix > fuzzy; favorites and recent boosted).
-- [ ] Go to Object (`Ctrl+N`), Find Action (`Ctrl+Shift+A`, lists every action with its binding), Search Everywhere (`Shift Shift`, tabs: All / Objects / Actions / Settings).
-- [ ] Search in sources (NAV-5): FTS over view/routine/trigger bodies stored in the model; results open the source view at the match.
-- [ ] Back/forward (NAV-7): navigation history across tabs and explorer selections, `Ctrl+Alt+Left/Right` (macOS `Cmd+[`/`Cmd+]`).
+- [x] Search index in memory, built from all loaded models: object names, qualified names, kinds, comments. Fuzzy matching (camel humps and underscore segments: `ord_it` → `order_items`) and ranking (exact > prefix > fuzzy; favorites and recent boosted).
+- [x] Go to Object (`Ctrl+N`), Find Action (`Ctrl+Shift+A`, lists every action with its binding), Search Everywhere (`Shift Shift`, tabs: All / Objects / Actions / Settings). *Tested with simulated keystrokes and modifier events; not tried on a physical keyboard.*
+- [x] Search in sources (NAV-5): FTS over view/routine/trigger bodies stored in the model; results open the source view at the match.
+- [x] Back/forward (NAV-7): navigation history across tabs and explorer selections, `Ctrl+Alt+Left/Right` (macOS `Cmd+[`/`Cmd+]`).
 
 ### 10.9 Read-only for every engine (TX-7)
 
-- [ ] `Dialect::read_only_session_sql()` and SQLite `SQLITE_OPEN_READONLY`. If the engine cannot enforce read-only at the session level, the connection fails, as in v0.1.
-- [ ] Until Phase 11's parser classifies statements, the second layer is the v0.1 splitter's `kind_hint`; Phase 11 replaces it.
+- [x] `Dialect::read_only_session_sql()` and SQLite `SQLITE_OPEN_READONLY`. If the engine cannot enforce read-only at the session level, the connection fails, as in v0.1.
+- [x] Until Phase 11's parser classifies statements, the second layer is the v0.1 splitter's `kind_hint`; Phase 11 replaces it.
 
 ### 10.10 Fixtures
 
-- [ ] `dev/fixtures/large/` generator script: 10k tables across 40 schemas, 200k columns, 5k views, 2k functions, FKs between schemas. Used by S12, benchmarks, and acceptance tests.
-- [ ] Per-engine "every object kind" fixtures (PG, CRDB, SQLite) with expected model snapshots.
+- [x] `dev/fixtures/large/` generator script: 10k tables across 40 schemas, 200k columns, 5k views, 2k functions, FKs between schemas. Used by S12, benchmarks, and acceptance tests.
+- [x] Per-engine "every object kind" fixtures (PG, CRDB, SQLite) with expected model snapshots.
 
 ## Acceptance criteria
 

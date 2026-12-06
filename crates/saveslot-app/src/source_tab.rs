@@ -2,7 +2,7 @@
 //! object model, tables are described on the server and shown as `CREATE` statements.
 
 use gpui_kit::component::button::Button;
-use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::input::{Editor, EditorState, RopeExt as _};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::ActiveTheme as _;
@@ -46,6 +46,14 @@ pub fn fetch_source(
     })
 }
 
+/// Byte offset where the 1-based `line` starts (the end of the text if there are fewer lines).
+fn line_start(text: &str, line: usize) -> usize {
+    text.match_indices('\n')
+        .nth(line.saturating_sub(2))
+        .filter(|_| line > 1)
+        .map_or(if line > 1 { text.len() } else { 0 }, |(i, _)| i + 1)
+}
+
 enum Phase {
     Loading,
     Ready(String),
@@ -56,6 +64,8 @@ pub struct SourceTab {
     object: ObjectRef,
     phase: Phase,
     editor: Option<Entity<EditorState>>,
+    /// A line (1-based) to put the cursor on once the text is shown (a source search result).
+    pending_line: Option<usize>,
     _task: Option<Task<()>>,
 }
 
@@ -81,8 +91,15 @@ impl SourceTab {
             object,
             phase: Phase::Loading,
             editor: None,
+            pending_line: None,
             _task: Some(task),
         }
+    }
+
+    /// Put the cursor on `line` (1-based) as soon as the text is on screen.
+    pub fn go_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
+        self.pending_line = Some(line);
+        cx.notify();
     }
 
     pub fn is_for(&self, o: &ObjectRef) -> bool {
@@ -128,6 +145,13 @@ impl Render for SourceTab {
                 })
             })
             .clone();
+        if let Some(line) = self.pending_line.take() {
+            let offset = line_start(&text, line);
+            editor.update(cx, |e, cx| {
+                let pos = e.text().offset_to_position(offset);
+                e.set_cursor_position(pos, window, cx);
+            });
+        }
         let (copy, open) = (text.clone(), text);
         let db = self.object.database.clone();
         v_flex()
@@ -165,5 +189,20 @@ impl Render for SourceTab {
                 ),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::line_start;
+
+    #[test]
+    fn a_line_number_maps_to_the_offset_where_that_line_starts() {
+        let t = "ab\ncde\nf";
+        assert_eq!(line_start(t, 1), 0);
+        assert_eq!(line_start(t, 2), 3);
+        assert_eq!(line_start(t, 3), 7);
+        assert_eq!(line_start(t, 9), t.len());
+        assert_eq!(line_start(t, 0), 0);
     }
 }

@@ -40,6 +40,7 @@ impl Engine {
             total_bytes: total,
             table_bytes: table,
             index_bytes: total.zip(table).map(|(t, b)| t.saturating_sub(b)),
+            ranges: None,
         })
     }
 

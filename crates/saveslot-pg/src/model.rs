@@ -11,8 +11,8 @@ use std::collections::HashMap;
 use saveslot_core::{CoreError, EngineKind, dialect_for, parse_fk_actions, parse_index_def};
 use saveslot_model::{
     Body, Column, Constraint, ConstraintKind, Dependency, DependencyKind, ForeignRef, GenericBody,
-    Grant, Index, Level, Object, ObjectId, ObjectKind, Partition, RelationStats, RoutineBody,
-    SchemaModel, TableBody, TriggerBody, ViewBody,
+    Grant, Index, JobAction, JobInfo, Level, Object, ObjectId, ObjectKind, Partition,
+    RelationStats, RoutineBody, SchemaModel, TableBody, TriggerBody, ViewBody,
 };
 
 use crate::catalog::QueryId;
@@ -134,6 +134,13 @@ impl SessionHandle {
                 b.column(r);
             }
             for r in &self
+                .run_query_id(QueryId::ModelComments, &[&ns])
+                .await?
+                .rows
+            {
+                b.comment(r);
+            }
+            for r in &self
                 .run_query_id(QueryId::ModelConstraints, &[&ns])
                 .await?
                 .rows
@@ -179,13 +186,6 @@ impl SessionHandle {
         if level >= Level::Sources {
             for r in &self.run_query_id(QueryId::ModelSources, &[&ns]).await?.rows {
                 b.source(r);
-            }
-            for r in &self
-                .run_query_id(QueryId::ModelComments, &[&ns])
-                .await?
-                .rows
-            {
-                b.comment(r);
             }
             for r in &self.run_query_id(QueryId::ModelGrants, &[&ns]).await?.rows {
                 b.grant(r);
@@ -235,13 +235,14 @@ impl SessionHandle {
             // closest measure. Identifiers cannot be bound here, so they are quoted.
             let dialect = dialect_for(EngineKind::Cockroach);
             let sql = format!(
-                "SELECT coalesce(sum(range_size), 0)::text FROM [SHOW RANGES FROM TABLE {}.{} WITH DETAILS]",
+                "SELECT coalesce(sum(range_size), 0)::text, count(*)::text FROM [SHOW RANGES FROM TABLE {}.{} WITH DETAILS]",
                 dialect.quote_ident(schema)?,
                 dialect.quote_ident(name)?
             );
             let rs = self.query_params(&sql, Vec::new()).await?;
             return Ok(RelationStats {
                 total_bytes: rs.rows.first().and_then(|r| text(r, 0)?.parse().ok()),
+                ranges: rs.rows.first().and_then(|r| text(r, 1)?.parse().ok()),
                 ..RelationStats::default()
             });
         }
@@ -253,7 +254,57 @@ impl SessionHandle {
             total_bytes: at(0),
             table_bytes: at(1),
             index_bytes: at(2),
+            ranges: None,
         })
+    }
+
+    /// The server's recent jobs, newest first (CockroachDB). Live: jobs change by the second.
+    pub async fn list_jobs(&self) -> Result<Vec<JobInfo>, CoreError> {
+        let rs = self
+            .query_params(
+                "SELECT job_id::text, job_type::text, status::text, coalesce(description, '')::text, \
+                 fraction_completed::text, created::text FROM [SHOW JOBS] ORDER BY created DESC LIMIT 200",
+                Vec::new(),
+            )
+            .await?;
+        Ok(rs
+            .rows
+            .iter()
+            .filter_map(|r| {
+                Some(JobInfo {
+                    id: string(r, 0)?,
+                    kind: string(r, 1).unwrap_or_default(),
+                    status: string(r, 2).unwrap_or_default(),
+                    description: string(r, 3).unwrap_or_default(),
+                    progress: text(r, 4).and_then(|t| t.parse().ok()),
+                    created: string(r, 5).unwrap_or_default(),
+                })
+            })
+            .collect())
+    }
+
+    /// Pause, resume or cancel one job. The id is parsed as a number, so nothing else can reach the
+    /// statement.
+    pub async fn control_job(&self, id: &str, action: JobAction) -> Result<(), CoreError> {
+        let n: i64 = id
+            .parse()
+            .map_err(|_| CoreError::Invalid(format!("{id} is not a job id")))?;
+        let verb = match action {
+            JobAction::Pause => "PAUSE",
+            JobAction::Resume => "RESUME",
+            JobAction::Cancel => "CANCEL",
+        };
+        match self
+            .execute(
+                &format!("{verb} JOB {n}"),
+                saveslot_core::ExecOptions::default(),
+            )
+            .await?
+            .outcome
+        {
+            saveslot_core::StatementOutcome::Error(e) => Err(e.into()),
+            _ => Ok(()),
+        }
     }
 
     async fn namespace_oid(&self, schema: &str) -> Result<String, CoreError> {

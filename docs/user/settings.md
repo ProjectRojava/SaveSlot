@@ -16,6 +16,7 @@ Open **Settings** from the toolbar, the application menu (macOS), or Ctrl/Cmd+`,
 | Sessions per connection | metadata session limit (2–32) | next connection |
 | Statement timeout | seconds, 0 = off; not applied to exports | new connections |
 | Idle transaction warning | minutes, 0 = never | consoles opened afterwards |
+| Check schemas for outside changes | minutes, 0 = off; re-reads only schemas another client changed | immediately |
 | History size | newest N statements kept | next start |
 | Log level | `error` … `trace` | next start |
 

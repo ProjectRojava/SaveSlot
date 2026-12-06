@@ -16,4 +16,4 @@ v0.1 branched on `ServerFlavor { Postgres, Cockroach }` wherever the two differe
 ## Consequences
 - A new engine adds an `EngineKind`, a capability set, a `Dialect` and a driver; views need no change unless a new capability is introduced.
 - `UPDATE … SET col = DEFAULT` is refused by the planner on engines without `UPDATE_DEFAULT` (SQLite) with a "column not writable" message, before anything runs.
-- Not done in this slice: `estimate_rows` and `ddl_for(object)` on the dialect (the drivers still own them), and the object model, explorer and search of Phase 10 (10.5–10.8, spikes S12/S13).
+- Decided for Phase 10: `estimate_rows` and `ddl_for(object)` stay in the drivers. Both need a live session or catalog queries, which the pure `Dialect` must not have; the page query builder already takes the dialect. The object model, explorer and search (10.5–10.8, spikes S12/S13) are in ADR-019 to ADR-021.

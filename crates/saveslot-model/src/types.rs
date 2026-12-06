@@ -32,9 +32,9 @@ impl ObjectId {
 pub enum Level {
     /// Object names and kinds.
     Names,
-    /// Plus columns, keys, indexes, constraints and routine signatures.
+    /// Plus columns, keys, indexes, constraints, comments and routine signatures.
     Structure,
-    /// Plus bodies and definitions, grants and comments.
+    /// Plus bodies and definitions and grants.
     Sources,
 }
 
@@ -159,7 +159,7 @@ pub struct ObjectMeta {
     pub name: String,
     pub kind: ObjectKind,
     pub owner: Option<String>,
-    /// Loaded at [`Level::Sources`].
+    /// Loaded at [`Level::Structure`] and above.
     pub comment: Option<String>,
     /// Unix seconds of the introspection that produced this object.
     pub introspected_at: u64,
@@ -413,6 +413,19 @@ impl SchemaModel {
 }
 
 impl Object {
+    /// The comment of the column called `name` (tables and views).
+    pub fn column_comment(&self, name: &str) -> Option<String> {
+        let columns = match &self.body {
+            Body::Table(t) => &t.columns,
+            Body::View(v) => &v.columns,
+            _ => return None,
+        };
+        columns
+            .iter()
+            .find(|c| c.name == name)
+            .and_then(|c| c.comment.clone())
+    }
+
     pub fn named(id: ObjectId, name: &str, kind: ObjectKind, level: Level) -> Self {
         Object {
             meta: ObjectMeta {
@@ -448,4 +461,44 @@ pub struct RelationStats {
     pub total_bytes: Option<u64>,
     pub table_bytes: Option<u64>,
     pub index_bytes: Option<u64>,
+    /// CockroachDB: ranges holding the relation.
+    pub ranges: Option<u64>,
+}
+
+/// One row of the server's job list (CockroachDB `SHOW JOBS`). Live data, never cached.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JobInfo {
+    pub id: String,
+    pub kind: String,
+    pub status: String,
+    pub description: String,
+    /// 0.0..=1.0 while the job reports progress.
+    pub progress: Option<f64>,
+    pub created: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobAction {
+    Pause,
+    Resume,
+    Cancel,
+}
+
+impl JobAction {
+    pub fn verb(self) -> &'static str {
+        match self {
+            JobAction::Pause => "Pause",
+            JobAction::Resume => "Resume",
+            JobAction::Cancel => "Cancel",
+        }
+    }
+
+    /// Which actions make sense for a job in `status`.
+    pub fn available(status: &str) -> &'static [JobAction] {
+        match status {
+            "running" | "pending" | "retrying" => &[JobAction::Pause, JobAction::Cancel],
+            "paused" => &[JobAction::Resume, JobAction::Cancel],
+            _ => &[],
+        }
+    }
 }
