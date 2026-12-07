@@ -3,12 +3,24 @@
 
 use crate::lexer::TokenKind;
 
-/// Token kinds first, then node kinds. Keep [`SyntaxKind::ALL`] in step: a test checks it.
 // SCREAMING_CASE like the grammar it names (and rust-analyzer's kinds): `STRING` reads as a token.
-#[allow(non_camel_case_types)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[repr(u16)]
-pub enum SyntaxKind {
+macro_rules! syntax_kinds {
+    ($($(#[$doc:meta])* $name:ident),* $(,)?) => {
+        /// Token kinds first, then node kinds.
+        #[allow(non_camel_case_types)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        #[repr(u16)]
+        pub enum SyntaxKind {
+            $($(#[$doc])* $name),*
+        }
+
+        impl SyntaxKind {
+            pub(crate) const ALL: &'static [SyntaxKind] = &[$(SyntaxKind::$name),*];
+        }
+    };
+}
+
+syntax_kinds! {
     // Tokens (same set as `TokenKind`).
     WHITESPACE,
     LINE_COMMENT,
@@ -26,36 +38,96 @@ pub enum SyntaxKind {
     // Nodes.
     /// The whole input: statements, `;` and the trivia between them.
     ROOT,
-    /// A statement without a grammar (yet): every token of it, losslessly. Execution never depends
-    /// on a statement having a grammar.
+    /// A statement without a grammar (yet): every token of it, losslessly. Execution never depends on a statement having a grammar.
     OPAQUE_STMT,
     /// A psql meta-command line (`\set x 1`), kept apart from SQL statements.
     META_STMT,
     /// Tokens the parser could not place; never contains a `;` or the next statement.
     ERROR,
+    /// A complete query: optional `WITH`, a body, then `ORDER BY` / `LIMIT` / locking. Also the body of every subquery and CTE.
+    SELECT_STMT,
+    WITH_CLAUSE,
+    CTE,
+    COLUMN_LIST,
+    /// One `SELECT … FROM … WHERE …` block (no set operation, no `ORDER BY`).
+    SELECT_CORE,
+    SELECT_CLAUSE,
+    SELECT_ITEM,
+    ALIAS,
+    INTO_CLAUSE,
+    FROM_CLAUSE,
+    TABLE_REF,
+    SUBQUERY_REF,
+    PAREN_TABLE_REF,
+    FUNC_TABLE_REF,
+    JOIN_CLAUSE,
+    JOIN_ON,
+    JOIN_USING,
+    AS_OF_CLAUSE,
+    INDEX_HINT,
+    TABLESAMPLE_CLAUSE,
+    WHERE_CLAUSE,
+    GROUP_BY_CLAUSE,
+    GROUPING_SETS,
+    HAVING_CLAUSE,
+    WINDOW_CLAUSE,
+    WINDOW_DEF,
+    WINDOW_SPEC,
+    PARTITION_BY_CLAUSE,
+    FRAME_CLAUSE,
+    FRAME_BOUND,
+    ORDER_BY_CLAUSE,
+    SORT_ITEM,
+    LIMIT_CLAUSE,
+    OFFSET_CLAUSE,
+    FETCH_CLAUSE,
+    LOCKING_CLAUSE,
+    /// `left UNION | INTERSECT | EXCEPT [ALL | DISTINCT] right`.
+    SET_OP,
+    VALUES_CLAUSE,
+    VALUES_ROW,
+    TABLE_CLAUSE,
+    /// A parenthesised query used as a set-operation operand.
+    PAREN_QUERY,
+    LITERAL,
+    TYPED_LITERAL,
+    /// A possibly qualified name (`a`, `t.a`, `s.t.a`, `t.*`). A dangling `t.` is kept, with an error.
+    COLUMN_REF,
+    STAR_EXPR,
+    PARAM_REF,
+    PAREN_EXPR,
+    ROW_EXPR,
+    ARRAY_EXPR,
+    SUBQUERY_EXPR,
+    EXISTS_EXPR,
+    BIN_EXPR,
+    PREFIX_EXPR,
+    POSTFIX_EXPR,
+    IS_EXPR,
+    BETWEEN_EXPR,
+    IN_EXPR,
+    LIKE_EXPR,
+    ANY_EXPR,
+    CAST_EXPR,
+    TYPE_CAST,
+    COLLATE_EXPR,
+    AT_TIME_ZONE_EXPR,
+    INDEX_EXPR,
+    FIELD_EXPR,
+    CASE_EXPR,
+    WHEN_CLAUSE,
+    ELSE_CLAUSE,
+    FUNC_CALL,
+    ARG_LIST,
+    ARG,
+    FILTER_CLAUSE,
+    WITHIN_GROUP_CLAUSE,
+    OVER_CLAUSE,
+    OPERATOR_CALL,
+    TYPE_NAME,
 }
 
 impl SyntaxKind {
-    pub(crate) const ALL: [SyntaxKind; 17] = [
-        SyntaxKind::WHITESPACE,
-        SyntaxKind::LINE_COMMENT,
-        SyntaxKind::BLOCK_COMMENT,
-        SyntaxKind::STRING,
-        SyntaxKind::QUOTED_IDENT,
-        SyntaxKind::DOLLAR_STRING,
-        SyntaxKind::PARAM,
-        SyntaxKind::NUMBER,
-        SyntaxKind::WORD,
-        SyntaxKind::SEMICOLON,
-        SyntaxKind::OPERATOR,
-        SyntaxKind::META_COMMAND,
-        SyntaxKind::PUNCT,
-        SyntaxKind::ROOT,
-        SyntaxKind::OPAQUE_STMT,
-        SyntaxKind::META_STMT,
-        SyntaxKind::ERROR,
-    ];
-
     pub fn is_trivia(self) -> bool {
         matches!(
             self,
@@ -116,6 +188,6 @@ mod tests {
         for (i, k) in SyntaxKind::ALL.iter().enumerate() {
             assert_eq!(*k as usize, i, "{k:?}");
         }
-        assert_eq!(SyntaxKind::ERROR as usize + 1, SyntaxKind::ALL.len());
+        assert_eq!(SyntaxKind::TYPE_NAME as usize + 1, SyntaxKind::ALL.len());
     }
 }

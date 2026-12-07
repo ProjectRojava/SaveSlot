@@ -1,20 +1,31 @@
 ROOT@0..29
-  OPAQUE_STMT@0..19
-    WORD "select"
-    WHITESPACE " "
-    PUNCT "("
-    NUMBER "1"
-    PUNCT ","
-    WHITESPACE " "
-    NUMBER "2"
-    WHITESPACE "\n"
-    WORD "from"
-    WHITESPACE " "
-    WORD "t"
+  SELECT_STMT@0..19
+    SELECT_CORE@0..19
+      WORD "select"
+      WHITESPACE " "
+      SELECT_CLAUSE@7..19
+        SELECT_ITEM@7..19
+          ROW_EXPR@7..19
+            PUNCT "("
+            LITERAL@8..9
+              NUMBER "1"
+            PUNCT ","
+            WHITESPACE " "
+            LITERAL@11..12
+              NUMBER "2"
+            WHITESPACE "\n"
+            ERROR@13..19
+              WORD "from"
+              WHITESPACE " "
+              WORD "t"
   SEMICOLON ";"
   WHITESPACE "\n"
-  OPAQUE_STMT@21..29
-    WORD "select"
-    WHITESPACE " "
-    NUMBER "3"
-error 19..20: expected `)` before the end of the statement
+  SELECT_STMT@21..29
+    SELECT_CORE@21..29
+      WORD "select"
+      WHITESPACE " "
+      SELECT_CLAUSE@28..29
+        SELECT_ITEM@28..29
+          LITERAL@28..29
+            NUMBER "3"
+error 13..17: expected `)`, found `from`

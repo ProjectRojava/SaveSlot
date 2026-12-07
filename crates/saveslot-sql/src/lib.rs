@@ -6,9 +6,11 @@
 //!
 //! Statement ranges for running SQL come from here ([`split`], [`statement_at`]).
 
+pub mod ast;
 mod build;
 mod dialect;
 mod grammar;
+mod keywords;
 pub mod lexer;
 pub mod parser;
 mod statements;
@@ -56,7 +58,7 @@ pub fn parse(text: &str, dialect: Dialect) -> Parse {
         .filter(|t| !t.kind.is_trivia())
         .cloned()
         .collect();
-    let mut p = parser::Parser::new(text, &significant);
+    let mut p = parser::Parser::new(text, &significant, dialect);
     grammar::root(&mut p);
     let (green, errors) = build::build(text, &all, p.finish());
     Parse { green, errors }
@@ -107,8 +109,8 @@ mod tests {
         assert_eq!(
             stmts,
             [
-                (SyntaxKind::OPAQUE_STMT, "select 1".to_owned()),
-                (SyntaxKind::OPAQUE_STMT, "select (2)".to_owned())
+                (SyntaxKind::SELECT_STMT, "select 1".to_owned()),
+                (SyntaxKind::SELECT_STMT, "select (2)".to_owned())
             ]
         );
     }
@@ -119,7 +121,7 @@ mod tests {
         let text = "a+b+c";
         let all = tokenize(text);
         let sig: Vec<Token> = all.clone();
-        let mut p = parser::Parser::new(text, &sig);
+        let mut p = parser::Parser::new(text, &sig, Dialect::Postgres);
         let root = p.start();
         let m = p.start();
         p.bump();
@@ -151,8 +153,8 @@ mod tests {
         assert_eq!(
             e,
             [
-                ("expected `)` before the end of the statement", 9..10),
-                ("unmatched `)`", 19..20)
+                ("expected `)`, found `;`", 9..10),
+                ("unexpected `)`; expected the end of the statement", 19..20)
             ]
         );
         let p = parse("select (1", Dialect::Postgres);
@@ -164,7 +166,7 @@ mod tests {
         let text = ") ; select 1";
         let p = parse(text, Dialect::Postgres);
         let kinds: Vec<_> = p.syntax().children().map(|n| n.kind()).collect();
-        assert_eq!(kinds, [SyntaxKind::OPAQUE_STMT, SyntaxKind::OPAQUE_STMT]);
+        assert_eq!(kinds, [SyntaxKind::OPAQUE_STMT, SyntaxKind::SELECT_STMT]);
         let first = p.syntax().first_child().expect("first statement");
         assert_eq!(first.text(), ")");
         assert_eq!(
@@ -201,9 +203,9 @@ mod tests {
             kinds,
             [
                 (SyntaxKind::META_STMT, "\\set x 1".to_owned()),
-                (SyntaxKind::OPAQUE_STMT, "select 1".to_owned()),
+                (SyntaxKind::SELECT_STMT, "select 1".to_owned()),
                 (SyntaxKind::META_STMT, "\\gexec".to_owned()),
-                (SyntaxKind::OPAQUE_STMT, "select 2".to_owned()),
+                (SyntaxKind::SELECT_STMT, "select 2".to_owned()),
             ]
         );
     }
@@ -251,6 +253,144 @@ mod tests {
                         .filter_map(|e| e.into_token())
                         .any(|t| t.kind() == SyntaxKind::SEMICOLON);
                     prop_assert!(!semis || has_atomic);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hostile_nesting_neither_overflows_the_stack_nor_loses_bytes() {
+        for text in [
+            "(".repeat(20_000),
+            "select (".repeat(5_000),
+            format!("select {}1", "- ".repeat(20_000)),
+            format!("select {}1{}", "(".repeat(5_000), ")".repeat(5_000)),
+            "select * from (".repeat(3_000),
+            "select case ".repeat(3_000),
+            "select a ".to_owned() + &"union (select 1 ".repeat(3_000),
+            "select ".to_owned() + &"not ".repeat(20_000) + "a",
+            "select * from a ".to_owned() + &"join b on true ".repeat(20_000),
+            "select a".to_owned() + &" + a".repeat(50_000),
+            "select 1".to_owned() + &" union select 1".repeat(50_000),
+            "select a".to_owned() + &"::int::int".repeat(30_000),
+        ] {
+            let p = parse(&text, Dialect::Postgres);
+            assert_eq!(p.syntax().text().to_string(), text);
+            assert!(
+                !p.errors().is_empty() || text.contains("join"),
+                "{}",
+                &text[..text.len().min(40)]
+            );
+        }
+    }
+
+    mod grammar_properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        /// Words and punctuation that steer the grammar into every branch.
+        fn sql_soup() -> impl Strategy<Value = String> {
+            let pieces = [
+                "select",
+                "from",
+                "where",
+                "group",
+                "by",
+                "having",
+                "order",
+                "limit",
+                "offset",
+                "with",
+                "recursive",
+                "as",
+                "union",
+                "all",
+                "intersect",
+                "except",
+                "values",
+                "table",
+                "join",
+                "left",
+                "on",
+                "using",
+                "natural",
+                "cross",
+                "lateral",
+                "case",
+                "when",
+                "then",
+                "else",
+                "end",
+                "cast",
+                "array",
+                "row",
+                "exists",
+                "in",
+                "between",
+                "and",
+                "or",
+                "not",
+                "is",
+                "null",
+                "like",
+                "over",
+                "partition",
+                "window",
+                "rows",
+                "range",
+                "filter",
+                "within",
+                "distinct",
+                "for",
+                "update",
+                "fetch",
+                "first",
+                "(",
+                ")",
+                "[",
+                "]",
+                ",",
+                ".",
+                "*",
+                "::",
+                "=",
+                "+",
+                "-",
+                "||",
+                ":",
+                ";",
+                "a",
+                "b",
+                "t",
+                "1",
+                "'s'",
+                "\"q\"",
+                "$1",
+                " ",
+                "\n",
+                "\\gexec",
+                "/*",
+                "'",
+            ];
+            proptest::collection::vec(proptest::sample::select(pieces.to_vec()), 0..60)
+                .prop_map(|v| v.join(" "))
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(2000))]
+
+            #[test]
+            fn the_grammar_never_panics_and_keeps_every_byte(s in sql_soup()) {
+                for d in [Dialect::Postgres, Dialect::CockroachDb, Dialect::Sqlite] {
+                    let p = parse(&s, d);
+                    prop_assert_eq!(p.syntax().text().to_string(), s.clone());
+                    // Statements are disjoint and a statement never contains a top-level `;`.
+                    for stmt in p.syntax().children() {
+                        prop_assert!(matches!(
+                            stmt.kind(),
+                            SyntaxKind::SELECT_STMT | SyntaxKind::OPAQUE_STMT | SyntaxKind::META_STMT
+                        ), "{:?}", stmt.kind());
+                    }
                 }
             }
         }

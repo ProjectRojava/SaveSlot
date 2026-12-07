@@ -1,0 +1,19 @@
+ROOT@0..20
+  SELECT_STMT@0..20
+    SELECT_CORE@0..20
+      WORD "select"
+      WHITESPACE " "
+      SELECT_CLAUSE@7..20
+        SELECT_ITEM@7..20
+          FUNC_CALL@7..20
+            COLUMN_REF@7..12
+              WORD "count"
+            ARG_LIST@12..20
+              PUNCT "("
+              WHITESPACE " "
+              ARG@14..14
+              ERROR@14..20
+                WORD "from"
+                WHITESPACE " "
+                WORD "t"
+error 14..18: expected an expression, found `from`

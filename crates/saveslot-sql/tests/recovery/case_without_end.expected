@@ -1,0 +1,27 @@
+ROOT@0..32
+  SELECT_STMT@0..32
+    SELECT_CORE@0..32
+      WORD "select"
+      WHITESPACE " "
+      SELECT_CLAUSE@7..25
+        SELECT_ITEM@7..25
+          CASE_EXPR@7..25
+            WORD "case"
+            WHITESPACE " "
+            WHEN_CLAUSE@12..25
+              WORD "when"
+              WHITESPACE " "
+              COLUMN_REF@17..18
+                WORD "a"
+              WHITESPACE " "
+              WORD "then"
+              WHITESPACE " "
+              COLUMN_REF@24..25
+                WORD "b"
+      WHITESPACE " "
+      FROM_CLAUSE@26..32
+        WORD "from"
+        WHITESPACE " "
+        TABLE_REF@31..32
+          WORD "t"
+error 26..30: expected `END`, found `from`

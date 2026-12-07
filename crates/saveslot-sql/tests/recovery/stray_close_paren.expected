@@ -1,18 +1,26 @@
 ROOT@0..23
-  OPAQUE_STMT@0..13
-    WORD "select"
-    WHITESPACE " "
-    NUMBER "1"
-    ERROR@8..9
+  SELECT_STMT@0..13
+    SELECT_CORE@0..8
+      WORD "select"
+      WHITESPACE " "
+      SELECT_CLAUSE@7..8
+        SELECT_ITEM@7..8
+          LITERAL@7..8
+            NUMBER "1"
+    ERROR@8..13
       PUNCT ")"
-    WHITESPACE " "
-    OPERATOR "+"
-    WHITESPACE " "
-    NUMBER "2"
+      WHITESPACE " "
+      OPERATOR "+"
+      WHITESPACE " "
+      NUMBER "2"
   SEMICOLON ";"
   WHITESPACE " "
-  OPAQUE_STMT@15..23
-    WORD "select"
-    WHITESPACE " "
-    NUMBER "3"
-error 8..9: unmatched `)`
+  SELECT_STMT@15..23
+    SELECT_CORE@15..23
+      WORD "select"
+      WHITESPACE " "
+      SELECT_CLAUSE@22..23
+        SELECT_ITEM@22..23
+          LITERAL@22..23
+            NUMBER "3"
+error 8..9: unexpected `)`; expected the end of the statement

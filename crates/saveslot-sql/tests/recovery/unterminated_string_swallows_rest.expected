@@ -1,6 +1,10 @@
 ROOT@0..21
-  OPAQUE_STMT@0..21
-    WORD "select"
-    WHITESPACE " "
-    STRING "'abc;\nselect 2"
+  SELECT_STMT@0..21
+    SELECT_CORE@0..21
+      WORD "select"
+      WHITESPACE " "
+      SELECT_CLAUSE@7..21
+        SELECT_ITEM@7..21
+          LITERAL@7..21
+            STRING "'abc;\nselect 2"
 error 7..21: unterminated string literal

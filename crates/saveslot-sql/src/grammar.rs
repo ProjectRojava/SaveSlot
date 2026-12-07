@@ -1,6 +1,9 @@
-//! Statement framing: the part of the grammar that exists before the statement grammars of 11c and
-//! 11d. Every statement is an `OPAQUE_STMT`; the framing decides where it ends and reports what is
-//! wrong with its shape (unmatched or missing parentheses, unterminated literals).
+//! The grammar. Queries (11c) have a real grammar; every other statement is an `OPAQUE_STMT` until
+//! its grammar lands (11d). The framing decides where a statement ends in either case: at the next
+//! `;`, except inside a SQL-standard function body, and at a psql meta-command.
+
+mod expr;
+mod select;
 
 use crate::lexer::TokenKind;
 use crate::parser::Parser;
@@ -24,24 +27,25 @@ fn meta_statement(p: &mut Parser<'_>) {
     m.complete(p, SyntaxKind::META_STMT);
 }
 
-/// A statement runs to the next `;`, except inside a SQL-standard function body
-/// (`BEGIN ATOMIC … END`), and ends early at a psql meta-command (`select 1 \gexec`).
 fn statement(p: &mut Parser<'_>) {
-    let m = p.start();
+    if select::starts_query(p, 0) {
+        select::query(p, true);
+    } else {
+        let m = p.start();
+        skip_statement(p);
+        m.complete(p, SyntaxKind::OPAQUE_STMT);
+    }
+}
+
+/// Consume the rest of a statement without a grammar, reporting only what is wrong with its shape
+/// (unmatched or missing parentheses; unterminated literals are reported by the parser).
+fn skip_statement(p: &mut Parser<'_>) {
     let mut parens = 0usize;
     let mut atomic_depth = 0usize;
     let mut prev_begin = false;
     while let Some(kind) = p.current() {
         if kind == TokenKind::MetaCommand || (kind == TokenKind::Semicolon && atomic_depth == 0) {
             break;
-        }
-        if p.at_unterminated() {
-            p.error(match kind {
-                TokenKind::String => "unterminated string literal",
-                TokenKind::QuotedIdent => "unterminated quoted identifier",
-                TokenKind::DollarString => "unterminated dollar-quoted string",
-                _ => "unterminated literal",
-            });
         }
         let is_begin = kind == TokenKind::Word && p.at_keyword("begin");
         if kind == TokenKind::Word {
@@ -70,5 +74,29 @@ fn statement(p: &mut Parser<'_>) {
     if parens > 0 {
         p.error("expected `)` before the end of the statement");
     }
-    m.complete(p, SyntaxKind::OPAQUE_STMT);
+}
+
+/// After a complete query: anything left before the end of the statement is an error, kept in an
+/// `ERROR` node so the statement still ends at its `;`.
+fn finish_statement(p: &mut Parser<'_>) {
+    if p.at_statement_end() {
+        return;
+    }
+    p.error(format!(
+        "unexpected `{}`; expected the end of the statement",
+        p.current_text()
+    ));
+    recover_to_statement_end(p);
+}
+
+/// Keep every token up to the end of the statement in one `ERROR` node (no new error).
+fn recover_to_statement_end(p: &mut Parser<'_>) {
+    if p.at_statement_end() {
+        return;
+    }
+    let m = p.start();
+    while !p.at_statement_end() {
+        p.bump();
+    }
+    m.complete(p, SyntaxKind::ERROR);
 }

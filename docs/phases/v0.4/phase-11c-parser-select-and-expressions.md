@@ -32,3 +32,15 @@ Full-fidelity parsing of `SELECT` and the expression grammar for PostgreSQL and 
 1. Every construct above parses without `ERROR` nodes in its test fixtures.
 2. `SELECT u. FROM users u` yields exactly one error and a tree where `u.` is a column-ref node.
 3. Parse throughput is linear (quick sanity bench; real benchmarks land in 11m).
+
+## Implementation notes
+
+Added in 11c beyond the checklist: a nesting limit (96 levels) and a chain limit (2000 operators, joins or set operations in a row) so hostile input cannot overflow the stack, since the tree library walks and drops trees recursively. One error is reported per token, so a single mistake does not echo as the grammar unwinds.
+
+Known gaps, deliberately left for later (each degrades to a reported error, never to a failed run):
+
+- `SEARCH` / `CYCLE` clauses on recursive CTEs.
+- The right-nested join form `a JOIN b JOIN c ON … ON …`.
+- `AT LOCAL`, `XMLELEMENT`-style keyword functions, `SETOF` / `%TYPE` in type names.
+- `INSERT`, `UPDATE`, `DELETE` and `MERGE` (11d): a `WITH` in front of them makes the whole statement an `OPAQUE_STMT`.
+- Dialect-specific query syntax for SQLite (`INDEXED BY`, `LIMIT a, b`); only PostgreSQL and CockroachDB are covered.

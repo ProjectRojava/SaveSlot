@@ -1,27 +1,36 @@
-ROOT@0..55
+ROOT@0..53
   META_STMT@0..9
     META_COMMAND "\\set id 5"
   WHITESPACE "\n"
-  OPAQUE_STMT@10..40
-    WORD "select"
-    WHITESPACE " "
-    OPERATOR "*"
-    WHITESPACE " "
-    WORD "from"
-    WHITESPACE " "
-    WORD "t"
-    WHITESPACE " "
-    WORD "where"
-    WHITESPACE " "
-    WORD "id"
-    WHITESPACE " "
-    OPERATOR "="
-    WHITESPACE " "
-    PUNCT ":"
-    WORD "id"
+  SELECT_STMT@10..38
+    SELECT_CORE@10..38
+      WORD "select"
+      WHITESPACE " "
+      SELECT_CLAUSE@17..18
+        SELECT_ITEM@17..18
+          STAR_EXPR@17..18
+            OPERATOR "*"
+      WHITESPACE " "
+      FROM_CLAUSE@19..25
+        WORD "from"
+        WHITESPACE " "
+        TABLE_REF@24..25
+          WORD "t"
+      WHITESPACE " "
+      WHERE_CLAUSE@26..38
+        WORD "where"
+        WHITESPACE " "
+        BIN_EXPR@32..38
+          COLUMN_REF@32..34
+            WORD "id"
+          WHITESPACE " "
+          OPERATOR "="
+          WHITESPACE " "
+          LITERAL@37..38
+            NUMBER "5"
   WHITESPACE " "
-  META_STMT@41..47
+  META_STMT@39..45
     META_COMMAND "\\gexec"
   WHITESPACE "\n"
   BLOCK_COMMENT "/* open"
-error 48..55: unterminated comment
+error 46..53: unterminated comment

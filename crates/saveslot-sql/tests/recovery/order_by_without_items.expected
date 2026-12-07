@@ -1,0 +1,22 @@
+ROOT@0..24
+  SELECT_STMT@0..24
+    SELECT_CORE@0..15
+      WORD "select"
+      WHITESPACE " "
+      SELECT_CLAUSE@7..8
+        SELECT_ITEM@7..8
+          COLUMN_REF@7..8
+            WORD "a"
+      WHITESPACE " "
+      FROM_CLAUSE@9..15
+        WORD "from"
+        WHITESPACE " "
+        TABLE_REF@14..15
+          WORD "t"
+    WHITESPACE " "
+    ORDER_BY_CLAUSE@16..24
+      WORD "order"
+      WHITESPACE " "
+      WORD "by"
+      SORT_ITEM@24..24
+error 24..24: expected an expression, found the end of the input
