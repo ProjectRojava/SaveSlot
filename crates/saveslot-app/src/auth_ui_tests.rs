@@ -4,13 +4,18 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
 use saveslot_core::{AuthSource, ConnectionProfile};
 
+#[cfg(unix)]
 use crate::app_view::Screen;
-use crate::ui_tests::{open, profile_from, setup, wait_for};
+#[cfg(unix)]
+use crate::ui_tests::wait_for;
+use crate::ui_tests::{open, profile_from, setup};
 
+#[cfg(unix)]
 const CANARY: &str = "Zx9-Leak-Canary-pw";
 
 /// A command that prints the canary without containing it, so finding it in a file means the
 /// *output* was written, not the command line.
+#[cfg(unix)]
 fn echo_canary() -> AuthSource {
     AuthSource::Command {
         program: "sh".into(),
@@ -26,6 +31,7 @@ fn profile_with(source: AuthSource) -> Option<ConnectionProfile> {
     Some(p)
 }
 
+#[cfg(unix)]
 fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();

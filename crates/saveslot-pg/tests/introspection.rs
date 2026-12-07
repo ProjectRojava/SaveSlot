@@ -140,6 +140,9 @@ fn cockroach_databases_schemas_and_relations() {
     }
     assert!(schemas.iter().any(|x| x.name == "public" && !x.is_system));
 
+    // Automatic statistics run in the background and may have sampled the table while it was still
+    // empty, so collect them now instead of racing them.
+    common::block_on(s.query("analyze public.types_demo", 1)).unwrap();
     let rels = common::block_on(s.list_relations("public")).unwrap();
     let get = |n: &str| {
         rels.iter()
