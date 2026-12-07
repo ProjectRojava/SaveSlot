@@ -66,3 +66,27 @@ Results and decisions are in ADR-019. In short: one postcard blob per schema in 
 false negatives over 91, 148 and 146 random DDL operations. The harness stays as a test
 (`saveslot-conformance/tests/fingerprint.rs`); the storage measurement is an ignored test
 (`saveslot-store/tests/spike_s12_model_storage.rs`). Not measured: CockroachDB at 10k tables.
+
+## S14 editor IDE hooks (Phase 11a, go)
+
+Method: read the source of `gpui-base` 0.12.0 (`src/input/editor`, `src/input/base`) and `gpui-component` 0.12.0
+(`src/input/popovers`). **API assessment only**: nothing was run in a window, so rendering quality and performance of each
+hook are still unchecked and are the first task of the subphase that uses it (11k).
+
+| Hook | Result | Evidence and plan |
+|---|---|---|
+| Completion menu, custom items | **Works** | `CompletionProvider::completions` (async, `Task`), `is_completion_trigger`, `resolve_completions`; items are `lsp_types::CompletionItem`; the menu shows `detail` and a documentation side panel. |
+| Completion icon by kind | **Missing** | The menu never reads `CompletionItem::kind`. Interim: prefix the `detail` with the kind. Offer upstream a kind icon. |
+| Hover popover | **Works** | `HoverProvider::hover`, `show_hover`. |
+| Diagnostics (severity, message, code) | **Works** | `DiagnosticSet` with `Diagnostic { severity, message, code, source }`, underline and popover. |
+| Inlay hints | **Missing** | No inlay API. `InlineToken` is atomic *editable* text and does not fit. Interim: no hints in 11k first cut, or a SaveSlot overlay painted from layout positions if upstream refuses. |
+| Code actions menu | **Works** | `CodeActionProvider::code_actions` / `perform_code_action`, `code_action_menu` popover (Phase 15). |
+| Multi-cursor, column selection | **Works** | `AddCursorAbove/Below`, multiple selections with merge, `column_select_start`. |
+| Folding ranges | **Works** | `DisplayMap::set_fold_candidates(Vec<FoldRange>)`, `set_folded`, `toggle_fold`, edit adjustment. |
+| Programmatic selection | **Works** | `set_selected_range(_with_direction)`: enough for extend/shrink by CST node. |
+| Semantic tokens over tree-sitter | **Works** | `DocumentRangeSemanticTokensProvider` (range-based, theme-resolved by type name; modifiers are not styled yet). The legend must use the theme's vocabulary (`keyword`, `string`, …); unresolved-name dimming needs a type name the theme knows, or the diagnostic underline. |
+| Go to definition | **Works** | `DefinitionProvider`, hover-underline and Ctrl+Click handling. |
+
+**Go/no-go: go.** Two hooks are missing (completion icon, inlay hints) and neither blocks Phase 15 or the acceptance criteria.
+No fallback editor is needed and 11k keeps its size. Follow-ups: ask upstream for a completion-kind icon and inlay hints;
+confirm in a real window, at the start of 11k, semantic-token modifiers, the 5k-line SQL buffer, and the `Ctrl+W` bindings not clashing with the app keymap.

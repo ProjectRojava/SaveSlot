@@ -126,3 +126,25 @@ The SQL editor understands SQL. A resilient parser produces a lossless syntax tr
 ## Definition of done
 
 Acceptance criteria green; corpus metrics recorded; ADRs merged; `docs/user/editor.md` (completion, formatting, parameters, guard rails) written; roadmap §6.5 updated with any design changes from S14.
+
+## Subphases
+
+This phase is too large for one change. It is implemented as the subphases below; each has its own checklist, tests and acceptance. The criteria above are met when all of them are done.
+
+| Subphase | Scope | Depends on | Size |
+|---|---|---|---|
+| [11a](phase-11a-spikes-and-adrs.md) | Spike S14, ADRs (parser, highlighting, formatter) | Phase 10 | M |
+| [11b](phase-11b-lexer-and-cst.md) | `saveslot-sql` crate: lexer, CST, statement framing, splitter replacement | 11a | L |
+| [11c](phase-11c-parser-select-and-expressions.md) | Parser: SELECT, expressions, edit-state recovery | 11b | L |
+| [11d](phase-11d-parser-statements-and-dialects.md) | Parser: DML, DDL, session, CRDB and SQLite | 11c | L |
+| [11e](phase-11e-semantic-core.md) | `saveslot-lang`: scopes, resolution, types, classification | 11c, 11d | L |
+| [11f](phase-11f-guard-rails.md) | Guard rails, dry run, read-only second layer | 11e | M |
+| [11g](phase-11g-completion.md) | Completion, join completion, ranking, parameter info | 11e | L |
+| [11h](phase-11h-diagnostics-and-highlighting.md) | Semantic tokens, diagnostics, go to declaration | 11e | M |
+| [11i](phase-11i-formatter.md) | Formatter and `code-style.toml` | 11c, 11d | L |
+| [11j](phase-11j-query-parameters.md) | Query parameters | 11b, 11e | M |
+| [11k](phase-11k-editor-integration.md) | Editor wiring, editing commands, Problems and Structure windows | 11a, 11g, 11h, 11i | XL |
+| [11l](phase-11l-execution-ux.md) | Run at caret, consoles, result tabs, Output window | 11b, 11e, 11k | L |
+| [11m](phase-11m-corpus-fuzz-benchmarks.md) | Corpus, oracle, fuzzing, benchmarks | 11d (11i for formatter) | M |
+
+Suggested order: 11a → 11b → 11c → 11d → 11e → 11f, then 11g, 11h, 11i and 11j in any order, then 11k → 11l, with 11m running alongside from 11d onward. 11f is safety-critical and deliberately lands before the IDE features.

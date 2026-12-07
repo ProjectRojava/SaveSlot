@@ -1,0 +1,34 @@
+# Phase 11k: Editor integration and editing commands
+
+| | |
+|---|---|
+| **Parent** | [Phase 11](phase-11-language-engine.md) §11.4 (UI parts, ED-14, ED-15, ED-18) |
+| **Depends on** | 11a (S14 outcome), 11g, 11h, 11i |
+| **Unblocks** | 11l |
+| **Size** | XL; split further if S14 forces the fallback editor |
+
+## Goal
+
+Wire the pure analysis outputs into the GPUI Kit `Editor` (or the fallback decided in 11a) and add the structural editing commands. All state in entities, analysis off the main thread, nothing computed in `render`.
+
+## Work
+
+- [ ] Analysis service entity: owns the current `Analysis`, debounces at 100 ms, drops stale results, runs on a background task, observes model changes.
+- [ ] Semantic highlighting replaces tree-sitter for SQL buffers (ADR-023); JSON and Markdown unchanged.
+- [ ] Completion popup with icons, detail and a documentation side panel; accept/dismiss/trigger keys via actions and key contexts.
+- [ ] Parameter-info popup; hover popover and `Ctrl+Q` using the Phase 10 quick-doc component; inlay hints for `INSERT … VALUES` with a toggle.
+- [ ] Diagnostics: gutter marks, underlines with severity, tooltip message, and a new **Problems** tool window listing them per file with click-to-navigate.
+- [ ] Go to declaration: `Ctrl+Click` / `Ctrl+B`; tables open the explorer node or source tab, aliases and CTEs jump in file.
+- [ ] Editing: multi-cursor and column selection (per S14), folding (statements, CTEs, parenthesised subqueries, dollar-quoted bodies), extend/shrink selection by CST node (`Ctrl+W` / `Ctrl+Shift+W`), toggle line/block comment, duplicate line, move statement up/down, case conversion, join lines, format selection/file.
+- [ ] **Structure** tool window: statements → CTEs → subqueries, click to navigate, follows the caret.
+- [ ] All new actions in `actions.rs` / `keymap.rs`, appear in the shortcut settings; strings via Fluent.
+- [ ] `docs/user/editor.md` sections for the above.
+
+## Tests
+
+- UI tests prove wiring only (completion accept inserts text, diagnostics appear, extend selection walks the tree, folding ranges). Logic stays tested in 11g–11i.
+- Run UI suites more than once to catch flakiness.
+
+## Acceptance
+
+Criteria 1, 2 and 8 hold end to end in the app. Report honestly what was not seen in a real window.
