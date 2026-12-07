@@ -243,13 +243,16 @@ fn check_snapshot(t: &Target, text: &str) {
         std::fs::write(&path, text).expect("the snapshot is writable");
         return;
     }
-    let want = std::fs::read_to_string(&path).unwrap_or_else(|_| {
-        panic!(
-            "{}: no snapshot at {} (run with SAVESLOT_UPDATE_SNAPSHOTS=1)",
-            t.name(),
-            path.display()
-        )
-    });
+    // Git may check the snapshot out with CRLF endings on Windows; the model text always uses LF.
+    let want = std::fs::read_to_string(&path)
+        .unwrap_or_else(|_| {
+            panic!(
+                "{}: no snapshot at {} (run with SAVESLOT_UPDATE_SNAPSHOTS=1)",
+                t.name(),
+                path.display()
+            )
+        })
+        .replace("\r\n", "\n");
     assert_eq!(
         text,
         want,
