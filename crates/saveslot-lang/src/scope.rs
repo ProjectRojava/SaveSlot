@@ -84,6 +84,8 @@ pub struct Source {
     pub(crate) schema_key: Option<String>,
     /// Columns merged by `USING` / `NATURAL`: still addressable as `t.c`, not as bare `c`.
     pub(crate) merged: BTreeSet<String>,
+    /// Where the name is introduced: the alias, or the table's own name in the `FROM` item.
+    pub decl: Option<Range<usize>>,
 }
 
 /// A `WITH` query visible in a scope.
@@ -93,6 +95,8 @@ pub struct CteDef {
     pub columns: Vec<ColumnInfo>,
     pub complete: bool,
     pub(crate) key: String,
+    /// The name in `WITH name AS`.
+    pub decl: Range<usize>,
 }
 
 /// The names visible inside one query block (or one DML statement).

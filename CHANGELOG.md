@@ -12,6 +12,8 @@ Phase 11 ("SQL language engine I"), in progress. Groundwork for completion, diag
 
 - **Completion engine** (`saveslot-lang`): suggestions for keywords, tables, columns, functions and joins at any caret position, including in half-typed statements. After `JOIN` it proposes whole clauses from foreign keys (`customers c ON c.id = o.customer_id`), after `ON` the matching condition, and it expands `*`, lists `INSERT` columns and `VALUES` placeholders, and offers `GROUP BY` items. It also provides parameter info for function calls and column-name hints for `INSERT … VALUES`. Not shown in the editor yet; that comes with the editor integration.
 
+- **Diagnostics and navigation data** (`saveslot-lang`): messages for syntax errors, tables and columns that do not exist and ambiguous columns, semantic colours (tables, views, columns, aliases, with-queries, functions, parameters, unresolved names), go-to-declaration targets and hover text. Names the model has not loaded are never reported. Not shown in the editor yet.
+
 - **Guard rails:** on PROD connections SaveSlot asks before `UPDATE`/`DELETE` without a real `WHERE`, `TRUNCATE`, `DROP`, schema changes and statements it does not understand. Rules per environment tag (`allow`, `confirm`, `block`) live in the `[guard]` table of `settings.toml`. **Run in transaction and roll back** (Ctrl+Alt+Shift+Enter) shows what a script would do and leaves the data unchanged. See `docs/user/guard-rails.md`.
 
 ### Changed

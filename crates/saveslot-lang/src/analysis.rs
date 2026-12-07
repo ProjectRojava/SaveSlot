@@ -22,6 +22,9 @@ pub struct FileContext {
     /// (`public`, or `temp` then `main` for SQLite).
     pub search_path: Vec<String>,
     pub default_database: Option<String>,
+    /// The version of the text (the editor's edit counter). Results carry it so that a result for
+    /// an older text can be dropped; the caller coalesces requests at 100 ms.
+    pub version: u64,
 }
 
 /// One statement of the script.
@@ -54,6 +57,7 @@ pub struct Analysis {
     snapshot: Arc<ModelSnapshot>,
     dialect: Dialect,
     text: String,
+    version: u64,
 }
 
 impl std::fmt::Debug for Analysis {
@@ -109,11 +113,17 @@ impl Analysis {
             snapshot,
             dialect,
             text: text.to_owned(),
+            version: context.version,
         }
     }
 
     pub fn dialect(&self) -> Dialect {
         self.dialect
+    }
+
+    /// The version the host gave with the text.
+    pub fn version(&self) -> u64 {
+        self.version
     }
 
     pub fn text(&self) -> &str {
@@ -167,6 +177,29 @@ impl Analysis {
     /// Variables the script defines with `\set` (psql), by name.
     pub fn variables(&self) -> &BTreeSet<String> {
         &self.variables
+    }
+
+    /// The ranges where aliases (false) and `WITH` names (true) are introduced. A table's own name
+    /// in `FROM` is a reference, not a definition.
+    pub(crate) fn definitions(&self) -> Vec<(Range<usize>, bool)> {
+        let is_reference = |r: &Range<usize>| {
+            let i = self.refs.partition_point(|x| x.range.start < r.start);
+            self.refs.get(i).is_some_and(|x| x.range == *r)
+        };
+        let mut out = Vec::new();
+        for scope in &self.scopes {
+            for cte in &scope.ctes {
+                out.push((cte.decl.clone(), true));
+            }
+            for decl in scope.sources.iter().filter_map(|s| s.decl.as_ref()) {
+                if !is_reference(decl) {
+                    out.push((decl.clone(), false));
+                }
+            }
+        }
+        out.sort_by_key(|(r, _)| (r.start, r.end));
+        out.dedup();
+        out
     }
 
     fn scope_id_at(&self, offset: usize) -> Option<usize> {

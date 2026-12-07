@@ -13,6 +13,7 @@ mod data;
 #[cfg(any(test, feature = "testing"))]
 pub mod fixtures;
 mod guard;
+mod insight;
 mod names;
 mod routines;
 mod scope;
@@ -27,6 +28,11 @@ pub use completion::{
     completions, completions_with, signature_help, value_hints,
 };
 pub use guard::{Guarded, ddl_schemas, guard_statement};
+pub use insight::{
+    Declaration, Diagnostic, Hover, MODIFIER_AMBIGUOUS, MODIFIER_DEFINITION, MODIFIER_LEGEND,
+    Navigation, SemanticKind, SemanticToken, Severity, TOKEN_LEGEND, declaration, diagnostics,
+    hover, semantic_tokens,
+};
 pub use names::Name;
 pub use saveslot_sql::Dialect as SqlDialect;
 pub use scope::{ColumnOwner, CteDef, RefKind, Reference, Resolved, Scope, Source, SourceKind};
@@ -45,5 +51,7 @@ pub fn sql_dialect(engine: saveslot_core::EngineKind) -> SqlDialect {
 
 #[cfg(test)]
 mod completion_tests;
+#[cfg(test)]
+mod insight_tests;
 #[cfg(test)]
 mod tests;

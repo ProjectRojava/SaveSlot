@@ -31,3 +31,11 @@ The analysis outputs the editor needs for colour, squiggles and Ctrl+Click, as p
 1. Criterion 5: the 200-case suite matches with no false positives.
 2. Criterion 2 (diagnostics part): `SELECT u. FROM users u` reports exactly one syntax error.
 3. Criterion 8, data side: table, alias and column targets resolve correctly.
+
+## Implementation notes
+
+Decisions are in [ADR-028](../../decisions/ADR-028-diagnostics.md). API: `diagnostics`, `semantic_tokens` (+ `TOKEN_LEGEND`, `MODIFIER_LEGEND`), `declaration`, `hover`, `Analysis::version`, in `saveslot-lang::insight`.
+
+- Differences from the plan: statements with syntax errors and queries without any `FROM` get no name diagnostics (ADR-028). The "200-case suite" is generated from templates over the fixture schema (209 cases: valid, misspelled columns and tables, ambiguity, undecidable names) plus a prefix-by-prefix typing test; it is not a set of hand-curated snapshots. Hover returns a one-line text and the target; the quick-doc rendering stays with the host.
+- Not done: targets for select-list aliases and script-local tables; a `definition` modifier for column aliases; `did you mean` suggestions.
+- Not verified: nothing is drawn yet (11k); no real-window check. Also not measured against a real-world corpus (11m), so false positives on unusual SQL are untested.

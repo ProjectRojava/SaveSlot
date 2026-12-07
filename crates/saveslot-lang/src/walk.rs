@@ -511,6 +511,7 @@ impl<'a> Walker<'a> {
                 name_key: None,
                 schema_key: None,
                 merged: BTreeSet::new(),
+                decl: None,
             });
             sid
         });
@@ -553,6 +554,7 @@ impl<'a> Walker<'a> {
                     columns: cols.list,
                     complete: cols.complete || !declared.is_empty(),
                     key,
+                    decl: tokens_range(&name_token, &name_token),
                 };
                 let scope = &mut this.scopes[sid];
                 scope.ctes.retain(|c| c.key != def.key);
@@ -967,18 +969,19 @@ impl<'a> Walker<'a> {
         };
         let names: Vec<Name> = parts.iter().map(Name::from_token).collect();
         let alias = t.alias();
-        let alias_name = alias
-            .as_ref()
-            .and_then(|a| a.name())
-            .map(|t| Name::from_token(&t));
+        let alias_token = alias.as_ref().and_then(|a| a.name());
+        let alias_name = alias_token.as_ref().map(Name::from_token);
         let alias_cols = names_of(alias.and_then(|a| a.columns()));
-        let source = self.relation_source(
+        let mut source = self.relation_source(
             &names,
             sid,
             tokens_range(first, last),
             alias_name,
             &alias_cols,
         );
+        if let Some(t) = &alias_token {
+            source.decl = Some(tokens_range(t, t));
+        }
         self.scopes[sid].sources.push(source);
     }
 
@@ -992,19 +995,18 @@ impl<'a> Walker<'a> {
         let parent = if lateral { Some(sid) } else { outer };
         let cols = self.query(&q, parent);
         let alias = node.children().find_map(Alias::cast);
-        let alias_name = alias
-            .as_ref()
-            .and_then(|a| a.name())
-            .map(|t| Name::from_token(&t));
+        let alias_token = alias.as_ref().and_then(|a| a.name());
+        let alias_name = alias_token.as_ref().map(Name::from_token);
         let alias_cols = names_of(alias.and_then(|a| a.columns()));
         let mut list = cols.list;
         rename_columns(&mut list, &alias_cols);
-        let source = self.derived_source(
+        let mut source = self.derived_source(
             alias_name.as_ref(),
             SourceKind::Derived,
             list,
             cols.complete,
         );
+        source.decl = alias_token.as_ref().map(|t| tokens_range(t, t));
         self.scopes[sid].sources.push(source);
     }
 
@@ -1023,6 +1025,7 @@ impl<'a> Walker<'a> {
             columns,
             complete,
             merged: BTreeSet::new(),
+            decl: None,
         }
     }
 
@@ -1050,6 +1053,10 @@ impl<'a> Walker<'a> {
             .map(|n| self.expr(&n, sid))
             .collect();
         let alias = node.children().find_map(Alias::cast);
+        let alias_range = alias
+            .as_ref()
+            .and_then(|a| a.name())
+            .map(|t| tokens_range(&t, &t));
         let alias_name = alias
             .as_ref()
             .and_then(|a| a.name())
@@ -1061,8 +1068,9 @@ impl<'a> Walker<'a> {
         };
         let fname = names.last().map(out_name).unwrap_or_default();
         let (resolved, _, object) = self.resolve_function(&names, &args);
+        let call_range = tokens_range(first, last);
         self.refs.push(Reference {
-            range: tokens_range(first, last),
+            range: call_range.clone(),
             kind: RefKind::Function,
             resolved,
         });
@@ -1098,8 +1106,9 @@ impl<'a> Walker<'a> {
             complete = true;
         }
         let name = alias_name.unwrap_or_else(|| Name::plain(fname.clone()));
-        let source =
+        let mut source =
             self.derived_source(Some(&name), SourceKind::Function(fname), columns, complete);
+        source.decl = alias_range.or(Some(call_range));
         self.scopes[sid].sources.push(source);
     }
 
@@ -1245,6 +1254,7 @@ impl<'a> Walker<'a> {
                     columns: def.columns,
                     complete: def.complete,
                     merged: BTreeSet::new(),
+                    decl: None,
                 },
             ),
             Rel::Local(i) => {
@@ -1261,6 +1271,7 @@ impl<'a> Walker<'a> {
                         columns: l.columns.clone(),
                         complete: l.complete,
                         merged: BTreeSet::new(),
+                        decl: None,
                     },
                 )
             }
@@ -1276,6 +1287,7 @@ impl<'a> Walker<'a> {
                         complete: columns.is_some(),
                         columns: columns.unwrap_or_default(),
                         merged: BTreeSet::new(),
+                        decl: None,
                     },
                 )
             }
@@ -1293,9 +1305,11 @@ impl<'a> Walker<'a> {
                     columns: Vec::new(),
                     complete: false,
                     merged: BTreeSet::new(),
+                    decl: None,
                 },
             ),
         };
+        source.decl = Some(range.clone());
         if let Some(a) = &alias {
             source.name = Some(a.text.clone());
             source.name_key = Some(self.folding.key(a));
