@@ -141,9 +141,19 @@ fn cockroach_databases_schemas_and_relations() {
     assert!(schemas.iter().any(|x| x.name == "public" && !x.is_system));
 
     // Automatic statistics run in the background and may have sampled the table while it was still
-    // empty, so collect them now instead of racing them.
+    // empty. Collect them now, then wait for the statistics cache to serve the new ones.
     common::block_on(s.query("analyze public.types_demo", 1)).unwrap();
-    let rels = common::block_on(s.list_relations("public")).unwrap();
+    let mut rels = common::block_on(s.list_relations("public")).unwrap();
+    for _ in 0..30 {
+        if rels
+            .iter()
+            .any(|r| r.name == "types_demo" && r.estimated_rows == Some(4))
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        rels = common::block_on(s.list_relations("public")).unwrap();
+    }
     let get = |n: &str| {
         rels.iter()
             .find(|r| r.name == n)
