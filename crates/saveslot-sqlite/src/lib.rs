@@ -189,10 +189,20 @@ impl Engine {
     /// Run one editor statement: bounded fetch, command tag, transaction status. A statement
     /// timeout interrupts it (`57014` with a timeout message).
     pub fn execute(&mut self, sql: &str, opts: ExecOptions) -> ExecResult {
+        self.execute_bound(sql, &[], opts)
+    }
+
+    /// [`execute`](Self::execute) with `$1`, `$2`, … bound as text (ADR-029).
+    pub fn execute_bound(
+        &mut self,
+        sql: &str,
+        binds: &[Option<String>],
+        opts: ExecOptions,
+    ) -> ExecResult {
         let started = Instant::now();
         let deadline = opts.statement_timeout.map(|d| started + d);
         self.set_deadline(deadline);
-        let mut outcome = self.run_one(sql, opts.max_rows);
+        let mut outcome = self.run_one(sql, binds, opts.max_rows);
         self.set_deadline(None);
         if let StatementOutcome::Error(e) = &mut outcome
             && e.sqlstate == "57014"
@@ -217,12 +227,20 @@ impl Engine {
         }
     }
 
-    fn run_one(&mut self, sql: &str, max_rows: Option<usize>) -> StatementOutcome {
+    fn run_one(
+        &mut self,
+        sql: &str,
+        binds: &[Option<String>],
+        max_rows: Option<usize>,
+    ) -> StatementOutcome {
         let err = |e: rusqlite::Error| StatementOutcome::Error(error::db_error(&e, sql));
         let mut stmt = match self.conn.prepare(sql) {
             Ok(s) => s,
             Err(e) => return err(e),
         };
+        if let Err(e) = bind_named(&mut stmt, binds) {
+            return err(e);
+        }
         if stmt.column_count() == 0 {
             if let Err(e) = stmt.raw_execute() {
                 return err(e);

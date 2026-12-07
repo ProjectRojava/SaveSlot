@@ -30,3 +30,12 @@
 ## Acceptance
 
 Criterion 7: `SELECT * FROM t WHERE id = :id` prompts, remembers the last value and binds it as a parameter.
+
+## Implementation notes
+
+See [ADR-029](../../decisions/ADR-029-query-parameters.md) and `docs/user/query-parameters.md`.
+
+- Extraction, binding and type inference are in `saveslot-lang` (`params.rs`); `saveslot-core` has `Binds` and `cast_placeholders`; the PG/CRDB driver binds through the extended protocol (`run_bound` in `saveslot-pg/src/exec.rs`), SQLite through `Engine::execute_bound`. `SessionHandle::execute_bound` is the one entry point.
+- The query tab asks first (`query_tab/params.rs`, `param_dialog.rs`), then runs the guard rails on the statement that will be sent. Values live in `ParamStore` (`saveslot.db`, migration 3).
+- Known gaps: type inference covers comparisons, `BETWEEN`, `IN`, `LIMIT`/`OFFSET` and `::type` (not `INSERT … VALUES` positions; there the server's own inference applies). A type with a width loses it (`smallint` hints as `bigint`, `money` as `numeric`, `json` as `jsonb`); hints are only used when the server cannot infer. Per-file means per console: scripts opened from files do not exist yet. The editor does not highlight parameters (11k).
+- Not verified: the dialog was driven through the tab's methods, never seen in a real window.

@@ -5,16 +5,18 @@
 //! `SELECT * FROM (<stmt>) LIMIT n+1` so `SELECT generate_series(1, 10_000_000)` never buffers more
 //! than `max_rows` rows (ADR-003: dropping an extended-protocol stream wedges the connection, so a
 //! stream cannot be used; CockroachDB cursors are evaluated eagerly and ignore wire cancels).
-//! Everything else runs as a plain simple query.
+//! Everything else runs as a plain simple query. A statement with bound values (ADR-029) takes the
+//! extended protocol instead, see [`run_bound`].
 
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use saveslot_core::sql::{command_tag, is_cursorable, split, unsupported_reason};
 use saveslot_core::{
-    Cell, ColumnMeta, DbError, ExecOptions, ExecResult, Notice, ResultSet, StatementOutcome,
+    Binds, Cell, ColumnMeta, DbError, ExecOptions, ExecResult, Notice, ResultSet, StatementOutcome,
     TxStatus,
 };
+use tokio_postgres::types::{Kind, ToSql, Type};
 use tokio_postgres::{Client, SimpleQueryMessage};
 
 pub type NoticeQueue = Arc<Mutex<Vec<Notice>>>;
@@ -58,6 +60,7 @@ pub async fn exec_statement(
     notices: &NoticeQueue,
     tx: &mut TxStatus,
     sql: &str,
+    binds: &Binds,
     opts: ExecOptions,
 ) -> ExecResult {
     let started = Instant::now();
@@ -76,6 +79,10 @@ pub async fn exec_statement(
             position: None,
             context: None,
         })
+    } else if !binds.is_empty() {
+        let out = run_bound(client, sql, binds, opts.max_rows).await;
+        *tx = probe_tx(client, crdb).await;
+        out
     } else if opts.max_rows.is_some() && is_cursorable(&first_kw) && *tx != TxStatus::Failed {
         run_limited(client, crdb, tx, sql, opts.max_rows.unwrap_or(usize::MAX)).await
     } else {
@@ -291,4 +298,185 @@ pub async fn probe_tx(client: &Client, crdb: bool) -> TxStatus {
         Err(e) if e.as_db_error().is_some_and(|d| d.code().code() == "25P02") => TxStatus::Failed,
         Err(_) => TxStatus::Idle,
     }
+}
+
+fn is_text_like(t: &Type) -> bool {
+    matches!(
+        *t,
+        Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME | Type::UNKNOWN
+    )
+}
+
+/// The type to cast a text value to so the server reads it as `t`.
+fn cast_type_name(t: &Type) -> String {
+    if is_text_like(t) {
+        return "text".into();
+    }
+    if let Kind::Array(inner) = t.kind() {
+        return format!("{}[]", cast_type_name(inner));
+    }
+    if t.schema() == "pg_catalog"
+        && t.name()
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return t.name().to_owned();
+    }
+    match (
+        saveslot_core::sql::quote_ident(t.schema()),
+        saveslot_core::sql::quote_ident(t.name()),
+    ) {
+        (Ok(s), Ok(n)) => format!("{s}.{n}"),
+        _ => "text".into(),
+    }
+}
+
+fn plain_error(code: &str, message: String) -> StatementOutcome {
+    StatementOutcome::Error(DbError {
+        sqlstate: code.into(),
+        severity: "ERROR".into(),
+        message,
+        detail: None,
+        hint: None,
+        position: None,
+        context: None,
+    })
+}
+
+/// Run a statement whose `$n` placeholders are bound to `binds` (ADR-029).
+///
+/// Values travel as text and are cast on the server: each `$n` becomes `$n::text::<type>`, the
+/// type being what the server itself infers for the placeholder, or the editor's hint when the
+/// server cannot tell. Result columns are cast to text inside a `WITH` wrapper that also applies
+/// the row limit, because the extended protocol returns binary values (ADR-003). Error positions
+/// refer to the rewritten text, so they are dropped.
+async fn run_bound(
+    client: &Client,
+    sql: &str,
+    binds: &Binds,
+    max_rows: Option<usize>,
+) -> StatementOutcome {
+    let n = binds.values.len();
+    let casts: Vec<Option<String>> = match client.prepare(sql).await {
+        Ok(st) if st.params().len() == n => st
+            .params()
+            .iter()
+            .map(|t| Some(cast_type_name(t)))
+            .collect(),
+        _ => (0..n)
+            .map(|i| binds.hints.get(i).cloned().flatten())
+            .collect(),
+    };
+    let body = saveslot_core::cast_placeholders(sql, &casts);
+    let no_position = |mut o: StatementOutcome| {
+        if let StatementOutcome::Error(d) = &mut o {
+            d.position = None;
+        }
+        o
+    };
+    let st = match client.prepare(&body).await {
+        Ok(st) => st,
+        Err(e) => return no_position(error_outcome(&e, &body)),
+    };
+    let refs: Vec<&(dyn ToSql + Sync)> = binds
+        .values
+        .iter()
+        .map(|v| v as &(dyn ToSql + Sync))
+        .collect();
+    if st.columns().is_empty() {
+        return match client.execute(&st, &refs).await {
+            Ok(affected) => StatementOutcome::Command {
+                tag: command_tag(sql, affected),
+                rows_affected: affected,
+            },
+            Err(e) => no_position(error_outcome(&e, &body)),
+        };
+    }
+    let columns: Vec<ColumnMeta> = st
+        .columns()
+        .iter()
+        .map(|c| ColumnMeta {
+            name: c.name().to_owned(),
+            type_oid: c.type_().oid(),
+            type_name: Some(c.type_().name().to_owned()),
+            origin: None,
+        })
+        .collect();
+    let first_kw = split(sql)
+        .first()
+        .map(|s| s.first_keyword.clone())
+        .unwrap_or_default();
+    let wrappable = is_cursorable(&first_kw)
+        || matches!(
+            first_kw.as_str(),
+            "INSERT" | "UPDATE" | "DELETE" | "UPSERT" | "MERGE"
+        );
+    let all_text = st.columns().iter().all(|c| is_text_like(c.type_()));
+    let run_st = if wrappable {
+        let mut seen = std::collections::HashSet::new();
+        if let Some(dup) = columns.iter().find(|c| !seen.insert(c.name.as_str())) {
+            return plain_error(
+                "42701",
+                format!(
+                    "The result has two columns named \"{}\". Give them different names (AS) to run this statement with parameters.",
+                    dup.name
+                ),
+            );
+        }
+        let list: Result<Vec<String>, _> = columns
+            .iter()
+            .map(|c| saveslot_core::sql::quote_ident(&c.name).map(|q| format!("{q}::text")))
+            .collect();
+        let Ok(list) = list else {
+            return plain_error(
+                "42601",
+                "A result column has a name that cannot be quoted.".into(),
+            );
+        };
+        let limit = max_rows
+            .map(|m| format!(" LIMIT {}", m.saturating_add(1)))
+            .unwrap_or_default();
+        let wrapped = format!(
+            "WITH saveslot_t AS (\n{}\n) SELECT {} FROM saveslot_t{limit}",
+            body.trim().trim_end_matches(';').trim_end(),
+            list.join(", ")
+        );
+        match client.prepare(&wrapped).await {
+            Ok(w) => w,
+            Err(e) => return no_position(error_outcome(&e, &wrapped)),
+        }
+    } else if all_text {
+        st
+    } else {
+        return plain_error(
+            "0A000",
+            "This statement returns values SaveSlot cannot show when it has parameters. Run it without parameters, or wrap it in a SELECT.".into(),
+        );
+    };
+    let rows = match client.query(&run_st, &refs).await {
+        Ok(r) => r,
+        Err(e) => return no_position(error_outcome(&e, &body)),
+    };
+    let mut out = Vec::new();
+    for row in &rows {
+        let mut cells = Vec::with_capacity(row.len());
+        for i in 0..row.len() {
+            match row.try_get::<_, Option<String>>(i) {
+                Ok(v) => cells.push(v.map_or(Cell::Null, Cell::text)),
+                Err(e) => return no_position(error_outcome(&e, &body)),
+            }
+        }
+        out.push(cells);
+    }
+    let truncated = max_rows.is_some_and(|m| out.len() > m);
+    if let Some(m) = max_rows {
+        out.truncate(m);
+    }
+    let n = out.len();
+    StatementOutcome::Rows(Arc::new(ResultSet {
+        columns,
+        rows: out,
+        truncated,
+        command_tag: Some(format!("SELECT {n}")),
+    }))
 }

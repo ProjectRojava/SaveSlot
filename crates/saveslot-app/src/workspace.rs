@@ -723,6 +723,7 @@ impl Workspace {
         let title = title.unwrap_or_else(|| format!("Query {}", self.query_counter));
         let conns = self.conns.clone();
         let view = cx.new(|cx| QueryTab::new(conns, id, database, sql, window, cx));
+        view.update(cx, |q, _| q.param_slot = draft_slot);
         self._subs.push(
             cx.subscribe_in(
                 &view,
@@ -845,6 +846,8 @@ impl Workspace {
         // Closing a console on purpose discards its draft; quitting or crashing keeps it.
         if let Some(slot) = closed.draft_slot {
             let _ = self.drafts.delete(&self.profile_key(cx), slot);
+            let _ = saveslot_store::ParamStore::new(cx.global::<AppState>().db.clone())
+                .forget(&self.profile_key(cx), slot);
             self.saved_drafts.remove(&slot);
         }
         // The tab's dedicated data session goes with it.

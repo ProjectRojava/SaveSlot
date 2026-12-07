@@ -39,6 +39,7 @@ use saveslot_core::{
     GuardRules, Isolation, Notice, ResultSet, Savepoints, StatementOutcome, TxMode, TxStatus,
     TypeClass, format_unix_utc,
 };
+use saveslot_lang::BoundStatement;
 use saveslot_pg::SessionHandle;
 use saveslot_store::HistoryEntry;
 
@@ -49,6 +50,9 @@ use crate::keymap::{CTX_DATA_GRID, CTX_SQL_EDITOR};
 use crate::notify::{Notice as UiNotice, Severity, notify};
 use crate::profile_connections::ProfileConnections;
 use crate::state::AppState;
+
+mod params;
+pub use params::ParamEntry;
 
 /// Paints a subtle band behind the rows of the statement under the cursor.
 struct StatementBand {
@@ -146,6 +150,7 @@ pub struct GuardFinding {
 /// A script held back by the guard rails until the user answers.
 pub struct PendingGuard {
     statements: Vec<(String, usize)>,
+    bound: Vec<Option<BoundStatement>>,
     pub findings: Vec<GuardFinding>,
     /// A dry run needs no open transaction and no transaction control in the script.
     pub can_dry_run: bool,
@@ -192,6 +197,12 @@ pub struct QueryTab {
     pub show_history: bool,
     /// Held back by the guard rails (ADR-026) until the user confirms.
     pending_guard: Option<PendingGuard>,
+    /// Waiting for values for the script's query parameters (ADR-029).
+    pending_params: Option<params::PendingParams>,
+    /// Last values entered here, by parameter name; secret-looking names are never kept.
+    param_last: std::collections::BTreeMap<String, Option<String>>,
+    /// The console's draft slot: what its remembered parameter values are filed under.
+    pub param_slot: Option<i64>,
     /// The running script executes inside a transaction that is always rolled back.
     dry_run: bool,
     /// A `SET search_path` ran: unqualified DDL targets are no longer in the default schema.
@@ -308,6 +319,9 @@ impl QueryTab {
             isolation: Isolation::Default,
             savepoints: Savepoints::default(),
             pending_guard: None,
+            pending_params: None,
+            param_last: Default::default(),
+            param_slot: None,
             dry_run: false,
             search_path_changed: false,
             tx_opened: None,
@@ -471,7 +485,7 @@ impl QueryTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.guarded_run(statements, false, window, cx);
+        self.begin_run(statements, false, window, cx);
     }
 
     /// Run inside a transaction that is rolled back, and report what each statement did.
@@ -488,12 +502,13 @@ impl QueryTab {
             );
             return;
         }
-        self.guarded_run(statements, true, window, cx);
+        self.begin_run(statements, true, window, cx);
     }
 
     fn guarded_run(
         &mut self,
         statements: Vec<(String, usize)>,
+        bound: Vec<Option<BoundStatement>>,
         dry_run: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -502,8 +517,8 @@ impl QueryTab {
             return;
         }
         self.pending_guard = None;
-        match self.gate(statements, dry_run, cx) {
-            (Gate::Go, statements) => self.start_run(statements, dry_run, window, cx),
+        match self.gate(statements, &bound, dry_run, cx) {
+            (Gate::Go, statements) => self.start_run(statements, bound, dry_run, window, cx),
             (Gate::Refuse(why), _) => self.refuse(why, window, cx),
             (Gate::Ask(pending), _) => {
                 self.pending_guard = Some(pending);
@@ -517,6 +532,7 @@ impl QueryTab {
     fn gate(
         &self,
         statements: Vec<(String, usize)>,
+        bound: &[Option<BoundStatement>],
         dry_run: bool,
         cx: &gpui_kit::App,
     ) -> (Gate, Vec<(String, usize)>) {
@@ -527,8 +543,13 @@ impl QueryTab {
         let tag = crate::theme::env_label(profile.color);
         let mut findings = Vec::new();
         let mut controls_tx = false;
-        for (i, (sql, _)) in statements.iter().enumerate() {
+        for (i, (original, _)) in statements.iter().enumerate() {
             let number = i + 1;
+            // The guard rails judge what will be sent, with `${var}` text already pasted in.
+            let sql = bound
+                .get(i)
+                .and_then(Option::as_ref)
+                .map_or(original, |b| &b.sql);
             let g = saveslot_lang::guard_statement(sql, dialect);
             controls_tx |= g.controls_transaction;
             if profile.read_only
@@ -586,6 +607,7 @@ impl QueryTab {
         let pending = PendingGuard {
             can_dry_run: !controls_tx && !tx_open,
             statements: statements.clone(),
+            bound: bound.to_vec(),
             findings,
         };
         (Gate::Ask(pending), statements)
@@ -622,7 +644,7 @@ impl QueryTab {
         if self.run.is_some() || (dry_run && !pending.can_dry_run) {
             return;
         }
-        self.start_run(pending.statements, dry_run, window, cx);
+        self.start_run(pending.statements, pending.bound, dry_run, window, cx);
     }
 
     pub fn cancel_guarded_run(&mut self, cx: &mut Context<Self>) {
@@ -634,6 +656,7 @@ impl QueryTab {
     fn start_run(
         &mut self,
         statements: Vec<(String, usize)>,
+        bound: Vec<Option<BoundStatement>>,
         dry_run: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -708,6 +731,17 @@ impl QueryTab {
                 }
             }
             for (i, (sql, start)) in statements.into_iter().enumerate() {
+                // What goes to the server; `sql` stays as written for results and history.
+                let (send, binds) = match bound.get(i).cloned().flatten() {
+                    Some(b) => (
+                        b.sql,
+                        saveslot_core::Binds {
+                            values: b.values,
+                            hints: b.hints,
+                        },
+                    ),
+                    None => (sql.clone(), saveslot_core::Binds::default()),
+                };
                 let proceed = this.update(cx, |t, cx| {
                     if let Some(r) = t.run.as_mut() {
                         r.current = i + 1;
@@ -735,7 +769,7 @@ impl QueryTab {
                     && let Some(begin) = saveslot_core::begin_before(
                         mode,
                         open,
-                        saveslot_core::classify_statement(&sql),
+                        saveslot_core::classify_statement(&send),
                         isolation,
                     )
                 {
@@ -749,7 +783,7 @@ impl QueryTab {
                         break;
                     }
                 }
-                let res = session.execute(&sql, opts).await;
+                let res = session.execute_bound(&send, binds, opts).await;
                 let keep_going = this
                     .update_in(cx, |t, window, cx| {
                         t.on_result(sql, start, res, stop_on_error, window, cx)

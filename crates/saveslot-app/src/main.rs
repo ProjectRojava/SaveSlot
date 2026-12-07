@@ -36,6 +36,9 @@ mod keymap;
 mod logging;
 mod notify;
 mod palette;
+mod param_dialog;
+#[cfg(test)]
+mod param_ui_tests;
 mod perf;
 mod profile_connections;
 mod query_tab;

@@ -14,7 +14,7 @@ use crate::ui_tests::{Connected, connect_workspace, has_label, open, rows, setup
 use crate::workspace::Workspace;
 
 /// A workspace backed by a fake session (no database needed).
-fn fake_workspace(
+pub(crate) fn fake_workspace(
     cx: &mut TestAppContext,
 ) -> (AnyWindowHandle, Entity<Workspace>, Entity<QueryTab>) {
     fake_workspace_with(cx, ConnectionProfile::new("fake"))

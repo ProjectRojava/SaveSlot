@@ -18,6 +18,8 @@ Phase 11 ("SQL language engine I"), in progress. Groundwork for completion, diag
 
 - **Guard rails:** on PROD connections SaveSlot asks before `UPDATE`/`DELETE` without a real `WHERE`, `TRUNCATE`, `DROP`, schema changes and statements it does not understand. Rules per environment tag (`allow`, `confirm`, `block`) live in the `[guard]` table of `settings.toml`. **Run in transaction and roll back** (Ctrl+Alt+Shift+Enter) shows what a script would do and leaves the data unchanged. See `docs/user/guard-rails.md`.
 
+- **Query parameters:** `:name`, `?`, `$1` and `${name}` in a script now ask for values when you run it. Values are sent to the server as bound parameters, never pasted into the SQL (a value like `1; DROP TABLE t` stays a value); the dialog guesses each type from the column it is compared with, remembers the last values per console (never for names like `password` or `token`) and offers NULL. `${name}` pastes text and shows the final statement first. Which notations a dialect recognises is set in `[parameters]` of `settings.toml`. See `docs/user/query-parameters.md`.
+
 ### Changed
 - Read-only connections now refuse writes, schema changes and anything that could lift read-only mode (such as `BEGIN READ WRITE`) before sending them, with a clear message, instead of relying on the server alone.
 - After a schema change the explorer marks only the schemas the statement touched as stale, instead of the whole database.

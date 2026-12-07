@@ -73,6 +73,17 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (profile_id, database)
     ) WITHOUT ROWID;
     ",
+    // 3: values entered for query parameters (ADR-029), newest last per console and name.
+    "
+    CREATE TABLE param_values (
+        profile_id TEXT NOT NULL,
+        slot INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        value TEXT,
+        used INTEGER NOT NULL,
+        PRIMARY KEY (profile_id, slot, name, value)
+    );
+    ",
 ];
 
 pub struct LocalDb {

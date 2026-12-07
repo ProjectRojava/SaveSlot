@@ -10,6 +10,7 @@ mod export_file;
 mod fsutil;
 mod history;
 mod model_store;
+mod params;
 mod secrets;
 mod settings;
 
@@ -23,6 +24,7 @@ pub use export_file::{ExportSink, default_export_dir};
 pub use fsutil::atomic_write;
 pub use history::{DEFAULT_MAX_ENTRIES, HistoryEntry, HistoryQuery, HistoryStore, MAX_SQL_CHARS};
 pub use model_store::ModelStore;
+pub use params::{MAX_REMEMBERED, ParamStore};
 pub use secrets::{
     KeyringSecretStore, MemorySecretStore, SecretError, SecretStore, open_secret_store,
 };

@@ -16,6 +16,7 @@ mod format;
 mod guard;
 mod insight;
 mod names;
+mod params;
 mod routines;
 mod scope;
 mod snapshot;
@@ -39,6 +40,10 @@ pub use insight::{
     hover, semantic_tokens,
 };
 pub use names::Name;
+pub use params::{
+    BoundStatement, Param, ParamError, ParamKind, ParamPatterns, bind, find_params, infer_types,
+    is_secret_name,
+};
 pub use saveslot_sql::Dialect as SqlDialect;
 pub use scope::{ColumnOwner, CteDef, RefKind, Reference, Resolved, Scope, Source, SourceKind};
 pub use snapshot::{ColumnInfo, ModelSnapshot};
@@ -60,5 +65,7 @@ mod completion_tests;
 mod format_tests;
 #[cfg(test)]
 mod insight_tests;
+#[cfg(test)]
+mod params_tests;
 #[cfg(test)]
 mod tests;
