@@ -4,7 +4,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
-## [0.3.0] - Unreleased
+## [0.3.0] - 2026-12-07
 
 Phase 10 ("Model"): an object model, a new explorer, SQLite and search.
 
