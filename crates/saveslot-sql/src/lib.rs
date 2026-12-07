@@ -21,6 +21,7 @@ use std::ops::Range;
 use rowan::GreenNode;
 
 pub use dialect::Dialect;
+pub use keywords::{is_name, is_reserved};
 pub use lexer::{LexConfig, Token, TokenKind, tokenize, tokenize_with};
 pub use statements::{StatementSpan, split, split_dialect, statement_at};
 pub use syntax_kind::{SqlLanguage, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};

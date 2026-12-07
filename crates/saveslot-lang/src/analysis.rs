@@ -52,6 +52,8 @@ pub struct Analysis {
     types: std::collections::HashMap<(usize, usize), Ty>,
     variables: BTreeSet<String>,
     snapshot: Arc<ModelSnapshot>,
+    dialect: Dialect,
+    text: String,
 }
 
 impl std::fmt::Debug for Analysis {
@@ -105,7 +107,17 @@ impl Analysis {
             types: std::mem::take(&mut walker.types),
             variables: std::mem::take(&mut walker.state.variables),
             snapshot,
+            dialect,
+            text: text.to_owned(),
         }
+    }
+
+    pub fn dialect(&self) -> Dialect {
+        self.dialect
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
     }
 
     pub fn syntax(&self) -> SyntaxNode {

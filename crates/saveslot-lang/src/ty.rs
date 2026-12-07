@@ -76,6 +76,28 @@ impl Ty {
         }
     }
 
+    /// A short name for menus and tooltips.
+    pub fn name(&self) -> String {
+        match self {
+            Ty::Unknown => String::new(),
+            Ty::Bool => "boolean".into(),
+            Ty::Int => "integer".into(),
+            Ty::Float => "float".into(),
+            Ty::Numeric => "numeric".into(),
+            Ty::Text => "text".into(),
+            Ty::Bytes => "bytes".into(),
+            Ty::Date => "date".into(),
+            Ty::Time => "time".into(),
+            Ty::Timestamp => "timestamp".into(),
+            Ty::TimestampTz => "timestamptz".into(),
+            Ty::Interval => "interval".into(),
+            Ty::Uuid => "uuid".into(),
+            Ty::Json => "json".into(),
+            Ty::Array(t) => format!("{}[]", t.name()),
+            Ty::Other(n) => n.clone(),
+        }
+    }
+
     pub fn is_numeric(&self) -> bool {
         matches!(self, Ty::Int | Ty::Float | Ty::Numeric)
     }

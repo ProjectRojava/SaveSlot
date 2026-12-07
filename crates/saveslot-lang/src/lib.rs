@@ -7,6 +7,9 @@
 
 mod analysis;
 mod classify;
+mod completion;
+mod cursor;
+mod data;
 #[cfg(any(test, feature = "testing"))]
 pub mod fixtures;
 mod guard;
@@ -19,6 +22,10 @@ mod walk;
 
 pub use analysis::{Analysis, FileContext, StatementAnalysis, VisibleSource};
 pub use classify::{RelationName, StatementClass, classify};
+pub use completion::{
+    CompletionItem, CompletionKind, CompletionOptions, Signature, SignatureHelp, ValueHint,
+    completions, completions_with, signature_help, value_hints,
+};
 pub use guard::{Guarded, ddl_schemas, guard_statement};
 pub use names::Name;
 pub use saveslot_sql::Dialect as SqlDialect;
@@ -36,5 +43,7 @@ pub fn sql_dialect(engine: saveslot_core::EngineKind) -> SqlDialect {
     }
 }
 
+#[cfg(test)]
+mod completion_tests;
 #[cfg(test)]
 mod tests;

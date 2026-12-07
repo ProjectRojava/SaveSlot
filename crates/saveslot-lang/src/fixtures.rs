@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use saveslot_core::EngineKind;
 use saveslot_model::{
-    Body, Column, DatabaseModel, Level, Object, ObjectId, ObjectKind, RoutineBody, SchemaModel,
-    TableBody, ViewBody,
+    Body, Column, Constraint, ConstraintKind, DatabaseModel, ForeignRef, Level, Object, ObjectId,
+    ObjectKind, RoutineBody, SchemaModel, TableBody, ViewBody,
 };
 
 use crate::ModelSnapshot;
@@ -98,6 +98,46 @@ impl ModelBuilder {
             ..RoutineBody::default()
         });
         self.add(schema, name, ObjectKind::Function, Level::Structure, body)
+    }
+
+    /// A foreign key of `table` (in `schema`) on `columns`, referencing `ref_table` (in the same
+    /// schema) on `ref_columns`.
+    pub fn foreign_key(
+        mut self,
+        schema: &str,
+        table: &str,
+        columns: &[&str],
+        ref_table: &str,
+        ref_columns: &[&str],
+    ) -> Self {
+        let strings = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        for object in self
+            .db
+            .schemas
+            .iter_mut()
+            .filter(|s| s.name == schema)
+            .flat_map(|s| s.objects.iter_mut())
+            .filter(|o| o.meta.name == table)
+        {
+            if let Body::Table(t) = &mut object.body {
+                t.constraints.push(Constraint {
+                    name: format!("{table}_{}_fkey", columns.join("_")),
+                    kind: ConstraintKind::ForeignKey,
+                    columns: strings(columns),
+                    definition: String::new(),
+                    foreign: Some(ForeignRef {
+                        schema: schema.into(),
+                        table: ref_table.into(),
+                        columns: strings(ref_columns),
+                        on_update: "NO ACTION".into(),
+                        on_delete: "NO ACTION".into(),
+                    }),
+                    deferrable: false,
+                    validated: true,
+                });
+            }
+        }
+        self
     }
 
     pub fn database(self) -> DatabaseModel {
