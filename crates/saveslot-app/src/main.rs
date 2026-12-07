@@ -24,6 +24,9 @@ mod export_dialog;
 mod export_ui_tests;
 mod form_model;
 mod grid;
+mod guard_dialog;
+#[cfg(test)]
+mod guard_ui_tests;
 mod help;
 mod i18n;
 mod info_tab;

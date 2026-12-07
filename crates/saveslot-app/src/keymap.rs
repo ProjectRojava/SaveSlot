@@ -318,6 +318,12 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
         "Run the whole script",
     ),
     b(
+        m!("alt-shift-enter"),
+        "DryRun",
+        Some(CTX_SQL_EDITOR),
+        "Run in a transaction and roll it back (dry run)",
+    ),
+    b(
         "escape",
         "CancelQuery",
         Some(CTX_SQL_EDITOR),

@@ -439,7 +439,7 @@ impl SchemaSidebar {
     /// Re-read a database's model; schemas whose fingerprint is unchanged are kept as they are.
     pub fn refresh_database(&mut self, db: &str, cx: &mut Context<Self>) {
         self.conns.update(cx, |c, cx| {
-            c.ddl_executed(db, cx);
+            c.ddl_executed(db, None, cx);
             c.load_model(db, true, cx);
         });
     }

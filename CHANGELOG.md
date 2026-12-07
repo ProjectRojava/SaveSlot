@@ -4,6 +4,19 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+Phase 11 ("SQL language engine I"), in progress. Groundwork for completion, diagnostics, formatting and guard rails; most of it is not visible in the app yet.
+
+### Added
+- **SQL parser** (`saveslot-sql`): a lossless, error-tolerant parser for PostgreSQL, CockroachDB and SQLite. It covers queries, expressions, DML, DDL, transactions and session statements, plus dialect syntax (`UPSERT`, `AS OF SYSTEM TIME`, `PRAGMA`, `INSERT OR`, backtick and bracket quoting). Half-typed text still yields a usable tree, and statements it does not know stay intact.
+- **Semantic analysis** (`saveslot-lang`): names resolve against the loaded object model (aliases, CTEs, `LATERAL`, subqueries, `USING`, `search_path`, tables the script itself creates), with basic expression types and statement classification (read, write, DDL, transaction, session). `DELETE`/`UPDATE` without a real `WHERE`, and data-modifying CTEs, are recognised as writes.
+
+- **Guard rails:** on PROD connections SaveSlot asks before `UPDATE`/`DELETE` without a real `WHERE`, `TRUNCATE`, `DROP`, schema changes and statements it does not understand. Rules per environment tag (`allow`, `confirm`, `block`) live in the `[guard]` table of `settings.toml`. **Run in transaction and roll back** (Ctrl+Alt+Shift+Enter) shows what a script would do and leaves the data unchanged. See `docs/user/guard-rails.md`.
+
+### Changed
+- Read-only connections now refuse writes, schema changes and anything that could lift read-only mode (such as `BEGIN READ WRITE`) before sending them, with a clear message, instead of relying on the server alone.
+- After a schema change the explorer marks only the schemas the statement touched as stale, instead of the whole database.
+- Run-at-caret and run-all take statement boundaries from the new parser; behaviour is unchanged, and the old splitter is gone.
+
 ## [0.3.0] - 2026-12-07
 
 Phase 10 ("Model"): an object model, a new explorer, SQLite and search.

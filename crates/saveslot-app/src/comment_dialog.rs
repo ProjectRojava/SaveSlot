@@ -105,6 +105,7 @@ impl CommentDialog {
             Some(c) => format!("{}.{c}", self.target.name),
             None => self.target.name.clone(),
         };
+        let schema = self.target.schema.clone();
         let handle = window.window_handle();
         self._task = Some(cx.spawn(async move |this, cx| {
             let res = ProfileConnections::run_statement(&weak, cx, &db, &sql).await;
@@ -120,7 +121,7 @@ impl CommentDialog {
                 })
                 .ok();
             if ok && let Some(conns) = conns {
-                conns.update(cx, |c, cx| c.ddl_executed(&db, cx));
+                conns.update(cx, |c, cx| c.ddl_executed(&db, Some(&[schema]), cx));
                 handle
                     .update(cx, |_, window, cx| {
                         window.close_dialog(cx);

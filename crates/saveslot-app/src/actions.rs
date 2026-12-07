@@ -29,6 +29,7 @@ actions!(
         NewQueryTab,
         RunStatement,
         RunAll,
+        DryRun,
         CancelQuery,
         CommitTransaction,
         RollbackTransaction,

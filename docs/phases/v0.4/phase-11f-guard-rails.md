@@ -31,3 +31,11 @@ On production-tagged profiles, risky statements ask first. Read-only profiles bl
 ## Acceptance
 
 Acceptance criterion 6 of the parent phase passes on PG and CRDB; SQLite where applicable.
+
+## Implementation notes
+
+Decisions are in [ADR-026](../../decisions/ADR-026-guard-rails.md); the user page is `docs/user/guard-rails.md`.
+
+- Rules and decisions: `saveslot-core::guard` (`GuardClass`, `GuardAction`, `GuardRules`, overrides from the `[guard]` table of `settings.toml`); classification and read-only verdicts: `saveslot-lang::guard`; the gate, dry run and dialog: `QueryTab` and `guard_dialog.rs`.
+- Differences from the plan: the read-only check runs in the app's run pipeline (before `BEGIN`) rather than inside the driver session, so `saveslot-pg` does not depend on the language crate; the server's own read-only setting stays on underneath. Rules are edited in `settings.toml`, not in the Settings window. `Write { bounded: false }` and `TRUNCATE` / `DROP` are separate guard classes so they can have separate rules.
+- Verified: unit matrices (rules, classification, read-only verdicts, DDL schemas), fake-session UI tests of the gate, dry run and DDL events, and an end-to-end flow on a real SQLite file. The PostgreSQL and CockroachDB flow is written (`the_guard_rails_work_on_postgres_and_cockroachdb`) but was skipped here: no `SAVESLOT_TEST_*` variables were set. The dialog was exercised through the query tab's methods that its buttons call; it has not been seen in a real window.

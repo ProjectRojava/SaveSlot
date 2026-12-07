@@ -110,6 +110,9 @@ pub struct UserSettings {
     pub connections: Connections,
     pub history: History,
     pub advanced: Advanced,
+    /// Guard-rail overrides: `<tag>-<class> = "allow" | "confirm" | "block"` (ADR-026). Edited in
+    /// the file; absent keys keep the built-in rule.
+    pub guard: BTreeMap<String, String>,
     /// Extra key bindings: chord (`ctrl-shift-x`) → action name (`NewQueryTab`), applied after the defaults.
     pub keybindings: BTreeMap<String, String>,
 }
@@ -186,6 +189,7 @@ impl Default for UserSettings {
             connections: Connections::default(),
             history: History::default(),
             advanced: Advanced::default(),
+            guard: BTreeMap::new(),
             keybindings: BTreeMap::new(),
         }
     }
@@ -234,6 +238,7 @@ impl UserSettings {
             self.connections.schema_refresh_minutes.min(1_440);
         self.history.max_entries = self.history.max_entries.clamp(100, 1_000_000);
         self.history.max_age_days = self.history.max_age_days.min(36_500);
+        saveslot_core::GuardRules::sanitize_table(&mut self.guard);
         if !["error", "warn", "info", "debug", "trace"].contains(&self.advanced.log_level.as_str())
         {
             self.advanced.log_level = d.advanced.log_level;

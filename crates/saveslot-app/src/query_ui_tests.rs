@@ -17,13 +17,20 @@ use crate::workspace::Workspace;
 fn fake_workspace(
     cx: &mut TestAppContext,
 ) -> (AnyWindowHandle, Entity<Workspace>, Entity<QueryTab>) {
+    fake_workspace_with(cx, ConnectionProfile::new("fake"))
+}
+
+/// Like [`fake_workspace`], for a profile of your choosing (tag, read-only).
+pub(crate) fn fake_workspace_with(
+    cx: &mut TestAppContext,
+    profile: ConnectionProfile,
+) -> (AnyWindowHandle, Entity<Workspace>, Entity<QueryTab>) {
     setup(cx);
     // Fake and real sessions answer from the driver runtime's threads.
     cx.executor().allow_parking();
     let (window, view): (AnyWindowHandle, Entity<AppView>) = open(cx);
     let rt = cx.update(|cx| cx.global::<AppState>().runtime.clone());
     let fake = SessionHandle::fake(&rt);
-    let profile = ConnectionProfile::new("fake");
     cx.update_window(window, |_, w, cx| {
         view.update(cx, |v, cx| v.open_workspace(profile, None, fake, w, cx))
     })

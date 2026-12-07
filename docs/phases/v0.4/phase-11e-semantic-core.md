@@ -33,3 +33,18 @@ Resolve names in a parsed script against the object model, with basic typing and
 1. Snapshot suite green for all scoping edge cases.
 2. Classification matches the table; `Unknown` is treated as write.
 3. Analysis of a 200-line statement against the 10k-table fixture is measured and recorded (gate set in 11m).
+
+## Implementation notes
+
+Decisions are in [ADR-025](../../decisions/ADR-025-semantic-analysis.md). The crate is `saveslot-lang`; `fixtures` (feature `testing`) has `ModelBuilder`, a `shop` model and the 10k-table `large` model.
+
+Differences from the plan:
+
+- `ModelSnapshot` is defined here (the model crate has no such type): an `Arc<DatabaseModel>`, its `ModelIndex` and the engine.
+- `Resolved` gained `NotFound` (diagnosable absence) and `Cte` (a CTE used as a table); `Ambiguous` holds `Resolved` candidates.
+- Analysis is per script, not per statement: the pass is a loop with script state, and the cost is small (below). Incremental re-analysis of one statement is left to 11k if it ever shows up in profiles.
+- `Analysis` also answers editor questions for 11g/11h: `reference_at`, `sources_at` and `ctes_at` (what a name at the caret can mean), `type_of`, `statement_at`, `variables`.
+
+Measured (release build, includes parsing): a 202-line statement joining 100 tables of the 10k-table model is analysed in about 1.2 ms. Building the snapshot (index over 10k tables) is a one-off at load time. The gate is set in 11m.
+
+Known gaps are listed in the ADR. Classification does not look inside function bodies (`SELECT f()` is a read).

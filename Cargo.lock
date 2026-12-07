@@ -6687,6 +6687,7 @@ dependencies = [
  "fluent-bundle",
  "gpui-kit",
  "saveslot-core",
+ "saveslot-lang",
  "saveslot-model",
  "saveslot-pg",
  "saveslot-store",
@@ -6723,6 +6724,16 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "saveslot-lang"
+version = "0.3.0"
+dependencies = [
+ "proptest",
+ "saveslot-core",
+ "saveslot-model",
+ "saveslot-sql",
 ]
 
 [[package]]

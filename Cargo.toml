@@ -18,6 +18,7 @@ saveslot-net = { path = "crates/saveslot-net" }
 saveslot-sqlite = { path = "crates/saveslot-sqlite" }
 saveslot-model = { path = "crates/saveslot-model" }
 saveslot-sql = { path = "crates/saveslot-sql" }
+saveslot-lang = { path = "crates/saveslot-lang" }
 
 async-trait = "0.1"
 # Pinned: the 0.18 line is alpha (ADR-022).

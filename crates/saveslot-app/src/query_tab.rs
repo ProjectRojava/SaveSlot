@@ -35,8 +35,9 @@ use saveslot_core::sql::{
     TokenKind, error_offset_in_document, is_ddl_keyword, split, statement_at, tokenize,
 };
 use saveslot_core::{
-    DbError, ExecOptions, ExecResult, ExportFormat, ExportOptions, Isolation, Notice, ResultSet,
-    Savepoints, StatementOutcome, TxMode, TxStatus, TypeClass, format_unix_utc,
+    DbError, ExecOptions, ExecResult, ExportFormat, ExportOptions, GuardAction, GuardClass,
+    GuardRules, Isolation, Notice, ResultSet, Savepoints, StatementOutcome, TxMode, TxStatus,
+    TypeClass, format_unix_utc,
 };
 use saveslot_pg::SessionHandle;
 use saveslot_store::HistoryEntry;
@@ -70,8 +71,12 @@ impl LineDecorationProvider for StatementBand {
 pub const MAX_ROWS_CHOICES: [usize; 5] = [100, 500, 1_000, 5_000, 10_000];
 
 pub enum QueryEvent {
-    /// A DDL statement succeeded: the schema cache of `database` is stale.
-    DdlExecuted { database: String },
+    /// A DDL statement succeeded: the schema cache of `database` is stale. `schemas` names the
+    /// ones it touched; `None` when that cannot be told (the whole database is then stale).
+    DdlExecuted {
+        database: String,
+        schemas: Option<Vec<String>>,
+    },
     /// Open `sql` in a new query tab (double-click in the history).
     OpenInNewTab { database: String, sql: String },
 }
@@ -129,6 +134,29 @@ pub struct Message {
     pub error: bool,
 }
 
+/// A risky statement the user is asked about.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GuardFinding {
+    /// 1-based position in the script.
+    pub number: usize,
+    pub sql: String,
+    pub class: GuardClass,
+}
+
+/// A script held back by the guard rails until the user answers.
+pub struct PendingGuard {
+    statements: Vec<(String, usize)>,
+    pub findings: Vec<GuardFinding>,
+    /// A dry run needs no open transaction and no transaction control in the script.
+    pub can_dry_run: bool,
+}
+
+enum Gate {
+    Go,
+    Ask(PendingGuard),
+    Refuse(String),
+}
+
 struct RunState {
     total: usize,
     current: usize,
@@ -162,6 +190,12 @@ pub struct QueryTab {
     pub max_rows: usize,
     pub stop_on_error: bool,
     pub show_history: bool,
+    /// Held back by the guard rails (ADR-026) until the user confirms.
+    pending_guard: Option<PendingGuard>,
+    /// The running script executes inside a transaction that is always rolled back.
+    dry_run: bool,
+    /// A `SET search_path` ran: unqualified DDL targets are no longer in the default schema.
+    search_path_changed: bool,
     history_query: Entity<InputState>,
     history_this_profile: bool,
     /// `None` shows every outcome; otherwise `ok`, `error` or `cancelled`.
@@ -273,6 +307,9 @@ impl QueryTab {
             tx_mode: TxMode::default_for(production),
             isolation: Isolation::Default,
             savepoints: Savepoints::default(),
+            pending_guard: None,
+            dry_run: false,
+            search_path_changed: false,
             tx_opened: None,
             tx_statements: 0,
             tx_idle_warned: false,
@@ -426,15 +463,185 @@ impl QueryTab {
         self.run_statements(statements, window, cx);
     }
 
+    /// Run `statements` after the guard rails have looked at them (ADR-026): read-only profiles
+    /// and `block` rules refuse before anything is sent, `confirm` rules ask first.
     pub fn run_statements(
         &mut self,
         statements: Vec<(String, usize)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.guarded_run(statements, false, window, cx);
+    }
+
+    /// Run inside a transaction that is rolled back, and report what each statement did.
+    pub fn dry_run(&mut self, scope: RunScope, window: &mut Window, cx: &mut Context<Self>) {
+        if self.run.is_some() {
+            return;
+        }
+        let statements = self.statements_for(scope, cx);
+        if statements.is_empty() {
+            notify(
+                window,
+                cx,
+                UiNotice::new(Severity::Info, "Nothing to run", "Type a statement first."),
+            );
+            return;
+        }
+        self.guarded_run(statements, true, window, cx);
+    }
+
+    fn guarded_run(
+        &mut self,
+        statements: Vec<(String, usize)>,
+        dry_run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.run.is_some() || statements.is_empty() {
             return;
         }
+        self.pending_guard = None;
+        match self.gate(statements, dry_run, cx) {
+            (Gate::Go, statements) => self.start_run(statements, dry_run, window, cx),
+            (Gate::Refuse(why), _) => self.refuse(why, window, cx),
+            (Gate::Ask(pending), _) => {
+                self.pending_guard = Some(pending);
+                crate::guard_dialog::open(cx.entity(), window, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Decide, before anything runs, what the guard rails say about the whole script.
+    fn gate(
+        &self,
+        statements: Vec<(String, usize)>,
+        dry_run: bool,
+        cx: &gpui_kit::App,
+    ) -> (Gate, Vec<(String, usize)>) {
+        let conns = self.conns.read(cx);
+        let profile = &conns.profile;
+        let dialect = saveslot_lang::sql_dialect(conns.session.info().engine);
+        let rules = GuardRules::from_settings(&cx.global::<AppState>().settings.user.guard);
+        let tag = crate::theme::env_label(profile.color);
+        let mut findings = Vec::new();
+        let mut controls_tx = false;
+        for (i, (sql, _)) in statements.iter().enumerate() {
+            let number = i + 1;
+            let g = saveslot_lang::guard_statement(sql, dialect);
+            controls_tx |= g.controls_transaction;
+            if profile.read_only
+                && let Some(why) = g.read_only_violation
+            {
+                return (
+                    Gate::Refuse(format!("Statement {number}: {why}")),
+                    statements,
+                );
+            }
+            match rules.action(profile.color, g.guard) {
+                GuardAction::Allow => {}
+                GuardAction::Block => {
+                    let why = format!(
+                        "Statement {number} {}, and the guard rules for {tag} connections block that. Change `{tag}-{}` under [guard] in settings.toml to allow it.",
+                        g.guard.describe(),
+                        g.guard.key(),
+                    );
+                    return (Gate::Refuse(why), statements);
+                }
+                // A dry run changes nothing, so it needs no confirmation.
+                GuardAction::Confirm if dry_run => {}
+                GuardAction::Confirm => findings.push(GuardFinding {
+                    number,
+                    sql: sql.clone(),
+                    class: g.guard,
+                }),
+            }
+        }
+        let tx_open = self
+            .session
+            .as_ref()
+            .map_or(self.tx.is_open(), |s| s.tx_status().is_open());
+        if dry_run && controls_tx {
+            return (
+                Gate::Refuse(
+                    "A dry run cannot contain BEGIN, COMMIT or ROLLBACK: it runs in a transaction of its own."
+                        .into(),
+                ),
+                statements,
+            );
+        }
+        if dry_run && tx_open {
+            return (
+                Gate::Refuse(
+                    "A dry run needs a session without an open transaction. Commit or roll back first."
+                        .into(),
+                ),
+                statements,
+            );
+        }
+        if findings.is_empty() {
+            return (Gate::Go, statements);
+        }
+        let pending = PendingGuard {
+            can_dry_run: !controls_tx && !tx_open,
+            statements: statements.clone(),
+            findings,
+        };
+        (Gate::Ask(pending), statements)
+    }
+
+    fn refuse(&mut self, why: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.log(true, why.clone());
+        self.active = None;
+        notify(window, cx, UiNotice::new(Severity::Warning, "Not run", why));
+        cx.notify();
+    }
+
+    /// The connection's name and environment tag, for the confirmation dialog.
+    pub fn connection_label(&self, cx: &gpui_kit::App) -> (String, saveslot_core::EnvTag) {
+        let p = &self.conns.read(cx).profile;
+        (p.name.clone(), p.color)
+    }
+
+    /// What the confirmation dialog shows, while one is pending.
+    pub fn pending_guard(&self) -> Option<&PendingGuard> {
+        self.pending_guard.as_ref()
+    }
+
+    /// The user's answer to the confirmation: run the held-back script, or run it as a dry run.
+    pub fn confirm_guarded_run(
+        &mut self,
+        dry_run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = self.pending_guard.take() else {
+            return;
+        };
+        if self.run.is_some() || (dry_run && !pending.can_dry_run) {
+            return;
+        }
+        self.start_run(pending.statements, dry_run, window, cx);
+    }
+
+    pub fn cancel_guarded_run(&mut self, cx: &mut Context<Self>) {
+        if self.pending_guard.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn start_run(
+        &mut self,
+        statements: Vec<(String, usize)>,
+        dry_run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.run.is_some() || statements.is_empty() {
+            return;
+        }
+        self.dry_run = dry_run;
         self.results.clear();
         self.active = None;
         self.selected_cell = None;
@@ -489,6 +696,17 @@ impl QueryTab {
                     }
                 }
             };
+            if dry_run {
+                let r = session.execute("BEGIN", ExecOptions::default()).await;
+                let ok = this
+                    .update_in(cx, |t, window, cx| t.on_dry_begin(r, window, cx))
+                    .unwrap_or(false);
+                if !ok {
+                    this.update_in(cx, |t, window, cx| t.finish_run(None, window, cx))
+                        .ok();
+                    return;
+                }
+            }
             for (i, (sql, start)) in statements.into_iter().enumerate() {
                 let proceed = this.update(cx, |t, cx| {
                     if let Some(r) = t.run.as_mut() {
@@ -553,10 +771,78 @@ impl QueryTab {
                     break;
                 }
             }
+            if dry_run {
+                // Whatever happened above (errors, cancel), nothing stays open or committed.
+                let r = session.execute("ROLLBACK", ExecOptions::default()).await;
+                this.update_in(cx, |t, window, cx| t.on_dry_rollback(r, window, cx))
+                    .ok();
+            }
             this.update_in(cx, |t, window, cx| t.finish_run(None, window, cx))
                 .ok();
         }));
         cx.notify();
+    }
+
+    fn on_dry_begin(
+        &mut self,
+        res: Result<ExecResult, saveslot_core::CoreError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let failure = match res {
+            Ok(r) => {
+                self.tx = r.tx;
+                match r.outcome {
+                    StatementOutcome::Error(e) => Some(e.message),
+                    _ => None,
+                }
+            }
+            Err(e) => Some(error_text(&e)),
+        };
+        if let Some(why) = failure {
+            self.log(true, format!("Could not start the dry run: {why}"));
+            return false;
+        }
+        self.note_tx_state(window, cx);
+        self.log(
+            false,
+            "Dry run: the statements run in a transaction that is rolled back at the end.",
+        );
+        true
+    }
+
+    fn on_dry_rollback(
+        &mut self,
+        res: Result<ExecResult, saveslot_core::CoreError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let failure = match res {
+            Ok(r) => {
+                self.tx = r.tx;
+                match r.outcome {
+                    StatementOutcome::Error(e) => Some(e.message),
+                    _ => None,
+                }
+            }
+            Err(e) => Some(error_text(&e)),
+        };
+        match failure {
+            None => {
+                self.note_tx_state(window, cx);
+                self.log(false, "Dry run finished: rolled back, nothing was changed.");
+            }
+            Some(why) => {
+                // Do not leave a session that might hold the dry run's changes.
+                self.log(
+                    true,
+                    format!(
+                        "The dry run could not be rolled back ({why}). The session was closed; the server discards uncommitted changes."
+                    ),
+                );
+                self.rollback_and_close_session(cx);
+            }
+        }
     }
 
     /// The `BEGIN` SaveSlot sent for the mode. Returns false when it failed (the script stops).
@@ -749,7 +1035,12 @@ impl QueryTab {
                 });
             }
             StatementOutcome::Command { tag, rows_affected } => {
-                self.log(false, format!("[{n}] {tag} in {ms} ms"));
+                let dry = if self.dry_run {
+                    " (dry run: rolled back)"
+                } else {
+                    ""
+                };
+                self.log(false, format!("[{n}] {tag}{dry} in {ms} ms"));
                 self.results.push(ResultTab {
                     title: format!("Result {n} ({tag})").into(),
                     body: ResultBody::Command { tag, rows_affected },
@@ -784,10 +1075,23 @@ impl QueryTab {
         }
         // Show the newest result (or the error), like most SQL clients.
         self.active = Some(self.results.len() - 1);
-        if ok && is_ddl_keyword(&first_kw) {
-            cx.emit(QueryEvent::DdlExecuted {
-                database: self.database.clone(),
-            });
+        if ok && !self.dry_run {
+            if sql.to_ascii_lowercase().contains("search_path") {
+                self.search_path_changed = true;
+            }
+            if is_ddl_keyword(&first_kw) {
+                let engine = self.conns.read(cx).session.info().engine;
+                let default_schema = (!self.search_path_changed)
+                    .then(|| saveslot_core::dialect_for(engine).default_schema());
+                cx.emit(QueryEvent::DdlExecuted {
+                    database: self.database.clone(),
+                    schemas: saveslot_lang::ddl_schemas(
+                        &sql,
+                        saveslot_lang::sql_dialect(engine),
+                        default_schema,
+                    ),
+                });
+            }
         }
         cx.notify();
         // Cancelled runs stop; errors stop when "stop on error" is on.
@@ -1765,6 +2069,9 @@ impl Render for QueryTab {
                 cx.listener(|this, _: &RunStatement, w, cx| this.run(RunScope::Statement, w, cx)),
             )
             .on_action(cx.listener(|this, _: &RunAll, w, cx| this.run(RunScope::All, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &DryRun, w, cx| this.dry_run(RunScope::Statement, w, cx)),
+            )
             .on_action(cx.listener(|this, _: &CancelQuery, w, cx| {
                 if this.is_running() {
                     this.cancel(w, cx);

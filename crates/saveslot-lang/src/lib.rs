@@ -1,0 +1,40 @@
+//! SQL semantic analysis (Phase 11e): scopes, name resolution against the object model, basic
+//! types and statement classification, over the syntax tree of `saveslot-sql`.
+//!
+//! Everything here is a pure function of the text, the dialect, a [`ModelSnapshot`] and a
+//! [`FileContext`]; there is no I/O and no UI. Anything the model has not loaded resolves to
+//! [`Resolved::Unknown`], never to an error: only [`Resolved::NotFound`] means a name is missing.
+
+mod analysis;
+mod classify;
+#[cfg(any(test, feature = "testing"))]
+pub mod fixtures;
+mod guard;
+mod names;
+mod routines;
+mod scope;
+mod snapshot;
+mod ty;
+mod walk;
+
+pub use analysis::{Analysis, FileContext, StatementAnalysis, VisibleSource};
+pub use classify::{RelationName, StatementClass, classify};
+pub use guard::{Guarded, ddl_schemas, guard_statement};
+pub use names::Name;
+pub use saveslot_sql::Dialect as SqlDialect;
+pub use scope::{ColumnOwner, CteDef, RefKind, Reference, Resolved, Scope, Source, SourceKind};
+pub use snapshot::{ColumnInfo, ModelSnapshot};
+pub use ty::Ty;
+
+/// The SQL dialect a connection of `engine` speaks.
+pub fn sql_dialect(engine: saveslot_core::EngineKind) -> SqlDialect {
+    use saveslot_core::EngineKind;
+    match engine {
+        EngineKind::Cockroach => SqlDialect::CockroachDb,
+        EngineKind::Sqlite => SqlDialect::Sqlite,
+        _ => SqlDialect::Postgres,
+    }
+}
+
+#[cfg(test)]
+mod tests;

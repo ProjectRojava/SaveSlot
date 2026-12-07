@@ -531,6 +531,16 @@ pub(crate) fn connect_workspace_with(
     tweak: impl FnOnce(&mut saveslot_store::UserSettings),
 ) -> Option<Connected> {
     let (profile, pw) = profile_from(var)?;
+    Some(connect_profile(cx, profile, pw, tweak))
+}
+
+/// Connect `profile` (any engine) and wait for the workspace.
+pub(crate) fn connect_profile(
+    cx: &mut TestAppContext,
+    profile: ConnectionProfile,
+    pw: Option<Secret>,
+    tweak: impl FnOnce(&mut saveslot_store::UserSettings),
+) -> Connected {
     setup(cx);
     cx.update(|cx| tweak(&mut cx.global_mut::<AppState>().settings.user));
     let (window, view) = open(cx);
@@ -542,13 +552,13 @@ pub(crate) fn connect_workspace_with(
     let ws = view.read_with(cx, |v, _| v.workspace.clone().unwrap());
     let sidebar = ws.read_with(cx, |w, _| w.sidebar.clone());
     let conns = ws.read_with(cx, |w, _| w.conns.clone());
-    Some(Connected {
+    Connected {
         window,
         view,
         ws,
         sidebar,
         conns,
-    })
+    }
 }
 
 pub(crate) fn rows(cx: &mut TestAppContext, c: &Connected) -> Vec<ExplorerRow> {
@@ -737,7 +747,7 @@ fn refresh_and_ddl_events_pick_up_externally_created_tables(cx: &mut TestAppCont
 
     // DdlExecuted marks the database stale and expanded nodes reload by themselves.
     run(cx, "create table public.phase2_probe2 (a int)");
-    c.conns.update(cx, |p, cx| p.ddl_executed(&db, cx));
+    c.conns.update(cx, |p, cx| p.ddl_executed(&db, None, cx));
     wait_for(cx, "probe2 visible", |cx| {
         has_label(&rows(cx, &c), "phase2_probe2")
     });

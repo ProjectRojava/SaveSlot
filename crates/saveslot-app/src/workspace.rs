@@ -728,9 +728,10 @@ impl Workspace {
                 &view,
                 window,
                 |this, _, ev: &QueryEvent, window, cx| match ev {
-                    QueryEvent::DdlExecuted { database } => {
+                    QueryEvent::DdlExecuted { database, schemas } => {
                         // The sidebar reloads the expanded stale nodes; collapsed ones load when opened.
-                        this.conns.update(cx, |c, cx| c.ddl_executed(database, cx));
+                        this.conns
+                            .update(cx, |c, cx| c.ddl_executed(database, schemas.as_deref(), cx));
                     }
                     QueryEvent::OpenInNewTab { database, sql } => {
                         this.new_query_tab(database.clone(), Some(sql.clone()), window, cx)

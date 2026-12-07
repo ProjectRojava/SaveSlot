@@ -512,9 +512,15 @@ impl ProfileConnections {
         cx.notify();
     }
 
-    /// `DdlExecuted { database }` (emitted by `QueryTab` in Phase 4): everything there may be stale.
-    pub fn ddl_executed(&mut self, db: &str, cx: &mut Context<Self>) {
-        self.cache.mark_database_stale(db);
+    /// `DdlExecuted { database, schemas }` (emitted by `QueryTab`): what the statement touched may
+    /// be stale. With the schemas known only those are marked; without them the whole database is.
+    pub fn ddl_executed(&mut self, db: &str, schemas: Option<&[String]>, cx: &mut Context<Self>) {
+        match schemas {
+            Some(schemas) => schemas
+                .iter()
+                .for_each(|s| self.cache.mark_schema_stale(db, s)),
+            None => self.cache.mark_database_stale(db),
+        }
         // Only schemas whose fingerprint changed are read again, so this is cheap.
         if self.models.contains_key(db) {
             self.load_model(db, true, cx);
