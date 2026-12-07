@@ -737,7 +737,8 @@ impl ConnectionManager {
         cx.notify();
     }
 
-    #[cfg(test)]
+    // Only the unix-gated password-command UI tests read this.
+    #[cfg(all(test, unix))]
     pub fn failure_details_for_test(&self) -> String {
         self.failure
             .as_ref()
