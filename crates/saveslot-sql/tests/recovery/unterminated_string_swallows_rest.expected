@@ -1,0 +1,6 @@
+ROOT@0..21
+  OPAQUE_STMT@0..21
+    WORD "select"
+    WHITESPACE " "
+    STRING "'abc;\nselect 2"
+error 7..21: unterminated string literal

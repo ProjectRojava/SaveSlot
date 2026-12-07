@@ -1,0 +1,18 @@
+ROOT@0..23
+  OPAQUE_STMT@0..13
+    WORD "select"
+    WHITESPACE " "
+    NUMBER "1"
+    ERROR@8..9
+      PUNCT ")"
+    WHITESPACE " "
+    OPERATOR "+"
+    WHITESPACE " "
+    NUMBER "2"
+  SEMICOLON ";"
+  WHITESPACE " "
+  OPAQUE_STMT@15..23
+    WORD "select"
+    WHITESPACE " "
+    NUMBER "3"
+error 8..9: unmatched `)`

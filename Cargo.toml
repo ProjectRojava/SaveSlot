@@ -17,8 +17,11 @@ saveslot-store = { path = "crates/saveslot-store" }
 saveslot-net = { path = "crates/saveslot-net" }
 saveslot-sqlite = { path = "crates/saveslot-sqlite" }
 saveslot-model = { path = "crates/saveslot-model" }
+saveslot-sql = { path = "crates/saveslot-sql" }
 
 async-trait = "0.1"
+# Pinned: the 0.18 line is alpha (ADR-022).
+rowan = "=0.16.1"
 percent-encoding = "2"
 url = "2"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }

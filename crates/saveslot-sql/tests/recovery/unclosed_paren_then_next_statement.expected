@@ -1,0 +1,20 @@
+ROOT@0..29
+  OPAQUE_STMT@0..19
+    WORD "select"
+    WHITESPACE " "
+    PUNCT "("
+    NUMBER "1"
+    PUNCT ","
+    WHITESPACE " "
+    NUMBER "2"
+    WHITESPACE "\n"
+    WORD "from"
+    WHITESPACE " "
+    WORD "t"
+  SEMICOLON ";"
+  WHITESPACE "\n"
+  OPAQUE_STMT@21..29
+    WORD "select"
+    WHITESPACE " "
+    NUMBER "3"
+error 19..20: expected `)` before the end of the statement

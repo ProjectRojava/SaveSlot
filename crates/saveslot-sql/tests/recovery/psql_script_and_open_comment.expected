@@ -1,0 +1,27 @@
+ROOT@0..55
+  META_STMT@0..9
+    META_COMMAND "\\set id 5"
+  WHITESPACE "\n"
+  OPAQUE_STMT@10..40
+    WORD "select"
+    WHITESPACE " "
+    OPERATOR "*"
+    WHITESPACE " "
+    WORD "from"
+    WHITESPACE " "
+    WORD "t"
+    WHITESPACE " "
+    WORD "where"
+    WHITESPACE " "
+    WORD "id"
+    WHITESPACE " "
+    OPERATOR "="
+    WHITESPACE " "
+    PUNCT ":"
+    WORD "id"
+  WHITESPACE " "
+  META_STMT@41..47
+    META_COMMAND "\\gexec"
+  WHITESPACE "\n"
+  BLOCK_COMMENT "/* open"
+error 48..55: unterminated comment

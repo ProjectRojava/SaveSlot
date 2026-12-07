@@ -1,0 +1,12 @@
+ROOT@0..22
+  OPAQUE_STMT@0..22
+    WORD "select"
+    WHITESPACE " "
+    WORD "u"
+    PUNCT "."
+    WHITESPACE " "
+    WORD "from"
+    WHITESPACE " "
+    WORD "users"
+    WHITESPACE " "
+    WORD "u"

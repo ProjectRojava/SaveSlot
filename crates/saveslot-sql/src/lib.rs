@@ -1,0 +1,258 @@
+//! SQL lexer, resilient parser and lossless syntax tree (ADR-022).
+//!
+//! The tree is a pure function of the text and the [`Dialect`]: it never fails, every byte of the
+//! input is in it, and a statement the grammar does not cover is an `OPAQUE_STMT` instead of an
+//! error. The crate has no I/O, no UI and no workspace dependencies.
+//!
+//! Statement ranges for running SQL come from here ([`split`], [`statement_at`]).
+
+mod build;
+mod dialect;
+mod grammar;
+pub mod lexer;
+pub mod parser;
+mod statements;
+mod syntax_kind;
+
+use std::ops::Range;
+
+use rowan::GreenNode;
+
+pub use dialect::Dialect;
+pub use lexer::{LexConfig, Token, TokenKind, tokenize, tokenize_with};
+pub use statements::{StatementSpan, split, split_dialect, statement_at};
+pub use syntax_kind::{SqlLanguage, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
+
+/// Something wrong with the text, positioned at the token where it was noticed (an empty range at
+/// the end of the input when the text ended too soon).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyntaxError {
+    pub message: String,
+    pub range: Range<usize>,
+}
+
+/// The result of parsing: a tree that always exists, plus the errors found while building it.
+#[derive(Debug, Clone)]
+pub struct Parse {
+    green: GreenNode,
+    errors: Vec<SyntaxError>,
+}
+
+impl Parse {
+    /// The `ROOT` node.
+    pub fn syntax(&self) -> SyntaxNode {
+        SyntaxNode::new_root(self.green.clone())
+    }
+
+    pub fn errors(&self) -> &[SyntaxError] {
+        &self.errors
+    }
+}
+
+pub fn parse(text: &str, dialect: Dialect) -> Parse {
+    let all = tokenize_with(text, dialect.lex_config());
+    let significant: Vec<Token> = all
+        .iter()
+        .filter(|t| !t.kind.is_trivia())
+        .cloned()
+        .collect();
+    let mut p = parser::Parser::new(text, &significant);
+    grammar::root(&mut p);
+    let (green, errors) = build::build(text, &all, p.finish());
+    Parse { green, errors }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A compact tree dump: `NODE@start..end` per node, tokens with their text.
+    fn dump(node: &SyntaxNode) -> String {
+        fn go(el: SyntaxElement, depth: usize, out: &mut String) {
+            let pad = "  ".repeat(depth);
+            match el {
+                rowan::NodeOrToken::Node(n) => {
+                    let r = n.text_range();
+                    out.push_str(&format!(
+                        "{pad}{:?}@{}..{}\n",
+                        n.kind(),
+                        u32::from(r.start()),
+                        u32::from(r.end())
+                    ));
+                    for c in n.children_with_tokens() {
+                        go(c, depth + 1, out);
+                    }
+                }
+                rowan::NodeOrToken::Token(t) => {
+                    out.push_str(&format!("{pad}{:?} {:?}\n", t.kind(), t.text()));
+                }
+            }
+        }
+        let mut s = String::new();
+        go(rowan::NodeOrToken::Node(node.clone()), 0, &mut s);
+        s
+    }
+
+    #[test]
+    fn the_tree_is_lossless_and_statements_are_tight() {
+        let text = "  select 1 ; -- c\n\nselect (2)";
+        let p = parse(text, Dialect::Postgres);
+        assert_eq!(p.syntax().text().to_string(), text);
+        assert!(p.errors().is_empty());
+        let stmts: Vec<_> = p
+            .syntax()
+            .children()
+            .map(|n| (n.kind(), n.text().to_string()))
+            .collect();
+        assert_eq!(
+            stmts,
+            [
+                (SyntaxKind::OPAQUE_STMT, "select 1".to_owned()),
+                (SyntaxKind::OPAQUE_STMT, "select (2)".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn precede_makes_a_completed_node_the_child_of_a_new_one() {
+        // `a + b + c` shape: BIN(BIN(a + b) + c), built left-associatively.
+        let text = "a+b+c";
+        let all = tokenize(text);
+        let sig: Vec<Token> = all.clone();
+        let mut p = parser::Parser::new(text, &sig);
+        let root = p.start();
+        let m = p.start();
+        p.bump();
+        let mut lhs = m.complete(&mut p, SyntaxKind::OPAQUE_STMT);
+        while !p.eof() {
+            let m = lhs.precede(&mut p);
+            p.bump(); // operator
+            p.bump(); // operand
+            lhs = m.complete(&mut p, SyntaxKind::ERROR);
+        }
+        root.complete(&mut p, SyntaxKind::ROOT);
+        let (green, errors) = build::build(text, &all, p.finish());
+        assert!(errors.is_empty());
+        let tree = dump(&SyntaxNode::new_root(green));
+        assert_eq!(
+            tree,
+            "ROOT@0..5\n  ERROR@0..5\n    ERROR@0..3\n      OPAQUE_STMT@0..1\n        WORD \"a\"\n      OPERATOR \"+\"\n      WORD \"b\"\n    OPERATOR \"+\"\n    WORD \"c\"\n"
+        );
+    }
+
+    #[test]
+    fn errors_point_at_the_token_or_the_end() {
+        let p = parse("select (1; select 2)", Dialect::Postgres);
+        let e: Vec<_> = p
+            .errors()
+            .iter()
+            .map(|e| (e.message.as_str(), e.range.clone()))
+            .collect();
+        assert_eq!(
+            e,
+            [
+                ("expected `)` before the end of the statement", 9..10),
+                ("unmatched `)`", 19..20)
+            ]
+        );
+        let p = parse("select (1", Dialect::Postgres);
+        assert_eq!(p.errors()[0].range, 9..9);
+    }
+
+    #[test]
+    fn an_error_node_never_swallows_the_next_statement() {
+        let text = ") ; select 1";
+        let p = parse(text, Dialect::Postgres);
+        let kinds: Vec<_> = p.syntax().children().map(|n| n.kind()).collect();
+        assert_eq!(kinds, [SyntaxKind::OPAQUE_STMT, SyntaxKind::OPAQUE_STMT]);
+        let first = p.syntax().first_child().expect("first statement");
+        assert_eq!(first.text(), ")");
+        assert_eq!(
+            first.first_child().map(|c| c.kind()),
+            Some(SyntaxKind::ERROR)
+        );
+    }
+
+    #[test]
+    fn unterminated_literals_are_reported_and_keep_the_tree_lossless() {
+        for (text, msg) in [
+            ("select 'abc", "unterminated string literal"),
+            ("select \"abc", "unterminated quoted identifier"),
+            ("select $$abc", "unterminated dollar-quoted string"),
+            ("select 1 /* abc", "unterminated comment"),
+        ] {
+            let p = parse(text, Dialect::Postgres);
+            assert_eq!(p.syntax().text().to_string(), text);
+            assert_eq!(p.errors().len(), 1, "{text}");
+            assert_eq!(p.errors()[0].message, msg);
+        }
+    }
+
+    #[test]
+    fn meta_commands_are_their_own_statements() {
+        let text = "\\set x 1\nselect 1 \\gexec\nselect 2;";
+        let p = parse(text, Dialect::Postgres);
+        let kinds: Vec<_> = p
+            .syntax()
+            .children()
+            .map(|n| (n.kind(), n.text().to_string()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (SyntaxKind::META_STMT, "\\set x 1".to_owned()),
+                (SyntaxKind::OPAQUE_STMT, "select 1".to_owned()),
+                (SyntaxKind::META_STMT, "\\gexec".to_owned()),
+                (SyntaxKind::OPAQUE_STMT, "select 2".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn sqlite_binds_question_marks_and_colon_names() {
+        let p = parse("select ?1, :x", Dialect::Sqlite);
+        let params = p
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|e| e.into_token())
+            .filter(|t| t.kind() == SyntaxKind::PARAM)
+            .count();
+        assert_eq!(params, 2);
+    }
+
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(512))]
+
+            #[test]
+            fn the_tree_always_contains_every_byte_and_errors_are_in_range(
+                s in any::<String>(),
+                d in prop_oneof![Just(Dialect::Postgres), Just(Dialect::CockroachDb), Just(Dialect::Sqlite)],
+            ) {
+                let p = parse(&s, d);
+                prop_assert_eq!(p.syntax().text().to_string(), s.clone());
+                for e in p.errors() {
+                    prop_assert!(e.range.start <= e.range.end && e.range.end <= s.len());
+                    prop_assert!(s.is_char_boundary(e.range.start) && s.is_char_boundary(e.range.end));
+                }
+            }
+
+            #[test]
+            fn a_statement_node_never_contains_a_semicolon_outside_a_function_body(s in "[a-z0-9 ;()'\\\\\n]{0,60}") {
+                let p = parse(&s, Dialect::Postgres);
+                prop_assert_eq!(p.syntax().text().to_string(), s.clone());
+                for stmt in p.syntax().children() {
+                    let has_atomic = stmt.text().to_string().to_ascii_lowercase().contains("atomic");
+                    let semis = stmt
+                        .descendants_with_tokens()
+                        .filter_map(|e| e.into_token())
+                        .any(|t| t.kind() == SyntaxKind::SEMICOLON);
+                    prop_assert!(!semis || has_atomic);
+                }
+            }
+        }
+    }
+}
