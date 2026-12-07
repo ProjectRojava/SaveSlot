@@ -14,6 +14,8 @@ Phase 11 ("SQL language engine I"), in progress. Groundwork for completion, diag
 
 - **Diagnostics and navigation data** (`saveslot-lang`): messages for syntax errors, tables and columns that do not exist and ambiguous columns, semantic colours (tables, views, columns, aliases, with-queries, functions, parameters, unresolved names), go-to-declaration targets and hover text. Names the model has not loaded are never reported. Not shown in the editor yet.
 
+- **SQL formatter** (`saveslot-lang`): lays out queries, DML and `CREATE TABLE` clause by clause with one item per line when a clause is too long, keeps every comment where it was and leaves unknown statements, psql lines and dollar-quoted bodies untouched. Style comes from `code-style.toml` (keyword, identifier and function case, indent, comma and `AND`/`OR` position, width, alias and `=` alignment, wrap rules). See `docs/user/formatting.md`. Not available in the editor yet.
+
 - **Guard rails:** on PROD connections SaveSlot asks before `UPDATE`/`DELETE` without a real `WHERE`, `TRUNCATE`, `DROP`, schema changes and statements it does not understand. Rules per environment tag (`allow`, `confirm`, `block`) live in the `[guard]` table of `settings.toml`. **Run in transaction and roll back** (Ctrl+Alt+Shift+Enter) shows what a script would do and leaves the data unchanged. See `docs/user/guard-rails.md`.
 
 ### Changed

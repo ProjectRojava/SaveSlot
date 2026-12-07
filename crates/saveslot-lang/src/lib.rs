@@ -12,6 +12,7 @@ mod cursor;
 mod data;
 #[cfg(any(test, feature = "testing"))]
 pub mod fixtures;
+mod format;
 mod guard;
 mod insight;
 mod names;
@@ -26,6 +27,10 @@ pub use classify::{RelationName, StatementClass, classify};
 pub use completion::{
     CompletionItem, CompletionKind, CompletionOptions, Signature, SignatureHelp, ValueHint,
     completions, completions_with, signature_help, value_hints,
+};
+pub use format::{
+    Case, CommaPosition, FormatStyle, OperatorPosition, StyleError, TextEdit, Wrap, format_range,
+    format_text,
 };
 pub use guard::{Guarded, ddl_schemas, guard_statement};
 pub use insight::{
@@ -51,6 +56,8 @@ pub fn sql_dialect(engine: saveslot_core::EngineKind) -> SqlDialect {
 
 #[cfg(test)]
 mod completion_tests;
+#[cfg(test)]
+mod format_tests;
 #[cfg(test)]
 mod insight_tests;
 #[cfg(test)]

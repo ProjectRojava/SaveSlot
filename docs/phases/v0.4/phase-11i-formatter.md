@@ -30,3 +30,13 @@ A CST-based formatter that is idempotent and never loses a comment or changes me
 ## Acceptance
 
 Criterion 4 on the fixtures available at this point (full corpus confirmed in 11m); documented defaults.
+
+## Implementation notes
+
+Style model and invariants are in [ADR-024](../../decisions/ADR-024-formatter-style-model.md); the user page is `docs/user/formatting.md`. Code: `saveslot-lang::format` (`doc.rs` layout engine, `build.rs` tree walk, `style.rs` and the `code-style.toml` reader, `mod.rs` file and range entry points: `format_text`, `format_range`).
+
+- The tree is walked in token order and each token is emitted once; layout comes from the node kinds. Each statement is formatted on its own and compared with the original (tokens, comments in order, words in lower case); a statement that fails the comparison is kept as written, so a formatter bug costs layout, never meaning.
+- Differences from the plan: the wrap rules are a `[wrap]` table (`select_list`, `where`, `join`, `values`). Lists inside parentheses always end lines with the comma (`comma_position` applies to clauses). Long lists of literals fill lines instead of one item per line. `DDL`, session and transaction statements are laid out inline except that `CREATE TABLE` puts one column per line, and keyword case there uses the reserved-word list plus a short list of DDL words. Style is parsed with `toml`; reading the file from disk belongs to the app.
+- Tests: fixtures for 50+ statements across Postgres, SQLite and CockroachDB under eight styles (no fallback, idempotent, tokens and comments preserved), a style matrix, and generated queries (property tests, also run at 5000 cases once).
+- Not done: format on save and the editor commands (11k); the corpus idempotence run and the fuzz target (11m); `COPY`, `EXPLAIN`, `CALL`, `DO` and other opaque statements are never reformatted.
+- Not verified: no real window, and no real-world corpus yet, so unusual statements may fall back to their original layout.

@@ -10,6 +10,9 @@ license.workspace = true
 saveslot-core.workspace = true
 saveslot-model.workspace = true
 saveslot-sql.workspace = true
+rowan.workspace = true
+toml.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 proptest = "1"
