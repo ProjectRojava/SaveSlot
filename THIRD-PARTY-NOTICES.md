@@ -54,7 +54,7 @@ SOFTWARE.
 
 ## Rust crates
 
-The build graph (all platforms) contains 903 third-party crates; a single platform's binary links a subset. Each crate's own license text is in its source package; the license below is the SPDX expression it declares.
+The build graph (all platforms) contains 915 third-party crates; a single platform's binary links a subset. Each crate's own license text is in its source package; the license below is the SPDX expression it declares.
 
 | Crate | Version | License |
 |---|---|---|
@@ -168,6 +168,7 @@ The build graph (all platforms) contains 903 third-party crates; a single platfo
 | clap_builder | 4.6.10 | MIT OR Apache-2.0 |
 | clap_lex | 1.1.2 | MIT OR Apache-2.0 |
 | cmov | 0.5.4 | Apache-2.0 OR MIT |
+| cobs | 0.3.0 | MIT OR Apache-2.0 |
 | cocoa | 0.25.0 | MIT OR Apache-2.0 |
 | cocoa-foundation | 0.1.2 | MIT OR Apache-2.0 |
 | codespan-reporting | 0.13.1 | Apache-2.0 |
@@ -228,6 +229,8 @@ The build graph (all platforms) contains 903 third-party crates; a single platfo
 | dyn-clone | 1.0.20 | MIT OR Apache-2.0 |
 | either | 1.15.0 | MIT OR Apache-2.0 |
 | embed-resource | 3.0.12 | MIT |
+| embedded-io | 0.4.0 | MIT OR Apache-2.0 |
+| embedded-io | 0.6.1 | MIT OR Apache-2.0 |
 | encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause |
 | encoding_rs_io | 0.1.8 | MIT OR Apache-2.0 |
 | endi | 1.1.0 | MIT |
@@ -257,6 +260,9 @@ The build graph (all platforms) contains 903 third-party crates; a single platfo
 | flate2 | 1.1.1 | MIT OR Apache-2.0 |
 | float-cmp | 0.9.0 | MIT |
 | float-ord | 0.3.2 | MIT / Apache-2.0 |
+| fluent-bundle | 0.16.0 | Apache-2.0 OR MIT |
+| fluent-langneg | 0.13.1 | Apache-2.0 OR MIT |
+| fluent-syntax | 0.12.0 | Apache-2.0 OR MIT |
 | fluent-uri | 0.1.4 | MIT |
 | flume | 0.12.0 | Apache-2.0/MIT |
 | fnv | 1.0.7 | Apache-2.0 / MIT |
@@ -390,6 +396,8 @@ The build graph (all platforms) contains 903 third-party crates; a single platfo
 | inout | 0.2.6 | MIT OR Apache-2.0 |
 | instant | 0.1.13 | BSD-3-Clause |
 | interpolate_name | 0.2.4 | MIT |
+| intl-memoizer | 0.5.3 | Apache-2.0 OR MIT |
+| intl_pluralrules | 7.0.2 | Apache-2.0/MIT |
 | inventory | 0.3.25 | MIT OR Apache-2.0 |
 | ipnet | 2.12.3 | MIT OR Apache-2.0 |
 | is-docker | 0.2.0 | MIT |
@@ -566,6 +574,7 @@ The build graph (all platforms) contains 903 third-party crates; a single platfo
 | portable-atomic | 1.15.0 | Apache-2.0 OR MIT |
 | portable-atomic-util | 0.2.8 | Apache-2.0 OR MIT |
 | postage | 0.5.0 | MIT |
+| postcard | 1.2.0 | MIT OR Apache-2.0 |
 | postgres-protocol | 0.6.13 | MIT OR Apache-2.0 |
 | postgres-types | 0.2.15 | MIT OR Apache-2.0 |
 | potential_utf | 0.1.6 | Unicode-3.0 |
@@ -774,9 +783,12 @@ The build graph (all platforms) contains 903 third-party crates; a single platfo
 | triomphe | 0.1.17 | MIT OR Apache-2.0 |
 | try-lock | 0.2.5 | MIT |
 | ttf-parser | 0.25.1 | MIT OR Apache-2.0 |
+| type-map | 0.5.1 | MIT/Apache-2.0 |
 | typenum | 1.18.0 | MIT OR Apache-2.0 |
 | uds_windows | 1.1.0 | MIT |
 | unarray | 0.1.4 | MIT OR Apache-2.0 |
+| unic-langid | 0.9.6 | MIT OR Apache-2.0 |
+| unic-langid-impl | 0.9.6 | MIT OR Apache-2.0 |
 | unicase | 2.10.0 | MIT OR Apache-2.0 |
 | unicode-bidi | 0.3.18 | MIT OR Apache-2.0 |
 | unicode-id | 0.3.7 | MIT OR Apache-2.0 |
