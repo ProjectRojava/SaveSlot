@@ -1,0 +1,20 @@
+ROOT@0..24
+  CREATE_STMT@0..24
+    WORD "create"
+    WHITESPACE " "
+    WORD "table"
+    WHITESPACE " "
+    TARGET_REF@13..14
+      WORD "t"
+    WHITESPACE " "
+    PUNCT "("
+    COLUMN_DEF@16..21
+      WORD "a"
+      WHITESPACE " "
+      TYPE_NAME@18..21
+        WORD "int"
+    PUNCT ","
+    WHITESPACE " "
+    COLUMN_DEF@23..24
+      WORD "b"
+error 24..24: expected `)`, found the end of the input

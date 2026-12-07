@@ -19,7 +19,7 @@ pub enum TokenKind {
     BlockComment,
     /// `'…'`, `E'…'`, `U&'…'`, `B'…'`, `X'…'`, `N'…'`.
     String,
-    /// `"…"` and `U&"…"`.
+    /// `"…"`, `U&"…"`, and where the dialect allows it `` `…` `` and `[…]`.
     QuotedIdent,
     /// `$tag$ … $tag$` (including `$$`).
     DollarString,
@@ -67,6 +67,10 @@ pub struct LexConfig {
     pub question: bool,
     /// `${var}`
     pub dollar_brace: bool,
+    /// `` `name` `` is a quoted identifier (SQLite, MySQL).
+    pub backtick_quote: bool,
+    /// `[name]` is a quoted identifier (SQLite).
+    pub bracket_quote: bool,
 }
 
 fn is_word_start(c: char) -> bool {
@@ -150,6 +154,15 @@ pub fn tokenize_with(s: &str, cfg: LexConfig) -> Vec<Token> {
             }
             '"' => {
                 (i, unterminated) = scan_quoted(s, i, b'"', false);
+                TokenKind::QuotedIdent
+            }
+            '`' if cfg.backtick_quote => {
+                (i, unterminated) = scan_quoted(s, i, b'`', false);
+                TokenKind::QuotedIdent
+            }
+            '[' if cfg.bracket_quote && s[i..].contains(']') => {
+                // No escapes inside; without a closing `]` this is a plain bracket.
+                i += s[i..].find(']').map_or(1, |p| p + 1);
                 TokenKind::QuotedIdent
             }
             ';' => {
@@ -544,6 +557,7 @@ mod tests {
             colon_named: true,
             question: true,
             dollar_brace: true,
+            ..LexConfig::default()
         };
         fn toks(s: &str, cfg: LexConfig) -> Vec<(TokenKind, &str)> {
             tokenize_with(s, cfg)

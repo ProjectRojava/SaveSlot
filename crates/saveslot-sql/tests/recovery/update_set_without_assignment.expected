@@ -1,0 +1,11 @@
+ROOT@0..12
+  UPDATE_STMT@0..12
+    WORD "update"
+    WHITESPACE " "
+    TARGET_REF@7..8
+      WORD "t"
+    WHITESPACE " "
+    SET_CLAUSE@9..12
+      WORD "set"
+      SET_ITEM@12..12
+error 12..12: expected an expression, found the end of the input

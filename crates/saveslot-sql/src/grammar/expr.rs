@@ -1,6 +1,7 @@
 //! Expressions: a Pratt parser with PostgreSQL's operator precedence, plus the atoms (names,
 //! literals, calls, `CASE`, `CAST`, `ARRAY`, `ROW`, subqueries) and type names.
 
+use crate::Dialect;
 use crate::keywords;
 use crate::lexer::TokenKind;
 use crate::parser::{CompletedMarker, MAX_CHAIN, Parser};
@@ -14,7 +15,7 @@ const OR: u8 = 2;
 const AND: u8 = 4;
 const NOT_RIGHT: u8 = 6;
 const IS: u8 = 8;
-const COMPARE: u8 = 10;
+pub(super) const COMPARE: u8 = 10;
 const PREDICATE: u8 = 12; // BETWEEN, IN, LIKE, ILIKE, SIMILAR TO
 pub(super) const OTHER_OP: u8 = 14;
 const ADD: u8 = 16;
@@ -207,6 +208,9 @@ fn infix(p: &Parser<'_>) -> Option<(u8, Infix)> {
                 "between" => Some((PREDICATE, Infix::Between(false))),
                 "in" => Some((PREDICATE, Infix::In(false))),
                 "like" | "ilike" => Some((PREDICATE, Infix::Like(false))),
+                "glob" | "regexp" | "match" if p.dialect() == Dialect::Sqlite => {
+                    Some((PREDICATE, Infix::Like(false)))
+                }
                 "similar" if p.nth_is_keyword(1, "to") => Some((PREDICATE, Infix::Like(false))),
                 "not" => {
                     let negated = |kw: &str| p.nth_is_keyword(1, kw);
@@ -214,7 +218,12 @@ fn infix(p: &Parser<'_>) -> Option<(u8, Infix)> {
                         Some((PREDICATE, Infix::Between(true)))
                     } else if negated("in") {
                         Some((PREDICATE, Infix::In(true)))
-                    } else if negated("like") || negated("ilike") || negated("similar") {
+                    } else if negated("like")
+                        || negated("ilike")
+                        || negated("similar")
+                        || (p.dialect() == Dialect::Sqlite
+                            && (negated("glob") || negated("regexp") || negated("match")))
+                    {
                         Some((PREDICATE, Infix::Like(true)))
                     } else {
                         None

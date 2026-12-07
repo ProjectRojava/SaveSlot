@@ -31,3 +31,15 @@ Cover the rest of the statement grammar and the dialect differences. Anything no
 1. Each listed statement parses to a typed node in its fixtures.
 2. Unknown vendor statements never produce `ERROR` nodes at statement level.
 3. Target-relation accessors return the right names for DML and DDL fixtures.
+
+## Implementation notes
+
+See the amendment in [ADR-022](../../decisions/ADR-022-parser-architecture.md). In short: DML has a full grammar; DDL, session and dialect statements have a structured head (kind, `TARGET_REF`s, column definitions) and a loose tail.
+
+Known gaps (each is parsed loosely or as `OPAQUE_STMT`, never a false error):
+
+- Options inside `ALTER` actions, `CREATE` option lists and constraint bodies are not modelled; `ALTER … drop column` with nothing after it is not reported.
+- `EXPLAIN`, `COPY`, `VACUUM`, `ANALYZE`, `CALL`, `DO`, `LOCK`, `PREPARE`/`EXECUTE`, `LISTEN` are `OPAQUE_STMT`.
+- Partition names and `PARTITION OF` parents are not targets; `GRANT ALL … IN SCHEMA` does not record the schema.
+- `CREATE TABLE` columns are split by commas and parentheses, so a column named like a table-constraint keyword (`index`, `like`, `family`) is read as a constraint.
+- CockroachDB `CREATE CHANGEFEED … AS SELECT` and SQLite `INDEXED BY`, `LIMIT a, b` are not parsed.

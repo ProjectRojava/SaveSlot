@@ -27,3 +27,21 @@ never depend on it.
 - The tree is a pure function of text and dialect, so it is fuzzed (no panic, tree text equals input) and corpus-tested.
 - `rowan` is a new dependency of one crate that has no I/O.
 - Phase 16 adds MySQL/MariaDB by adding a dialect, not a parser.
+
+## Amendment (Phase 11d): structured head, loose tail
+Statements with a large option grammar (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `COMMENT ON`, `GRANT`,
+transaction and session statements, `BACKUP`/`RESTORE`, `PRAGMA`, `ATTACH`) are parsed as a *structured
+head and a loose tail*. The head records what the analysis and the guard rails need: the statement node
+kind, the object-kind words, one `TARGET_REF` per name the statement acts on, and `COLUMN_DEF` nodes for
+`CREATE TABLE`. The tail is kept losslessly with its parentheses checked, so an option we do not model
+is never a false error and never changes where the statement ends.
+
+- `TARGET_REF` is the contract for "what does this statement touch": the table of an `INSERT`/`UPDATE`/
+  `DELETE`/`MERGE`, every name of a `DROP`, both the index and the table of `CREATE INDEX`. Tables a
+  query or `FROM`/`USING` only reads are not targets. 11e's classification and 11f's model invalidation
+  read it through `ast::Statement::targets`.
+- `INSERT`, `UPDATE`, `DELETE` and `MERGE` have a full grammar, also as data-modifying CTEs.
+- Dialect statements (`UPSERT`, `BACKUP`, `RESTORE` for CockroachDB; `PRAGMA`, `ATTACH`, `REPLACE INTO`,
+  `INSERT OR …` for SQLite) are recognised only in their dialect and are `OPAQUE_STMT` elsewhere.
+- SQLite quoting (`` `x` ``, `[x]`) and the `GLOB`/`REGEXP`/`MATCH` operators are lexer/grammar flags of
+  the SQLite dialect.

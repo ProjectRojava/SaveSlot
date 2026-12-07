@@ -1,0 +1,16 @@
+ROOT@0..19
+  INSERT_STMT@0..19
+    WORD "insert"
+    WHITESPACE " "
+    WORD "into"
+    WHITESPACE " "
+    TARGET_REF@12..13
+      WORD "t"
+    WHITESPACE " "
+    COLUMN_LIST@14..19
+      PUNCT "("
+      WORD "a"
+      PUNCT ","
+      WHITESPACE " "
+      WORD "b"
+error 19..19: expected `)`, found the end of the input

@@ -386,10 +386,7 @@ mod tests {
                     prop_assert_eq!(p.syntax().text().to_string(), s.clone());
                     // Statements are disjoint and a statement never contains a top-level `;`.
                     for stmt in p.syntax().children() {
-                        prop_assert!(matches!(
-                            stmt.kind(),
-                            SyntaxKind::SELECT_STMT | SyntaxKind::OPAQUE_STMT | SyntaxKind::META_STMT
-                        ), "{:?}", stmt.kind());
+                        prop_assert!(ast::Statement::cast(stmt.clone()).is_some(), "{:?}", stmt.kind());
                     }
                 }
             }

@@ -125,6 +125,42 @@ syntax_kinds! {
     OVER_CLAUSE,
     OPERATOR_CALL,
     TYPE_NAME,
+    /// `INSERT` / `UPSERT` (CockroachDB) / `REPLACE` (SQLite): target, columns, source, `ON CONFLICT`, `RETURNING`.
+    INSERT_STMT,
+    UPDATE_STMT,
+    DELETE_STMT,
+    MERGE_STMT,
+    /// `CREATE …`: the object kind words, then a `TARGET_REF` per name affected, column definitions and a loose tail.
+    CREATE_STMT,
+    ALTER_STMT,
+    DROP_STMT,
+    TRUNCATE_STMT,
+    COMMENT_STMT,
+    /// `GRANT` and `REVOKE`.
+    GRANT_STMT,
+    /// `BEGIN`, `START`, `COMMIT`, `END`, `ROLLBACK`, `ABORT`, `SAVEPOINT`, `RELEASE`.
+    TX_STMT,
+    /// `SET` and `RESET`.
+    SET_STMT,
+    SHOW_STMT,
+    /// SQLite `PRAGMA`.
+    PRAGMA_STMT,
+    /// SQLite `ATTACH` and `DETACH`.
+    ATTACH_STMT,
+    /// CockroachDB `BACKUP`.
+    BACKUP_STMT,
+    /// CockroachDB `RESTORE`.
+    RESTORE_STMT,
+    /// A relation or other object a statement acts on: `[schema.]name`, with `t.*`, `t@index` forms.
+    TARGET_REF,
+    COLUMN_DEF,
+    TABLE_CONSTRAINT,
+    ON_CONFLICT_CLAUSE,
+    SET_CLAUSE,
+    SET_ITEM,
+    RETURNING_CLAUSE,
+    USING_CLAUSE,
+    MERGE_WHEN,
 }
 
 impl SyntaxKind {
@@ -188,6 +224,6 @@ mod tests {
         for (i, k) in SyntaxKind::ALL.iter().enumerate() {
             assert_eq!(*k as usize, i, "{k:?}");
         }
-        assert_eq!(SyntaxKind::TYPE_NAME as usize + 1, SyntaxKind::ALL.len());
+        assert_eq!(SyntaxKind::MERGE_WHEN as usize + 1, SyntaxKind::ALL.len());
     }
 }

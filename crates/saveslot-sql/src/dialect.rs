@@ -21,6 +21,8 @@ impl Dialect {
                 colon_named: true,
                 question: true,
                 dollar_brace: false,
+                backtick_quote: true,
+                bracket_quote: true,
             },
         }
     }

@@ -20,10 +20,8 @@ pub(super) fn starts_query(p: &Parser<'_>, n: usize) -> bool {
         .any(|k| p.nth_is_keyword(i, k))
 }
 
-fn at_dml(p: &Parser<'_>) -> bool {
-    ["insert", "update", "delete", "merge", "upsert"]
-        .iter()
-        .any(|k| p.at_keyword(k))
+pub(super) fn at_dml(p: &Parser<'_>) -> bool {
+    super::dml::starts_dml(p)
 }
 
 /// A complete query as a `SELECT_STMT`. With `top`, it is a whole statement: leftover tokens are
@@ -38,12 +36,23 @@ pub(super) fn query(p: &mut Parser<'_>, top: bool) -> CompletedMarker {
     if p.at_keyword("with") {
         with_clause(p);
         if top && at_dml(p) {
-            super::skip_statement(p);
+            let kind = super::dml::body(p);
+            super::finish_statement(p);
             p.leave();
-            return m.complete(p, OPAQUE_STMT);
+            return m.complete(p, kind);
         }
     }
     set_expr(p, 0);
+    trailing_clauses(p);
+    if top {
+        super::finish_statement(p);
+    }
+    p.leave();
+    m.complete(p, SELECT_STMT)
+}
+
+/// `ORDER BY`, `LIMIT`, `OFFSET`, `FETCH` and locking clauses, in any order.
+pub(super) fn trailing_clauses(p: &mut Parser<'_>) {
     loop {
         if p.at_keyword("order") {
             order_by_clause(p);
@@ -70,11 +79,6 @@ pub(super) fn query(p: &mut Parser<'_>, top: bool) -> CompletedMarker {
             break;
         }
     }
-    if top {
-        super::finish_statement(p);
-    }
-    p.leave();
-    m.complete(p, SELECT_STMT)
 }
 
 fn with_clause(p: &mut Parser<'_>) {
@@ -109,21 +113,9 @@ fn cte(p: &mut Parser<'_>) {
             query(p, false);
             expect_close(p);
         } else if at_dml(p) {
-            // A data-modifying CTE: keep its tokens until DML has a grammar.
             let o = p.start();
-            let mut nested = 0usize;
-            while !p.at_statement_end() {
-                if p.at_symbol(")") {
-                    if nested == 0 {
-                        break;
-                    }
-                    nested -= 1;
-                } else if p.at_symbol("(") {
-                    nested += 1;
-                }
-                p.bump();
-            }
-            o.complete(p, OPAQUE_STMT);
+            let kind = super::dml::body(p);
+            o.complete(p, kind);
             expect_close(p);
         } else {
             p.error_expected("a query");
@@ -134,7 +126,7 @@ fn cte(p: &mut Parser<'_>) {
 }
 
 /// `( name [type], … )`. Types are allowed in `AS alias (a int, b text)` of function tables.
-fn column_list(p: &mut Parser<'_>, with_types: bool) {
+pub(super) fn column_list(p: &mut Parser<'_>, with_types: bool) {
     let m = p.start();
     p.bump(); // (
     loop {
@@ -154,7 +146,7 @@ fn column_list(p: &mut Parser<'_>, with_types: bool) {
 }
 
 /// A name usable as a column, table or alias: a quoted identifier or a non-reserved word.
-fn name_token(p: &mut Parser<'_>) -> bool {
+pub(super) fn name_token(p: &mut Parser<'_>) -> bool {
     let ok = match p.current() {
         Some(TokenKind::QuotedIdent) => true,
         Some(TokenKind::Word) => keywords::is_name(p.current_text()),
@@ -291,12 +283,7 @@ fn select_clause(p: &mut Parser<'_>) {
     let m = p.start();
     // `SELECT FROM t` and a bare `SELECT` are valid: the list may be empty.
     if !at_select_list_end(p) {
-        loop {
-            select_item(p);
-            if !p.eat_symbol(",") {
-                break;
-            }
-        }
+        select_items(p);
     }
     m.complete(p, SELECT_CLAUSE);
 }
@@ -324,6 +311,16 @@ fn at_select_list_end(p: &Parser<'_>) -> bool {
         .any(|k| p.at_keyword(k))
 }
 
+/// Comma-separated select items, as after `SELECT` and `RETURNING`.
+pub(super) fn select_items(p: &mut Parser<'_>) {
+    loop {
+        select_item(p);
+        if !p.eat_symbol(",") {
+            break;
+        }
+    }
+}
+
 fn select_item(p: &mut Parser<'_>) {
     let m = p.start();
     expr(p);
@@ -332,7 +329,7 @@ fn select_item(p: &mut Parser<'_>) {
 }
 
 /// `[AS] name`. After `AS` any word is a valid label in a select list; without it only names.
-fn alias(p: &mut Parser<'_>, table: bool) -> bool {
+pub(super) fn alias(p: &mut Parser<'_>, table: bool) -> bool {
     if p.at_keyword("as") && !as_of_system_time(p) {
         let m = p.start();
         p.bump();
@@ -370,7 +367,7 @@ fn as_of_system_time(p: &Parser<'_>) -> bool {
         && p.nth_is_keyword(2, "system")
 }
 
-fn from_clause(p: &mut Parser<'_>) {
+pub(super) fn from_clause(p: &mut Parser<'_>) {
     let m = p.start();
     p.bump(); // FROM
     loop {
@@ -391,7 +388,7 @@ fn from_clause(p: &mut Parser<'_>) {
     m.complete(p, FROM_CLAUSE);
 }
 
-fn table_ref(p: &mut Parser<'_>) -> Option<CompletedMarker> {
+pub(super) fn table_ref(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     if !p.enter() {
         super::recover_to_statement_end(p);
         return None;

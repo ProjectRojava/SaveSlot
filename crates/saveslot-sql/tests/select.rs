@@ -224,7 +224,7 @@ fn cockroach_specific_forms() {
 }
 
 #[test]
-fn data_modifying_ctes_stay_opaque_until_dml_has_a_grammar() {
+fn a_with_clause_in_front_of_dml_belongs_to_that_statement() {
     for sql in [
         "with d as (delete from t returning *) select * from d",
         "with i as (insert into t values (1) returning id) update u set a = 1",
@@ -238,7 +238,7 @@ fn data_modifying_ctes_stay_opaque_until_dml_has_a_grammar() {
     );
     assert_eq!(
         p.syntax().first_child().map(|n| n.kind()),
-        Some(SyntaxKind::OPAQUE_STMT)
+        Some(SyntaxKind::DELETE_STMT)
     );
 }
 
