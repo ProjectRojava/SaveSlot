@@ -16,11 +16,17 @@ thiserror.workspace = true
 
 [dev-dependencies]
 proptest = "1"
+criterion = { version = "0.8", default-features = false }
 saveslot-model = { workspace = true, features = ["testing"] }
 
 [features]
 # Model fixtures (`fixtures`) for other crates' tests and benchmarks.
 testing = ["saveslot-model/testing"]
+
+[[bench]]
+name = "language"
+harness = false
+required-features = ["testing"]
 
 [lints]
 workspace = true

@@ -193,6 +193,11 @@ pub fn tokenize_with(s: &str, cfg: LexConfig) -> Vec<Token> {
                     TokenKind::Punct
                 }
             },
+            // CockroachDB's type annotation `:::` is one token, or `1:::INT` would end in a stray colon.
+            ':' if b[i..].starts_with(b":::") => {
+                i += 3;
+                TokenKind::Punct
+            }
             ':' if matches!(b.get(i + 1), Some(b':' | b'=')) => {
                 i += 2;
                 TokenKind::Punct
@@ -597,6 +602,11 @@ mod tests {
             "an unclosed ${{ is not a parameter"
         );
         assert_eq!(plain(":id"), [(Punct, ":"), (Word, "id")]);
+        assert_eq!(
+            plain("1:::INT"),
+            [(Number, "1"), (Punct, ":::"), (Word, "INT")],
+            "CockroachDB's type annotation is one token"
+        );
     }
 
     #[test]

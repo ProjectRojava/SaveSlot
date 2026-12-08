@@ -38,3 +38,10 @@ Done: run at caret by parser ranges (`saveslot-sql::statement_at`: between state
 Not done: the chooser popup for nested subqueries (optional), per-console data-source selector, listing consoles in a Services window (there is none yet), a guard on closing a console, a separate Output tool window (Output is the last tab of the results area), `FileContext` default database.
 
 Not verified: nothing was seen in a real window; the buttons and the click on an Output line forward to methods that the tests call directly.
+
+## Implementation notes (leftovers)
+
+Done: **Run inner query** (Ctrl/Cmd+Alt+I) runs the subquery or WITH body under the caret on its own, which covers the optional nested-statement chooser without a popup; closing a console that holds a script asks first (the draft is discarded on close); the Services window already lists each session's consoles by name (it existed before this phase's notes said otherwise); Output, Problems and Structure now share the results area as tabs.
+
+Not done: a per-console *data source* selector. One workspace is one connection profile, so there is nothing to switch to until a workspace can hold several; the database and schema selectors exist. Output is a tab, not a separate tool window (there is no docking layer).
+

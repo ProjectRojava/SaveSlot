@@ -249,7 +249,8 @@ fn the_transaction_badge_state_follows_the_session_and_closing_asks_first(cx: &m
     finished(cx, &q);
     assert_eq!(q.read_with(cx, |q, _| q.tx), TxStatus::Idle);
 
-    // Idle tabs close immediately.
+    // Idle tabs with nothing in them close immediately.
+    set_text(cx, window, &q, "", 0);
     cx.update_window(window, |_, w, cx| {
         ws.update(cx, |ws, cx| ws.request_close_tab(before - 1, w, cx))
     })
@@ -567,4 +568,27 @@ fn consoles_can_share_a_session_and_the_last_one_keeps_it_when_the_owner_closes(
     q2.update(cx, |q, cx| q.detach(cx));
     let rows = conns.read_with(cx, |c, _| c.session_rows());
     assert!(rows.iter().all(|r| r.consoles.is_empty()));
+}
+
+#[gpui_kit::test]
+fn closing_a_console_with_a_script_asks_first(cx: &mut TestAppContext) {
+    let (window, ws, q) = fake_workspace(cx);
+    let tabs = ws.read_with(cx, |w, _| w.tabs.len());
+    set_text(cx, window, &q, "select 1", 0);
+    cx.update_window(window, |_, w, cx| {
+        ws.update(cx, |ws, cx| ws.request_close_tab(tabs - 1, w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        ws.read_with(cx, |w, _| w.tabs.len()),
+        tabs,
+        "a dialog is pending"
+    );
+    assert!(
+        cx.update_window(window, |_, w, cx| {
+            gpui_kit::component::WindowExt::has_active_dialog(w, cx)
+        })
+        .unwrap()
+    );
 }

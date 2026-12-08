@@ -1,0 +1,237 @@
+//! Editing commands, Problems, Structure, folding and the hint line in the query tab (Phase 11k).
+//! The logic is tested in `saveslot-lang`; these tests prove the commands reach the editor and the
+//! panels fill. They call the commands directly: no key was pressed and nothing was seen in a
+//! real window.
+
+use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use saveslot_lang::CaseMode;
+
+use crate::language_ui_tests::edit_at as edit;
+use crate::query_tab::QueryTab;
+use crate::query_tab::editing::{Hint, Panel};
+use crate::query_ui_tests::fake_workspace;
+
+fn text(cx: &mut TestAppContext, q: &Entity<QueryTab>) -> String {
+    q.read_with(cx, |q, cx| q.text(cx))
+}
+
+fn selection(cx: &mut TestAppContext, q: &Entity<QueryTab>) -> std::ops::Range<usize> {
+    q.read_with(cx, |q, cx| q.editor.read(cx).selected_range())
+}
+
+fn select(cx: &mut TestAppContext, q: &Entity<QueryTab>, r: std::ops::Range<usize>) {
+    q.update(cx, |q, cx| {
+        q.editor.update(cx, |e, cx| e.set_selected_range(r, cx))
+    });
+}
+
+#[gpui_kit::test]
+fn problems_lists_the_diagnostics_and_a_click_selects_the_spot(cx: &mut TestAppContext) {
+    let (window, _ws, q) = fake_workspace(cx);
+    edit(cx, window, &q, "select * from where", 0);
+    let problems = q.read_with(cx, |q, _| q.problems().to_vec());
+    assert!(!problems.is_empty());
+    assert_eq!(problems[0].line, 1);
+    // Fixing the script empties the list.
+    edit(cx, window, &q, "select 1", 0);
+    assert!(q.read_with(cx, |q, _| q.problems().is_empty()));
+    edit(cx, window, &q, "select * from where", 0);
+    q.update(cx, |q, cx| q.show_panel(Panel::Problems, cx));
+    let range = problems[0].range.clone();
+    cx.update_window(window, |_, w, cx| {
+        q.update(cx, |q, cx| q.reveal_range(range.clone(), w, cx))
+    })
+    .unwrap();
+    assert_eq!(selection(cx, &q), problems[0].range);
+}
+
+#[gpui_kit::test]
+fn structure_lists_statements_with_their_ctes_and_follows_the_caret(cx: &mut TestAppContext) {
+    let (window, _ws, q) = fake_workspace(cx);
+    let sql = "with c as (select 1)\nselect * from c;\n\nselect 2;";
+    edit(cx, window, &q, sql, 0);
+    let rows = q.read_with(cx, |q, _| q.structure_for_test().to_vec());
+    let labels: Vec<_> = rows.iter().map(|r| (r.depth, r.label.as_str())).collect();
+    assert_eq!(labels[1], (1, "c"), "{labels:?}");
+    assert_eq!(rows.iter().filter(|r| r.depth == 0).count(), 2);
+    // The caret in the second statement selects its row.
+    let at = sql.find("select 2").unwrap();
+    q.update(cx, |q, cx| {
+        q.editor
+            .update(cx, |e, cx| e.set_selected_range(at..at, cx));
+        q.update_highlight(cx);
+    });
+    let row = q
+        .read_with(cx, |q, _| q.structure_row_at_caret_for_test())
+        .unwrap();
+    assert_eq!(rows[row].range.start, at);
+}
+
+#[gpui_kit::test]
+fn extend_and_shrink_walk_the_syntax_tree(cx: &mut TestAppContext) {
+    let (window, _ws, q) = fake_workspace(cx);
+    let sql = "select a, b from t where a > 1;";
+    edit(cx, window, &q, sql, 0);
+    let b = sql.find("b from").unwrap();
+    select(cx, &q, b..b);
+    q.update(cx, |q, cx| q.extend_selection(cx));
+    assert_eq!(&sql[selection(cx, &q)], "b");
+    q.update(cx, |q, cx| q.extend_selection(cx));
+    assert_eq!(&sql[selection(cx, &q)], "a, b");
+    q.update(cx, |q, cx| q.shrink_selection(cx));
+    assert_eq!(&sql[selection(cx, &q)], "b");
+    q.update(cx, |q, cx| q.shrink_selection(cx));
+    assert_eq!(selection(cx, &q), b..b);
+}
+
+#[gpui_kit::test]
+fn comments_toggle_and_the_edit_is_one_undo_step_of_text(cx: &mut TestAppContext) {
+    let (window, _ws, q) = fake_workspace(cx);
+    edit(cx, window, &q, "select 1;\nselect 2;", 0);
+    select(cx, &q, 0..19);
+    cx.update_window(window, |_, w, cx| {
+        q.update(cx, |q, cx| q.toggle_line_comment(w, cx))
+    })
+    .unwrap();
+    assert_eq!(text(cx, &q), "-- select 1;\n-- select 2;");
+    cx.update_window(window, |_, w, cx| {
+        q.update(cx, |q, cx| q.toggle_line_comment(w, cx))
+    })
+    .unwrap();
+    assert_eq!(text(cx, &q), "select 1;\nselect 2;");
+    select(cx, &q, 0..8);
+    cx.update_window(window, |_, w, cx| {
+        q.update(cx, |q, cx| q.toggle_block_comment(w, cx))
+    })
+    .unwrap();
+    assert_eq!(text(cx, &q), "/* select 1 */;\nselect 2;");
+}
+
+#[gpui_kit::test]
+fn line_commands_duplicate_join_move_and_convert(cx: &mut TestAppContext) {
+    let (window, _ws, q) = fake_workspace(cx);
+    edit(cx, window, &q, "select 1;\n\nselect 2;", 0);
+    // Move the second statement above the first.
+    select(cx, &q, 12..12);
+    cx.update_window(window, |_, w, cx| {
+        q.update(cx, |q, cx| q.move_statement(true, w, cx))
+    })
+    .unwrap();
+    assert_eq!(text(cx, &q), "select 2;\n\nselect 1;");
+    // Duplicate the first line.
+    select(cx, &q, 0..0);
+    cx.update_window(window, |_, w, cx| {
+        q.update(cx, |q, cx| q.duplicate_line(w, cx))
+    })
+    .unwrap();
+    assert_eq!(text(cx, &q), "select 2;\nselect 2;\n\nselect 1;");
+    // Join the first two lines.
+    select(cx, &q, 0..0);
+    cx.update_window(window, |_, w, cx| q.update(cx, |q, cx| q.join_lines(w, cx)))
+        .unwrap();
+    assert_eq!(text(cx, &q), "select 2; select 2;\n\nselect 1;");
+    // Upper-case the word at the caret.
+    select(cx, &q, 2..2);
+    cx.update_window(window, |_, w, cx| {
+        q.update(cx, |q, cx| q.convert_case(CaseMode::Upper, w, cx))
+    })
+    .unwrap();
+    assert_eq!(text(cx, &q), "SELECT 2; select 2;\n\nselect 1;");
+}
+
+#[gpui_kit::test]
+fn go_to_declaration_selects_the_alias_definition(cx: &mut TestAppContext) {
+    let (window, _ws, q) = fake_workspace(cx);
+    let sql = "with recent as (select 1 as n) select n from recent";
+    edit(cx, window, &q, sql, 0);
+    let use_at = sql.rfind("recent").unwrap() + 2;
+    cx.update_window(window, |_, w, cx| {
+        q.update(cx, |q, cx| {
+            q.editor
+                .update(cx, |e, cx| e.set_selected_range(use_at..use_at, cx));
+            q.go_to_declaration(w, cx)
+        })
+    })
+    .unwrap();
+    let sel = selection(cx, &q);
+    assert_eq!(&sql[sel.clone()], "recent");
+    assert!(
+        sel.start < use_at - 2,
+        "the selection is the definition, not the use"
+    );
+}
+
+#[gpui_kit::test]
+fn multi_line_statements_become_fold_candidates(cx: &mut TestAppContext) {
+    let (window, _ws, q) = fake_workspace(cx);
+    edit(
+        cx,
+        window,
+        &q,
+        "select a,\n       b\n  from t;\nselect 2;",
+        0,
+    );
+    let candidates = q.read_with(cx, |q, cx| {
+        q.editor
+            .read(cx)
+            .fold_candidates()
+            .iter()
+            .map(|f| (f.start_line, f.end_line))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(candidates, [(0, 2)]);
+}
+
+#[gpui_kit::test]
+fn the_hint_line_shows_parameter_info_and_can_be_turned_off(cx: &mut TestAppContext) {
+    let (window, _ws, q) = fake_workspace(cx);
+    let sql = "select coalesce(1, ";
+    edit(cx, window, &q, sql, sql.len());
+    q.update(cx, |q, cx| q.update_highlight(cx));
+    let hint = q.read_with(cx, |q, _| q.hint_for_test().cloned());
+    match hint {
+        Some(Hint::Signature { label, active }) => {
+            assert!(label.starts_with("coalesce("), "{label}");
+            assert!(active.is_some());
+        }
+        other => panic!("{other:?}"),
+    }
+    q.update(cx, |q, cx| q.toggle_hints(cx));
+    assert!(q.read_with(cx, |q, _| q.hint_for_test().is_none()));
+}
+
+#[gpui_kit::test]
+fn semantic_tokens_name_keywords_and_aliases_in_the_themes_vocabulary(cx: &mut TestAppContext) {
+    let (window, _ws, q) = fake_workspace(cx);
+    let sql = "with recent as (select 1 as n) select n from recent";
+    edit(cx, window, &q, sql, 0);
+    let tokens = q.read_with(cx, |q, _| q.semantic_tokens_for_test(sql));
+    assert!(
+        tokens.contains(&("select".to_owned(), "keyword".to_owned())),
+        "{tokens:?}"
+    );
+    assert!(
+        tokens.contains(&("recent".to_owned(), "constructor".to_owned())),
+        "{tokens:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn running_the_inner_query_runs_only_the_subquery(cx: &mut TestAppContext) {
+    use crate::query_ui_tests::finished;
+    let (window, _ws, q) = fake_workspace(cx);
+    let sql = "select * from (select 1 as n) s";
+    edit(cx, window, &q, sql, sql.find("1 as").unwrap());
+    cx.update_window(window, |_, w, cx| {
+        q.update(cx, |q, cx| q.run_inner_query(w, cx))
+    })
+    .unwrap();
+    finished(cx, &q);
+    let ran = q.read_with(cx, |q, _| {
+        q.messages
+            .iter()
+            .filter_map(|m| m.source.as_ref().map(|s| s.stmt_start))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(ran, [sql.find("select 1").unwrap()]);
+}

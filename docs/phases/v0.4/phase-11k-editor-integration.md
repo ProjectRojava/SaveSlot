@@ -40,3 +40,12 @@ Done, wired in `query_tab/language.rs` (ADR-030): the analysis service (100 ms d
 Not done yet (work items above stay open): semantic highlighting, parameter-info popup, inlay hints (kit gap), `Ctrl+Q` quick doc, gutter marks and the Problems tool window, go to declaration, multi-cursor/column selection checks, folding, extend/shrink selection, comment toggle, duplicate/move/join lines, case conversion, the Structure window, Fluent strings, and the S14 real-window checks (semantic-token modifiers, the 5k-line buffer, `Ctrl+W` against the app keymap).
 
 Not verified: nothing was seen in a real window; tests drive the tab on the fake session and call the providers directly.
+
+## Implementation notes (second part, ADR-031)
+
+Done: semantic highlighting (kit range-token provider on top of tree-sitter, theme vocabulary); parameter info and `INSERT … VALUES` column hints as one line under the editor with a toggle (the kit has no signature popup or inlay hints); Ctrl+Q shows the hover card; go to declaration (Ctrl/Cmd+B, Ctrl/Cmd+click; aliases and CTEs in the buffer, tables and views open through the workspace like the search palette); **Problems** and **Structure** as tabs next to Output (click to jump, Structure follows the caret); fold candidates from the parser (statements, CTEs, subqueries, dollar-quoted bodies, block comments) plus Fold all / Unfold all; extend/shrink selection (Alt+Up/Down), toggle line and block comment, duplicate line, move statement up/down, join lines, case conversion, all as pure functions in `saveslot-lang/src/editing.rs`; shortcuts in `keymap.rs` (so they appear in the shortcut settings); `docs/user/sql-editor.md`.
+
+Not done: gutter marks for severity (the kit draws underlines only), multi-cursor / column selection checks against S14, Fluent strings for the new labels (they are English literals like the rest of the query tab), the real-window S14 checks (semantic-token modifiers are not styled by the kit, the 5k-line buffer, key chords against the app keymap). Problems and Structure are tabs, not separate tool windows. Ctrl+W stays Close tab (extend selection is Alt+Up).
+
+Not verified: nothing was seen in a real window; tests call the commands directly (no key was pressed) and the providers through test accessors.
+

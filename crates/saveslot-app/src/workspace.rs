@@ -734,6 +734,7 @@ impl Workspace {
                         this.conns
                             .update(cx, |c, cx| c.ddl_executed(database, schemas.as_deref(), cx));
                     }
+                    QueryEvent::OpenObject(o) => this.go_to_object(o, None, window, cx),
                     QueryEvent::OpenInNewTab { database, sql } => {
                         this.new_query_tab(database.clone(), Some(sql.clone()), window, cx)
                     }
@@ -785,6 +786,24 @@ impl Workspace {
             return self.close_tab(ix, cx);
         };
         if !q.read(cx).tx_open() {
+            // A console with a script in it would lose the draft on close: ask first.
+            if self.tabs[ix].draft_slot.is_some() && !q.read(cx).draft_text(cx).0.trim().is_empty()
+            {
+                let (me, id, title) = (cx.entity(), self.tabs[ix].id, self.tabs[ix].title.clone());
+                window.open_alert_dialog(cx, move |alert, _, _| {
+                    let me = me.clone();
+                    alert
+                        .title(format!("Close {title}?"))
+                        .description("The script in this console is discarded when you close it.")
+                        .ok_text("Close")
+                        .show_cancel(true)
+                        .on_ok(move |_, _, cx| {
+                            me.update(cx, |w, cx| w.close_tab_by_id(id, cx));
+                            true
+                        })
+                });
+                return;
+            }
             return self.close_tab(ix, cx);
         }
         let (me, id) = (cx.entity(), self.tabs[ix].id);

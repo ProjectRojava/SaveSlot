@@ -418,6 +418,81 @@ fn pressing_enter_in_the_url_box_fills_the_form(cx: &mut TestAppContext) {
     assert_eq!(form.read_with(cx, |f, cx| f.values(cx).host), "localhost");
 }
 
+/// Pasting a URL fills the form without Enter; typing one character at a time does not apply it.
+#[gpui_kit::test]
+fn pasting_a_url_fills_the_form_without_pressing_enter(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let _store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| f.focus_url_for_test("", w, cx));
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+        "postgresql://u:pw@localhost:26257/cas?ssl=disable".into(),
+    ));
+    cx.simulate_keystrokes(window, "secondary-v");
+    let v = form.read_with(cx, |f, cx| f.values(cx));
+    assert_eq!((v.host.as_str(), v.database.as_str()), ("localhost", "cas"));
+
+    // Typed text is applied only on Enter.
+    cx.simulate_input(window, "postgresql://u@otherhost/db");
+    assert_eq!(form.read_with(cx, |f, cx| f.values(cx).host), "localhost");
+    cx.simulate_keystrokes(window, "enter");
+    assert_eq!(form.read_with(cx, |f, cx| f.values(cx).host), "otherhost");
+}
+
+/// Enter in a form field must not connect the profile that is selected in the list behind it.
+#[gpui_kit::test]
+fn pressing_enter_in_the_url_box_does_not_connect_the_selected_profile(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let _store = setup(cx);
+    // The app's own bindings (Enter → Connect) are what the bug needs.
+    cx.update(crate::keymap::bind_keys);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    let mut p = ConnectionProfile::new("previous");
+    p.host = "127.0.0.1".into();
+    p.port = 1;
+    p.auth = saveslot_core::AuthMethod::None;
+    p.tls.mode = TlsMode::Disable;
+    conns.update(cx, |m, _| {
+        m.profiles.push(p);
+        m.selected = Some(0);
+    });
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            f.focus_url_for_test("postgresql://u:pw@localhost:26257/cas?ssl=disable", w, cx)
+        });
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.simulate_keystrokes(window, "enter");
+    // The attempt on port 1 would already have failed by now, so look at both outcomes.
+    assert!(
+        conns.read_with(cx, |c, _| c.connecting.is_none()
+            && c.failure_title().is_none()),
+        "Enter tried to connect the selected profile"
+    );
+    assert_eq!(
+        form.read_with(cx, |f, cx| f.values(cx).host),
+        "localhost",
+        "the URL was applied"
+    );
+}
+
 /// Acceptance 7: pasting a URL fills the form; saving through the form persists the profile and
 /// keeps the password out of `connections.toml`.
 #[gpui_kit::test]

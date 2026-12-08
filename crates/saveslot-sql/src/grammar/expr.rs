@@ -193,7 +193,7 @@ fn infix(p: &Parser<'_>) -> Option<(u8, Infix)> {
             Some((bp, Infix::Binary))
         }
         TokenKind::Punct => match p.current_text() {
-            "::" => Some((CAST, Infix::Cast)),
+            "::" | ":::" => Some((CAST, Infix::Cast)),
             "[" => Some((CAST, Infix::Subscript)),
             "." => Some((FIELD, Infix::Field)),
             _ => None,

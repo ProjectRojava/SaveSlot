@@ -24,7 +24,15 @@ Phase 11 ("SQL language engine I"), in progress. Groundwork for completion, diag
 
 - **Execution:** result tabs can be pinned (they survive the next run), renamed, closed, or closed all but one. The Messages tab is now **Output**: a timeline of every statement across runs with time, duration, rows and outcome, and a click on an entry jumps to the statement or to the error position. PostgreSQL and CockroachDB consoles have a schema selector that runs `SET search_path`. New consoles are called `console 1`, `console 2`, ….
 
+- **Editor language support (second part):** names are coloured by what they are (tables, views, columns, aliases, with-queries, functions, parameters); a line under the editor shows the parameters of the function you are typing or the column of the `INSERT … VALUES` value under the cursor; Go to declaration (Ctrl/Cmd+B or Ctrl/Cmd+click) jumps to an alias or with-query, or opens the table or view; **Problems** and **Structure** tabs list the underlines and the statements, with their with-queries and subqueries, of the script; multi-line statements, subqueries and `$$` bodies can be folded. New editing commands: extend/shrink selection (Alt+Up/Down), comment lines or block, duplicate line, move statement, join lines, change case, and **Run inner query** (Ctrl/Cmd+Alt+I) for the subquery or with-query under the cursor. Closing a console that still holds a script now asks first. See `docs/user/sql-editor.md`.
+
+- **Parser:** CockroachDB's `:::` type annotation (`1:::INT`, `ARRAY[]:::INT4[]`) now parses and formats instead of being reported as a syntax error.
+
+### Fixed
+- Pressing Enter after pasting a connection URL into the connection form applies the URL instead of also connecting the profile selected in the list.
+
 ### Changed
+- Pasting a connection URL into the connection form fills the fields immediately; no Enter needed. A URL you type is still applied on Enter.
 - Read-only connections now refuse writes, schema changes and anything that could lift read-only mode (such as `BEGIN READ WRITE`) before sending them, with a clear message, instead of relying on the server alone.
 - After a schema change the explorer marks only the schemas the statement touched as stale, instead of the whole database.
 - Ctrl/Cmd+Enter on a blank line between two statements now runs the one before it (it used to run the next one).

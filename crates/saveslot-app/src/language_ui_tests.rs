@@ -18,12 +18,32 @@ fn diagnostics(cx: &mut TestAppContext, q: &Entity<QueryTab>) -> Vec<String> {
     })
 }
 
+/// Set the text and wait until the analysis of exactly that text has finished. The test clock is
+/// manual, so every round lets the debounce timer start and then lets its 100 ms pass.
+pub(crate) fn edit_at(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    q: &Entity<QueryTab>,
+    text: &str,
+    at: usize,
+) {
+    set_text(cx, window, q, text, at);
+    for _ in 0..750 {
+        cx.executor().allow_parking();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
+        if q.read_with(cx, |q, _| q.analysis_is_current_for_test()) {
+            cx.run_until_parked();
+            return;
+        }
+    }
+    panic!("timed out waiting for the analysis of {text:?}");
+}
+
 fn edit(cx: &mut TestAppContext, window: AnyWindowHandle, q: &Entity<QueryTab>, text: &str) {
-    set_text(cx, window, q, text, 0);
-    // The test clock is manual: let the debounce timer start, then let its 100 ms pass.
-    cx.run_until_parked();
-    cx.executor()
-        .advance_clock(std::time::Duration::from_millis(150));
+    edit_at(cx, window, q, text, 0);
 }
 
 #[gpui_kit::test]

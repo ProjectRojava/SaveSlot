@@ -1,0 +1,3 @@
+# Files of the external corpus (paths relative to SAVESLOT_SQL_CORPUS) or of the repository that
+# are known to leave syntax errors, one per line. Every entry is a parser gap to close, not a place
+# to hide one: remove the line when the file parses.

@@ -400,7 +400,7 @@ impl<'s> Builder<'s> {
                     ")" | "]" => Role::Close,
                     "[" => Role::OpenBracket,
                     "." => Role::Dot,
-                    "::" | ":" => Role::Cast,
+                    "::" | ":::" | ":" => Role::Cast,
                     "{" | "}" => Role::Word,
                     _ => Role::Op,
                 };

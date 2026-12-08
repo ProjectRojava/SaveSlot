@@ -51,6 +51,7 @@ use crate::notify::{Notice as UiNotice, Severity, notify};
 use crate::profile_connections::ProfileConnections;
 use crate::state::AppState;
 
+pub(crate) mod editing;
 mod language;
 mod output;
 mod params;
@@ -78,6 +79,8 @@ impl LineDecorationProvider for StatementBand {
 pub const MAX_ROWS_CHOICES: [usize; 5] = [100, 500, 1_000, 5_000, 10_000];
 
 pub enum QueryEvent {
+    /// Go to a table or view of the model (Go to declaration): open it and show it in the explorer.
+    OpenObject(crate::sidebar::ObjectRef),
     /// A DDL statement succeeded: the schema cache of `database` is stale. `schemas` names the
     /// ones it touched; `None` when that cannot be told (the whole database is then stale).
     DdlExecuted {
@@ -231,6 +234,8 @@ pub struct QueryTab {
     /// Waiting for values for the script's query parameters (ADR-029).
     pending_params: Option<params::PendingParams>,
     language: language::Language,
+    /// What the lower panel shows while no result tab is selected.
+    pub panel: editing::Panel,
     /// The result tab being renamed, and its input.
     renaming: Option<(usize, Entity<InputState>)>,
     /// The schema chosen for this console (`SET search_path`), if any.
@@ -338,6 +343,7 @@ impl QueryTab {
         subs.push(cx.subscribe(&editor, |this, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.clear_error_decoration(cx);
+                this.language.selection_stack.clear();
                 this.schedule_analysis(cx);
             }
         }));
@@ -376,6 +382,7 @@ impl QueryTab {
             pending_guard: None,
             pending_params: None,
             language,
+            panel: editing::Panel::default(),
             renaming: None,
             schema: None,
             schema_select,
@@ -439,6 +446,7 @@ impl QueryTab {
             self.current_rows.set(rows);
             self.editor.update(cx, |_, cx| cx.notify());
         }
+        self.update_caret_state(cx);
     }
 
     #[cfg(test)]
@@ -465,6 +473,8 @@ impl QueryTab {
             let pos = e.text().offset_to_position(cursor_byte.min(text.len()));
             e.set_cursor_position(pos, window, cx);
         });
+        // Programmatic edits raise no `Change`; typing does.
+        self.schedule_analysis(cx);
     }
 
     pub fn text(&self, cx: &gpui_kit::App) -> String {
@@ -1938,6 +1948,17 @@ impl Render for QueryTab {
                 }));
         }
         toolbar = toolbar.child(
+            Button::new("hints")
+                .small()
+                .ghost()
+                .label(if self.hints_on() {
+                    "Hints: on"
+                } else {
+                    "Hints: off"
+                })
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_hints(cx))),
+        );
+        toolbar = toolbar.child(
             Button::new("history")
                 .small()
                 .ghost()
@@ -1969,20 +1990,35 @@ impl Render for QueryTab {
                 cx.notify();
             })));
         }
-        let b = Button::new("messages-tab")
-            .small()
-            .label(format!("Output ({})", self.messages.len()));
-        strip = strip.child(
-            if self.active.is_none() {
-                b.primary()
-            } else {
-                b.ghost()
-            }
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.active = None;
-                cx.notify();
-            })),
-        );
+        let panel_tab =
+            |id: &'static str, label: String, panel: editing::Panel, cx: &mut Context<Self>| {
+                let b = Button::new(id).small().label(label);
+                if self.active.is_none() && self.panel == panel {
+                    b.primary()
+                } else {
+                    b.ghost()
+                }
+                .on_click(cx.listener(move |this, _, _, cx| this.show_panel(panel, cx)))
+            };
+        strip = strip
+            .child(panel_tab(
+                "messages-tab",
+                format!("Output ({})", self.messages.len()),
+                editing::Panel::Output,
+                cx,
+            ))
+            .child(panel_tab(
+                "problems-tab",
+                format!("Problems ({})", self.problems().len()),
+                editing::Panel::Problems,
+                cx,
+            ))
+            .child(panel_tab(
+                "structure-tab",
+                "Structure".to_owned(),
+                editing::Panel::Structure,
+                cx,
+            ));
 
         // What can be done with the shown result: pin, rename, close.
         if let Some(i) = self.active.filter(|i| *i < self.results.len()) {
@@ -2027,7 +2063,7 @@ impl Render for QueryTab {
                             ),
                     );
             }
-        } else {
+        } else if self.panel == editing::Panel::Output {
             strip = strip.child(div().flex_1()).child(
                 Button::new("output-clear")
                     .small()
@@ -2038,6 +2074,8 @@ impl Render for QueryTab {
         }
 
         let body: gpui_kit::AnyElement = match self.active.and_then(|i| self.results.get(i)) {
+            None if self.panel == editing::Panel::Problems => self.render_problems(cx),
+            None if self.panel == editing::Panel::Structure => self.render_structure(cx),
             None => v_flex()
                 .id("messages")
                 .overflow_y_scroll()
@@ -2245,7 +2283,10 @@ impl Render for QueryTab {
         if !ed.ligatures {
             editor = editor.font_features(gpui_kit::FontFeatures::disable_ligatures());
         }
-        let editor_panel = v_flex().size_full().child(editor);
+        let editor_panel = v_flex()
+            .size_full()
+            .child(div().flex_1().child(editor))
+            .children(self.render_hint(cx));
         let main = v_resizable("query-split")
             .with_state(&self.split_state)
             .child(
@@ -2275,6 +2316,7 @@ impl Render for QueryTab {
                 cx.listener(|this, _: &RunStatement, w, cx| this.run(RunScope::Statement, w, cx)),
             )
             .on_action(cx.listener(|this, _: &RunAll, w, cx| this.run(RunScope::All, w, cx)))
+            .on_action(cx.listener(|this, _: &RunInnerQuery, w, cx| this.run_inner_query(w, cx)))
             .on_action(
                 cx.listener(|this, _: &DryRun, w, cx| this.dry_run(RunScope::Statement, w, cx)),
             )
@@ -2288,6 +2330,39 @@ impl Render for QueryTab {
             .on_action(cx.listener(|this, _: &CommitTransaction, w, cx| this.commit(w, cx)))
             .on_action(cx.listener(|this, _: &RollbackTransaction, w, cx| this.rollback(w, cx)))
             .on_action(cx.listener(|this, _: &FormatSql, w, cx| this.format_sql(w, cx)))
+            .on_action(cx.listener(|this, _: &ExtendSelection, _, cx| this.extend_selection(cx)))
+            .on_action(cx.listener(|this, _: &ShrinkSelection, _, cx| this.shrink_selection(cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleLineComment, w, cx| this.toggle_line_comment(w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleBlockComment, w, cx| this.toggle_block_comment(w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &DuplicateLine, w, cx| this.duplicate_line(w, cx)))
+            .on_action(
+                cx.listener(|this, _: &MoveStatementUp, w, cx| this.move_statement(true, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &MoveStatementDown, w, cx| this.move_statement(false, w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &JoinLines, w, cx| this.join_lines(w, cx)))
+            .on_action(cx.listener(|this, _: &ToggleCase, w, cx| {
+                this.convert_case(saveslot_lang::CaseMode::Toggle, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToUpperCase, w, cx| {
+                this.convert_case(saveslot_lang::CaseMode::Upper, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToLowerCase, w, cx| {
+                this.convert_case(saveslot_lang::CaseMode::Lower, w, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &GoToDeclaration, w, cx| this.go_to_declaration(w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &FoldAll, _, cx| this.fold_all(cx)))
+            .on_action(cx.listener(|this, _: &UnfoldAll, _, cx| this.unfold_all(cx)))
+            .on_action(
+                cx.listener(|this, _: &QuickDocumentation, w, cx| this.quick_documentation(w, cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &TriggerCompletion, w, cx| this.trigger_completion(w, cx)),
             )

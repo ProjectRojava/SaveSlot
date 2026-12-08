@@ -23,3 +23,10 @@ Prove the parser, analysis and formatter hold up on real SQL, and keep them from
 ## Acceptance
 
 Parent criterion 3 (thresholds and fuzz hours), criterion 4 (corpus-wide) and the 50 ms completion budget are measured and recorded in `docs/metrics/parser.md`.
+
+## Implementation notes
+
+Done: shared invariants (`saveslot-lang/src/invariants.rs`) used by the corpus gates, the fuzz targets and tests; corpus gates over the repository's SQL plus an optional external directory (`SAVESLOT_SQL_CORPUS`, minimum parse ratio `SAVESLOT_SQL_CORPUS_MIN_PARSED`, allow-list `crates/saveslot-sql/corpus/known-unparsed.txt`); a stable-toolchain mutation test over damaged corpus files; fuzz crate `fuzz/` (lexer, parser, formatter; excluded from the workspace) with a five-minute-per-target nightly job and a build check in CI; criterion benchmarks (`benches/language.rs`) and release-only threshold tests (`perf_gates.rs`, run in CI); `corpus/fetch.sh` and `docs/metrics/parser.md`. The corpus gate found that `:::` (CockroachDB type annotation) did not parse; fixed in the lexer and grammar.
+
+Not done: the external corpus was never fetched or measured (downloads need approval and a licence check); no `pg_query` oracle (needs libpg_query and clang); the fuzz targets were never run (no nightly/cargo-fuzz here), so the 24 CPU-hour target is unmet. See `docs/metrics/parser.md`.
+

@@ -6,15 +6,20 @@
 //! [`Resolved::Unknown`], never to an error: only [`Resolved::NotFound`] means a name is missing.
 
 mod analysis;
+#[cfg(any(test, feature = "testing"))]
+pub mod bench_inputs;
 mod classify;
 mod completion;
 mod cursor;
 mod data;
+mod editing;
 #[cfg(any(test, feature = "testing"))]
 pub mod fixtures;
 mod format;
 mod guard;
 mod insight;
+#[cfg(any(test, feature = "testing"))]
+pub mod invariants;
 mod names;
 mod params;
 mod routines;
@@ -28,6 +33,11 @@ pub use classify::{RelationName, StatementClass, classify};
 pub use completion::{
     CompletionItem, CompletionKind, CompletionOptions, Signature, SignatureHelp, ValueHint,
     completions, completions_with, signature_help, value_hints,
+};
+pub use editing::{
+    CaseMode, OutlineItem, OutlineKind, convert_case, duplicate_lines, extend_selection,
+    fold_ranges, inner_query_at, join_lines, move_statement, outline, toggle_block_comment,
+    toggle_line_comment,
 };
 pub use format::{
     Case, CommaPosition, FormatStyle, OperatorPosition, StyleError, TextEdit, Wrap, format_range,
@@ -62,11 +72,17 @@ pub fn sql_dialect(engine: saveslot_core::EngineKind) -> SqlDialect {
 #[cfg(test)]
 mod completion_tests;
 #[cfg(test)]
+mod corpus_tests;
+#[cfg(test)]
+mod editing_tests;
+#[cfg(test)]
 mod format_tests;
 #[cfg(test)]
 mod insight_tests;
 #[cfg(test)]
 mod params_tests;
+#[cfg(all(test, not(debug_assertions)))]
+mod perf_gates;
 #[cfg(test)]
 mod tests;
 

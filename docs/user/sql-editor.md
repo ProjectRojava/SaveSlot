@@ -26,4 +26,27 @@ The editor reads your script as you type (after a short pause) and checks it aga
 - **Format:** Alt+L formats the selection, or the whole script when nothing is selected, as one undo step. Style comes from `code-style.toml` in the config folder; see [Formatting](formatting.md).
 - **Query parameters:** see [Query parameters](query-parameters.md).
 
-Not available yet: highlighting by meaning, parameter info while typing a function call, go to declaration, a Problems list, a structure outline, folding, and extend selection. The completion list shows the kind of each entry in its detail text rather than an icon.
+- **Colours by meaning:** tables, views, columns, aliases, with-queries, functions, parameters and keywords get their own colours.
+- **Hints:** the line under the editor shows the parameters of the function call you are typing (the current one stands out), or the column a value belongs to inside `INSERT … VALUES`. The **Hints** button in the toolbar switches it off.
+- **Go to declaration:** Ctrl/Cmd+B, or Ctrl/Cmd+click, on an alias or with-query selects where it is defined; on a table or view it opens it and shows it in the explorer. Ctrl+Q shows what the name is.
+- **Problems:** the **Problems** tab next to Output lists every underline with its line and column; click one to jump to it.
+- **Structure:** the **Structure** tab lists the statements of the script with their with-queries and subqueries, and marks the one the cursor is in; click to jump.
+- **Folding:** multi-line statements, with-queries, subqueries, `$$ … $$` bodies and block comments can be folded from the gutter. Ctrl/Cmd+Alt+Shift+[ folds everything, Ctrl/Cmd+Alt+Shift+] unfolds it.
+- **Editing commands:**
+
+  | Keys | What it does |
+  |---|---|
+  | Alt+Up / Alt+Down | extend the selection to the enclosing clause, statement and finally the script; shrink it again |
+  | Ctrl/Cmd+Alt+/ | comment or uncomment the lines |
+  | Ctrl/Cmd+Shift+/ | wrap the selection in `/* … */`, or unwrap it |
+  | Ctrl/Cmd+D | duplicate the line or selection |
+  | Ctrl/Cmd+Alt+Shift+Up / Down | move the statement up or down |
+  | Ctrl/Cmd+Shift+J | join lines |
+  | Ctrl/Cmd+Shift+U | toggle upper and lower case (strings and quoted names keep their case) |
+  | Ctrl/Cmd+Alt+Shift+U / L | upper-case / lower-case |
+  | Ctrl/Cmd+Alt+I | run only the subquery or with-query under the cursor |
+
+  All of them can be rebound in the settings.
+- **Closing a console** that still holds a script asks first, because closing discards its saved text.
+
+The completion list shows the kind of each entry in its detail text rather than an icon.

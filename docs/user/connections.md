@@ -5,7 +5,7 @@ SaveSlot connects to **PostgreSQL** and **CockroachDB** (stub: expanded before t
 
 ## Creating a connection
 
-1. **New connection** opens the form. Paste a `postgresql://` URL into *Paste URL* and press Enter to fill every field;
+1. **New connection** opens the form. Paste a `postgresql://` URL into *Paste URL* and every field fills at once (a URL you type is applied when you press Enter);
    the password moves to the password field and is never kept in the URL or the config file.
 2. **Test connection** connects, runs the session setup and reports e.g. `✓ CockroachDB v26.4.0 · TLS verified · 120 ms`,
    or a classified error with a *Details* expander.

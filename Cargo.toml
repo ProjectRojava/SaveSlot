@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*"]
 # Throwaway spike code lives under spikes/ and is not part of the workspace.
-exclude = ["spikes", "vendor"]
+exclude = ["spikes", "vendor", "fuzz"]
 
 [workspace.package]
 version = "0.3.0"

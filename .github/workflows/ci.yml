@@ -45,6 +45,12 @@ jobs:
       - name: Tests (headless Linux)
         if: runner.os == 'Linux'
         run: xvfb-run -a cargo test --workspace
+      - name: Latency thresholds (parse, analyse, complete)
+        if: runner.os == 'Linux'
+        run: cargo test --release -p saveslot-lang perf_gates
+      - name: Fuzz crate still builds
+        if: runner.os == 'Linux'
+        run: cargo check --manifest-path fuzz/Cargo.toml
 
   supply-chain:
     name: cargo deny (licenses, advisories, sources)

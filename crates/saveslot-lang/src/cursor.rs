@@ -254,7 +254,7 @@ impl Cursor {
         let scan = scan(&toks);
         let last = toks.last();
         let nothing_to_offer = qualifier.is_empty()
-            && last.is_some_and(|t| t.is_word("as") || t.is("::"))
+            && last.is_some_and(|t| t.is_word("as") || t.is("::") || t.is(":::"))
             && scan.call.as_ref().is_none_or(|c| {
                 !c.name
                     .last()

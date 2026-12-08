@@ -10,7 +10,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::Result;
-use gpui_kit::component::input::{CompletionProvider, HoverProvider, Rope};
+use gpui_kit::component::input::{
+    CompletionProvider, DefinitionProvider, DocumentRangeSemanticTokensProvider, FoldRange,
+    HoverProvider, Rope,
+};
 use lsp_types as lsp;
 use saveslot_lang::{
     Analysis, FileContext, FormatStyle, ModelSnapshot, ParamPatterns, SqlDialect, mask_params,
@@ -18,6 +21,7 @@ use saveslot_lang::{
 };
 use saveslot_model::DatabaseModel;
 
+use super::editing::{Hint, Problem, StructureRow, flatten};
 use super::params::patterns_for;
 use super::*;
 
@@ -42,6 +46,15 @@ pub(super) struct Language {
     /// Counts edits; a result for an older count is dropped.
     version: u64,
     task: Option<Task<()>>,
+    /// The diagnostics of the newest analysis, for the Problems panel.
+    pub(super) problems: Vec<Problem>,
+    /// The Structure panel's rows.
+    pub(super) structure: Vec<StructureRow>,
+    pub(super) caret_row: Option<usize>,
+    pub(super) hint: Option<Hint>,
+    pub(super) hints_on: bool,
+    /// Selections Extend walked through, so Shrink can walk back.
+    pub(super) selection_stack: Vec<Range<usize>>,
 }
 
 impl Language {
@@ -62,7 +75,36 @@ impl Language {
             })),
             version: 0,
             task: None,
+            problems: Vec::new(),
+            structure: Vec::new(),
+            caret_row: None,
+            hint: None,
+            hints_on: true,
+            selection_stack: Vec::new(),
         }
+    }
+
+    pub(super) fn dialect(&self) -> SqlDialect {
+        self.shared.borrow().dialect
+    }
+
+    /// Parameter info or the column of the value at `cursor`, from the newest analysis when it
+    /// matches the text (nothing while a newer edit is still being analysed).
+    pub(super) fn hint_at(&self, text: &str, cursor: usize) -> Option<Hint> {
+        let s = self.shared.borrow();
+        let masked = mask_params(text, s.dialect, s.patterns);
+        let a = s.analysis.as_ref().filter(|a| a.text() == masked)?;
+        if let Some(h) = saveslot_lang::signature_help(a, cursor) {
+            let sig = h.signatures.get(h.active_signature)?;
+            return Some(Hint::Signature {
+                label: sig.label.clone(),
+                active: sig.parameters.get(h.active_parameter).cloned(),
+            });
+        }
+        saveslot_lang::value_hints(a, cursor..cursor)
+            .into_iter()
+            .rfind(|h| h.offset <= cursor)
+            .map(|h| Hint::Column(h.column))
     }
 }
 
@@ -93,6 +135,8 @@ struct Done {
     snapshot: Arc<ModelSnapshot>,
     key: usize,
     diagnostics: Vec<saveslot_lang::Diagnostic>,
+    outline: Vec<saveslot_lang::OutlineItem>,
+    folds: Vec<Range<usize>>,
 }
 
 impl Job {
@@ -115,6 +159,8 @@ impl Job {
             context,
         ));
         Done {
+            outline: saveslot_lang::outline(&self.masked, self.dialect),
+            folds: saveslot_lang::fold_ranges(&self.masked, self.dialect),
             diagnostics: saveslot_lang::diagnostics(&analysis),
             analysis,
             snapshot,
@@ -238,6 +284,112 @@ impl HoverProvider for SqlProvider {
     }
 }
 
+/// The theme's name for each [`saveslot_lang::SemanticKind`], in the order of `TOKEN_LEGEND`.
+/// `unresolved` has none: the diagnostic underline says it, and the syntax colour shows through.
+const THEME_NAMES: [&str; 10] = [
+    "type",
+    "enum",
+    "property",
+    "variable",
+    "constructor",
+    "function",
+    "variable.special",
+    "keyword",
+    "hint",
+    "type",
+];
+
+impl DocumentRangeSemanticTokensProvider for SqlProvider {
+    fn legend(&self) -> lsp::SemanticTokensLegend {
+        lsp::SemanticTokensLegend {
+            token_types: THEME_NAMES
+                .iter()
+                .map(|n| lsp::SemanticTokenType::new(n))
+                .collect(),
+            token_modifiers: Vec::new(),
+        }
+    }
+
+    fn semantic_tokens(
+        &self,
+        text: &Rope,
+        _range: Range<usize>,
+        _window: &mut Window,
+        _cx: &mut gpui_kit::App,
+    ) -> Task<Result<lsp::SemanticTokens>> {
+        Task::ready(Ok(lsp::SemanticTokens {
+            result_id: None,
+            data: self.token_data(text),
+        }))
+    }
+}
+
+impl SqlProvider {
+    fn token_data(&self, text: &Rope) -> Vec<lsp::SemanticToken> {
+        let analysis = self.analysis_for(&text.to_string());
+        let mut data = Vec::new();
+        let (mut prev_line, mut prev_start) = (0, 0);
+        for t in saveslot_lang::semantic_tokens(&analysis) {
+            if t.kind == saveslot_lang::SemanticKind::Unresolved {
+                continue;
+            }
+            let start = text.offset_to_position(t.range.start);
+            let end = text.offset_to_position(t.range.end);
+            // Names and keywords are one line; the kit decodes single-line tokens only.
+            if start.line != end.line || end.character <= start.character {
+                continue;
+            }
+            data.push(lsp::SemanticToken {
+                delta_line: start.line - prev_line,
+                delta_start: if start.line == prev_line {
+                    start.character - prev_start
+                } else {
+                    start.character
+                },
+                length: end.character - start.character,
+                token_type: t.kind as u32,
+                token_modifiers_bitset: t.modifiers,
+            });
+            (prev_line, prev_start) = (start.line, start.character);
+        }
+        data
+    }
+}
+
+/// Scheme of the locations that name a model object: the host opens it in the explorer
+/// (`ShowDocumentHandler`), the offset in the path says which name was meant.
+const DECLARATION_URI: &str = "saveslot://declaration/";
+
+impl DefinitionProvider for SqlProvider {
+    fn definitions(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _window: &mut Window,
+        _cx: &mut gpui_kit::App,
+    ) -> Task<Result<Vec<lsp::LocationLink>>> {
+        let analysis = self.analysis_for(&text.to_string());
+        let Some(nav) = saveslot_lang::declaration(&analysis, offset) else {
+            return Task::ready(Ok(Vec::new()));
+        };
+        let (uri, range) = match &nav.target {
+            saveslot_lang::Declaration::InFile(r) => {
+                ("file:///saveslot/script.sql".to_owned(), lsp_range(text, r))
+            }
+            _ => (format!("{DECLARATION_URI}{offset}"), lsp::Range::default()),
+        };
+        let Ok(target_uri) = uri.parse::<lsp::Uri>() else {
+            return Task::ready(Ok(Vec::new()));
+        };
+        Task::ready(Ok(vec![lsp::LocationLink {
+            origin_selection_range: Some(lsp_range(text, &nav.from)),
+            target_uri,
+            target_range: range,
+            target_selection_range: range,
+        }]))
+    }
+}
+
 fn lsp_severity(s: saveslot_lang::Severity) -> DiagnosticSeverity {
     match s {
         saveslot_lang::Severity::Error => DiagnosticSeverity::Error,
@@ -248,13 +400,29 @@ fn lsp_severity(s: saveslot_lang::Severity) -> DiagnosticSeverity {
 impl QueryTab {
     /// Give the editor its completion and hover providers and analyse what it holds.
     pub(super) fn install_language(&mut self, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
         let provider = Rc::new(SqlProvider {
             shared: self.language.shared.clone(),
         });
         self.editor.update(cx, |e, _| {
             let lsp = e.lsp_mut();
             lsp.completion_provider = Some(provider.clone());
-            lsp.hover_provider = Some(provider);
+            lsp.hover_provider = Some(provider.clone());
+            lsp.semantic_tokens_provider = Some(provider.clone());
+            lsp.definition_provider = Some(provider);
+            let weak = weak.clone();
+            lsp.show_document = Some(Rc::new(move |params, window, cx| {
+                let Some(offset) = params
+                    .uri
+                    .as_str()
+                    .strip_prefix(DECLARATION_URI)
+                    .and_then(|o| o.parse().ok())
+                else {
+                    return false;
+                };
+                weak.update(cx, |tab, cx| tab.open_declaration(offset, window, cx))
+                    .is_ok()
+            }));
         });
         self.schedule_analysis(cx);
     }
@@ -338,7 +506,36 @@ impl QueryTab {
                     .any(|p| p.start < d.range.end && d.range.start < p.end)
             })
             .collect();
+        self.language.problems = diagnostics
+            .iter()
+            .map(|d| {
+                let (line, column) = saveslot_core::sql::byte_to_line_col(&text, d.range.start);
+                Problem {
+                    range: d.range.clone(),
+                    line: line + 1,
+                    column: column + 1,
+                    severity: d.severity,
+                    message: d.message.clone(),
+                }
+            })
+            .collect();
+        self.language.structure.clear();
+        flatten(&done.outline, 0, &mut self.language.structure);
+        let mut folds: Vec<FoldRange> = Vec::new();
+        for r in &done.folds {
+            let first = saveslot_core::sql::byte_to_line_col(&text, r.start).0;
+            let last = saveslot_core::sql::byte_to_line_col(&text, r.end).0;
+            // One candidate per start line: the widest wins, and the kit wants them sorted.
+            match folds.iter_mut().find(|f| f.start_line == first) {
+                Some(f) if f.end_line < last => *f = FoldRange::new(first, last),
+                Some(_) => {}
+                None if first < last => folds.push(FoldRange::new(first, last)),
+                None => {}
+            }
+        }
+        folds.sort_by_key(|f| f.start_line);
         self.editor.update(cx, |e, cx| {
+            e.apply_highlighter_fold_candidates(folds, cx);
             let rope = e.text().clone();
             if let Some(set) = e.diagnostics_mut() {
                 set.reset(&rope);
@@ -354,6 +551,40 @@ impl QueryTab {
             }
             cx.notify();
         });
+        self.update_caret_state(cx);
+    }
+
+    /// Open what the name at `offset` refers to: select an alias or CTE in the script, or ask the
+    /// workspace to open a table or view of the model.
+    pub(super) fn open_declaration(
+        &mut self,
+        offset: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let provider = SqlProvider {
+            shared: self.language.shared.clone(),
+        };
+        let analysis = provider.analysis_for(&self.text(cx));
+        let Some(nav) = saveslot_lang::declaration(&analysis, offset) else {
+            return;
+        };
+        match nav.target {
+            saveslot_lang::Declaration::InFile(range) => self.reveal_range(range, window, cx),
+            saveslot_lang::Declaration::Object(id)
+            | saveslot_lang::Declaration::Column { object: id, .. } => {
+                let snapshot = self.language.shared.borrow().snapshot.clone();
+                if let Some((schema, object)) = snapshot.index().locate(snapshot.database(), &id) {
+                    cx.emit(QueryEvent::OpenObject(crate::sidebar::ObjectRef {
+                        database: self.database.clone(),
+                        schema: schema.to_owned(),
+                        name: object.meta.name.clone(),
+                        kind: object.meta.kind,
+                        id,
+                    }));
+                }
+            }
+        }
     }
 
     /// Open the completion menu at the caret.
@@ -424,9 +655,47 @@ impl QueryTab {
         self.language.shared.borrow().search_path.clone()
     }
 
+    /// The newest analysis was made for the newest edit.
+    #[cfg(test)]
+    pub fn analysis_is_current_for_test(&self) -> bool {
+        self.language
+            .shared
+            .borrow()
+            .analysis
+            .as_ref()
+            .is_some_and(|a| a.version() == self.language.version)
+    }
+
     #[cfg(test)]
     pub fn analysis_for_test(&self) -> Option<Arc<Analysis>> {
         self.language.shared.borrow().analysis.clone()
+    }
+
+    /// The semantic tokens of `text` as (word, theme name) pairs.
+    #[cfg(test)]
+    pub fn semantic_tokens_for_test(&self, text: &str) -> Vec<(String, String)> {
+        let p = SqlProvider {
+            shared: self.language.shared.clone(),
+        };
+        let rope = Rope::from(text);
+        let (mut line, mut start) = (0u32, 0u32);
+        p.token_data(&rope)
+            .into_iter()
+            .map(|t| {
+                if t.delta_line > 0 {
+                    line += t.delta_line;
+                    start = t.delta_start;
+                } else {
+                    start += t.delta_start;
+                }
+                let from = rope.position_to_offset(&lsp::Position::new(line, start));
+                let to = rope.position_to_offset(&lsp::Position::new(line, start + t.length));
+                (
+                    text[from..to].to_owned(),
+                    THEME_NAMES[t.token_type as usize].to_owned(),
+                )
+            })
+            .collect()
     }
 
     #[cfg(test)]

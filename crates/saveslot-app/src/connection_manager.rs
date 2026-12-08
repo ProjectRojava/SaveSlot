@@ -1027,9 +1027,12 @@ impl Render for ConnectionManager {
             .on_action(cx.listener(|this, _: &DeleteConnection, window, cx| {
                 this.confirm_delete_selected(window, cx)
             }))
-            .on_action(
-                cx.listener(|this, _: &Connect, window, cx| this.connect_selected(window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &Connect, window, cx| {
+                // Enter inside the open form is for the form, not for the profile behind it.
+                if this.form.is_none() {
+                    this.connect_selected(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &CancelConnect, _, cx| this.cancel_connect(cx)))
             .on_action(cx.listener(|this, _: &TestConnection, _, cx| {
                 if let Some(f) = this.form.clone() {

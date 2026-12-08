@@ -17,6 +17,8 @@ mod deps_tab;
 #[cfg(test)]
 mod edit_ui_tests;
 #[cfg(test)]
+mod editing_ui_tests;
+#[cfg(test)]
 mod explorer_ui_tests;
 mod export;
 mod export_dialog;
