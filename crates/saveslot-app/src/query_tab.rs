@@ -18,7 +18,6 @@ use gpui_kit::component::input::{
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{
@@ -1955,7 +1954,7 @@ impl Render for QueryTab {
         }
         toolbar = toolbar.child(ui::spacer());
         if let Some((cur, total, elapsed, cancelling)) = running {
-            toolbar = toolbar.child(Spinner::new().small()).child(ui::caption(
+            toolbar = toolbar.child(ui::busy_logo(px(24.), cx)).child(ui::caption(
                 if cancelling {
                     t!("query-cancelling")
                 } else {

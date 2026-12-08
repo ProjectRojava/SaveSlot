@@ -69,6 +69,22 @@ impl AppState {
             .unwrap_or(0)
     }
 
+    /// Remember which server a profile reached (`CockroachDB v26.4.0`), for the connection list.
+    pub fn remember_server(&mut self, id: Uuid, label: String) {
+        self.settings
+            .state
+            .last_server
+            .insert(id.to_string(), label);
+    }
+
+    pub fn last_server(&self, id: Uuid) -> Option<&str> {
+        self.settings
+            .state
+            .last_server
+            .get(&id.to_string())
+            .map(String::as_str)
+    }
+
     /// Persist `state.json`; failures are logged, never fatal.
     pub fn flush(&self) {
         if let Err(e) = self.store.save_state(&self.settings.state) {

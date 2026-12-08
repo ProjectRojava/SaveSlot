@@ -116,6 +116,18 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
         Some(CTX_CONNECTION_MANAGER),
         "Cancel connecting",
     ),
+    b(
+        "up",
+        "SelectPreviousConnection",
+        Some(CTX_CONNECTION_MANAGER),
+        "Previous connection",
+    ),
+    b(
+        "down",
+        "SelectNextConnection",
+        Some(CTX_CONNECTION_MANAGER),
+        "Next connection",
+    ),
     // Workspace
     b(
         m!("shift-w"),
@@ -476,6 +488,10 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("RevertRow", "cell context menu"),
     ("DiscardChanges", "toolbar button"),
     ("CommitCellEdit", "Enter inside the cell editor"),
+    (
+        "OpenCellEditor",
+        "Shift+Enter or the expand button inside the cell editor",
+    ),
     ("CopyAsCsv", "grid context menu"),
     ("CopyAsJson", "grid context menu"),
     ("CopyAsSqlIn", "grid context menu"),

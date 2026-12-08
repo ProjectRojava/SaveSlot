@@ -13,9 +13,9 @@ use gpui_kit::component::{
     Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Task, Window, div, px,
+    AnyElement, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use saveslot_core::{
     CellRange, RelationRef, format_csv, format_json, format_range, format_sql_in_list, format_tsv,
@@ -54,6 +54,8 @@ pub struct DataTab {
     key: String,
     focus: FocusHandle,
     init_task: Option<Task<()>>,
+    /// Describing the table again after it failed (Retry on the read-only bar).
+    describe_task: Option<Task<()>>,
     /// Subscription to the in-cell editor while a cell is being edited.
     edit_sub: Option<Subscription>,
     review_sub: Option<Subscription>,
@@ -100,6 +102,7 @@ impl DataTab {
             key,
             focus: cx.focus_handle(),
             init_task: None,
+            describe_task: None,
             edit_sub: None,
             review_sub: None,
             notified_read_only: false,
@@ -137,7 +140,7 @@ impl DataTab {
             let desc = session
                 .describe_table(&object.database, &object.schema, &object.name)
                 .await
-                .ok();
+                .map_err(|e| crate::grid::error_text(&e).to_string());
             crate::perf::since("describe", described);
             let estimate = session
                 .estimate_rows(&object.schema, &object.name)
@@ -165,7 +168,7 @@ impl DataTab {
         session: SessionHandle,
         cols: Vec<saveslot_core::TableColumn>,
         estimate: Option<i64>,
-        desc: Option<saveslot_core::TableDescription>,
+        desc: Result<saveslot_core::TableDescription, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -196,9 +199,15 @@ impl DataTab {
         let mut delegate =
             PagedTableDelegate::new(self.object.clone(), cols, estimate, session, rt, widths);
         delegate.page_size = cx.global::<AppState>().settings.user.data.page_size;
-        if let Some(d) = desc {
-            self.conns.update(cx, |c, cx| c.record_row_identity(&d, cx));
-            delegate.set_description(std::sync::Arc::new(d), read_only_profile);
+        match desc {
+            Ok(d) => {
+                self.conns.update(cx, |c, cx| c.record_row_identity(&d, cx));
+                delegate.set_description(std::sync::Arc::new(d), read_only_profile);
+            }
+            Err(e) => {
+                tracing::warn!(table = %self.object.name, error = %e, "could not describe the table");
+                delegate.set_description_error(e, read_only_profile);
+            }
         }
         let state = cx.new(|cx| TableState::new(delegate, window, cx).cell_selectable(true));
         self._subs
@@ -207,6 +216,51 @@ impl DataTab {
         state.update(cx, |t, cx| t.delegate_mut().ensure_pages(cx));
         self.phase = Phase::Ready(state);
         cx.notify();
+    }
+
+    /// Describe the table again after it failed; editing becomes possible if it now succeeds.
+    pub(crate) fn retry_describe(&mut self, cx: &mut Context<Self>) {
+        let (Some(session), Some(table)) = (self.session.clone(), self.table().cloned()) else {
+            return;
+        };
+        let object = self.object.clone();
+        let read_only_profile = self.conns.read(cx).profile.read_only || session.info().read_only;
+        self.describe_task = Some(cx.spawn(async move |this, cx| {
+            let res = session
+                .describe_table(&object.database, &object.schema, &object.name)
+                .await;
+            this.update(cx, |this, cx| {
+                this.describe_task = None;
+                match res {
+                    Ok(d) => {
+                        this.conns
+                            .update(cx, |c, cx| c.record_row_identity(&d, cx));
+                        table.update(cx, |t, cx| {
+                            t.delegate_mut()
+                                .set_description(std::sync::Arc::new(d), read_only_profile);
+                            cx.notify();
+                        });
+                    }
+                    Err(e) => {
+                        let msg = crate::grid::error_text(&e).to_string();
+                        tracing::warn!(table = %object.name, error = %msg, "could not describe the table");
+                        table.update(cx, |t, cx| {
+                            t.delegate_mut().set_description_error(msg, read_only_profile);
+                            cx.notify();
+                        });
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Empty the filter and show every row again.
+    fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter.update(cx, |s, cx| s.set_value("", window, cx));
+        self.set_filter(String::new(), cx);
     }
 
     /// Export the table with the grid's current columns, filter and sort (not the page window).
@@ -276,6 +330,11 @@ impl DataTab {
     #[cfg(test)]
     pub fn table_for_test(&self) -> Option<Entity<TableState<PagedTableDelegate>>> {
         self.table().cloned()
+    }
+
+    #[cfg(test)]
+    pub fn focus_filter_for_test(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter.update(cx, |s, cx| s.focus(window, cx));
     }
 
     #[cfg(test)]
@@ -598,6 +657,7 @@ impl Render for DataTab {
             .on_action(cx.listener(|this, _: &ApplyChanges, w, cx| this.review(w, cx)))
             .on_action(cx.listener(|this, _: &ToggleBool, w, cx| this.toggle_bool(w, cx)))
             .on_action(cx.listener(|this, _: &CancelCellEdit, w, cx| this.cancel_cell_edit(w, cx)))
+            .on_action(cx.listener(|this, _: &OpenCellEditor, w, cx| this.open_cell_editor(w, cx)))
             .on_action(
                 cx.listener(|this, _: &CommitCellEdit, w, cx| this.commit_cell_edit(None, w, cx)),
             )
@@ -634,13 +694,7 @@ impl Render for DataTab {
 
         let table = match &self.phase {
             Phase::Loading => {
-                return root.child(
-                    h_flex()
-                        .gap_2()
-                        .p_4()
-                        .child(Spinner::new())
-                        .child(Label::new("Opening table…").text_color(muted)),
-                );
+                return root.child(ui::loading(t!("loading-table"), cx));
             }
             Phase::Failed(msg) => {
                 return root.child(
@@ -654,13 +708,17 @@ impl Render for DataTab {
             Phase::Ready(t) => t.clone(),
         };
 
-        let (status, error, has_hidden, show_hidden) = {
+        let (status, error, has_hidden, show_hidden, editing) = {
             let d = table.read(cx).delegate();
             (
                 d.status(),
                 d.error.clone(),
                 d.has_hidden_columns(),
                 d.show_hidden,
+                d.editing_cell().and_then(|(_, c)| {
+                    let m = d.column_meta(c)?;
+                    Some((m.name.clone(), m.type_name.clone()))
+                }),
             )
         };
         let recent = if self.show_recent {
@@ -768,14 +826,16 @@ impl Render for DataTab {
             );
         }
         // Row 2: editing, or the reason the grid is read-only.
-        let (pending, reason, edit_error) = {
+        let (pending, reason, edit_error, describe_failed) = {
             let d = table.read(cx).delegate();
             (
                 d.pending_count(),
                 d.read_only_reason(),
                 d.edit.errors.values().next().cloned(),
+                d.description_failed(),
             )
         };
+        let editable = reason.is_none();
         let mut edit_row = h_flex()
             .h(px(32.))
             .px(ui::space::SM)
@@ -784,15 +844,44 @@ impl Render for DataTab {
             .border_color(border);
         match reason {
             Some(why) => {
+                let text = t!("data-read-only", reason = why);
                 edit_row = edit_row.child(
                     h_flex()
+                        .id("read-only-reason")
+                        .flex_1()
+                        .min_w_0()
                         .gap(ui::space::XS)
                         .px(ui::space::XS)
                         .text_size(ui::text::SM)
-                        .text_color(muted)
-                        .child(Icon::new(IconName::Lock).size_3())
-                        .child(t!("data-read-only", reason = why)),
+                        .text_color(if describe_failed { warning } else { muted })
+                        .child(
+                            Icon::new(if describe_failed {
+                                IconName::TriangleAlert
+                            } else {
+                                IconName::Lock
+                            })
+                            .size_3()
+                            .flex_shrink_0(),
+                        )
+                        // A server message can be long: one line here, all of it on hover.
+                        .child(div().min_w_0().truncate().child(text.clone()))
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(text.clone())
+                                .build(window, cx)
+                        }),
                 );
+                if describe_failed {
+                    edit_row = edit_row.child(
+                        Button::new("retry-describe")
+                            .small()
+                            .ghost()
+                            .icon(IconName::RefreshCw)
+                            .label(t!("data-retry-describe"))
+                            .loading(self.describe_task.is_some())
+                            .disabled(self.describe_task.is_some())
+                            .on_click(cx.listener(|this, _, _, cx| this.retry_describe(cx))),
+                    );
+                }
             }
             None => {
                 edit_row = edit_row
@@ -893,6 +982,14 @@ impl Render for DataTab {
             );
         }
         status_bar = status_bar.child(ui::spacer());
+        // The editor's keys are not visible anywhere else while it is open.
+        if let Some((column, ty)) = editing {
+            status_bar = status_bar.child(
+                div()
+                    .truncate()
+                    .child(t!("data-editing-cell", column = column, type = ty)),
+            );
+        }
         if has_hidden {
             status_bar = status_bar.child(
                 ui::icon_button(
@@ -921,26 +1018,65 @@ impl Render for DataTab {
         );
 
         let empty = table.read(cx).delegate().known_empty();
-        let empty_msg = if self.applied_filter.trim().is_empty() {
-            t!("data-empty-table")
-        } else {
-            t!("data-no-match")
-        };
         let mut body = div().flex_1().relative().child(DataTable::new(&table));
         if empty {
+            let filter = self.applied_filter.trim().to_owned();
+            let state = if filter.is_empty() {
+                let add: Vec<AnyElement> = editable
+                    .then(|| {
+                        Button::new("empty-add-row")
+                            .primary()
+                            .icon(IconName::Plus)
+                            .label(t!("data-add-row"))
+                            .tooltip_with_action(t!("data-add-row"), &InsertRow, None)
+                            .on_click(cx.listener(|this, _, w, cx| this.insert_row(w, cx)))
+                            .into_any_element()
+                    })
+                    .into_iter()
+                    .collect();
+                ui::empty_state(
+                    IconName::Inbox,
+                    t!("data-empty-title"),
+                    if editable {
+                        t!("data-empty-body-editable")
+                    } else {
+                        t!("data-empty-body")
+                    },
+                    add,
+                    cx,
+                )
+            } else {
+                ui::empty_state(
+                    IconName::SearchX,
+                    t!("data-no-match-title"),
+                    t!("data-no-match-body", filter = filter),
+                    vec![
+                        Button::new("empty-clear-filter")
+                            .icon(IconName::FunnelX)
+                            .label(t!("data-clear-filter"))
+                            .on_click(cx.listener(|this, _, w, cx| this.clear_filter(w, cx)))
+                            .into_any_element(),
+                    ],
+                    cx,
+                )
+            };
+            // Below the column headers, which stay visible (and sortable) above it.
             body = body.child(
                 div()
                     .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(ui::caption(empty_msg, cx)),
+                    .top(px(EMPTY_STATE_TOP))
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .child(state),
             );
         }
         root.child(bar).child(body).child(status_bar)
     }
 }
+
+/// Height of the grid's column header row, which the empty state leaves uncovered.
+const EMPTY_STATE_TOP: f32 = 34.;
 
 fn fmt_elapsed(d: Duration) -> String {
     format!("{} ms", d.as_millis())

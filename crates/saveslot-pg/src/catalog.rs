@@ -156,6 +156,7 @@ pub fn crdb_sql(id: QueryId) -> Option<&'static str> {
         QueryId::DescribeRelation => include_str!("queries/crdb/describe_relation.sql"),
         QueryId::DescribeColumns => include_str!("queries/crdb/describe_columns.sql"),
         QueryId::DescribeChildren => include_str!("queries/crdb/describe_children.sql"),
+        QueryId::DescribeIndexes => include_str!("queries/crdb/describe_indexes.sql"),
         QueryId::ModelColumns => include_str!("queries/crdb/model_columns.sql"),
         QueryId::ModelSources => include_str!("queries/crdb/model_sources.sql"),
         QueryId::ModelComments => include_str!("queries/crdb/model_comments.sql"),
@@ -163,7 +164,6 @@ pub fn crdb_sql(id: QueryId) -> Option<&'static str> {
         QueryId::ModelFingerprint => include_str!("queries/crdb/model_fingerprint.sql"),
         QueryId::ModelShared => include_str!("queries/crdb/model_shared.sql"),
         QueryId::DescribeConstraints
-        | QueryId::DescribeIndexes
         | QueryId::ViewDefinition
         | QueryId::ListSchemas
         | QueryId::NamespaceOid
@@ -209,6 +209,28 @@ mod tests {
             c.sql(QueryId::ListRelations),
             pg_sql(QueryId::ListRelations)
         );
+    }
+
+    /// CockroachDB has no storage-size functions (older and managed versions reject them with
+    /// 42883, newer ones return NULL), so no CockroachDB query may call them. Relation sizes on
+    /// CockroachDB come from `SHOW RANGES` instead (`relation_stats`).
+    #[test]
+    fn cockroach_queries_call_no_postgres_size_functions() {
+        let c = Catalog::Cockroach("v26".into());
+        for id in QueryId::ALL {
+            if id == QueryId::ModelRelationStats {
+                continue;
+            }
+            let sql = c.sql(id);
+            for f in [
+                "pg_relation_size",
+                "pg_total_relation_size",
+                "pg_indexes_size",
+                "pg_table_size",
+            ] {
+                assert!(!sql.contains(f), "{id:?} calls {f}");
+            }
+        }
     }
 
     #[test]

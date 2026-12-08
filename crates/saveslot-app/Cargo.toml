@@ -46,7 +46,7 @@ depends = "libc6, libvulkan1, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1,
 assets = [
   ["../../target/release/saveslot", "usr/bin/saveslot", "755"],
   ["../../packaging/linux/saveslot.desktop", "usr/share/applications/saveslot.desktop", "644"],
-  ["../../packaging/icons/saveslot.svg", "usr/share/icons/hicolor/scalable/apps/saveslot.svg", "644"],
+  ["../../packaging/icons/saveslot-pixel-icon.svg", "usr/share/icons/hicolor/scalable/apps/saveslot.svg", "644"],
   ["../../packaging/icons/saveslot-256.png", "usr/share/icons/hicolor/256x256/apps/saveslot.png", "644"],
   ["../../packaging/icons/saveslot-48.png", "usr/share/icons/hicolor/48x48/apps/saveslot.png", "644"],
   ["../../README.md", "usr/share/doc/saveslot/README.md", "644"],

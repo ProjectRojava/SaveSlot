@@ -8,7 +8,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
@@ -20,7 +19,9 @@ use saveslot_core::{
     CoreError, Generated, RelationKind, RelationRef, RowIdentity, TableDescription, format_bytes,
 };
 
+use crate::i18n::t;
 use crate::profile_connections::ProfileConnections;
+use crate::ui;
 
 pub enum StructureEvent {
     /// Open (or focus) a table, e.g. a foreign key target.
@@ -613,18 +614,11 @@ impl StructureTab {
 
 impl Render for StructureTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
         let root = div().id("structure").size_full().overflow_y_scroll();
         match &self.phase {
             Phase::Idle | Phase::Loading => root
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .p_4()
-                        .child(Spinner::new())
-                        .child(Label::new("Reading the table definition…").text_color(muted)),
-                )
+                .child(ui::loading(t!("loading-structure"), cx))
                 .into_any_element(),
             Phase::Failed(e) => root
                 .child(

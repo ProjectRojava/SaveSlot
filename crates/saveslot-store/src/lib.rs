@@ -83,6 +83,11 @@ pub struct AppStateFile {
     /// Profile id -> unix seconds of the last successful connect (list sort order).
     #[serde(default)]
     pub last_used: std::collections::BTreeMap<String, u64>,
+    /// Profile id -> the server seen at the last successful connect, e.g. `CockroachDB v26.4.0`.
+    /// A PostgreSQL profile may reach CockroachDB (detected on connect), so the profile alone
+    /// cannot say which server it is.
+    #[serde(default)]
+    pub last_server: std::collections::BTreeMap<String, String>,
     /// Width of the schema sidebar in logical pixels.
     #[serde(default)]
     pub sidebar_width: Option<f32>,
@@ -294,6 +299,7 @@ mod tests {
             }),
             dark_mode: Some(true),
             last_used: Default::default(),
+            last_server: [("id".to_owned(), "CockroachDB v26.4.0".to_owned())].into(),
             sidebar_width: Some(300.0),
             column_widths: Default::default(),
             recent_filters: Default::default(),

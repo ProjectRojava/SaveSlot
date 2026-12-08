@@ -734,9 +734,12 @@ fn row_icon(kind: &NodeKind, expanded: Option<bool>) -> IconName {
     }
 }
 
+/// The badges shown as words; row-level security is an icon instead (it is on for most tables of
+/// some schemas, and the same words on every row drowned the names).
 fn badge_text(badges: &[Badge]) -> String {
     badges
         .iter()
+        .filter(|b| **b != Badge::RowSecurity)
         .map(|b| b.label())
         .collect::<Vec<_>>()
         .join(" · ")
@@ -830,11 +833,20 @@ fn render_row(
         el = el.child(Label::new(d.clone()).text_color(muted).text_size(px(11.)));
     }
     el = el.child(div().flex_1());
-    if !row.badges.is_empty() {
+    let words = badge_text(&row.badges);
+    if !words.is_empty() {
+        el = el.child(Label::new(words).text_color(muted).text_size(px(11.)));
+    }
+    if row.badges.contains(&Badge::RowSecurity) {
         el = el.child(
-            Label::new(badge_text(&row.badges))
-                .text_color(muted)
-                .text_size(px(11.)),
+            div()
+                .id(gpui_kit::SharedString::from(format!("{}#rls", row.id)))
+                .flex_shrink_0()
+                .child(Icon::new(IconName::ShieldCheck).size_3().text_color(muted))
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(t!("sidebar-rls-tip"))
+                        .build(window, cx)
+                }),
         );
     }
     if row.favorite {

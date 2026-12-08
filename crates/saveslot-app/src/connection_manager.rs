@@ -1,5 +1,7 @@
-//! Connection manager screen: profile list, side-panel form, test/connect with spinner + cancel.
-//! Also hosts the design §6.1 async pattern demo.
+//! Connection manager screen: profile list, the selected profile's details (or the form) beside
+//! it, test/connect with spinner + cancel.
+
+mod details;
 
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -9,14 +11,11 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::ContextMenuExt as _;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{
-    Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use saveslot_core::folders::{self, Row};
@@ -73,6 +72,8 @@ pub struct ConnectionManager {
     /// Filters the list by name, address or folder.
     search: Entity<InputState>,
     _search_sub: Subscription,
+    /// Keeps the row picked with the arrow keys in view.
+    list_scroll: ScrollHandle,
     focus: FocusHandle,
 }
 
@@ -101,6 +102,7 @@ impl ConnectionManager {
             load_notice: loaded.notice,
             search,
             _search_sub: search_sub,
+            list_scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
         };
         this.sort_by_last_used(cx);
@@ -132,6 +134,48 @@ impl ConnectionManager {
 
     pub fn selected_profile(&self) -> Option<&ConnectionProfile> {
         self.selected.and_then(|i| self.profiles.get(i))
+    }
+
+    /// The list's rows as shown: the search results while searching, else the folder tree.
+    fn visible_rows(&self, cx: &gpui_kit::App) -> Vec<Row> {
+        let query = self.search.read(cx).value();
+        if query.trim().is_empty() {
+            folders::rows(&self.profiles, &self.folders, &self.collapsed)
+        } else {
+            folders::search(&self.profiles, &query)
+        }
+    }
+
+    /// Select the connection `delta` rows away among the visible ones (folders are skipped), and
+    /// scroll it into view.
+    pub fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let rows = self.visible_rows(cx);
+        // (row position in the list, profile index)
+        let visible: Vec<(usize, usize)> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(pos, r)| match r {
+                Row::Profile { index, .. } => Some((pos, *index)),
+                Row::Folder { .. } => None,
+            })
+            .collect();
+        let Some(last) = visible.len().checked_sub(1) else {
+            return;
+        };
+        let next = match self
+            .selected
+            .and_then(|s| visible.iter().position(|&(_, i)| i == s))
+        {
+            Some(at) => at.saturating_add_signed(delta).min(last),
+            None if delta < 0 => last,
+            None => 0,
+        };
+        if let Some(&(pos, index)) = visible.get(next) {
+            self.selected = Some(index);
+            self.selected_folder = None;
+            self.list_scroll.scroll_to_item(pos);
+            cx.notify();
+        }
     }
 
     // ---- form ------------------------------------------------------------------------------
@@ -627,8 +671,12 @@ impl ConnectionManager {
                 this.connect_task = None;
                 match res {
                     Ok(session) => {
+                        let info = session.info();
+                        let server =
+                            format!("{} {}", info.engine.display_name(), info.server_version);
                         let st = cx.global_mut::<AppState>();
                         st.touch_last_used(profile.id);
+                        st.remember_server(profile.id, server);
                         st.flush();
                         cx.emit(ManagerEvent::Opened {
                             profile,
@@ -748,7 +796,7 @@ impl Focusable for ConnectionManager {
 }
 
 impl Render for ConnectionManager {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = is_dark(cx);
         let muted = cx.theme().muted_foreground;
         let border = cx.theme().border;
@@ -756,12 +804,8 @@ impl Render for ConnectionManager {
         let hover_bg = cx.theme().list_hover;
 
         let query = self.search.read(cx).value().to_string();
-        let searching = !query.trim().is_empty();
-        let tree = if searching {
-            folders::search(&self.profiles, &query)
-        } else {
-            folders::rows(&self.profiles, &self.folders, &self.collapsed)
-        };
+        let tree = self.visible_rows(cx);
+        let now = details::now_secs();
         let indent = |depth: usize| px(12. + 18. * depth as f32);
         let rows: Vec<AnyElement> = tree
             .into_iter()
@@ -810,7 +854,6 @@ impl Render for ConnectionManager {
                         )
                         .child(Label::new(folders::leaf(&path).to_owned()))
                         .child(ui::caption(count.to_string(), cx))
-                        .child(ui::spacer())
                         .children(env_badge(own, dark))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.toggle_folder(&click_path, cx)
@@ -839,15 +882,30 @@ impl Render for ConnectionManager {
                     let is_sel = self.selected == Some(i);
                     // The environment colour runs down the row's leading edge, like a tab marker.
                     let stripe = div()
+                        .flex_shrink_0()
                         .w(px(3.))
                         .h(px(28.))
                         .rounded(ui::RADIUS)
                         .bg(env_color(shown, dark).unwrap_or(cx.theme().transparent));
+                    let used = details::age(now, cx.global::<AppState>().last_used(p.id));
+                    // Name, environment and read-only together on the first line, the address
+                    // under it; both cut with an ellipsis rather than pushing the time away.
+                    let title = h_flex()
+                        .min_w_0()
+                        .gap(ui::space::SM)
+                        .child(div().min_w_0().truncate().child(p.name.clone()))
+                        .children(env_badge(shown, dark))
+                        .children(p.read_only.then(|| {
+                            Icon::new(IconName::Lock)
+                                .size_3()
+                                .flex_shrink_0()
+                                .text_color(muted)
+                        }));
                     h_flex()
                         .id(("conn", i))
                         .gap(ui::space::MD)
                         .pl(indent(depth))
-                        .pr(ui::space::MD)
+                        .pr(ui::space::LG)
                         .h(px(48.))
                         .cursor_pointer()
                         .hover(|s| s.bg(hover_bg))
@@ -855,25 +913,26 @@ impl Render for ConnectionManager {
                         .child(stripe)
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .text_color(muted)
                                 .child(Icon::new(engine_icon(p)).size_5()),
                         )
                         .child(
-                            v_flex()
-                                .min_w_0()
-                                .child(Label::new(p.name.clone()))
-                                .child(ui::caption(p.summary(), cx)),
+                            v_flex().flex_1().min_w_0().child(title).child(
+                                div()
+                                    .truncate()
+                                    .text_size(ui::text::SM)
+                                    .text_color(muted)
+                                    .child(p.summary()),
+                            ),
                         )
-                        .child(ui::spacer())
-                        .children(p.read_only.then(|| {
-                            h_flex()
-                                .gap(ui::space::XS)
-                                .child(Icon::new(IconName::Lock).size_3())
-                                .child(t!("connections-read-only"))
-                                .text_size(ui::text::XS)
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(ui::text::SM)
                                 .text_color(muted)
-                        }))
-                        .children(env_badge(shown, dark))
+                                .child(details::age_text(used)),
+                        )
                         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                             this.selected = Some(i);
                             this.selected_folder = None;
@@ -904,8 +963,8 @@ impl Render for ConnectionManager {
 
         let empty_list = rows.is_empty();
         let list: AnyElement = if self.profiles.is_empty() && self.folders.is_empty() {
-            ui::empty_state(
-                IconName::DatabaseZap,
+            ui::empty_state_with_art(
+                ui::logo(px(216.), cx),
                 t!("connections-empty-title"),
                 t!("connections-empty-body"),
                 vec![
@@ -939,6 +998,7 @@ impl Render for ConnectionManager {
             v_flex()
                 .flex_1()
                 .id("conn-list")
+                .track_scroll(&self.list_scroll)
                 .overflow_y_scroll()
                 .py(ui::space::XS)
                 .children(rows)
@@ -954,7 +1014,7 @@ impl Render for ConnectionManager {
                     .text_size(ui::text::LG)
                     .font_semibold(),
             )
-            .child(ui::caption(self.profiles.len().to_string(), cx))
+            .children(ui::count(self.profiles.len(), cx))
             .child(
                 div().w(px(260.)).ml(ui::space::MD).child(
                     Input::new(&self.search)
@@ -972,26 +1032,17 @@ impl Render for ConnectionManager {
                 .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx))),
             )
             .child(
-                Button::new("connect")
-                    .small()
-                    .outline()
-                    .icon(IconName::Play)
-                    .label(t!("connections-connect"))
-                    .tooltip_with_action(t!("connections-connect-tip"), &Connect, None)
-                    .disabled(self.selected.is_none() || self.connecting.is_some())
-                    .on_click(cx.listener(|this, _, window, cx| this.connect_selected(window, cx))),
-            )
-            .child(
+                // Connect, in the details panel, is this screen's primary action (ADR-032).
                 Button::new("new")
                     .small()
-                    .primary()
+                    .outline()
                     .icon(IconName::Plus)
                     .label(t!("connections-new"))
                     .tooltip_with_action(t!("connections-new"), &NewConnection, None)
                     .on_click(cx.listener(|this, _, window, cx| this.new_connection(window, cx))),
             );
 
-        let mut body = v_flex().flex_1().size_full().min_w_0();
+        let mut body = v_flex().size_full().min_w_0().child(toolbar);
         if let Some(n) = &self.load_notice {
             body = body.child(
                 banner(IconName::TriangleAlert, cx.theme().danger, cx)
@@ -1000,8 +1051,8 @@ impl Render for ConnectionManager {
         }
         if let Some(name) = &self.connecting {
             body = body.child(
-                banner(IconName::Plug, cx.theme().info, cx)
-                    .child(Spinner::new().small())
+                strip(cx.theme().info, cx)
+                    .child(ui::busy_logo(px(24.), cx))
                     .child(Label::new(t!(
                         "connections-connecting",
                         name = name.clone()
@@ -1051,7 +1102,29 @@ impl Render for ConnectionManager {
                     ),
             );
         }
-        body = body.child(list);
+        // Beside the list: the form while it is open, else the selected connection's details.
+        let side: Option<AnyElement> = match (&self.form, self.selected_profile()) {
+            (Some(f), _) => Some(
+                div()
+                    .flex_shrink_0()
+                    .w(px(details::PANEL_WIDTH))
+                    .h_full()
+                    .border_l_1()
+                    .border_color(border)
+                    .child(f.clone())
+                    .into_any_element(),
+            ),
+            (None, Some(p)) if !empty_list => Some(self.render_details(p, window, cx)),
+            _ => None,
+        };
+        body = body.child(
+            h_flex()
+                .flex_1()
+                .min_h_0()
+                .items_start()
+                .child(v_flex().flex_1().min_w_0().h_full().child(list))
+                .children(side),
+        );
 
         h_flex()
             .id("connection-manager")
@@ -1101,15 +1174,17 @@ impl Render for ConnectionManager {
                     f.update(cx, |f, cx| f.test(cx));
                 }
             }))
-            .child(v_flex().flex_1().size_full().child(toolbar).child(body))
-            .children(self.form.as_ref().map(|f| {
-                div()
-                    .w(px(420.))
-                    .h_full()
-                    .border_l_1()
-                    .border_color(border)
-                    .child(f.clone())
+            .on_action(cx.listener(|this, _: &SelectPreviousConnection, _, cx| {
+                if this.form.is_none() {
+                    this.move_selection(-1, cx);
+                }
             }))
+            .on_action(cx.listener(|this, _: &SelectNextConnection, _, cx| {
+                if this.form.is_none() {
+                    this.move_selection(1, cx);
+                }
+            }))
+            .child(body)
     }
 }
 
@@ -1127,8 +1202,8 @@ fn engine_icon(p: &ConnectionProfile) -> IconName {
     }
 }
 
-/// A full-width message strip above the list (connecting, failure, load notice).
-fn banner(icon: IconName, color: gpui_kit::Hsla, cx: &gpui_kit::App) -> gpui_kit::Div {
+/// A full-width message strip above the list, tinted with `color`, without a leading mark.
+fn strip(color: gpui_kit::Hsla, cx: &gpui_kit::App) -> gpui_kit::Div {
     h_flex()
         .gap(ui::space::SM)
         .px(ui::space::LG)
@@ -1136,7 +1211,11 @@ fn banner(icon: IconName, color: gpui_kit::Hsla, cx: &gpui_kit::App) -> gpui_kit
         .border_b_1()
         .border_color(cx.theme().border)
         .bg(color.opacity(0.08))
-        .child(Icon::new(icon).text_color(color))
+}
+
+/// A [`strip`] that starts with an icon (failure, load notice).
+fn banner(icon: IconName, color: gpui_kit::Hsla, cx: &gpui_kit::App) -> gpui_kit::Div {
+    strip(color, cx).child(Icon::new(icon).text_color(color))
 }
 
 trait SelectedBg: gpui_kit::Styled + Sized {

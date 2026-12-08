@@ -12,7 +12,7 @@ SaveSlot connects to **PostgreSQL** and **CockroachDB** (stub: expanded before t
 3. **Save** stores the profile in `connections.toml` (no secrets) and the password in your system keychain.
    Without a keychain (some Linux setups) the form says *passwords will not be saved*; you are asked at connect time instead.
 
-Double-click a row (or press Enter) to connect. Right-click for Edit, Duplicate and Delete. Esc cancels a connect in progress.
+Double-click a row (or press Enter, or **Connect** in the panel beside the list) to connect. The panel also shows the connection's settings, the server it reached last time and when; see [Interface](interface.md#connections). Right-click for Edit, Duplicate and Delete. While SaveSlot connects, a bar above the list shows *Connecting to…* with the logo's cursor blinking; **Cancel** or Esc stops the attempt.
 
 ## Folders
 
@@ -49,7 +49,7 @@ or `BEGIN READ WRITE`. Use a database role without write privileges when that ma
 |---|---|
 | Profiles | `connections.toml` in the config directory (`SAVESLOT_CONFIG_DIR` overrides), previous version kept as `.bak` |
 | Passwords | System keychain, service `dev.saveslot.SaveSlot`, account = profile id |
-| Last used / window state | `state.json` |
+| Last used, last server seen, window state | `state.json` |
 | Logs and crash reports | data directory (`logs/`, `crashes/`) |
 
 A corrupt `connections.toml` is renamed `connections.toml.corrupt-<timestamp>` and SaveSlot starts with an empty list.

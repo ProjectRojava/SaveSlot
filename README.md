@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="packaging/icons/saveslot-pixel-logo-dark.svg">
+    <img src="packaging/icons/saveslot-pixel-logo.svg" alt="SaveSlot" width="270">
+  </picture>
+</p>
+
 # SaveSlot
 
 A fast, native database client for **PostgreSQL**, **CockroachDB** and **SQLite**, built with Rust, [GPUI](https://www.gpui.rs) and GPUI Kit.

@@ -9,6 +9,14 @@ Phase 11 ("SQL language engine I"), in progress. Groundwork for completion, diag
 ### Changed
 - **A cleaner, more consistent interface.** While connected, the title bar now holds the connection (with its environment colour), the database picker and icon buttons for search, new console, shortcuts, light/dark mode, settings and disconnect, so the second header row is gone. Toolbars use icon buttons with tooltips that show the shortcut. The query toolbar is grouped: transaction mode and isolation are in one *Transaction* menu, the row limit, *Stop on error* and hints are in *Run options*, and Commit / Roll back / savepoints appear only while a transaction is open. Result tabs, Output / Problems / Structure and a table's Data / Structure / DDL / Info are underlined tabs with counts. Empty screens (no connections, nothing open, no search match) say what to do next. Controls have small rounded corners, and the interface text is 14 px by default (raise *Interface scale* in Settings for larger text). The connection list has a search box and environment badges. See `docs/user/interface.md`.
 
+- **The connection screen shows the selected connection beside the list:** its address, database, user, how it signs in, TLS mode, route and folder, which server it reached last time (for example *CockroachDB v25.4.1*, so a PostgreSQL profile that points at CockroachDB says so) and when you last connected, with **Connect**, **Edit**, **Duplicate** and **Delete** and their shortcuts. The form opens in the same place. Rows show the environment and read-only marks next to the name and how long ago you last connected, and Up / Down move through the list. **Connect** moved from the toolbar into this panel.
+
+- **A cleaner cell editor.** Editing a cell no longer draws a second, clipped box inside the cell: the text stays where it was, in the same size. A NULL shows as a placeholder, an expand button (or Shift+Enter) carries the edit into the full editor, and the status bar shows the column, its type and the editor's keys. Clicking elsewhere commits; switching apps does not.
+
+- **Clearer empty tables and filters in the data tab.** An empty table says *No rows yet* and offers **Add a row** when it can be edited; a filter that matches nothing names the filter and offers **Clear filter**. In the explorer, row-level security is a shield icon with a tooltip instead of an *RLS on* label on every row.
+
+- **New pixel-art icon and logo.** The app icon (taskbar, launcher, installer, `.deb`) is a stack of save slots; the logo shows on the welcome screen and in *About*, in a light and a dark variant that follow the theme. While SaveSlot works, the logo's cursor blinks instead of a spinner: in the *Connecting to…* bar, while a table opens or its structure, source, sizes or the server's jobs are read, and in the query toolbar while statements run. The small spinners in the explorer tree and under the grid stay. On Linux the window now identifies itself as `saveslot`, so the taskbar picks up the installed icon. See `packaging/icons/README.md`.
+
 ### Removed
 - The *Async demo* button on the connection screen (a leftover developer check).
 
@@ -35,6 +43,11 @@ Phase 11 ("SQL language engine I"), in progress. Groundwork for completion, diag
 - **Parser:** CockroachDB's `:::` type annotation (`1:::INT`, `ARRAY[]:::INT4[]`) now parses and formats instead of being reported as a syntax error.
 
 ### Fixed
+- **CockroachDB tables could be read-only for no reason.** Describing a table called `pg_relation_size()`, which some CockroachDB clusters (for example on CockroachDB Cloud) do not have, so every table there showed as read-only. SaveSlot no longer asks CockroachDB for index sizes, which it never reported anyway.
+- Opening the cell editor on a NULL and pressing Enter without typing no longer turns the NULL into an empty string; an untouched edit is no change.
+- A cell editor left open no longer disappears without a trace when you double-click another cell or click elsewhere: what you typed is kept as a pending change.
+- A table SaveSlot could not describe no longer claims its definition is "still loading" forever: the read-only line now gives the server's error and a **Retry** button.
+- The icon of an empty table no longer overlaps the column headers and its message.
 - Pressing Enter after pasting a connection URL into the connection form applies the URL instead of also connecting the profile selected in the list.
 
 ### Changed

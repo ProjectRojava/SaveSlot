@@ -27,6 +27,8 @@ Session-level settings (time zone, read-only mode) and the connections SaveSlot 
 
 The banner gives the reason: no primary key or NOT NULL unique key, a view, or a read-only profile. Add a key to the table or edit through SQL.
 
+If it says SaveSlot *could not read the table definition*, the server refused or failed the catalog queries that find the table's key; the server's message and SQLSTATE follow (a missing privilege on the catalog is the usual cause). The rows still show. Fix the cause, then click **Retry** on the banner.
+
 ## A change did not apply: "changed by someone else"
 
 Another session changed that row after you loaded it. Nothing was written. Refresh, then redo the edit.

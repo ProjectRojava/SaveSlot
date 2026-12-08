@@ -23,11 +23,16 @@ pub struct Editing {
     pub row: usize,
     pub col: usize,
     pub input: Entity<InputState>,
+    /// The text that means "no change": the value the editor opened with. `None` when typing
+    /// replaced it. A NULL cell opens empty, so committing it untouched must not store `''`.
+    unchanged: Option<String>,
 }
 
 #[derive(Default)]
 pub struct EditBuffer {
     pub desc: Option<Arc<TableDescription>>,
+    /// Why there is no description: the server refused or failed to describe the table.
+    pub desc_error: Option<String>,
     pub read_only_profile: bool,
     pub changes: ChangeSet,
     /// Failures from the last apply, shown on the change they belong to.
@@ -62,7 +67,20 @@ fn grid_cell(v: Option<&str>, class: TypeClass) -> GridCell {
 impl PagedTableDelegate {
     pub fn set_description(&mut self, d: Arc<TableDescription>, read_only_profile: bool) {
         self.edit.desc = Some(d);
+        self.edit.desc_error = None;
         self.edit.read_only_profile = read_only_profile;
+    }
+
+    /// The table could not be described: the grid stays read-only and says why.
+    pub fn set_description_error(&mut self, message: String, read_only_profile: bool) {
+        self.edit.desc = None;
+        self.edit.desc_error = Some(message);
+        self.edit.read_only_profile = read_only_profile;
+    }
+
+    /// True when describing the table failed (as opposed to never having been tried).
+    pub fn description_failed(&self) -> bool {
+        self.edit.desc.is_none() && self.edit.desc_error.is_some()
     }
 
     pub fn description(&self) -> Option<&Arc<TableDescription>> {
@@ -75,7 +93,10 @@ impl PagedTableDelegate {
             return Some("this connection is read-only".into());
         }
         match &self.edit.desc {
-            None => Some("the table definition is still loading".into()),
+            None => Some(match &self.edit.desc_error {
+                Some(e) => format!("could not read the table definition ({e})"),
+                None => "the table definition is still loading".into(),
+            }),
             Some(d) => match &d.row_identity {
                 RowIdentity::None { reason } => Some(reason.clone()),
                 _ => None,
@@ -435,13 +456,40 @@ impl PagedTableDelegate {
         if self.loaded_row_missing(row) {
             return Err("This row is not loaded yet.".into());
         }
-        let text =
-            initial.unwrap_or_else(|| self.effective_value(row, col).flatten().unwrap_or_default());
-        let input = cx.new(|cx| InputState::new(window, cx));
+        let current = self.effective_value(row, col).flatten();
+        let null = initial.is_none() && current.is_none();
+        let (text, unchanged) = match initial {
+            Some(typed) => (typed, None),
+            None => {
+                let t = current.unwrap_or_default();
+                (t.clone(), Some(t))
+            }
+        };
+        let placeholder = null.then(|| crate::grid::cell::null_text(cx, &"NULL".into()));
+        let input = cx.new(|cx| {
+            let s = InputState::new(window, cx);
+            match placeholder {
+                Some(p) => s.placeholder(p),
+                None => s,
+            }
+        });
         input.update(cx, |s, cx| s.set_value(text, window, cx));
         input.update(cx, |s, cx| s.focus(window, cx));
-        self.edit.editing = Some(Editing { row, col, input });
+        self.edit.editing = Some(Editing {
+            row,
+            col,
+            input,
+            unchanged,
+        });
         Ok(())
+    }
+
+    /// End the in-cell edit without storing it, returning the cell and the text typed so far (to
+    /// carry on in the full editor).
+    pub fn take_edit(&mut self, cx: &gpui_kit::App) -> Option<(usize, usize, String)> {
+        let e = self.edit.editing.take()?;
+        let text = e.input.read(cx).value().to_string();
+        Some((e.row, e.col, text))
     }
 
     fn loaded_row_missing(&self, row: usize) -> bool {
@@ -480,7 +528,9 @@ impl PagedTableDelegate {
             return Ok(None);
         };
         let text = e.input.read(cx).value().to_string();
-        self.set_input(e.row, e.col, CellInput::Value(text))?;
+        if e.unchanged.as_deref() != Some(text.as_str()) {
+            self.set_input(e.row, e.col, CellInput::Value(text))?;
+        }
         Ok(Some((e.row, e.col)))
     }
 }

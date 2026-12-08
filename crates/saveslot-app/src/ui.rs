@@ -6,14 +6,18 @@
 //! Sizes are in rems where text is involved, so the interface scale setting (which sets the rem
 //! size) applies to them; hairlines and fixed chrome heights are pixels.
 
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
+
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Action, AnyElement, App, Div, ElementId, Hsla, InteractiveElement as _, ParentElement as _,
-    Pixels, SharedString, Stateful, Styled as _, Window, div, px, rems,
+    Action, Animation, AnimationExt as _, AnyElement, App, Div, ElementId, Hsla, Image,
+    ImageFormat, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
+    Stateful, Styled as _, Window, div, img, px, rems,
 };
 
 /// Spacing scale (4 px grid). Use these instead of ad-hoc paddings and gaps.
@@ -145,10 +149,127 @@ pub fn count(n: usize, cx: &App) -> Option<Div> {
     })
 }
 
+/// A PNG from `assets/`, decoded once: GPUI caches the decoded image by the id the `Image` gets
+/// from its bytes.
+macro_rules! embedded_png {
+    ($name:ident, $file:literal) => {
+        static $name: LazyLock<Arc<Image>> = LazyLock::new(|| {
+            Arc::new(Image::from_bytes(
+                ImageFormat::Png,
+                include_bytes!(concat!("../assets/", $file)).to_vec(),
+            ))
+        });
+    };
+}
+
+// Rendered from `packaging/icons/saveslot-pixel-*.svg` by `scripts/make-icons.sh`, at twice the
+// size they are shown at so they stay sharp on high-density screens. The SVGs are not drawn
+// directly: GPUI rasterises an SVG at its own tiny size and scales that up, which blurs pixel art.
+embedded_png!(LOGO, "logo.png");
+embedded_png!(LOGO_DARK, "logo-dark.png");
+embedded_png!(BUSY_LIGHT, "busy-light.png");
+embedded_png!(BUSY_IDLE_LIGHT, "busy-idle-light.png");
+embedded_png!(BUSY_LIGHT_LARGE, "busy-light-large.png");
+embedded_png!(BUSY_IDLE_LIGHT_LARGE, "busy-idle-light-large.png");
+embedded_png!(BUSY_DARK, "busy-dark.png");
+embedded_png!(BUSY_IDLE_DARK, "busy-idle-dark.png");
+embedded_png!(BUSY_DARK_LARGE, "busy-dark-large.png");
+embedded_png!(BUSY_IDLE_DARK_LARGE, "busy-idle-dark-large.png");
+
+/// The SaveSlot logo (mark and name) `width` wide, in the variant that reads on the current theme:
+/// the light one uses dark ink, the dark one cream.
+pub fn logo(width: Pixels, cx: &App) -> impl IntoElement + use<> {
+    let image = if crate::theme::is_dark(cx) {
+        &LOGO_DARK
+    } else {
+        &LOGO
+    };
+    // The art is 54 x 20 pixels.
+    img(Arc::clone(image)).w(width).h(width * (20. / 54.))
+}
+
+/// The logo with a blinking cursor, `size` square: the sign that SaveSlot is waiting for a server.
+/// It blinks once a second, on for the first half and off for the second, like the animated SVGs it
+/// is rendered from, in the variant that reads on the current theme (dark ink on light, cream ink on
+/// dark). Use 24 px (toolbars, bars) or 48 px (a whole view loading): those are the sizes the frames
+/// are drawn for, and the only ones that stay sharp.
+pub fn busy_logo(size: Pixels, cx: &App) -> Div {
+    let large = size > px(36.);
+    let (idle, busy) = match (crate::theme::is_dark(cx), large) {
+        (false, false) => (&BUSY_IDLE_LIGHT, &BUSY_LIGHT),
+        (false, true) => (&BUSY_IDLE_LIGHT_LARGE, &BUSY_LIGHT_LARGE),
+        (true, false) => (&BUSY_IDLE_DARK, &BUSY_DARK),
+        (true, true) => (&BUSY_IDLE_DARK_LARGE, &BUSY_DARK_LARGE),
+    };
+    div()
+        .relative()
+        .flex_shrink_0()
+        .size(size)
+        // The logo without its cursor is always there; the frame with the cursor is shown over it.
+        .child(img(Arc::clone(idle)).size_full())
+        .child(
+            img(Arc::clone(busy))
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .with_animation(
+                    "busy-logo-blink",
+                    Animation::new(Duration::from_secs(1)).repeat(),
+                    |frame, phase| frame.opacity(if phase < 0.5 { 1. } else { 0. }),
+                ),
+        )
+}
+
+/// A view that is still loading: the blinking logo with what is being read, centred in the area.
+pub fn loading(label: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            v_flex()
+                .items_center()
+                .gap(space::SM)
+                .child(busy_logo(px(48.), cx))
+                .child(caption(label, cx)),
+        )
+}
+
+/// [`loading`] for a part of a view that sits among other content (a block of figures being read).
+pub fn loading_inline(label: impl Into<SharedString>, cx: &App) -> Div {
+    h_flex()
+        .gap(space::SM)
+        .child(busy_logo(px(24.), cx))
+        .child(caption(label, cx))
+}
+
 /// A centred empty state: icon, headline, one line of guidance, then actions (usually one primary
 /// button and keyboard hints).
 pub fn empty_state(
     icon: impl Into<Icon>,
+    title: impl Into<SharedString>,
+    body: impl Into<SharedString>,
+    actions: Vec<AnyElement>,
+    cx: &App,
+) -> Div {
+    let icon = icon.into().size(px(40.));
+    empty_state_with_art(
+        div()
+            .text_color(cx.theme().muted_foreground.opacity(0.7))
+            .child(icon),
+        title,
+        body,
+        actions,
+        cx,
+    )
+}
+
+/// [`empty_state`] with any element in place of the icon, for the welcome screens that show the
+/// logo.
+pub fn empty_state_with_art(
+    art: impl IntoElement,
     title: impl Into<SharedString>,
     body: impl Into<SharedString>,
     actions: Vec<AnyElement>,
@@ -166,12 +287,7 @@ pub fn empty_state(
                 .items_center()
                 .gap(space::SM)
                 .p(space::XL)
-                .child(
-                    div()
-                        .mb(space::XS)
-                        .text_color(muted.opacity(0.7))
-                        .child(icon.into().size(px(40.))),
-                )
+                .child(div().mb(space::XS).child(art))
                 .child(
                     Label::new(title)
                         .text_size(text::XL)
@@ -202,7 +318,19 @@ pub fn shortcut_hint(
     window: &Window,
     cx: &App,
 ) -> Div {
-    let keys = gpui_kit::component::kbd::Kbd::binding_for_action(action, None, window);
+    shortcut_hint_in(label, action, None, window, cx)
+}
+
+/// [`shortcut_hint`] for a binding of the key context `context` (a `CTX_*` constant). The keys are
+/// then found from the very first frame, before focus has been resolved.
+pub fn shortcut_hint_in(
+    label: impl Into<SharedString>,
+    action: &dyn Action,
+    context: Option<&str>,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let keys = gpui_kit::component::kbd::Kbd::binding_for_action(action, context, window);
     h_flex()
         .gap(space::SM)
         .text_size(text::SM)

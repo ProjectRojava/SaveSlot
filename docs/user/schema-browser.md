@@ -16,6 +16,7 @@ SaveSlot reads a database's structure once and keeps a copy on disk. When you re
 - **Read at level:** a schema's context menu sets how much SaveSlot reads of it: names only, structure, or structure and sources. Large schemas default to names only. A lower level does not discard what is already stored.
 - **Favorites:** *Add to or remove from favorites* pins an object to a Favorites group at the top of its database. Favorites are remembered per connection.
 - **Badges:** a lock on a table means rows cannot be edited (no primary key or non-null unique constraint, or it is a view). See [Editing data](editing-data.md).
+- **Row-level security:** a shield marks tables with row-level security turned on. Queries, and the data tab, see only the rows its policies allow, and a policy can refuse an edit.
 - **Show all databases:** by default only the database you are in is listed (PostgreSQL and CockroachDB). The database button beside the filter lists every database of the server; opening one starts its own session. The choice is remembered per connection.
 - **View options** (buttons beside the filter): show system objects (system schemas, system databases and objects that belong to extensions), show empty groups, and sort by kind instead of by name.
 - **System databases** sit in a collapsed *System* folder once all databases are shown.

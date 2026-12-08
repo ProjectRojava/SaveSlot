@@ -221,6 +221,38 @@ fn folders_group_connections_and_survive_a_restart(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn arrow_keys_move_through_the_visible_connections_and_skip_folders(cx: &mut TestAppContext) {
+    setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    let selected_name = |cx: &mut TestAppContext| {
+        conns.read_with(cx, |m, _| m.selected_profile().map(|p| p.name.clone()))
+    };
+    conns.update(cx, |m, cx| {
+        for (name, folder) in [("a", None), ("b", Some("F")), ("c", None)] {
+            let mut p = ConnectionProfile::new(name);
+            p.folder = folder.map(str::to_owned);
+            m.save_profile(p, None, false, cx);
+        }
+    });
+    // New profiles go first and root profiles come before folders: c, a, F, b.
+    assert_eq!(selected_name(cx).as_deref(), Some("c"));
+
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        cx.dispatch_action(window, crate::actions::SelectNextConnection);
+        seen.push(selected_name(cx).unwrap_or_default());
+    }
+    assert_eq!(
+        seen,
+        ["a", "b", "b"],
+        "the folder row is skipped, the end holds"
+    );
+    cx.dispatch_action(window, crate::actions::SelectPreviousConnection);
+    assert_eq!(selected_name(cx).as_deref(), Some("a"));
+}
+
+#[gpui_kit::test]
 fn saved_profiles_persist_and_the_file_has_no_secrets(cx: &mut TestAppContext) {
     let store = setup(cx);
     let (_window, view) = open(cx);
@@ -281,6 +313,17 @@ fn connect_opens_the_workspace_then_survives_loss_and_reconnects(cx: &mut TestAp
     assert_eq!(
         pc.read_with(cx, |c, _| c.session.info().engine),
         EngineKind::Postgres
+    );
+    // The list shows which server the profile reached, not only its driver.
+    let seen = cx.update(|cx| {
+        cx.global::<AppState>()
+            .last_server(profile.id)
+            .map(str::to_owned)
+    });
+    assert!(
+        seen.as_deref()
+            .is_some_and(|s| s.starts_with("PostgreSQL ")),
+        "{seen:?}"
     );
 
     // Kill our backend from the outside: the banner state must flip within seconds.

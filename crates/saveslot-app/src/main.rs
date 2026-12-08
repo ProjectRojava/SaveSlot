@@ -156,6 +156,9 @@ fn main() {
                 title: Some(APP_NAME.into()),
                 ..TitleBar::title_bar_options()
             }),
+            // Linux matches the window to `saveslot.desktop` (`StartupWMClass`, and with it the
+            // icon) by this name; without it the taskbar shows a generic icon.
+            app_id: Some("saveslot".into()),
             ..TitleBar::window_options()
         };
         let window = gpui_kit::open_window(options, cx, move |window, cx| {
