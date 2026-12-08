@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
+use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
@@ -102,10 +103,7 @@ struct ResultRow {
 fn offered(a: &ActionEntry) -> bool {
     !a.action.starts_with("Palette")
         && !a.where_.contains("developer")
-        && !matches!(
-            a.action,
-            "ShowTestNotification" | "ForcePanic" | "RunAsyncDemo"
-        )
+        && !matches!(a.action, "ShowTestNotification" | "ForcePanic")
 }
 
 pub struct SearchPalette {
@@ -404,11 +402,7 @@ impl Render for SearchPalette {
             let b = Button::new(SharedString::from(format!("palette-{}", t.label())))
                 .small()
                 .label(t.label());
-            let b = if t == self.tab {
-                b.primary()
-            } else {
-                b.ghost()
-            };
+            let b = b.ghost().selected(t == self.tab);
             b.on_click(cx.listener(move |this, _, window, cx| this.set_tab(t, window, cx)))
         });
         let mut list = v_flex()

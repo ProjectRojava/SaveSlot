@@ -57,3 +57,120 @@ settings-cat-data = Data
 settings-cat-connections = Connections
 settings-cat-history = History
 settings-cat-advanced = Advanced
+
+connections-title = Connections
+connections-search = Search connections
+connections-new = New connection
+connections-new-folder = New folder
+connections-connect = Connect
+connections-connect-tip = Connect to the selected connection
+connections-connecting = Connecting to { $name }…
+connections-cancel = Cancel
+connections-details = Details
+connections-hide-details = Hide details
+connections-read-only = Read-only
+connections-empty-title = No connections yet
+connections-empty-body = Add a PostgreSQL, CockroachDB or SQLite connection. You can paste a postgresql:// URL into the form.
+connections-no-match-title = No matching connections
+connections-no-match-body = Nothing is called or points at “{ $query }”.
+connections-new-subfolder = New subfolder…
+connections-rename-folder = Rename or move…
+connections-folder-colour = Change colour
+connections-delete-folder = Delete folder
+connections-edit = Edit…
+connections-duplicate = Duplicate
+connections-move = Move to folder…
+connections-delete = Delete…
+
+app-shortcuts = Keyboard shortcuts
+app-settings = Settings
+app-light-mode = Switch to light mode
+app-dark-mode = Switch to dark mode
+workspace-read-only = Read-only
+workspace-search-everywhere = Search everywhere
+workspace-go-to-object = Go to table or view
+workspace-new-query = New query console
+workspace-disconnect = Disconnect
+workspace-close-tab = Close tab
+workspace-tab-modified = Unsaved changes or an open transaction
+workspace-empty-title = Nothing open yet
+workspace-empty-body = Open a table or view from the explorer on the left, or start a query console.
+workspace-connection-lost = Connection lost
+
+query-run = Run
+query-run-tip = Run the statement at the caret (or the selection)
+query-run-all = Run the whole script
+query-cancel = Cancel the running statement
+query-schema = Schema
+query-transaction-tip = Transaction mode and isolation level
+query-transaction-mode = Transaction mode
+query-isolation = Isolation level (next transaction)
+query-commit = Commit
+query-rollback = Roll back
+query-savepoint = Create a savepoint
+query-rollback-to = Roll back to a savepoint
+query-tx-open = { $count ->
+    [one] Transaction open { $time } · 1 statement
+   *[other] Transaction open { $time } · { $count } statements
+}
+query-cancelling = Cancelling…
+query-progress = Statement { $current } of { $total } · { $seconds } s
+query-options = Run options
+query-max-rows = Rows to fetch
+query-stop-on-error = Stop on error
+query-hints = Show hints under the editor
+query-format = Format SQL
+query-history = Query history
+query-output = Output
+query-problems = Problems
+query-structure = Structure
+query-pin = Pin this result (keep it on the next run)
+query-unpin = Unpin this result
+query-rename = Rename this result
+query-close-others = Close the other results
+query-close-result = Close this result
+query-clear-output = Clear the output
+query-rows = { $count ->
+    [one] 1 row
+   *[other] { $shown } rows
+}
+query-millis = { $ms } ms
+query-truncated = More rows exist: raise the row limit in Run options and run again
+query-copy-csv = Copy as CSV
+query-copy-json = Copy as JSON
+query-export = Export…
+query-no-rows = The statement returned no rows.
+
+table-data = Data
+table-structure = Structure
+table-ddl = DDL
+table-info = Info
+
+data-recent-filters = Recent filters
+data-apply-filter = Apply
+data-refresh = Reload rows
+data-export = Export…
+data-read-only = Read-only: { $reason }
+data-add-row = Add a row
+data-delete-row = Delete the selected rows
+data-pending = { $count ->
+    [one] 1 pending change
+   *[other] { $count } pending changes
+}
+data-discard = Discard
+data-review-apply = Review & apply
+data-apply-failed = Last apply failed: { $message }
+data-showing = showing { $range }
+data-cancel-load = Cancel
+data-hide-hidden = Hide hidden columns
+data-show-hidden = Show hidden columns
+data-count-exact = Count rows exactly
+data-empty-table = This table has no rows yet.
+data-no-match = No rows match the filter.
+explorer-refresh = Reload the explorer
+query-no-problems = No problems found in this script.
+query-no-statements = The script has no statements yet.
+query-problem-error = Error
+query-problem-warning = Warning
+query-problem-at = { $kind } · line { $line }, column { $column }
+query-hint-column = Value for column { $name }

@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
@@ -152,7 +153,7 @@ fn choice(
     set: impl Fn(&mut ExportDialog) + 'static,
 ) -> Button {
     let b = Button::new(id).small().label(label);
-    let b = if on { b.primary() } else { b.ghost() };
+    let b = b.ghost().selected(on);
     b.on_click(cx.listener(move |this, _, _, cx| {
         set(this);
         cx.notify();
@@ -190,7 +191,7 @@ impl Render for ExportDialog {
                     ExportFormat::Ndjson => "fmt-ndjson",
                 };
                 let b = Button::new(id).small().label(f.label());
-                let b = if f == fmt { b.primary() } else { b.ghost() };
+                let b = b.ghost().selected(f == fmt);
                 b.on_click(cx.listener(move |this, _, window, cx| this.set_format(f, window, cx)))
             }));
 
@@ -217,11 +218,7 @@ impl Render for ExportDialog {
                     .children(DELIMITERS.iter().enumerate().map(|(i, (c, name))| {
                         let c = *c;
                         let b = Button::new(("delim", i)).small().label(*name);
-                        let b = if csv.delimiter == c {
-                            b.primary()
-                        } else {
-                            b.ghost()
-                        };
+                        let b = b.ghost().selected(csv.delimiter == c);
                         b.on_click(cx.listener(move |this, _, _, cx| {
                             this.options.csv.delimiter = c;
                             cx.notify();

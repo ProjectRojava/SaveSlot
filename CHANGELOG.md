@@ -6,6 +6,12 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 Phase 11 ("SQL language engine I"), in progress. Groundwork for completion, diagnostics, formatting and guard rails; most of it is not visible in the app yet.
 
+### Changed
+- **A cleaner, more consistent interface.** While connected, the title bar now holds the connection (with its environment colour), the database picker and icon buttons for search, new console, shortcuts, light/dark mode, settings and disconnect, so the second header row is gone. Toolbars use icon buttons with tooltips that show the shortcut. The query toolbar is grouped: transaction mode and isolation are in one *Transaction* menu, the row limit, *Stop on error* and hints are in *Run options*, and Commit / Roll back / savepoints appear only while a transaction is open. Result tabs, Output / Problems / Structure and a table's Data / Structure / DDL / Info are underlined tabs with counts. Empty screens (no connections, nothing open, no search match) say what to do next. Controls have small rounded corners, and the interface text is 14 px by default (raise *Interface scale* in Settings for larger text). The connection list has a search box and environment badges. See `docs/user/interface.md`.
+
+### Removed
+- The *Async demo* button on the connection screen (a leftover developer check).
+
 ### Added
 - **SQL parser** (`saveslot-sql`): a lossless, error-tolerant parser for PostgreSQL, CockroachDB and SQLite. It covers queries, expressions, DML, DDL, transactions and session statements, plus dialect syntax (`UPSERT`, `AS OF SYSTEM TIME`, `PRAGMA`, `INSERT OR`, backtick and bracket quoting). Half-typed text still yields a usable tree, and statements it does not know stay intact.
 - **Semantic analysis** (`saveslot-lang`): names resolve against the loaded object model (aliases, CTEs, `LATERAL`, subqueries, `USING`, `search_path`, tables the script itself creates), with basic expression types and statement classification (read, write, DDL, transaction, session). `DELETE`/`UPDATE` without a real `WHERE`, and data-modifying CTEs, are recognised as writes.

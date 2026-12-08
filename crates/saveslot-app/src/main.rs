@@ -69,6 +69,7 @@ mod task_manager;
 mod theme;
 #[cfg(test)]
 mod tx_ui_tests;
+mod ui;
 #[cfg(test)]
 mod ui_tests;
 mod workspace;
@@ -79,7 +80,7 @@ use gpui_kit::component::{Root, TitleBar};
 use gpui_kit::{
     AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
 };
-use saveslot_pg::{DriverRuntime, SessionHandle};
+use saveslot_pg::DriverRuntime;
 use saveslot_store::{APP_NAME, Store};
 
 use crate::app_view::AppView;
@@ -107,7 +108,6 @@ fn main() {
     tracing::info!(version = %help::version_line(), platform = %help::platform_line(), "starting {APP_NAME}");
 
     let runtime = Arc::new(DriverRuntime::with_defaults().expect("failed to start driver runtime"));
-    let demo_session = SessionHandle::fake(&runtime);
     let (secrets, keychain_persistent) =
         saveslot_store::open_secret_store(saveslot_store::KEYCHAIN_SERVICE);
     let history = Arc::new(store.history(db.clone(), user_settings.history.max_entries));
@@ -134,7 +134,6 @@ fn main() {
                 user: user_settings.clone(),
             },
             runtime: runtime.clone(),
-            demo_session,
             secrets: Arc::from(secrets),
             keychain_persistent,
             session_secrets: Arc::new(saveslot_store::MemorySecretStore::new()),

@@ -12,7 +12,9 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Disableable as _, IndexPath, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    Disableable as _, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
+};
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
@@ -605,7 +607,12 @@ impl Render for ConnectionForm {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
-        let section = |t: &'static str| Label::new(t).text_size(px(13.)).text_color(muted);
+        let section = |t: &'static str| {
+            Label::new(t)
+                .text_size(crate::ui::text::SM)
+                .font_semibold()
+                .text_color(muted)
+        };
         let values = self.values(cx);
         let tls_mode = values.tls_mode;
         let caps = values.engine.capabilities();
@@ -625,7 +632,8 @@ impl Render for ConnectionForm {
                 } else {
                     "Edit connection"
                 })
-                .text_size(px(16.)),
+                .text_size(crate::ui::text::XL)
+                .font_semibold(),
             )
             .child(field("Database type", Select::new(&self.engine), cx));
         if caps.contains(Capabilities::NETWORK) {
@@ -850,24 +858,29 @@ impl ConnectionForm {
                     .child(Label::new(title.clone()).text_color(danger))
                     .child(
                         Label::new(details.clone())
-                            .text_size(px(11.))
+                            .text_size(crate::ui::text::XS)
                             .text_color(muted),
                     );
             }
             None => {}
         }
+        // Secondary actions on the left, the primary one last on the right (ADR-032).
         col.child(
             h_flex()
                 .gap_2()
+                .pt(crate::ui::space::SM)
                 .child(
-                    Button::new("save")
-                        .primary()
-                        .label("Save")
-                        .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                    Button::new("cancel")
+                        .ghost()
+                        .label("Cancel")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(FormEvent::Cancel))),
                 )
+                .child(crate::ui::spacer())
                 .child(
                     Button::new("test")
-                        .icon(IconName::Play)
+                        .outline()
+                        .icon(IconName::PlugZap)
+                        .loading(self.testing)
                         .label(if self.testing {
                             "Testing…"
                         } else {
@@ -877,9 +890,10 @@ impl ConnectionForm {
                         .on_click(cx.listener(|this, _, _, cx| this.test(cx))),
                 )
                 .child(
-                    Button::new("cancel")
-                        .label("Cancel")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(FormEvent::Cancel))),
+                    Button::new("save")
+                        .primary()
+                        .label("Save")
+                        .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                 ),
         )
     }

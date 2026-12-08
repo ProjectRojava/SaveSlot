@@ -1,19 +1,21 @@
 //! Workspace tab contents: table tabs with Data | Structure | DDL sub-views.
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::label::Label;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AnyView, AppContext as _, Context, Entity, EventEmitter, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div,
 };
 use saveslot_core::RelationRef;
 
 use crate::data_tab::DataTab;
+use crate::i18n::t;
 use crate::info_tab::InfoTab;
 use crate::profile_connections::ProfileConnections;
 use crate::structure::{Mode, StructureEvent, StructureTab};
+use crate::ui;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubView {
@@ -31,12 +33,21 @@ impl SubView {
         SubView::Info,
     ];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
+        t!(match self {
+            SubView::Data => "table-data",
+            SubView::Structure => "table-structure",
+            SubView::Ddl => "table-ddl",
+            SubView::Info => "table-info",
+        })
+    }
+
+    fn icon(self) -> IconName {
         match self {
-            SubView::Data => "Data",
-            SubView::Structure => "Structure",
-            SubView::Ddl => "DDL",
-            SubView::Info => "Info",
+            SubView::Data => IconName::Rows3,
+            SubView::Structure => IconName::Columns3,
+            SubView::Ddl => IconName::FileCode,
+            SubView::Info => IconName::Info,
         }
     }
 }
@@ -99,20 +110,23 @@ impl TableTab {
 impl Render for TableTab {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.sub;
-        let buttons = SubView::ALL.iter().map(|sv| {
-            let sv = *sv;
-            let b = Button::new(sv.label()).small().label(sv.label());
-            let b = if sv == current {
-                b.primary()
-            } else {
-                b.ghost()
-            };
-            b.on_click(cx.listener(move |this, _, _, cx| {
-                this.sub = sv;
-                cx.notify();
-            }))
-        });
-        let buttons: Vec<_> = buttons.collect();
+        let tabs: Vec<_> = SubView::ALL
+            .iter()
+            .map(|sv| {
+                let sv = *sv;
+                ui::strip_tab(
+                    ("sub-view", sv as usize),
+                    sv.icon(),
+                    sv.label(),
+                    sv == current,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.sub = sv;
+                    cx.notify();
+                }))
+            })
+            .collect();
         let body: AnyElement = match current {
             SubView::Data => AnyView::from(self.data.clone()).into_any_element(),
             SubView::Info => {
@@ -132,18 +146,29 @@ impl Render for TableTab {
                 AnyView::from(self.structure.clone()).into_any_element()
             }
         };
+        let muted = cx.theme().muted_foreground;
         v_flex()
             .size_full()
             .child(
                 h_flex()
-                    .gap_2()
-                    .p_2()
+                    .flex_shrink_0()
+                    .h(ui::TAB_HEIGHT)
+                    .pr(ui::space::MD)
+                    .bg(cx.theme().tab_bar)
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .child(Label::new(self.object.qualified()))
-                    .child(div().flex_1())
-                    .children(buttons),
+                    .children(tabs)
+                    .child(ui::spacer())
+                    .child(
+                        h_flex()
+                            .gap(ui::space::XS)
+                            .min_w_0()
+                            .text_size(ui::text::SM)
+                            .text_color(muted)
+                            .child(Icon::new(IconName::Table).size_3())
+                            .child(self.object.qualified()),
+                    ),
             )
-            .child(div().flex_1().child(body))
+            .child(div().flex_1().min_h_0().child(body))
     }
 }

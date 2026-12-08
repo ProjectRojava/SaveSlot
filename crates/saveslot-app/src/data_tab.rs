@@ -9,7 +9,9 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::{
     AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
@@ -24,11 +26,13 @@ mod edit;
 
 use crate::actions::*;
 use crate::grid::PagedTableDelegate;
+use crate::i18n::t;
 use crate::inspector::Inspector;
 use crate::keymap::{CTX_DATA_FILTER, CTX_DATA_GRID};
 use crate::notify::{Notice, Severity, notify};
 use crate::profile_connections::ProfileConnections;
 use crate::state::AppState;
+use crate::ui;
 
 enum Phase {
     Loading,
@@ -665,73 +669,105 @@ impl Render for DataTab {
             Vec::new()
         };
 
-        let mut bar = v_flex()
-            .gap_1()
-            .p_2()
-            .border_b_1()
-            .border_color(border)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .key_context(CTX_DATA_FILTER)
-                            .flex_1()
-                            .on_action(cx.listener(|this, _: &RevertFilter, w, cx| {
-                                this.revert_filter(w, cx)
-                            }))
-                            .child(Input::new(&self.filter)),
-                    )
-                    .child(
-                        Button::new("recent")
-                            .small()
-                            .ghost()
-                            .icon(IconName::ChevronDown)
+        let warning = cx.theme().warning;
+        // Row 1: what is shown (filter) and what can be done with it (refresh, export).
+        let mut bar =
+            v_flex()
+                .flex_shrink_0()
+                .border_b_1()
+                .border_color(border)
+                .child(
+                    ui::toolbar(cx)
+                        .border_b_0()
+                        .child(
+                            div()
+                                .key_context(CTX_DATA_FILTER)
+                                .flex_1()
+                                .min_w_0()
+                                .on_action(cx.listener(|this, _: &RevertFilter, w, cx| {
+                                    this.revert_filter(w, cx)
+                                }))
+                                .child(Input::new(&self.filter).small().prefix(
+                                    Icon::new(IconName::Funnel).size_3().text_color(muted),
+                                )),
+                        )
+                        .child(
+                            ui::icon_button(
+                                "recent",
+                                IconName::ClockArrowLeft,
+                                t!("data-recent-filters"),
+                            )
+                            .selected(self.show_recent)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_recent = !this.show_recent;
                                 cx.notify();
                             })),
-                    )
-                    .child(
-                        Button::new("apply")
-                            .small()
-                            .label("Apply")
-                            .on_click(cx.listener(|this, _, w, cx| this.apply_filter(w, cx))),
-                    )
-                    .child(
-                        Button::new("export")
-                            .small()
-                            .label("Export…")
-                            .on_click(cx.listener(|this, _, w, cx| this.export(w, cx))),
-                    )
-                    .child(
-                        Button::new("refresh")
-                            .small()
-                            .icon(IconName::RefreshCw)
+                        )
+                        .child(
+                            Button::new("apply")
+                                .small()
+                                .outline()
+                                .label(t!("data-apply-filter"))
+                                .on_click(cx.listener(|this, _, w, cx| this.apply_filter(w, cx))),
+                        )
+                        .child(ui::separator(cx))
+                        .child(
+                            ui::action_button(
+                                "refresh",
+                                IconName::RefreshCw,
+                                t!("data-refresh"),
+                                &Refresh,
+                            )
                             .on_click(
                                 cx.listener(|_, _, w, cx| w.dispatch_action(Box::new(Refresh), cx)),
                             ),
-                    ),
-            );
-        for (i, f) in recent.iter().enumerate() {
-            let f2 = f.clone();
-            bar = bar.child(
-                Button::new(("recent-filter", i))
-                    .small()
-                    .ghost()
-                    .label(f.clone())
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        let text = f2.clone();
-                        this.filter
-                            .update(cx, |s, cx| s.set_value(text.clone(), w, cx));
-                        this.set_filter(text, cx);
-                    })),
-            );
+                        )
+                        .child(
+                            ui::action_button(
+                                "export",
+                                IconName::Download,
+                                t!("data-export"),
+                                &ExportData,
+                            )
+                            .on_click(cx.listener(|this, _, w, cx| this.export(w, cx))),
+                        ),
+                );
+        if !recent.is_empty() {
+            let mut chips = h_flex()
+                .flex_wrap()
+                .gap(ui::space::XS)
+                .px(ui::space::SM)
+                .pb(ui::space::SM);
+            for (i, f) in recent.iter().enumerate() {
+                let f2 = f.clone();
+                chips = chips.child(
+                    Button::new(("recent-filter", i))
+                        .xsmall()
+                        .outline()
+                        .label(f.clone())
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            let text = f2.clone();
+                            this.filter
+                                .update(cx, |s, cx| s.set_value(text.clone(), w, cx));
+                            this.set_filter(text, cx);
+                        })),
+                );
+            }
+            bar = bar.child(chips);
         }
         if let Some(e) = error {
-            bar = bar.child(Label::new(e).text_color(danger).text_size(px(12.)));
+            bar = bar.child(
+                h_flex()
+                    .gap(ui::space::XS)
+                    .px(ui::space::MD)
+                    .pb(ui::space::SM)
+                    .text_size(ui::text::SM)
+                    .text_color(danger)
+                    .child(Icon::new(IconName::CircleX).size_3())
+                    .child(e),
+            );
         }
-        // Editing toolbar, or the reason the grid is read-only.
+        // Row 2: editing, or the reason the grid is read-only.
         let (pending, reason, edit_error) = {
             let d = table.read(cx).delegate();
             (
@@ -740,121 +776,155 @@ impl Render for DataTab {
                 d.edit.errors.values().next().cloned(),
             )
         };
+        let mut edit_row = h_flex()
+            .h(px(32.))
+            .px(ui::space::SM)
+            .gap(ui::space::XS)
+            .border_t_1()
+            .border_color(border);
         match reason {
             Some(why) => {
-                bar = bar.child(
+                edit_row = edit_row.child(
                     h_flex()
-                        .gap_1()
-                        .child(Icon::new(IconName::Lock).size_3().text_color(muted))
-                        .child(
-                            Label::new(format!("Read-only: {why}"))
-                                .text_color(muted)
-                                .text_size(px(12.)),
-                        ),
+                        .gap(ui::space::XS)
+                        .px(ui::space::XS)
+                        .text_size(ui::text::SM)
+                        .text_color(muted)
+                        .child(Icon::new(IconName::Lock).size_3())
+                        .child(t!("data-read-only", reason = why)),
                 );
             }
             None => {
-                let mut tb = h_flex()
-                    .gap_2()
+                edit_row = edit_row
                     .child(
-                        Button::new("add-row")
-                            .small()
-                            .icon(IconName::Plus)
-                            .label("Row")
-                            .on_click(cx.listener(|this, _, w, cx| this.insert_row(w, cx))),
+                        ui::action_button(
+                            "add-row",
+                            IconName::Plus,
+                            t!("data-add-row"),
+                            &InsertRow,
+                        )
+                        .on_click(cx.listener(|this, _, w, cx| this.insert_row(w, cx))),
                     )
                     .child(
-                        Button::new("del-row")
-                            .small()
-                            .ghost()
-                            .icon(IconName::Trash)
-                            .label("Delete row")
-                            .on_click(cx.listener(|this, _, w, cx| this.delete_row(w, cx))),
+                        ui::action_button(
+                            "del-row",
+                            IconName::Trash,
+                            t!("data-delete-row"),
+                            &DeleteRow,
+                        )
+                        .on_click(cx.listener(|this, _, w, cx| this.delete_row(w, cx))),
                     )
-                    .child(div().flex_1());
+                    .child(ui::spacer());
                 if pending > 0 {
-                    tb = tb
+                    edit_row = edit_row
+                        .child(ui::badge(t!("data-pending", count = pending), warning))
                         .child(
-                            Label::new(format!(
-                                "{pending} pending change{}",
-                                if pending == 1 { "" } else { "s" }
-                            ))
-                            .text_color(cx.theme().warning),
+                            Button::new("discard")
+                                .small()
+                                .ghost()
+                                .label(t!("data-discard"))
+                                .tooltip_with_action(t!("data-discard"), &DiscardChanges, None)
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.guard_pending(w, cx, std::rc::Rc::new(|_, _, _| {}));
+                                })),
                         )
                         .child(
                             Button::new("review")
                                 .small()
                                 .primary()
-                                .label("Review & apply")
+                                .icon(IconName::Check)
+                                .label(t!("data-review-apply"))
+                                .tooltip_with_action(t!("data-review-apply"), &ApplyChanges, None)
+                                .loading(self.applying)
                                 .disabled(self.applying)
                                 .on_click(cx.listener(|this, _, w, cx| this.review(w, cx))),
-                        )
-                        .child(Button::new("discard").small().label("Discard").on_click(
-                            cx.listener(|this, _, w, cx| {
-                                this.guard_pending(w, cx, std::rc::Rc::new(|_, _, _| {}));
-                            }),
-                        ));
+                        );
                 }
-                bar = bar.child(tb);
             }
         }
+        bar = bar.child(edit_row);
         if let Some(e) = edit_error {
             bar = bar.child(
-                Label::new(format!("Last apply failed: {e}"))
+                h_flex()
+                    .gap(ui::space::XS)
+                    .px(ui::space::MD)
+                    .py(ui::space::XS)
+                    .text_size(ui::text::SM)
                     .text_color(danger)
-                    .text_size(px(12.)),
+                    .child(Icon::new(IconName::CircleX).size_3())
+                    .child(t!("data-apply-failed", message = e.to_string())),
             );
         }
 
         let showing = status.showing.clone().map(format_range);
         let mut status_bar = h_flex()
-            .gap_3()
-            .px_3()
-            .h(px(30.))
+            .flex_shrink_0()
+            .gap(ui::space::MD)
+            .px(ui::space::MD)
+            .h(ui::FOOTER_HEIGHT)
             .border_t_1()
             .border_color(border)
-            .child(Label::new(status.rows_label.clone()));
+            .bg(cx.theme().tab_bar)
+            .text_size(ui::text::SM)
+            .text_color(muted)
+            .child(
+                div()
+                    .text_color(cx.theme().foreground)
+                    .child(status.rows_label.clone()),
+            );
         if let Some(s) = showing {
-            status_bar = status_bar.child(Label::new(format!("showing {s}")).text_color(muted));
+            status_bar = status_bar.child(t!("data-showing", range = s));
         }
         if let Some(e) = status.elapsed {
-            status_bar = status_bar.child(Label::new(fmt_elapsed(e)).text_color(muted));
+            status_bar = status_bar.child(
+                h_flex()
+                    .gap(ui::space::XS)
+                    .child(Icon::new(IconName::Clock).size_3())
+                    .child(fmt_elapsed(e)),
+            );
         }
         if status.busy || self.counting {
-            status_bar = status_bar.child(Spinner::new()).child(
+            status_bar = status_bar.child(Spinner::new().xsmall()).child(
                 Button::new("cancel-load")
-                    .small()
-                    .label("Cancel")
+                    .xsmall()
+                    .ghost()
+                    .label(t!("data-cancel-load"))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_load(cx))),
             );
         }
-        status_bar = status_bar.child(div().flex_1());
+        status_bar = status_bar.child(ui::spacer());
         if has_hidden {
             status_bar = status_bar.child(
-                Button::new("hidden")
-                    .small()
-                    .ghost()
-                    .label(if show_hidden {
-                        "Hide hidden columns"
+                ui::icon_button(
+                    "hidden",
+                    if show_hidden {
+                        IconName::EyeOff
                     } else {
-                        "Show hidden columns"
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_hidden(cx))),
+                        IconName::Eye
+                    },
+                    if show_hidden {
+                        t!("data-hide-hidden")
+                    } else {
+                        t!("data-show-hidden")
+                    },
+                )
+                .xsmall()
+                .selected(show_hidden)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_hidden(cx))),
             );
         }
         status_bar = status_bar.child(
-            Button::new("count")
-                .small()
-                .label("Count exact")
+            ui::icon_button("count", IconName::Sigma, t!("data-count-exact"))
+                .xsmall()
                 .disabled(self.counting || status.exact.is_some())
                 .on_click(cx.listener(|this, _, _, cx| this.count_exact(cx))),
         );
 
         let empty = table.read(cx).delegate().known_empty();
         let empty_msg = if self.applied_filter.trim().is_empty() {
-            "This table has no rows yet."
+            t!("data-empty-table")
         } else {
-            "No rows match the filter."
+            t!("data-no-match")
         };
         let mut body = div().flex_1().relative().child(DataTable::new(&table));
         if empty {
@@ -865,7 +935,7 @@ impl Render for DataTab {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(Label::new(empty_msg).text_color(muted)),
+                    .child(ui::caption(empty_msg, cx)),
             );
         }
         root.child(bar).child(body).child(status_bar)

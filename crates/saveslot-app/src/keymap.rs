@@ -468,7 +468,6 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
         "connection context menu in the connection list",
     ),
     ("TestConnection", "button in the connection form"),
-    ("RunAsyncDemo", "developer demo button"),
     ("ForcePanic", "developer crash-handler check"),
     ("BackToConnections", "button; Disconnect has the shortcut"),
     ("RollbackTransaction", "toolbar button in the query tab"),

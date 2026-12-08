@@ -20,7 +20,6 @@ pub(crate) fn setup(cx: &mut TestAppContext) -> Store {
     let _ = std::fs::remove_dir_all(&dir);
     let store = Store::new(dir.join("cfg"), dir.join("data"));
     let runtime = Arc::new(DriverRuntime::new(2).unwrap());
-    let session = SessionHandle::fake(&runtime);
     let st = store.clone();
     let (db, _) = store.open_db();
     cx.update(|cx| {
@@ -29,7 +28,6 @@ pub(crate) fn setup(cx: &mut TestAppContext) -> Store {
             store: st,
             settings: Settings::default(),
             runtime,
-            demo_session: session,
             secrets: Arc::new(MemorySecretStore::new()),
             keychain_persistent: false,
             session_secrets: Arc::new(MemorySecretStore::new()),
@@ -94,9 +92,11 @@ fn toggle_theme_action_flips_the_theme(cx: &mut TestAppContext) {
 }
 
 /// With an explicit Light/Dark setting the toggle is saved, so the next start keeps it; the theme
-/// named for each mode is the one loaded, with square corners.
+/// named for each mode is the one loaded, with the app's control radius.
 #[gpui_kit::test]
-fn toggling_the_theme_is_saved_and_loads_the_named_square_theme(cx: &mut TestAppContext) {
+fn toggling_the_theme_is_saved_and_loads_the_named_theme_with_the_control_radius(
+    cx: &mut TestAppContext,
+) {
     use gpui_kit::component::theme::Theme;
     use saveslot_store::{DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, ThemeChoice};
     let store = setup(cx);
@@ -106,8 +106,8 @@ fn toggling_the_theme_is_saved_and_loads_the_named_square_theme(cx: &mut TestApp
     assert_eq!(name(cx), DEFAULT_DARK_THEME);
     assert_eq!(
         cx.read(|cx| f32::from(Theme::global(cx).radius)),
-        0.0,
-        "no round corners"
+        4.0,
+        "the one control radius, whatever the theme says"
     );
 
     cx.dispatch_action(window, ToggleTheme);
@@ -218,22 +218,6 @@ fn folders_group_connections_and_survive_a_restart(cx: &mut TestAppContext) {
         .unwrap(),
         "New folder asks for a name"
     );
-}
-
-/// Design §6.1: the async demo awaits a driver-runtime actor and updates via WeakEntity.
-#[gpui_kit::test]
-fn async_demo_completes_through_driver_runtime(cx: &mut TestAppContext) {
-    setup(cx);
-    let (_window, view) = open(cx);
-    let conns = view.read_with(cx, |v, _| v.connections.clone());
-    conns.update(cx, |c, cx| c.run_async_demo(cx));
-    assert_eq!(
-        conns.read_with(cx, |c, _| c.demo_status.clone()),
-        "running…"
-    );
-    wait_for(cx, "async demo", |cx| {
-        conns.read_with(cx, |c, _| c.demo_status.starts_with("done"))
-    });
 }
 
 #[gpui_kit::test]

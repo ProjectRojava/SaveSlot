@@ -1,6 +1,7 @@
 //! Dependencies of one object: "Depends on" and "Used by" as trees, with a layered graph toggle
 //! (EX-6). Read from the loaded model; nothing is queried.
 
+use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::theme::ActiveTheme as _;
@@ -191,5 +192,5 @@ impl Render for DepsTab {
 }
 
 fn selected(b: Button, on: bool) -> Button {
-    if on { b.primary() } else { b.ghost() }
+    b.ghost().selected(on)
 }

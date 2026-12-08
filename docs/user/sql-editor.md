@@ -5,8 +5,8 @@ Open a query tab with Ctrl/Cmd+T (or *SELECT * in new query tab* from the sideba
 - **Run statement:** Ctrl/Cmd+Enter runs the statement under the cursor (or the selection). The cursor needs no `;` after its statement. On a blank line between two statements it runs the one before; on a comment or indentation directly above a statement, that statement; before the first statement, the first. **Run all:** Ctrl/Cmd+Shift+Enter runs the whole script, statement by statement.
 - **Cancel:** Esc cancels a running query on the server.
 - **Results:** each statement gets its own result tab (rows, affected count or error). Results are capped; a "truncated" footer says when. Errors show the message, SQLSTATE and the position in the editor.
-- **Pin, rename, close:** with a result shown, **Pin** keeps it when you run again (the new results open beside it), **Rename** names it, **Close** removes it (a pinned one asks first) and **Close others** removes all but this one and the pinned ones.
-- **Output:** the last tab lists every statement you ran, with the time (UTC), duration, rows and outcome, across runs. Click an entry to jump to its statement; for an error, to the failing position. **Clear output** empties it.
+- **Pin, rename, close:** with a result shown, the buttons at the right end of the results strip pin it (it stays when you run again; the new results open beside it), rename it, close the other results (pinned ones stay) or close it (a pinned one asks first). Hover a button to see what it does.
+- **Output:** the last tab lists every statement you ran, with the time (UTC), duration, rows and outcome, across runs. Click an entry to jump to its statement; for an error, to the failing position. The eraser button at the right end of the strip empties it.
 - **Schema:** on PostgreSQL and CockroachDB the toolbar has a schema selector; choosing one runs `SET search_path` for this console and the editor resolves unqualified names against it. SQLite has no such selector.
 - **Consoles** are named `console 1`, `console 2`, … and come back after a restart.
 - **History:** Ctrl/Cmd+H toggles the history list; see [Query history](query-history.md).
@@ -27,7 +27,7 @@ The editor reads your script as you type (after a short pause) and checks it aga
 - **Query parameters:** see [Query parameters](query-parameters.md).
 
 - **Colours by meaning:** tables, views, columns, aliases, with-queries, functions, parameters and keywords get their own colours.
-- **Hints:** the line under the editor shows the parameters of the function call you are typing (the current one stands out), or the column a value belongs to inside `INSERT … VALUES`. The **Hints** button in the toolbar switches it off.
+- **Hints:** the line under the editor shows the parameters of the function call you are typing (the current one stands out), or the column a value belongs to inside `INSERT … VALUES`. **Run options** (the sliders button in the toolbar) switches it off, and also holds the number of rows to fetch and *Stop on error*.
 - **Go to declaration:** Ctrl/Cmd+B, or Ctrl/Cmd+click, on an alias or with-query selects where it is defined; on a table or view it opens it and shows it in the explorer. Ctrl+Q shows what the name is.
 - **Problems:** the **Problems** tab next to Output lists every underline with its line and column; click one to jump to it.
 - **Structure:** the **Structure** tab lists the statements of the script with their with-queries and subqueries, and marks the one the cursor is in; click to jump.

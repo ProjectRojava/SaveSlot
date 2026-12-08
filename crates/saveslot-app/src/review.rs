@@ -1,5 +1,6 @@
 //! The review dialog: what is about to be written, as a before → after diff and as SQL.
 
+use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState};
@@ -185,7 +186,7 @@ impl Render for ReviewDialog {
         let tab_btn =
             |id: &'static str, label: &'static str, t: Tab, cur: Tab, cx: &mut Context<Self>| {
                 let b = Button::new(id).small().label(label);
-                let b = if t == cur { b.primary() } else { b.ghost() };
+                let b = b.ghost().selected(t == cur);
                 b.on_click(cx.listener(move |this, _, _, cx| {
                     this.tab = t;
                     cx.notify();

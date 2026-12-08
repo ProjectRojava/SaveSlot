@@ -310,80 +310,96 @@ impl QueryTab {
 
 impl QueryTab {
     pub(super) fn render_problems(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let muted = cx.theme().muted_foreground;
+        let (muted, hover) = (cx.theme().muted_foreground, cx.theme().list_hover);
         let (danger, warn) = (cx.theme().danger, cx.theme().warning);
         if self.language.problems.is_empty() {
-            return div()
-                .p_2()
-                .child(Label::new("No problems found in this script.").text_color(muted))
-                .into_any_element();
+            return panel_note(IconName::CircleCheck, t!("query-no-problems"), cx);
         }
         v_flex()
             .id("problems")
             .overflow_y_scroll()
             .size_full()
-            .p_2()
-            .gap_1()
+            .py(ui::space::XS)
             .children(self.language.problems.iter().enumerate().map(|(i, p)| {
                 let range = p.range.clone();
+                let (icon, color, what) = match p.severity {
+                    Severity::Error => (IconName::CircleX, danger, t!("query-problem-error")),
+                    Severity::Warning => {
+                        (IconName::TriangleAlert, warn, t!("query-problem-warning"))
+                    }
+                };
                 h_flex()
                     .id(("problem", i))
-                    .gap_2()
+                    .h(px(26.))
+                    .px(ui::space::MD)
+                    .gap(ui::space::SM)
+                    .text_size(ui::text::MD)
                     .cursor_pointer()
+                    .hover(|s| s.bg(hover))
                     .on_click(
                         cx.listener(move |this, _, w, cx| this.reveal_range(range.clone(), w, cx)),
                     )
+                    .child(Icon::new(icon).size_3p5().text_color(color).flex_shrink_0())
+                    .child(div().min_w_0().truncate().child(p.message.clone()))
                     .child(
-                        Label::new(match p.severity {
-                            Severity::Error => "Error",
-                            Severity::Warning => "Warning",
-                        })
-                        .text_color(match p.severity {
-                            Severity::Error => danger,
-                            Severity::Warning => warn,
-                        }),
+                        div()
+                            .flex_shrink_0()
+                            .text_size(ui::text::SM)
+                            .text_color(muted)
+                            .child(t!(
+                                "query-problem-at",
+                                kind = what,
+                                line = p.line,
+                                column = p.column
+                            )),
                     )
-                    .child(Label::new(format!("{}:{}", p.line, p.column)).text_color(muted))
-                    .child(Label::new(p.message.clone()))
             }))
             .into_any_element()
     }
 
     pub(super) fn render_structure(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let muted = cx.theme().muted_foreground;
+        let (muted, hover, active) = (
+            cx.theme().muted_foreground,
+            cx.theme().list_hover,
+            cx.theme().list_active,
+        );
         if self.language.structure.is_empty() {
-            return div()
-                .p_2()
-                .child(Label::new("The script has no statements yet.").text_color(muted))
-                .into_any_element();
+            return panel_note(IconName::ListTree, t!("query-no-statements"), cx);
         }
         let current = self.language.caret_row;
         v_flex()
             .id("structure")
             .overflow_y_scroll()
             .size_full()
-            .p_2()
-            .gap_1()
+            .py(ui::space::XS)
             .children(self.language.structure.iter().enumerate().map(|(i, r)| {
                 let at = r.range.start..r.range.start;
-                let tag = match r.kind {
-                    saveslot_lang::OutlineKind::Statement => "",
-                    saveslot_lang::OutlineKind::Cte => "with ",
-                    saveslot_lang::OutlineKind::Subquery => "",
+                let (icon, tag) = match r.kind {
+                    saveslot_lang::OutlineKind::Statement => (IconName::SquareTerminal, ""),
+                    saveslot_lang::OutlineKind::Cte => (IconName::Braces, "with "),
+                    saveslot_lang::OutlineKind::Subquery => (IconName::Parentheses, ""),
                 };
-                let mut row = h_flex()
+                h_flex()
                     .id(("structure-row", i))
-                    .pl(px(14. * r.depth as f32))
-                    .px_1()
+                    .h(px(26.))
+                    .pl(px(12. + 16. * r.depth as f32))
+                    .pr(ui::space::MD)
+                    .gap(ui::space::SM)
+                    .text_size(ui::text::MD)
                     .cursor_pointer()
+                    .hover(|s| s.bg(hover))
+                    .when(current == Some(i), |row| row.bg(active))
                     .on_click(
                         cx.listener(move |this, _, w, cx| this.reveal_range(at.clone(), w, cx)),
                     )
-                    .child(Label::new(format!("{tag}{}", r.label)));
-                if current == Some(i) {
-                    row = row.bg(cx.theme().accent);
-                }
-                row.into_any_element()
+                    .child(Icon::new(icon).size_3p5().text_color(muted))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("{tag}{}", r.label)),
+                    )
+                    .into_any_element()
             }))
             .into_any_element()
     }
@@ -392,7 +408,17 @@ impl QueryTab {
     pub(super) fn render_hint(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
         let muted = cx.theme().muted_foreground;
         let hint = self.language.hint.as_ref()?;
-        let line = h_flex().px_2().gap_1().text_color(muted);
+        let line = h_flex()
+            .flex_shrink_0()
+            .h(ui::FOOTER_HEIGHT)
+            .px(ui::space::MD)
+            .gap(ui::space::XS)
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().tab_bar)
+            .text_size(ui::text::SM)
+            .text_color(muted)
+            .child(Icon::new(IconName::Info).size_3().mr(ui::space::XS));
         Some(match hint {
             Hint::Signature { label, active } => {
                 let (before, mid, after) = match active {
@@ -411,8 +437,20 @@ impl QueryTab {
                     .into_any_element()
             }
             Hint::Column(name) => line
-                .child(Label::new(format!("Value for column {name}")))
+                .child(Label::new(t!("query-hint-column", name = name.clone())))
                 .into_any_element(),
         })
     }
+}
+
+/// A quiet one-line state for a results panel (nothing to list).
+fn panel_note(icon: IconName, text: String, cx: &gpui_kit::App) -> gpui_kit::AnyElement {
+    h_flex()
+        .p(ui::space::MD)
+        .gap(ui::space::SM)
+        .text_size(ui::text::MD)
+        .text_color(cx.theme().muted_foreground)
+        .child(Icon::new(icon).size_3p5())
+        .child(text)
+        .into_any_element()
 }

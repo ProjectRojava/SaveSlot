@@ -23,7 +23,6 @@ actions!(
         BackToConnections,
         ToggleTheme,
         ShowTestNotification,
-        RunAsyncDemo,
         ForcePanic,
         FocusSidebarFilter,
         NewQueryTab,

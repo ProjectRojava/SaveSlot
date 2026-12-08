@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gpui_kit::Global;
 use saveslot_core::{ConnectionProfile, Secret};
-use saveslot_pg::{DriverRuntime, SessionHandle};
+use saveslot_pg::DriverRuntime;
 use saveslot_store::{
     AppStateFile, HistoryStore, MemorySecretStore, SecretStore, Store, WindowState,
 };
@@ -22,8 +22,6 @@ pub struct AppState {
     pub store: Store,
     pub settings: Settings,
     pub runtime: Arc<DriverRuntime>,
-    /// A database-less session used by the Phase 0 async demo.
-    pub demo_session: SessionHandle,
     /// Persistent secrets (OS keychain, or memory when none exists).
     pub secrets: Arc<dyn SecretStore>,
     /// False when the keychain probe failed: the UI warns "passwords will not be saved".

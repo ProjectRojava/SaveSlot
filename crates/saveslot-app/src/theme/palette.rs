@@ -11,6 +11,9 @@ use serde_json::{Map, Value, json};
 
 use saveslot_store::{DEFAULT_DARK_THEME as PASTEL_DARK, DEFAULT_LIGHT_THEME as PASTEL_LIGHT};
 
+/// Corner radius of controls in px (ADR-032); the window itself stays square.
+pub const CONTROL_RADIUS: u8 = 4;
+
 /// Accent colours by role. Status colours (danger, warning, success, info) and syntax colours are
 /// taken from these.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,8 +70,8 @@ impl Palette {
             json!(if self.dark { "dark" } else { "light" }),
         );
         o.insert("is_default".into(), json!(false));
-        o.insert("radius".into(), json!(0));
-        o.insert("radius.lg".into(), json!(0));
+        o.insert("radius".into(), json!(CONTROL_RADIUS));
+        o.insert("radius.lg".into(), json!(CONTROL_RADIUS));
         o.insert("window.radius".into(), json!(0));
         o.insert("shadow".into(), json!(false));
         merge(o, "colors", self.colors());

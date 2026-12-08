@@ -2,16 +2,18 @@
 //! Also hosts the design §6.1 async pattern demo.
 
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::{
     AnyElement, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
@@ -25,9 +27,11 @@ use uuid::Uuid;
 use crate::actions::*;
 use crate::connect::{describe_failure, success_summary};
 use crate::connection_form::{ConnectionForm, FormEvent};
+use crate::i18n::t;
 use crate::keymap::CTX_CONNECTION_MANAGER;
 use crate::state::AppState;
 use crate::theme::{env_color, env_label, is_dark};
+use crate::ui;
 
 /// Emitted when a connection is open and the workspace should take over.
 pub enum ManagerEvent {
@@ -66,15 +70,21 @@ pub struct ConnectionManager {
     failure: Option<Failure>,
     /// Notice from loading `connections.toml` (e.g. a corrupt file was quarantined).
     pub load_notice: Option<String>,
+    /// Filters the list by name, address or folder.
+    search: Entity<InputState>,
+    _search_sub: Subscription,
     focus: FocusHandle,
-    pub demo_status: String,
-    /// In-flight async demo. Replacing it drops (cancels) the superseded task.
-    demo_task: Option<Task<()>>,
 }
 
 impl ConnectionManager {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let loaded = cx.global::<AppState>().store.load_connections();
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("connections-search")));
+        let search_sub = cx.subscribe(&search, |_, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        });
         let mut this = Self {
             profiles: loaded.profiles,
             folders: loaded.folders,
@@ -89,9 +99,9 @@ impl ConnectionManager {
             test_task: None,
             failure: None,
             load_notice: loaded.notice,
+            search,
+            _search_sub: search_sub,
             focus: cx.focus_handle(),
-            demo_status: "idle".into(),
-            demo_task: None,
         };
         this.sort_by_last_used(cx);
         this.selected = (!this.profiles.is_empty()).then_some(0);
@@ -716,27 +726,6 @@ impl ConnectionManager {
         }));
     }
 
-    /// Design §6.1: store the task, await a `SessionHandle` call, update via `WeakEntity`.
-    pub fn run_async_demo(&mut self, cx: &mut Context<Self>) {
-        let session = cx.global::<AppState>().demo_session.clone();
-        self.demo_status = "running…".into();
-        self.demo_task = Some(cx.spawn(async move |this, cx| {
-            let res = session.sleep(Duration::from_millis(500)).await;
-            let status = match res {
-                Ok(rs) => format!("done ({} row)", rs.rows.len()),
-                Err(e) => format!("failed: {e}"),
-            };
-            // A closed screen simply ignores the result: `update` errs on a dead entity.
-            this.update(cx, |this, cx| {
-                this.demo_status = status;
-                this.demo_task = None;
-                cx.notify();
-            })
-            .ok();
-        }));
-        cx.notify();
-    }
-
     // Only the unix-gated password-command UI tests read this.
     #[cfg(all(test, unix))]
     pub fn failure_details_for_test(&self) -> String {
@@ -763,9 +752,17 @@ impl Render for ConnectionManager {
         let dark = is_dark(cx);
         let muted = cx.theme().muted_foreground;
         let border = cx.theme().border;
-        let selected_bg = cx.theme().accent;
+        let selected_bg = cx.theme().list_active;
+        let hover_bg = cx.theme().list_hover;
 
-        let tree = folders::rows(&self.profiles, &self.folders, &self.collapsed);
+        let query = self.search.read(cx).value().to_string();
+        let searching = !query.trim().is_empty();
+        let tree = if searching {
+            folders::search(&self.profiles, &query)
+        } else {
+            folders::rows(&self.profiles, &self.folders, &self.collapsed)
+        };
+        let indent = |depth: usize| px(12. + 18. * depth as f32);
         let rows: Vec<AnyElement> = tree
             .into_iter()
             .enumerate()
@@ -782,32 +779,39 @@ impl Render for ConnectionManager {
                         .find(|f| f.path == path)
                         .and_then(|f| f.color)
                         .unwrap_or(EnvTag::None);
-                    let mut chip = div().w(px(6.)).h_full();
-                    if let Some(color) = env_color(own, dark) {
-                        chip = chip.bg(color);
-                    }
                     let is_sel = self.selected_folder.as_deref() == Some(path.as_str());
                     let click_path = path.clone();
                     let select_path = path.clone();
                     h_flex()
                         .id(("folder", n))
-                        .gap_3()
-                        .pl(px(12. + 20. * depth as f32))
-                        .pr_3()
-                        .h(px(36.))
-                        .border_b_1()
-                        .border_color(border)
+                        .gap(ui::space::SM)
+                        .pl(indent(depth))
+                        .pr(ui::space::MD)
+                        .h(px(32.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(hover_bg))
                         .when_selected(is_sel, selected_bg)
-                        .child(chip)
-                        .child(Icon::new(if collapsed {
-                            IconName::Folder
-                        } else {
-                            IconName::FolderOpen
-                        }))
+                        .child(
+                            Icon::new(if collapsed {
+                                IconName::ChevronRight
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .size_3()
+                            .text_color(muted),
+                        )
+                        .child(
+                            Icon::new(if collapsed {
+                                IconName::Folder
+                            } else {
+                                IconName::FolderOpen
+                            })
+                            .text_color(muted),
+                        )
                         .child(Label::new(folders::leaf(&path).to_owned()))
-                        .child(Label::new(count.to_string()).text_color(muted))
-                        .child(div().flex_1())
-                        .child(Label::new(env_label(own)).text_color(muted))
+                        .child(ui::caption(count.to_string(), cx))
+                        .child(ui::spacer())
+                        .children(env_badge(own, dark))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.toggle_folder(&click_path, cx)
                         }))
@@ -820,10 +824,11 @@ impl Render for ConnectionManager {
                             }),
                         )
                         .context_menu(|menu, _, _| {
-                            menu.menu("New subfolder…", Box::new(NewFolder))
-                                .menu("Rename or move…", Box::new(RenameFolder))
-                                .menu("Change colour", Box::new(CycleFolderColor))
-                                .menu("Delete folder", Box::new(DeleteFolder))
+                            menu.menu(t!("connections-new-subfolder"), Box::new(NewFolder))
+                                .menu(t!("connections-rename-folder"), Box::new(RenameFolder))
+                                .menu(t!("connections-folder-colour"), Box::new(CycleFolderColor))
+                                .separator()
+                                .menu(t!("connections-delete-folder"), Box::new(DeleteFolder))
                         })
                         .into_any_element()
                 }
@@ -831,30 +836,44 @@ impl Render for ConnectionManager {
                     let p = &self.profiles[i];
                     let shown =
                         folders::effective_color(p.color, p.folder.as_deref(), &self.folders);
-                    let mut chip = div().w(px(6.)).h_full();
-                    if let Some(color) = env_color(shown, dark) {
-                        chip = chip.bg(color);
-                    }
                     let is_sel = self.selected == Some(i);
+                    // The environment colour runs down the row's leading edge, like a tab marker.
+                    let stripe = div()
+                        .w(px(3.))
+                        .h(px(28.))
+                        .rounded(ui::RADIUS)
+                        .bg(env_color(shown, dark).unwrap_or(cx.theme().transparent));
                     h_flex()
                         .id(("conn", i))
-                        .gap_3()
-                        .pl(px(12. + 20. * depth as f32))
-                        .pr_3()
-                        .h(px(56.))
-                        .border_b_1()
-                        .border_color(border)
+                        .gap(ui::space::MD)
+                        .pl(indent(depth))
+                        .pr(ui::space::MD)
+                        .h(px(48.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(hover_bg))
                         .when_selected(is_sel, selected_bg)
-                        .child(chip)
-                        .child(Icon::new(IconName::Database))
+                        .child(stripe)
+                        .child(
+                            div()
+                                .text_color(muted)
+                                .child(Icon::new(engine_icon(p)).size_5()),
+                        )
                         .child(
                             v_flex()
+                                .min_w_0()
                                 .child(Label::new(p.name.clone()))
-                                .child(Label::new(p.summary()).text_color(muted)),
+                                .child(ui::caption(p.summary(), cx)),
                         )
-                        .child(div().flex_1())
-                        .child(Label::new(env_label(shown)).text_color(muted))
-                        .children(p.read_only.then(|| Icon::new(IconName::Lock)))
+                        .child(ui::spacer())
+                        .children(p.read_only.then(|| {
+                            h_flex()
+                                .gap(ui::space::XS)
+                                .child(Icon::new(IconName::Lock).size_3())
+                                .child(t!("connections-read-only"))
+                                .text_size(ui::text::XS)
+                                .text_color(muted)
+                        }))
+                        .children(env_badge(shown, dark))
                         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                             this.selected = Some(i);
                             this.selected_folder = None;
@@ -871,123 +890,166 @@ impl Render for ConnectionManager {
                             }),
                         )
                         .context_menu(|menu, _, _| {
-                            menu.menu("Connect", Box::new(Connect))
-                                .menu("Edit…", Box::new(EditConnection))
-                                .menu("Duplicate", Box::new(DuplicateConnection))
-                                .menu("Move to folder…", Box::new(MoveToFolder))
-                                .menu("Delete…", Box::new(DeleteConnection))
+                            menu.menu(t!("connections-connect"), Box::new(Connect))
+                                .menu(t!("connections-edit"), Box::new(EditConnection))
+                                .menu(t!("connections-duplicate"), Box::new(DuplicateConnection))
+                                .menu(t!("connections-move"), Box::new(MoveToFolder))
+                                .separator()
+                                .menu(t!("connections-delete"), Box::new(DeleteConnection))
                         })
                         .into_any_element()
                 }
             })
             .collect();
 
-        let mut list = v_flex()
-            .flex_1()
-            .id("conn-list")
-            .overflow_y_scroll()
-            .children(rows);
-        if self.profiles.is_empty() && self.folders.is_empty() {
-            list = list.child(
-                v_flex().p_6().gap_2().child(Label::new("No connections yet")).child(
-                    Label::new("Create one with “New connection”, or paste a postgresql:// URL in the form.").text_color(muted),
-                ),
-            );
-        }
+        let empty_list = rows.is_empty();
+        let list: AnyElement = if self.profiles.is_empty() && self.folders.is_empty() {
+            ui::empty_state(
+                IconName::DatabaseZap,
+                t!("connections-empty-title"),
+                t!("connections-empty-body"),
+                vec![
+                    Button::new("empty-new")
+                        .primary()
+                        .icon(IconName::Plus)
+                        .label(t!("connections-new"))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.new_connection(window, cx)),
+                        )
+                        .into_any_element(),
+                    Button::new("empty-folder")
+                        .icon(IconName::FolderPlus)
+                        .label(t!("connections-new-folder"))
+                        .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx)))
+                        .into_any_element(),
+                ],
+                cx,
+            )
+            .into_any_element()
+        } else if empty_list {
+            ui::empty_state(
+                IconName::SearchX,
+                t!("connections-no-match-title"),
+                t!("connections-no-match-body", query = query.trim().to_owned()),
+                Vec::new(),
+                cx,
+            )
+            .into_any_element()
+        } else {
+            v_flex()
+                .flex_1()
+                .id("conn-list")
+                .overflow_y_scroll()
+                .py(ui::space::XS)
+                .children(rows)
+                .into_any_element()
+        };
 
-        let mut toolbar = h_flex()
-            .gap_2()
-            .p_3()
-            .border_b_1()
-            .border_color(border)
-            .child(Icon::new(IconName::Server))
-            .child(Label::new("Connections"))
-            .child(div().flex_1())
-            .child(Label::new(format!("async demo: {}", self.demo_status)).text_color(muted));
-        toolbar = toolbar
+        let toolbar = ui::toolbar(cx)
+            .h(px(48.))
+            .px(ui::space::LG)
+            .gap(ui::space::SM)
             .child(
-                Button::new("async")
-                    .small()
-                    .label("Async demo")
-                    .on_click(cx.listener(|this, _, _, cx| this.run_async_demo(cx))),
+                Label::new(t!("connections-title"))
+                    .text_size(ui::text::LG)
+                    .font_semibold(),
             )
+            .child(ui::caption(self.profiles.len().to_string(), cx))
             .child(
-                Button::new("settings")
-                    .ghost()
-                    .label("Settings")
-                    .on_click(|_, window, cx| crate::settings_view::open_settings(window, cx)),
+                div().w(px(260.)).ml(ui::space::MD).child(
+                    Input::new(&self.search)
+                        .small()
+                        .prefix(Icon::new(IconName::Search).size_3().text_color(muted)),
+                ),
             )
+            .child(ui::spacer())
             .child(
-                Button::new("new-folder")
-                    .ghost()
-                    .icon(IconName::Folder)
-                    .label("New folder")
-                    .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx))),
-            )
-            .child(
-                Button::new("new")
-                    .primary()
-                    .icon(IconName::Plus)
-                    .label("New connection")
-                    .on_click(cx.listener(|this, _, window, cx| this.new_connection(window, cx))),
+                ui::icon_button(
+                    "new-folder",
+                    IconName::FolderPlus,
+                    t!("connections-new-folder"),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx))),
             )
             .child(
                 Button::new("connect")
+                    .small()
+                    .outline()
                     .icon(IconName::Play)
-                    .label("Connect")
+                    .label(t!("connections-connect"))
+                    .tooltip_with_action(t!("connections-connect-tip"), &Connect, None)
                     .disabled(self.selected.is_none() || self.connecting.is_some())
                     .on_click(cx.listener(|this, _, window, cx| this.connect_selected(window, cx))),
+            )
+            .child(
+                Button::new("new")
+                    .small()
+                    .primary()
+                    .icon(IconName::Plus)
+                    .label(t!("connections-new"))
+                    .tooltip_with_action(t!("connections-new"), &NewConnection, None)
+                    .on_click(cx.listener(|this, _, window, cx| this.new_connection(window, cx))),
             );
 
-        let mut body = v_flex().flex_1().size_full();
+        let mut body = v_flex().flex_1().size_full().min_w_0();
         if let Some(n) = &self.load_notice {
             body = body.child(
-                div()
-                    .p_3()
-                    .child(Label::new(n.clone()).text_color(cx.theme().danger)),
+                banner(IconName::TriangleAlert, cx.theme().danger, cx)
+                    .child(Label::new(n.clone()).text_size(ui::text::SM)),
             );
         }
         if let Some(name) = &self.connecting {
             body = body.child(
-                h_flex()
-                    .gap_2()
-                    .p_3()
-                    .child(Spinner::new())
-                    .child(Label::new(format!("Connecting to {name}…")))
+                banner(IconName::Plug, cx.theme().info, cx)
+                    .child(Spinner::new().small())
+                    .child(Label::new(t!(
+                        "connections-connecting",
+                        name = name.clone()
+                    )))
+                    .child(ui::spacer())
                     .child(
                         Button::new("cancel-connect")
                             .small()
-                            .label("Cancel")
+                            .ghost()
+                            .label(t!("connections-cancel"))
+                            .tooltip_with_action(t!("connections-cancel"), &CancelConnect, None)
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_connect(cx))),
                     ),
             );
         }
         if let Some(f) = &self.failure {
             let mut b = v_flex()
-                .gap_1()
-                .p_3()
-                .child(Label::new(f.title.clone()).text_color(cx.theme().danger))
-                .child(Label::new(f.hint.clone()))
+                .gap(ui::space::XS)
                 .child(
-                    Button::new("toggle-details")
-                        .small()
-                        .ghost()
-                        .label(if f.show_details {
-                            "Hide details"
-                        } else {
-                            "Details"
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(f) = this.failure.as_mut() {
-                                f.show_details = !f.show_details;
-                            }
-                            cx.notify();
-                        })),
-                );
+                    Label::new(f.title.clone())
+                        .text_color(cx.theme().danger)
+                        .font_semibold(),
+                )
+                .child(Label::new(f.hint.clone()).text_size(ui::text::SM));
             if f.show_details {
-                b = b.child(Label::new(f.details.clone()).text_color(muted));
+                b = b.child(ui::caption(f.details.clone(), cx));
             }
-            body = body.child(b);
+            body = body.child(
+                banner(IconName::CircleX, cx.theme().danger, cx)
+                    .items_start()
+                    .child(b.flex_1())
+                    .child(
+                        Button::new("toggle-details")
+                            .small()
+                            .ghost()
+                            .label(if f.show_details {
+                                t!("connections-hide-details")
+                            } else {
+                                t!("connections-details")
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(f) = this.failure.as_mut() {
+                                    f.show_details = !f.show_details;
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            );
         }
         body = body.child(list);
 
@@ -1039,7 +1101,6 @@ impl Render for ConnectionManager {
                     f.update(cx, |f, cx| f.test(cx));
                 }
             }))
-            .on_action(cx.listener(|this, _: &RunAsyncDemo, _, cx| this.run_async_demo(cx)))
             .child(v_flex().flex_1().size_full().child(toolbar).child(body))
             .children(self.form.as_ref().map(|f| {
                 div()
@@ -1050,6 +1111,32 @@ impl Render for ConnectionManager {
                     .child(f.clone())
             }))
     }
+}
+
+/// The environment tag as a coloured badge; nothing for untagged.
+fn env_badge(tag: EnvTag, dark: bool) -> Option<gpui_kit::Div> {
+    env_color(tag, dark).map(|c| ui::badge(env_label(tag), c))
+}
+
+/// Engine glyph of a profile: a file for SQLite, a server for networked engines.
+fn engine_icon(p: &ConnectionProfile) -> IconName {
+    if p.engine.is_networked() {
+        IconName::Database
+    } else {
+        IconName::FileBox
+    }
+}
+
+/// A full-width message strip above the list (connecting, failure, load notice).
+fn banner(icon: IconName, color: gpui_kit::Hsla, cx: &gpui_kit::App) -> gpui_kit::Div {
+    h_flex()
+        .gap(ui::space::SM)
+        .px(ui::space::LG)
+        .py(ui::space::SM)
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .bg(color.opacity(0.08))
+        .child(Icon::new(icon).text_color(color))
 }
 
 trait SelectedBg: gpui_kit::Styled + Sized {
