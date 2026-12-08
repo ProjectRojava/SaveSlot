@@ -101,3 +101,50 @@ fn formatting_a_selection_leaves_the_rest_of_the_script_alone(cx: &mut TestAppCo
     assert!(after.starts_with("select   1;\n"), "{after:?}");
     assert_ne!(after, text);
 }
+
+#[gpui_kit::test]
+fn choosing_a_schema_runs_set_search_path_and_tells_the_analysis(cx: &mut TestAppContext) {
+    let (window, _ws, q) = fake_workspace(cx);
+    cx.update_window(window, |_, w, cx| {
+        q.update(cx, |q, cx| q.set_schema("my schema".into(), w, cx))
+    })
+    .unwrap();
+    crate::query_ui_tests::finished(cx, &q);
+    assert_eq!(
+        q.read_with(cx, |q, _| q.schema.clone()),
+        Some("my schema".into())
+    );
+    assert_eq!(
+        q.read_with(cx, |q, _| q.search_path_for_test()),
+        ["my schema"]
+    );
+    let sql = q.read_with(cx, |q, _| {
+        q.messages
+            .iter()
+            .find_map(|m| m.source.as_ref().map(|_| m.text.to_string()))
+    });
+    assert!(
+        sql.is_some_and(|t| t.contains("SET search_path TO \"my schema\"")),
+        "the statement quotes the name"
+    );
+}
+
+#[gpui_kit::test]
+fn the_schema_choice_reaches_a_real_session(cx: &mut TestAppContext) {
+    for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
+        let Some(c) = crate::ui_tests::connect_workspace(cx, var) else {
+            continue;
+        };
+        let q = crate::query_ui_tests::new_query(cx, c.window, &c.ws, None);
+        cx.update_window(c.window, |_, w, cx| {
+            q.update(cx, |q, cx| q.set_schema("pg_catalog".into(), w, cx))
+        })
+        .unwrap();
+        crate::query_ui_tests::finished(cx, &q);
+        set_text(cx, c.window, &q, "show search_path", 0);
+        crate::query_ui_tests::run(cx, c.window, &q, crate::query_tab::RunScope::All);
+        crate::query_ui_tests::finished(cx, &q);
+        let shown = q.read_with(cx, |q, cx| q.first_cell_for_test(cx));
+        assert!(shown.is_some_and(|v| v.contains("pg_catalog")), "{var}");
+    }
+}

@@ -85,7 +85,7 @@ fn a_killed_app_gets_its_consoles_back_with_text_and_cursor(cx: &mut TestAppCont
     assert_eq!(ws.read_with(cx, |w, _| w.restored_consoles), 2);
     let got = texts(cx, &ws);
     assert_eq!(got.len(), 2, "{got:?}");
-    assert_eq!(got[0], ("Query 1".into(), sql_a.into(), 12));
+    assert_eq!(got[0], ("console 1".into(), sql_a.into(), 12));
     assert_eq!(got[1].1, "update t set x = 1 where id = 7");
     assert_eq!(
         ws.read_with(cx, |w, _| w.active),

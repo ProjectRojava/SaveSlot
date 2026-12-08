@@ -720,7 +720,7 @@ impl Workspace {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         self.query_counter += 1;
-        let title = title.unwrap_or_else(|| format!("Query {}", self.query_counter));
+        let title = title.unwrap_or_else(|| format!("console {}", self.query_counter));
         let conns = self.conns.clone();
         let view = cx.new(|cx| QueryTab::new(conns, id, database, sql, window, cx));
         view.update(cx, |q, _| q.param_slot = draft_slot);

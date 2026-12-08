@@ -88,8 +88,9 @@ fn spans(root: &SyntaxNode, text_len: usize) -> Vec<StatementSpan> {
 /// The statement a cursor (a byte offset) is in.
 ///
 /// A cursor directly after a statement's `;` (or on the same line after it) belongs to that
-/// statement; a cursor in leading whitespace/comments belongs to the statement that follows; a
-/// cursor after the last statement picks the last one.
+/// statement; a cursor in indentation or a comment directly above a statement belongs to it; a
+/// cursor after the last statement picks the last one. On a blank line or a comment set apart by
+/// one, between statements, it picks the statement before; before the first statement, the first.
 pub fn statement_at(sql: &str, cursor: usize) -> Option<StatementSpan> {
     let spans = split(sql);
     let cursor = cursor.min(sql.len());
@@ -108,12 +109,32 @@ pub fn statement_at(sql: &str, cursor: usize) -> Option<StatementSpan> {
             return Some(s.clone());
         }
     }
-    // In whitespace/comments between statements: the next statement, else the last one.
-    spans
-        .iter()
-        .find(|s| cursor < s.byte_range.start)
-        .cloned()
-        .or_else(|| spans.last().cloned())
+    // In whitespace/comments between statements.
+    let next = spans.iter().position(|s| cursor < s.byte_range.start);
+    match next {
+        // Before the first statement: that one.
+        Some(0) => spans.first().cloned(),
+        // A comment or indentation directly above the next statement belongs to it; a blank line
+        // in between sets it apart, and the cursor then belongs to the statement before.
+        Some(i) if touches_next(sql, cursor, spans[i].byte_range.start) => Some(spans[i].clone()),
+        Some(i) => spans.get(i - 1).cloned(),
+        None => spans.last().cloned(),
+    }
+}
+
+/// No blank line between the line of `cursor` and the statement starting at `next_start`.
+fn touches_next(sql: &str, cursor: usize, next_start: usize) -> bool {
+    let line_start = sql[..cursor].rfind('\n').map_or(0, |i| i + 1);
+    sql[line_start..next_start]
+        .split('\n')
+        .all(|line| !line.trim().is_empty())
+        // The statement's own line: what precedes it there is indentation, which is not blank
+        // text, but the last piece is empty when the statement starts a line.
+        || sql[line_start..next_start]
+            .rsplit_once('\n')
+            .is_some_and(|(above, last)| {
+                last.trim().is_empty() && above.split('\n').all(|l| !l.trim().is_empty())
+            })
 }
 
 #[cfg(test)]
@@ -217,7 +238,22 @@ mod tests {
         assert_eq!(at("select 1;  |\nselect 2;", ""), "select 1");
         // On the next line (leading whitespace of the next statement): the next statement.
         assert_eq!(at("select 1;\n|select 2;", ""), "select 2");
-        assert_eq!(at("select 1;\n|\nselect 2;", ""), "select 2");
+        assert_eq!(at("select 1;\n  |select 2;", ""), "select 2");
+    }
+
+    #[test]
+    fn a_blank_line_between_statements_belongs_to_the_previous_one() {
+        assert_eq!(at("select 1;\n|\nselect 2;", ""), "select 1");
+        assert_eq!(at("select 1;\n\n|\nselect 2;", ""), "select 1");
+        assert_eq!(at("select 1;\n\n  |  \nselect 2;", ""), "select 1");
+        // A comment right above a statement is part of it; one set apart by a blank line is not.
+        assert_eq!(at("select 1;\n-- next|\nselect 2;", ""), "select 2");
+        assert_eq!(at("select 1;\n-- n|ote\n\nselect 2;", ""), "select 1");
+        assert_eq!(at("select 1;\n\n-- ab|ove\nselect 2;", ""), "select 2");
+        // Before the first statement, and after the last one.
+        assert_eq!(at("\n|\nselect 1;\nselect 2;", ""), "select 1");
+        assert_eq!(at("select 1;\nselect 2;\n\n|", ""), "select 2");
+        assert_eq!(at("select 1;\nselect 2;\n-- t|ail", ""), "select 2");
     }
 
     #[test]

@@ -22,9 +22,12 @@ Phase 11 ("SQL language engine I"), in progress. Groundwork for completion, diag
 
 - **Editor language support (first part):** the SQL editor now underlines syntax errors, unknown tables and columns and ambiguous columns, completes keywords, tables, columns, functions and joins (Ctrl/Cmd+Space, or as you type), shows what a name is on hover, and formats the selection or the whole script with Alt+L. Not yet: highlighting by meaning, parameter info, go to declaration, Problems and Structure panels, folding. See `docs/user/sql-editor.md`.
 
+- **Execution:** result tabs can be pinned (they survive the next run), renamed, closed, or closed all but one. The Messages tab is now **Output**: a timeline of every statement across runs with time, duration, rows and outcome, and a click on an entry jumps to the statement or to the error position. PostgreSQL and CockroachDB consoles have a schema selector that runs `SET search_path`. New consoles are called `console 1`, `console 2`, ….
+
 ### Changed
 - Read-only connections now refuse writes, schema changes and anything that could lift read-only mode (such as `BEGIN READ WRITE`) before sending them, with a clear message, instead of relying on the server alone.
 - After a schema change the explorer marks only the schemas the statement touched as stale, instead of the whole database.
+- Ctrl/Cmd+Enter on a blank line between two statements now runs the one before it (it used to run the next one).
 - Run-at-caret and run-all take statement boundaries from the new parser; behaviour is unchanged, and the old splitter is gone.
 
 ## [0.3.0] - 2026-12-07

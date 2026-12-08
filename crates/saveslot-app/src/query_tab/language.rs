@@ -33,6 +33,8 @@ pub(super) struct Shared {
     engine: saveslot_core::EngineKind,
     dialect: SqlDialect,
     patterns: ParamPatterns,
+    /// The console's `search_path`, when the user chose a schema.
+    search_path: Vec<String>,
 }
 
 pub(super) struct Language {
@@ -56,10 +58,17 @@ impl Language {
                 engine,
                 dialect,
                 patterns,
+                search_path: Vec::new(),
             })),
             version: 0,
             task: None,
         }
+    }
+}
+
+impl Language {
+    pub(super) fn set_search_path(&mut self, path: Vec<String>) {
+        self.shared.borrow_mut().search_path = path;
     }
 }
 
@@ -75,6 +84,7 @@ struct Job {
     model: Option<Arc<DatabaseModel>>,
     key: usize,
     cached: Option<Arc<ModelSnapshot>>,
+    search_path: Vec<String>,
     version: u64,
 }
 
@@ -94,6 +104,7 @@ impl Job {
             })
         });
         let context = FileContext {
+            search_path: self.search_path,
             version: self.version,
             ..FileContext::default()
         };
@@ -256,7 +267,7 @@ impl QueryTab {
         }
     }
 
-    fn current_model(&self, cx: &gpui_kit::App) -> Option<Arc<DatabaseModel>> {
+    pub(super) fn current_model(&self, cx: &gpui_kit::App) -> Option<Arc<DatabaseModel>> {
         self.conns
             .read(cx)
             .models
@@ -296,6 +307,7 @@ impl QueryTab {
             model,
             key,
             cached: (key == s.model_key).then(|| s.snapshot.clone()),
+            search_path: s.search_path.clone(),
             version,
         })
     }
@@ -405,6 +417,11 @@ impl QueryTab {
     /// The patterns this tab's dialect uses for parameters, from the settings.
     pub(super) fn language_patterns(dialect: SqlDialect, cx: &gpui_kit::App) -> ParamPatterns {
         patterns_for(dialect, &cx.global::<AppState>().settings.user.parameters)
+    }
+
+    #[cfg(test)]
+    pub fn search_path_for_test(&self) -> Vec<String> {
+        self.language.shared.borrow().search_path.clone()
     }
 
     #[cfg(test)]

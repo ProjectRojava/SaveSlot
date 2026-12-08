@@ -37,6 +37,8 @@ mod keymap;
 mod language_ui_tests;
 mod logging;
 mod notify;
+#[cfg(test)]
+mod output_ui_tests;
 mod palette;
 mod param_dialog;
 #[cfg(test)]

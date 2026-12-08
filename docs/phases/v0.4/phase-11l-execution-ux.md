@@ -30,3 +30,11 @@ Running SQL feels like an IDE console: the right statement runs, results are org
 ## Acceptance
 
 Run at caret picks the right statement in all table cases; pinned tabs survive subsequent runs; Output shows every executed statement with outcome.
+
+## Implementation notes
+
+Done: run at caret by parser ranges (`saveslot-sql::statement_at`: between statements the previous one, a comment or indentation directly above a statement belongs to it), result-tab pin / rename / close / close others (a pinned tab asks before closing; Close others keeps pinned tabs), the Output timeline (kept across runs, time in UTC, click-to-source through `go_to_error`), the schema selector (`query_tab/schema.rs`, hidden without `Capabilities::SCHEMAS`, tells the analysis its `search_path`), console names `console N`. The run pipeline order is parse → guard rails → parameters → execute (11j asks before 11f's confirmation so the guard sees the final text).
+
+Not done: the chooser popup for nested subqueries (optional), per-console data-source selector, listing consoles in a Services window (there is none yet), a guard on closing a console, a separate Output tool window (Output is the last tab of the results area), `FileContext` default database.
+
+Not verified: nothing was seen in a real window; the buttons and the click on an Output line forward to methods that the tests call directly.

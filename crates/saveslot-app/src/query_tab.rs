@@ -52,7 +52,9 @@ use crate::profile_connections::ProfileConnections;
 use crate::state::AppState;
 
 mod language;
+mod output;
 mod params;
+mod schema;
 pub use params::ParamEntry;
 
 /// Paints a subtle band behind the rows of the statement under the cursor.
@@ -129,6 +131,8 @@ impl ResultTab {
 
 pub struct ResultTab {
     pub title: SharedString,
+    /// A pinned tab survives the next run (which opens its results beside it).
+    pub pinned: bool,
     pub body: ResultBody,
     pub elapsed: Duration,
 }
@@ -137,6 +141,32 @@ pub struct ResultTab {
 pub struct Message {
     pub text: SharedString,
     pub error: bool,
+    /// `HH:MM:SS` (UTC) when it happened.
+    pub time: SharedString,
+    /// Where in the script it came from: clicking the entry goes there.
+    pub source: Option<Source>,
+}
+
+/// The statement an Output entry is about and, for an error, the error (its position is mapped
+/// into the script).
+#[derive(Clone)]
+pub struct Source {
+    pub stmt_start: usize,
+    pub error: Option<DbError>,
+}
+
+fn clock() -> SharedString {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+        % 86_400;
+    format!(
+        "{:02}:{:02}:{:02}",
+        secs / 3_600,
+        secs % 3_600 / 60,
+        secs % 60
+    )
+    .into()
 }
 
 /// A risky statement the user is asked about.
@@ -201,6 +231,13 @@ pub struct QueryTab {
     /// Waiting for values for the script's query parameters (ADR-029).
     pending_params: Option<params::PendingParams>,
     language: language::Language,
+    /// The result tab being renamed, and its input.
+    renaming: Option<(usize, Entity<InputState>)>,
+    /// The schema chosen for this console (`SET search_path`), if any.
+    pub schema: Option<String>,
+    schema_select: Entity<SelectState<Vec<String>>>,
+    /// What the schema selector currently lists.
+    schema_names: Vec<String>,
     /// Last values entered here, by parameter name; secret-looking names are never kept.
     param_last: std::collections::BTreeMap<String, Option<String>>,
     /// The console's draft slot: what its remembered parameter values are filed under.
@@ -261,8 +298,18 @@ impl QueryTab {
             .position(|n| *n == database)
             .map(IndexPath::new);
         let db_select = cx.new(|cx| SelectState::new(db_names, ix, window, cx));
+        let schema_select = cx.new(|cx| SelectState::new(Vec::new(), None, window, cx));
         let split_state = cx.new(|_| ResizableState::default());
         let mut subs = vec![
+            cx.subscribe_in(
+                &schema_select,
+                window,
+                |this, _, ev: &SelectEvent<Vec<String>>, window, cx| {
+                    if let SelectEvent::Confirm(Some(schema)) = ev {
+                        this.set_schema(schema.clone(), window, cx);
+                    }
+                },
+            ),
             cx.subscribe(&history_query, |_, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
                     cx.notify();
@@ -329,6 +376,10 @@ impl QueryTab {
             pending_guard: None,
             pending_params: None,
             language,
+            renaming: None,
+            schema: None,
+            schema_select,
+            schema_names: Vec::new(),
             param_last: Default::default(),
             param_slot: None,
             dry_run: false,
@@ -355,7 +406,11 @@ impl QueryTab {
         this.install_language(cx);
         let watched = this.conns.clone();
         this._subs
-            .push(cx.observe(&watched, |this, _, cx| this.language_model_changed(cx)));
+            .push(cx.observe_in(&watched, window, |this, _, window, cx| {
+                this.language_model_changed(cx);
+                this.refresh_schema_items(window, cx);
+            }));
+        this.refresh_schema_items(window, cx);
         this.log(false, "Ready. Ctrl+Enter runs the statement under the cursor, Ctrl+Shift+Enter runs everything.");
         this
     }
@@ -436,9 +491,15 @@ impl QueryTab {
     }
 
     fn log(&mut self, error: bool, text: impl Into<SharedString>) {
+        self.log_at(error, text, None);
+    }
+
+    fn log_at(&mut self, error: bool, text: impl Into<SharedString>, source: Option<Source>) {
         self.messages.push(Message {
             text: text.into(),
             error,
+            time: clock(),
+            source,
         });
         if self.messages.len() > 2_000 {
             self.messages.drain(..500);
@@ -678,11 +739,11 @@ impl QueryTab {
             return;
         }
         self.dry_run = dry_run;
-        self.results.clear();
+        // Pinned results stay; the new ones open beside them.
+        self.results.retain(|r| r.pinned);
         self.active = None;
         self.selected_cell = None;
         self.clear_error_decoration(cx);
-        self.messages.clear();
         let total = statements.len();
         self.run = Some(RunState {
             total,
@@ -1005,7 +1066,11 @@ impl QueryTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let n = self.results.len() + 1;
+        // The statement's number in this run, whatever pinned results sit before it.
+        let n = self
+            .run
+            .as_ref()
+            .map_or(self.results.len() + 1, |r| r.current);
         let res = match res {
             Ok(r) => r,
             Err(e) => {
@@ -1058,12 +1123,16 @@ impl QueryTab {
         match res.outcome {
             StatementOutcome::Rows(rs) => {
                 let (count, trunc) = (rs.rows.len(), rs.truncated);
-                self.log(
+                self.log_at(
                     false,
                     format!(
                         "[{n}] {one_line}  →  {count} row(s){} in {ms} ms",
                         if trunc { " (truncated)" } else { "" }
                     ),
+                    Some(Source {
+                        stmt_start: start,
+                        error: None,
+                    }),
                 );
                 let table = self.result_table(rs, window, cx);
                 let title = format!(
@@ -1071,6 +1140,7 @@ impl QueryTab {
                     if trunc { ", truncated" } else { "" }
                 );
                 self.results.push(ResultTab {
+                    pinned: false,
                     title: title.into(),
                     body: ResultBody::Rows {
                         table,
@@ -1087,8 +1157,16 @@ impl QueryTab {
                 } else {
                     ""
                 };
-                self.log(false, format!("[{n}] {tag}{dry} in {ms} ms"));
+                self.log_at(
+                    false,
+                    format!("[{n}] {one_line}  →  {tag}{dry} in {ms} ms"),
+                    Some(Source {
+                        stmt_start: start,
+                        error: None,
+                    }),
+                );
                 self.results.push(ResultTab {
+                    pinned: false,
                     title: format!("Result {n} ({tag})").into(),
                     body: ResultBody::Command { tag, rows_affected },
                     elapsed: res.elapsed,
@@ -1096,16 +1174,21 @@ impl QueryTab {
             }
             StatementOutcome::Error(e) => {
                 let cancelled = e.sqlstate == "57014" || cancelling;
-                self.log(
+                self.log_at(
                     true,
                     format!(
-                        "[{n}] {} (SQLSTATE {}){}",
+                        "[{n}] {one_line}  →  {} (SQLSTATE {}){}",
                         e.message,
                         e.sqlstate,
                         if cancelled { " — cancelled" } else { "" }
                     ),
+                    Some(Source {
+                        stmt_start: start,
+                        error: Some(e.clone()),
+                    }),
                 );
                 self.results.push(ResultTab {
+                    pinned: false,
                     title: if cancelled {
                         format!("Cancelled {n}")
                     } else {
@@ -1798,17 +1881,23 @@ impl Render for QueryTab {
                     ),
             );
         }
-        toolbar = toolbar
-            .child(div().w(px(150.)).child(Select::new(&self.db_select)))
-            .child(
-                Checkbox::new("stop-on-error")
-                    .label("Stop on error")
-                    .checked(self.stop_on_error)
-                    .on_click(cx.listener(|this, v: &bool, _, cx| {
-                        this.stop_on_error = *v;
-                        cx.notify();
-                    })),
+        toolbar = toolbar.child(div().w(px(150.)).child(Select::new(&self.db_select)));
+        if self.has_schemas(cx) {
+            toolbar = toolbar.child(
+                div()
+                    .w(px(140.))
+                    .child(Select::new(&self.schema_select).placeholder("Schema")),
             );
+        }
+        toolbar = toolbar.child(
+            Checkbox::new("stop-on-error")
+                .label("Stop on error")
+                .checked(self.stop_on_error)
+                .on_click(cx.listener(|this, v: &bool, _, cx| {
+                    this.stop_on_error = *v;
+                    cx.notify();
+                })),
+        );
         // max-rows chooser: a compact cycling button (100 → 500 → … ).
         toolbar = toolbar.child(
             Button::new("max-rows")
@@ -1882,7 +1971,7 @@ impl Render for QueryTab {
         }
         let b = Button::new("messages-tab")
             .small()
-            .label(format!("Messages ({})", self.messages.len()));
+            .label(format!("Output ({})", self.messages.len()));
         strip = strip.child(
             if self.active.is_none() {
                 b.primary()
@@ -1895,6 +1984,59 @@ impl Render for QueryTab {
             })),
         );
 
+        // What can be done with the shown result: pin, rename, close.
+        if let Some(i) = self.active.filter(|i| *i < self.results.len()) {
+            strip = strip.child(div().flex_1());
+            if let Some((_, input)) = self.renaming.as_ref().filter(|(r, _)| *r == i) {
+                strip = strip.child(div().w(px(220.)).child(Input::new(input)));
+            } else {
+                let pinned = self.results[i].pinned;
+                strip = strip
+                    .child(
+                        Button::new("result-pin")
+                            .small()
+                            .ghost()
+                            .label(if pinned { "Unpin" } else { "Pin" })
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_pin(i, cx))),
+                    )
+                    .child(
+                        Button::new("result-rename")
+                            .small()
+                            .ghost()
+                            .label("Rename")
+                            .on_click(
+                                cx.listener(move |this, _, w, cx| this.start_rename(i, w, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("result-close-others")
+                            .small()
+                            .ghost()
+                            .label("Close others")
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.close_other_results(i, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("result-close")
+                            .small()
+                            .ghost()
+                            .label("Close")
+                            .on_click(
+                                cx.listener(move |this, _, w, cx| this.close_result(i, w, cx)),
+                            ),
+                    );
+            }
+        } else {
+            strip = strip.child(div().flex_1()).child(
+                Button::new("output-clear")
+                    .small()
+                    .ghost()
+                    .label("Clear output")
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_output(cx))),
+            );
+        }
+
         let body: gpui_kit::AnyElement = match self.active.and_then(|i| self.results.get(i)) {
             None => v_flex()
                 .id("messages")
@@ -1902,8 +2044,25 @@ impl Render for QueryTab {
                 .size_full()
                 .p_2()
                 .gap_1()
-                .children(self.messages.iter().map(|m| {
-                    Label::new(m.text.clone()).text_color(if m.error { danger } else { muted })
+                .children(self.messages.iter().enumerate().map(|(i, m)| {
+                    let line = h_flex()
+                        .id(("output-line", i))
+                        .gap_2()
+                        .child(Label::new(m.time.clone()).text_color(muted))
+                        .child(Label::new(m.text.clone()).text_color(if m.error {
+                            danger
+                        } else {
+                            muted
+                        }));
+                    match m.source.clone() {
+                        Some(src) => line
+                            .cursor_pointer()
+                            .on_click(
+                                cx.listener(move |this, _, w, cx| this.jump_to_source(&src, w, cx)),
+                            )
+                            .into_any_element(),
+                        None => line.into_any_element(),
+                    }
                 }))
                 .into_any_element(),
             Some(r) => match &r.body {
