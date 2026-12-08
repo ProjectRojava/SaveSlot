@@ -33,6 +33,8 @@ mod info_tab;
 mod inspector;
 mod jobs_tab;
 mod keymap;
+#[cfg(test)]
+mod language_ui_tests;
 mod logging;
 mod notify;
 mod palette;

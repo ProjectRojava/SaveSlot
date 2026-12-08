@@ -42,7 +42,7 @@ pub use insight::{
 pub use names::Name;
 pub use params::{
     BoundStatement, Param, ParamError, ParamKind, ParamPatterns, bind, find_params, infer_types,
-    is_secret_name,
+    is_secret_name, mask_params, param_ranges,
 };
 pub use saveslot_sql::Dialect as SqlDialect;
 pub use scope::{ColumnOwner, CteDef, RefKind, Reference, Resolved, Scope, Source, SourceKind};
@@ -69,3 +69,13 @@ mod insight_tests;
 mod params_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod send_check {
+    fn is_send_sync<T: Send + Sync>() {}
+    #[test]
+    fn analysis_can_be_built_off_the_main_thread_and_shared() {
+        is_send_sync::<crate::Analysis>();
+        is_send_sync::<crate::ModelSnapshot>();
+    }
+}

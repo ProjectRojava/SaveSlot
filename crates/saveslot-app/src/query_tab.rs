@@ -51,6 +51,7 @@ use crate::notify::{Notice as UiNotice, Severity, notify};
 use crate::profile_connections::ProfileConnections;
 use crate::state::AppState;
 
+mod language;
 mod params;
 pub use params::ParamEntry;
 
@@ -199,6 +200,7 @@ pub struct QueryTab {
     pending_guard: Option<PendingGuard>,
     /// Waiting for values for the script's query parameters (ADR-029).
     pending_params: Option<params::PendingParams>,
+    language: language::Language,
     /// Last values entered here, by parameter name; secret-looking names are never kept.
     param_last: std::collections::BTreeMap<String, Option<String>>,
     /// The console's draft slot: what its remembered parameter values are filed under.
@@ -289,6 +291,7 @@ impl QueryTab {
         subs.push(cx.subscribe(&editor, |this, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.clear_error_decoration(cx);
+                this.schedule_analysis(cx);
             }
         }));
         // Current-statement highlight, recomputed (debounced) after edits and cursor moves.
@@ -302,6 +305,11 @@ impl QueryTab {
                 cx,
             )
         });
+        let language = {
+            let engine = conns.read(cx).session.info().engine;
+            let dialect = saveslot_lang::sql_dialect(engine);
+            language::Language::new(engine, dialect, Self::language_patterns(dialect, cx))
+        };
         let mut this = Self {
             conns,
             tab_id,
@@ -320,6 +328,7 @@ impl QueryTab {
             savepoints: Savepoints::default(),
             pending_guard: None,
             pending_params: None,
+            language,
             param_last: Default::default(),
             param_slot: None,
             dry_run: false,
@@ -343,6 +352,10 @@ impl QueryTab {
             highlight_task: None,
             _subs: subs,
         };
+        this.install_language(cx);
+        let watched = this.conns.clone();
+        this._subs
+            .push(cx.observe(&watched, |this, _, cx| this.language_model_changed(cx)));
         this.log(false, "Ready. Ctrl+Enter runs the statement under the cursor, Ctrl+Shift+Enter runs everything.");
         this
     }
@@ -2115,6 +2128,10 @@ impl Render for QueryTab {
             }))
             .on_action(cx.listener(|this, _: &CommitTransaction, w, cx| this.commit(w, cx)))
             .on_action(cx.listener(|this, _: &RollbackTransaction, w, cx| this.rollback(w, cx)))
+            .on_action(cx.listener(|this, _: &FormatSql, w, cx| this.format_sql(w, cx)))
+            .on_action(
+                cx.listener(|this, _: &TriggerCompletion, w, cx| this.trigger_completion(w, cx)),
+            )
             .on_action(cx.listener(|this, _: &ToggleHistory, _, cx| {
                 this.show_history = !this.show_history;
                 cx.notify();

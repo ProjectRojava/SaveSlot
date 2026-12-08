@@ -324,6 +324,18 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
         "Run in a transaction and roll it back (dry run)",
     ),
     b(
+        m!("alt-l"),
+        "FormatSql",
+        Some(CTX_SQL_EDITOR),
+        "Format the selection, or the whole script",
+    ),
+    b(
+        m!("space"),
+        "TriggerCompletion",
+        Some(CTX_SQL_EDITOR),
+        "Show completions",
+    ),
+    b(
         "escape",
         "CancelQuery",
         Some(CTX_SQL_EDITOR),

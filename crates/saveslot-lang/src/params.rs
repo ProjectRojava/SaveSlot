@@ -188,6 +188,32 @@ pub fn find_params(text: &str, dialect: Dialect, patterns: ParamPatterns) -> Vec
     params
 }
 
+/// `text` with every parameter replaced by filler of the same length, so a script that uses
+/// `:id` or `${var}` can be analysed (it would not parse otherwise) and every offset still
+/// points at the same place. Bound parameters become digits (a value), text substitutions
+/// underscores; anything the analysis then says about a text substitution is meaningless, so the
+/// caller drops it (see [`param_ranges`]).
+pub fn mask_params(text: &str, dialect: Dialect, patterns: ParamPatterns) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for f in scan(text, dialect, patterns) {
+        out.push_str(&text[at..f.range.start]);
+        let fill = if f.kind == ParamKind::Bound { '0' } else { '_' };
+        out.extend(std::iter::repeat_n(fill, f.range.len()));
+        at = f.range.end;
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+/// Where parameters are written in `text`.
+pub fn param_ranges(text: &str, dialect: Dialect, patterns: ParamPatterns) -> Vec<Range<usize>> {
+    scan(text, dialect, patterns)
+        .into_iter()
+        .map(|f| f.range)
+        .collect()
+}
+
 /// A value of this name should not be remembered: it is probably a secret.
 pub fn is_secret_name(name: &str) -> bool {
     let n = name.to_ascii_lowercase();

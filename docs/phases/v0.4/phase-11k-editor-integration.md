@@ -32,3 +32,11 @@ Wire the pure analysis outputs into the GPUI Kit `Editor` (or the fallback decid
 ## Acceptance
 
 Criteria 1, 2 and 8 hold end to end in the app. Report honestly what was not seen in a real window.
+
+## Implementation notes (first part)
+
+Done, wired in `query_tab/language.rs` (ADR-030): the analysis service (100 ms debounce, background thread, stale results dropped, rebuilt when the model changes), diagnostics underlines with severity and message, the completion provider (menu opens as you type or with Ctrl/Cmd+Space), hover, and **Format** (Alt+L; selection or whole file, one undo step, `code-style.toml`).
+
+Not done yet (work items above stay open): semantic highlighting, parameter-info popup, inlay hints (kit gap), `Ctrl+Q` quick doc, gutter marks and the Problems tool window, go to declaration, multi-cursor/column selection checks, folding, extend/shrink selection, comment toggle, duplicate/move/join lines, case conversion, the Structure window, Fluent strings, and the S14 real-window checks (semantic-token modifiers, the 5k-line buffer, `Ctrl+W` against the app keymap).
+
+Not verified: nothing was seen in a real window; tests drive the tab on the fake session and call the providers directly.

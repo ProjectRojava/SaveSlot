@@ -30,6 +30,8 @@ actions!(
         RunStatement,
         RunAll,
         DryRun,
+        FormatSql,
+        TriggerCompletion,
         CancelQuery,
         CommitTransaction,
         RollbackTransaction,

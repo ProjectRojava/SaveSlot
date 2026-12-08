@@ -20,6 +20,8 @@ Phase 11 ("SQL language engine I"), in progress. Groundwork for completion, diag
 
 - **Query parameters:** `:name`, `?`, `$1` and `${name}` in a script now ask for values when you run it. Values are sent to the server as bound parameters, never pasted into the SQL (a value like `1; DROP TABLE t` stays a value); the dialog guesses each type from the column it is compared with, remembers the last values per console (never for names like `password` or `token`) and offers NULL. `${name}` pastes text and shows the final statement first. Which notations a dialect recognises is set in `[parameters]` of `settings.toml`. See `docs/user/query-parameters.md`.
 
+- **Editor language support (first part):** the SQL editor now underlines syntax errors, unknown tables and columns and ambiguous columns, completes keywords, tables, columns, functions and joins (Ctrl/Cmd+Space, or as you type), shows what a name is on hover, and formats the selection or the whole script with Alt+L. Not yet: highlighting by meaning, parameter info, go to declaration, Problems and Structure panels, folding. See `docs/user/sql-editor.md`.
+
 ### Changed
 - Read-only connections now refuse writes, schema changes and anything that could lift read-only mode (such as `BEGIN READ WRITE`) before sending them, with a clear message, instead of relying on the server alone.
 - After a schema change the explorer marks only the schemas the statement touched as stale, instead of the whole database.

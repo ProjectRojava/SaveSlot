@@ -6686,6 +6686,7 @@ version = "0.3.0"
 dependencies = [
  "fluent-bundle",
  "gpui-kit",
+ "lsp-types",
  "saveslot-core",
  "saveslot-lang",
  "saveslot-model",

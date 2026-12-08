@@ -218,3 +218,24 @@ fn secret_looking_names_are_recognised() {
     assert!(is_secret_name("api_key"));
     assert!(!is_secret_name("user_id"));
 }
+
+#[test]
+fn masking_keeps_every_offset_and_makes_the_script_parse() {
+    let d = Dialect::Postgres;
+    let p = ParamPatterns::defaults(d);
+    let sql = "select é from t where a = :id and b = ${col} -- :x\n and c = 'é:y'";
+    let masked = mask_params(sql, d, p);
+    assert_eq!(masked.len(), sql.len());
+    assert_eq!(
+        masked,
+        "select é from t where a = 000 and b = ______ -- :x\n and c = 'é:y'"
+    );
+    assert_eq!(param_ranges(sql, d, p).len(), 2);
+    let an = Analysis::new(
+        &masked,
+        d,
+        shop(EngineKind::Postgres),
+        FileContext::default(),
+    );
+    assert!(an.syntax_errors().is_empty());
+}
