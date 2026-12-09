@@ -70,11 +70,13 @@ fn run_corpus(files: &[PathBuf], root: &Path) -> Report {
         let Ok(text) = fs::read_to_string(path) else {
             continue;
         };
+        // Names are compared with `known-unparsed.txt` and `tests/recovery/`, written with `/`.
         let name = path
             .strip_prefix(root)
             .unwrap_or(path)
             .display()
-            .to_string();
+            .to_string()
+            .replace('\\', "/");
         let dialect = dialect_of(path);
         report.files += 1;
         let outcome = catch_unwind(AssertUnwindSafe(|| {
