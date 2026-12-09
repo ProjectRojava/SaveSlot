@@ -105,6 +105,12 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
         "Duplicate connection",
     ),
     b(
+        m!("shift-c"),
+        "CopyConnectionString",
+        Some(CTX_CONNECTION_MANAGER),
+        "Copy connection string",
+    ),
+    b(
         "delete",
         "DeleteConnection",
         Some(CTX_CONNECTION_MANAGER),
@@ -807,6 +813,8 @@ mod tests {
             "ctrl-q",
             m!("d"),
             m!("n"),
+            // Copy connection string (connection list) and Copy with headers (data grid).
+            m!("shift-c"),
             "tab",
             "up",
             "down",

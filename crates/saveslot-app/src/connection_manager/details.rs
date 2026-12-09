@@ -1,6 +1,6 @@
 //! The panel beside the connection list: what the selected connection points at, how it signs in,
 //! which server it reached last time and when, and its actions. It only shows the profile; changes
-//! go through the form, which takes the panel's place while it is open.
+//! go through the form's dialog.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -20,9 +20,8 @@ use crate::state::AppState;
 use crate::theme::{env_color, is_dark};
 use crate::ui;
 
-/// Width of the details panel and of the form that replaces it, so opening the form does not move
-/// the list.
-pub(super) const PANEL_WIDTH: f32 = 420.;
+/// Width of the details panel.
+const PANEL_WIDTH: f32 = 420.;
 
 /// How long ago a connection was last used, in the buckets the list shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,6 +219,17 @@ impl ConnectionManager {
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.duplicate_selected(cx))),
             )
+            .children(p.engine.is_networked().then(|| {
+                ui::action_button(
+                    "details-copy-string",
+                    IconName::Link,
+                    t!("connections-copy-string"),
+                    &CopyConnectionString,
+                )
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.copy_connection_string(window, cx)),
+                )
+            }))
             .child(
                 ui::action_button(
                     "details-delete",

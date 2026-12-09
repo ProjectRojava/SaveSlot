@@ -167,6 +167,8 @@ macro_rules! embedded_png {
 // directly: GPUI rasterises an SVG at its own tiny size and scales that up, which blurs pixel art.
 embedded_png!(LOGO, "logo.png");
 embedded_png!(LOGO_DARK, "logo-dark.png");
+embedded_png!(LOGO_IDLE, "logo-idle.png");
+embedded_png!(LOGO_IDLE_DARK, "logo-idle-dark.png");
 embedded_png!(BUSY_LIGHT, "busy-light.png");
 embedded_png!(BUSY_IDLE_LIGHT, "busy-idle-light.png");
 embedded_png!(BUSY_LIGHT_LARGE, "busy-light-large.png");
@@ -188,6 +190,46 @@ pub fn logo(width: Pixels, cx: &App) -> impl IntoElement + use<> {
     img(Arc::clone(image)).w(width).h(width * (20. / 54.))
 }
 
+/// [`logo`] with its cursor blinking, like a save screen waiting for a choice: for the welcome
+/// screen. Same rhythm as [`busy_logo`], on for the first half of each second.
+pub fn welcome_logo(width: Pixels, cx: &App) -> Div {
+    let (idle, full) = if crate::theme::is_dark(cx) {
+        (&LOGO_IDLE_DARK, &LOGO_DARK)
+    } else {
+        (&LOGO_IDLE, &LOGO)
+    };
+    blinking("welcome-logo-blink", idle, full, width, width * (20. / 54.))
+}
+
+/// `idle` (the art without its cursor) with `full` shown over it for the first half of every
+/// second, so only the cursor appears to blink.
+fn blinking(
+    id: &'static str,
+    idle: &Arc<Image>,
+    full: &Arc<Image>,
+    width: Pixels,
+    height: Pixels,
+) -> Div {
+    div()
+        .relative()
+        .flex_shrink_0()
+        .w(width)
+        .h(height)
+        .child(img(Arc::clone(idle)).size_full())
+        .child(
+            img(Arc::clone(full))
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .with_animation(
+                    id,
+                    Animation::new(Duration::from_secs(1)).repeat(),
+                    |frame, phase| frame.opacity(if phase < 0.5 { 1. } else { 0. }),
+                ),
+        )
+}
+
 /// The logo with a blinking cursor, `size` square: the sign that SaveSlot is waiting for a server.
 /// It blinks once a second, on for the first half and off for the second, like the animated SVGs it
 /// is rendered from, in the variant that reads on the current theme (dark ink on light, cream ink on
@@ -201,24 +243,7 @@ pub fn busy_logo(size: Pixels, cx: &App) -> Div {
         (true, false) => (&BUSY_IDLE_DARK, &BUSY_DARK),
         (true, true) => (&BUSY_IDLE_DARK_LARGE, &BUSY_DARK_LARGE),
     };
-    div()
-        .relative()
-        .flex_shrink_0()
-        .size(size)
-        // The logo without its cursor is always there; the frame with the cursor is shown over it.
-        .child(img(Arc::clone(idle)).size_full())
-        .child(
-            img(Arc::clone(busy))
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .with_animation(
-                    "busy-logo-blink",
-                    Animation::new(Duration::from_secs(1)).repeat(),
-                    |frame, phase| frame.opacity(if phase < 0.5 { 1. } else { 0. }),
-                ),
-        )
+    blinking("busy-logo-blink", idle, busy, size, size)
 }
 
 /// A view that is still loading: the blinking logo with what is being read, centred in the area.

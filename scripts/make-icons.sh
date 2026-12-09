@@ -34,6 +34,15 @@ magick "$ICONS/saveslot-16.png" "$ICONS/saveslot-32.png" "$ICONS/saveslot-48.png
 # high-density screens. Light-theme and dark-theme variants.
 render "$ICONS/saveslot-pixel-logo.svg" 432 "$UI/logo.png"
 render "$ICONS/saveslot-pixel-logo-dark.svg" 432 "$UI/logo-dark.png"
+# The welcome screen blinks the logo's cursor (`ui::welcome_logo`) with the same two-frame trick as
+# the loading logo below: this frame is the logo without its cursor (the orange path that starts at
+# x = 2). The logo SVGs carry no class to strip by, and editing them would break their signature.
+for v in "" -dark; do
+  sed -E 's#<path fill="\#FF6B3D" d="M2 9h1v1h-1z[^"]*"/>##' "$ICONS/saveslot-pixel-logo$v.svg" \
+    > "$tmp/logo-idle$v.svg"
+  grep -q 'd="M2 9h1v1h-1z' "$tmp/logo-idle$v.svg" && { echo "could not strip the logo cursor" >&2; exit 1; }
+  render "$tmp/logo-idle$v.svg" 432 "$UI/logo-idle$v.png"
+done
 
 # The blinking logo of the loading states, one per theme (cream ink for dark backgrounds, dark ink
 # for light ones): GPUI cannot play an SVG animation, so the blink is two frames, with the cursor

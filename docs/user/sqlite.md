@@ -17,7 +17,7 @@ SaveSlot opens **SQLite** database files with the same schema browser, data grid
 | Read only | SQLite itself refuses every write (`25006`). Same as turning on *Read-only*. |
 | Create the file if missing | Creates an empty database on connect. Cannot be combined with *Read-only*. |
 
-An empty *Name* takes the file name. **Test connection** opens the file and reports e.g. `✓ SQLite 3.x.y · 3 ms` (the bundled SQLite version); a file that is not a SQLite database is refused at connect, not at the first query.
+An empty *Name* takes the file name. **Test connection** opens the file and reports e.g. `SQLite 3.x.y · 3 ms` (the bundled SQLite version); a file that is not a SQLite database is refused at connect, not at the first query.
 
 The status bar shows the file path where server connections show `user@database` and TLS.
 

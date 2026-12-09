@@ -4,7 +4,7 @@
 
 The first screen lists your saved connections, grouped in folders. Type in **Search connections** to filter by name, address, file or folder; Up and Down move through the list. Each row shows how long ago you last connected.
 
-The panel on the right shows the selected connection: host, port, database, user, how it signs in, TLS mode, route (direct or a proxy), folder, when you last connected and which server it reached that time (*CockroachDB v25.4.1*). Its buttons are **Connect** (or double-click the row, or press Enter), **Edit**, **Duplicate** and **Delete**, with their shortcuts listed underneath. Right-click a row for the same actions plus Move to folder. **New connection** and **Edit** open the form in the same place; the folder-plus button creates a folder.
+The panel on the right shows the selected connection: host, port, database, user, how it signs in, TLS mode, route (direct or a proxy), folder, when you last connected and which server it reached that time (*CockroachDB v25.4.1*). Its buttons are **Connect** (or double-click the row, or press Enter), **Edit**, **Duplicate** and **Delete**, with their shortcuts listed underneath. Right-click a row for the same actions plus Move to folder. **New connection** and **Edit** open the form in a dialog over the list (see [Connections](connections.md#creating-a-connection)); the folder-plus button creates a folder.
 
 A coloured stripe and badge mark the environment (dev, staging, prod); a lock marks read-only connections.
 

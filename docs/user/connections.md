@@ -5,14 +5,24 @@ SaveSlot connects to **PostgreSQL** and **CockroachDB** (stub: expanded before t
 
 ## Creating a connection
 
-1. **New connection** opens the form. Paste a `postgresql://` URL into *Paste URL* and every field fills at once (a URL you type is applied when you press Enter);
-   the password moves to the password field and is never kept in the URL or the config file.
-2. **Test connection** connects, runs the session setup and reports e.g. `✓ CockroachDB v26.4.0 · TLS verified · 120 ms`,
-   or a classified error with a *Details* expander.
-3. **Save** stores the profile in `connections.toml` (no secrets) and the password in your system keychain.
+1. **New connection** (Ctrl+N, or ⌘N on macOS) opens the form in a dialog. Pick what you connect to: **Server** (PostgreSQL or CockroachDB; which one is detected when you connect) or **SQLite file** (see [SQLite files](sqlite.md)).
+2. For a server, paste a `postgresql://` URL into the box under the two choices and every field fills at once (a URL you type is applied when you press Enter);
+   the password moves to the password field and is never kept in the URL or the config file. The URL then takes the box's place, coloured by part (user, password, host, port, database, TLS settings), with the password shown as dots; each field it filled has a dot in the same colour beside its label until you change that field, and the *Security* tab's dot takes the TLS colour when the URL set TLS. The **×** beside it gives you an empty box to paste another URL. A URL for this machine (`localhost`, `*.localhost`, `127.0.0.1` or `::1`) sets the environment to *Dev* if you have not picked one; change it under *Organise* if that is wrong. Or fill in the fields yourself:
+   the **Connection** tab has the host and port, database and user, where the password comes from, and how the connection is organised (folder, environment, read-only).
+   The **Name** is optional: an unnamed connection is named after its host (or its file).
+3. The other tabs hold what most connections never change: **Security** (TLS mode, CA certificate, client certificate and key), **Proxy** (SOCKS5 or HTTP CONNECT) and **Session** (timeouts, keep-alive, application name, extra settings, startup script).
+   A dot on a tab means it holds settings that differ from the defaults.
+4. **Test connection** connects, runs the session setup and reports e.g. `CockroachDB v26.4.0 · TLS verified · 120 ms`,
+   or a classified error with its details. The result and any validation error show at the bottom of the dialog, whichever tab is open.
+5. **Save connection** stores the profile in `connections.toml` (no secrets) and the password in your system keychain, then selects it in the list.
    Without a keychain (some Linux setups) the form says *passwords will not be saved*; you are asked at connect time instead.
 
-Double-click a row (or press Enter, or **Connect** in the panel beside the list) to connect. The panel also shows the connection's settings, the server it reached last time and when; see [Interface](interface.md#connections). Right-click for Edit, Duplicate and Delete. While SaveSlot connects, a bar above the list shows *Connecting to…* with the logo's cursor blinking; **Cancel** or Esc stops the attempt.
+**Edit** (Ctrl+E, or the button in the panel) opens the same dialog filled in; a blank password field keeps the saved password.
+Esc, **Cancel**, the close button or a click outside closes the dialog. If you changed something, SaveSlot asks first: **Keep editing** returns to the form, **Discard** throws the changes away.
+
+**Delete** (the Delete key, the button in the panel or the right-click menu) asks for confirmation, naming the connection and its address or file. The connection and its saved password are removed from SaveSlot; the database itself is not touched.
+
+Double-click a row (or press Enter, or **Connect** in the panel beside the list) to connect. The panel also shows the connection's settings, the server it reached last time and when; see [Interface](interface.md#connections). Right-click for Edit, Duplicate, Copy connection string and Delete. *Copy connection string* (also a button in the panel) copies a `postgresql://` URL with `<password>` where the password goes; the saved password is never copied. It is not offered for SQLite files. While SaveSlot connects, a bar above the list shows *Connecting to…* with the logo's cursor blinking; **Cancel** or Esc stops the attempt.
 
 ## Folders
 

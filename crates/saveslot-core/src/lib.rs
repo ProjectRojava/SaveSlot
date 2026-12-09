@@ -25,6 +25,7 @@ pub mod session_options;
 pub mod sql;
 pub mod tasks;
 pub mod tx_mode;
+pub mod url_parts;
 pub mod visibility;
 
 pub use copy::*;
@@ -51,4 +52,5 @@ pub use session_options::{SessionOptions, SetOption, format_extra_sets, parse_ex
 pub use tx_mode::{
     Isolation, Savepoints, StatementClass, TxMode, begin_before, classify_statement,
 };
+pub use url_parts::{UrlPart, UrlSegment, url_segments};
 pub use visibility::{PatternList, Visibility, glob_match};

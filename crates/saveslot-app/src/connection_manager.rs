@@ -1,5 +1,5 @@
-//! Connection manager screen: profile list, the selected profile's details (or the form) beside
-//! it, test/connect with spinner + cancel.
+//! Connection manager screen: profile list, the selected profile's details beside it, the form in a
+//! dialog for adding and editing, test/connect with spinner + cancel.
 
 mod details;
 
@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::ContextMenuExt as _;
@@ -31,6 +31,9 @@ use crate::keymap::CTX_CONNECTION_MANAGER;
 use crate::state::AppState;
 use crate::theme::{env_color, env_label, is_dark};
 use crate::ui;
+
+/// Width of the connection form's dialog: two columns of fields side by side.
+const FORM_WIDTH: f32 = 680.;
 
 /// Emitted when a connection is open and the workspace should take over.
 pub enum ManagerEvent {
@@ -58,6 +61,7 @@ pub struct ConnectionManager {
     /// The folder row last clicked: target of New subfolder, Rename, Delete and Colour.
     selected_folder: Option<String>,
     pub selected: Option<usize>,
+    /// The form, while its dialog is open.
     form: Option<Entity<ConnectionForm>>,
     form_sub: Option<Subscription>,
     /// Name of the profile being connected to (spinner + Cancel).
@@ -180,17 +184,42 @@ impl ConnectionManager {
 
     // ---- form ------------------------------------------------------------------------------
 
+    /// Open the form in a dialog: empty for a new connection, filled from `profile` to edit it.
     fn open_form(
         &mut self,
         profile: Option<ConnectionProfile>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.form.is_some() {
+            return;
+        }
         let persistent = cx.global::<AppState>().keychain_persistent;
         let recent = cx.global::<AppState>().settings.state.recent_files.clone();
+        let title = match &profile {
+            None => t!("connections-form-new-title"),
+            Some(p) => t!("connections-form-edit-title", name = p.name.clone()),
+        };
         let form = cx.new(|cx| ConnectionForm::new(profile, persistent, recent, window, cx));
         self.form_sub = Some(cx.subscribe_in(&form, window, Self::on_form_event));
-        self.form = Some(form);
+        self.form = Some(form.clone());
+        let me = cx.entity();
+        window.open_dialog(cx, move |d, _, cx| {
+            let (me, save) = (me.clone(), form.clone());
+            let footer = form.update(cx, |f, cx| f.footer(cx));
+            d.title(title.clone())
+                .width(px(FORM_WIDTH))
+                // Enter on a button or switch (inputs keep Enter for themselves) saves; the form
+                // reports a validation error instead of closing.
+                .on_ok(move |_, _, cx| {
+                    save.update(cx, |f, cx| f.save(cx));
+                    false
+                })
+                // Esc, the close button and a click outside all ask before dropping edits.
+                .on_cancel(move |_, window, cx| me.update(cx, |m, cx| m.may_close_form(window, cx)))
+                .child(form.clone())
+                .footer(footer)
+        });
         cx.notify();
     }
 
@@ -209,11 +238,47 @@ impl ConnectionManager {
         self.form.clone()
     }
 
-    fn close_form(&mut self, cx: &mut Context<Self>) {
+    /// Drop the form's state; the caller closes its dialog (or the dialog is already closing).
+    fn forget_form(&mut self, cx: &mut Context<Self>) {
         self.form = None;
         self.form_sub = None;
         self.test_task = None;
         cx.notify();
+    }
+
+    /// Whether the form's dialog may close now. Unsaved edits ask first, and the dialog then stays
+    /// open unless the user chooses to discard them.
+    fn may_close_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(form) = &self.form else {
+            return true;
+        };
+        if !form.read(cx).is_dirty(cx) {
+            self.forget_form(cx);
+            return true;
+        }
+        let me = cx.entity();
+        let is_new = form.read(cx).is_new();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let me = me.clone();
+            alert
+                .title(if is_new {
+                    t!("connections-discard-new-title")
+                } else {
+                    t!("connections-discard-title")
+                })
+                .description(t!("connections-discard-body"))
+                .ok_text(t!("connections-discard"))
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text(t!("connections-keep-editing"))
+                .show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    me.update(cx, |m, cx| m.forget_form(cx));
+                    // This alert and the form's dialog beneath it.
+                    window.close_all_dialogs(cx);
+                    true
+                })
+        });
+        false
     }
 
     fn on_form_event(
@@ -224,14 +289,20 @@ impl ConnectionManager {
         cx: &mut Context<Self>,
     ) {
         match ev {
-            FormEvent::Cancel => self.close_form(cx),
+            FormEvent::Cancel => {
+                if self.may_close_form(window, cx) {
+                    window.close_dialog(cx);
+                }
+            }
             FormEvent::Save {
                 profile,
                 password,
                 save_password,
             } => {
                 self.save_profile(profile.clone(), password.clone(), *save_password, cx);
-                self.close_form(cx);
+                self.forget_form(cx);
+                // The form's dialog is the topmost one: it is modal, and Save is in it.
+                window.close_dialog(cx);
                 window.focus(&self.focus, cx);
             }
             FormEvent::Test { profile, password } => {
@@ -306,6 +377,23 @@ impl ConnectionManager {
         self.save_profile(copy.clone(), secret, true, cx);
     }
 
+    pub fn copy_connection_string(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.selected_profile().filter(|p| p.engine.is_networked()) else {
+            return;
+        };
+        let url = p.to_url_with_password_placeholder();
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(url));
+        crate::notify::notify(
+            window,
+            cx,
+            crate::notify::Notice::new(
+                crate::notify::Severity::Success,
+                t!("connections-copy-string-title"),
+                t!("connections-copy-string-done"),
+            ),
+        );
+    }
+
     pub fn delete_profile(&mut self, id: Uuid, cx: &mut Context<Self>) {
         cx.global::<AppState>().forget_secret(id);
         self.profiles.retain(|p| p.id != id);
@@ -324,11 +412,10 @@ impl ConnectionManager {
             let me = me.clone();
             let id = p.id;
             alert
-                .title(format!("Delete \"{}\"?", p.name))
-                .description(
-                    "The connection and its saved password will be removed. This cannot be undone.",
-                )
-                .ok_text("Delete")
+                .title(t!("connections-delete-title", name = p.name.clone()))
+                .description(t!("connections-delete-body", target = p.summary()))
+                .ok_text(t!("connections-delete-button"))
+                .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     me.update(cx, |m, cx| m.delete_profile(id, cx));
@@ -799,7 +886,6 @@ impl Render for ConnectionManager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = is_dark(cx);
         let muted = cx.theme().muted_foreground;
-        let border = cx.theme().border;
         let selected_bg = cx.theme().list_active;
         let hover_bg = cx.theme().list_hover;
 
@@ -952,6 +1038,10 @@ impl Render for ConnectionManager {
                             menu.menu(t!("connections-connect"), Box::new(Connect))
                                 .menu(t!("connections-edit"), Box::new(EditConnection))
                                 .menu(t!("connections-duplicate"), Box::new(DuplicateConnection))
+                                .menu(
+                                    t!("connections-copy-string"),
+                                    Box::new(CopyConnectionString),
+                                )
                                 .menu(t!("connections-move"), Box::new(MoveToFolder))
                                 .separator()
                                 .menu(t!("connections-delete"), Box::new(DeleteConnection))
@@ -964,7 +1054,7 @@ impl Render for ConnectionManager {
         let empty_list = rows.is_empty();
         let list: AnyElement = if self.profiles.is_empty() && self.folders.is_empty() {
             ui::empty_state_with_art(
-                ui::logo(px(216.), cx),
+                ui::welcome_logo(px(216.), cx),
                 t!("connections-empty-title"),
                 t!("connections-empty-body"),
                 vec![
@@ -1102,21 +1192,11 @@ impl Render for ConnectionManager {
                     ),
             );
         }
-        // Beside the list: the form while it is open, else the selected connection's details.
-        let side: Option<AnyElement> = match (&self.form, self.selected_profile()) {
-            (Some(f), _) => Some(
-                div()
-                    .flex_shrink_0()
-                    .w(px(details::PANEL_WIDTH))
-                    .h_full()
-                    .border_l_1()
-                    .border_color(border)
-                    .child(f.clone())
-                    .into_any_element(),
-            ),
-            (None, Some(p)) if !empty_list => Some(self.render_details(p, window, cx)),
-            _ => None,
-        };
+        // Beside the list: the selected connection's details.
+        let side: Option<AnyElement> = self
+            .selected_profile()
+            .filter(|_| !empty_list)
+            .map(|p| self.render_details(p, window, cx));
         body = body.child(
             h_flex()
                 .flex_1()
@@ -1142,6 +1222,9 @@ impl Render for ConnectionManager {
             .on_action(
                 cx.listener(|this, _: &DuplicateConnection, _, cx| this.duplicate_selected(cx)),
             )
+            .on_action(cx.listener(|this, _: &CopyConnectionString, window, cx| {
+                this.copy_connection_string(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &NewFolder, window, cx| this.new_folder(window, cx)))
             .on_action(cx.listener(|this, _: &RenameFolder, window, cx| {
                 this.rename_selected_folder(window, cx)

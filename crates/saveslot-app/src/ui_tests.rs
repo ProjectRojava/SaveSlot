@@ -469,6 +469,12 @@ fn pasting_a_url_fills_the_form_without_pressing_enter(cx: &mut TestAppContext) 
     let v = form.read_with(cx, |f, cx| f.values(cx));
     assert_eq!((v.host.as_str(), v.database.as_str()), ("localhost", "cas"));
 
+    // The URL now shows in place of the box; × brings the empty box back, focused.
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| f.paste_another(w, cx));
+        w.render_frame(cx);
+    })
+    .unwrap();
     // Typed text is applied only on Enter.
     cx.simulate_input(window, "postgresql://u@otherhost/db");
     assert_eq!(form.read_with(cx, |f, cx| f.values(cx).host), "localhost");
@@ -590,6 +596,212 @@ fn pasting_a_url_fills_the_form_and_saving_persists(cx: &mut TestAppContext) {
         cx.update(|cx| cx.global::<AppState>().secret_for(&saved[0]))
             .is_some()
     );
+}
+
+/// The form opens in a dialog; Escape closes it at once when nothing was typed.
+#[gpui_kit::test]
+fn escape_closes_an_untouched_connection_form_without_asking(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::test::TestWindowExt as _;
+    let _store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.new_connection(w, cx));
+        w.render_frame(cx);
+    })
+    .unwrap();
+    assert!(
+        cx.update_window(window, |_, w, cx| w.has_active_dialog(cx))
+            .unwrap()
+    );
+    cx.simulate_keystrokes(window, "escape");
+    cx.run_until_parked();
+    assert!(conns.read_with(cx, |m, _| m.form().is_none()));
+    assert!(
+        !cx.update_window(window, |_, w, cx| w.has_active_dialog(cx))
+            .unwrap()
+    );
+}
+
+/// Escape on a form with edits asks first: "Keep editing" (Escape again) leaves the form as it
+/// was, "Discard" (Enter) closes both the question and the form.
+#[gpui_kit::test]
+fn closing_a_connection_form_with_edits_asks_before_discarding(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::test::TestWindowExt as _;
+    let store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    let frame = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, w, cx| w.render_frame(cx))
+            .unwrap()
+    };
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            let mut v = f.values(cx);
+            v.host = "db.example.com".into();
+            f.set_values(&v, w, cx);
+        })
+    })
+    .unwrap();
+    assert!(form.read_with(cx, |f, cx| f.is_dirty(cx)));
+    frame(cx);
+
+    cx.simulate_keystrokes(window, "escape");
+    frame(cx);
+    assert!(
+        conns.read_with(cx, |m, _| m.form().is_some()),
+        "asked first"
+    );
+    cx.simulate_keystrokes(window, "escape");
+    cx.run_until_parked();
+    frame(cx);
+    assert!(
+        conns.read_with(cx, |m, _| m.form().is_some()),
+        "kept editing"
+    );
+    assert_eq!(
+        form.read_with(cx, |f, cx| f.values(cx).host),
+        "db.example.com"
+    );
+
+    cx.simulate_keystrokes(window, "escape");
+    frame(cx);
+    cx.simulate_keystrokes(window, "enter");
+    cx.run_until_parked();
+    assert!(conns.read_with(cx, |m, _| m.form().is_none()), "discarded");
+    assert!(
+        !cx.update_window(window, |_, w, cx| w.has_active_dialog(cx))
+            .unwrap()
+    );
+    assert!(
+        store.load_connections().profiles.is_empty(),
+        "nothing saved"
+    );
+}
+
+/// A pasted URL stays on screen with its password masked, and the fields it filled are marked
+/// until they are changed.
+#[gpui_kit::test]
+fn a_pasted_url_stays_visible_and_marks_the_fields_it_filled(cx: &mut TestAppContext) {
+    let _store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            f.paste(
+                "postgresql://cas_owner:Sup3rSecret@localhost:26258/cas?sslmode=require",
+                w,
+                cx,
+            )
+        })
+    })
+    .unwrap();
+    let shown = form.read_with(cx, |f, _| f.pasted_text_for_test()).unwrap();
+    assert!(!shown.contains("Sup3rSecret"), "{shown}");
+    assert!(shown.starts_with("postgresql://cas_owner:"), "{shown}");
+    assert!(
+        shown.ends_with("@localhost:26258/cas?sslmode=require"),
+        "{shown}"
+    );
+    assert_eq!(
+        form.read_with(cx, |f, cx| f.tinted_fields_for_test(cx)),
+        vec!["host", "port", "database", "user", "password", "tls"]
+    );
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            let mut v = f.values(cx);
+            v.host = "db.internal".into();
+            f.set_values(&v, w, cx);
+        })
+    })
+    .unwrap();
+    assert!(
+        !form
+            .read_with(cx, |f, cx| f.tinted_fields_for_test(cx))
+            .contains(&"host"),
+        "an edited field is no longer marked"
+    );
+}
+
+/// A SQLite file has no Security or Proxy tab: switching to it from one shows Connection.
+#[gpui_kit::test]
+fn switching_the_form_to_a_file_leaves_the_server_only_tabs(cx: &mut TestAppContext) {
+    use crate::connection_form::FormTab;
+    let _store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    form.update(cx, |f, cx| {
+        f.show_tab_for_test(FormTab::Session, cx);
+        f.set_engine_for_test(EngineKind::Sqlite, cx);
+    });
+    assert_eq!(
+        form.read_with(cx, |f, _| f.tab_for_test()),
+        FormTab::Session
+    );
+    form.update(cx, |f, cx| {
+        f.set_engine_for_test(EngineKind::Postgres, cx);
+        f.show_tab_for_test(FormTab::Proxy, cx);
+        f.set_engine_for_test(EngineKind::Sqlite, cx);
+    });
+    assert_eq!(
+        form.read_with(cx, |f, _| f.tab_for_test()),
+        FormTab::Connection
+    );
+}
+
+/// Edit opens the form filled from the selected connection, unchanged until something is typed,
+/// and Save updates that connection in place.
+#[gpui_kit::test]
+fn editing_a_connection_updates_it_in_place(cx: &mut TestAppContext) {
+    let store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    let mut p = ConnectionProfile::new("Reports");
+    p.host = "db.example.com".into();
+    p.tls.mode = TlsMode::Disable;
+    let id = p.id;
+    conns.update(cx, |m, cx| m.save_profile(p, None, false, cx));
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.edit_selected(w, cx))
+    })
+    .unwrap();
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    assert!(!form.read_with(cx, |f, cx| f.is_dirty(cx)));
+    assert_eq!(
+        form.read_with(cx, |f, cx| f.values(cx).host),
+        "db.example.com"
+    );
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            let mut v = f.values(cx);
+            v.name = "Reports (EU)".into();
+            f.set_values(&v, w, cx);
+        })
+    })
+    .unwrap();
+    form.update(cx, |f, cx| f.save(cx));
+    cx.run_until_parked();
+    assert!(conns.read_with(cx, |m, _| m.form().is_none()));
+    let saved = store.load_connections().profiles;
+    assert_eq!(saved.len(), 1);
+    assert_eq!((saved[0].id, saved[0].name.as_str()), (id, "Reports (EU)"));
 }
 
 // ---- Phase 2: schema browser ---------------------------------------------------------------

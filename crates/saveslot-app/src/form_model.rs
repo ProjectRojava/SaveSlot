@@ -3,29 +3,9 @@
 use std::path::PathBuf;
 
 use saveslot_core::{
-    AuthMethod, AuthSource, ConnectionProfile, CoreError, DEFAULT_CRDB_PORT, DEFAULT_PG_PORT,
-    EngineKind, EnvTag, SqliteOpenMode, SqliteSettings, TlsMode,
+    AuthMethod, AuthSource, ConnectionProfile, CoreError, DEFAULT_CRDB_PORT, EngineKind, EnvTag,
+    SqliteOpenMode, SqliteSettings, TlsMode, is_local_host,
 };
-
-/// The engine choices, in the order the form lists them. PostgreSQL and CockroachDB share one
-/// entry: the engine is detected on connect.
-pub const ENGINE_CHOICES: [&str; 2] = ["PostgreSQL / CockroachDB", "SQLite file"];
-
-pub fn engine_choice(e: EngineKind) -> &'static str {
-    if e == EngineKind::Sqlite {
-        ENGINE_CHOICES[1]
-    } else {
-        ENGINE_CHOICES[0]
-    }
-}
-
-pub fn engine_from_choice(name: &str) -> EngineKind {
-    if name == ENGINE_CHOICES[1] {
-        EngineKind::Sqlite
-    } else {
-        EngineKind::Postgres
-    }
-}
 
 /// How a SQLite file is opened, in the order the form lists them.
 pub const OPEN_MODES: [&str; 3] = ["Read and write", "Read only", "Create the file if missing"];
@@ -138,7 +118,17 @@ pub fn route_name(t: &saveslot_core::Transport) -> &'static str {
     }
 }
 
-pub const COLOR_CHOICES: [&str; 4] = ["none", "dev", "staging", "prod"];
+/// The environment tags the form offers, in the order it shows them.
+pub const ENV_CHOICES: [EnvTag; 4] = [EnvTag::None, EnvTag::Dev, EnvTag::Staging, EnvTag::Prod];
+
+/// Which of the form's optional tabs differ from a new connection's defaults, so the tab can say
+/// so without being opened.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Customised {
+    pub security: bool,
+    pub proxy: bool,
+    pub session: bool,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormValues {
@@ -263,7 +253,31 @@ impl FormValues {
         }
     }
 
-    /// Apply a pasted `postgres://` URL. The password moves into the password field.
+    /// What the Security, Proxy and Session tabs hold beyond a new connection's defaults.
+    pub fn customised(&self) -> Customised {
+        let d = Self::from_profile(&ConnectionProfile::new(""));
+        Customised {
+            security: self.tls_mode != d.tls_mode
+                || [&self.ca_path, &self.client_cert, &self.client_key]
+                    .iter()
+                    .any(|s| !s.trim().is_empty()),
+            proxy: self.route != d.route,
+            session: [
+                &self.statement_timeout,
+                &self.lock_timeout,
+                &self.idle_tx_timeout,
+                &self.app_suffix,
+                &self.keepalive,
+                &self.extra_sets,
+                &self.startup_script,
+            ]
+            .iter()
+            .any(|s| !s.trim().is_empty()),
+        }
+    }
+
+    /// Apply a pasted `postgres://` URL. The password moves into the password field. A URL for
+    /// this machine marks a connection with no environment yet as Dev; a chosen one is kept.
     pub fn apply_url(&mut self, url: &str) -> Result<(), CoreError> {
         let (p, pw) = ConnectionProfile::from_url(url)?;
         let keep_name = std::mem::take(&mut self.name);
@@ -280,7 +294,10 @@ impl FormValues {
         self.folder = keep_folder;
         self.save_password = keep_save;
         self.read_only = keep_ro;
-        self.color = keep_color;
+        self.color = match keep_color {
+            EnvTag::None if is_local_host(&p.host) => EnvTag::Dev,
+            kept => kept,
+        };
         self.password = pw.unwrap_or_default();
         Ok(())
     }
@@ -296,10 +313,14 @@ impl FormValues {
             })?;
         let opt = |s: &str| (!s.trim().is_empty()).then(|| PathBuf::from(s.trim()));
         let mut p = base.clone();
-        p.name = self.name.trim().to_owned();
+        p.host = self.host.trim().to_owned();
+        // An unnamed server connection is named after its host, as a pasted URL is.
+        p.name = match self.name.trim() {
+            "" => p.host.clone(),
+            n => n.to_owned(),
+        };
         p.folder =
             saveslot_core::folders::normalize_path(&self.folder).map_err(CoreError::Invalid)?;
-        p.host = self.host.trim().to_owned();
         p.port = port;
         p.database = self.database.trim().to_owned();
         p.user = self.user.trim().to_owned();
@@ -396,32 +417,29 @@ fn opt_secs(v: Option<u64>) -> String {
     v.map(|n| n.to_string()).unwrap_or_default()
 }
 
-/// Port hint text for the port field.
-pub fn port_hint() -> String {
-    format!("{DEFAULT_PG_PORT} (PostgreSQL) / {DEFAULT_CRDB_PORT} (CockroachDB)")
-}
-
-pub fn color_index(c: EnvTag) -> usize {
-    match c {
-        EnvTag::None | EnvTag::Custom(_) => 0,
-        EnvTag::Dev => 1,
-        EnvTag::Staging => 2,
-        EnvTag::Prod => 3,
-    }
-}
-
-pub fn color_from_name(n: &str) -> EnvTag {
-    match n {
-        "dev" => EnvTag::Dev,
-        "staging" => EnvTag::Staging,
-        "prod" => EnvTag::Prod,
-        _ => EnvTag::None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pasted_url_for_this_machine_marks_an_unset_environment_as_dev() {
+        let mut f = FormValues::blank();
+        f.apply_url("postgresql://u@localhost:26258/cas").unwrap();
+        assert_eq!(f.color, EnvTag::Dev);
+        f.apply_url("postgres://u@[::1]/db").unwrap();
+        assert_eq!(f.color, EnvTag::Dev);
+
+        let mut remote = FormValues::blank();
+        remote
+            .apply_url("postgresql://u@db.example.com/app")
+            .unwrap();
+        assert_eq!(remote.color, EnvTag::None);
+
+        let mut chosen = FormValues::blank();
+        chosen.color = EnvTag::Prod;
+        chosen.apply_url("postgresql://u@127.0.0.1/app").unwrap();
+        assert_eq!(chosen.color, EnvTag::Prod, "a chosen environment is kept");
+    }
 
     #[test]
     fn pasted_url_fills_the_form_and_moves_the_password() {
@@ -453,6 +471,47 @@ mod tests {
         let mut f = FormValues::blank();
         f.apply_url("postgres://u@db.example.com/x").unwrap();
         assert_eq!(f.name, "db.example.com");
+    }
+
+    #[test]
+    fn an_unnamed_server_connection_is_named_after_its_host() {
+        let base = ConnectionProfile::new("");
+        let mut f = FormValues::from_profile(&base);
+        f.host = " db.example.com ".into();
+        f.user = "me".into();
+        assert_eq!(f.to_profile(&base).unwrap().name, "db.example.com");
+        f.name = "Reports".into();
+        assert_eq!(f.to_profile(&base).unwrap().name, "Reports");
+        f.name = "  ".into();
+        f.host = "".into();
+        assert!(f.to_profile(&base).is_err(), "no host, no name");
+    }
+
+    #[test]
+    fn only_tabs_that_differ_from_the_defaults_count_as_customised() {
+        let mut f = FormValues::blank();
+        assert_eq!(f.customised(), Customised::default());
+        // The Connection tab's fields never mark the optional tabs.
+        f.host = "db".into();
+        f.password = "pw".into();
+        f.color = EnvTag::Prod;
+        assert_eq!(f.customised(), Customised::default());
+        f.ca_path = "/ca.pem".into();
+        assert!(f.customised().security);
+        f.ca_path.clear();
+        f.tls_mode = TlsMode::VerifyFull;
+        assert!(f.customised().security);
+        f.route = ROUTES[1].into();
+        assert!(f.customised().proxy);
+        f.startup_script = "set role x;".into();
+        assert_eq!(
+            f.customised(),
+            Customised {
+                security: true,
+                proxy: true,
+                session: true
+            }
+        );
     }
 
     #[test]
@@ -685,10 +744,7 @@ mod tests {
     }
 
     #[test]
-    fn engine_and_open_mode_names_round_trip() {
-        for e in [EngineKind::Postgres, EngineKind::Sqlite] {
-            assert_eq!(engine_from_choice(engine_choice(e)), e);
-        }
+    fn open_mode_names_round_trip() {
         for m in [
             SqliteOpenMode::ReadWrite,
             SqliteOpenMode::ReadOnly,

@@ -9,6 +9,7 @@ actions!(
         NewConnection,
         EditConnection,
         DuplicateConnection,
+        CopyConnectionString,
         DeleteConnection,
         NewFolder,
         RenameFolder,
