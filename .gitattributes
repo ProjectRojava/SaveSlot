@@ -1,0 +1,7 @@
+# Fixtures and snapshots are compared byte for byte (syntax-tree offsets, expected output), so they
+# stay LF in every checkout, including Windows with core.autocrlf.
+crates/saveslot-sql/tests/recovery/* text eol=lf
+crates/saveslot-sql/corpus/* text eol=lf
+crates/saveslot-conformance/tests/snapshots/* text eol=lf
+crates/saveslot-pg/tests/golden/** text eol=lf
+dev/fixtures/** text eol=lf
