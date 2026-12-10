@@ -8,7 +8,9 @@ license.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+chrono.workspace = true
 percent-encoding.workspace = true
+rust_decimal.workspace = true
 saveslot-sql.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -19,6 +21,10 @@ zeroize.workspace = true
 
 [dev-dependencies]
 proptest = "1"
+
+[features]
+# Exposes `value::canonical_text` (the server's text for a parsed value) to other crates' tests.
+testing = []
 
 [lints]
 workspace = true

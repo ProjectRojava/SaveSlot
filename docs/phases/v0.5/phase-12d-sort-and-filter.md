@@ -9,6 +9,7 @@
 
 ## Work
 
+- [ ] Visible-window typed cache (from 12b): typed values for rows in view, keyed by (row, col), evicted with pages; built on `saveslot-core::value`.
 - [ ] Toggle per grid: server-side (default for tables) or local (default for fully loaded query results).
 - [ ] Local sort by typed comparison; local per-column quick filters (contains, equals, range, is null) over typed values.
 - [ ] Filter by value menu: `= v`, `<> v`, `IS NULL`, `IS NOT NULL`, `LIKE 'v%'`, `> v`, `< v`, `IN (selected values)`; composes with the existing filter by `AND`. Values are parameterised, never concatenated.

@@ -13,5 +13,8 @@ saveslot-pg.workspace = true
 saveslot-model.workspace = true
 tempfile = "3"
 
+[dev-dependencies]
+saveslot-core = { workspace = true, features = ["testing"] }
+
 [lints]
 workspace = true

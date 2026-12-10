@@ -26,6 +26,7 @@ pub mod sql;
 pub mod tasks;
 pub mod tx_mode;
 pub mod url_parts;
+pub mod value;
 pub mod visibility;
 
 pub use copy::*;
