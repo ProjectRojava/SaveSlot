@@ -12,19 +12,19 @@ use gpui_kit::base::input::{
     LineDecorationProvider,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{
     Editor, EditorState, Input, InputEvent, InputState, RopeExt as _,
 };
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{
-    Disableable as _, Icon, IndexPath, ResizablePanelEvent, ResizableState, Sizable as _,
-    WindowExt as _, h_flex, resizable_panel, v_flex, v_resizable,
+    Disableable as _, Icon, IndexPath, ResizablePanelEvent, ResizableState, Selectable as _,
+    Sizable as _, WindowExt as _, h_flex, resizable_panel, v_flex, v_resizable,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
@@ -35,19 +35,30 @@ use saveslot_core::sql::{
     TokenKind, error_offset_in_document, is_ddl_keyword, split, statement_at, tokenize,
 };
 use saveslot_core::{
-    DbError, ExecOptions, ExecResult, ExportFormat, ExportOptions, Isolation, Notice, ResultSet,
-    Savepoints, StatementOutcome, TxMode, TxStatus, TypeClass, format_unix_utc,
+    DbError, ExecOptions, ExecResult, ExportFormat, ExportOptions, GuardAction, GuardClass,
+    GuardRules, Isolation, Notice, ResultSet, Savepoints, StatementOutcome, TxMode, TxStatus,
+    TypeClass, format_unix_utc,
 };
+use saveslot_lang::BoundStatement;
 use saveslot_pg::SessionHandle;
 use saveslot_store::HistoryEntry;
 
 use crate::actions::*;
 use crate::grid::{ResultSetDelegate, error_text};
+use crate::i18n::t;
 use crate::inspector::Inspector;
 use crate::keymap::{CTX_DATA_GRID, CTX_SQL_EDITOR};
 use crate::notify::{Notice as UiNotice, Severity, notify};
 use crate::profile_connections::ProfileConnections;
 use crate::state::AppState;
+use crate::ui;
+
+pub(crate) mod editing;
+mod language;
+mod output;
+mod params;
+mod schema;
+pub use params::ParamEntry;
 
 /// Paints a subtle band behind the rows of the statement under the cursor.
 struct StatementBand {
@@ -70,8 +81,14 @@ impl LineDecorationProvider for StatementBand {
 pub const MAX_ROWS_CHOICES: [usize; 5] = [100, 500, 1_000, 5_000, 10_000];
 
 pub enum QueryEvent {
-    /// A DDL statement succeeded: the schema cache of `database` is stale.
-    DdlExecuted { database: String },
+    /// Go to a table or view of the model (Go to declaration): open it and show it in the explorer.
+    OpenObject(crate::sidebar::ObjectRef),
+    /// A DDL statement succeeded: the schema cache of `database` is stale. `schemas` names the
+    /// ones it touched; `None` when that cannot be told (the whole database is then stale).
+    DdlExecuted {
+        database: String,
+        schemas: Option<Vec<String>>,
+    },
     /// Open `sql` in a new query tab (double-click in the history).
     OpenInNewTab { database: String, sql: String },
 }
@@ -119,6 +136,8 @@ impl ResultTab {
 
 pub struct ResultTab {
     pub title: SharedString,
+    /// A pinned tab survives the next run (which opens its results beside it).
+    pub pinned: bool,
     pub body: ResultBody,
     pub elapsed: Duration,
 }
@@ -127,6 +146,56 @@ pub struct ResultTab {
 pub struct Message {
     pub text: SharedString,
     pub error: bool,
+    /// `HH:MM:SS` (UTC) when it happened.
+    pub time: SharedString,
+    /// Where in the script it came from: clicking the entry goes there.
+    pub source: Option<Source>,
+}
+
+/// The statement an Output entry is about and, for an error, the error (its position is mapped
+/// into the script).
+#[derive(Clone)]
+pub struct Source {
+    pub stmt_start: usize,
+    pub error: Option<DbError>,
+}
+
+fn clock() -> SharedString {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+        % 86_400;
+    format!(
+        "{:02}:{:02}:{:02}",
+        secs / 3_600,
+        secs % 3_600 / 60,
+        secs % 60
+    )
+    .into()
+}
+
+/// A risky statement the user is asked about.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GuardFinding {
+    /// 1-based position in the script.
+    pub number: usize,
+    pub sql: String,
+    pub class: GuardClass,
+}
+
+/// A script held back by the guard rails until the user answers.
+pub struct PendingGuard {
+    statements: Vec<(String, usize)>,
+    bound: Vec<Option<BoundStatement>>,
+    pub findings: Vec<GuardFinding>,
+    /// A dry run needs no open transaction and no transaction control in the script.
+    pub can_dry_run: bool,
+}
+
+enum Gate {
+    Go,
+    Ask(PendingGuard),
+    Refuse(String),
 }
 
 struct RunState {
@@ -162,6 +231,28 @@ pub struct QueryTab {
     pub max_rows: usize,
     pub stop_on_error: bool,
     pub show_history: bool,
+    /// Held back by the guard rails (ADR-026) until the user confirms.
+    pending_guard: Option<PendingGuard>,
+    /// Waiting for values for the script's query parameters (ADR-029).
+    pending_params: Option<params::PendingParams>,
+    language: language::Language,
+    /// What the lower panel shows while no result tab is selected.
+    pub panel: editing::Panel,
+    /// The result tab being renamed, and its input.
+    renaming: Option<(usize, Entity<InputState>)>,
+    /// The schema chosen for this console (`SET search_path`), if any.
+    pub schema: Option<String>,
+    schema_select: Entity<SelectState<Vec<String>>>,
+    /// What the schema selector currently lists.
+    schema_names: Vec<String>,
+    /// Last values entered here, by parameter name; secret-looking names are never kept.
+    param_last: std::collections::BTreeMap<String, Option<String>>,
+    /// The console's draft slot: what its remembered parameter values are filed under.
+    pub param_slot: Option<i64>,
+    /// The running script executes inside a transaction that is always rolled back.
+    dry_run: bool,
+    /// A `SET search_path` ran: unqualified DDL targets are no longer in the default schema.
+    search_path_changed: bool,
     history_query: Entity<InputState>,
     history_this_profile: bool,
     /// `None` shows every outcome; otherwise `ok`, `error` or `cancelled`.
@@ -214,8 +305,18 @@ impl QueryTab {
             .position(|n| *n == database)
             .map(IndexPath::new);
         let db_select = cx.new(|cx| SelectState::new(db_names, ix, window, cx));
+        let schema_select = cx.new(|cx| SelectState::new(Vec::new(), None, window, cx));
         let split_state = cx.new(|_| ResizableState::default());
         let mut subs = vec![
+            cx.subscribe_in(
+                &schema_select,
+                window,
+                |this, _, ev: &SelectEvent<Vec<String>>, window, cx| {
+                    if let SelectEvent::Confirm(Some(schema)) = ev {
+                        this.set_schema(schema.clone(), window, cx);
+                    }
+                },
+            ),
             cx.subscribe(&history_query, |_, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
                     cx.notify();
@@ -244,6 +345,8 @@ impl QueryTab {
         subs.push(cx.subscribe(&editor, |this, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.clear_error_decoration(cx);
+                this.language.selection_stack.clear();
+                this.schedule_analysis(cx);
             }
         }));
         // Current-statement highlight, recomputed (debounced) after edits and cursor moves.
@@ -257,6 +360,11 @@ impl QueryTab {
                 cx,
             )
         });
+        let language = {
+            let engine = conns.read(cx).session.info().engine;
+            let dialect = saveslot_lang::sql_dialect(engine);
+            language::Language::new(engine, dialect, Self::language_patterns(dialect, cx))
+        };
         let mut this = Self {
             conns,
             tab_id,
@@ -273,6 +381,18 @@ impl QueryTab {
             tx_mode: TxMode::default_for(production),
             isolation: Isolation::Default,
             savepoints: Savepoints::default(),
+            pending_guard: None,
+            pending_params: None,
+            language,
+            panel: editing::Panel::default(),
+            renaming: None,
+            schema: None,
+            schema_select,
+            schema_names: Vec::new(),
+            param_last: Default::default(),
+            param_slot: None,
+            dry_run: false,
+            search_path_changed: false,
             tx_opened: None,
             tx_statements: 0,
             tx_idle_warned: false,
@@ -292,6 +412,14 @@ impl QueryTab {
             highlight_task: None,
             _subs: subs,
         };
+        this.install_language(cx);
+        let watched = this.conns.clone();
+        this._subs
+            .push(cx.observe_in(&watched, window, |this, _, window, cx| {
+                this.language_model_changed(cx);
+                this.refresh_schema_items(window, cx);
+            }));
+        this.refresh_schema_items(window, cx);
         this.log(false, "Ready. Ctrl+Enter runs the statement under the cursor, Ctrl+Shift+Enter runs everything.");
         this
     }
@@ -320,6 +448,7 @@ impl QueryTab {
             self.current_rows.set(rows);
             self.editor.update(cx, |_, cx| cx.notify());
         }
+        self.update_caret_state(cx);
     }
 
     #[cfg(test)]
@@ -346,6 +475,8 @@ impl QueryTab {
             let pos = e.text().offset_to_position(cursor_byte.min(text.len()));
             e.set_cursor_position(pos, window, cx);
         });
+        // Programmatic edits raise no `Change`; typing does.
+        self.schedule_analysis(cx);
     }
 
     pub fn text(&self, cx: &gpui_kit::App) -> String {
@@ -372,9 +503,15 @@ impl QueryTab {
     }
 
     fn log(&mut self, error: bool, text: impl Into<SharedString>) {
+        self.log_at(error, text, None);
+    }
+
+    fn log_at(&mut self, error: bool, text: impl Into<SharedString>, source: Option<Source>) {
         self.messages.push(Message {
             text: text.into(),
             error,
+            time: clock(),
+            source,
         });
         if self.messages.len() > 2_000 {
             self.messages.drain(..500);
@@ -426,20 +563,199 @@ impl QueryTab {
         self.run_statements(statements, window, cx);
     }
 
+    /// Run `statements` after the guard rails have looked at them (ADR-026): read-only profiles
+    /// and `block` rules refuse before anything is sent, `confirm` rules ask first.
     pub fn run_statements(
         &mut self,
         statements: Vec<(String, usize)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.begin_run(statements, false, window, cx);
+    }
+
+    /// Run inside a transaction that is rolled back, and report what each statement did.
+    pub fn dry_run(&mut self, scope: RunScope, window: &mut Window, cx: &mut Context<Self>) {
+        if self.run.is_some() {
+            return;
+        }
+        let statements = self.statements_for(scope, cx);
+        if statements.is_empty() {
+            notify(
+                window,
+                cx,
+                UiNotice::new(Severity::Info, "Nothing to run", "Type a statement first."),
+            );
+            return;
+        }
+        self.begin_run(statements, true, window, cx);
+    }
+
+    fn guarded_run(
+        &mut self,
+        statements: Vec<(String, usize)>,
+        bound: Vec<Option<BoundStatement>>,
+        dry_run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.run.is_some() || statements.is_empty() {
             return;
         }
-        self.results.clear();
+        self.pending_guard = None;
+        match self.gate(statements, &bound, dry_run, cx) {
+            (Gate::Go, statements) => self.start_run(statements, bound, dry_run, window, cx),
+            (Gate::Refuse(why), _) => self.refuse(why, window, cx),
+            (Gate::Ask(pending), _) => {
+                self.pending_guard = Some(pending);
+                crate::guard_dialog::open(cx.entity(), window, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Decide, before anything runs, what the guard rails say about the whole script.
+    fn gate(
+        &self,
+        statements: Vec<(String, usize)>,
+        bound: &[Option<BoundStatement>],
+        dry_run: bool,
+        cx: &gpui_kit::App,
+    ) -> (Gate, Vec<(String, usize)>) {
+        let conns = self.conns.read(cx);
+        let profile = &conns.profile;
+        let dialect = saveslot_lang::sql_dialect(conns.session.info().engine);
+        let rules = GuardRules::from_settings(&cx.global::<AppState>().settings.user.guard);
+        let tag = crate::theme::env_label(profile.color);
+        let mut findings = Vec::new();
+        let mut controls_tx = false;
+        for (i, (original, _)) in statements.iter().enumerate() {
+            let number = i + 1;
+            // The guard rails judge what will be sent, with `${var}` text already pasted in.
+            let sql = bound
+                .get(i)
+                .and_then(Option::as_ref)
+                .map_or(original, |b| &b.sql);
+            let g = saveslot_lang::guard_statement(sql, dialect);
+            controls_tx |= g.controls_transaction;
+            if profile.read_only
+                && let Some(why) = g.read_only_violation
+            {
+                return (
+                    Gate::Refuse(format!("Statement {number}: {why}")),
+                    statements,
+                );
+            }
+            match rules.action(profile.color, g.guard) {
+                GuardAction::Allow => {}
+                GuardAction::Block => {
+                    let why = format!(
+                        "Statement {number} {}, and the guard rules for {tag} connections block that. Change `{tag}-{}` under [guard] in settings.toml to allow it.",
+                        g.guard.describe(),
+                        g.guard.key(),
+                    );
+                    return (Gate::Refuse(why), statements);
+                }
+                // A dry run changes nothing, so it needs no confirmation.
+                GuardAction::Confirm if dry_run => {}
+                GuardAction::Confirm => findings.push(GuardFinding {
+                    number,
+                    sql: sql.clone(),
+                    class: g.guard,
+                }),
+            }
+        }
+        let tx_open = self
+            .session
+            .as_ref()
+            .map_or(self.tx.is_open(), |s| s.tx_status().is_open());
+        if dry_run && controls_tx {
+            return (
+                Gate::Refuse(
+                    "A dry run cannot contain BEGIN, COMMIT or ROLLBACK: it runs in a transaction of its own."
+                        .into(),
+                ),
+                statements,
+            );
+        }
+        if dry_run && tx_open {
+            return (
+                Gate::Refuse(
+                    "A dry run needs a session without an open transaction. Commit or roll back first."
+                        .into(),
+                ),
+                statements,
+            );
+        }
+        if findings.is_empty() {
+            return (Gate::Go, statements);
+        }
+        let pending = PendingGuard {
+            can_dry_run: !controls_tx && !tx_open,
+            statements: statements.clone(),
+            bound: bound.to_vec(),
+            findings,
+        };
+        (Gate::Ask(pending), statements)
+    }
+
+    fn refuse(&mut self, why: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.log(true, why.clone());
+        self.active = None;
+        notify(window, cx, UiNotice::new(Severity::Warning, "Not run", why));
+        cx.notify();
+    }
+
+    /// The connection's name and environment tag, for the confirmation dialog.
+    pub fn connection_label(&self, cx: &gpui_kit::App) -> (String, saveslot_core::EnvTag) {
+        let p = &self.conns.read(cx).profile;
+        (p.name.clone(), p.color)
+    }
+
+    /// What the confirmation dialog shows, while one is pending.
+    pub fn pending_guard(&self) -> Option<&PendingGuard> {
+        self.pending_guard.as_ref()
+    }
+
+    /// The user's answer to the confirmation: run the held-back script, or run it as a dry run.
+    pub fn confirm_guarded_run(
+        &mut self,
+        dry_run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = self.pending_guard.take() else {
+            return;
+        };
+        if self.run.is_some() || (dry_run && !pending.can_dry_run) {
+            return;
+        }
+        self.start_run(pending.statements, pending.bound, dry_run, window, cx);
+    }
+
+    pub fn cancel_guarded_run(&mut self, cx: &mut Context<Self>) {
+        if self.pending_guard.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn start_run(
+        &mut self,
+        statements: Vec<(String, usize)>,
+        bound: Vec<Option<BoundStatement>>,
+        dry_run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.run.is_some() || statements.is_empty() {
+            return;
+        }
+        self.dry_run = dry_run;
+        // Pinned results stay; the new ones open beside them.
+        self.results.retain(|r| r.pinned);
         self.active = None;
         self.selected_cell = None;
         self.clear_error_decoration(cx);
-        self.messages.clear();
         let total = statements.len();
         self.run = Some(RunState {
             total,
@@ -489,7 +805,29 @@ impl QueryTab {
                     }
                 }
             };
+            if dry_run {
+                let r = session.execute("BEGIN", ExecOptions::default()).await;
+                let ok = this
+                    .update_in(cx, |t, window, cx| t.on_dry_begin(r, window, cx))
+                    .unwrap_or(false);
+                if !ok {
+                    this.update_in(cx, |t, window, cx| t.finish_run(None, window, cx))
+                        .ok();
+                    return;
+                }
+            }
             for (i, (sql, start)) in statements.into_iter().enumerate() {
+                // What goes to the server; `sql` stays as written for results and history.
+                let (send, binds) = match bound.get(i).cloned().flatten() {
+                    Some(b) => (
+                        b.sql,
+                        saveslot_core::Binds {
+                            values: b.values,
+                            hints: b.hints,
+                        },
+                    ),
+                    None => (sql.clone(), saveslot_core::Binds::default()),
+                };
                 let proceed = this.update(cx, |t, cx| {
                     if let Some(r) = t.run.as_mut() {
                         r.current = i + 1;
@@ -517,7 +855,7 @@ impl QueryTab {
                     && let Some(begin) = saveslot_core::begin_before(
                         mode,
                         open,
-                        saveslot_core::classify_statement(&sql),
+                        saveslot_core::classify_statement(&send),
                         isolation,
                     )
                 {
@@ -531,7 +869,7 @@ impl QueryTab {
                         break;
                     }
                 }
-                let res = session.execute(&sql, opts).await;
+                let res = session.execute_bound(&send, binds, opts).await;
                 let keep_going = this
                     .update_in(cx, |t, window, cx| {
                         t.on_result(sql, start, res, stop_on_error, window, cx)
@@ -553,10 +891,78 @@ impl QueryTab {
                     break;
                 }
             }
+            if dry_run {
+                // Whatever happened above (errors, cancel), nothing stays open or committed.
+                let r = session.execute("ROLLBACK", ExecOptions::default()).await;
+                this.update_in(cx, |t, window, cx| t.on_dry_rollback(r, window, cx))
+                    .ok();
+            }
             this.update_in(cx, |t, window, cx| t.finish_run(None, window, cx))
                 .ok();
         }));
         cx.notify();
+    }
+
+    fn on_dry_begin(
+        &mut self,
+        res: Result<ExecResult, saveslot_core::CoreError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let failure = match res {
+            Ok(r) => {
+                self.tx = r.tx;
+                match r.outcome {
+                    StatementOutcome::Error(e) => Some(e.message),
+                    _ => None,
+                }
+            }
+            Err(e) => Some(error_text(&e)),
+        };
+        if let Some(why) = failure {
+            self.log(true, format!("Could not start the dry run: {why}"));
+            return false;
+        }
+        self.note_tx_state(window, cx);
+        self.log(
+            false,
+            "Dry run: the statements run in a transaction that is rolled back at the end.",
+        );
+        true
+    }
+
+    fn on_dry_rollback(
+        &mut self,
+        res: Result<ExecResult, saveslot_core::CoreError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let failure = match res {
+            Ok(r) => {
+                self.tx = r.tx;
+                match r.outcome {
+                    StatementOutcome::Error(e) => Some(e.message),
+                    _ => None,
+                }
+            }
+            Err(e) => Some(error_text(&e)),
+        };
+        match failure {
+            None => {
+                self.note_tx_state(window, cx);
+                self.log(false, "Dry run finished: rolled back, nothing was changed.");
+            }
+            Some(why) => {
+                // Do not leave a session that might hold the dry run's changes.
+                self.log(
+                    true,
+                    format!(
+                        "The dry run could not be rolled back ({why}). The session was closed; the server discards uncommitted changes."
+                    ),
+                );
+                self.rollback_and_close_session(cx);
+            }
+        }
     }
 
     /// The `BEGIN` SaveSlot sent for the mode. Returns false when it failed (the script stops).
@@ -672,7 +1078,11 @@ impl QueryTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let n = self.results.len() + 1;
+        // The statement's number in this run, whatever pinned results sit before it.
+        let n = self
+            .run
+            .as_ref()
+            .map_or(self.results.len() + 1, |r| r.current);
         let res = match res {
             Ok(r) => r,
             Err(e) => {
@@ -725,12 +1135,16 @@ impl QueryTab {
         match res.outcome {
             StatementOutcome::Rows(rs) => {
                 let (count, trunc) = (rs.rows.len(), rs.truncated);
-                self.log(
+                self.log_at(
                     false,
                     format!(
                         "[{n}] {one_line}  →  {count} row(s){} in {ms} ms",
                         if trunc { " (truncated)" } else { "" }
                     ),
+                    Some(Source {
+                        stmt_start: start,
+                        error: None,
+                    }),
                 );
                 let table = self.result_table(rs, window, cx);
                 let title = format!(
@@ -738,6 +1152,7 @@ impl QueryTab {
                     if trunc { ", truncated" } else { "" }
                 );
                 self.results.push(ResultTab {
+                    pinned: false,
                     title: title.into(),
                     body: ResultBody::Rows {
                         table,
@@ -749,8 +1164,21 @@ impl QueryTab {
                 });
             }
             StatementOutcome::Command { tag, rows_affected } => {
-                self.log(false, format!("[{n}] {tag} in {ms} ms"));
+                let dry = if self.dry_run {
+                    " (dry run: rolled back)"
+                } else {
+                    ""
+                };
+                self.log_at(
+                    false,
+                    format!("[{n}] {one_line}  →  {tag}{dry} in {ms} ms"),
+                    Some(Source {
+                        stmt_start: start,
+                        error: None,
+                    }),
+                );
                 self.results.push(ResultTab {
+                    pinned: false,
                     title: format!("Result {n} ({tag})").into(),
                     body: ResultBody::Command { tag, rows_affected },
                     elapsed: res.elapsed,
@@ -758,16 +1186,21 @@ impl QueryTab {
             }
             StatementOutcome::Error(e) => {
                 let cancelled = e.sqlstate == "57014" || cancelling;
-                self.log(
+                self.log_at(
                     true,
                     format!(
-                        "[{n}] {} (SQLSTATE {}){}",
+                        "[{n}] {one_line}  →  {} (SQLSTATE {}){}",
                         e.message,
                         e.sqlstate,
                         if cancelled { " — cancelled" } else { "" }
                     ),
+                    Some(Source {
+                        stmt_start: start,
+                        error: Some(e.clone()),
+                    }),
                 );
                 self.results.push(ResultTab {
+                    pinned: false,
                     title: if cancelled {
                         format!("Cancelled {n}")
                     } else {
@@ -784,10 +1217,23 @@ impl QueryTab {
         }
         // Show the newest result (or the error), like most SQL clients.
         self.active = Some(self.results.len() - 1);
-        if ok && is_ddl_keyword(&first_kw) {
-            cx.emit(QueryEvent::DdlExecuted {
-                database: self.database.clone(),
-            });
+        if ok && !self.dry_run {
+            if sql.to_ascii_lowercase().contains("search_path") {
+                self.search_path_changed = true;
+            }
+            if is_ddl_keyword(&first_kw) {
+                let engine = self.conns.read(cx).session.info().engine;
+                let default_schema = (!self.search_path_changed)
+                    .then(|| saveslot_core::dialect_for(engine).default_schema());
+                cx.emit(QueryEvent::DdlExecuted {
+                    database: self.database.clone(),
+                    schemas: saveslot_lang::ddl_schemas(
+                        &sql,
+                        saveslot_lang::sql_dialect(engine),
+                        default_schema,
+                    ),
+                });
+            }
         }
         cx.notify();
         // Cancelled runs stop; errors stop when "stop on error" is on.
@@ -919,26 +1365,19 @@ impl QueryTab {
         }
     }
 
-    pub fn cycle_tx_mode(&mut self, cx: &mut Context<Self>) {
-        let i = TxMode::ALL
-            .iter()
-            .position(|m| *m == self.tx_mode)
-            .unwrap_or(0);
-        self.tx_mode = TxMode::ALL[(i + 1) % TxMode::ALL.len()];
+    pub fn set_tx_mode(&mut self, mode: TxMode, cx: &mut Context<Self>) {
+        self.tx_mode = mode;
         cx.notify();
     }
 
-    /// Next isolation level the server offers; not while a transaction is open (it is fixed at `BEGIN`).
-    pub fn cycle_isolation(&mut self, cx: &mut Context<Self>) {
-        if self.tx.is_open() {
+    /// Choose the isolation level of the next transaction; not while one is open (it is fixed at
+    /// `BEGIN`), and only a level the server offers.
+    pub fn set_isolation(&mut self, level: Isolation, cx: &mut Context<Self>) {
+        let offered = Isolation::available(self.conns.read(cx).session.info().capabilities);
+        if self.tx.is_open() || !offered.contains(&level) {
             return;
         }
-        let levels = Isolation::available(self.conns.read(cx).session.info().capabilities);
-        let i = levels
-            .iter()
-            .position(|l| *l == self.isolation)
-            .unwrap_or(0);
-        self.isolation = levels[(i + 1) % levels.len()];
+        self.isolation = level;
         cx.notify();
     }
 
@@ -1355,204 +1794,421 @@ impl Render for QueryTab {
             .as_ref()
             .map(|r| (r.current, r.total, r.started.elapsed(), r.cancelling));
 
-        // ---- toolbar
-        let mut toolbar = h_flex()
-            .gap_2()
-            .p_2()
-            .border_b_1()
-            .border_color(border)
+        // ---- toolbar: run group, where it runs, transaction, then options (ADR-032)
+        let me = cx.entity().downgrade();
+        let caps = self.conns.read(cx).session.info().capabilities;
+        let tx_open = self.tx_open();
+        let mut toolbar = ui::toolbar(cx)
             .child(
                 Button::new("run")
                     .primary()
                     .small()
                     .icon(IconName::Play)
-                    .label("Run")
+                    .label(t!("query-run"))
+                    .tooltip_with_action(t!("query-run-tip"), &RunStatement, None)
                     .disabled(running.is_some())
                     .on_click(cx.listener(|this, _, w, cx| this.run(RunScope::Statement, w, cx))),
             )
             .child(
-                Button::new("run-all")
-                    .small()
-                    .label("Run all")
+                ui::action_button("run-all", IconName::ListVideo, t!("query-run-all"), &RunAll)
                     .disabled(running.is_some())
                     .on_click(cx.listener(|this, _, w, cx| this.run(RunScope::All, w, cx))),
-            );
-        if running.is_some() {
-            toolbar = toolbar.child(
-                Button::new("cancel")
-                    .small()
-                    .icon(IconName::CircleStop)
-                    .label("Cancel")
-                    .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
-            );
-        }
-        toolbar = toolbar
-            .child(
-                Button::new("tx-mode")
-                    .small()
-                    .ghost()
-                    .label(format!("Tx: {}", self.tx_mode.label()))
-                    .on_click(cx.listener(|this, _, _, cx| this.cycle_tx_mode(cx))),
             )
             .child(
-                Button::new("isolation")
-                    .small()
-                    .ghost()
-                    .label(self.isolation.label())
-                    .disabled(self.tx_open())
-                    .on_click(cx.listener(|this, _, _, cx| this.cycle_isolation(cx))),
-            );
-        if self.tx_open() && running.is_none() {
-            toolbar =
-                toolbar
-                    .child(
-                        Button::new("savepoint")
-                            .small()
-                            .ghost()
-                            .label("Savepoint")
-                            .on_click(cx.listener(|this, _, w, cx| this.create_savepoint(w, cx))),
-                    )
-                    .children(self.savepoints.names().iter().enumerate().map(|(i, name)| {
-                        let n = name.clone();
-                        Button::new(("rollback-to", i))
-                            .small()
-                            .ghost()
-                            .label(format!("↩ {name}"))
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                this.rollback_to_savepoint(&n, w, cx)
-                            }))
-                    }))
-                    .child(
-                        Button::new("commit")
-                            .small()
-                            .label("Commit")
-                            .on_click(cx.listener(|this, _, w, cx| this.commit(w, cx))),
-                    )
-                    .child(
-                        Button::new("rollback")
-                            .small()
-                            .label("Rollback")
-                            .on_click(cx.listener(|this, _, w, cx| this.rollback(w, cx))),
-                    );
-        }
-        if self.conns.read(cx).shares_session(self.tab_id) {
-            // Label rather than tooltip: the transaction is shared too, which people must notice.
-            toolbar = toolbar.child(
-                h_flex()
-                    .gap_1()
-                    .child(Icon::new(IconName::Link).text_color(cx.theme().muted_foreground))
-                    .child(
-                        Label::new(crate::i18n::t!("console-shared-session"))
-                            .text_color(cx.theme().muted_foreground),
-                    ),
-            );
-        }
-        toolbar = toolbar
-            .child(div().w(px(150.)).child(Select::new(&self.db_select)))
+                ui::action_button(
+                    "cancel",
+                    IconName::CircleStop,
+                    t!("query-cancel"),
+                    &CancelQuery,
+                )
+                .disabled(running.is_none())
+                .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
+            )
+            .child(ui::separator(cx))
             .child(
-                Checkbox::new("stop-on-error")
-                    .label("Stop on error")
-                    .checked(self.stop_on_error)
-                    .on_click(cx.listener(|this, v: &bool, _, cx| {
-                        this.stop_on_error = *v;
-                        cx.notify();
-                    })),
+                div()
+                    .w(px(170.))
+                    .child(Select::new(&self.db_select).small()),
             );
-        // max-rows chooser: a compact cycling button (100 → 500 → … ).
-        toolbar = toolbar.child(
-            Button::new("max-rows")
-                .small()
+        if self.has_schemas(cx) {
+            toolbar = toolbar.child(
+                div().w(px(150.)).child(
+                    Select::new(&self.schema_select)
+                        .small()
+                        .placeholder(t!("query-schema")),
+                ),
+            );
+        }
+        // Transaction mode and isolation share one menu: both decide how the next BEGIN looks.
+        let (mode, isolation) = (self.tx_mode, self.isolation);
+        let levels = Isolation::available(caps);
+        toolbar = toolbar.child(ui::separator(cx)).child(
+            Button::new("tx-mode")
                 .ghost()
-                .label(format!(
-                    "Max rows: {}",
-                    saveslot_core::group_digits(self.max_rows as i64)
-                ))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let i = MAX_ROWS_CHOICES
-                        .iter()
-                        .position(|n| *n == this.max_rows)
-                        .map_or(0, |i| (i + 1) % MAX_ROWS_CHOICES.len());
-                    this.max_rows = MAX_ROWS_CHOICES[i];
-                    cx.notify();
-                })),
+                .small()
+                .icon(IconName::ArrowRightLeft)
+                .label(mode.label())
+                .dropdown_caret(true)
+                .tooltip(t!("query-transaction-tip"))
+                .dropdown_menu({
+                    let me = me.clone();
+                    move |menu, _, _| {
+                        let mut menu = menu.label(t!("query-transaction-mode"));
+                        for m in TxMode::ALL {
+                            let me = me.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(m.label()).checked(m == mode).on_click(
+                                    move |_, _, cx| {
+                                        me.update(cx, |q, cx| q.set_tx_mode(m, cx)).ok();
+                                    },
+                                ),
+                            );
+                        }
+                        menu = menu.separator().label(t!("query-isolation"));
+                        for l in levels.iter().copied() {
+                            let me = me.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(l.label())
+                                    .checked(l == isolation)
+                                    .disabled(tx_open)
+                                    .on_click(move |_, _, cx| {
+                                        me.update(cx, |q, cx| q.set_isolation(l, cx)).ok();
+                                    }),
+                            );
+                        }
+                        menu
+                    }
+                }),
         );
+        if tx_open && running.is_none() {
+            // Only while a transaction is open: what can end it, and the savepoints inside it.
+            let names: Vec<String> = self.savepoints.names().to_vec();
+            toolbar = toolbar
+                .child(
+                    Button::new("commit")
+                        .success()
+                        .small()
+                        .icon(IconName::Check)
+                        .label(t!("query-commit"))
+                        .tooltip_with_action(t!("query-commit"), &CommitTransaction, None)
+                        .on_click(cx.listener(|this, _, w, cx| this.commit(w, cx))),
+                )
+                .child(
+                    Button::new("rollback")
+                        .small()
+                        .outline()
+                        .icon(IconName::Undo2)
+                        .label(t!("query-rollback"))
+                        .tooltip_with_action(t!("query-rollback"), &RollbackTransaction, None)
+                        .on_click(cx.listener(|this, _, w, cx| this.rollback(w, cx))),
+                )
+                .child(
+                    ui::icon_button("savepoint", IconName::BookmarkPlus, t!("query-savepoint"))
+                        .on_click(cx.listener(|this, _, w, cx| this.create_savepoint(w, cx))),
+                );
+            if !names.is_empty() {
+                let me = me.clone();
+                toolbar = toolbar.child(
+                    ui::icon_button(
+                        "rollback-to",
+                        IconName::BookmarkCheck,
+                        t!("query-rollback-to"),
+                    )
+                    .dropdown_caret(true)
+                    .dropdown_menu(move |menu, _, _| {
+                        let mut menu = menu.label(t!("query-rollback-to"));
+                        for name in &names {
+                            let (me, n) = (me.clone(), name.clone());
+                            menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
+                                move |_, window, cx| {
+                                    me.update(cx, |q, cx| q.rollback_to_savepoint(&n, window, cx))
+                                        .ok();
+                                },
+                            ));
+                        }
+                        menu
+                    }),
+                );
+            }
+        }
         let tx_text = self.tx_opened.map(|t| {
-            format!(
-                "Tx open {} · {} statement{}",
-                crate::export::human_duration(t.elapsed()),
-                self.tx_statements,
-                if self.tx_statements == 1 { "" } else { "s" }
+            t!(
+                "query-tx-open",
+                time = crate::export::human_duration(t.elapsed()),
+                count = self.tx_statements
             )
         });
         if let Some(b) = tx_badge(self.tx, tx_text, cx) {
             toolbar = toolbar.child(b);
         }
-        toolbar = toolbar.child(div().flex_1());
-        if let Some((cur, total, elapsed, cancelling)) = running {
-            toolbar = toolbar
-                .child(Spinner::new())
-                .child(Label::new(if cancelling {
-                    "Cancelling…".to_owned()
-                } else {
-                    format!("Statement {cur} of {total} · {:.1}s", elapsed.as_secs_f32())
-                }));
+        if self.conns.read(cx).shares_session(self.tab_id) {
+            // Shown, not only a tooltip: the transaction is shared too, which people must notice.
+            toolbar = toolbar.child(
+                h_flex()
+                    .gap(ui::space::XS)
+                    .text_size(ui::text::SM)
+                    .text_color(muted)
+                    .child(Icon::new(IconName::Link).size_3())
+                    .child(t!("console-shared-session")),
+            );
         }
-        toolbar = toolbar.child(
-            Button::new("history")
-                .small()
-                .ghost()
-                .icon(IconName::Clock)
+        toolbar = toolbar.child(ui::spacer());
+        if let Some((cur, total, elapsed, cancelling)) = running {
+            toolbar = toolbar.child(ui::busy_logo(px(24.), cx)).child(ui::caption(
+                if cancelling {
+                    t!("query-cancelling")
+                } else {
+                    t!(
+                        "query-progress",
+                        current = cur,
+                        total = total,
+                        seconds = format!("{:.1}", elapsed.as_secs_f32())
+                    )
+                },
+                cx,
+            ));
+        }
+        let (max_rows, stop_on_error, hints) = (self.max_rows, self.stop_on_error, self.hints_on());
+        toolbar = toolbar
+            .child(
+                ui::icon_button(
+                    "run-options",
+                    IconName::SlidersHorizontal,
+                    t!("query-options"),
+                )
+                .dropdown_menu({
+                    let me = me.clone();
+                    move |menu, _, _| {
+                        let mut menu = menu.label(t!("query-max-rows"));
+                        for n in MAX_ROWS_CHOICES {
+                            let me = me.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(saveslot_core::group_digits(n as i64))
+                                    .checked(n == max_rows)
+                                    .on_click(move |_, _, cx| {
+                                        me.update(cx, |q, cx| {
+                                            q.max_rows = n;
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                    }),
+                            );
+                        }
+                        let (me1, me2) = (me.clone(), me.clone());
+                        menu.separator()
+                            .item(
+                                PopupMenuItem::new(t!("query-stop-on-error"))
+                                    .checked(stop_on_error)
+                                    .on_click(move |_, _, cx| {
+                                        me1.update(cx, |q, cx| {
+                                            q.stop_on_error = !q.stop_on_error;
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                    }),
+                            )
+                            .item(
+                                PopupMenuItem::new(t!("query-hints"))
+                                    .checked(hints)
+                                    .on_click(move |_, _, cx| {
+                                        me2.update(cx, |q, cx| q.toggle_hints(cx)).ok();
+                                    }),
+                            )
+                    }
+                }),
+            )
+            .child(
+                ui::action_button(
+                    "format",
+                    IconName::WandSparkles,
+                    t!("query-format"),
+                    &FormatSql,
+                )
+                .on_click(cx.listener(|this, _, w, cx| this.format_sql(w, cx))),
+            )
+            .child(
+                ui::action_button(
+                    "history",
+                    IconName::ClockArrowLeft,
+                    t!("query-history"),
+                    &ToggleHistory,
+                )
+                .selected(self.show_history)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.show_history = !this.show_history;
                     cx.notify();
                 })),
-        );
+            );
 
-        // ---- results area
-        let mut strip = h_flex()
-            .gap_1()
-            .px_2()
-            .border_b_1()
-            .border_color(border)
-            .overflow_hidden();
+        // ---- results area: result tabs, then the Output / Problems / Structure panels
+        let mut tabs = h_flex()
+            .id("result-tabs")
+            .flex_1()
+            .min_w_0()
+            .overflow_x_scroll();
         for (i, r) in self.results.iter().enumerate() {
-            let b = Button::new(("result-tab", i))
-                .small()
-                .label(r.title.clone());
-            let b = if self.active == Some(i) {
-                b.primary()
-            } else {
-                b.ghost()
+            let (icon, color) = match &r.body {
+                ResultBody::Rows { .. } => (IconName::Table, None),
+                ResultBody::Command { .. } => (IconName::Check, Some(cx.theme().success)),
+                ResultBody::Error { .. } => (IconName::CircleX, Some(danger)),
             };
-            strip = strip.child(b.on_click(cx.listener(move |this, _, _, cx| {
-                this.active = Some(i);
-                cx.notify();
-            })));
+            tabs = tabs.child(
+                ui::strip_tab(
+                    ("result-tab", i),
+                    icon,
+                    r.title.clone(),
+                    self.active == Some(i),
+                    cx,
+                )
+                .when_some(color, |el, c| el.text_color(c))
+                .when(r.pinned, |el| {
+                    el.child(Icon::new(IconName::Pin).size_3().text_color(muted))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.active = Some(i);
+                    cx.notify();
+                })),
+            );
         }
-        let b = Button::new("messages-tab")
-            .small()
-            .label(format!("Messages ({})", self.messages.len()));
-        strip = strip.child(
-            if self.active.is_none() {
-                b.primary()
+        if !self.results.is_empty() {
+            tabs = tabs.child(ui::separator(cx));
+        }
+        let problems = self.problems().len();
+        let panel_tab = |id: &'static str,
+                         icon: IconName,
+                         label: String,
+                         n: usize,
+                         panel: editing::Panel,
+                         cx: &mut Context<Self>| {
+            ui::strip_tab(
+                id,
+                icon,
+                label,
+                self.active.is_none() && self.panel == panel,
+                cx,
+            )
+            .children(ui::count(n, cx))
+            .on_click(cx.listener(move |this, _, _, cx| this.show_panel(panel, cx)))
+        };
+        tabs = tabs
+            .child(panel_tab(
+                "messages-tab",
+                IconName::ScrollText,
+                t!("query-output"),
+                self.messages.len(),
+                editing::Panel::Output,
+                cx,
+            ))
+            .child(panel_tab(
+                "problems-tab",
+                IconName::CircleAlert,
+                t!("query-problems"),
+                problems,
+                editing::Panel::Problems,
+                cx,
+            ))
+            .child(panel_tab(
+                "structure-tab",
+                IconName::ListTree,
+                t!("query-structure"),
+                0,
+                editing::Panel::Structure,
+                cx,
+            ));
+        let mut strip = h_flex()
+            .flex_shrink_0()
+            .h(ui::TAB_HEIGHT)
+            .pr(ui::space::XS)
+            .gap(px(2.))
+            .bg(cx.theme().tab_bar)
+            .border_b_1()
+            .border_t_1()
+            .border_color(border)
+            .child(tabs);
+
+        // What can be done with the shown result: pin, rename, close.
+        if let Some(i) = self.active.filter(|i| *i < self.results.len()) {
+            if let Some((_, input)) = self.renaming.as_ref().filter(|(r, _)| *r == i) {
+                strip = strip.child(div().w(px(220.)).child(Input::new(input).small()));
             } else {
-                b.ghost()
+                let pinned = self.results[i].pinned;
+                strip = strip
+                    .child(
+                        ui::icon_button(
+                            "result-pin",
+                            if pinned {
+                                IconName::PinOff
+                            } else {
+                                IconName::Pin
+                            },
+                            if pinned {
+                                t!("query-unpin")
+                            } else {
+                                t!("query-pin")
+                            },
+                        )
+                        .selected(pinned)
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_pin(i, cx))),
+                    )
+                    .child(
+                        ui::icon_button("result-rename", IconName::Pencil, t!("query-rename"))
+                            .on_click(
+                                cx.listener(move |this, _, w, cx| this.start_rename(i, w, cx)),
+                            ),
+                    )
+                    .child(
+                        ui::icon_button(
+                            "result-close-others",
+                            IconName::ListX,
+                            t!("query-close-others"),
+                        )
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.close_other_results(i, cx)),
+                        ),
+                    )
+                    .child(
+                        ui::icon_button("result-close", IconName::X, t!("query-close-result"))
+                            .on_click(
+                                cx.listener(move |this, _, w, cx| this.close_result(i, w, cx)),
+                            ),
+                    );
             }
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.active = None;
-                cx.notify();
-            })),
-        );
+        } else if self.panel == editing::Panel::Output {
+            strip = strip.child(
+                ui::icon_button("output-clear", IconName::Eraser, t!("query-clear-output"))
+                    .disabled(self.messages.is_empty())
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_output(cx))),
+            );
+        }
 
         let body: gpui_kit::AnyElement = match self.active.and_then(|i| self.results.get(i)) {
+            None if self.panel == editing::Panel::Problems => self.render_problems(cx),
+            None if self.panel == editing::Panel::Structure => self.render_structure(cx),
             None => v_flex()
                 .id("messages")
                 .overflow_y_scroll()
                 .size_full()
                 .p_2()
                 .gap_1()
-                .children(self.messages.iter().map(|m| {
-                    Label::new(m.text.clone()).text_color(if m.error { danger } else { muted })
+                .children(self.messages.iter().enumerate().map(|(i, m)| {
+                    let line = h_flex()
+                        .id(("output-line", i))
+                        .gap_2()
+                        .child(Label::new(m.time.clone()).text_color(muted))
+                        .child(Label::new(m.text.clone()).text_color(if m.error {
+                            danger
+                        } else {
+                            muted
+                        }));
+                    match m.source.clone() {
+                        Some(src) => line
+                            .cursor_pointer()
+                            .on_click(
+                                cx.listener(move |this, _, w, cx| this.jump_to_source(&src, w, cx)),
+                            )
+                            .into_any_element(),
+                        None => line.into_any_element(),
+                    }
                 }))
                 .into_any_element(),
             Some(r) => match &r.body {
@@ -1571,57 +2227,78 @@ impl Render for QueryTab {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(
-                                    Label::new("The statement returned no rows.").text_color(muted),
-                                ),
+                                .child(ui::caption(t!("query-no-rows"), cx)),
                         );
                     }
                     let mut v = v_flex().size_full().child(body);
-                    let footer = if *truncated {
-                        format!(
-                            "{rows} rows shown — more rows exist (raise “Max rows” and run again) · {} ms",
-                            r.elapsed.as_millis()
-                        )
-                    } else {
-                        format!("{rows} rows · {} ms", r.elapsed.as_millis())
-                    };
-                    let ix = self.active.unwrap_or(0);
-                    v = v.child(
-                        h_flex()
-                            .gap_2()
-                            .px_3()
-                            .h(px(30.))
-                            .border_t_1()
-                            .border_color(border)
-                            .child(Label::new(footer).text_color(muted))
-                            .child(div().flex_1())
-                            .child(
-                                Button::new("copy-csv")
-                                    .small()
-                                    .ghost()
-                                    .label("Copy as CSV")
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        this.copy_result_as(ix, ExportFormat::Csv, w, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("copy-json")
-                                    .small()
-                                    .ghost()
-                                    .label("Copy as JSON")
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        this.copy_result_as(ix, ExportFormat::Json, w, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("export-result")
-                                    .small()
-                                    .label("Export…")
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        this.export_result(ix, w, cx)
-                                    })),
-                            ),
+                    let rows_text = t!(
+                        "query-rows",
+                        count = *rows,
+                        shown = saveslot_core::group_digits(*rows as i64)
                     );
+                    let time = t!("query-millis", ms = r.elapsed.as_millis() as u64);
+                    let ix = self.active.unwrap_or(0);
+                    v =
+                        v.child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .gap(ui::space::SM)
+                                .px(ui::space::MD)
+                                .h(ui::FOOTER_HEIGHT)
+                                .border_t_1()
+                                .border_color(border)
+                                .bg(cx.theme().tab_bar)
+                                .text_size(ui::text::SM)
+                                .text_color(muted)
+                                .child(rows_text)
+                                .child(Icon::new(IconName::Clock).size_3())
+                                .child(time)
+                                .children(truncated.then(|| {
+                                    h_flex()
+                                        .gap(ui::space::XS)
+                                        .text_color(cx.theme().warning)
+                                        .child(Icon::new(IconName::TriangleAlert).size_3())
+                                        .child(t!("query-truncated"))
+                                }))
+                                .child(ui::spacer())
+                                .child(
+                                    ui::icon_button(
+                                        "copy-csv",
+                                        IconName::FileSpreadsheet,
+                                        t!("query-copy-csv"),
+                                    )
+                                    .xsmall()
+                                    .on_click(cx.listener(
+                                        move |this, _, w, cx| {
+                                            this.copy_result_as(ix, ExportFormat::Csv, w, cx)
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    ui::icon_button(
+                                        "copy-json",
+                                        IconName::FileBraces,
+                                        t!("query-copy-json"),
+                                    )
+                                    .xsmall()
+                                    .on_click(cx.listener(
+                                        move |this, _, w, cx| {
+                                            this.copy_result_as(ix, ExportFormat::Json, w, cx)
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    ui::icon_button(
+                                        "export-result",
+                                        IconName::Download,
+                                        t!("query-export"),
+                                    )
+                                    .xsmall()
+                                    .on_click(cx.listener(
+                                        move |this, _, w, cx| this.export_result(ix, w, cx),
+                                    )),
+                                ),
+                        );
                     v.into_any_element()
                 }
                 ResultBody::Command { tag, rows_affected } => v_flex()
@@ -1735,7 +2412,10 @@ impl Render for QueryTab {
         if !ed.ligatures {
             editor = editor.font_features(gpui_kit::FontFeatures::disable_ligatures());
         }
-        let editor_panel = v_flex().size_full().child(editor);
+        let editor_panel = v_flex()
+            .size_full()
+            .child(div().flex_1().child(editor))
+            .children(self.render_hint(cx));
         let main = v_resizable("query-split")
             .with_state(&self.split_state)
             .child(
@@ -1765,6 +2445,10 @@ impl Render for QueryTab {
                 cx.listener(|this, _: &RunStatement, w, cx| this.run(RunScope::Statement, w, cx)),
             )
             .on_action(cx.listener(|this, _: &RunAll, w, cx| this.run(RunScope::All, w, cx)))
+            .on_action(cx.listener(|this, _: &RunInnerQuery, w, cx| this.run_inner_query(w, cx)))
+            .on_action(
+                cx.listener(|this, _: &DryRun, w, cx| this.dry_run(RunScope::Statement, w, cx)),
+            )
             .on_action(cx.listener(|this, _: &CancelQuery, w, cx| {
                 if this.is_running() {
                     this.cancel(w, cx);
@@ -1774,6 +2458,43 @@ impl Render for QueryTab {
             }))
             .on_action(cx.listener(|this, _: &CommitTransaction, w, cx| this.commit(w, cx)))
             .on_action(cx.listener(|this, _: &RollbackTransaction, w, cx| this.rollback(w, cx)))
+            .on_action(cx.listener(|this, _: &FormatSql, w, cx| this.format_sql(w, cx)))
+            .on_action(cx.listener(|this, _: &ExtendSelection, _, cx| this.extend_selection(cx)))
+            .on_action(cx.listener(|this, _: &ShrinkSelection, _, cx| this.shrink_selection(cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleLineComment, w, cx| this.toggle_line_comment(w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleBlockComment, w, cx| this.toggle_block_comment(w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &DuplicateLine, w, cx| this.duplicate_line(w, cx)))
+            .on_action(
+                cx.listener(|this, _: &MoveStatementUp, w, cx| this.move_statement(true, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &MoveStatementDown, w, cx| this.move_statement(false, w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &JoinLines, w, cx| this.join_lines(w, cx)))
+            .on_action(cx.listener(|this, _: &ToggleCase, w, cx| {
+                this.convert_case(saveslot_lang::CaseMode::Toggle, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToUpperCase, w, cx| {
+                this.convert_case(saveslot_lang::CaseMode::Upper, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToLowerCase, w, cx| {
+                this.convert_case(saveslot_lang::CaseMode::Lower, w, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &GoToDeclaration, w, cx| this.go_to_declaration(w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &FoldAll, _, cx| this.fold_all(cx)))
+            .on_action(cx.listener(|this, _: &UnfoldAll, _, cx| this.unfold_all(cx)))
+            .on_action(
+                cx.listener(|this, _: &QuickDocumentation, w, cx| this.quick_documentation(w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &TriggerCompletion, w, cx| this.trigger_completion(w, cx)),
+            )
             .on_action(cx.listener(|this, _: &ToggleHistory, _, cx| {
                 this.show_history = !this.show_history;
                 cx.notify();

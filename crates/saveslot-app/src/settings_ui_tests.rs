@@ -147,12 +147,12 @@ fn saving_settings_persists_applies_and_clamps(cx: &mut TestAppContext) {
         "the theme applies immediately"
     );
     let base = cx.read(|cx| f32::from(gpui_kit::component::theme::Theme::global(cx).font_size));
-    assert!((base - 24.0).abs() < 0.01, "150% of 16px: {base}");
+    assert!((base - 21.0).abs() < 0.01, "150% of 14px: {base}");
     // Switching theme keeps the scale.
     cx.update(|cx| crate::theme::set_dark(false, cx));
     let base = cx.read(|cx| f32::from(gpui_kit::component::theme::Theme::global(cx).font_size));
     assert!(
-        (base - 24.0).abs() < 0.01,
+        (base - 21.0).abs() < 0.01,
         "scale survives a theme change: {base}"
     );
 }

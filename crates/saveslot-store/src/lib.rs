@@ -10,6 +10,7 @@ mod export_file;
 mod fsutil;
 mod history;
 mod model_store;
+mod params;
 mod secrets;
 mod settings;
 
@@ -23,6 +24,7 @@ pub use export_file::{ExportSink, default_export_dir};
 pub use fsutil::atomic_write;
 pub use history::{DEFAULT_MAX_ENTRIES, HistoryEntry, HistoryQuery, HistoryStore, MAX_SQL_CHARS};
 pub use model_store::ModelStore;
+pub use params::{MAX_REMEMBERED, ParamStore};
 pub use secrets::{
     KeyringSecretStore, MemorySecretStore, SecretError, SecretStore, open_secret_store,
 };
@@ -81,6 +83,11 @@ pub struct AppStateFile {
     /// Profile id -> unix seconds of the last successful connect (list sort order).
     #[serde(default)]
     pub last_used: std::collections::BTreeMap<String, u64>,
+    /// Profile id -> the server seen at the last successful connect, e.g. `CockroachDB v26.4.0`.
+    /// A PostgreSQL profile may reach CockroachDB (detected on connect), so the profile alone
+    /// cannot say which server it is.
+    #[serde(default)]
+    pub last_server: std::collections::BTreeMap<String, String>,
     /// Width of the schema sidebar in logical pixels.
     #[serde(default)]
     pub sidebar_width: Option<f32>,
@@ -292,6 +299,7 @@ mod tests {
             }),
             dark_mode: Some(true),
             last_used: Default::default(),
+            last_server: [("id".to_owned(), "CockroachDB v26.4.0".to_owned())].into(),
             sidebar_width: Some(300.0),
             column_widths: Default::default(),
             recent_filters: Default::default(),

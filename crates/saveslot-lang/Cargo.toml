@@ -1,0 +1,32 @@
+[package]
+name = "saveslot-lang"
+description = "SQL semantic analysis for SaveSlot: scopes, name resolution, basic types, statement classification. No I/O, no UI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+saveslot-core.workspace = true
+saveslot-model.workspace = true
+saveslot-sql.workspace = true
+rowan.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest = "1"
+criterion = { version = "0.8", default-features = false }
+saveslot-model = { workspace = true, features = ["testing"] }
+
+[features]
+# Model fixtures (`fixtures`) for other crates' tests and benchmarks.
+testing = ["saveslot-model/testing"]
+
+[[bench]]
+name = "language"
+harness = false
+required-features = ["testing"]
+
+[lints]
+workspace = true

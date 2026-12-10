@@ -1,20 +1,21 @@
-//! Connection manager screen: profile list, side-panel form, test/connect with spinner + cancel.
-//! Also hosts the design §6.1 async pattern demo.
+//! Connection manager screen: profile list, the selected profile's details beside it, the form in a
+//! dialog for adding and editing, test/connect with spinner + cancel.
+
+mod details;
 
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::ContextMenuExt as _;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use saveslot_core::folders::{self, Row};
@@ -25,9 +26,14 @@ use uuid::Uuid;
 use crate::actions::*;
 use crate::connect::{describe_failure, success_summary};
 use crate::connection_form::{ConnectionForm, FormEvent};
+use crate::i18n::t;
 use crate::keymap::CTX_CONNECTION_MANAGER;
 use crate::state::AppState;
 use crate::theme::{env_color, env_label, is_dark};
+use crate::ui;
+
+/// Width of the connection form's dialog: two columns of fields side by side.
+const FORM_WIDTH: f32 = 680.;
 
 /// Emitted when a connection is open and the workspace should take over.
 pub enum ManagerEvent {
@@ -55,6 +61,7 @@ pub struct ConnectionManager {
     /// The folder row last clicked: target of New subfolder, Rename, Delete and Colour.
     selected_folder: Option<String>,
     pub selected: Option<usize>,
+    /// The form, while its dialog is open.
     form: Option<Entity<ConnectionForm>>,
     form_sub: Option<Subscription>,
     /// Name of the profile being connected to (spinner + Cancel).
@@ -66,15 +73,23 @@ pub struct ConnectionManager {
     failure: Option<Failure>,
     /// Notice from loading `connections.toml` (e.g. a corrupt file was quarantined).
     pub load_notice: Option<String>,
+    /// Filters the list by name, address or folder.
+    search: Entity<InputState>,
+    _search_sub: Subscription,
+    /// Keeps the row picked with the arrow keys in view.
+    list_scroll: ScrollHandle,
     focus: FocusHandle,
-    pub demo_status: String,
-    /// In-flight async demo. Replacing it drops (cancels) the superseded task.
-    demo_task: Option<Task<()>>,
 }
 
 impl ConnectionManager {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let loaded = cx.global::<AppState>().store.load_connections();
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("connections-search")));
+        let search_sub = cx.subscribe(&search, |_, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        });
         let mut this = Self {
             profiles: loaded.profiles,
             folders: loaded.folders,
@@ -89,9 +104,10 @@ impl ConnectionManager {
             test_task: None,
             failure: None,
             load_notice: loaded.notice,
+            search,
+            _search_sub: search_sub,
+            list_scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
-            demo_status: "idle".into(),
-            demo_task: None,
         };
         this.sort_by_last_used(cx);
         this.selected = (!this.profiles.is_empty()).then_some(0);
@@ -124,29 +140,104 @@ impl ConnectionManager {
         self.selected.and_then(|i| self.profiles.get(i))
     }
 
+    /// The list's rows as shown: the search results while searching, else the folder tree.
+    fn visible_rows(&self, cx: &gpui_kit::App) -> Vec<Row> {
+        let query = self.search.read(cx).value();
+        if query.trim().is_empty() {
+            folders::rows(&self.profiles, &self.folders, &self.collapsed)
+        } else {
+            folders::search(&self.profiles, &query)
+        }
+    }
+
+    /// Select the connection `delta` rows away among the visible ones (folders are skipped), and
+    /// scroll it into view.
+    pub fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let rows = self.visible_rows(cx);
+        // (row position in the list, profile index)
+        let visible: Vec<(usize, usize)> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(pos, r)| match r {
+                Row::Profile { index, .. } => Some((pos, *index)),
+                Row::Folder { .. } => None,
+            })
+            .collect();
+        let Some(last) = visible.len().checked_sub(1) else {
+            return;
+        };
+        let next = match self
+            .selected
+            .and_then(|s| visible.iter().position(|&(_, i)| i == s))
+        {
+            Some(at) => at.saturating_add_signed(delta).min(last),
+            None if delta < 0 => last,
+            None => 0,
+        };
+        if let Some(&(pos, index)) = visible.get(next) {
+            self.selected = Some(index);
+            self.selected_folder = None;
+            self.list_scroll.scroll_to_item(pos);
+            cx.notify();
+        }
+    }
+
     // ---- form ------------------------------------------------------------------------------
 
+    /// Open the form in a dialog: empty for a new connection, filled from `profile` to edit it.
+    /// Open the form for a new connection (`edit` is `None`), to edit one, or for a copy of one:
+    /// `copy_of` prefills a new connection from an existing one, with its saved password.
     fn open_form(
         &mut self,
-        profile: Option<ConnectionProfile>,
+        edit: Option<ConnectionProfile>,
+        copy_of: Option<(ConnectionProfile, Option<Secret>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.form.is_some() {
+            return;
+        }
         let persistent = cx.global::<AppState>().keychain_persistent;
         let recent = cx.global::<AppState>().settings.state.recent_files.clone();
-        let form = cx.new(|cx| ConnectionForm::new(profile, persistent, recent, window, cx));
+        let title = match &edit {
+            None => t!("connections-form-new-title"),
+            Some(p) => t!("connections-form-edit-title", name = p.name.clone()),
+        };
+        let form = cx.new(|cx| match copy_of {
+            Some((source, password)) => {
+                ConnectionForm::new_copy(source, password, persistent, recent, window, cx)
+            }
+            None => ConnectionForm::new(edit, persistent, recent, window, cx),
+        });
         self.form_sub = Some(cx.subscribe_in(&form, window, Self::on_form_event));
-        self.form = Some(form);
+        self.form = Some(form.clone());
+        let me = cx.entity();
+        window.open_dialog(cx, move |d, _, cx| {
+            let (me, save) = (me.clone(), form.clone());
+            let footer = form.update(cx, |f, cx| f.footer(cx));
+            d.title(title.clone())
+                .width(px(FORM_WIDTH))
+                // Enter on a button or switch (inputs keep Enter for themselves) saves; the form
+                // reports a validation error instead of closing.
+                .on_ok(move |_, _, cx| {
+                    save.update(cx, |f, cx| f.save(cx));
+                    false
+                })
+                // Esc, the close button and a click outside all ask before dropping edits.
+                .on_cancel(move |_, window, cx| me.update(cx, |m, cx| m.may_close_form(window, cx)))
+                .child(form.clone())
+                .footer(footer)
+        });
         cx.notify();
     }
 
     pub fn new_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_form(None, window, cx);
+        self.open_form(None, None, window, cx);
     }
 
     pub fn edit_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(p) = self.selected_profile().cloned() {
-            self.open_form(Some(p), window, cx);
+            self.open_form(Some(p), None, window, cx);
         }
     }
 
@@ -155,11 +246,47 @@ impl ConnectionManager {
         self.form.clone()
     }
 
-    fn close_form(&mut self, cx: &mut Context<Self>) {
+    /// Drop the form's state; the caller closes its dialog (or the dialog is already closing).
+    fn forget_form(&mut self, cx: &mut Context<Self>) {
         self.form = None;
         self.form_sub = None;
         self.test_task = None;
         cx.notify();
+    }
+
+    /// Whether the form's dialog may close now. Unsaved edits ask first, and the dialog then stays
+    /// open unless the user chooses to discard them.
+    fn may_close_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(form) = &self.form else {
+            return true;
+        };
+        if !form.read(cx).is_dirty(cx) {
+            self.forget_form(cx);
+            return true;
+        }
+        let me = cx.entity();
+        let is_new = form.read(cx).is_new();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let me = me.clone();
+            alert
+                .title(if is_new {
+                    t!("connections-discard-new-title")
+                } else {
+                    t!("connections-discard-title")
+                })
+                .description(t!("connections-discard-body"))
+                .ok_text(t!("connections-discard"))
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text(t!("connections-keep-editing"))
+                .show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    me.update(cx, |m, cx| m.forget_form(cx));
+                    // This alert and the form's dialog beneath it.
+                    window.close_all_dialogs(cx);
+                    true
+                })
+        });
+        false
     }
 
     fn on_form_event(
@@ -170,14 +297,35 @@ impl ConnectionManager {
         cx: &mut Context<Self>,
     ) {
         match ev {
-            FormEvent::Cancel => self.close_form(cx),
+            FormEvent::Cancel => {
+                if self.may_close_form(window, cx) {
+                    window.close_dialog(cx);
+                }
+            }
             FormEvent::Save {
                 profile,
                 password,
                 save_password,
             } => {
+                // Two entries for one database only invite connecting to the wrong one.
+                if let Some(other) = self.duplicate_of(profile) {
+                    let msg = t!(
+                        "connections-form-duplicate",
+                        name = other.name.clone(),
+                        target = other.summary()
+                    );
+                    if let Some(form) = &self.form {
+                        form.update(cx, |f, cx| {
+                            f.error = Some(msg.into());
+                            cx.notify();
+                        });
+                    }
+                    return;
+                }
                 self.save_profile(profile.clone(), password.clone(), *save_password, cx);
-                self.close_form(cx);
+                self.forget_form(cx);
+                // The form's dialog is the topmost one: it is modal, and Save is in it.
+                window.close_dialog(cx);
                 window.focus(&self.focus, cx);
             }
             FormEvent::Test { profile, password } => {
@@ -241,15 +389,39 @@ impl ConnectionManager {
 
     // ---- list actions ----------------------------------------------------------------------
 
-    pub fn duplicate_selected(&mut self, cx: &mut Context<Self>) {
+    /// The saved connection, other than `profile` itself, that reaches the same target.
+    fn duplicate_of(&self, profile: &ConnectionProfile) -> Option<&ConnectionProfile> {
+        self.profiles
+            .iter()
+            .find(|p| p.id != profile.id && p.same_target(profile))
+    }
+
+    /// Open New connection prefilled from the selected one. It is not saved as is: saving is
+    /// refused until the copy reaches something different (another database, user, host, port or
+    /// file), so the list never holds two entries for one target.
+    pub fn duplicate_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(src) = self.selected_profile().cloned() else {
             return;
         };
-        let mut copy = src.clone();
-        copy.id = Uuid::new_v4();
-        copy.name = format!("{} (copy)", src.name);
         let secret = cx.global::<AppState>().secret_for(&src);
-        self.save_profile(copy.clone(), secret, true, cx);
+        self.open_form(None, Some((src, secret)), window, cx);
+    }
+
+    pub fn copy_connection_string(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.selected_profile().filter(|p| p.engine.is_networked()) else {
+            return;
+        };
+        let url = p.to_url_with_password_placeholder();
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(url));
+        crate::notify::notify(
+            window,
+            cx,
+            crate::notify::Notice::new(
+                crate::notify::Severity::Success,
+                t!("connections-copy-string-title"),
+                t!("connections-copy-string-done"),
+            ),
+        );
     }
 
     pub fn delete_profile(&mut self, id: Uuid, cx: &mut Context<Self>) {
@@ -270,11 +442,10 @@ impl ConnectionManager {
             let me = me.clone();
             let id = p.id;
             alert
-                .title(format!("Delete \"{}\"?", p.name))
-                .description(
-                    "The connection and its saved password will be removed. This cannot be undone.",
-                )
-                .ok_text("Delete")
+                .title(t!("connections-delete-title", name = p.name.clone()))
+                .description(t!("connections-delete-body", target = p.summary()))
+                .ok_text(t!("connections-delete-button"))
+                .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     me.update(cx, |m, cx| m.delete_profile(id, cx));
@@ -617,8 +788,12 @@ impl ConnectionManager {
                 this.connect_task = None;
                 match res {
                     Ok(session) => {
+                        let info = session.info();
+                        let server =
+                            format!("{} {}", info.engine.display_name(), info.server_version);
                         let st = cx.global_mut::<AppState>();
                         st.touch_last_used(profile.id);
+                        st.remember_server(profile.id, server);
                         st.flush();
                         cx.emit(ManagerEvent::Opened {
                             profile,
@@ -716,27 +891,6 @@ impl ConnectionManager {
         }));
     }
 
-    /// Design §6.1: store the task, await a `SessionHandle` call, update via `WeakEntity`.
-    pub fn run_async_demo(&mut self, cx: &mut Context<Self>) {
-        let session = cx.global::<AppState>().demo_session.clone();
-        self.demo_status = "running…".into();
-        self.demo_task = Some(cx.spawn(async move |this, cx| {
-            let res = session.sleep(Duration::from_millis(500)).await;
-            let status = match res {
-                Ok(rs) => format!("done ({} row)", rs.rows.len()),
-                Err(e) => format!("failed: {e}"),
-            };
-            // A closed screen simply ignores the result: `update` errs on a dead entity.
-            this.update(cx, |this, cx| {
-                this.demo_status = status;
-                this.demo_task = None;
-                cx.notify();
-            })
-            .ok();
-        }));
-        cx.notify();
-    }
-
     // Only the unix-gated password-command UI tests read this.
     #[cfg(all(test, unix))]
     pub fn failure_details_for_test(&self) -> String {
@@ -759,13 +913,16 @@ impl Focusable for ConnectionManager {
 }
 
 impl Render for ConnectionManager {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = is_dark(cx);
         let muted = cx.theme().muted_foreground;
-        let border = cx.theme().border;
-        let selected_bg = cx.theme().accent;
+        let selected_bg = cx.theme().list_active;
+        let hover_bg = cx.theme().list_hover;
 
-        let tree = folders::rows(&self.profiles, &self.folders, &self.collapsed);
+        let query = self.search.read(cx).value().to_string();
+        let tree = self.visible_rows(cx);
+        let now = details::now_secs();
+        let indent = |depth: usize| px(12. + 18. * depth as f32);
         let rows: Vec<AnyElement> = tree
             .into_iter()
             .enumerate()
@@ -782,32 +939,38 @@ impl Render for ConnectionManager {
                         .find(|f| f.path == path)
                         .and_then(|f| f.color)
                         .unwrap_or(EnvTag::None);
-                    let mut chip = div().w(px(6.)).h_full();
-                    if let Some(color) = env_color(own, dark) {
-                        chip = chip.bg(color);
-                    }
                     let is_sel = self.selected_folder.as_deref() == Some(path.as_str());
                     let click_path = path.clone();
                     let select_path = path.clone();
                     h_flex()
                         .id(("folder", n))
-                        .gap_3()
-                        .pl(px(12. + 20. * depth as f32))
-                        .pr_3()
-                        .h(px(36.))
-                        .border_b_1()
-                        .border_color(border)
+                        .gap(ui::space::SM)
+                        .pl(indent(depth))
+                        .pr(ui::space::MD)
+                        .h(px(32.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(hover_bg))
                         .when_selected(is_sel, selected_bg)
-                        .child(chip)
-                        .child(Icon::new(if collapsed {
-                            IconName::Folder
-                        } else {
-                            IconName::FolderOpen
-                        }))
+                        .child(
+                            Icon::new(if collapsed {
+                                IconName::ChevronRight
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .size_3()
+                            .text_color(muted),
+                        )
+                        .child(
+                            Icon::new(if collapsed {
+                                IconName::Folder
+                            } else {
+                                IconName::FolderOpen
+                            })
+                            .text_color(muted),
+                        )
                         .child(Label::new(folders::leaf(&path).to_owned()))
-                        .child(Label::new(count.to_string()).text_color(muted))
-                        .child(div().flex_1())
-                        .child(Label::new(env_label(own)).text_color(muted))
+                        .child(ui::caption(count.to_string(), cx))
+                        .children(env_badge(own, dark))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.toggle_folder(&click_path, cx)
                         }))
@@ -820,10 +983,11 @@ impl Render for ConnectionManager {
                             }),
                         )
                         .context_menu(|menu, _, _| {
-                            menu.menu("New subfolder…", Box::new(NewFolder))
-                                .menu("Rename or move…", Box::new(RenameFolder))
-                                .menu("Change colour", Box::new(CycleFolderColor))
-                                .menu("Delete folder", Box::new(DeleteFolder))
+                            menu.menu(t!("connections-new-subfolder"), Box::new(NewFolder))
+                                .menu(t!("connections-rename-folder"), Box::new(RenameFolder))
+                                .menu(t!("connections-folder-colour"), Box::new(CycleFolderColor))
+                                .separator()
+                                .menu(t!("connections-delete-folder"), Box::new(DeleteFolder))
                         })
                         .into_any_element()
                 }
@@ -831,30 +995,60 @@ impl Render for ConnectionManager {
                     let p = &self.profiles[i];
                     let shown =
                         folders::effective_color(p.color, p.folder.as_deref(), &self.folders);
-                    let mut chip = div().w(px(6.)).h_full();
-                    if let Some(color) = env_color(shown, dark) {
-                        chip = chip.bg(color);
-                    }
                     let is_sel = self.selected == Some(i);
+                    // The environment colour runs down the row's leading edge, like a tab marker.
+                    let stripe = div()
+                        .flex_shrink_0()
+                        .w(px(3.))
+                        .h(px(28.))
+                        .rounded(ui::RADIUS)
+                        .bg(env_color(shown, dark).unwrap_or(cx.theme().transparent));
+                    let used = details::age(now, cx.global::<AppState>().last_used(p.id));
+                    // Name, environment and read-only together on the first line, the address
+                    // under it; both cut with an ellipsis rather than pushing the time away.
+                    let title = h_flex()
+                        .min_w_0()
+                        .gap(ui::space::SM)
+                        .child(div().min_w_0().truncate().child(p.name.clone()))
+                        .children(env_badge(shown, dark))
+                        .children(p.read_only.then(|| {
+                            Icon::new(IconName::Lock)
+                                .size_3()
+                                .flex_shrink_0()
+                                .text_color(muted)
+                        }));
                     h_flex()
                         .id(("conn", i))
-                        .gap_3()
-                        .pl(px(12. + 20. * depth as f32))
-                        .pr_3()
-                        .h(px(56.))
-                        .border_b_1()
-                        .border_color(border)
+                        .gap(ui::space::MD)
+                        .pl(indent(depth))
+                        .pr(ui::space::LG)
+                        .h(px(48.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(hover_bg))
                         .when_selected(is_sel, selected_bg)
-                        .child(chip)
-                        .child(Icon::new(IconName::Database))
+                        .child(stripe)
                         .child(
-                            v_flex()
-                                .child(Label::new(p.name.clone()))
-                                .child(Label::new(p.summary()).text_color(muted)),
+                            div()
+                                .flex_shrink_0()
+                                .text_color(muted)
+                                .child(Icon::new(engine_icon(p)).size_5()),
                         )
-                        .child(div().flex_1())
-                        .child(Label::new(env_label(shown)).text_color(muted))
-                        .children(p.read_only.then(|| Icon::new(IconName::Lock)))
+                        .child(
+                            v_flex().flex_1().min_w_0().child(title).child(
+                                div()
+                                    .truncate()
+                                    .text_size(ui::text::SM)
+                                    .text_color(muted)
+                                    .child(p.summary()),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(ui::text::SM)
+                                .text_color(muted)
+                                .child(details::age_text(used)),
+                        )
                         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                             this.selected = Some(i);
                             this.selected_folder = None;
@@ -871,125 +1065,176 @@ impl Render for ConnectionManager {
                             }),
                         )
                         .context_menu(|menu, _, _| {
-                            menu.menu("Connect", Box::new(Connect))
-                                .menu("Edit…", Box::new(EditConnection))
-                                .menu("Duplicate", Box::new(DuplicateConnection))
-                                .menu("Move to folder…", Box::new(MoveToFolder))
-                                .menu("Delete…", Box::new(DeleteConnection))
+                            menu.menu(t!("connections-connect"), Box::new(Connect))
+                                .menu(t!("connections-edit"), Box::new(EditConnection))
+                                .menu(t!("connections-duplicate"), Box::new(DuplicateConnection))
+                                .menu(
+                                    t!("connections-copy-string"),
+                                    Box::new(CopyConnectionString),
+                                )
+                                .menu(t!("connections-move"), Box::new(MoveToFolder))
+                                .separator()
+                                .menu(t!("connections-delete"), Box::new(DeleteConnection))
                         })
                         .into_any_element()
                 }
             })
             .collect();
 
-        let mut list = v_flex()
-            .flex_1()
-            .id("conn-list")
-            .overflow_y_scroll()
-            .children(rows);
-        if self.profiles.is_empty() && self.folders.is_empty() {
-            list = list.child(
-                v_flex().p_6().gap_2().child(Label::new("No connections yet")).child(
-                    Label::new("Create one with “New connection”, or paste a postgresql:// URL in the form.").text_color(muted),
+        let empty_list = rows.is_empty();
+        let list: AnyElement = if self.profiles.is_empty() && self.folders.is_empty() {
+            ui::empty_state_with_art(
+                ui::welcome_logo(px(216.), cx),
+                t!("connections-empty-title"),
+                t!("connections-empty-body"),
+                vec![
+                    Button::new("empty-new")
+                        .primary()
+                        .icon(IconName::Plus)
+                        .label(t!("connections-new"))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.new_connection(window, cx)),
+                        )
+                        .into_any_element(),
+                    Button::new("empty-folder")
+                        .icon(IconName::FolderPlus)
+                        .label(t!("connections-new-folder"))
+                        .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx)))
+                        .into_any_element(),
+                ],
+                cx,
+            )
+            .into_any_element()
+        } else if empty_list {
+            ui::empty_state(
+                IconName::SearchX,
+                t!("connections-no-match-title"),
+                t!("connections-no-match-body", query = query.trim().to_owned()),
+                Vec::new(),
+                cx,
+            )
+            .into_any_element()
+        } else {
+            v_flex()
+                .flex_1()
+                .id("conn-list")
+                .track_scroll(&self.list_scroll)
+                .overflow_y_scroll()
+                .py(ui::space::XS)
+                .children(rows)
+                .into_any_element()
+        };
+
+        let toolbar = ui::toolbar(cx)
+            .h(px(48.))
+            .px(ui::space::LG)
+            .gap(ui::space::SM)
+            .child(
+                Label::new(t!("connections-title"))
+                    .text_size(ui::text::LG)
+                    .font_semibold(),
+            )
+            .children(ui::count(self.profiles.len(), cx))
+            .child(
+                div().w(px(260.)).ml(ui::space::MD).child(
+                    Input::new(&self.search)
+                        .small()
+                        .prefix(Icon::new(IconName::Search).size_3().text_color(muted)),
                 ),
-            );
-        }
-
-        let mut toolbar = h_flex()
-            .gap_2()
-            .p_3()
-            .border_b_1()
-            .border_color(border)
-            .child(Icon::new(IconName::Server))
-            .child(Label::new("Connections"))
-            .child(div().flex_1())
-            .child(Label::new(format!("async demo: {}", self.demo_status)).text_color(muted));
-        toolbar = toolbar
+            )
+            .child(ui::spacer())
             .child(
-                Button::new("async")
-                    .small()
-                    .label("Async demo")
-                    .on_click(cx.listener(|this, _, _, cx| this.run_async_demo(cx))),
+                ui::icon_button(
+                    "new-folder",
+                    IconName::FolderPlus,
+                    t!("connections-new-folder"),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx))),
             )
             .child(
-                Button::new("settings")
-                    .ghost()
-                    .label("Settings")
-                    .on_click(|_, window, cx| crate::settings_view::open_settings(window, cx)),
-            )
-            .child(
-                Button::new("new-folder")
-                    .ghost()
-                    .icon(IconName::Folder)
-                    .label("New folder")
-                    .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx))),
-            )
-            .child(
+                // Connect, in the details panel, is this screen's primary action (ADR-032).
                 Button::new("new")
-                    .primary()
+                    .small()
+                    .outline()
                     .icon(IconName::Plus)
-                    .label("New connection")
+                    .label(t!("connections-new"))
+                    .tooltip_with_action(t!("connections-new"), &NewConnection, None)
                     .on_click(cx.listener(|this, _, window, cx| this.new_connection(window, cx))),
-            )
-            .child(
-                Button::new("connect")
-                    .icon(IconName::Play)
-                    .label("Connect")
-                    .disabled(self.selected.is_none() || self.connecting.is_some())
-                    .on_click(cx.listener(|this, _, window, cx| this.connect_selected(window, cx))),
             );
 
-        let mut body = v_flex().flex_1().size_full();
+        let mut body = v_flex().size_full().min_w_0().child(toolbar);
         if let Some(n) = &self.load_notice {
             body = body.child(
-                div()
-                    .p_3()
-                    .child(Label::new(n.clone()).text_color(cx.theme().danger)),
+                banner(IconName::TriangleAlert, cx.theme().danger, cx)
+                    .child(Label::new(n.clone()).text_size(ui::text::SM)),
             );
         }
         if let Some(name) = &self.connecting {
             body = body.child(
-                h_flex()
-                    .gap_2()
-                    .p_3()
-                    .child(Spinner::new())
-                    .child(Label::new(format!("Connecting to {name}…")))
+                strip(cx.theme().info, cx)
+                    .child(ui::busy_logo(px(24.), cx))
+                    .child(Label::new(t!(
+                        "connections-connecting",
+                        name = name.clone()
+                    )))
+                    .child(ui::spacer())
                     .child(
                         Button::new("cancel-connect")
                             .small()
-                            .label("Cancel")
+                            .ghost()
+                            .label(t!("connections-cancel"))
+                            .tooltip_with_action(t!("connections-cancel"), &CancelConnect, None)
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_connect(cx))),
                     ),
             );
         }
         if let Some(f) = &self.failure {
             let mut b = v_flex()
-                .gap_1()
-                .p_3()
-                .child(Label::new(f.title.clone()).text_color(cx.theme().danger))
-                .child(Label::new(f.hint.clone()))
+                .gap(ui::space::XS)
                 .child(
-                    Button::new("toggle-details")
-                        .small()
-                        .ghost()
-                        .label(if f.show_details {
-                            "Hide details"
-                        } else {
-                            "Details"
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(f) = this.failure.as_mut() {
-                                f.show_details = !f.show_details;
-                            }
-                            cx.notify();
-                        })),
-                );
+                    Label::new(f.title.clone())
+                        .text_color(cx.theme().danger)
+                        .font_semibold(),
+                )
+                .child(Label::new(f.hint.clone()).text_size(ui::text::SM));
             if f.show_details {
-                b = b.child(Label::new(f.details.clone()).text_color(muted));
+                b = b.child(ui::caption(f.details.clone(), cx));
             }
-            body = body.child(b);
+            body = body.child(
+                banner(IconName::CircleX, cx.theme().danger, cx)
+                    .items_start()
+                    .child(b.flex_1())
+                    .child(
+                        Button::new("toggle-details")
+                            .small()
+                            .ghost()
+                            .label(if f.show_details {
+                                t!("connections-hide-details")
+                            } else {
+                                t!("connections-details")
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(f) = this.failure.as_mut() {
+                                    f.show_details = !f.show_details;
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            );
         }
-        body = body.child(list);
+        // Beside the list: the selected connection's details.
+        let side: Option<AnyElement> = self
+            .selected_profile()
+            .filter(|_| !empty_list)
+            .map(|p| self.render_details(p, window, cx));
+        body = body.child(
+            h_flex()
+                .flex_1()
+                .min_h_0()
+                .items_start()
+                .child(v_flex().flex_1().min_w_0().h_full().child(list))
+                .children(side),
+        );
 
         h_flex()
             .id("connection-manager")
@@ -1004,9 +1249,12 @@ impl Render for ConnectionManager {
             .on_action(
                 cx.listener(|this, _: &EditConnection, window, cx| this.edit_selected(window, cx)),
             )
-            .on_action(
-                cx.listener(|this, _: &DuplicateConnection, _, cx| this.duplicate_selected(cx)),
-            )
+            .on_action(cx.listener(|this, _: &DuplicateConnection, window, cx| {
+                this.duplicate_selected(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CopyConnectionString, window, cx| {
+                this.copy_connection_string(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &NewFolder, window, cx| this.new_folder(window, cx)))
             .on_action(cx.listener(|this, _: &RenameFolder, window, cx| {
                 this.rename_selected_folder(window, cx)
@@ -1027,26 +1275,60 @@ impl Render for ConnectionManager {
             .on_action(cx.listener(|this, _: &DeleteConnection, window, cx| {
                 this.confirm_delete_selected(window, cx)
             }))
-            .on_action(
-                cx.listener(|this, _: &Connect, window, cx| this.connect_selected(window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &Connect, window, cx| {
+                // Enter inside the open form is for the form, not for the profile behind it.
+                if this.form.is_none() {
+                    this.connect_selected(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &CancelConnect, _, cx| this.cancel_connect(cx)))
             .on_action(cx.listener(|this, _: &TestConnection, _, cx| {
                 if let Some(f) = this.form.clone() {
                     f.update(cx, |f, cx| f.test(cx));
                 }
             }))
-            .on_action(cx.listener(|this, _: &RunAsyncDemo, _, cx| this.run_async_demo(cx)))
-            .child(v_flex().flex_1().size_full().child(toolbar).child(body))
-            .children(self.form.as_ref().map(|f| {
-                div()
-                    .w(px(420.))
-                    .h_full()
-                    .border_l_1()
-                    .border_color(border)
-                    .child(f.clone())
+            .on_action(cx.listener(|this, _: &SelectPreviousConnection, _, cx| {
+                if this.form.is_none() {
+                    this.move_selection(-1, cx);
+                }
             }))
+            .on_action(cx.listener(|this, _: &SelectNextConnection, _, cx| {
+                if this.form.is_none() {
+                    this.move_selection(1, cx);
+                }
+            }))
+            .child(body)
     }
+}
+
+/// The environment tag as a coloured badge; nothing for untagged.
+fn env_badge(tag: EnvTag, dark: bool) -> Option<gpui_kit::Div> {
+    env_color(tag, dark).map(|c| ui::badge(env_label(tag), c))
+}
+
+/// Engine glyph of a profile: a file for SQLite, a server for networked engines.
+fn engine_icon(p: &ConnectionProfile) -> IconName {
+    if p.engine.is_networked() {
+        IconName::Database
+    } else {
+        IconName::FileBox
+    }
+}
+
+/// A full-width message strip above the list, tinted with `color`, without a leading mark.
+fn strip(color: gpui_kit::Hsla, cx: &gpui_kit::App) -> gpui_kit::Div {
+    h_flex()
+        .gap(ui::space::SM)
+        .px(ui::space::LG)
+        .py(ui::space::SM)
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .bg(color.opacity(0.08))
+}
+
+/// A [`strip`] that starts with an icon (failure, load notice).
+fn banner(icon: IconName, color: gpui_kit::Hsla, cx: &gpui_kit::App) -> gpui_kit::Div {
+    strip(color, cx).child(Icon::new(icon).text_color(color))
 }
 
 trait SelectedBg: gpui_kit::Styled + Sized {

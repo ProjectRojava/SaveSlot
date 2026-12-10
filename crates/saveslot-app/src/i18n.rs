@@ -78,13 +78,26 @@ mod tests {
     /// (the groundwork for the CI lint on string literals in render paths).
     #[test]
     fn every_key_used_in_code_exists_and_every_message_is_used() {
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut used = std::collections::BTreeSet::new();
-        for entry in std::fs::read_dir(src).unwrap().flatten() {
-            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
-            if entry.file_name() == "i18n.rs" {
-                continue;
+        // Every source file of the crate, sub-modules included, except this one.
+        fn sources(dir: &std::path::Path, out: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    sources(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs")
+                    && entry.file_name() != "i18n.rs"
+                {
+                    out.push(std::fs::read_to_string(&path).unwrap_or_default());
+                }
             }
+        }
+        let mut texts = Vec::new();
+        sources(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut texts,
+        );
+        let mut used = std::collections::BTreeSet::new();
+        for text in &texts {
             for (at, _) in text.match_indices("t!(\"") {
                 // `format!("` and friends end in `t!("` too: only a bare `t!` counts.
                 let bare = text[..at]
@@ -104,13 +117,7 @@ mod tests {
             .collect();
         let missing: Vec<_> = used.difference(&defined).collect();
         // Keys chosen at run time (`t!(match …)`) appear as plain string literals.
-        let all_text: String =
-            std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
-                .unwrap()
-                .flatten()
-                .filter(|e| e.file_name() != "i18n.rs")
-                .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default())
-                .collect();
+        let all_text: String = texts.concat();
         let unused: Vec<_> = defined
             .iter()
             .filter(|k| !all_text.contains(&format!("\"{k}\"")))

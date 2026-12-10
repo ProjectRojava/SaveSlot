@@ -1,0 +1,31 @@
+ROOT@0..38
+  INSERT_STMT@0..38
+    WORD "insert"
+    WHITESPACE " "
+    WORD "into"
+    WHITESPACE " "
+    TARGET_REF@12..13
+      WORD "t"
+    WHITESPACE " "
+    SELECT_STMT@14..38
+      VALUES_CLAUSE@14..38
+        WORD "values"
+        WHITESPACE " "
+        VALUES_ROW@21..24
+          PUNCT "("
+          LITERAL@22..23
+            NUMBER "1"
+          PUNCT ")"
+        PUNCT ","
+        WHITESPACE " "
+        VALUES_ROW@26..38
+          PUNCT "("
+          LITERAL@27..28
+            NUMBER "2"
+          PUNCT ","
+          WHITESPACE "\n"
+          ERROR@30..38
+            WORD "select"
+            WHITESPACE " "
+            NUMBER "3"
+error 30..36: expected an expression, found `select`

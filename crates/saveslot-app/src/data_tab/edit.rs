@@ -112,25 +112,68 @@ impl DataTab {
         }
         if needs_inspector {
             let value = table.read(cx).delegate().raw_value(row, col).flatten();
-            let me = cx.entity();
-            #[allow(clippy::type_complexity)]
-            let on_save: Rc<dyn Fn(String, &mut Window, &mut gpui_kit::App)> =
-                Rc::new(move |text, _w, cx| {
-                    me.update(cx, |t, cx| {
-                        t.set_cell_value(row, col, CellInput::Value(text), cx)
-                    });
-                });
-            let insp = cx.new(|cx| {
-                Inspector::new_editable(name.clone(), ty, class, value, on_save, window, cx)
-            });
-            window.open_dialog(cx, move |d, _, _| {
-                d.title(format!("Edit {name}"))
-                    .width(px(760.))
-                    .child(insp.clone())
-            });
+            self.open_full_editor(row, col, name, ty, class, value, window, cx);
             return;
         }
         self.begin_inline(row, col, None, window, cx);
+    }
+
+    /// Edit a cell in the inspector dialog (long, multi-line and JSON values), starting from `value`.
+    #[allow(clippy::too_many_arguments)]
+    fn open_full_editor(
+        &mut self,
+        row: usize,
+        col: usize,
+        name: String,
+        ty: String,
+        class: TypeClass,
+        value: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let me = cx.entity();
+        #[allow(clippy::type_complexity)]
+        let on_save: Rc<dyn Fn(String, &mut Window, &mut gpui_kit::App)> =
+            Rc::new(move |text, _w, cx| {
+                me.update(cx, |t, cx| {
+                    t.set_cell_value(row, col, CellInput::Value(text), cx)
+                });
+            });
+        let insp = cx
+            .new(|cx| Inspector::new_editable(name.clone(), ty, class, value, on_save, window, cx));
+        window.open_dialog(cx, move |d, _, _| {
+            d.title(format!("Edit {name}"))
+                .width(px(760.))
+                .child(insp.clone())
+        });
+    }
+
+    /// Shift+Enter or the expand button in the cell editor: carry on in the full editor with what
+    /// was typed so far. Nothing is stored until the full editor saves.
+    pub fn open_cell_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(table) = self.table().cloned() else {
+            return;
+        };
+        self.edit_sub = None;
+        let Some((row, col, text)) = table.update(cx, |t, tcx| {
+            let r = t.delegate_mut().take_edit(tcx);
+            tcx.notify();
+            r
+        }) else {
+            return;
+        };
+        let (name, ty, class) = {
+            let d = table.read(cx).delegate();
+            (
+                d.column_name(col).unwrap_or("").to_owned(),
+                d.column_meta(col)
+                    .map(|m| m.type_name.clone())
+                    .unwrap_or_default(),
+                d.column_class(col),
+            )
+        };
+        window.focus(&self.focus, cx);
+        self.open_full_editor(row, col, name, ty, class, Some(text), window, cx);
     }
 
     /// Start editing a cell in place; `initial` replaces the value (typing on a selected cell).
@@ -157,11 +200,17 @@ impl DataTab {
             &input,
             window,
             |this, _, ev: &gpui_kit::component::input::InputEvent, window, cx| {
-                if matches!(
-                    ev,
-                    gpui_kit::component::input::InputEvent::PressEnter { .. }
-                ) {
-                    this.commit_cell_edit(None, window, cx);
+                use gpui_kit::component::input::InputEvent;
+                match ev {
+                    InputEvent::PressEnter { shift: true, .. } => this.open_cell_editor(window, cx),
+                    InputEvent::PressEnter { .. } => this.commit_cell_edit(None, window, cx),
+                    // Clicking elsewhere keeps what was typed (as a pending change, like Enter)
+                    // and leaves focus where the click put it. GPUI also blurs when the whole
+                    // window is deactivated: switching apps keeps the editor open.
+                    InputEvent::Blur if window.is_window_active() => {
+                        this.finish_cell_edit(None, false, window, cx)
+                    }
+                    _ => {}
                 }
             },
         ));
@@ -174,6 +223,18 @@ impl DataTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.finish_cell_edit(advance, true, window, cx);
+    }
+
+    /// Store the cell editor's text. `refocus`: give the keyboard back to the grid (not when the
+    /// user clicked somewhere else).
+    fn finish_cell_edit(
+        &mut self,
+        advance: Option<isize>,
+        refocus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(table) = self.table().cloned() else {
             return;
         };
@@ -183,7 +244,9 @@ impl DataTab {
             tcx.notify();
             r
         });
-        window.focus(&self.focus, cx);
+        if refocus {
+            window.focus(&self.focus, cx);
+        }
         match res {
             Ok(Some((row, col))) => {
                 if let Some(step) = advance {
@@ -305,11 +368,9 @@ impl DataTab {
     pub fn plan(&self, cx: &gpui_kit::App) -> Result<EditPlan, saveslot_core::PlanError> {
         let table = self.table().ok_or(saveslot_core::PlanError::Empty)?;
         let d = table.read(cx).delegate();
-        let desc = d
-            .description()
-            .ok_or(saveslot_core::PlanError::NotEditable(
-                "the table definition is still loading".into(),
-            ))?;
+        let desc = d.description().ok_or_else(|| {
+            saveslot_core::PlanError::NotEditable(d.read_only_reason().unwrap_or_default())
+        })?;
         let read_only = d
             .read_only_reason()
             .is_some_and(|r| r.contains("read-only") && r.contains("connection"));

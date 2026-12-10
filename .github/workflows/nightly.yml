@@ -29,7 +29,7 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U saveslot" --health-interval 2s --health-timeout 3s --health-retries 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Start CockroachDB
@@ -49,3 +49,25 @@ jobs:
           SAVESLOT_TEST_PG_URL: postgresql://saveslot:saveslot@localhost:54320/saveslot
           SAVESLOT_TEST_CRDB_URL: postgresql://root@localhost:26258/defaultdb?sslmode=disable
         run: cargo test --locked -p saveslot-pg --test export_perf -- --ignored --nocapture
+
+  fuzz:
+    name: fuzz smoke (SQL lexer, parser, formatter)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - run: cargo install cargo-fuzz --locked
+      - name: Run each target for five minutes
+        working-directory: fuzz
+        run: |
+          for t in lexer parser formatter; do
+            cargo fuzz run "$t" -- -max_total_time=300 -max_len=65536
+          done
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts

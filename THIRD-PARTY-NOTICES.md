@@ -54,7 +54,7 @@ SOFTWARE.
 
 ## Rust crates
 
-The build graph (all platforms) contains 915 third-party crates; a single platform's binary links a subset. Each crate's own license text is in its source package; the license below is the SPDX expression it declares.
+The build graph (all platforms) contains 918 third-party crates; a single platform's binary links a subset. Each crate's own license text is in its source package; the license below is the SPDX expression it declares.
 
 | Crate | Version | License |
 |---|---|---|
@@ -192,6 +192,7 @@ The build graph (all platforms) contains 915 third-party crates; a single platfo
 | core_detect | 1.0.0 | MIT/Apache-2.0 |
 | core_maths | 0.1.1 | MIT |
 | cosmic-text | 0.19.0 | MIT OR Apache-2.0 |
+| countme | 3.0.1 | MIT OR Apache-2.0 |
 | cpubits | 0.1.1 | MIT OR Apache-2.0 |
 | cpufeatures | 0.2.17 | MIT OR Apache-2.0 |
 | cpufeatures | 0.3.1 | MIT OR Apache-2.0 |
@@ -632,6 +633,7 @@ The build graph (all platforms) contains 915 third-party crates; a single platfo
 | rgb | 0.8.53 | MIT |
 | ring | 0.17.14 | Apache-2.0 AND ISC |
 | ropey | 2.0.0-beta.1 | MIT OR Apache-2.0 |
+| rowan | 0.16.1 | MIT OR Apache-2.0 |
 | roxmltree | 0.20.0 | MIT OR Apache-2.0 |
 | roxmltree | 0.21.2 | MIT OR Apache-2.0 |
 | rsqlite-vfs | 0.2.0 | MIT |
@@ -676,7 +678,7 @@ The build graph (all platforms) contains 915 third-party crates; a single platfo
 | serde_core | 1.0.229 | MIT OR Apache-2.0 |
 | serde_derive | 1.0.229 | MIT OR Apache-2.0 |
 | serde_derive_internals | 0.30.0 | MIT OR Apache-2.0 |
-| serde_json | 1.0.154 | MIT OR Apache-2.0 |
+| serde_json | 1.0.157 | MIT OR Apache-2.0 |
 | serde_repr | 0.1.20 | MIT OR Apache-2.0 |
 | serde_spanned | 0.6.9 | MIT OR Apache-2.0 |
 | serde_spanned | 1.1.3 | MIT OR Apache-2.0 |
@@ -736,6 +738,7 @@ The build graph (all platforms) contains 915 third-party crates; a single platfo
 | tempfile | 3.19.1 | MIT OR Apache-2.0 |
 | tendril | 0.4.3 | MIT/Apache-2.0 |
 | termcolor | 1.4.1 | Unlicense OR MIT |
+| text-size | 1.1.1 | MIT OR Apache-2.0 |
 | thiserror | 1.0.69 | MIT OR Apache-2.0 |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 |
 | thiserror-impl | 1.0.69 | MIT OR Apache-2.0 |

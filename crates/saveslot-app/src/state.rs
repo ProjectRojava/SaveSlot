@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gpui_kit::Global;
 use saveslot_core::{ConnectionProfile, Secret};
-use saveslot_pg::{DriverRuntime, SessionHandle};
+use saveslot_pg::DriverRuntime;
 use saveslot_store::{
     AppStateFile, HistoryStore, MemorySecretStore, SecretStore, Store, WindowState,
 };
@@ -22,8 +22,6 @@ pub struct AppState {
     pub store: Store,
     pub settings: Settings,
     pub runtime: Arc<DriverRuntime>,
-    /// A database-less session used by the Phase 0 async demo.
-    pub demo_session: SessionHandle,
     /// Persistent secrets (OS keychain, or memory when none exists).
     pub secrets: Arc<dyn SecretStore>,
     /// False when the keychain probe failed: the UI warns "passwords will not be saved".
@@ -69,6 +67,22 @@ impl AppState {
             .get(&id.to_string())
             .copied()
             .unwrap_or(0)
+    }
+
+    /// Remember which server a profile reached (`CockroachDB v26.4.0`), for the connection list.
+    pub fn remember_server(&mut self, id: Uuid, label: String) {
+        self.settings
+            .state
+            .last_server
+            .insert(id.to_string(), label);
+    }
+
+    pub fn last_server(&self, id: Uuid) -> Option<&str> {
+        self.settings
+            .state
+            .last_server
+            .get(&id.to_string())
+            .map(String::as_str)
     }
 
     /// Persist `state.json`; failures are logged, never fatal.

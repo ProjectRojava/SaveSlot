@@ -20,7 +20,6 @@ pub(crate) fn setup(cx: &mut TestAppContext) -> Store {
     let _ = std::fs::remove_dir_all(&dir);
     let store = Store::new(dir.join("cfg"), dir.join("data"));
     let runtime = Arc::new(DriverRuntime::new(2).unwrap());
-    let session = SessionHandle::fake(&runtime);
     let st = store.clone();
     let (db, _) = store.open_db();
     cx.update(|cx| {
@@ -29,7 +28,6 @@ pub(crate) fn setup(cx: &mut TestAppContext) -> Store {
             store: st,
             settings: Settings::default(),
             runtime,
-            demo_session: session,
             secrets: Arc::new(MemorySecretStore::new()),
             keychain_persistent: false,
             session_secrets: Arc::new(MemorySecretStore::new()),
@@ -94,9 +92,11 @@ fn toggle_theme_action_flips_the_theme(cx: &mut TestAppContext) {
 }
 
 /// With an explicit Light/Dark setting the toggle is saved, so the next start keeps it; the theme
-/// named for each mode is the one loaded, with square corners.
+/// named for each mode is the one loaded, with the app's control radius.
 #[gpui_kit::test]
-fn toggling_the_theme_is_saved_and_loads_the_named_square_theme(cx: &mut TestAppContext) {
+fn toggling_the_theme_is_saved_and_loads_the_named_theme_with_the_control_radius(
+    cx: &mut TestAppContext,
+) {
     use gpui_kit::component::theme::Theme;
     use saveslot_store::{DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, ThemeChoice};
     let store = setup(cx);
@@ -106,8 +106,8 @@ fn toggling_the_theme_is_saved_and_loads_the_named_square_theme(cx: &mut TestApp
     assert_eq!(name(cx), DEFAULT_DARK_THEME);
     assert_eq!(
         cx.read(|cx| f32::from(Theme::global(cx).radius)),
-        0.0,
-        "no round corners"
+        4.0,
+        "the one control radius, whatever the theme says"
     );
 
     cx.dispatch_action(window, ToggleTheme);
@@ -220,20 +220,36 @@ fn folders_group_connections_and_survive_a_restart(cx: &mut TestAppContext) {
     );
 }
 
-/// Design §6.1: the async demo awaits a driver-runtime actor and updates via WeakEntity.
 #[gpui_kit::test]
-fn async_demo_completes_through_driver_runtime(cx: &mut TestAppContext) {
+fn arrow_keys_move_through_the_visible_connections_and_skip_folders(cx: &mut TestAppContext) {
     setup(cx);
-    let (_window, view) = open(cx);
+    let (window, view) = open(cx);
     let conns = view.read_with(cx, |v, _| v.connections.clone());
-    conns.update(cx, |c, cx| c.run_async_demo(cx));
-    assert_eq!(
-        conns.read_with(cx, |c, _| c.demo_status.clone()),
-        "running…"
-    );
-    wait_for(cx, "async demo", |cx| {
-        conns.read_with(cx, |c, _| c.demo_status.starts_with("done"))
+    let selected_name = |cx: &mut TestAppContext| {
+        conns.read_with(cx, |m, _| m.selected_profile().map(|p| p.name.clone()))
+    };
+    conns.update(cx, |m, cx| {
+        for (name, folder) in [("a", None), ("b", Some("F")), ("c", None)] {
+            let mut p = ConnectionProfile::new(name);
+            p.folder = folder.map(str::to_owned);
+            m.save_profile(p, None, false, cx);
+        }
     });
+    // New profiles go first and root profiles come before folders: c, a, F, b.
+    assert_eq!(selected_name(cx).as_deref(), Some("c"));
+
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        cx.dispatch_action(window, crate::actions::SelectNextConnection);
+        seen.push(selected_name(cx).unwrap_or_default());
+    }
+    assert_eq!(
+        seen,
+        ["a", "b", "b"],
+        "the folder row is skipped, the end holds"
+    );
+    cx.dispatch_action(window, crate::actions::SelectPreviousConnection);
+    assert_eq!(selected_name(cx).as_deref(), Some("a"));
 }
 
 #[gpui_kit::test]
@@ -262,11 +278,9 @@ fn saved_profiles_persist_and_the_file_has_no_secrets(cx: &mut TestAppContext) {
     }));
     assert!(cx.update(|cx| cx.global::<AppState>().secrets.get(id).unwrap().is_none()));
 
-    // Duplicate + delete keep the list and secrets consistent.
-    conns.update(cx, |c, cx| c.duplicate_selected(cx));
-    assert_eq!(conns.read_with(cx, |c, _| c.profiles.len()), 2);
+    // Delete keeps the list and secrets consistent.
     conns.update(cx, |c, cx| c.delete_profile(id, cx));
-    assert_eq!(store.load_connections().profiles.len(), 1);
+    assert_eq!(store.load_connections().profiles.len(), 0);
     assert!(cx.update(|cx| {
         cx.global::<AppState>()
             .session_secrets
@@ -274,6 +288,88 @@ fn saved_profiles_persist_and_the_file_has_no_secrets(cx: &mut TestAppContext) {
             .unwrap()
             .is_none()
     }));
+}
+
+/// Duplicate opens a prefilled form instead of saving a copy; the list never holds two entries
+/// for one target, whether the second comes from Duplicate, New connection or an edit.
+#[gpui_kit::test]
+fn the_list_never_holds_two_connections_to_the_same_target(cx: &mut TestAppContext) {
+    let _store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    let (p, _) =
+        ConnectionProfile::from_url("postgresql://al:Sup3rSecret@db.example.com:5432/app").unwrap();
+    conns.update(cx, |c, cx| {
+        c.save_profile(p, Some(Secret::new("Sup3rSecret")), false, cx)
+    });
+    let names = |cx: &mut TestAppContext| {
+        conns.read_with(cx, |c, _| {
+            c.profiles
+                .iter()
+                .map(|p| p.name.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+
+    // Duplicate saves nothing by itself: it opens a form prefilled with the copy.
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |c, cx| c.duplicate_selected(w, cx))
+    })
+    .unwrap();
+    assert_eq!(names(cx).len(), 1);
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    let v = form.read_with(cx, |f, cx| f.values(cx));
+    assert_eq!(
+        (v.name.as_str(), v.database.as_str(), v.password.as_str()),
+        ("db.example.com (copy)", "app", "Sup3rSecret"),
+        "prefilled, with the saved password"
+    );
+    assert!(form.read_with(cx, |f, _| f.is_new()));
+
+    // Saving it unchanged is refused, naming the connection it clashes with.
+    form.update(cx, |f, cx| f.save(cx));
+    assert_eq!(names(cx).len(), 1);
+    let error = form
+        .read_with(cx, |f, _| f.error.clone())
+        .expect("an error");
+    assert!(error.contains("db.example.com"), "{error}");
+    assert!(conns.read_with(cx, |m, _| m.form().is_some()), "still open");
+
+    // A different database makes it a different connection.
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            let mut v = f.values(cx);
+            v.database = "reports".into();
+            f.set_values(&v, w, cx);
+        })
+    })
+    .unwrap();
+    form.update(cx, |f, cx| f.save(cx));
+    assert_eq!(names(cx).len(), 2);
+
+    // Editing a connection into another one's target is refused too.
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |c, cx| c.edit_selected(w, cx))
+    })
+    .unwrap();
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            let mut v = f.values(cx);
+            v.database = "app".into();
+            f.set_values(&v, w, cx);
+        })
+    })
+    .unwrap();
+    form.update(cx, |f, cx| f.save(cx));
+    assert!(form.read_with(cx, |f, _| f.error.is_some()));
+    assert!(
+        conns.read_with(cx, |c, _| c
+            .profiles
+            .iter()
+            .any(|p| p.database == "reports")),
+        "the edit was not applied"
+    );
 }
 
 #[gpui_kit::test]
@@ -297,6 +393,17 @@ fn connect_opens_the_workspace_then_survives_loss_and_reconnects(cx: &mut TestAp
     assert_eq!(
         pc.read_with(cx, |c, _| c.session.info().engine),
         EngineKind::Postgres
+    );
+    // The list shows which server the profile reached, not only its driver.
+    let seen = cx.update(|cx| {
+        cx.global::<AppState>()
+            .last_server(profile.id)
+            .map(str::to_owned)
+    });
+    assert!(
+        seen.as_deref()
+            .is_some_and(|s| s.starts_with("PostgreSQL ")),
+        "{seen:?}"
     );
 
     // Kill our backend from the outside: the banner state must flip within seconds.
@@ -418,6 +525,87 @@ fn pressing_enter_in_the_url_box_fills_the_form(cx: &mut TestAppContext) {
     assert_eq!(form.read_with(cx, |f, cx| f.values(cx).host), "localhost");
 }
 
+/// Pasting a URL fills the form without Enter; typing one character at a time does not apply it.
+#[gpui_kit::test]
+fn pasting_a_url_fills_the_form_without_pressing_enter(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let _store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| f.focus_url_for_test("", w, cx));
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+        "postgresql://u:pw@localhost:26257/cas?ssl=disable".into(),
+    ));
+    cx.simulate_keystrokes(window, "secondary-v");
+    let v = form.read_with(cx, |f, cx| f.values(cx));
+    assert_eq!((v.host.as_str(), v.database.as_str()), ("localhost", "cas"));
+
+    // The URL now shows in place of the box; × brings the empty box back, focused.
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| f.paste_another(w, cx));
+        w.render_frame(cx);
+    })
+    .unwrap();
+    // Typed text is applied only on Enter.
+    cx.simulate_input(window, "postgresql://u@otherhost/db");
+    assert_eq!(form.read_with(cx, |f, cx| f.values(cx).host), "localhost");
+    cx.simulate_keystrokes(window, "enter");
+    assert_eq!(form.read_with(cx, |f, cx| f.values(cx).host), "otherhost");
+}
+
+/// Enter in a form field must not connect the profile that is selected in the list behind it.
+#[gpui_kit::test]
+fn pressing_enter_in_the_url_box_does_not_connect_the_selected_profile(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let _store = setup(cx);
+    // The app's own bindings (Enter → Connect) are what the bug needs.
+    cx.update(crate::keymap::bind_keys);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    let mut p = ConnectionProfile::new("previous");
+    p.host = "127.0.0.1".into();
+    p.port = 1;
+    p.auth = saveslot_core::AuthMethod::None;
+    p.tls.mode = TlsMode::Disable;
+    conns.update(cx, |m, _| {
+        m.profiles.push(p);
+        m.selected = Some(0);
+    });
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            f.focus_url_for_test("postgresql://u:pw@localhost:26257/cas?ssl=disable", w, cx)
+        });
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.simulate_keystrokes(window, "enter");
+    // The attempt on port 1 would already have failed by now, so look at both outcomes.
+    assert!(
+        conns.read_with(cx, |c, _| c.connecting.is_none()
+            && c.failure_title().is_none()),
+        "Enter tried to connect the selected profile"
+    );
+    assert_eq!(
+        form.read_with(cx, |f, cx| f.values(cx).host),
+        "localhost",
+        "the URL was applied"
+    );
+}
+
 /// Acceptance 7: pasting a URL fills the form; saving through the form persists the profile and
 /// keeps the password out of `connections.toml`.
 #[gpui_kit::test]
@@ -490,6 +678,212 @@ fn pasting_a_url_fills_the_form_and_saving_persists(cx: &mut TestAppContext) {
     );
 }
 
+/// The form opens in a dialog; Escape closes it at once when nothing was typed.
+#[gpui_kit::test]
+fn escape_closes_an_untouched_connection_form_without_asking(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::test::TestWindowExt as _;
+    let _store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.new_connection(w, cx));
+        w.render_frame(cx);
+    })
+    .unwrap();
+    assert!(
+        cx.update_window(window, |_, w, cx| w.has_active_dialog(cx))
+            .unwrap()
+    );
+    cx.simulate_keystrokes(window, "escape");
+    cx.run_until_parked();
+    assert!(conns.read_with(cx, |m, _| m.form().is_none()));
+    assert!(
+        !cx.update_window(window, |_, w, cx| w.has_active_dialog(cx))
+            .unwrap()
+    );
+}
+
+/// Escape on a form with edits asks first: "Keep editing" (Escape again) leaves the form as it
+/// was, "Discard" (Enter) closes both the question and the form.
+#[gpui_kit::test]
+fn closing_a_connection_form_with_edits_asks_before_discarding(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::test::TestWindowExt as _;
+    let store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    let frame = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, w, cx| w.render_frame(cx))
+            .unwrap()
+    };
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            let mut v = f.values(cx);
+            v.host = "db.example.com".into();
+            f.set_values(&v, w, cx);
+        })
+    })
+    .unwrap();
+    assert!(form.read_with(cx, |f, cx| f.is_dirty(cx)));
+    frame(cx);
+
+    cx.simulate_keystrokes(window, "escape");
+    frame(cx);
+    assert!(
+        conns.read_with(cx, |m, _| m.form().is_some()),
+        "asked first"
+    );
+    cx.simulate_keystrokes(window, "escape");
+    cx.run_until_parked();
+    frame(cx);
+    assert!(
+        conns.read_with(cx, |m, _| m.form().is_some()),
+        "kept editing"
+    );
+    assert_eq!(
+        form.read_with(cx, |f, cx| f.values(cx).host),
+        "db.example.com"
+    );
+
+    cx.simulate_keystrokes(window, "escape");
+    frame(cx);
+    cx.simulate_keystrokes(window, "enter");
+    cx.run_until_parked();
+    assert!(conns.read_with(cx, |m, _| m.form().is_none()), "discarded");
+    assert!(
+        !cx.update_window(window, |_, w, cx| w.has_active_dialog(cx))
+            .unwrap()
+    );
+    assert!(
+        store.load_connections().profiles.is_empty(),
+        "nothing saved"
+    );
+}
+
+/// A pasted URL stays on screen with its password masked, and the fields it filled are marked
+/// until they are changed.
+#[gpui_kit::test]
+fn a_pasted_url_stays_visible_and_marks_the_fields_it_filled(cx: &mut TestAppContext) {
+    let _store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            f.paste(
+                "postgresql://cas_owner:Sup3rSecret@localhost:26258/cas?sslmode=require",
+                w,
+                cx,
+            )
+        })
+    })
+    .unwrap();
+    let shown = form.read_with(cx, |f, _| f.pasted_text_for_test()).unwrap();
+    assert!(!shown.contains("Sup3rSecret"), "{shown}");
+    assert!(shown.starts_with("postgresql://cas_owner:"), "{shown}");
+    assert!(
+        shown.ends_with("@localhost:26258/cas?sslmode=require"),
+        "{shown}"
+    );
+    assert_eq!(
+        form.read_with(cx, |f, cx| f.tinted_fields_for_test(cx)),
+        vec!["host", "port", "database", "user", "password", "tls"]
+    );
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            let mut v = f.values(cx);
+            v.host = "db.internal".into();
+            f.set_values(&v, w, cx);
+        })
+    })
+    .unwrap();
+    assert!(
+        !form
+            .read_with(cx, |f, cx| f.tinted_fields_for_test(cx))
+            .contains(&"host"),
+        "an edited field is no longer marked"
+    );
+}
+
+/// A SQLite file has no Security or Proxy tab: switching to it from one shows Connection.
+#[gpui_kit::test]
+fn switching_the_form_to_a_file_leaves_the_server_only_tabs(cx: &mut TestAppContext) {
+    use crate::connection_form::FormTab;
+    let _store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    form.update(cx, |f, cx| {
+        f.show_tab_for_test(FormTab::Session, cx);
+        f.set_engine_for_test(EngineKind::Sqlite, cx);
+    });
+    assert_eq!(
+        form.read_with(cx, |f, _| f.tab_for_test()),
+        FormTab::Session
+    );
+    form.update(cx, |f, cx| {
+        f.set_engine_for_test(EngineKind::Postgres, cx);
+        f.show_tab_for_test(FormTab::Proxy, cx);
+        f.set_engine_for_test(EngineKind::Sqlite, cx);
+    });
+    assert_eq!(
+        form.read_with(cx, |f, _| f.tab_for_test()),
+        FormTab::Connection
+    );
+}
+
+/// Edit opens the form filled from the selected connection, unchanged until something is typed,
+/// and Save updates that connection in place.
+#[gpui_kit::test]
+fn editing_a_connection_updates_it_in_place(cx: &mut TestAppContext) {
+    let store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    let mut p = ConnectionProfile::new("Reports");
+    p.host = "db.example.com".into();
+    p.tls.mode = TlsMode::Disable;
+    let id = p.id;
+    conns.update(cx, |m, cx| m.save_profile(p, None, false, cx));
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.edit_selected(w, cx))
+    })
+    .unwrap();
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    assert!(!form.read_with(cx, |f, cx| f.is_dirty(cx)));
+    assert_eq!(
+        form.read_with(cx, |f, cx| f.values(cx).host),
+        "db.example.com"
+    );
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            let mut v = f.values(cx);
+            v.name = "Reports (EU)".into();
+            f.set_values(&v, w, cx);
+        })
+    })
+    .unwrap();
+    form.update(cx, |f, cx| f.save(cx));
+    cx.run_until_parked();
+    assert!(conns.read_with(cx, |m, _| m.form().is_none()));
+    let saved = store.load_connections().profiles;
+    assert_eq!(saved.len(), 1);
+    assert_eq!((saved[0].id, saved[0].name.as_str()), (id, "Reports (EU)"));
+}
+
 // ---- Phase 2: schema browser ---------------------------------------------------------------
 
 use gpui_kit::{AnyWindowHandle, Entity};
@@ -531,6 +925,16 @@ pub(crate) fn connect_workspace_with(
     tweak: impl FnOnce(&mut saveslot_store::UserSettings),
 ) -> Option<Connected> {
     let (profile, pw) = profile_from(var)?;
+    Some(connect_profile(cx, profile, pw, tweak))
+}
+
+/// Connect `profile` (any engine) and wait for the workspace.
+pub(crate) fn connect_profile(
+    cx: &mut TestAppContext,
+    profile: ConnectionProfile,
+    pw: Option<Secret>,
+    tweak: impl FnOnce(&mut saveslot_store::UserSettings),
+) -> Connected {
     setup(cx);
     cx.update(|cx| tweak(&mut cx.global_mut::<AppState>().settings.user));
     let (window, view) = open(cx);
@@ -542,13 +946,13 @@ pub(crate) fn connect_workspace_with(
     let ws = view.read_with(cx, |v, _| v.workspace.clone().unwrap());
     let sidebar = ws.read_with(cx, |w, _| w.sidebar.clone());
     let conns = ws.read_with(cx, |w, _| w.conns.clone());
-    Some(Connected {
+    Connected {
         window,
         view,
         ws,
         sidebar,
         conns,
-    })
+    }
 }
 
 pub(crate) fn rows(cx: &mut TestAppContext, c: &Connected) -> Vec<ExplorerRow> {
@@ -737,7 +1141,7 @@ fn refresh_and_ddl_events_pick_up_externally_created_tables(cx: &mut TestAppCont
 
     // DdlExecuted marks the database stale and expanded nodes reload by themselves.
     run(cx, "create table public.phase2_probe2 (a int)");
-    c.conns.update(cx, |p, cx| p.ddl_executed(&db, cx));
+    c.conns.update(cx, |p, cx| p.ddl_executed(&db, None, cx));
     wait_for(cx, "probe2 visible", |cx| {
         has_label(&rows(cx, &c), "phase2_probe2")
     });

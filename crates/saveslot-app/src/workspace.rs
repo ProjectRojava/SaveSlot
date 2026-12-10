@@ -13,10 +13,14 @@ use gpui_kit::component::{
 use std::collections::HashMap;
 use std::time::Duration;
 
+use gpui_kit::component::StyledExt as _;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyView, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ModifiersChangedEvent, MouseButton, ParentElement as _,
-    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
+    AnyElement, AnyView, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, ModifiersChangedEvent, MouseButton,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, Window, div, px,
 };
 use saveslot_core::{Capabilities, History, RelationRef};
 use saveslot_model::{ObjectId, relation_kind_of};
@@ -26,6 +30,7 @@ use crate::actions::*;
 use crate::connect::tls_label;
 use crate::deps_tab::DepsTab;
 use crate::export::{ExportEvent, ExportStatus, ExportTasks, human_bytes};
+use crate::i18n::t;
 use crate::jobs_tab::JobsTab;
 use crate::keymap::CTX_WORKSPACE;
 use crate::notify::{Notice, Severity, notify};
@@ -40,7 +45,8 @@ use crate::source_tab::{SourceTab, SourceTabEvent, fetch_source};
 use crate::state::AppState;
 use crate::tabs::{SubView, TableTab, TableTabEvent};
 use crate::task_manager::TaskManager;
-use crate::theme::{env_color, is_dark};
+use crate::theme::{env_color, env_label, is_dark};
+use crate::ui;
 
 pub enum WorkspaceEvent {
     /// The user disconnected; return to the connection manager.
@@ -720,18 +726,21 @@ impl Workspace {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         self.query_counter += 1;
-        let title = title.unwrap_or_else(|| format!("Query {}", self.query_counter));
+        let title = title.unwrap_or_else(|| format!("console {}", self.query_counter));
         let conns = self.conns.clone();
         let view = cx.new(|cx| QueryTab::new(conns, id, database, sql, window, cx));
+        view.update(cx, |q, _| q.param_slot = draft_slot);
         self._subs.push(
             cx.subscribe_in(
                 &view,
                 window,
                 |this, _, ev: &QueryEvent, window, cx| match ev {
-                    QueryEvent::DdlExecuted { database } => {
+                    QueryEvent::DdlExecuted { database, schemas } => {
                         // The sidebar reloads the expanded stale nodes; collapsed ones load when opened.
-                        this.conns.update(cx, |c, cx| c.ddl_executed(database, cx));
+                        this.conns
+                            .update(cx, |c, cx| c.ddl_executed(database, schemas.as_deref(), cx));
                     }
+                    QueryEvent::OpenObject(o) => this.go_to_object(o, None, window, cx),
                     QueryEvent::OpenInNewTab { database, sql } => {
                         this.new_query_tab(database.clone(), Some(sql.clone()), window, cx)
                     }
@@ -783,6 +792,24 @@ impl Workspace {
             return self.close_tab(ix, cx);
         };
         if !q.read(cx).tx_open() {
+            // A console with a script in it would lose the draft on close: ask first.
+            if self.tabs[ix].draft_slot.is_some() && !q.read(cx).draft_text(cx).0.trim().is_empty()
+            {
+                let (me, id, title) = (cx.entity(), self.tabs[ix].id, self.tabs[ix].title.clone());
+                window.open_alert_dialog(cx, move |alert, _, _| {
+                    let me = me.clone();
+                    alert
+                        .title(format!("Close {title}?"))
+                        .description("The script in this console is discarded when you close it.")
+                        .ok_text("Close")
+                        .show_cancel(true)
+                        .on_ok(move |_, _, cx| {
+                            me.update(cx, |w, cx| w.close_tab_by_id(id, cx));
+                            true
+                        })
+                });
+                return;
+            }
             return self.close_tab(ix, cx);
         }
         let (me, id) = (cx.entity(), self.tabs[ix].id);
@@ -844,6 +871,8 @@ impl Workspace {
         // Closing a console on purpose discards its draft; quitting or crashing keeps it.
         if let Some(slot) = closed.draft_slot {
             let _ = self.drafts.delete(&self.profile_key(cx), slot);
+            let _ = saveslot_store::ParamStore::new(cx.global::<AppState>().db.clone())
+                .forget(&self.profile_key(cx), slot);
             self.saved_drafts.remove(&slot);
         }
         // The tab's dedicated data session goes with it.
@@ -961,10 +990,306 @@ impl Focusable for Workspace {
     }
 }
 
+impl Workspace {
+    /// What the window's title bar shows while connected (ADR-032): the connection with its
+    /// environment colour, the database picker, then the workspace and app commands as icon buttons.
+    pub fn title_bar_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let c = self.conns.read(cx);
+        let (profile, info) = (c.profile.clone(), c.session.info().clone());
+        let dark = is_dark(cx);
+        let env = env_color(profile.color, dark);
+        h_flex()
+            .size_full()
+            .gap(ui::space::SM)
+            .child(
+                h_flex()
+                    .gap(ui::space::SM)
+                    .child(
+                        div()
+                            .size(px(8.))
+                            .rounded_full()
+                            .bg(env.unwrap_or(muted.opacity(0.5))),
+                    )
+                    .child(
+                        Label::new(profile.name.clone())
+                            .text_size(ui::text::MD)
+                            .font_semibold(),
+                    )
+                    .children(env.map(|c| ui::badge(env_label(profile.color), c)))
+                    .children(
+                        info.read_only
+                            .then(|| ui::badge(t!("workspace-read-only"), cx.theme().warning)),
+                    ),
+            )
+            .child(Icon::new(IconName::ChevronRight).size_3().text_color(muted))
+            .child(
+                div()
+                    .w(px(200.))
+                    .child(Select::new(&self.db_select).small()),
+            )
+            .child(ui::spacer())
+            .child(
+                ui::action_button(
+                    "tb-search",
+                    IconName::Search,
+                    t!("workspace-search-everywhere"),
+                    &SearchEverywhere,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_search(PaletteTab::All, window, cx);
+                })),
+            )
+            .child(
+                ui::action_button(
+                    "tb-new-query",
+                    IconName::SquarePlus,
+                    t!("workspace-new-query"),
+                    &NewQueryTab,
+                )
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.new_default_query_tab(window, cx)),
+                ),
+            )
+            .child(ui::separator(cx))
+            .child(app_buttons(cx))
+            .child(ui::separator(cx))
+            .child(
+                ui::action_button(
+                    "tb-disconnect",
+                    IconName::Unplug,
+                    t!("workspace-disconnect"),
+                    &Disconnect,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.disconnect(window, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn tab_icon(tab: &WorkspaceTab) -> IconName {
+        match &tab.view {
+            TabView::Table(r, _) => match r.kind {
+                saveslot_core::RelationKind::View => IconName::Eye,
+                saveslot_core::RelationKind::MaterializedView => IconName::Layers,
+                _ => IconName::Table,
+            },
+            TabView::Query(_) => IconName::SquareTerminal,
+            TabView::Source(_) => IconName::FileCode,
+            TabView::Deps(_) => IconName::Network,
+            TabView::Jobs(_) => IconName::Clock,
+        }
+    }
+
+    fn render_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (muted, border, fg, bg, chrome, primary, warning, hover) = (
+            theme.muted_foreground,
+            theme.border,
+            theme.foreground,
+            theme.background,
+            theme.tab_bar,
+            theme.primary,
+            theme.warning,
+            theme.list_hover,
+        );
+        // Select on click, close with × or middle click; scrolls horizontally on overflow.
+        let tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(ix, t)| {
+                let active = self.active == Some(ix);
+                let modified = t.dirty || t.query_view().is_some_and(|q| q.read(cx).tx_open());
+                let group: SharedString = format!("tab-{}", t.id).into();
+                let close = div()
+                    .when(!active, |d| {
+                        d.invisible().group_hover(group.clone(), |s| s.visible())
+                    })
+                    .child(
+                        Button::new(("close-tab", t.id))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::X)
+                            .tooltip_with_action(t!("workspace-close-tab"), &CloseTab, None)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.request_close_tab(ix, window, cx)
+                            })),
+                    );
+                h_flex()
+                    .id(("tab", t.id))
+                    .group(group)
+                    .gap(ui::space::SM)
+                    .pl(ui::space::MD)
+                    .pr(ui::space::XS)
+                    .h(ui::TAB_HEIGHT)
+                    .max_w(px(260.))
+                    .flex_shrink_0()
+                    .border_r_1()
+                    .border_color(border)
+                    .relative()
+                    .cursor_pointer()
+                    .map(|el| {
+                        if active {
+                            // The active tab joins the content below and carries an accent line.
+                            el.bg(bg).text_color(fg).child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .right_0()
+                                    .h(px(2.))
+                                    .bg(primary),
+                            )
+                        } else {
+                            el.text_color(muted).hover(|s| s.bg(hover))
+                        }
+                    })
+                    .child(Icon::new(Self::tab_icon(t)).size_3p5())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_size(ui::text::MD)
+                            .child(t.title.clone()),
+                    )
+                    .children(modified.then(|| {
+                        div()
+                            .id(("tab-modified", t.id))
+                            .size(px(7.))
+                            .rounded_full()
+                            .bg(warning)
+                            .tooltip(|window, cx| {
+                                Tooltip::new(t!("workspace-tab-modified")).build(window, cx)
+                            })
+                    }))
+                    .child(close)
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_tab(ix, cx)))
+                    .on_mouse_up(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _, window, cx| {
+                            this.request_close_tab(ix, window, cx)
+                        }),
+                    )
+            })
+            .collect();
+        h_flex()
+            .flex_shrink_0()
+            .w_full()
+            .bg(chrome)
+            .border_b_1()
+            .border_color(border)
+            .child(
+                h_flex()
+                    .id("tab-strip")
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .children(tabs),
+            )
+            .child(
+                div().px(ui::space::XS).child(
+                    ui::action_button(
+                        "strip-new-query",
+                        IconName::Plus,
+                        t!("workspace-new-query"),
+                        &NewQueryTab,
+                    )
+                    .xsmall()
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.new_default_query_tab(window, cx)),
+                    ),
+                ),
+            )
+    }
+
+    fn render_no_tab(&self, window: &Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        ui::empty_state(
+            IconName::SquareTerminal,
+            t!("workspace-empty-title"),
+            t!("workspace-empty-body"),
+            vec![
+                Button::new("empty-new-query")
+                    .primary()
+                    .icon(IconName::SquarePlus)
+                    .label(t!("workspace-new-query"))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.new_default_query_tab(window, cx)),
+                    )
+                    .into_any_element(),
+                v_flex()
+                    .w_full()
+                    .mt(ui::space::MD)
+                    .gap(ui::space::XS)
+                    .items_center()
+                    .child(ui::shortcut_hint(
+                        t!("workspace-go-to-object"),
+                        &GoToObject,
+                        window,
+                        cx,
+                    ))
+                    .child(ui::shortcut_hint(
+                        t!("workspace-search-everywhere"),
+                        &SearchEverywhere,
+                        window,
+                        cx,
+                    ))
+                    .child(ui::shortcut_hint(
+                        t!("workspace-new-query"),
+                        &NewQueryTab,
+                        window,
+                        cx,
+                    ))
+                    .into_any_element(),
+            ],
+            cx,
+        )
+        .into_any_element()
+    }
+}
+
+/// App-wide commands that sit in the title bar on every screen: shortcuts, light/dark, settings.
+pub fn app_buttons(cx: &App) -> impl IntoElement + use<> {
+    let dark = is_dark(cx);
+    h_flex()
+        .gap(px(2.))
+        .child(
+            ui::action_button(
+                "tb-shortcuts",
+                IconName::Keyboard,
+                t!("app-shortcuts"),
+                &ShowShortcuts,
+            )
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowShortcuts), cx)),
+        )
+        .child(
+            ui::action_button(
+                "tb-theme",
+                if dark { IconName::Sun } else { IconName::Moon },
+                if dark {
+                    t!("app-light-mode")
+                } else {
+                    t!("app-dark-mode")
+                },
+                &ToggleTheme,
+            )
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleTheme), cx)),
+        )
+        .child(
+            ui::action_button(
+                "tb-settings",
+                IconName::Settings,
+                t!("app-settings"),
+                &OpenSettings,
+            )
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx)),
+        )
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let border = cx.theme().border;
         let c = self.conns.read(cx);
         let info = c.session.info().clone();
         let profile = c.profile.clone();
@@ -975,91 +1300,34 @@ impl Render for Workspace {
         let dark = is_dark(cx);
         let sidebar_w = cx.global::<AppState>().sidebar_width();
 
-        // Tab strip: select on click, close with × or middle click, scrolls horizontally on overflow.
-        let tabs: Vec<_> = self
-            .tabs
-            .iter()
-            .enumerate()
-            .map(|(ix, t)| {
-                let active = self.active == Some(ix);
-                let mut el = h_flex()
-                    .id(("tab", t.id))
-                    .gap_1()
-                    .px_2()
-                    .h(px(30.))
-                    .flex_shrink_0()
-                    .border_r_1()
-                    .border_color(border)
-                    .cursor_pointer()
-                    .child(
-                        Icon::new(if t.query_view().is_some() {
-                            IconName::Play
-                        } else {
-                            IconName::Table
-                        })
-                        .size_3(),
-                    )
-                    .child(Label::new(format!(
-                        "{}{}",
-                        t.title,
-                        if t.dirty || t.query_view().is_some_and(|q| q.read(cx).tx_open()) {
-                            " ●"
-                        } else {
-                            ""
-                        }
-                    )));
-                if active {
-                    el = el
-                        .bg(cx.theme().background)
-                        .border_b_2()
-                        .border_color(cx.theme().primary);
-                } else {
-                    el = el.bg(cx.theme().muted).text_color(muted);
-                }
-                el.on_click(cx.listener(move |this, _, _, cx| this.select_tab(ix, cx)))
-                    .on_mouse_up(
-                        MouseButton::Middle,
-                        cx.listener(move |this, _, window, cx| {
-                            this.request_close_tab(ix, window, cx)
-                        }),
-                    )
-                    .child(
-                        Button::new(("close-tab", t.id))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::X)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.request_close_tab(ix, window, cx)
-                            })),
-                    )
-            })
-            .collect();
-        let strip = h_flex()
-            .id("tab-strip")
-            .overflow_x_scroll()
-            .w_full()
-            .bg(cx.theme().muted)
-            .children(tabs);
-
-        let mut main = v_flex().size_full().child(strip);
+        let mut main = v_flex().size_full().child(self.render_tab_strip(cx));
         if lost {
+            let danger = cx.theme().danger;
             main = main.child(
                 h_flex()
-                    .gap_2()
-                    .p_3()
-                    .bg(cx.theme().danger.opacity(0.15))
-                    .child(Icon::new(IconName::TriangleAlert))
-                    .child(Label::new("Connection lost"))
-                    .child(div().flex_1())
-                    .children(reconnect_error.map(|e| Label::new(e).text_color(cx.theme().danger)))
+                    .gap(ui::space::SM)
+                    .px(ui::space::LG)
+                    .py(ui::space::SM)
+                    .bg(danger.opacity(0.12))
+                    .border_b_1()
+                    .border_color(danger.opacity(0.4))
+                    .child(Icon::new(IconName::TriangleAlert).text_color(danger))
+                    .child(Label::new(t!("workspace-connection-lost")).font_semibold())
+                    .child(ui::spacer())
+                    .children(
+                        reconnect_error
+                            .map(|e| Label::new(e).text_size(ui::text::SM).text_color(danger)),
+                    )
                     .child(
                         Button::new("reconnect")
                             .primary()
                             .small()
+                            .icon(IconName::RefreshCw)
+                            .loading(reconnecting)
                             .label(if reconnecting {
-                                "Reconnecting…"
+                                t!("services-reconnecting")
                             } else {
-                                "Reconnect"
+                                t!("services-reconnect")
                             })
                             .disabled(reconnecting)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1076,39 +1344,57 @@ impl Render for Workspace {
                 TabView::Deps(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Jobs(v) => AnyView::from(v.clone()).into_any_element(),
             },
-            None => div()
-                .p_6()
-                .child(
-                    Label::new("Open a table or view from the sidebar (double-click or Enter).")
-                        .text_color(muted),
-                )
-                .into_any_element(),
+            None => self.render_no_tab(window, cx),
         };
-        main = main.child(div().flex_1().child(content));
+        main = main.child(div().flex_1().min_h_0().child(content));
 
-        // Status bar: engine + version, user@database (or the file), TLS, session count, read-only
-        // badge, env tint.
-        let mut status = StatusBar::new().left(Label::new(format!(
-            "{} {}",
-            info.engine.display_name(),
-            info.server_version
-        )));
+        // Status bar: environment, engine + version, user@database (or the file), TLS, then
+        // sessions, background tasks and the read-only state.
+        let item = |icon: IconName, text: String| {
+            h_flex()
+                .gap(ui::space::XS)
+                .text_size(ui::text::XS)
+                .text_color(muted)
+                .child(Icon::new(icon).size_3())
+                .child(text)
+        };
+        let mut status = StatusBar::new();
+        if let Some(color) = env_color(profile.color, dark) {
+            status = status.left(ui::badge(env_label(profile.color), color));
+        }
+        status = status.left(item(
+            if info.capabilities.contains(Capabilities::LOCAL_FILE) {
+                IconName::FileBox
+            } else {
+                IconName::Server
+            },
+            format!("{} {}", info.engine.display_name(), info.server_version),
+        ));
         status = if info.capabilities.contains(Capabilities::LOCAL_FILE) {
-            status.left(Label::new(profile.summary()))
+            status.left(item(IconName::Database, profile.summary()))
         } else {
             status
-                .left(Label::new(format!(
-                    "{}@{}",
-                    info.current_user, info.current_database
-                )))
-                .left(Label::new(tls_label(info.tls)))
+                .left(item(
+                    IconName::User,
+                    format!("{}@{}", info.current_user, info.current_database),
+                ))
+                .left(item(
+                    match info.tls {
+                        saveslot_core::TlsState::Verified => IconName::ShieldCheck,
+                        saveslot_core::TlsState::Unverified => IconName::ShieldAlert,
+                        saveslot_core::TlsState::Off => IconName::ShieldOff,
+                    },
+                    tls_label(info.tls).to_owned(),
+                ))
         };
         status = status.right({
             let (conns, ws) = (self.conns.clone(), cx.entity().downgrade());
             Button::new("services")
                 .ghost()
                 .xsmall()
-                .label(crate::i18n::t!("services-sessions", count = sessions))
+                .icon(IconName::Cable)
+                .label(t!("services-sessions", count = sessions))
+                .tooltip(t!("services-title"))
                 .on_click(move |_, window, cx| {
                     crate::services::open_services(conns.clone(), ws.clone(), window, cx)
                 })
@@ -1123,34 +1409,25 @@ impl Render for Workspace {
                     .ghost()
                     .xsmall()
                     .icon(IconName::Download)
+                    .loading(active > 0)
                     .label(if active > 0 {
                         let pct = fraction
                             .map(|f| format!(", {:.0}%", f * 100.0))
                             .unwrap_or_default();
-                        format!(
-                            "{}{pct}",
-                            crate::i18n::t!("tasks-status-bar", count = active)
-                        )
+                        format!("{}{pct}", t!("tasks-status-bar", count = active))
                     } else {
-                        crate::i18n::t!("tasks-status-bar-idle")
+                        t!("tasks-status-bar-idle")
                     })
                     .on_click(|_, window, cx| crate::task_list::open_task_list(window, cx)),
             );
         }
         if info.read_only {
-            status = status.right(
-                h_flex()
-                    .gap_1()
-                    .child(Icon::new(IconName::Lock))
-                    .child(Label::new("Read-only")),
-            );
+            status = status.right(item(IconName::Lock, t!("workspace-read-only")));
         }
         let mut status_wrap = div().w_full().child(status);
         if let Some(tint) = env_color(profile.color, dark) {
-            status_wrap = status_wrap
-                .border_t_2()
-                .border_color(tint)
-                .bg(tint.opacity(0.10));
+            // The environment colour frames the bottom of the window, like the tab marker.
+            status_wrap = status_wrap.border_t_2().border_color(tint);
         }
         // Window title: active tab, connection, database.
         let title = format!(
@@ -1209,51 +1486,7 @@ impl Render for Workspace {
                 this.sidebar.update(cx, |s, cx| s.focus_filter(window, cx));
             }))
             .child(
-                h_flex()
-                    .gap_2()
-                    .p_2()
-                    .border_b_1()
-                    .border_color(border)
-                    .child(Icon::new(IconName::Server))
-                    .child(Label::new(profile.name.clone()))
-                    .child(div().w(px(220.)).child(Select::new(&self.db_select)))
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("new-query")
-                            .small()
-                            .icon(IconName::Plus)
-                            .label("New query")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.new_default_query_tab(window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("shortcuts")
-                            .small()
-                            .ghost()
-                            .label("Shortcuts")
-                            .on_click(|_, window, cx| crate::help::open_shortcuts(window, cx)),
-                    )
-                    .child(
-                        Button::new("settings")
-                            .small()
-                            .ghost()
-                            .label("Settings")
-                            .on_click(|_, window, cx| {
-                                crate::settings_view::open_settings(window, cx)
-                            }),
-                    )
-                    .child(
-                        Button::new("disconnect")
-                            .small()
-                            .label("Disconnect")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.disconnect(window, cx)),
-                            ),
-                    ),
-            )
-            .child(
-                div().flex_1().child(
+                div().flex_1().min_h_0().child(
                     h_resizable("workspace-split")
                         .with_state(&self.panel_state)
                         .child(

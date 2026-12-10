@@ -1,0 +1,20 @@
+ROOT@0..22
+  SELECT_STMT@0..22
+    SELECT_CORE@0..22
+      WORD "select"
+      WHITESPACE " "
+      SELECT_CLAUSE@7..9
+        SELECT_ITEM@7..9
+          COLUMN_REF@7..9
+            WORD "u"
+            PUNCT "."
+      WHITESPACE " "
+      FROM_CLAUSE@10..22
+        WORD "from"
+        WHITESPACE " "
+        TABLE_REF@15..22
+          WORD "users"
+          WHITESPACE " "
+          ALIAS@21..22
+            WORD "u"
+error 10..14: expected a name after `.`, found `from`

@@ -186,6 +186,28 @@ pub fn rows(
     out
 }
 
+/// The connection list while the user searches: every profile whose name, address (or file) or
+/// folder contains `query` (case-insensitive), flat, in profile order. Folders are left out: a hit
+/// deep in a collapsed folder must still show.
+pub fn search(profiles: &[ConnectionProfile], query: &str) -> Vec<Row> {
+    let q = query.trim().to_lowercase();
+    profiles
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| {
+            q.is_empty()
+                || [
+                    p.name.as_str(),
+                    &p.summary(),
+                    p.folder.as_deref().unwrap_or(""),
+                ]
+                .iter()
+                .any(|field| field.to_lowercase().contains(&q))
+        })
+        .map(|(index, _)| Row::Profile { index, depth: 0 })
+        .collect()
+}
+
 /// Create the folder `path` (all its ancestors exist implicitly). No-op if it exists already.
 pub fn add_folder(folders: &mut Vec<FolderMeta>, path: &str) {
     if !folders.iter().any(|f| f.path == path) {
@@ -294,6 +316,29 @@ mod tests {
             normalize_path("Prod/Zürich 🌍"),
             Ok(Some("Prod/Zürich 🌍".into()))
         );
+    }
+
+    #[test]
+    fn search_matches_name_address_or_folder_case_insensitively() {
+        let a = p("Billing", Some("Prod/EU"));
+        let mut b = p("analytics", None);
+        b.host = "reporting.internal".into();
+        let c = p("Scratch", None);
+        let all = [a, b, c];
+        let hits = |q: &str| {
+            search(&all, q)
+                .into_iter()
+                .map(|r| match r {
+                    Row::Profile { index, depth: 0 } => index,
+                    other => panic!("unexpected row {other:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(hits("BILL"), [0]);
+        assert_eq!(hits("eu"), [0], "folder path");
+        assert_eq!(hits("Reporting"), [1], "host");
+        assert_eq!(hits("  "), [0, 1, 2], "blank lists everything");
+        assert!(hits("nothing like it").is_empty());
     }
 
     #[test]

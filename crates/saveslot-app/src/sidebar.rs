@@ -17,7 +17,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
@@ -32,10 +32,12 @@ use saveslot_model::{
 };
 
 use crate::actions::*;
+use crate::i18n::t;
 use crate::keymap::CTX_SIDEBAR;
 use crate::profile_connections::{ModelPhase, ProfileConnections};
 use crate::state::AppState;
 use crate::tabs::SubView;
+use crate::ui;
 
 /// An object of the model, named the way tabs and the source view need it.
 #[derive(Debug, Clone, PartialEq)]
@@ -439,7 +441,7 @@ impl SchemaSidebar {
     /// Re-read a database's model; schemas whose fingerprint is unchanged are kept as they are.
     pub fn refresh_database(&mut self, db: &str, cx: &mut Context<Self>) {
         self.conns.update(cx, |c, cx| {
-            c.ddl_executed(db, cx);
+            c.ddl_executed(db, None, cx);
             c.load_model(db, true, cx);
         });
     }
@@ -732,9 +734,12 @@ fn row_icon(kind: &NodeKind, expanded: Option<bool>) -> IconName {
     }
 }
 
+/// The badges shown as words; row-level security is an icon instead (it is on for most tables of
+/// some schemas, and the same words on every row drowned the names).
 fn badge_text(badges: &[Badge]) -> String {
     badges
         .iter()
+        .filter(|b| **b != Badge::RowSecurity)
         .map(|b| b.label())
         .collect::<Vec<_>>()
         .join(" · ")
@@ -828,11 +833,20 @@ fn render_row(
         el = el.child(Label::new(d.clone()).text_color(muted).text_size(px(11.)));
     }
     el = el.child(div().flex_1());
-    if !row.badges.is_empty() {
+    let words = badge_text(&row.badges);
+    if !words.is_empty() {
+        el = el.child(Label::new(words).text_color(muted).text_size(px(11.)));
+    }
+    if row.badges.contains(&Badge::RowSecurity) {
         el = el.child(
-            Label::new(badge_text(&row.badges))
-                .text_color(muted)
-                .text_size(px(11.)),
+            div()
+                .id(gpui_kit::SharedString::from(format!("{}#rls", row.id)))
+                .flex_shrink_0()
+                .child(Icon::new(IconName::ShieldCheck).size_3().text_color(muted))
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(t!("sidebar-rls-tip"))
+                        .build(window, cx)
+                }),
         );
     }
     if row.favorite {
@@ -913,7 +927,7 @@ impl Render for SchemaSidebar {
         let rows = self.rows.clone();
         let selected = self.selected.clone();
         let theme = cx.theme();
-        let border = theme.border;
+        let (border, muted, theme_sidebar) = (theme.border, theme.muted_foreground, theme.sidebar);
         let list = uniform_list("schema-tree", rows.len(), move |range, _, cx| {
             range
                 .map(|ix| {
@@ -931,6 +945,7 @@ impl Render for SchemaSidebar {
             .key_context(CTX_SIDEBAR)
             .track_focus(&self.focus)
             .size_full()
+            .bg(theme_sidebar)
             .on_action(cx.listener(|this, _: &SidebarUp, _, cx| this.move_selection(-1, cx)))
             .on_action(cx.listener(|this, _: &SidebarDown, _, cx| this.move_selection(1, cx)))
             .on_action(cx.listener(|this, _: &SidebarLeft, _, cx| {
@@ -1011,12 +1026,17 @@ impl Render for SchemaSidebar {
                 cx.listener(|this, _: &ResetSchemaLevel, _, cx| this.set_schema_level(None, cx)),
             )
             .child(
-                h_flex()
-                    .gap_1()
-                    .p_2()
-                    .border_b_1()
+                ui::toolbar(cx)
+                    .gap(px(2.))
+                    .bg(theme_sidebar)
                     .border_color(border)
-                    .child(div().flex_1().child(Input::new(&self.filter)))
+                    .child(
+                        div().flex_1().min_w_0().mr(ui::space::XS).child(
+                            Input::new(&self.filter)
+                                .small()
+                                .prefix(Icon::new(IconName::Search).size_3().text_color(muted)),
+                        ),
+                    )
                     .children(
                         self.conns
                             .read(cx)
@@ -1069,11 +1089,12 @@ impl Render for SchemaSidebar {
                         cx,
                     ))
                     .child(
-                        Button::new("sidebar-refresh")
-                            .small()
-                            .ghost()
-                            .icon(IconName::RefreshCw)
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                        ui::icon_button(
+                            "sidebar-refresh",
+                            IconName::RefreshCw,
+                            t!("explorer-refresh"),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
             )
             .child(list)
@@ -1092,12 +1113,9 @@ impl SchemaSidebar {
         action: fn(&mut Self, &mut Context<Self>),
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let b = Button::new(id)
-            .small()
-            .icon(icon)
-            .tooltip(tip)
-            .on_click(cx.listener(move |this, _, _, cx| action(this, cx)));
-        if on { b.primary() } else { b.ghost() }
+        ui::icon_button(id, icon, tip)
+            .selected(on)
+            .on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
     }
 
     pub fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {

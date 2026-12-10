@@ -2,10 +2,10 @@
 resolver = "3"
 members = ["crates/*"]
 # Throwaway spike code lives under spikes/ and is not part of the workspace.
-exclude = ["spikes", "vendor"]
+exclude = ["spikes", "vendor", "fuzz"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-only"
@@ -17,8 +17,12 @@ saveslot-store = { path = "crates/saveslot-store" }
 saveslot-net = { path = "crates/saveslot-net" }
 saveslot-sqlite = { path = "crates/saveslot-sqlite" }
 saveslot-model = { path = "crates/saveslot-model" }
+saveslot-sql = { path = "crates/saveslot-sql" }
+saveslot-lang = { path = "crates/saveslot-lang" }
 
 async-trait = "0.1"
+# Pinned: the 0.18 line is alpha (ADR-022).
+rowan = "=0.16.1"
 percent-encoding = "2"
 url = "2"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }

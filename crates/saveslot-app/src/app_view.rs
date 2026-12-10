@@ -3,8 +3,9 @@
 
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::{
-    AnyView, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, div,
+    AnyElement, AnyView, AppContext as _, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
+    Window, div,
 };
 use saveslot_core::{ConnectionProfile, Secret};
 use saveslot_pg::SessionHandle;
@@ -17,8 +18,10 @@ use crate::notify::{Notice, Severity, notify};
 use crate::profile_connections::{ProfileConnections, ProfileEvent};
 use crate::state::AppState;
 use crate::theme;
+use crate::ui;
 use crate::workspace::{Workspace, WorkspaceEvent};
-use gpui_kit::component::{TitleBar, WindowExt as _, v_flex};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::{StyledExt as _, TitleBar, WindowExt as _, h_flex, v_flex};
 
 pub enum Screen {
     Connections,
@@ -54,7 +57,7 @@ impl AppView {
             me.update(cx, |v, cx| v.guard_quit(window, cx))
                 .unwrap_or(true)
         });
-        let connections = cx.new(ConnectionManager::new);
+        let connections = cx.new(|cx| ConnectionManager::new(window, cx));
         let sub = cx.subscribe_in(&connections, window, Self::on_manager_event);
         let manager_focus = connections.read(cx).focus_handle(cx);
         window.focus(&manager_focus, cx);
@@ -251,9 +254,28 @@ impl Render for AppView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Client-side decorations (Wayland, and X11 without a window manager frame) leave the
         // app to draw the window controls; the title bar also moves and double-click-maximises.
+        // Connected, it is also the workspace's toolbar (ADR-032).
+        let bar: AnyElement = match (&self.screen, &self.workspace) {
+            (Screen::Workspace, Some(ws)) => ws.update(cx, |w, cx| w.title_bar_content(cx)),
+            _ => h_flex()
+                .size_full()
+                .gap(ui::space::SM)
+                .child(
+                    Label::new(saveslot_store::APP_NAME)
+                        .text_size(ui::text::MD)
+                        .font_semibold(),
+                )
+                .child(ui::spacer())
+                .child(crate::workspace::app_buttons(cx))
+                .into_any_element(),
+        };
         let content = v_flex()
             .size_full()
-            .child(TitleBar::new().child(saveslot_store::APP_NAME))
+            .child(
+                TitleBar::new()
+                    .pr(ui::space::XS)
+                    .child(div().size_full().pr(ui::space::SM).child(bar)),
+            )
             .child(div().flex_1().min_h_0().child(self.current_view()));
         div()
             .id("app")

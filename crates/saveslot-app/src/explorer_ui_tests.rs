@@ -148,7 +148,7 @@ fn a_comment_is_previewed_run_and_shows_up_in_the_model(cx: &mut TestAppContext)
         done.load(std::sync::atomic::Ordering::SeqCst)
     });
     let db = c.conns.read_with(cx, |p, _| p.primary_database());
-    c.conns.update(cx, |p, cx| p.ddl_executed(&db, cx));
+    c.conns.update(cx, |p, cx| p.ddl_executed(&db, None, cx));
     wait_for(cx, "table in explorer", |cx| {
         has_label(&rows(cx, &c), "phase11_comment")
     });

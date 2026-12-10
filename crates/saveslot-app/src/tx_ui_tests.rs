@@ -148,26 +148,32 @@ fn the_isolation_level_is_applied_and_the_picker_follows_the_server(cx: &mut Tes
             .read_with(cx, |q, cx| q.first_cell_for_test(cx))
             .unwrap_or_default();
         assert_eq!(shown.to_lowercase(), "serializable", "{var}");
-        // Cycling visits only levels the engine supports and wraps around.
+        // Manual mode left that transaction open; the level can only change outside one.
+        cx.update_window(c.window, |_, w, cx| q.update(cx, |q, cx| q.rollback(w, cx)))
+            .unwrap();
+        finished(cx, &q);
+        assert!(tx(cx, &q).0.is_none(), "{var}");
+        // The menu offers only levels the engine supports; any other is refused.
         let caps = c.conns.read_with(cx, |p, _| p.session.info().capabilities);
         let allowed = Isolation::available(caps);
         q.update(cx, |q, _| q.isolation = Isolation::Default);
-        let mut seen = vec![];
-        for _ in 0..allowed.len() {
-            q.update(cx, |q, cx| q.cycle_isolation(cx));
-            seen.push(q.read_with(cx, |q, _| q.isolation));
+        for level in [
+            Isolation::ReadCommitted,
+            Isolation::RepeatableRead,
+            Isolation::Serializable,
+        ] {
+            q.update(cx, |q, cx| q.set_isolation(level, cx));
+            let now = q.read_with(cx, |q, _| q.isolation);
+            assert!(allowed.contains(&now), "{var}: {now:?}");
+            assert_eq!(now == level, allowed.contains(&level), "{var}: {level:?}");
         }
-        assert!(seen.iter().all(|l| allowed.contains(l)), "{var}: {seen:?}");
-        assert_eq!(
-            seen.last(),
-            Some(&Isolation::Default),
-            "{var}: wrapped around"
-        );
         // Inside a transaction the level is fixed.
+        q.update(cx, |q, cx| q.set_isolation(Isolation::Default, cx));
         exec(cx, c.window, &q, "select 1");
         assert!(tx(cx, &q).0.is_some());
         let fixed = q.read_with(cx, |q, _| q.isolation);
-        q.update(cx, |q, cx| q.cycle_isolation(cx));
+        let other = *allowed.iter().find(|l| **l != fixed).unwrap_or(&fixed);
+        q.update(cx, |q, cx| q.set_isolation(other, cx));
         assert_eq!(q.read_with(cx, |q, _| q.isolation), fixed, "{var}");
         cx.update_window(c.window, |_, w, cx| q.update(cx, |q, cx| q.rollback(w, cx)))
             .unwrap();

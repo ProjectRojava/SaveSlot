@@ -85,3 +85,75 @@ impl ExecResult {
         matches!(&self.outcome, StatementOutcome::Error(e) if e.sqlstate == "57014")
     }
 }
+
+/// Values bound to the `$1`, `$2`, … placeholders of one statement (ADR-029). They travel as text
+/// (ADR-003); `None` is NULL.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Binds {
+    pub values: Vec<Option<String>>,
+    /// Type each placeholder is cast to when the server cannot tell it (`bigint`, `uuid`, …), from
+    /// the editor's inference; `None` casts through `text` only.
+    pub hints: Vec<Option<String>>,
+}
+
+impl Binds {
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+}
+
+/// Rewrite each `$n` placeholder of `sql` to `$n::text::<type>` (or `$n::text` when `types[n-1]` is
+/// `None`). Values are sent as text and cast on the server, so one code path serves every type
+/// (ADR-003). Strings, comments and dollar-quoted bodies are left alone.
+pub fn cast_placeholders(sql: &str, types: &[Option<String>]) -> String {
+    use crate::sql::{TokenKind, tokenize};
+    let mut out = String::with_capacity(sql.len() + 16);
+    let mut at = 0;
+    for t in tokenize(sql) {
+        if t.kind != TokenKind::Param {
+            continue;
+        }
+        let text = &sql[t.range.clone()];
+        let Some(n) = text
+            .strip_prefix('$')
+            .and_then(|d| d.parse::<usize>().ok())
+            .filter(|n| *n >= 1)
+        else {
+            continue;
+        };
+        out.push_str(&sql[at..t.range.end]);
+        at = t.range.end;
+        out.push_str("::text");
+        if let Some(Some(ty)) = types.get(n - 1) {
+            out.push_str("::");
+            out.push_str(ty);
+        }
+    }
+    out.push_str(&sql[at..]);
+    out
+}
+
+#[cfg(test)]
+mod bind_tests {
+    use super::*;
+
+    #[test]
+    fn placeholders_are_cast_and_text_is_left_alone() {
+        let types = vec![Some("bigint".to_owned()), None];
+        assert_eq!(
+            cast_placeholders(
+                "select '$1', \"$2\" from t where a = $1 and b = $2 -- $1\n and c = $1",
+                &types
+            ),
+            "select '$1', \"$2\" from t where a = $1::text::bigint and b = $2::text -- $1\n and c = $1::text::bigint"
+        );
+    }
+
+    #[test]
+    fn dollar_quoted_bodies_are_not_touched() {
+        assert_eq!(
+            cast_placeholders("select $$ $1 $$, $1", &[None]),
+            "select $$ $1 $$, $1::text"
+        );
+    }
+}

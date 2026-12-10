@@ -6,14 +6,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Icon, h_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::{
-    App, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
-    SharedString, Styled as _, Task, Window, px,
+    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, SharedString, Styled as _, Task, Window, px,
 };
 use saveslot_core::{
     CellRange, CopyValue, CoreError, DEFAULT_PAGE_SIZE, Dir, KEEP_PAGES, PREFETCH_PAGES,
@@ -26,6 +28,7 @@ mod editing;
 
 use super::cell::{GridCell, build_cells, render_cell, render_placeholder};
 use crate::actions::*;
+use crate::i18n::t;
 pub use editing::EditBuffer;
 
 struct Page {
@@ -548,6 +551,33 @@ pub fn error_text(e: &CoreError) -> String {
     }
 }
 
+/// The in-cell editor: the table's selection outline is its only frame (the input's own border and
+/// focus ring sit inside the cell padding and read as a second box), the text stays where the
+/// cell's text was, and a button carries on in the full editor.
+fn render_editor(input: &Entity<InputState>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let expand = Button::new("cell-editor-expand")
+        .xsmall()
+        .ghost()
+        .icon(IconName::Maximize)
+        .tooltip(t!("data-open-cell-editor"))
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenCellEditor), cx));
+    gpui_kit::div()
+        .size_full()
+        .key_context(crate::keymap::CTX_CELL_EDIT)
+        .bg(theme.background)
+        .child(
+            gpui_kit::component::input::Input::new(input)
+                .appearance(false)
+                .small()
+                .h_full()
+                .pl_2()
+                .pr(px(2.))
+                .suffix(expand),
+        )
+        .into_any_element()
+}
+
 impl TableDelegate for PagedTableDelegate {
     fn columns_count(&self, _: &App) -> usize {
         self.shown.len()
@@ -674,11 +704,7 @@ impl TableDelegate for PagedTableDelegate {
             .filter(|e| e.row == row_ix && e.col == col_ix)
             .map(|e| e.input.clone());
         let inner = match (editing, self.cell_view(row_ix, col_ix)) {
-            (Some(input), _) => gpui_kit::div()
-                .size_full()
-                .key_context(crate::keymap::CTX_CELL_EDIT)
-                .child(gpui_kit::component::input::Input::new(&input))
-                .into_any_element(),
+            (Some(input), _) => render_editor(&input, cx),
             (None, Some(v)) => render_cell(&v.cell, &v.state, in_range, cx),
             (None, None) => render_placeholder(row_ix, cx),
         };
@@ -703,6 +729,16 @@ impl TableDelegate for PagedTableDelegate {
         let n = self.n_new();
         self.visible = range.start.saturating_sub(n)..range.end.saturating_sub(n);
         self.ensure_pages(cx);
+    }
+
+    /// Nothing: the data tab draws its own empty state over the grid (with what to do next), and
+    /// the table's built-in icon would sit on top of it.
+    fn render_empty(
+        &mut self,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        gpui_kit::div()
     }
 
     fn loading(&self, _: &App) -> bool {

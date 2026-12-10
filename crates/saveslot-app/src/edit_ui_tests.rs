@@ -741,3 +741,235 @@ fn the_review_dialog_requires_confirmation_for_production_profiles(cx: &mut Test
             .contains('$')
     );
 }
+
+/// A SQLite file in `dir` with one table made by `sql` (statements separated by `;`), opened in a
+/// data tab once it is described. SQLite needs no test server, so these tests always run.
+fn open_sqlite_table(
+    cx: &mut TestAppContext,
+    dir: &std::path::Path,
+    table: &str,
+    sql: &'static str,
+) -> (Connected, Entity<crate::data_tab::DataTab>, Table) {
+    use saveslot_core::{ConnectionProfile, SqliteOpenMode, SqliteSettings};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let profile = ConnectionProfile::sqlite(
+        "edit",
+        SqliteSettings {
+            path: dir.join(format!("{table}.sqlite")),
+            open_mode: SqliteOpenMode::Create,
+            journal_mode: Default::default(),
+            foreign_keys: true,
+        },
+    );
+    let c = crate::ui_tests::connect_profile(cx, profile, None, |_| {});
+    let session = c.conns.read_with(cx, |p, _| p.session.clone());
+    let done = Arc::new(AtomicBool::new(false));
+    let flag = done.clone();
+    cx.background_executor
+        .spawn(async move {
+            for stmt in sql.split(';').filter(|s| !s.trim().is_empty()) {
+                let r = session
+                    .execute(stmt, saveslot_core::ExecOptions::default())
+                    .await;
+                assert!(r.is_ok(), "{stmt}");
+            }
+            flag.store(true, Ordering::SeqCst);
+        })
+        .detach();
+    wait_for(cx, "table created", |_| done.load(Ordering::SeqCst));
+
+    let target = saveslot_core::RelationRef {
+        database: c.conns.read_with(cx, |p, _| p.primary_database()),
+        schema: "main".into(),
+        name: table.into(),
+        kind: saveslot_core::RelationKind::Table,
+    };
+    cx.update_window(c.window, |_, w, cx| {
+        c.ws.update(cx, |ws, cx| {
+            ws.open_relation(target, crate::tabs::SubView::Data, w, cx)
+        })
+    })
+    .unwrap();
+    let data = c.ws.read_with(cx, |w, cx| {
+        w.tabs
+            .last()
+            .unwrap()
+            .table_view()
+            .unwrap()
+            .read(cx)
+            .data
+            .clone()
+    });
+    wait_for(cx, "ready", |cx| data.read_with(cx, |d, _| d.is_ready()));
+    let t = data.read_with(cx, |d, _| d.table_for_test().unwrap());
+    wait_for(cx, "described", |cx| {
+        t.read_with(cx, |t, _| t.delegate().description().is_some())
+    });
+    (c, data, t)
+}
+
+/// A table the server would not describe stays read-only and says why instead of "still loading";
+/// Retry describes it again and editing becomes possible.
+#[gpui_kit::test]
+fn a_failed_describe_says_why_and_retry_makes_the_table_editable(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let (c, data, t) = open_sqlite_table(
+        cx,
+        dir.path(),
+        "phase11n_describe",
+        "CREATE TABLE phase11n_describe (id INTEGER PRIMARY KEY, v TEXT)",
+    );
+    assert!(t.read_with(cx, |t, _| t.delegate().is_editable()));
+
+    // What the data tab does when describing fails (a server refusing the catalog query).
+    t.update(cx, |t, _| {
+        t.delegate_mut()
+            .set_description_error("permission denied (SQLSTATE 42501)".into(), false)
+    });
+    let why = data.read_with(cx, |d, cx| d.read_only_reason(cx)).unwrap();
+    assert!(
+        why.contains("could not read the table definition") && why.contains("42501"),
+        "{why}"
+    );
+    assert!(t.read_with(cx, |t, _| t.delegate().description_failed()));
+    cx.update_window(c.window, |_, w, cx| w.render_frame(cx))
+        .unwrap();
+
+    data.update(cx, |d, cx| d.retry_describe(cx));
+    wait_for(cx, "described again", |cx| {
+        t.read_with(cx, |t, _| t.delegate().description().is_some())
+    });
+    assert!(t.read_with(cx, |t, _| t.delegate().is_editable()));
+    assert!(!t.read_with(cx, |t, _| t.delegate().description_failed()));
+}
+
+const EDITOR_SQL: &str = "CREATE TABLE phase11n_editor (id INTEGER PRIMARY KEY, note TEXT); \
+     INSERT INTO phase11n_editor VALUES (1, NULL), (2, 'two')";
+
+fn begin(
+    cx: &mut TestAppContext,
+    c: &Connected,
+    d: &Entity<crate::data_tab::DataTab>,
+    t: &Table,
+    row: usize,
+    col: usize,
+) {
+    sel(cx, t, row, col);
+    cx.update_window(c.window, |_, w, cx| {
+        d.update(cx, |d, cx| d.begin_inline(row, col, None, w, cx))
+    })
+    .unwrap();
+    assert_eq!(
+        t.read_with(cx, |t, _| t.delegate().editing_cell()),
+        Some((row, col))
+    );
+}
+
+/// Opening the editor on a NULL and pressing Enter without typing leaves the NULL alone (it used
+/// to store an empty string).
+#[gpui_kit::test]
+fn an_untouched_null_cell_stays_null(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (c, d, t) = open_sqlite_table(cx, dir.path(), "phase11n_editor", EDITOR_SQL);
+    wait_for(cx, "rows", |cx| val(cx, &t, 1, 1).is_some());
+    begin(cx, &c, &d, &t, 0, 1);
+    cx.update_window(c.window, |_, w, cx| {
+        d.update(cx, |d, cx| d.commit_cell_edit(None, w, cx))
+    })
+    .unwrap();
+    assert_eq!(pending(cx, &t), 0);
+    assert_eq!(val(cx, &t, 0, 1), Some(None));
+    // An unchanged non-NULL value is no change either.
+    begin(cx, &c, &d, &t, 1, 1);
+    cx.update_window(c.window, |_, w, cx| {
+        d.update(cx, |d, cx| d.commit_cell_edit(None, w, cx))
+    })
+    .unwrap();
+    assert_eq!(pending(cx, &t), 0);
+}
+
+/// Clicking somewhere else keeps what was typed as a pending change, like Enter; switching to
+/// another app does not end the edit.
+#[gpui_kit::test]
+fn moving_focus_away_keeps_the_typed_value(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let (c, d, t) = open_sqlite_table(
+        cx,
+        dir.path(),
+        "phase11n_blur",
+        "CREATE TABLE phase11n_blur (id INTEGER PRIMARY KEY, note TEXT); INSERT INTO phase11n_blur VALUES (1, 'one')",
+    );
+    wait_for(cx, "rows", |cx| val(cx, &t, 0, 1).is_some());
+    // Blur only commits in an active window (deactivating the window also blurs).
+    cx.update_window(c.window, |_, w, _| w.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    begin(cx, &c, &d, &t, 0, 1);
+    cx.update_window(c.window, |_, w, cx| w.render_frame(cx))
+        .unwrap();
+    assert!(
+        cx.update_window(c.window, |_, w, _| w.is_window_active())
+            .unwrap()
+    );
+    let input = t.read_with(cx, |t, _| t.delegate().editing_input().unwrap());
+    cx.update_window(c.window, |_, w, cx| {
+        input.update(cx, |i, cx| i.set_value("typed", w, cx))
+    })
+    .unwrap();
+    // Switching to another app blurs the input too, but the edit stays open.
+    let mut vcx = gpui_kit::VisualTestContext::from_window(c.window, cx);
+    vcx.deactivate_window();
+    assert_eq!(
+        t.read_with(cx, |t, _| t.delegate().editing_cell()),
+        Some((0, 1))
+    );
+    cx.update_window(c.window, |_, w, _| w.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    // Focus the filter bar, as a click on it would.
+    cx.update_window(c.window, |_, w, cx| {
+        d.update(cx, |d, cx| d.focus_filter_for_test(w, cx));
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(t.read_with(cx, |t, _| t.delegate().editing_cell()), None);
+    assert_eq!(
+        cv(cx, &t, 0, 1),
+        Some(("typed".into(), EditState::Modified))
+    );
+}
+
+/// Shift+Enter (or the expand button) moves the edit to the full editor with the text typed so far;
+/// nothing is stored until that editor saves.
+#[gpui_kit::test]
+fn the_full_editor_continues_the_inline_edit(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (c, d, t) = open_sqlite_table(
+        cx,
+        dir.path(),
+        "phase11n_expand",
+        "CREATE TABLE phase11n_expand (id INTEGER PRIMARY KEY, note TEXT); INSERT INTO phase11n_expand VALUES (1, 'one')",
+    );
+    wait_for(cx, "rows", |cx| val(cx, &t, 0, 1).is_some());
+    begin(cx, &c, &d, &t, 0, 1);
+    let input = t.read_with(cx, |t, _| t.delegate().editing_input().unwrap());
+    cx.update_window(c.window, |_, w, cx| {
+        input.update(cx, |i, cx| i.set_value("half typed", w, cx))
+    })
+    .unwrap();
+    cx.update_window(c.window, |_, w, cx| {
+        w.dispatch_action(Box::new(crate::actions::OpenCellEditor), cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(t.read_with(cx, |t, _| t.delegate().editing_cell()), None);
+    assert_eq!(pending(cx, &t), 0);
+    assert!(
+        cx.update_window(c.window, |_, w, cx| w.has_active_dialog(cx))
+            .unwrap()
+    );
+}

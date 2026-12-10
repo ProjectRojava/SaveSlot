@@ -4,7 +4,6 @@
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Editor, EditorState, RopeExt as _};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::{
@@ -13,8 +12,10 @@ use gpui_kit::{
 };
 use saveslot_model::relation_kind_of;
 
+use crate::i18n::t;
 use crate::profile_connections::ProfileConnections;
 use crate::sidebar::ObjectRef;
+use crate::ui;
 
 pub enum SourceTabEvent {
     /// "Open in new query tab".
@@ -119,7 +120,7 @@ impl Render for SourceTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let text = match &self.phase {
             Phase::Loading => {
-                return div().p_4().child(Spinner::new().small()).into_any_element();
+                return ui::loading(t!("loading-source"), cx).into_any_element();
             }
             Phase::Failed(e) => {
                 return div()

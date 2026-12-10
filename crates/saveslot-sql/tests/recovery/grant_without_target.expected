@@ -1,0 +1,12 @@
+ROOT@0..20
+  GRANT_STMT@0..20
+    WORD "grant"
+    WHITESPACE " "
+    WORD "select"
+    WHITESPACE " "
+    WORD "on"
+    WHITESPACE " "
+    WORD "to"
+    WHITESPACE " "
+    WORD "u"
+error 16..18: expected a name, found `to`

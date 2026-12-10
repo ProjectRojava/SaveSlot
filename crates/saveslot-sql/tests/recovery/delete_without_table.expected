@@ -1,0 +1,6 @@
+ROOT@0..11
+  DELETE_STMT@0..11
+    WORD "delete"
+    WHITESPACE " "
+    WORD "from"
+error 11..11: expected a name, found the end of the input

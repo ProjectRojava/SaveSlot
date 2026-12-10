@@ -1,0 +1,19 @@
+ROOT@0..21
+  SELECT_STMT@0..21
+    SELECT_CORE@0..21
+      WORD "select"
+      WHITESPACE " "
+      SELECT_CLAUSE@7..8
+        SELECT_ITEM@7..8
+          STAR_EXPR@7..8
+            OPERATOR "*"
+      WHITESPACE " "
+      FROM_CLAUSE@9..15
+        WORD "from"
+        WHITESPACE " "
+        TABLE_REF@14..15
+          WORD "t"
+      WHITESPACE " "
+      WHERE_CLAUSE@16..21
+        WORD "where"
+error 21..21: expected an expression, found the end of the input

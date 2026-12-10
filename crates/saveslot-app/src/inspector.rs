@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::label::Label;
@@ -151,11 +152,7 @@ impl Render for Inspector {
         let tabs = self.views.iter().map(|v| {
             let v = *v;
             let b = Button::new(v.label()).small().label(v.label());
-            let b = if v == self.view {
-                b.primary()
-            } else {
-                b.ghost()
-            };
+            let b = b.ghost().selected(v == self.view);
             b.on_click(cx.listener(move |this, _, _, cx| {
                 this.view = v;
                 cx.notify();

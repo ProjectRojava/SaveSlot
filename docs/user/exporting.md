@@ -7,7 +7,7 @@ Export a table, a query result, or the rows already on screen.
 - **Table data tab → Export…** (Ctrl/Cmd+Shift+E) exports the table with the columns, filter and sort the grid currently shows, not just the loaded page.
 - **Schema tree → right-click a table or view → Export…** exports all rows.
 - **Query result → Export…** runs the statement again without the row limit, so a truncated result can be exported in full. Only one statement that returns rows can be exported.
-- **Query result → Copy as CSV / Copy as JSON** copies just the rows already loaded in the grid; nothing is re-queried.
+- **Query result → Copy as CSV / Copy as JSON** (buttons in the footer under the result) copies just the rows already loaded in the grid; nothing is re-queried.
 
 ## Options
 

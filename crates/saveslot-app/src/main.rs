@@ -17,6 +17,8 @@ mod deps_tab;
 #[cfg(test)]
 mod edit_ui_tests;
 #[cfg(test)]
+mod editing_ui_tests;
+#[cfg(test)]
 mod explorer_ui_tests;
 mod export;
 mod export_dialog;
@@ -24,15 +26,25 @@ mod export_dialog;
 mod export_ui_tests;
 mod form_model;
 mod grid;
+mod guard_dialog;
+#[cfg(test)]
+mod guard_ui_tests;
 mod help;
 mod i18n;
 mod info_tab;
 mod inspector;
 mod jobs_tab;
 mod keymap;
+#[cfg(test)]
+mod language_ui_tests;
 mod logging;
 mod notify;
+#[cfg(test)]
+mod output_ui_tests;
 mod palette;
+mod param_dialog;
+#[cfg(test)]
+mod param_ui_tests;
 mod perf;
 mod profile_connections;
 mod query_tab;
@@ -57,6 +69,7 @@ mod task_manager;
 mod theme;
 #[cfg(test)]
 mod tx_ui_tests;
+mod ui;
 #[cfg(test)]
 mod ui_tests;
 mod workspace;
@@ -67,7 +80,7 @@ use gpui_kit::component::{Root, TitleBar};
 use gpui_kit::{
     AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
 };
-use saveslot_pg::{DriverRuntime, SessionHandle};
+use saveslot_pg::DriverRuntime;
 use saveslot_store::{APP_NAME, Store};
 
 use crate::app_view::AppView;
@@ -95,7 +108,6 @@ fn main() {
     tracing::info!(version = %help::version_line(), platform = %help::platform_line(), "starting {APP_NAME}");
 
     let runtime = Arc::new(DriverRuntime::with_defaults().expect("failed to start driver runtime"));
-    let demo_session = SessionHandle::fake(&runtime);
     let (secrets, keychain_persistent) =
         saveslot_store::open_secret_store(saveslot_store::KEYCHAIN_SERVICE);
     let history = Arc::new(store.history(db.clone(), user_settings.history.max_entries));
@@ -122,7 +134,6 @@ fn main() {
                 user: user_settings.clone(),
             },
             runtime: runtime.clone(),
-            demo_session,
             secrets: Arc::from(secrets),
             keychain_persistent,
             session_secrets: Arc::new(saveslot_store::MemorySecretStore::new()),
@@ -145,6 +156,9 @@ fn main() {
                 title: Some(APP_NAME.into()),
                 ..TitleBar::title_bar_options()
             }),
+            // Linux matches the window to `saveslot.desktop` (`StartupWMClass`, and with it the
+            // icon) by this name; without it the taskbar shows a generic icon.
+            app_id: Some("saveslot".into()),
             ..TitleBar::window_options()
         };
         let window = gpui_kit::open_window(options, cx, move |window, cx| {
