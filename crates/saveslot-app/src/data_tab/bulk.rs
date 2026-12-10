@@ -248,6 +248,9 @@ impl DataTab {
 
     /// After an edit was stored: with auto-submit on, apply what is ready.
     pub(super) fn after_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(t) = self.table().cloned() {
+            t.update(cx, |t, _| t.delegate_mut().refresh_find());
+        }
         if self.auto_submit {
             self.submit_next(window, cx);
         }

@@ -16,6 +16,7 @@ pub const CTX_DATA_FILTER: &str = "DataFilter";
 pub const CTX_SIDEBAR: &str = "Sidebar";
 pub const CTX_CONNECTION_MANAGER: &str = "ConnectionManager";
 pub const CTX_PALETTE: &str = "SearchPalette";
+pub const CTX_FIND_BAR: &str = "FindBar";
 
 /// Back / forward: Ctrl+Alt+arrows, Cmd+[ and Cmd+] on macOS.
 #[cfg(target_os = "macos")]
@@ -309,6 +310,31 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
         "Paste as new rows",
     ),
     b(
+        m!("f"),
+        "FindInGrid",
+        Some(CTX_DATA_GRID),
+        "Find in the loaded rows",
+    ),
+    b("f3", "FindNext", Some(CTX_DATA_GRID), "Next match"),
+    b(
+        "shift-f3",
+        "FindPrevious",
+        Some(CTX_DATA_GRID),
+        "Previous match",
+    ),
+    b(
+        "escape",
+        "CloseFind",
+        Some(CTX_FIND_BAR),
+        "Close the find bar",
+    ),
+    b(
+        "shift-enter",
+        "FindPrevious",
+        Some(CTX_FIND_BAR),
+        "Previous match",
+    ),
+    b(
         m!("s"),
         "ApplyChanges",
         Some(CTX_DATA_GRID),
@@ -528,6 +554,18 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("DiscardChanges", "toolbar button"),
     ("CommitCellEdit", "Enter inside the cell editor"),
     ("CopyAsCsv", "grid context menu"),
+    ("CopyAsMarkdown", "grid context menu"),
+    ("CopyAsSqlInsert", "grid context menu"),
+    ("CopyAsSqlUpdate", "grid context menu"),
+    ("CopyAsSqlWhere", "grid context menu"),
+    (
+        "ChooseColumns",
+        "grid context menu and the data tab toolbar",
+    ),
+    ("FormatColumn", "grid context menu"),
+    ("FreezeColumns", "grid context menu"),
+    ("UnfreezeColumns", "grid context menu"),
+    ("HideColumn", "grid context menu"),
     ("CopyAsJson", "grid context menu"),
     ("CopyAsSqlIn", "grid context menu"),
     ("FilterEqual", "grid context menu"),
@@ -857,6 +895,10 @@ mod tests {
             m!("shift-c"),
             // "Go to": declaration (SQL editor) and referenced row (data grid).
             m!("b"),
+            // Filter the schema tree (workspace) and find in the grid (data grid, focused).
+            m!("f"),
+            // Open the value editor (data grid) and previous match (find bar, inside the grid).
+            "shift-enter",
             "tab",
             "up",
             "down",

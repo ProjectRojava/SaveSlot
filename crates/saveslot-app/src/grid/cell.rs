@@ -5,7 +5,7 @@ use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::{
     AnyElement, App, IntoElement, ParentElement as _, SharedString, Styled as _, div, px,
 };
-use saveslot_core::{Cell, TypeClass, display_value};
+use saveslot_core::{Cell, ColumnFormat, TypeClass, display_value};
 
 /// How a cell relates to the pending change set (tinting, design §10).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -30,18 +30,42 @@ pub struct GridCell {
     pub right: bool,
 }
 
-pub fn build_cells(row: &[Cell], classes: &[TypeClass]) -> Vec<GridCell> {
+/// Display cells of a row; `formats` are the columns' display formats (Phase 12i), if any.
+pub fn build_cells(
+    row: &[Cell],
+    classes: &[TypeClass],
+    formats: &[Option<ColumnFormat>],
+) -> Vec<GridCell> {
     row.iter()
         .enumerate()
         .map(|(i, c)| {
-            let d = display_value(c, classes.get(i).copied().unwrap_or(TypeClass::Other));
-            GridCell {
-                text: d.text.into(),
-                is_null: d.is_null,
-                right: d.right,
-            }
+            grid_cell(
+                c,
+                classes.get(i).copied().unwrap_or(TypeClass::Other),
+                formats.get(i).and_then(Option::as_ref),
+            )
         })
         .collect()
+}
+
+/// One display cell, `format` applied.
+pub fn grid_cell(c: &Cell, class: TypeClass, format: Option<&ColumnFormat>) -> GridCell {
+    let d = display_value(c, class);
+    let text = match (c.as_str(), format) {
+        (Some(raw), Some(f)) => f.apply(raw, class, &local_offset).unwrap_or(d.text),
+        _ => d.text,
+    };
+    GridCell {
+        text: text.into(),
+        is_null: d.is_null,
+        right: d.right,
+    }
+}
+
+/// This computer's UTC offset at `t` (it changes with daylight saving time).
+fn local_offset(t: chrono::DateTime<chrono::Utc>) -> chrono::FixedOffset {
+    use chrono::{Offset as _, TimeZone as _};
+    chrono::Local.offset_from_utc_datetime(&t.naive_utc()).fix()
 }
 
 /// Draw one cell. NULL is a dimmed italic badge, distinct from the empty string.

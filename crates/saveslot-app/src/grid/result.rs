@@ -46,7 +46,11 @@ impl ResultSetDelegate {
             .iter()
             .map(|c| TypeCategory::of_column(dialect, c))
             .collect();
-        let cells = rs.rows.iter().map(|r| build_cells(r, &classes)).collect();
+        let cells = rs
+            .rows
+            .iter()
+            .map(|r| build_cells(r, &classes, &[]))
+            .collect();
         let order = (0..rs.rows.len()).collect();
         Self {
             rs,

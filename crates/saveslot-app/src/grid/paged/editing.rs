@@ -10,9 +10,10 @@ use std::sync::Arc;
 
 use gpui_kit::component::input::InputState;
 use gpui_kit::{AppContext as _, Context, Entity, SharedString, Window};
+use saveslot_core::extract::{ExtractColumn, ExtractIdentity};
 use saveslot_core::{
-    Cell, CellInput, CellRange, ChangeRef, ChangeSet, ColumnDef, Generated, RowIdentity, RowKey,
-    TableDescription, TypeClass, bulk, display_value,
+    Cell, CellInput, CellRange, ChangeRef, ChangeSet, ColumnDef, ColumnFormat, Generated,
+    RowIdentity, RowKey, TableDescription, TypeClass, bulk, classify,
 };
 
 use super::{GridCell, PagedTableDelegate};
@@ -51,17 +52,12 @@ enum Loc {
     Paged(usize),
 }
 
-fn grid_cell(v: Option<&str>, class: TypeClass) -> GridCell {
+fn grid_cell(v: Option<&str>, class: TypeClass, format: Option<&ColumnFormat>) -> GridCell {
     let c = match v {
         Some(t) => Cell::text(t),
         None => Cell::Null,
     };
-    let d = display_value(&c, class);
-    GridCell {
-        text: d.text.into(),
-        is_null: d.is_null,
-        right: d.right,
-    }
+    super::super::cell::grid_cell(&c, class, format)
 }
 
 impl PagedTableDelegate {
@@ -166,6 +162,33 @@ impl PagedTableDelegate {
             .collect()
     }
 
+    /// The row identity of `range`'s rows for "Copy as SQL UPDATE": `None` without one.
+    pub fn extract_identity(&self, range: CellRange) -> Option<ExtractIdentity> {
+        let names = self.identity_columns();
+        if names.is_empty() {
+            return None;
+        }
+        let columns = names
+            .iter()
+            .map(|n| ExtractColumn {
+                name: n.clone(),
+                class: self
+                    .meta
+                    .iter()
+                    .find(|m| m.name == *n)
+                    .map_or(TypeClass::Other, |m| classify(&m.type_name)),
+            })
+            .collect();
+        let keys = range
+            .row_range()
+            .map(|r| match self.loc(r) {
+                Loc::New(_) => None,
+                Loc::Paged(prow) => self.key_of(prow).map(|k| k.0),
+            })
+            .collect();
+        Some(ExtractIdentity { columns, keys })
+    }
+
     fn key_of(&self, prow: usize) -> Option<RowKey> {
         let idx = self.identity_page_indexes();
         if idx.is_empty() {
@@ -227,6 +250,7 @@ impl PagedTableDelegate {
     /// Cell content and edit state for rendering. `None` when the row's page is not loaded.
     pub fn cell_view(&self, row: usize, col: usize) -> Option<CellView> {
         let class = self.column_class(col);
+        let format = self.column_format(col);
         let name = self.column_name(col)?.to_owned();
         match self.loc(row) {
             Loc::New(id) => {
@@ -235,8 +259,8 @@ impl PagedTableDelegate {
                     None => EditState::Inserted,
                 };
                 let cell = match self.edit.changes.new_row(id)?.values.get(&name) {
-                    Some(CellInput::Value(v)) => grid_cell(Some(v), class),
-                    Some(CellInput::Null) => grid_cell(None, class),
+                    Some(CellInput::Value(v)) => grid_cell(Some(v), class, format),
+                    Some(CellInput::Null) => grid_cell(None, class, format),
                     Some(CellInput::Default) | None => {
                         let has_default = self.col_def(col).is_some_and(|c| {
                             c.default.is_some() || !matches!(c.generated, Generated::None)
@@ -272,8 +296,8 @@ impl PagedTableDelegate {
                 }
                 if let Some(pending) = self.edit.changes.pending_value(&key, &name) {
                     let cell = match pending {
-                        CellInput::Value(v) => grid_cell(Some(v), class),
-                        CellInput::Null => grid_cell(None, class),
+                        CellInput::Value(v) => grid_cell(Some(v), class, format),
+                        CellInput::Null => grid_cell(None, class, format),
                         CellInput::Default => GridCell {
                             text: "DEFAULT".into(),
                             is_null: true,

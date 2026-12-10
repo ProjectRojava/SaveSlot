@@ -14,18 +14,16 @@ use gpui_kit::component::{
     Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
+    AnyElement, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, Window, div, px,
 };
-use saveslot_core::{
-    CellRange, RelationRef, ValueFilter, ValueOp, format_csv, format_json, format_range,
-    format_sql_in_list, format_tsv,
-};
+use saveslot_core::{CellRange, RelationRef, ValueFilter, ValueOp, format_range};
 use saveslot_pg::SessionHandle;
-use saveslot_store::FilterHistory;
+use saveslot_store::{ColumnLayouts, FilterHistory};
 
 mod bulk;
+mod columns;
 mod edit;
 mod fk;
 pub use fk::{DataTabEvent, detail_tab_id};
@@ -43,6 +41,7 @@ use crate::notify::{Notice, Severity, notify};
 use crate::profile_connections::ProfileConnections;
 use crate::state::AppState;
 use crate::ui;
+use saveslot_core::extract::CopyAs;
 
 enum Phase {
     Loading,
@@ -98,6 +97,11 @@ pub struct DataTab {
     edit_sub: Option<Subscription>,
     /// Auto-submit (Phase 12h): each finished row change is applied on its own. Off by default.
     auto_submit: bool,
+    /// The find bar (Phase 12i), while open.
+    find: Option<columns::FindBar>,
+    /// The format dialog last opened, for tests to drive.
+    #[cfg(test)]
+    format_dialog: Option<Entity<columns::FormatDialog>>,
     /// The paste mapping dialog last opened, for tests to drive.
     #[cfg(test)]
     paste_mapping: Option<Entity<bulk::PasteMapping>>,
@@ -179,6 +183,9 @@ impl DataTab {
             edit_sub: None,
             enum_labels: Default::default(),
             auto_submit: false,
+            find: None,
+            #[cfg(test)]
+            format_dialog: None,
             #[cfg(test)]
             paste_mapping: None,
             #[cfg(test)]
@@ -308,8 +315,16 @@ impl DataTab {
         self.suggest = Some(cx.new(|cx| ListState::new(suggest, window, cx)));
         self.order_suggest = Some(cx.new(|cx| ListState::new(order_suggest, window, cx)));
         let read_only_profile = self.conns.read(cx).profile.read_only || session.info().read_only;
-        let mut delegate =
-            PagedTableDelegate::new(self.object.clone(), cols, estimate, session, rt, widths);
+        let layout = ColumnLayouts::new(cx.global::<AppState>().db.clone()).get(&self.key);
+        let mut delegate = PagedTableDelegate::new(
+            self.object.clone(),
+            cols,
+            estimate,
+            session,
+            rt,
+            widths,
+            layout,
+        );
         delegate.page_size = cx.global::<AppState>().settings.user.data.page_size;
         match desc {
             Ok(d) => {
@@ -524,6 +539,7 @@ impl DataTab {
                     .column_widths
                     .insert(self.key.clone(), map);
             }
+            TableEvent::MoveColumn(..) => self.save_layout(window, cx),
             _ => {}
         }
     }
@@ -816,39 +832,6 @@ impl DataTab {
             .or_else(|| t.selected_cell().map(CellRange::single))
     }
 
-    /// Text for the clipboard in `format`, or a message why it is not available.
-    pub fn copy_text(&self, format: CopyFormat, cx: &gpui_kit::App) -> Result<String, String> {
-        let t = self.table().ok_or("The table is still loading.")?.read(cx);
-        let d = t.delegate();
-        let range = self.selection(cx).ok_or("Select a cell first.")?;
-        let rows = d
-            .values(range)
-            .map_err(|r| format!("Row {} is not loaded yet; scroll to it first.", r + 1))?;
-        let headers: Vec<String> =
-            d.headers()[*range.col_range().start()..=*range.col_range().end()].to_vec();
-        let classes = &d.classes()[*range.col_range().start()..=*range.col_range().end()];
-        Ok(match format {
-            CopyFormat::Tsv => format_tsv(None, &rows),
-            CopyFormat::TsvWithHeaders => format_tsv(Some(&headers), &rows),
-            CopyFormat::Csv => format_csv(Some(&headers), &rows),
-            CopyFormat::Json => format_json(&headers, classes, &rows),
-            CopyFormat::SqlIn => {
-                if headers.len() != 1 {
-                    return Err("Copy as SQL IN (…) needs a single column selected.".into());
-                }
-                let col: Vec<_> = rows.iter().map(|r| r[0].clone()).collect();
-                format_sql_in_list(classes[0], &col)
-            }
-        })
-    }
-
-    pub fn copy(&mut self, format: CopyFormat, window: &mut Window, cx: &mut Context<Self>) {
-        match self.copy_text(format, cx) {
-            Ok(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
-            Err(m) => notify(window, cx, Notice::new(Severity::Info, "Copy", m)),
-        }
-    }
-
     /// Hand the selected range's cells to the aggregate panel. A single cell shows none.
     fn update_aggregates(&mut self, cx: &mut Context<Self>) {
         let Some(table) = self.table().cloned() else {
@@ -1016,15 +999,6 @@ impl DataTab {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CopyFormat {
-    Tsv,
-    TsvWithHeaders,
-    Csv,
-    Json,
-    SqlIn,
-}
-
 impl Focusable for DataTab {
     fn focus_handle(&self, _: &gpui_kit::App) -> FocusHandle {
         self.focus.clone()
@@ -1041,19 +1015,35 @@ impl Render for DataTab {
             .key_context(CTX_DATA_GRID)
             .track_focus(&self.focus)
             .size_full()
-            .on_action(
-                cx.listener(|this, _: &CopySelection, w, cx| this.copy(CopyFormat::Tsv, w, cx)),
-            )
+            .on_action(cx.listener(|this, _: &CopySelection, w, cx| this.copy(CopyAs::Tsv, w, cx)))
             .on_action(cx.listener(|this, _: &CopyWithHeaders, w, cx| {
-                this.copy(CopyFormat::TsvWithHeaders, w, cx)
+                this.copy(CopyAs::TsvWithHeaders, w, cx)
             }))
-            .on_action(cx.listener(|this, _: &CopyAsCsv, w, cx| this.copy(CopyFormat::Csv, w, cx)))
+            .on_action(cx.listener(|this, _: &CopyAsCsv, w, cx| this.copy(CopyAs::Csv, w, cx)))
+            .on_action(cx.listener(|this, _: &CopyAsJson, w, cx| this.copy(CopyAs::Json, w, cx)))
             .on_action(
-                cx.listener(|this, _: &CopyAsJson, w, cx| this.copy(CopyFormat::Json, w, cx)),
+                cx.listener(|this, _: &CopyAsSqlIn, w, cx| this.copy(CopyAs::SqlInList, w, cx)),
             )
             .on_action(
-                cx.listener(|this, _: &CopyAsSqlIn, w, cx| this.copy(CopyFormat::SqlIn, w, cx)),
+                cx.listener(|this, _: &CopyAsMarkdown, w, cx| this.copy(CopyAs::Markdown, w, cx)),
             )
+            .on_action(
+                cx.listener(|this, _: &CopyAsSqlInsert, w, cx| this.copy(CopyAs::SqlInsert, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &CopyAsSqlUpdate, w, cx| this.copy(CopyAs::SqlUpdate, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &CopyAsSqlWhere, w, cx| this.copy(CopyAs::SqlWhere, w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ChooseColumns, w, cx| this.choose_columns(w, cx)))
+            .on_action(cx.listener(|this, _: &FormatColumn, w, cx| this.format_column(w, cx)))
+            .on_action(cx.listener(|this, _: &FreezeColumns, w, cx| this.freeze_columns(w, cx)))
+            .on_action(cx.listener(|this, _: &UnfreezeColumns, w, cx| this.unfreeze_columns(w, cx)))
+            .on_action(cx.listener(|this, _: &HideColumn, w, cx| this.hide_column(w, cx)))
+            .on_action(cx.listener(|this, _: &FindInGrid, w, cx| this.open_find(w, cx)))
+            .on_action(cx.listener(|this, _: &FindNext, w, cx| this.find_step(true, w, cx)))
+            .on_action(cx.listener(|this, _: &FindPrevious, w, cx| this.find_step(false, w, cx)))
             .on_action(cx.listener(|this, _: &InspectCell, w, cx| this.inspect(w, cx)))
             .on_action(
                 cx.listener(|this, _: &FilterEqual, w, cx| {
@@ -1147,6 +1137,7 @@ impl Render for DataTab {
                     || k.modifiers.alt
                     || k.modifiers.platform
                     || this.filter.read(cx).focus_handle(cx).is_focused(w)
+                    || this.find_focused(w, cx)
                 {
                     return;
                 }
@@ -1264,6 +1255,14 @@ impl Render for DataTab {
                         .on_click(
                             cx.listener(|_, _, w, cx| w.dispatch_action(Box::new(Refresh), cx)),
                         ),
+                    )
+                    .child(
+                        ui::icon_button("columns", IconName::Columns3, t!("columns-title"))
+                            .on_click(cx.listener(|this, _, w, cx| this.choose_columns(w, cx))),
+                    )
+                    .child(
+                        ui::action_button("find", IconName::Search, t!("find-title"), &FindInGrid)
+                            .on_click(cx.listener(|this, _, w, cx| this.open_find(w, cx))),
                     )
                     .child(
                         ui::action_button(
@@ -1386,6 +1385,9 @@ impl Render for DataTab {
                     .child(Icon::new(IconName::CircleX).size_3())
                     .child(e),
             );
+        }
+        if let Some(find) = self.render_find_bar(cx) {
+            bar = bar.child(find);
         }
         // Row 2: editing, or the reason the grid is read-only.
         let (pending, reason, edit_error, describe_failed) = {

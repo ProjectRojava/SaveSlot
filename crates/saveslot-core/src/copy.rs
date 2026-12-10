@@ -1,4 +1,5 @@
-//! Clipboard formats (TSV, CSV, JSON, SQL `IN (…)`) and rectangular range math.
+//! Clipboard formats (TSV, CSV, JSON; the rest of "Copy as" is in [`crate::extract`]) and
+//! rectangular range math.
 
 use std::ops::RangeInclusive;
 
@@ -136,26 +137,6 @@ fn is_json_number(s: &str) -> bool {
     serde_json::from_str::<serde_json::Number>(s).is_ok()
 }
 
-/// `('a', 'b', 3)` for a single column. NULLs are skipped (they never match `IN`).
-pub fn format_sql_in_list(class: TypeClass, values: &[CopyValue]) -> String {
-    let items: Vec<String> = values
-        .iter()
-        .flatten()
-        .map(|v| match class {
-            TypeClass::Number if is_json_number(v) || v.eq_ignore_ascii_case("nan") => v.clone(),
-            TypeClass::Bool => {
-                if matches!(v.as_str(), "t" | "true") {
-                    "true".into()
-                } else {
-                    "false".into()
-                }
-            }
-            _ => format!("'{}'", v.replace('\'', "''")),
-        })
-        .collect();
-    format!("({})", items.join(", "))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,22 +214,5 @@ mod tests {
             format_json(&["n".to_owned()], &[TypeClass::Number], &[vec![v("NaN")]])
                 .contains("\"NaN\"")
         );
-    }
-
-    #[test]
-    fn sql_in_list() {
-        assert_eq!(
-            format_sql_in_list(TypeClass::Number, &[v("1"), None, v("2.5")]),
-            "(1, 2.5)"
-        );
-        assert_eq!(
-            format_sql_in_list(TypeClass::Text, &[v("it's"), v("x")]),
-            "('it''s', 'x')"
-        );
-        assert_eq!(
-            format_sql_in_list(TypeClass::Bool, &[v("t"), v("f")]),
-            "(true, false)"
-        );
-        assert_eq!(format_sql_in_list(TypeClass::Text, &[]), "()");
     }
 }

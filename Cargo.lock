@@ -6701,6 +6701,7 @@ dependencies = [
 name = "saveslot-app"
 version = "0.4.0"
 dependencies = [
+ "chrono",
  "fluent-bundle",
  "gpui-kit",
  "lsp-types",

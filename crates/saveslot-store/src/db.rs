@@ -93,6 +93,13 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (table_key, filter)
     );
     ",
+    // 5: column layouts per table (Phase 12i): order, hidden, frozen, formats as JSON.
+    "
+    CREATE TABLE column_layouts (
+        table_key TEXT PRIMARY KEY,
+        layout TEXT NOT NULL
+    );
+    ",
 ];
 
 pub struct LocalDb {

@@ -9,11 +9,12 @@ use saveslot_core::{
 };
 use saveslot_pg::SessionHandle;
 
-use crate::data_tab::{CopyFormat, DataTab};
+use crate::data_tab::DataTab;
 use crate::grid::PagedTableDelegate;
 use crate::state::AppState;
 use crate::tabs::SubView;
 use crate::ui_tests::{Connected, connect_workspace, wait_for};
+use saveslot_core::extract::CopyAs;
 
 type Table = Entity<TableState<PagedTableDelegate>>;
 
@@ -443,31 +444,31 @@ fn copying_a_range_produces_spreadsheet_safe_tsv(cx: &mut TestAppContext) {
         cx.notify();
     });
     let tsv = data
-        .read_with(cx, |d, cx| d.copy_text(CopyFormat::Tsv, cx))
+        .read_with(cx, |d, cx| d.copy_text(CopyAs::Tsv, cx))
         .unwrap();
     assert_eq!(
         tsv,
         "1\t\"a\tb\"\t\"line1\nline2\"\t\"q\"\"x\"\n2\t\t\tplain\n3\tx\ty\tz"
     );
     let with_h = data
-        .read_with(cx, |d, cx| d.copy_text(CopyFormat::TsvWithHeaders, cx))
+        .read_with(cx, |d, cx| d.copy_text(CopyAs::TsvWithHeaders, cx))
         .unwrap();
     assert!(with_h.starts_with("id\tt\tn\tq\n1\t"));
     // The action writes to the clipboard.
     cx.update_window(c.window, |_, w, cx| {
-        data.update(cx, |d, cx| d.copy(CopyFormat::Csv, w, cx))
+        data.update(cx, |d, cx| d.copy(CopyAs::Csv, w, cx))
     })
     .unwrap();
     let clip = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
     assert!(clip.starts_with("id,t,n,q\r\n1,"));
     // JSON keeps types and null.
     let json = data
-        .read_with(cx, |d, cx| d.copy_text(CopyFormat::Json, cx))
+        .read_with(cx, |d, cx| d.copy_text(CopyAs::Json, cx))
         .unwrap();
     assert!(json.contains("\"id\": 1") && json.contains("\"n\": null"));
     // SQL IN needs one column.
     assert!(
-        data.read_with(cx, |d, cx| d.copy_text(CopyFormat::SqlIn, cx))
+        data.read_with(cx, |d, cx| d.copy_text(CopyAs::SqlInList, cx))
             .is_err()
     );
     table.update(cx, |t, cx| {
@@ -476,7 +477,7 @@ fn copying_a_range_produces_spreadsheet_safe_tsv(cx: &mut TestAppContext) {
         cx.notify();
     });
     assert_eq!(
-        data.read_with(cx, |d, cx| d.copy_text(CopyFormat::SqlIn, cx))
+        data.read_with(cx, |d, cx| d.copy_text(CopyAs::SqlInList, cx))
             .unwrap(),
         "(1, 2, 3)"
     );

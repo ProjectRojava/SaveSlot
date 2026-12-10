@@ -208,6 +208,26 @@ fn condition(
     })
 }
 
+/// A filter (free text, as the user could type it) for rows where any of `columns` contains
+/// `term`, ignoring case: what "search server-side" puts in the filter bar. The term is a quoted
+/// literal with LIKE wildcards escaped.
+pub fn search_filter(d: &dyn Dialect, columns: &[&str], term: &str) -> Result<String, CoreError> {
+    if columns.is_empty() || term.is_empty() {
+        return Err(CoreError::Invalid("nothing to search".into()));
+    }
+    let pattern = d.literal(&format!("%{}%", escape_like(term)));
+    let conds = columns
+        .iter()
+        .map(|c| {
+            Ok(format!(
+                "lower({}) LIKE lower({pattern}) ESCAPE '\\'",
+                d.text_expr(&quote_ident(c)?)
+            ))
+        })
+        .collect::<Result<Vec<_>, CoreError>>()?;
+    Ok(conds.join(" OR "))
+}
+
 fn escape_like(v: &str) -> String {
     let mut out = String::with_capacity(v.len());
     for c in v.chars() {
@@ -247,6 +267,27 @@ mod tests {
         )
         .unwrap();
         (where_sql(&c), params)
+    }
+
+    #[test]
+    fn search_filters_quote_the_term_and_escape_wildcards() {
+        let pg = search_filter(
+            dialect_for(EngineKind::Postgres),
+            &["name", "Note"],
+            "50%_o'k",
+        )
+        .unwrap();
+        // The pattern's backslashes are LIKE escapes, doubled inside the E'' literal.
+        let lit = r"E'%50\\%\\_o''k%'";
+        assert_eq!(
+            pg,
+            format!(
+                r#"lower("name"::text) LIKE lower({lit}) ESCAPE '\' OR lower("Note"::text) LIKE lower({lit}) ESCAPE '\'"#
+            )
+        );
+        assert!(search_filter(dialect_for(EngineKind::Sqlite), &["a"], "x").is_ok());
+        assert!(search_filter(dialect_for(EngineKind::Postgres), &[], "x").is_err());
+        assert!(search_filter(dialect_for(EngineKind::Postgres), &["a"], "").is_err());
     }
 
     #[test]

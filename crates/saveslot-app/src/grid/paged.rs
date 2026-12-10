@@ -15,13 +15,15 @@ use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, SharedString, Styled as _, Task, Window, px,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
+    Window, px,
 };
+use saveslot_core::find::Needle;
 use saveslot_core::{
-    CellRange, CopyValue, CoreError, DEFAULT_PAGE_SIZE, Dir, KEEP_PAGES, KeyColumn, KeyValues,
-    PREFETCH_PAGES, PageRequest, RelationRef, ResultSet, Seek, TableColumn, TypeClass, ValueFilter,
-    ValueOp, classify, dialect_for, key_order, key_sort, key_values, pages_to_evict, pages_to_load,
-    primary_key,
+    CellRange, ColumnFormat, ColumnLayout, CopyValue, CoreError, DEFAULT_PAGE_SIZE, Dir,
+    KEEP_PAGES, KeyColumn, KeyValues, PREFETCH_PAGES, PageRequest, RelationRef, ResultSet, Seek,
+    TableColumn, TypeClass, ValueFilter, ValueOp, classify, dialect_for, key_order, key_sort,
+    key_values, pages_to_evict, pages_to_load, primary_key,
 };
 use saveslot_pg::{DriverRuntime, SessionHandle};
 
@@ -35,6 +37,38 @@ pub use editing::EditBuffer;
 struct Page {
     cells: Vec<Vec<GridCell>>,
     raw: Arc<ResultSet>,
+}
+
+/// `rs` (with columns `from`) with its columns in the order `to`; `None` when a column of `to` is
+/// not in `from`.
+fn reorder(rs: &ResultSet, from: &[String], to: &[String]) -> Option<ResultSet> {
+    let idx = to
+        .iter()
+        .map(|n| from.iter().position(|m| m == n))
+        .collect::<Option<Vec<usize>>>()?;
+    Some(ResultSet {
+        columns: idx
+            .iter()
+            .map(|i| rs.columns.get(*i).cloned())
+            .collect::<Option<_>>()?,
+        rows: rs
+            .rows
+            .iter()
+            .map(|r| {
+                idx.iter()
+                    .map(|i| r.get(*i).cloned())
+                    .collect::<Option<_>>()
+            })
+            .collect::<Option<_>>()?,
+        truncated: rs.truncated,
+        command_tag: rs.command_tag.clone(),
+    })
+}
+
+/// Find in grid (Phase 12i): the term and the loaded cells that match it, in row-major order.
+pub struct Find {
+    pub needle: Needle,
+    pub matches: Vec<(usize, usize)>,
 }
 
 /// What a finished fetch needs to file its rows.
@@ -88,6 +122,11 @@ pub struct PagedTableDelegate {
     pub meta: Vec<TableColumn>,
     shown: Vec<usize>,
     classes: Vec<TypeClass>,
+    /// Display formats of the shown columns (from `layout`).
+    formats: Vec<Option<ColumnFormat>>,
+    /// Column order, hidden and frozen columns and formats (Phase 12i, ADR-043).
+    pub layout: ColumnLayout,
+    pub find: Option<Find>,
     session: SessionHandle,
     runtime: Arc<DriverRuntime>,
     pub filter: Option<String>,
@@ -128,12 +167,16 @@ impl PagedTableDelegate {
         session: SessionHandle,
         runtime: Arc<DriverRuntime>,
         widths: BTreeMap<String, f32>,
+        layout: ColumnLayout,
     ) -> Self {
         let mut this = Self {
             table,
             meta,
             shown: Vec::new(),
             classes: Vec::new(),
+            formats: Vec::new(),
+            layout,
+            find: None,
             session,
             runtime,
             filter: None,
@@ -164,19 +207,187 @@ impl PagedTableDelegate {
         this
     }
 
-    fn recompute_shown(&mut self) {
-        self.shown = self
-            .meta
+    /// Columns the layout arranges (system-hidden ones only when shown), as positions in `meta`.
+    fn layout_candidates(&self) -> Vec<usize> {
+        self.meta
             .iter()
             .enumerate()
             .filter(|(_, c)| self.show_hidden || !c.hidden)
             .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn recompute_shown(&mut self) {
+        let candidates = self.layout_candidates();
+        let names: Vec<&str> = candidates
+            .iter()
+            .map(|i| self.meta[*i].name.as_str())
+            .collect();
+        self.shown = self
+            .layout
+            .arrange(&names)
+            .into_iter()
+            .map(|i| candidates[i])
             .collect();
         self.classes = self
             .shown
             .iter()
             .map(|i| classify(&self.meta[*i].type_name))
             .collect();
+        self.recompute_formats();
+    }
+
+    fn recompute_formats(&mut self) {
+        self.formats = self
+            .shown
+            .iter()
+            .map(|i| self.layout.format(&self.meta[*i].name).cloned())
+            .collect();
+    }
+
+    /// Change the layout. A different column set reloads the rows (`true`: the caller refreshes
+    /// the table); a new order or format re-arranges the loaded rows in place.
+    pub fn set_layout(&mut self, layout: ColumnLayout, cx: &mut Context<TableState<Self>>) {
+        let old = self.headers();
+        self.layout = layout;
+        self.recompute_shown();
+        let new = self.headers();
+        let mut same_set = old.clone();
+        same_set.sort();
+        let mut new_set = new.clone();
+        new_set.sort();
+        if old != new {
+            self.anchor = None;
+            self.focus = None;
+        }
+        self.rearrange_pages(&old);
+        if same_set != new_set {
+            self.refresh(cx);
+        }
+        self.refresh_find();
+        cx.notify();
+    }
+
+    /// The header tooltip: name and type, key and NOT NULL, and the column's comment.
+    fn header_tooltip(&self, col: usize) -> SharedString {
+        let Some(m) = self.column_meta(col) else {
+            return SharedString::default();
+        };
+        let mut lines = vec![format!("{} {}", m.name, m.type_name)];
+        let mut flags = Vec::new();
+        if m.pk_position.is_some() {
+            flags.push(t!("grid-header-primary-key"));
+        }
+        if m.not_null {
+            flags.push("NOT NULL".to_owned());
+        }
+        if !flags.is_empty() {
+            lines.push(flags.join(", "));
+        }
+        if let Some(c) = self.col_def(col).and_then(|d| d.comment.as_deref()) {
+            lines.push(c.to_owned());
+        }
+        lines.join("\n").into()
+    }
+
+    /// Put every loaded page's columns in the current order (they were in `old` order) and rebuild
+    /// the display cells (formats may have changed). A page without a newly shown column is
+    /// dropped until the reload brings it back: its rows must never be read with the wrong
+    /// columns (row keys are read by position).
+    fn rearrange_pages(&mut self, old: &[String]) {
+        let new = self.headers();
+        // A hidden identity column now rides along after the shown ones, as `make_request` asks.
+        let identity = self.extra_identity_columns();
+        let pages = std::mem::take(&mut self.pages);
+        for (n, page) in pages {
+            let from: Vec<String> = page.raw.columns.iter().map(|c| c.name.clone()).collect();
+            let mut to = new.clone();
+            for c in identity
+                .iter()
+                .chain(from.iter().filter(|n| !old.contains(n)))
+            {
+                if !to.contains(c) {
+                    to.push(c.clone());
+                }
+            }
+            let Some(raw) = reorder(&page.raw, &from, &to) else {
+                continue;
+            };
+            let cells = raw
+                .rows
+                .iter()
+                .map(|r| build_cells(r, &self.classes, &self.formats))
+                .collect();
+            self.pages.insert(
+                n,
+                Page {
+                    cells,
+                    raw: Arc::new(raw),
+                },
+            );
+        }
+    }
+
+    /// Every column the layout arranges, in display order, with whether the user hid it.
+    pub fn layout_columns(&self) -> Vec<(String, bool)> {
+        let names: Vec<String> = self
+            .layout_candidates()
+            .into_iter()
+            .map(|i| self.meta[i].name.clone())
+            .collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        self.layout
+            .ordered(&refs)
+            .into_iter()
+            .map(|i| (names[i].clone(), self.layout.hidden.contains(&names[i])))
+            .collect()
+    }
+
+    /// The display format of shown column `col`.
+    pub fn column_format(&self, col: usize) -> Option<&ColumnFormat> {
+        self.formats.get(col).and_then(Option::as_ref)
+    }
+
+    // ---- find ---------------------------------------------------------------------------------
+
+    /// Search the loaded rows for `term` (empty: stop searching).
+    pub fn set_find(&mut self, term: &str) {
+        self.find = Needle::new(term).map(|needle| Find {
+            needle,
+            matches: Vec::new(),
+        });
+        self.refresh_find();
+    }
+
+    /// Recompute the matches (rows arrived, values were edited, columns moved).
+    pub fn refresh_find(&mut self) {
+        let Some(needle) = self.find.as_ref().map(|f| f.needle.clone()) else {
+            return;
+        };
+        let n = self.n_new();
+        let mut rows: Vec<usize> = (0..n).collect();
+        for (p, page) in &self.pages {
+            rows.extend((0..page.cells.len()).map(|i| n + p * self.page_size + i));
+        }
+        let mut matches = Vec::new();
+        for r in rows {
+            for c in 0..self.shown.len() {
+                if let Some(v) = self.raw_value(r, c)
+                    && needle.matches(v.as_deref())
+                {
+                    matches.push((r, c));
+                }
+            }
+        }
+        if let Some(f) = self.find.as_mut() {
+            f.matches = matches;
+        }
+    }
+
+    fn is_match(&self, row: usize, col: usize) -> bool {
+        self.find
+            .as_ref()
+            .is_some_and(|f| f.matches.binary_search(&(row, col)).is_ok())
     }
 
     /// True once the server has said there are no rows (and no new row is being typed).
@@ -243,10 +454,6 @@ impl PagedTableDelegate {
             .iter()
             .map(|i| self.meta[*i].name.clone())
             .collect()
-    }
-
-    pub fn classes(&self) -> &[TypeClass] {
-        &self.classes
     }
 
     pub fn is_loading(&self) -> bool {
@@ -476,12 +683,28 @@ impl PagedTableDelegate {
                         );
                     }
                 }
+                // Columns moved while this page was on its way: put it in the current order.
+                let shown = self.headers();
+                let rs = if fetched.columns.starts_with(&shown) {
+                    rs
+                } else {
+                    let extra = fetched.columns.iter().filter(|n| !shown.contains(n));
+                    let to: Vec<String> = shown.iter().cloned().chain(extra.cloned()).collect();
+                    match reorder(&rs, &fetched.columns, &to) {
+                        Some(r) => Arc::new(r),
+                        None => {
+                            cx.notify();
+                            return;
+                        }
+                    }
+                };
                 let cells = rs
                     .rows
                     .iter()
-                    .map(|r| build_cells(r, &self.classes))
+                    .map(|r| build_cells(r, &self.classes, &self.formats))
                     .collect();
                 self.pages.insert(page, Page { cells, raw: rs });
+                self.refresh_find();
                 self.last_elapsed = Some(elapsed);
                 crate::perf::record("page_fetch", elapsed);
                 self.error = None;
@@ -571,10 +794,12 @@ impl PagedTableDelegate {
         if self.show_hidden == show {
             return;
         }
+        let old = self.headers();
         self.show_hidden = show;
         self.recompute_shown();
         self.anchor = None;
         self.focus = None;
+        self.rearrange_pages(&old);
         // Column set changed: reload with the new column list.
         self.refresh(cx);
     }
@@ -834,10 +1059,36 @@ impl TableDelegate for PagedTableDelegate {
             .sort(sort)
             .movable(true)
             .resizable(true);
+        // At least one column keeps scrolling.
+        if ix < self.layout.frozen.min(self.shown.len().saturating_sub(1)) {
+            c = c.fixed_left();
+        }
         if self.column_class(ix).right_aligned() {
             c = c.text_right();
         }
         c
+    }
+
+    fn move_column(
+        &mut self,
+        col_ix: usize,
+        to_ix: usize,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) {
+        let old = self.headers();
+        let names: Vec<String> = self
+            .layout_candidates()
+            .into_iter()
+            .map(|i| self.meta[i].name.clone())
+            .collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        self.layout.move_column(&names, col_ix, to_ix);
+        self.recompute_shown();
+        self.anchor = None;
+        self.focus = None;
+        self.rearrange_pages(&old);
+        self.refresh_find();
     }
 
     fn perform_sort(
@@ -911,15 +1162,24 @@ impl TableDelegate for PagedTableDelegate {
     ) -> impl IntoElement {
         let m = &self.meta[self.shown[col_ix]];
         let muted = cx.theme().muted_foreground;
-        let mut h = h_flex().gap_1().w_full().overflow_hidden();
+        let mut h = h_flex()
+            .id(SharedString::from(format!("th-{}", m.name)))
+            .gap_1()
+            .w_full()
+            .overflow_hidden();
         if m.pk_position.is_some() {
             h = h.child(Icon::new(IconName::KeyRound).size_3().text_color(muted));
         }
-        h.child(Label::new(m.name.clone())).child(
-            Label::new(m.type_name.clone())
-                .text_color(muted)
-                .text_size(px(10.)),
-        )
+        let tip = self.header_tooltip(col_ix);
+        h.child(Label::new(m.name.clone()))
+            .child(
+                Label::new(m.type_name.clone())
+                    .text_color(muted)
+                    .text_size(px(10.)),
+            )
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
     }
 
     fn render_td(
@@ -941,9 +1201,12 @@ impl TableDelegate for PagedTableDelegate {
             (None, Some(v)) => render_cell(&v.cell, &v.state, in_range, cx),
             (None, None) => render_placeholder(row_ix, cx),
         };
+        let mut outer = gpui_kit::div().size_full();
+        if self.is_match(row_ix, col_ix) {
+            outer = outer.border_1().border_color(cx.theme().warning);
+        }
         // Shift+click and drag extend the range; a plain click starts a new one.
-        gpui_kit::div()
-            .size_full()
+        outer
             .child(inner)
             .on_mouse_down(
                 MouseButton::Left,
@@ -1005,6 +1268,10 @@ impl TableDelegate for PagedTableDelegate {
             .menu("Copy as CSV", Box::new(CopyAsCsv))
             .menu("Copy as JSON", Box::new(CopyAsJson))
             .menu("Copy as SQL IN (…)", Box::new(CopyAsSqlIn))
+            .menu("Copy as Markdown", Box::new(CopyAsMarkdown))
+            .menu("Copy as SQL INSERT", Box::new(CopyAsSqlInsert))
+            .menu("Copy as SQL UPDATE", Box::new(CopyAsSqlUpdate))
+            .menu("Copy as SQL WHERE", Box::new(CopyAsSqlWhere))
             .menu("Inspect cell", Box::new(InspectCell))
             .separator()
             .menu("Filter: equal to this value", Box::new(FilterEqual))
@@ -1050,6 +1317,17 @@ impl TableDelegate for PagedTableDelegate {
                 .menu("Insert row", Box::new(InsertRow))
                 .menu("Clone row", Box::new(CloneRow));
         }
+        m = m
+            .separator()
+            .menu("Format column…", Box::new(FormatColumn))
+            .menu("Hide column", Box::new(HideColumn))
+            .menu("Freeze columns up to here", Box::new(FreezeColumns));
+        if self.layout.frozen > 0 {
+            m = m.menu("Unfreeze columns", Box::new(UnfreezeColumns));
+        }
+        m = m
+            .menu("Columns…", Box::new(ChooseColumns))
+            .menu("Find…", Box::new(FindInGrid));
         if self.has_hidden_columns() {
             m = m.menu(
                 if self.show_hidden {

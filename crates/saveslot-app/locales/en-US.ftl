@@ -378,3 +378,55 @@ auto-submit-prod-title = Turn on auto-submit for production?
 auto-submit-prod-body = This connection is tagged production. With auto-submit on, each row change is applied as soon as you finish it, without the review step.
 auto-submit-prod-ok = Turn on
 auto-submit-not-applied = Not applied. Edit the row again to retry, or review and apply.
+grid-header-primary-key = primary key
+
+## Columns, formats, Copy as and find (Phase 12i)
+columns-title = Columns
+columns-frozen = { $count ->
+    [0] No columns frozen
+    [one] First column frozen
+   *[other] First { $count } columns frozen
+}
+columns-reset = Reset layout
+columns-not-saved = The column layout could not be saved: { $reason }
+format-title = Format { $column }
+format-none-for-type = This column's type has no display formats. Formats apply to numbers, dates and times, binary values and booleans.
+format-grouping = Thousands separators
+format-decimals = Decimals
+format-decimals-as-is = As stored
+format-pattern = Pattern
+format-pattern-help = strftime fields, for example %d.%m.%Y %H:%M or %e %b %Y. Leave empty for the server's format.
+format-zone = Time zone
+format-zone-session = Session (as sent by the server)
+format-zone-local = This computer
+format-zone-utc = UTC
+format-binary = Show as
+format-binary-hex = Hex
+format-binary-base64 = Base64
+format-binary-text = Text (UTF-8)
+format-bool = Show as
+format-bool-text = true / false
+format-bool-check-box = Check box
+format-bad-decimals = Decimals must be a whole number from 0 to 20.
+format-bad-pattern = The pattern has a field chrono does not know (see the strftime fields).
+format-reset = Reset
+format-cancel = Cancel
+format-apply = Apply
+copy-title = Copy
+copy-loading = The table is still loading.
+copy-select-first = Select a cell first.
+copy-row-not-loaded = Row { $row } is not loaded yet; scroll to it first.
+copy-not-available = Not available: { $reason }.
+find-title = Find in the loaded rows
+find-placeholder = Find in loaded rows
+find-no-matches = No matches in the loaded rows
+find-count = { $count ->
+    [one] 1 match
+   *[other] { $count } matches
+} in the loaded rows
+find-position = { $current } of { $count }
+find-previous = Previous match (Shift+F3)
+find-next = Next match (F3)
+find-close = Close (Esc)
+find-server-side = Search server-side
+find-server-side-tooltip = Filter the whole table to rows where a shown column contains the text
