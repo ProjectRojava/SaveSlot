@@ -25,7 +25,7 @@ Everything that touches the database must pass on **both** PostgreSQL and Cockro
 - Comments explain *why* (constraints, server quirks, invariants), not what. Module docs (`//!`) state purpose and boundaries.
 - Don't mark a phase doc complete, commit or push unless asked. When asked to commit, end the message with the attribution line required by the session.
 - Every non-obvious decision (protocol, SQL strategy, safety trade-off) gets an ADR; every user-visible feature gets a page in `docs/user/`.
-- Every change to the codebase that users or contributors would notice (feature, fix, behaviour change, new crate or dependency rule) gets a line under `## [Unreleased]` in `CHANGELOG.md` in the same change, in Keep a Changelog form (`Added`, `Changed`, `Fixed`, `Removed`), written for users in plain language. Pure refactors and test-only changes need none.
+- **Every change updates `CHANGELOG.md`, no exceptions**: features, fixes, behaviour changes, new dependencies, refactors, tests, docs, ADRs, spikes and phase work alike. Add or extend a line under `## [Unreleased]` in the same change (same commit), in Keep a Changelog form (`Added`, `Changed`, `Fixed`, `Removed`). Write user-visible items for users in plain language; put internal work (refactors, tests, dependencies, docs, ADRs) under a `### Internal` heading so users can skip it. Check the changelog is in the diff before saying a change is done or committing it.
 
 ## 2. Rust standards
 

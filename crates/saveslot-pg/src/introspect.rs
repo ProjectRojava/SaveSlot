@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use saveslot_core::{
-    CoreError, DatabaseInfo, EngineKind, PageRequest, RelationInfo, RelationKind, ResultSet,
-    SchemaInfo, TableColumn, build_count_query, build_page_query, dialect_for, is_system_database,
-    is_system_schema,
+    CoreError, DatabaseInfo, EngineKind, KeyColumn, PageQuery, PageRequest, RelationInfo,
+    RelationKind, ResultSet, SchemaInfo, Seek, TableColumn, build_count_query, build_keyset_query,
+    build_page_query, dialect_for, is_system_database, is_system_schema,
 };
 
 use crate::catalog::{Catalog, QueryId};
@@ -152,10 +152,37 @@ impl SessionHandle {
         meta: &[TableColumn],
     ) -> Result<(Arc<ResultSet>, Duration), CoreError> {
         let q = build_page_query(dialect_for(self.info().engine), req)?;
+        self.run_page(req, meta, q, false).await
+    }
+
+    /// Fetch one page by key (ADR-035). Rows come back in display order: a backward or end seek is
+    /// run in reverse and turned around here.
+    pub async fn fetch_keyset_page(
+        &self,
+        req: &PageRequest,
+        keys: &[KeyColumn],
+        seek: &Seek,
+        meta: &[TableColumn],
+    ) -> Result<(Arc<ResultSet>, Duration), CoreError> {
+        let q = build_keyset_query(dialect_for(self.info().engine), req, keys, seek)?;
+        self.run_page(req, meta, q, seek.is_reversed()).await
+    }
+
+    async fn run_page(
+        &self,
+        req: &PageRequest,
+        meta: &[TableColumn],
+        q: PageQuery,
+        reverse: bool,
+    ) -> Result<(Arc<ResultSet>, Duration), CoreError> {
         let started = Instant::now();
         let rs = self.query_params(&q.sql, q.params).await?;
+        let mut rows = rs.rows.clone();
+        if reverse {
+            rows.reverse();
+        }
         let mut out = ResultSet {
-            rows: rs.rows.clone(),
+            rows,
             ..Default::default()
         };
         out.columns = req

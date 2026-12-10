@@ -123,6 +123,79 @@ fn opening_a_big_table_shows_the_first_page_and_an_estimate(cx: &mut TestAppCont
     }
 }
 
+/// Scroll to `row` and wait until it shows `big`'s id for that row (ids are 1..=1,000,000 in order).
+fn scroll_and_check(cx: &mut TestAppContext, c: &Connected, table: &Table, row: usize) {
+    scroll_to(cx, c, table, row);
+    wait_for(cx, "row after scrolling", |cx| {
+        frame(cx, c);
+        val(cx, table, row, 0).is_some()
+    });
+    assert_eq!(val(cx, table, row, 0), Some(Some((row + 1).to_string())));
+}
+
+#[gpui_kit::test]
+fn scrolling_seeks_by_key_and_a_far_jump_uses_offset_once_and_is_marked_approximate(
+    cx: &mut TestAppContext,
+) {
+    for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
+        let Some(c) = connect_workspace(cx, var) else {
+            continue;
+        };
+        let (_data, table) = open_table(cx, &c, "big");
+        let offsets = |cx: &mut TestAppContext| {
+            table.read_with(cx, |t, _| t.delegate().offset_fetches_for_test())
+        };
+        let approx = |cx: &mut TestAppContext| {
+            table.read_with(cx, |t, _| t.delegate().status().approximate_position)
+        };
+        for row in (500..5_000).step_by(500) {
+            scroll_and_check(cx, &c, &table, row);
+        }
+        assert_eq!(
+            offsets(cx),
+            0,
+            "{var}: adjacent pages seek from the previous page's key"
+        );
+        assert!(
+            !approx(cx),
+            "{var}: positions reached from the top are exact"
+        );
+
+        // A far jump lands with one OFFSET read; its prefetched neighbours seek from it...
+        scroll_and_check(cx, &c, &table, 500_000);
+        let landed = offsets(cx);
+        assert_eq!(landed, 1, "{var}: OFFSET reads for one jump");
+        assert!(
+            approx(cx),
+            "{var}: a far jump marks the position as approximate"
+        );
+        // ...then paging on from there, forwards and backwards, seeks by key again.
+        for row in [500_500, 501_000, 501_500, 499_000, 498_500, 498_000] {
+            scroll_and_check(cx, &c, &table, row);
+        }
+        assert_eq!(
+            offsets(cx),
+            landed,
+            "{var}: paging around the landing used keys"
+        );
+        assert!(
+            approx(cx),
+            "{var}: pages reached by key from the landing stay approximate"
+        );
+
+        // With an exact count, the last page is read by the reversed query, not OFFSET.
+        table.update(cx, |t, _| t.delegate_mut().set_exact_count(Some(1_000_000)));
+        scroll_and_check(cx, &c, &table, 999_999);
+        assert_eq!(offsets(cx), landed, "{var}: the end was read by key");
+        assert!(!approx(cx), "{var}: the end of an exact count is exact");
+        scroll_and_check(cx, &c, &table, 2_000);
+        assert!(
+            !approx(cx),
+            "{var}: back near the top, positions are exact again"
+        );
+    }
+}
+
 #[gpui_kit::test]
 fn scrolling_loads_the_needed_pages_and_evicts_far_ones(cx: &mut TestAppContext) {
     let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {

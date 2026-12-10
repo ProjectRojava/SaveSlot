@@ -501,6 +501,12 @@ impl PagedTableDelegate {
         self.pages.clear();
     }
 
+    /// Pages after the first that were fetched by OFFSET rather than by key (ADR-035).
+    #[cfg(test)]
+    pub fn offset_fetches_for_test(&self) -> usize {
+        self.offset_fetches
+    }
+
     pub fn editing_input(&self) -> Option<Entity<InputState>> {
         self.edit.editing.as_ref().map(|e| e.input.clone())
     }

@@ -962,7 +962,20 @@ impl Render for DataTab {
                     .child(status.rows_label.clone()),
             );
         if let Some(s) = showing {
-            status_bar = status_bar.child(t!("data-showing", range = s));
+            status_bar = status_bar.child(if status.approximate_position {
+                div()
+                    .id("showing-approx")
+                    .child(t!("data-showing-approx", range = s))
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(t!("data-showing-approx-tip"))
+                            .build(window, cx)
+                    })
+                    .into_any_element()
+            } else {
+                div()
+                    .child(t!("data-showing", range = s))
+                    .into_any_element()
+            });
         }
         if let Some(e) = status.elapsed {
             status_bar = status_bar.child(

@@ -59,10 +59,29 @@ fn q(s: &str) -> Result<String, CoreError> {
 }
 
 fn where_clause(filter: &Option<String>) -> String {
+    filter_condition(filter).map_or_else(String::new, |c| format!("\nWHERE {c}"))
+}
+
+/// The user's filter as one parenthesised condition, if there is one.
+pub(crate) fn filter_condition(filter: &Option<String>) -> Option<String> {
     match filter.as_deref().map(str::trim) {
-        Some(f) if !f.is_empty() => format!("\nWHERE ({f})"),
-        _ => String::new(),
+        Some(f) if !f.is_empty() => Some(format!("({f})")),
+        _ => None,
     }
+}
+
+/// `"a"::text AS "a", …`: every column as the text the driver returns (design §7.2).
+pub(crate) fn select_list(d: &dyn Dialect, columns: &[String]) -> Result<String, CoreError> {
+    if columns.is_empty() {
+        return Err(CoreError::Invalid(
+            "a page needs at least one column".into(),
+        ));
+    }
+    let select: Result<Vec<String>, _> = columns
+        .iter()
+        .map(|c| q(c).map(|qc| format!("{} AS {qc}", d.text_expr(&qc))))
+        .collect();
+    Ok(select?.join(", "))
 }
 
 /// `\nORDER BY "_t"."a" ASC, …` (empty for no order). Columns are qualified with the table alias: a
@@ -113,16 +132,7 @@ pub fn build_export_query(
 /// Build the page query. Every column is turned into text so any type can be displayed (design §7.2);
 /// `LIMIT`/`OFFSET` are bound parameters.
 pub fn build_page_query(d: &dyn Dialect, req: &PageRequest) -> Result<PageQuery, CoreError> {
-    if req.columns.is_empty() {
-        return Err(CoreError::Invalid(
-            "a page needs at least one column".into(),
-        ));
-    }
-    let select: Result<Vec<String>, _> = req
-        .columns
-        .iter()
-        .map(|c| q(c).map(|qc| format!("{} AS {qc}", d.text_expr(&qc))))
-        .collect();
+    let select = select_list(d, &req.columns)?;
     let order: Vec<(String, Dir)> = if req.order.is_empty() {
         req.default_order
             .iter()
@@ -134,7 +144,7 @@ pub fn build_page_query(d: &dyn Dialect, req: &PageRequest) -> Result<PageQuery,
     let order_sql = order_by_sql(&order)?;
     let sql = format!(
         "SELECT {}\nFROM {}.{} AS \"_t\"{}{}\nLIMIT {} OFFSET {}",
-        select?.join(", "),
+        select,
         q(&req.table.schema)?,
         q(&req.table.name)?,
         where_clause(&req.filter),

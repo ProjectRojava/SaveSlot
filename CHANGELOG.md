@@ -4,6 +4,16 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Changed
+- **Fast deep scrolling:** tables with a key are now paged by key instead of by position, so a page a million rows down loads as fast as the first, in both directions and with any sort, and rows changed while you scroll are never skipped or shown twice. A far scrollbar jump reads one page by position and continues by key; the status bar then says "showing about …", since row numbers there can shift as rows change above. See `docs/user/data-viewer.md`.
+
+### Internal
+- Phase 12 ("Grid Pro") is split into subphases 12a–12m (`docs/phases/v0.5/`).
+- Spikes S15 (charts) and S16 (maps and geometry parsing) are recorded in `docs/decisions/spikes.md`, with their harnesses in `spikes/chart` and `spikes/geo`. New decisions: ADR-034 (exact decimal values), ADR-035 (keyset paging) and ADR-036 (charts and maps).
+- Typed values behind the grid's text cells (`saveslot-core::value`): parsers for every PostgreSQL, CockroachDB and SQLite type the grid shows. Not used by the interface yet. A conformance test round-trips 10,000 random server values per type, and a measurement test checks parse speed. New dependencies: `chrono` and `rust_decimal` in `saveslot-core`.
+- `CLAUDE.md`: every change now adds a changelog line.
+- Keyset paging (Phase 12c, ADR-035): `saveslot-core::keyset` query builder, `Dialect::nulls_first_when_ascending`, `SessionHandle::fetch_keyset_page`, page boundaries in the paged grid. Conformance tests walk tables by key on all three engines (including under concurrent inserts) and check the plans use an index; an ignored benchmark measures deep pages.
+
 ## [0.4.0] - 2026-12-10
 
 Phase 11 ("SQL language engine I"): a SQL editor that understands your queries, safety checks before risky statements, and a refreshed look.

@@ -18,9 +18,9 @@ use gpui_kit::{
     ParentElement as _, Pixels, SharedString, Styled as _, Task, Window, px,
 };
 use saveslot_core::{
-    CellRange, CopyValue, CoreError, DEFAULT_PAGE_SIZE, Dir, KEEP_PAGES, PREFETCH_PAGES,
-    PageRequest, RelationRef, ResultSet, TableColumn, TypeClass, classify, pages_to_evict,
-    pages_to_load, primary_key,
+    CellRange, CopyValue, CoreError, DEFAULT_PAGE_SIZE, Dir, KEEP_PAGES, KeyColumn, KeyValues,
+    PREFETCH_PAGES, PageRequest, RelationRef, ResultSet, Seek, TableColumn, TypeClass, classify,
+    dialect_for, key_order, key_sort, key_values, pages_to_evict, pages_to_load, primary_key,
 };
 use saveslot_pg::{DriverRuntime, SessionHandle};
 
@@ -34,6 +34,32 @@ pub use editing::EditBuffer;
 struct Page {
     cells: Vec<Vec<GridCell>>,
     raw: Arc<ResultSet>,
+}
+
+/// What a finished fetch needs to file its rows.
+struct Fetched {
+    page: usize,
+    columns: Vec<String>,
+    keys: Option<Vec<KeyColumn>>,
+    reversed: bool,
+    approximate: bool,
+}
+
+/// The first and last row keys of a fetched page (ADR-035). Kept after the page is evicted (they
+/// are small), so scrolling back seeks from them instead of using OFFSET.
+struct PageBounds {
+    first: KeyValues,
+    last: KeyValues,
+    /// The page's row numbers come from a far-jump OFFSET read (directly or by key from one): rows
+    /// added or removed between it and the top since then shift them (ADR-035 §6).
+    approximate: bool,
+}
+
+/// A page request and the keyset order it pages by (`None`: the relation has no row identity, or
+/// the sort cannot be keyed, so pages use OFFSET).
+struct Planned {
+    req: PageRequest,
+    keys: Option<Vec<KeyColumn>>,
 }
 
 /// A request waiting for its first page: the old results stay on screen until it succeeds.
@@ -51,6 +77,8 @@ pub struct StatusInfo {
     pub elapsed: Option<Duration>,
     pub busy: bool,
     pub exact: Option<i64>,
+    /// The rows on screen were reached by a far jump, so their row numbers are approximate.
+    pub approximate_position: bool,
 }
 
 pub struct PagedTableDelegate {
@@ -65,6 +93,7 @@ pub struct PagedTableDelegate {
     pub show_hidden: bool,
     pub page_size: usize,
     pages: BTreeMap<usize, Page>,
+    bounds: BTreeMap<usize, PageBounds>,
     loading: HashMap<usize, Task<()>>,
     generation: u64,
     staged: Option<Staged>,
@@ -80,6 +109,9 @@ pub struct PagedTableDelegate {
     widths: BTreeMap<String, f32>,
     /// Page requests issued (for tests and the status line).
     pub requests_issued: usize,
+    /// Pages fetched by OFFSET after the first (for tests: keyset paging should make these rare).
+    #[cfg(test)]
+    offset_fetches: usize,
     /// Pending edits (design §10).
     pub edit: EditBuffer,
 }
@@ -105,6 +137,7 @@ impl PagedTableDelegate {
             show_hidden: false,
             page_size: DEFAULT_PAGE_SIZE,
             pages: BTreeMap::new(),
+            bounds: BTreeMap::new(),
             loading: HashMap::new(),
             generation: 0,
             staged: None,
@@ -118,6 +151,8 @@ impl PagedTableDelegate {
             focus: None,
             widths,
             requests_issued: 0,
+            #[cfg(test)]
+            offset_fetches: 0,
             edit: EditBuffer::default(),
         };
         this.recompute_shown();
@@ -194,16 +229,22 @@ impl PagedTableDelegate {
         filter: &Option<String>,
         order: &[(String, Dir)],
         page: usize,
-    ) -> PageRequest {
-        PageRequest {
+    ) -> Planned {
+        let keys = key_order(dialect_for(self.session.info().engine), order, &self.meta);
+        // Hidden identity columns (CockroachDB `rowid`) ride along so rows can be keyed for editing;
+        // key columns that are not shown ride along after them so page boundaries can be read.
+        let mut columns = self.headers();
+        columns.extend(self.extra_identity_columns());
+        for k in keys.iter().flatten() {
+            if !columns.contains(&k.name) {
+                columns.push(k.name.clone());
+            }
+        }
+        let req = PageRequest {
             table: self.table.clone(),
-            // Hidden identity columns (CockroachDB `rowid`) ride along so rows can be keyed for editing.
-            columns: {
-                let mut c = self.headers();
-                c.extend(self.extra_identity_columns());
-                c
-            },
-            order: order.to_vec(),
+            columns,
+            // With a key, OFFSET pages use the same total order as keyset pages, so the two agree.
+            order: keys.as_deref().map_or_else(|| order.to_vec(), key_sort),
             default_order: primary_key(&self.meta)
                 .iter()
                 .map(|c| c.name.clone())
@@ -211,22 +252,74 @@ impl PagedTableDelegate {
             filter: filter.clone(),
             limit: self.page_size as u32,
             offset: (page * self.page_size) as u64,
+        };
+        Planned { req, keys }
+    }
+
+    /// How to fetch `page` (ADR-035): after the previous page's last key, before the next page's
+    /// first key, the reversed query for a last page whose size is known, or OFFSET (page 0 and far
+    /// jumps) when no neighbouring boundary is known.
+    fn seek_for(&self, page: usize) -> Option<Seek> {
+        if page == 0 {
+            return None;
         }
+        if let Some(b) = self.bounds.get(&(page - 1)) {
+            return Some(Seek::After(b.last.clone()));
+        }
+        if let Some(b) = self.bounds.get(&(page + 1)) {
+            return Some(Seek::Before(b.first.clone()));
+        }
+        let end = self.end_row?;
+        (end > page * self.page_size && (end - 1) / self.page_size == page).then_some(Seek::End)
+    }
+
+    fn approximate(&self, page: usize) -> bool {
+        self.bounds.get(&page).is_some_and(|b| b.approximate)
     }
 
     fn spawn_fetch(
         &mut self,
         page: usize,
-        req: PageRequest,
+        planned: Planned,
+        seek: Option<Seek>,
         generation: u64,
         cx: &mut Context<TableState<Self>>,
     ) -> Task<()> {
         self.requests_issued += 1;
+        #[cfg(test)]
+        if seek.is_none() && page > 0 {
+            self.offset_fetches += 1;
+        }
         let (session, meta) = (self.session.clone(), self.meta.clone());
+        let Planned { mut req, keys } = planned;
+        // Page 0 and the end are anchored; a seek inherits its neighbour's anchoring; any other
+        // OFFSET read is a far-jump landing.
+        let approximate = match &seek {
+            None => page > 0,
+            Some(Seek::End) => false,
+            Some(Seek::After(_)) => self.approximate(page - 1),
+            Some(Seek::Before(_)) => self.approximate(page + 1),
+        };
+        if seek == Some(Seek::End)
+            && let Some(end) = self.end_row
+        {
+            // The last page holds what is left after the full pages before it.
+            req.limit = (end - page * self.page_size) as u32;
+        }
         cx.spawn(async move |this, cx| {
-            let res = session.fetch_page(&req, &meta).await;
+            let res = match (&keys, &seek) {
+                (Some(k), Some(s)) => session.fetch_keyset_page(&req, k, s, &meta).await,
+                _ => session.fetch_page(&req, &meta).await,
+            };
+            let fetched = Fetched {
+                page,
+                columns: req.columns,
+                keys,
+                reversed: seek.as_ref().is_some_and(Seek::is_reversed),
+                approximate,
+            };
             this.update(cx, |t, cx| {
-                t.delegate_mut().on_page(generation, page, res, cx)
+                t.delegate_mut().on_page(generation, fetched, res, cx)
             })
             .ok();
         })
@@ -239,8 +332,23 @@ impl PagedTableDelegate {
         {
             return;
         }
-        let req = self.make_request(&self.filter.clone(), &self.order.clone(), page);
-        let task = self.spawn_fetch(page, req, self.generation, cx);
+        let planned = self.make_request(&self.filter.clone(), &self.order.clone(), page);
+        let seek = planned.keys.as_ref().and_then(|_| self.seek_for(page));
+        // Without a boundary, only a page on screen lands by OFFSET. A prefetch page, or one whose
+        // neighbour is still in flight, waits for that neighbour's boundary (`on_page` calls
+        // `ensure_pages` again), so a far jump costs one OFFSET read.
+        let on_screen = page * self.page_size < self.visible.end.max(1)
+            && (page + 1) * self.page_size > self.visible.start;
+        if planned.keys.is_some()
+            && seek.is_none()
+            && page > 0
+            && (!on_screen
+                || self.loading.contains_key(&(page - 1))
+                || self.loading.contains_key(&(page + 1)))
+        {
+            return;
+        }
+        let task = self.spawn_fetch(page, planned, seek, self.generation, cx);
         self.loading.insert(page, task);
         cx.notify();
     }
@@ -273,10 +381,11 @@ impl PagedTableDelegate {
     fn on_page(
         &mut self,
         generation: u64,
-        page: usize,
+        fetched: Fetched,
         res: Result<(Arc<ResultSet>, Duration), CoreError>,
         cx: &mut Context<TableState<Self>>,
     ) {
+        let page = fetched.page;
         // A response for a request that was superseded (sort/filter change, cancel) is ignored.
         let staged_match = self
             .staged
@@ -296,6 +405,7 @@ impl PagedTableDelegate {
                     self.filter = st.filter;
                     self.order = st.order;
                     self.pages.clear();
+                    self.bounds.clear();
                     self.loading.clear();
                     self.end_row = None;
                     self.exact_count = None;
@@ -307,8 +417,25 @@ impl PagedTableDelegate {
                     self.loading.remove(&page);
                 }
                 let len = rs.rows.len();
-                if len < self.page_size {
+                // A short page read forwards is the end; a backward read is sized to fit, or short
+                // because rows went away, and says nothing about the end.
+                if len < self.page_size && !fetched.reversed {
                     self.end_row = Some(page * self.page_size + len);
+                }
+                if let Some(keys) = &fetched.keys {
+                    let key = |row: Option<&Vec<saveslot_core::Cell>>| {
+                        row.and_then(|r| key_values(keys, &fetched.columns, r))
+                    };
+                    if let (Some(first), Some(last)) = (key(rs.rows.first()), key(rs.rows.last())) {
+                        self.bounds.insert(
+                            page,
+                            PageBounds {
+                                first,
+                                last,
+                                approximate: fetched.approximate,
+                            },
+                        );
+                    }
                 }
                 let cells = rs
                     .rows
@@ -347,13 +474,13 @@ impl PagedTableDelegate {
         // Everything in flight belongs to the old request: drop it.
         self.loading.clear();
         self.error = None;
-        let req = self.make_request(&filter, &order, 0);
+        let planned = self.make_request(&filter, &order, 0);
         self.staged = Some(Staged {
             generation,
             filter,
             order,
         });
-        let task = self.spawn_fetch(0, req, generation, cx);
+        let task = self.spawn_fetch(0, planned, None, generation, cx);
         self.loading.insert(0, task);
         cx.notify();
     }
@@ -447,6 +574,8 @@ impl PagedTableDelegate {
             elapsed: self.last_elapsed,
             busy: self.is_loading(),
             exact: self.exact_count,
+            approximate_position: !self.visible.is_empty()
+                && self.approximate(self.visible.start / self.page_size),
         }
     }
 
