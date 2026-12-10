@@ -22,8 +22,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Div, Entity, EventEmitter, HighlightStyle, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
-    Window, div, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window,
+    div, px,
 };
 use saveslot_core::{
     Capabilities, ConnectionProfile, EngineKind, EnvTag, Secret, SqliteOpenMode, TlsMode, UrlPart,
@@ -184,6 +184,50 @@ impl ConnectionForm {
     ) -> Self {
         let is_new = profile.is_none();
         let base = profile.unwrap_or_else(|| ConnectionProfile::new(""));
+        Self::build_form(
+            base,
+            is_new,
+            None,
+            keychain_persistent,
+            recent_files,
+            window,
+            cx,
+        )
+    }
+
+    /// A new connection prefilled from `source` (and its saved password): a fresh id and the name
+    /// "<name> (copy)", everything else as it was.
+    pub fn new_copy(
+        source: ConnectionProfile,
+        password: Option<Secret>,
+        keychain_persistent: bool,
+        recent_files: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut base = source;
+        base.id = uuid::Uuid::new_v4();
+        base.name = format!("{} (copy)", base.name);
+        Self::build_form(
+            base,
+            true,
+            password,
+            keychain_persistent,
+            recent_files,
+            window,
+            cx,
+        )
+    }
+
+    fn build_form(
+        base: ConnectionProfile,
+        is_new: bool,
+        password_value: Option<Secret>,
+        keychain_persistent: bool,
+        recent_files: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let open_mode =
             cx.new(|cx| SelectState::new(OPEN_MODES.to_vec(), Some(IndexPath::new(0)), window, cx));
         let password = cx.new(|cx| {
@@ -283,7 +327,11 @@ impl ConnectionForm {
             pasted: None,
             _subs: Vec::new(),
         };
-        this.set_values(&FormValues::from_profile(&base), window, cx);
+        let mut values = FormValues::from_profile(&base);
+        if let Some(pw) = password_value {
+            values.password = pw.expose().to_owned();
+        }
+        this.set_values(&values, window, cx);
         // What the fields read back, not what was put in, so nothing counts as changed at first.
         this.initial = this.values(cx);
         // Pasting into the URL box fills the form at once; typing waits for Enter, so a half-typed
@@ -767,65 +815,68 @@ impl ConnectionForm {
         )
     }
 
-    /// One of the two "what are you connecting to" cards at the top.
-    fn type_card(
-        &self,
-        id: &'static str,
-        engine: EngineKind,
-        icon: IconName,
-        title: String,
-        caption: String,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    /// The "what are you connecting to" switch at the top: two segments in one bordered pill, so
+    /// it takes one short row. The captions are tooltips.
+    fn type_switch(&self, cx: &mut Context<Self>) -> Div {
         let t = cx.theme();
-        let selected = self.engine.is_networked() == engine.is_networked();
-        let (primary, border, hover, muted) = (t.primary, t.border, t.list_hover, t.muted);
-        h_flex()
-            .id(id)
-            .flex_1()
-            .min_w_0()
-            .gap(ui::space::MD)
-            .p(ui::space::MD)
-            .rounded(ui::RADIUS)
-            .border_1()
-            .cursor_pointer()
-            .map(|el| {
-                if selected {
-                    el.border_color(primary).bg(primary.opacity(0.08))
-                } else {
-                    el.border_color(border).hover(move |s| s.bg(hover))
-                }
-            })
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .size(px(32.))
-                    .rounded(ui::RADIUS)
-                    .bg(muted)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(if selected {
-                        primary
+        let (primary, border, hover, muted_fg) =
+            (t.primary, t.border, t.list_hover, t.muted_foreground);
+        let networked = self.engine.is_networked();
+        let segment = |id: &'static str,
+                       engine: EngineKind,
+                       icon: IconName,
+                       title: String,
+                       caption: String,
+                       cx: &mut Context<Self>| {
+            let selected = networked == engine.is_networked();
+            h_flex()
+                .id(id)
+                .h(px(28.))
+                .px(ui::space::MD)
+                .gap(ui::space::XS)
+                .rounded(ui::RADIUS)
+                .cursor_pointer()
+                .text_size(ui::text::MD)
+                .map(|el| {
+                    if selected {
+                        el.bg(primary.opacity(0.14))
+                            .text_color(primary)
+                            .font_semibold()
                     } else {
-                        t.muted_foreground
-                    })
-                    .child(Icon::new(icon).size_4()),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().font_semibold().child(title))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(ui::text::SM)
-                            .text_color(t.muted_foreground)
-                            .child(caption),
-                    ),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.set_engine(engine, cx)))
+                        el.text_color(muted_fg).hover(move |s| s.bg(hover))
+                    }
+                })
+                .child(Icon::new(icon).size_3p5())
+                .child(title)
+                .tooltip(move |window, cx| Tooltip::new(caption.clone()).build(window, cx))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_engine(engine, cx)))
+        };
+        let server = segment(
+            "type-server",
+            EngineKind::Postgres,
+            IconName::Database,
+            t!("connections-form-type-server"),
+            t!("connections-form-type-server-caption"),
+            cx,
+        );
+        let file = segment(
+            "type-file",
+            EngineKind::Sqlite,
+            IconName::FileBox,
+            t!("connections-form-type-file"),
+            t!("connections-form-type-file-caption"),
+            cx,
+        );
+        h_flex().child(
+            h_flex()
+                .gap(px(2.))
+                .p(px(2.))
+                .rounded(ui::RADIUS)
+                .border_1()
+                .border_color(border)
+                .child(server)
+                .child(file),
+        )
     }
 
     fn tints(&self, cx: &gpui_kit::App) -> Tints {
@@ -1505,24 +1556,7 @@ impl Render for ConnectionForm {
             FormTab::Proxy => self.proxy_tab(cx).into_any_element(),
             FormTab::Session => self.session_tab(cx).into_any_element(),
         };
-        let types = row()
-            .gap(ui::space::MD)
-            .child(self.type_card(
-                "type-server",
-                EngineKind::Postgres,
-                IconName::Database,
-                t!("connections-form-type-server"),
-                t!("connections-form-type-server-caption"),
-                cx,
-            ))
-            .child(self.type_card(
-                "type-file",
-                EngineKind::Sqlite,
-                IconName::FileBox,
-                t!("connections-form-type-file"),
-                t!("connections-form-type-file-caption"),
-                cx,
-            ));
+        let types = self.type_switch(cx);
         let url = networked.then(|| match self.pasted_url(cx) {
             Some(pasted) => pasted,
             None => v_flex()

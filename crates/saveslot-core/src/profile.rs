@@ -460,6 +460,27 @@ impl ConnectionProfile {
         )
     }
 
+    /// Whether `self` and `other` open the same thing: the same file for SQLite, otherwise the same
+    /// user on the same database, host and port, reached the same way. Name, folder, colour and
+    /// session options do not count: they change how a connection looks or behaves, not what it
+    /// reaches, so two entries differing only in those are duplicates.
+    pub fn same_target(&self, other: &Self) -> bool {
+        if self.engine.is_networked() != other.engine.is_networked() {
+            return false;
+        }
+        if !self.engine.is_networked() {
+            return match (&self.sqlite, &other.sqlite) {
+                (Some(a), Some(b)) => a.path == b.path,
+                _ => false,
+            };
+        }
+        self.host.trim().eq_ignore_ascii_case(other.host.trim())
+            && self.port == other.port
+            && self.database == other.database
+            && self.user == other.user
+            && self.transport == other.transport
+    }
+
     pub fn is_local(&self) -> bool {
         matches!(self.host.as_str(), "localhost" | "127.0.0.1" | "::1")
     }
@@ -684,6 +705,47 @@ impl ConnectionProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profiles_are_the_same_target_when_they_reach_the_same_database_as_the_same_user() {
+        let base = ConnectionProfile::new("a");
+        let mut other = ConnectionProfile::new("b");
+        other.color = EnvTag::Prod;
+        other.read_only = true;
+        other.folder = Some("Prod".into());
+        other.host = " LocalHost ".into();
+        assert!(
+            base.same_target(&other),
+            "name, colour, folder and host case do not count"
+        );
+        for change in [
+            |p: &mut ConnectionProfile| p.port = 26258,
+            |p: &mut ConnectionProfile| p.database = "other".into(),
+            |p: &mut ConnectionProfile| p.user = "other".into(),
+            |p: &mut ConnectionProfile| p.host = "db.internal".into(),
+            |p: &mut ConnectionProfile| {
+                p.transport = Transport::Socks5 {
+                    host: "proxy".into(),
+                    port: 1080,
+                    user: None,
+                }
+            },
+        ] {
+            let mut p = base.clone();
+            change(&mut p);
+            assert!(!base.same_target(&p));
+        }
+    }
+
+    #[test]
+    fn sqlite_profiles_are_the_same_target_when_they_open_the_same_file() {
+        let a = ConnectionProfile::sqlite("a", SqliteSettings::new("/data/app.db"));
+        let b = ConnectionProfile::sqlite("b", SqliteSettings::new("/data/app.db"));
+        let c = ConnectionProfile::sqlite("c", SqliteSettings::new("/data/other.db"));
+        assert!(a.same_target(&b));
+        assert!(!a.same_target(&c));
+        assert!(!a.same_target(&ConnectionProfile::new("server")));
+    }
 
     #[test]
     fn only_names_and_addresses_of_this_machine_are_local() {

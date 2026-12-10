@@ -217,7 +217,7 @@ impl ConnectionManager {
                     t!("connections-duplicate"),
                     &DuplicateConnection,
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.duplicate_selected(cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.duplicate_selected(window, cx))),
             )
             .children(p.engine.is_networked().then(|| {
                 ui::action_button(

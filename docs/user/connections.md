@@ -6,7 +6,7 @@ SaveSlot connects to **PostgreSQL** and **CockroachDB** (stub: expanded before t
 ## Creating a connection
 
 1. **New connection** (Ctrl+N, or ⌘N on macOS) opens the form in a dialog. Pick what you connect to: **Server** (PostgreSQL or CockroachDB; which one is detected when you connect) or **SQLite file** (see [SQLite files](sqlite.md)).
-2. For a server, paste a `postgresql://` URL into the box under the two choices and every field fills at once (a URL you type is applied when you press Enter);
+2. For a server, paste a `postgresql://` URL into the box under the *Server* / *SQLite file* switch and every field fills at once (a URL you type is applied when you press Enter);
    the password moves to the password field and is never kept in the URL or the config file. The URL then takes the box's place, coloured by part (user, password, host, port, database, TLS settings), with the password shown as dots; each field it filled has a dot in the same colour beside its label until you change that field, and the *Security* tab's dot takes the TLS colour when the URL set TLS. The **×** beside it gives you an empty box to paste another URL. A URL for this machine (`localhost`, `*.localhost`, `127.0.0.1` or `::1`) sets the environment to *Dev* if you have not picked one; change it under *Organise* if that is wrong. Or fill in the fields yourself:
    the **Connection** tab has the host and port, database and user, where the password comes from, and how the connection is organised (folder, environment, read-only).
    The **Name** is optional: an unnamed connection is named after its host (or its file).
@@ -22,7 +22,9 @@ Esc, **Cancel**, the close button or a click outside closes the dialog. If you c
 
 **Delete** (the Delete key, the button in the panel or the right-click menu) asks for confirmation, naming the connection and its address or file. The connection and its saved password are removed from SaveSlot; the database itself is not touched.
 
-Double-click a row (or press Enter, or **Connect** in the panel beside the list) to connect. The panel also shows the connection's settings, the server it reached last time and when; see [Interface](interface.md#connections). Right-click for Edit, Duplicate, Copy connection string and Delete. *Copy connection string* (also a button in the panel) copies a `postgresql://` URL with `<password>` where the password goes; the saved password is never copied. It is not offered for SQLite files. While SaveSlot connects, a bar above the list shows *Connecting to…* with the logo's cursor blinking; **Cancel** or Esc stops the attempt.
+Double-click a row (or press Enter, or **Connect** in the panel beside the list) to connect. The panel also shows the connection's settings, the server it reached last time and when; see [Interface](interface.md#connections). Right-click for Edit, Duplicate, Copy connection string and Delete. **Duplicate** opens *New connection* prefilled from the selected one (named “… (copy)”, with its saved password) so you can make a variant, for example another database or user on the same server.
+
+A connection list never holds two entries for the same target: the same user on the same host, port, database and route, or the same SQLite file. Saving one (new, copied or edited) that matches another is refused with a message naming the existing connection; change the address or user, or edit the existing one instead. Name, folder, environment and session settings do not make a connection different. *Copy connection string* (also a button in the panel) copies a `postgresql://` URL with `<password>` where the password goes; the saved password is never copied. It is not offered for SQLite files. While SaveSlot connects, a bar above the list shows *Connecting to…* with the logo's cursor blinking; **Cancel** or Esc stops the attempt.
 
 ## Folders
 

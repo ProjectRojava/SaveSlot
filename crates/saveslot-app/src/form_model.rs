@@ -286,11 +286,9 @@ impl FormValues {
         let keep_ro = self.read_only;
         let keep_color = self.color;
         *self = Self::from_profile(&p);
-        self.name = if keep_name.trim().is_empty() {
-            p.host.clone()
-        } else {
-            keep_name
-        };
+        // Left as it was, empty or not: an empty name is filled with the host on save, and the
+        // form shows that in the placeholder instead of repeating the host in the field.
+        self.name = keep_name;
         self.folder = keep_folder;
         self.save_password = keep_save;
         self.read_only = keep_ro;
@@ -467,10 +465,12 @@ mod tests {
     }
 
     #[test]
-    fn empty_name_defaults_to_the_host() {
+    fn a_pasted_url_leaves_an_empty_name_empty() {
         let mut f = FormValues::blank();
         f.apply_url("postgres://u@db.example.com/x").unwrap();
-        assert_eq!(f.name, "db.example.com");
+        assert_eq!(f.name, "");
+        let base = ConnectionProfile::new("");
+        assert_eq!(f.to_profile(&base).unwrap().name, "db.example.com");
     }
 
     #[test]

@@ -125,6 +125,7 @@ connections-env-dev = Dev
 connections-env-staging = Staging
 connections-env-prod = Prod
 connections-form-new-title = New connection
+connections-form-duplicate = “{ $name }” already connects to { $target }. Edit that connection, or change the host, port, database, user or file here to make a different one.
 connections-form-edit-title = Edit “{ $name }”
 connections-form-new-subtitle = Saved on this computer. Passwords go to your system keychain, never to a file.
 connections-form-edit-subtitle = Changes apply the next time you connect.

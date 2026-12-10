@@ -185,9 +185,12 @@ impl ConnectionManager {
     // ---- form ------------------------------------------------------------------------------
 
     /// Open the form in a dialog: empty for a new connection, filled from `profile` to edit it.
+    /// Open the form for a new connection (`edit` is `None`), to edit one, or for a copy of one:
+    /// `copy_of` prefills a new connection from an existing one, with its saved password.
     fn open_form(
         &mut self,
-        profile: Option<ConnectionProfile>,
+        edit: Option<ConnectionProfile>,
+        copy_of: Option<(ConnectionProfile, Option<Secret>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -196,11 +199,16 @@ impl ConnectionManager {
         }
         let persistent = cx.global::<AppState>().keychain_persistent;
         let recent = cx.global::<AppState>().settings.state.recent_files.clone();
-        let title = match &profile {
+        let title = match &edit {
             None => t!("connections-form-new-title"),
             Some(p) => t!("connections-form-edit-title", name = p.name.clone()),
         };
-        let form = cx.new(|cx| ConnectionForm::new(profile, persistent, recent, window, cx));
+        let form = cx.new(|cx| match copy_of {
+            Some((source, password)) => {
+                ConnectionForm::new_copy(source, password, persistent, recent, window, cx)
+            }
+            None => ConnectionForm::new(edit, persistent, recent, window, cx),
+        });
         self.form_sub = Some(cx.subscribe_in(&form, window, Self::on_form_event));
         self.form = Some(form.clone());
         let me = cx.entity();
@@ -224,12 +232,12 @@ impl ConnectionManager {
     }
 
     pub fn new_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_form(None, window, cx);
+        self.open_form(None, None, window, cx);
     }
 
     pub fn edit_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(p) = self.selected_profile().cloned() {
-            self.open_form(Some(p), window, cx);
+            self.open_form(Some(p), None, window, cx);
         }
     }
 
@@ -299,6 +307,21 @@ impl ConnectionManager {
                 password,
                 save_password,
             } => {
+                // Two entries for one database only invite connecting to the wrong one.
+                if let Some(other) = self.duplicate_of(profile) {
+                    let msg = t!(
+                        "connections-form-duplicate",
+                        name = other.name.clone(),
+                        target = other.summary()
+                    );
+                    if let Some(form) = &self.form {
+                        form.update(cx, |f, cx| {
+                            f.error = Some(msg.into());
+                            cx.notify();
+                        });
+                    }
+                    return;
+                }
                 self.save_profile(profile.clone(), password.clone(), *save_password, cx);
                 self.forget_form(cx);
                 // The form's dialog is the topmost one: it is modal, and Save is in it.
@@ -366,15 +389,22 @@ impl ConnectionManager {
 
     // ---- list actions ----------------------------------------------------------------------
 
-    pub fn duplicate_selected(&mut self, cx: &mut Context<Self>) {
+    /// The saved connection, other than `profile` itself, that reaches the same target.
+    fn duplicate_of(&self, profile: &ConnectionProfile) -> Option<&ConnectionProfile> {
+        self.profiles
+            .iter()
+            .find(|p| p.id != profile.id && p.same_target(profile))
+    }
+
+    /// Open New connection prefilled from the selected one. It is not saved as is: saving is
+    /// refused until the copy reaches something different (another database, user, host, port or
+    /// file), so the list never holds two entries for one target.
+    pub fn duplicate_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(src) = self.selected_profile().cloned() else {
             return;
         };
-        let mut copy = src.clone();
-        copy.id = Uuid::new_v4();
-        copy.name = format!("{} (copy)", src.name);
         let secret = cx.global::<AppState>().secret_for(&src);
-        self.save_profile(copy.clone(), secret, true, cx);
+        self.open_form(None, Some((src, secret)), window, cx);
     }
 
     pub fn copy_connection_string(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1219,9 +1249,9 @@ impl Render for ConnectionManager {
             .on_action(
                 cx.listener(|this, _: &EditConnection, window, cx| this.edit_selected(window, cx)),
             )
-            .on_action(
-                cx.listener(|this, _: &DuplicateConnection, _, cx| this.duplicate_selected(cx)),
-            )
+            .on_action(cx.listener(|this, _: &DuplicateConnection, window, cx| {
+                this.duplicate_selected(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &CopyConnectionString, window, cx| {
                 this.copy_connection_string(window, cx)
             }))

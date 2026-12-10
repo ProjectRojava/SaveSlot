@@ -278,11 +278,9 @@ fn saved_profiles_persist_and_the_file_has_no_secrets(cx: &mut TestAppContext) {
     }));
     assert!(cx.update(|cx| cx.global::<AppState>().secrets.get(id).unwrap().is_none()));
 
-    // Duplicate + delete keep the list and secrets consistent.
-    conns.update(cx, |c, cx| c.duplicate_selected(cx));
-    assert_eq!(conns.read_with(cx, |c, _| c.profiles.len()), 2);
+    // Delete keeps the list and secrets consistent.
     conns.update(cx, |c, cx| c.delete_profile(id, cx));
-    assert_eq!(store.load_connections().profiles.len(), 1);
+    assert_eq!(store.load_connections().profiles.len(), 0);
     assert!(cx.update(|cx| {
         cx.global::<AppState>()
             .session_secrets
@@ -290,6 +288,88 @@ fn saved_profiles_persist_and_the_file_has_no_secrets(cx: &mut TestAppContext) {
             .unwrap()
             .is_none()
     }));
+}
+
+/// Duplicate opens a prefilled form instead of saving a copy; the list never holds two entries
+/// for one target, whether the second comes from Duplicate, New connection or an edit.
+#[gpui_kit::test]
+fn the_list_never_holds_two_connections_to_the_same_target(cx: &mut TestAppContext) {
+    let _store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    let (p, _) =
+        ConnectionProfile::from_url("postgresql://al:Sup3rSecret@db.example.com:5432/app").unwrap();
+    conns.update(cx, |c, cx| {
+        c.save_profile(p, Some(Secret::new("Sup3rSecret")), false, cx)
+    });
+    let names = |cx: &mut TestAppContext| {
+        conns.read_with(cx, |c, _| {
+            c.profiles
+                .iter()
+                .map(|p| p.name.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+
+    // Duplicate saves nothing by itself: it opens a form prefilled with the copy.
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |c, cx| c.duplicate_selected(w, cx))
+    })
+    .unwrap();
+    assert_eq!(names(cx).len(), 1);
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    let v = form.read_with(cx, |f, cx| f.values(cx));
+    assert_eq!(
+        (v.name.as_str(), v.database.as_str(), v.password.as_str()),
+        ("db.example.com (copy)", "app", "Sup3rSecret"),
+        "prefilled, with the saved password"
+    );
+    assert!(form.read_with(cx, |f, _| f.is_new()));
+
+    // Saving it unchanged is refused, naming the connection it clashes with.
+    form.update(cx, |f, cx| f.save(cx));
+    assert_eq!(names(cx).len(), 1);
+    let error = form
+        .read_with(cx, |f, _| f.error.clone())
+        .expect("an error");
+    assert!(error.contains("db.example.com"), "{error}");
+    assert!(conns.read_with(cx, |m, _| m.form().is_some()), "still open");
+
+    // A different database makes it a different connection.
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            let mut v = f.values(cx);
+            v.database = "reports".into();
+            f.set_values(&v, w, cx);
+        })
+    })
+    .unwrap();
+    form.update(cx, |f, cx| f.save(cx));
+    assert_eq!(names(cx).len(), 2);
+
+    // Editing a connection into another one's target is refused too.
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |c, cx| c.edit_selected(w, cx))
+    })
+    .unwrap();
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            let mut v = f.values(cx);
+            v.database = "app".into();
+            f.set_values(&v, w, cx);
+        })
+    })
+    .unwrap();
+    form.update(cx, |f, cx| f.save(cx));
+    assert!(form.read_with(cx, |f, _| f.error.is_some()));
+    assert!(
+        conns.read_with(cx, |c, _| c
+            .profiles
+            .iter()
+            .any(|p| p.database == "reports")),
+        "the edit was not applied"
+    );
 }
 
 #[gpui_kit::test]
