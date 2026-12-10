@@ -121,6 +121,10 @@ fn main() {
     }
     let pending_crashes = store.pending_crashes();
     let saved = store.load_state();
+    // Filter history moved from the state file to `saveslot.db` in 0.5; bring the old lists over.
+    if let Err(e) = saveslot_store::FilterHistory::new(db.clone()).import(&saved.recent_filters) {
+        tracing::warn!(error = %e, "could not import the filter history");
+    }
     let window_state = saved.window.unwrap_or_default();
     let saved_dark = saved.dark_mode;
 

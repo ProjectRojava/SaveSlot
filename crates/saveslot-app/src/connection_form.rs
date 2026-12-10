@@ -347,6 +347,9 @@ impl ConnectionForm {
                     this.url_len = len;
                     if pasted {
                         this.paste_url_quietly(window, cx);
+                    } else if this.url_error.take().is_some() {
+                        // The user is fixing the URL: the old reason no longer applies.
+                        cx.notify();
                     }
                 }
                 _ => {}
@@ -548,11 +551,15 @@ impl ConnectionForm {
         });
     }
 
-    /// Apply a pasted URL; one that does not parse stays in the box without an error, since the
-    /// text may be something else (the user can still press Enter to see why it fails).
+    /// Apply a pasted URL. Text that is not a connection URL stays in the box without an error
+    /// (it may be something else; Enter still says why it fails), but a `postgres(ql)://` URL that
+    /// is rejected, say for a mistyped `sslmode`, says why at once: otherwise the paste seems to
+    /// do nothing.
     fn paste_url_quietly(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url = Self::text(&self.url, cx);
-        if self.values(cx).apply_url(&url).is_ok() {
+        let scheme = url.trim_start().to_ascii_lowercase();
+        let is_url = scheme.starts_with("postgres://") || scheme.starts_with("postgresql://");
+        if is_url || self.values(cx).apply_url(&url).is_ok() {
             self.paste_url(window, cx);
         }
     }

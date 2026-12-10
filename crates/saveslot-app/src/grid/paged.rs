@@ -19,8 +19,9 @@ use gpui_kit::{
 };
 use saveslot_core::{
     CellRange, CopyValue, CoreError, DEFAULT_PAGE_SIZE, Dir, KEEP_PAGES, KeyColumn, KeyValues,
-    PREFETCH_PAGES, PageRequest, RelationRef, ResultSet, Seek, TableColumn, TypeClass, classify,
-    dialect_for, key_order, key_sort, key_values, pages_to_evict, pages_to_load, primary_key,
+    PREFETCH_PAGES, PageRequest, RelationRef, ResultSet, Seek, TableColumn, TypeClass, ValueFilter,
+    ValueOp, classify, dialect_for, key_order, key_sort, key_values, pages_to_evict, pages_to_load,
+    primary_key,
 };
 use saveslot_pg::{DriverRuntime, SessionHandle};
 
@@ -66,6 +67,7 @@ struct Planned {
 struct Staged {
     generation: u64,
     filter: Option<String>,
+    value_filters: Vec<ValueFilter>,
     order: Vec<(String, Dir)>,
 }
 
@@ -89,6 +91,8 @@ pub struct PagedTableDelegate {
     session: SessionHandle,
     runtime: Arc<DriverRuntime>,
     pub filter: Option<String>,
+    /// Filter-by-value conditions, ANDed with `filter` (ADR-037).
+    pub value_filters: Vec<ValueFilter>,
     pub order: Vec<(String, Dir)>,
     pub show_hidden: bool,
     pub page_size: usize,
@@ -133,6 +137,7 @@ impl PagedTableDelegate {
             session,
             runtime,
             filter: None,
+            value_filters: Vec::new(),
             order: Vec::new(),
             show_hidden: false,
             page_size: DEFAULT_PAGE_SIZE,
@@ -227,6 +232,7 @@ impl PagedTableDelegate {
     fn make_request(
         &self,
         filter: &Option<String>,
+        value_filters: &[ValueFilter],
         order: &[(String, Dir)],
         page: usize,
     ) -> Planned {
@@ -250,6 +256,7 @@ impl PagedTableDelegate {
                 .map(|c| c.name.clone())
                 .collect(),
             filter: filter.clone(),
+            value_filters: value_filters.to_vec(),
             limit: self.page_size as u32,
             offset: (page * self.page_size) as u64,
         };
@@ -332,7 +339,12 @@ impl PagedTableDelegate {
         {
             return;
         }
-        let planned = self.make_request(&self.filter.clone(), &self.order.clone(), page);
+        let planned = self.make_request(
+            &self.filter.clone(),
+            &self.value_filters.clone(),
+            &self.order.clone(),
+            page,
+        );
         let seek = planned.keys.as_ref().and_then(|_| self.seek_for(page));
         // Without a boundary, only a page on screen lands by OFFSET. A prefetch page, or one whose
         // neighbour is still in flight, waits for that neighbour's boundary (`on_page` calls
@@ -403,6 +415,7 @@ impl PagedTableDelegate {
                         .expect("staged is Some: `staged_match` was computed from it above");
                     self.generation = st.generation;
                     self.filter = st.filter;
+                    self.value_filters = st.value_filters;
                     self.order = st.order;
                     self.pages.clear();
                     self.bounds.clear();
@@ -469,15 +482,36 @@ impl PagedTableDelegate {
         order: Vec<(String, Dir)>,
         cx: &mut Context<TableState<Self>>,
     ) {
+        self.reload_with(filter, self.value_filters.clone(), order, cx);
+    }
+
+    /// Replace the filter-by-value conditions; like a filter change, the old rows and conditions
+    /// stay until the new first page arrives.
+    pub fn set_value_filters(
+        &mut self,
+        value_filters: Vec<ValueFilter>,
+        cx: &mut Context<TableState<Self>>,
+    ) {
+        self.reload_with(self.filter.clone(), value_filters, self.order.clone(), cx);
+    }
+
+    fn reload_with(
+        &mut self,
+        filter: Option<String>,
+        value_filters: Vec<ValueFilter>,
+        order: Vec<(String, Dir)>,
+        cx: &mut Context<TableState<Self>>,
+    ) {
         self.generation += 1;
         let generation = self.generation;
         // Everything in flight belongs to the old request: drop it.
         self.loading.clear();
         self.error = None;
-        let planned = self.make_request(&filter, &order, 0);
+        let planned = self.make_request(&filter, &value_filters, &order, 0);
         self.staged = Some(Staged {
             generation,
             filter,
+            value_filters,
             order,
         });
         let task = self.spawn_fetch(0, planned, None, generation, cx);
@@ -555,6 +589,11 @@ impl PagedTableDelegate {
         }
     }
 
+    /// The session's engine, for the statements built from this grid (export, count).
+    pub fn engine(&self) -> saveslot_core::EngineKind {
+        self.session.info().engine
+    }
+
     pub fn status(&self) -> StatusInfo {
         let end = self.end_row;
         let rows_label = match (self.exact_count, end, self.estimate) {
@@ -617,6 +656,45 @@ impl PagedTableDelegate {
     }
 
     /// Text of a display cell (pending edits applied); `None` when its page is not loaded.
+    /// A filter-by-value condition from the selection (ADR-037): the focused cell's column and
+    /// value, or for `In` the distinct values of that column in the selected rows. A NULL cell turns
+    /// `=`/`<>` into `IS NULL`/`IS NOT NULL`; `None` when the operator cannot apply (an ordering or
+    /// prefix test against NULL, a row that is not loaded).
+    pub fn value_filter_from_selection(&self, op: ValueOp) -> Option<ValueFilter> {
+        let (row, col) = self.focus.or(self.anchor)?;
+        let meta = self.column_meta(col)?;
+        let (op, values) = match op {
+            ValueOp::IsNull | ValueOp::IsNotNull => (op, vec![]),
+            ValueOp::In => {
+                let range = self.range()?;
+                let mut values: Vec<String> = Vec::new();
+                for r in range.rows.0..=range.rows.1 {
+                    if let Some(v) = self.raw_value(r, col)?
+                        && !values.contains(&v)
+                    {
+                        values.push(v);
+                    }
+                }
+                if values.is_empty() {
+                    return None;
+                }
+                (op, values)
+            }
+            _ => match (op, self.raw_value(row, col)?) {
+                (_, Some(v)) => (op, vec![v]),
+                (ValueOp::Eq, None) => (ValueOp::IsNull, vec![]),
+                (ValueOp::NotEq, None) => (ValueOp::IsNotNull, vec![]),
+                _ => return None,
+            },
+        };
+        Some(ValueFilter {
+            column: meta.name.clone(),
+            type_name: meta.type_name.clone(),
+            op,
+            values,
+        })
+    }
+
     pub fn raw_value(&self, row: usize, col: usize) -> Option<CopyValue> {
         self.effective_value(row, col)
     }
@@ -888,7 +966,24 @@ impl TableDelegate for PagedTableDelegate {
             .menu("Copy as CSV", Box::new(CopyAsCsv))
             .menu("Copy as JSON", Box::new(CopyAsJson))
             .menu("Copy as SQL IN (…)", Box::new(CopyAsSqlIn))
-            .menu("Inspect cell", Box::new(InspectCell));
+            .menu("Inspect cell", Box::new(InspectCell))
+            .separator()
+            .menu("Filter: equal to this value", Box::new(FilterEqual))
+            .menu("Filter: not equal to this value", Box::new(FilterNotEqual))
+            .menu("Filter: less than this value", Box::new(FilterLess))
+            .menu("Filter: greater than this value", Box::new(FilterGreater))
+            .menu("Filter: starts with this value", Box::new(FilterStartsWith))
+            .menu("Filter: is NULL", Box::new(FilterIsNull))
+            .menu("Filter: is not NULL", Box::new(FilterIsNotNull))
+            .menu(
+                "Filter: any of the selected values",
+                Box::new(FilterInSelection),
+            )
+            .menu("Quick filter on this column…", Box::new(QuickFilterColumn));
+        if !self.value_filters.is_empty() {
+            m = m.menu("Clear value filters", Box::new(ClearValueFilters));
+        }
+        m = m.separator();
         if self.is_editable() {
             m = m
                 .menu("Edit cell", Box::new(EditCell))

@@ -26,6 +26,8 @@ pub struct ExportRequest {
     pub title: String,
     pub scope: String,
     pub sql: String,
+    /// Text values bound to `$1`, `$2`, … in `sql` (a table's filter-by-value conditions).
+    pub params: Vec<String>,
     pub profile: ConnectionProfile,
     pub password: Option<Secret>,
     /// The engine offers contention-free snapshot reads (CockroachDB follower reads).
@@ -134,6 +136,7 @@ impl ExportDialog {
             title: self.req.title.clone(),
             scope: self.req.scope.clone(),
             sql: self.req.sql.clone(),
+            params: self.req.params.clone(),
             options,
             path,
             snapshot: self.snapshot && self.req.snapshot_reads,
@@ -344,6 +347,7 @@ pub fn request_for(
         title,
         scope,
         sql,
+        params: Vec::new(),
         profile,
         password,
         snapshot_reads: c

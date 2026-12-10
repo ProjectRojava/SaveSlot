@@ -257,6 +257,7 @@ fn request(table: &str, cols: &[TableColumn], limit: u32, offset: u64) -> PageRe
         order: vec![],
         default_order: primary_key(cols).iter().map(|c| c.name.clone()).collect(),
         filter: None,
+        value_filters: vec![],
         limit,
         offset,
     }
@@ -286,7 +287,7 @@ fn paging_works(url: Option<String>) {
     let (f, _) = common::block_on(s.fetch_page(&r, &cols)).unwrap();
     assert!(f.rows.iter().all(|row| row[1].as_str().is_none()));
     assert_eq!(
-        common::block_on(s.count_exact(&rel("big"), &Some("email is null".into()))).unwrap(),
+        common::block_on(s.count_exact(&rel("big"), &Some("email is null".into()), &[])).unwrap(),
         100_000
     );
     // Invalid filter: a database error with a position, not a panic.

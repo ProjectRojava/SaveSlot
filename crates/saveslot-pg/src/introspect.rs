@@ -202,14 +202,20 @@ impl SessionHandle {
         Ok((Arc::new(out), started.elapsed()))
     }
 
-    /// Exact `count(*)` honouring the filter. Cancel with [`SessionHandle::cancel`].
+    /// Exact `count(*)` honouring the filters. Cancel with [`SessionHandle::cancel`].
     pub async fn count_exact(
         &self,
         table: &saveslot_core::RelationRef,
         filter: &Option<String>,
+        value_filters: &[saveslot_core::ValueFilter],
     ) -> Result<i64, CoreError> {
-        let sql = build_count_query(dialect_for(self.info().engine), table, filter)?;
-        let rs = self.query_params(&sql, vec![]).await?;
+        let q = build_count_query(
+            dialect_for(self.info().engine),
+            table,
+            filter,
+            value_filters,
+        )?;
+        let rs = self.query_params(&q.sql, q.params).await?;
         rs.rows
             .first()
             .and_then(|r| cell(r, 0))

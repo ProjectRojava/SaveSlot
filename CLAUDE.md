@@ -1,7 +1,7 @@
 # SaveSlot
 
 Native Rust database client for PostgreSQL, CockroachDB and SQLite, built on GPUI + GPUI Kit (`gpui-kit =0.12.0`). Work is planned phase by phase in `docs/phases/vX.Y/phase-N-*.md` (one folder per release; v0.1 is phases 0–8);
-design lives in `docs/design.md`; decisions in `docs/decisions/ADR-NNN-*.md` (next free number: ADR-037). User docs in `docs/user/`.
+design lives in `docs/design.md`; decisions in `docs/decisions/ADR-NNN-*.md` (next free number: ADR-040). User docs in `docs/user/`.
 
 ## Commands
 

@@ -562,6 +562,54 @@ fn pasting_a_url_fills_the_form_without_pressing_enter(cx: &mut TestAppContext) 
     assert_eq!(form.read_with(cx, |f, cx| f.values(cx).host), "otherhost");
 }
 
+/// A pasted connection URL that is rejected (here a mistyped `sslmode`) says why at once instead
+/// of seeming to do nothing; editing it clears the message.
+#[gpui_kit::test]
+fn pasting_a_rejected_url_says_why_at_once(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let _store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| f.focus_url_for_test("", w, cx));
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+        "postgresql://u:pw@db.example.com:26257/app?sslmode=otp-full".into(),
+    ));
+    cx.simulate_keystrokes(window, "secondary-v");
+    let error = form.read_with(cx, |f, _| f.url_error_for_test().map(str::to_owned));
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.contains("otp-full") && e.contains("verify-full")),
+        "{error:?}"
+    );
+    assert_eq!(form.read_with(cx, |f, cx| f.values(cx).host), "localhost");
+    cx.simulate_keystrokes(window, "backspace");
+    assert_eq!(
+        form.read_with(cx, |f, _| f.url_error_for_test().map(str::to_owned)),
+        None
+    );
+
+    // Other pasted text is still left alone without an error.
+    cx.simulate_keystrokes(window, "secondary-a backspace");
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+        "not a url at all".into(),
+    ));
+    cx.simulate_keystrokes(window, "secondary-v");
+    assert_eq!(
+        form.read_with(cx, |f, _| f.url_error_for_test().map(str::to_owned)),
+        None
+    );
+}
+
 /// Enter in a form field must not connect the profile that is selected in the list behind it.
 #[gpui_kit::test]
 fn pressing_enter_in_the_url_box_does_not_connect_the_selected_profile(cx: &mut TestAppContext) {

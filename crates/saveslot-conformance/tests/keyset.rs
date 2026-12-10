@@ -27,6 +27,7 @@ fn request(t: &Target, table: &str, columns: &[&str], limit: u32) -> PageRequest
         order: vec![],
         default_order: vec![],
         filter: None,
+        value_filters: vec![],
         limit,
         offset: 0,
     }

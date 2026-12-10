@@ -6,6 +6,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::list::ListState;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::theme::ActiveTheme as _;
@@ -18,14 +19,17 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use saveslot_core::{
-    CellRange, RelationRef, format_csv, format_json, format_range, format_sql_in_list, format_tsv,
+    CellRange, RelationRef, ValueFilter, ValueOp, format_csv, format_json, format_range,
+    format_sql_in_list, format_tsv,
 };
 use saveslot_pg::SessionHandle;
+use saveslot_store::FilterHistory;
 
 mod edit;
+mod filter_suggest;
 
 use crate::actions::*;
-use crate::grid::PagedTableDelegate;
+use crate::grid::{PagedTableDelegate, QuickFilterBar, QuickFilterEvent};
 use crate::i18n::t;
 use crate::inspector::Inspector;
 use crate::keymap::{CTX_DATA_FILTER, CTX_DATA_GRID};
@@ -47,8 +51,23 @@ pub struct DataTab {
     phase: Phase,
     session: Option<SessionHandle>,
     filter: Entity<InputState>,
+    /// The filter bar's completion list and problems, once the session (and so the engine) is
+    /// known.
+    suggest: Option<Entity<ListState<filter_suggest::FilterSuggest>>>,
+    /// The `ORDER BY` bar: the grid's sort as text, kept in step with header clicks.
+    order_input: Entity<InputState>,
+    order_suggest: Option<Entity<ListState<filter_suggest::FilterSuggest>>>,
+    /// The sort the `ORDER BY` bar last showed, to refresh its text only when the order changed.
+    shown_order: Vec<(String, saveslot_core::Dir)>,
+    /// Why the `ORDER BY` bar's text was not applied.
+    order_error: Option<String>,
+    /// The open quick filter bar (one column at a time) and its subscription.
+    quick: Option<(Entity<QuickFilterBar>, Subscription)>,
     applied_filter: String,
     show_recent: bool,
+    /// This table's filter history (`saveslot.db`), most recent first; read once, then kept in
+    /// step with each applied filter so rendering never queries the store.
+    recent_filters: Vec<String>,
     count_task: Option<Task<()>>,
     counting: bool,
     key: String,
@@ -83,6 +102,17 @@ impl DataTab {
                 this.apply_filter(window, cx);
             }
         });
+        let order_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("ORDER BY …  (Enter to apply)"));
+        let order_sub = cx.subscribe_in(
+            &order_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.apply_order(window, cx);
+                }
+            },
+        );
         let profile_id = conns.read(cx).profile.id;
         let key = format!(
             "{profile_id}/{}/{}.{}",
@@ -95,8 +125,15 @@ impl DataTab {
             phase: Phase::Loading,
             session: None,
             filter,
+            suggest: None,
+            order_input,
+            order_suggest: None,
+            shown_order: Vec::new(),
+            order_error: None,
+            quick: None,
             applied_filter: String::new(),
             show_recent: false,
+            recent_filters: Vec::new(),
             count_task: None,
             counting: false,
             key,
@@ -110,7 +147,7 @@ impl DataTab {
             apply_task: None,
             last_apply: None,
             last_edit_error: None,
-            _subs: vec![sub],
+            _subs: vec![sub, order_sub],
         };
         this.init(window, cx);
         this
@@ -172,8 +209,9 @@ impl DataTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (rt, widths, recent) = {
+        let (rt, widths) = {
             let st = cx.global::<AppState>();
+            self.recent_filters = FilterHistory::new(st.db.clone()).recent(&self.key);
             (
                 st.runtime.clone(),
                 st.settings
@@ -182,19 +220,30 @@ impl DataTab {
                     .get(&self.key)
                     .cloned()
                     .unwrap_or_default(),
-                st.settings
-                    .state
-                    .recent_filters
-                    .get(&self.key)
-                    .cloned()
-                    .unwrap_or_default(),
             )
         };
-        let _ = recent;
         self.conns.update(cx, |c, cx| {
             c.register_data_session(self.tab_id, session.clone(), cx)
         });
         self.session = Some(session.clone());
+        let target = |clause| filter_suggest::Target {
+            clause,
+            conns: self.conns.clone(),
+            database: self.object.database.clone(),
+            schema: self.object.schema.clone(),
+            table: self.object.name.clone(),
+            engine: session.info().engine,
+        };
+        let suggest = filter_suggest::FilterSuggest::new(
+            self.filter.clone(),
+            target(saveslot_lang::Clause::Where),
+        );
+        let order_suggest = filter_suggest::FilterSuggest::new(
+            self.order_input.clone(),
+            target(saveslot_lang::Clause::OrderBy),
+        );
+        self.suggest = Some(cx.new(|cx| ListState::new(suggest, window, cx)));
+        self.order_suggest = Some(cx.new(|cx| ListState::new(order_suggest, window, cx)));
         let read_only_profile = self.conns.read(cx).profile.read_only || session.info().read_only;
         let mut delegate =
             PagedTableDelegate::new(self.object.clone(), cols, estimate, session, rt, widths);
@@ -212,6 +261,18 @@ impl DataTab {
         let state = cx.new(|cx| TableState::new(delegate, window, cx).cell_selectable(true));
         self._subs
             .push(cx.subscribe_in(&state, window, Self::on_table_event));
+        // Header clicks sort inside the grid: show the new order in the `ORDER BY` bar.
+        self._subs
+            .push(cx.observe_in(&state, window, |this, table, window, cx| {
+                let order = table.read(cx).delegate().order.clone();
+                if order != this.shown_order {
+                    let text = saveslot_core::format_order(&order);
+                    this.shown_order = order;
+                    this.order_error = None;
+                    this.order_input
+                        .update(cx, |s, cx| s.set_value(text, window, cx));
+                }
+            }));
         self._subs.push(cx.observe(&state, |_, _, cx| cx.notify()));
         state.update(cx, |t, cx| t.delegate_mut().ensure_pages(cx));
         self.phase = Phase::Ready(state);
@@ -268,17 +329,26 @@ impl DataTab {
         let Some(table) = self.table().cloned() else {
             return;
         };
-        let (columns, order, filter, count) = {
+        let (columns, order, filter, value_filters, count, engine) = {
             let d = table.read(cx).delegate();
             (
                 d.export_columns(),
                 d.order.clone(),
                 d.filter.clone(),
+                d.value_filters.clone(),
                 d.exact_count,
+                d.engine(),
             )
         };
-        let sql = match saveslot_core::build_export_query(&self.object, &columns, &order, &filter) {
-            Ok(s) => s,
+        let query = match saveslot_core::build_export_query(
+            saveslot_core::dialect_for(engine),
+            &self.object,
+            &columns,
+            &order,
+            &filter,
+            &value_filters,
+        ) {
+            Ok(q) => q,
             Err(e) => {
                 notify(
                     window,
@@ -293,20 +363,24 @@ impl DataTab {
         if let Some(f) = filter.as_deref().filter(|f| !f.trim().is_empty()) {
             scope.push_str(&format!(", filter: {f}"));
         }
+        for v in &value_filters {
+            scope.push_str(&format!(", {}", v.label()));
+        }
         if !order.is_empty() {
             scope.push_str(", sorted as shown");
         }
         if let Some(n) = count {
             scope.push_str(&format!(", {} rows", saveslot_core::group_digits(n)));
         }
-        let req = crate::export_dialog::request_for(
+        let mut req = crate::export_dialog::request_for(
             &self.conns,
             &self.object.database,
             name,
             scope,
-            sql,
+            query.sql,
             cx,
         );
+        req.params = query.params;
         crate::export_dialog::open_export_dialog(req, window, cx);
     }
 
@@ -395,6 +469,42 @@ impl DataTab {
         );
     }
 
+    /// Sort by the `ORDER BY` bar's text: plain columns with ASC/DESC (keyset paging seeks on
+    /// them, ADR-035). Text that does not parse is reported under the bar and nothing reloads.
+    pub fn apply_order(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(table) = self.table().cloned() else {
+            return;
+        };
+        let text = self.order_input.read(cx).value().to_string();
+        let parsed = {
+            let d = table.read(cx).delegate();
+            saveslot_core::parse_order(&text, d.meta.iter().map(|c| c.name.as_str()))
+        };
+        let order = match parsed {
+            Ok(order) => order,
+            Err(e) => {
+                self.order_error = Some(e.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        self.order_error = None;
+        self.guard_pending(
+            window,
+            cx,
+            std::rc::Rc::new(move |t, _, cx| {
+                let Some(table) = t.table().cloned() else {
+                    return;
+                };
+                let order = order.clone();
+                table.update(cx, |t, cx| {
+                    let filter = t.delegate().filter.clone();
+                    t.delegate_mut().reload(filter, order, cx);
+                });
+            }),
+        );
+    }
+
     pub fn set_filter(&mut self, text: String, cx: &mut Context<Self>) {
         let Some(table) = self.table().cloned() else {
             return;
@@ -403,17 +513,11 @@ impl DataTab {
         self.applied_filter = text.clone();
         let filter = (!text.is_empty()).then(|| text.clone());
         if let Some(f) = &filter {
-            let key = self.key.clone();
-            let recent = cx
-                .global_mut::<AppState>()
-                .settings
-                .state
-                .recent_filters
-                .entry(key)
-                .or_default();
-            recent.retain(|x| x != f);
-            recent.insert(0, f.clone());
-            recent.truncate(10);
+            let history = FilterHistory::new(cx.global::<AppState>().db.clone());
+            if let Err(e) = history.remember(&self.key, f) {
+                tracing::warn!(error = %e, "could not remember the filter");
+            }
+            self.recent_filters = history.recent(&self.key);
         }
         self.show_recent = false;
         table.update(cx, |t, cx| {
@@ -423,19 +527,162 @@ impl DataTab {
         cx.notify();
     }
 
+    /// Add a filter-by-value condition from the selected cells (ADR-037), after the pending-changes
+    /// guard like any filter change.
+    fn filter_by_value(&mut self, op: ValueOp, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(table) = self.table().cloned() else {
+            return;
+        };
+        let Some(f) = table.read(cx).delegate().value_filter_from_selection(op) else {
+            return;
+        };
+        self.update_value_filters(window, cx, move |v| {
+            if !v.contains(&f) {
+                v.push(f.clone());
+            }
+        });
+    }
+
+    #[cfg(test)]
+    pub fn filter_by_value_for_test(
+        &mut self,
+        op: ValueOp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.filter_by_value(op, window, cx);
+    }
+
+    #[cfg(test)]
+    pub fn clear_value_filters_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.update_value_filters(window, cx, |v| v.clear());
+    }
+
+    /// Open the quick filter bar for the selected cell's column. Its conditions join the value
+    /// filters, so they run on the server as bound parameters (ADR-037).
+    fn open_quick_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(table) = self.table().cloned() else {
+            return;
+        };
+        let column = {
+            let d = table.read(cx).delegate();
+            d.focus
+                .or(d.anchor)
+                .and_then(|(_, c)| d.column_meta(c))
+                .map(|m| (m.name.clone(), m.type_name.clone()))
+        };
+        let Some((name, type_name)) = column else {
+            return;
+        };
+        let bar = cx.new(|cx| QuickFilterBar::new(name, type_name, window, cx));
+        let sub = cx.subscribe_in(
+            &bar,
+            window,
+            |this, _, ev: &QuickFilterEvent, window, cx| {
+                if let QuickFilterEvent::Apply(filters) = ev {
+                    let filters = filters.clone();
+                    this.update_value_filters(window, cx, move |v| {
+                        for f in &filters {
+                            if !v.contains(f) {
+                                v.push(f.clone());
+                            }
+                        }
+                    });
+                }
+                this.quick = None;
+                cx.notify();
+            },
+        );
+        self.quick = Some((bar, sub));
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn quick_filter_for_test(
+        &mut self,
+        op: crate::grid::QuickOp,
+        value: &str,
+        to: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_quick_filter(window, cx);
+        if let Some(bar) = self.quick.as_ref().map(|(b, _)| b.clone()) {
+            bar.update(cx, |b, cx| b.fill_for_test(op, value, to, window, cx));
+        }
+    }
+
+    fn update_value_filters(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl Fn(&mut Vec<ValueFilter>) + 'static,
+    ) {
+        self.guard_pending(
+            window,
+            cx,
+            std::rc::Rc::new(move |t, _, cx| {
+                if let Some(tb) = t.table().cloned() {
+                    tb.update(cx, |tb, tcx| {
+                        let d = tb.delegate_mut();
+                        let mut v = d.value_filters.clone();
+                        change(&mut v);
+                        d.set_value_filters(v, tcx);
+                    });
+                }
+            }),
+        );
+    }
+
     fn revert_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let t = self.applied_filter.clone();
         self.filter.update(cx, |s, cx| s.set_value(t, window, cx));
     }
 
-    pub fn recent_filters(&self, cx: &gpui_kit::App) -> Vec<String> {
-        cx.global::<AppState>()
-            .settings
-            .state
-            .recent_filters
-            .get(&self.key)
-            .cloned()
-            .unwrap_or_default()
+    /// The labels the filter bar's list offers, and the message of the problem it shows.
+    #[cfg(test)]
+    pub fn filter_suggestions_for_test(&self, cx: &gpui_kit::App) -> (Vec<String>, Option<String>) {
+        let Some(list) = &self.suggest else {
+            return (Vec::new(), None);
+        };
+        let d = list.read(cx).delegate();
+        let text = self.filter.read(cx).value().to_string();
+        (
+            d.labels_for_test(),
+            d.problem(&text).map(|p| p.message.clone()),
+        )
+    }
+
+    /// The `ORDER BY` bar's text and the reason it was last refused.
+    #[cfg(test)]
+    pub fn order_bar_for_test(&self, cx: &gpui_kit::App) -> (String, Option<String>) {
+        (
+            self.order_input.read(cx).value().to_string(),
+            self.order_error.clone(),
+        )
+    }
+
+    #[cfg(test)]
+    pub fn apply_order_text_for_test(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = text.to_owned();
+        self.order_input
+            .update(cx, |s, cx| s.set_value(text, window, cx));
+        self.apply_order(window, cx);
+    }
+
+    #[cfg(test)]
+    pub fn filter_text_for_test(&self, cx: &gpui_kit::App) -> String {
+        self.filter.read(cx).value().to_string()
+    }
+
+    #[cfg(test)]
+    pub fn recent_filters_for_test(&self) -> &[String] {
+        &self.recent_filters
     }
 
     // ---- counting ------------------------------------------------------------------------------
@@ -448,10 +695,11 @@ impl DataTab {
             return;
         }
         let filter = (!self.applied_filter.is_empty()).then(|| self.applied_filter.clone());
+        let value_filters = table.read(cx).delegate().value_filters.clone();
         let object = self.object.clone();
         self.counting = true;
         self.count_task = Some(cx.spawn(async move |this, cx| {
-            let res = session.count_exact(&object, &filter).await;
+            let res = session.count_exact(&object, &filter, &value_filters).await;
             this.update(cx, |t, cx| {
                 t.counting = false;
                 t.count_task = None;
@@ -632,6 +880,38 @@ impl Render for DataTab {
                 cx.listener(|this, _: &CopyAsSqlIn, w, cx| this.copy(CopyFormat::SqlIn, w, cx)),
             )
             .on_action(cx.listener(|this, _: &InspectCell, w, cx| this.inspect(w, cx)))
+            .on_action(
+                cx.listener(|this, _: &FilterEqual, w, cx| {
+                    this.filter_by_value(ValueOp::Eq, w, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &FilterNotEqual, w, cx| {
+                this.filter_by_value(ValueOp::NotEq, w, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &FilterLess, w, cx| this.filter_by_value(ValueOp::Lt, w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &FilterGreater, w, cx| {
+                this.filter_by_value(ValueOp::Gt, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FilterStartsWith, w, cx| {
+                this.filter_by_value(ValueOp::StartsWith, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FilterIsNull, w, cx| {
+                this.filter_by_value(ValueOp::IsNull, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FilterIsNotNull, w, cx| {
+                this.filter_by_value(ValueOp::IsNotNull, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FilterInSelection, w, cx| {
+                this.filter_by_value(ValueOp::In, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ClearValueFilters, w, cx| {
+                this.update_value_filters(w, cx, |v| v.clear())
+            }))
+            .on_action(
+                cx.listener(|this, _: &QuickFilterColumn, w, cx| this.open_quick_filter(w, cx)),
+            )
             .on_action(cx.listener(|this, _: &ToggleHiddenColumns, _, cx| this.toggle_hidden(cx)))
             .on_action(cx.listener(|this, _: &CountExact, _, cx| this.count_exact(cx)))
             .on_action(cx.listener(|this, _: &ExportData, w, cx| this.export(w, cx)))
@@ -722,74 +1002,126 @@ impl Render for DataTab {
             )
         };
         let recent = if self.show_recent {
-            self.recent_filters(cx)
+            self.recent_filters.clone()
         } else {
             Vec::new()
         };
 
         let warning = cx.theme().warning;
         // Row 1: what is shown (filter) and what can be done with it (refresh, export).
-        let mut bar =
-            v_flex()
-                .flex_shrink_0()
-                .border_b_1()
-                .border_color(border)
-                .child(
-                    ui::toolbar(cx)
-                        .border_b_0()
-                        .child(
-                            div()
-                                .key_context(CTX_DATA_FILTER)
-                                .flex_1()
-                                .min_w_0()
-                                .on_action(cx.listener(|this, _: &RevertFilter, w, cx| {
-                                    this.revert_filter(w, cx)
-                                }))
-                                .child(Input::new(&self.filter).small().prefix(
-                                    Icon::new(IconName::Funnel).size_3().text_color(muted),
-                                )),
+        let mut bar = v_flex()
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(border)
+            .child(
+                ui::toolbar(cx)
+                    .border_b_0()
+                    .child(
+                        div()
+                            .key_context(CTX_DATA_FILTER)
+                            .flex_1()
+                            .min_w_0()
+                            .on_action(cx.listener(|this, _: &RevertFilter, w, cx| {
+                                this.revert_filter(w, cx)
+                            }))
+                            .child({
+                                let input = Input::new(&self.filter)
+                                    .small()
+                                    .prefix(Icon::new(IconName::Funnel).size_3().text_color(muted));
+                                match &self.suggest {
+                                    Some(list) => input.list(list),
+                                    None => input,
+                                }
+                            }),
+                    )
+                    .child(div().w(px(220.)).flex_shrink_0().child({
+                        let input = Input::new(&self.order_input)
+                            .small()
+                            .prefix(Icon::new(IconName::ArrowUpDown).size_3().text_color(muted));
+                        match &self.order_suggest {
+                            Some(list) => input.list(list),
+                            None => input,
+                        }
+                    }))
+                    .child(
+                        ui::icon_button(
+                            "recent",
+                            IconName::ClockArrowLeft,
+                            t!("data-recent-filters"),
                         )
-                        .child(
-                            ui::icon_button(
-                                "recent",
-                                IconName::ClockArrowLeft,
-                                t!("data-recent-filters"),
-                            )
-                            .selected(self.show_recent)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_recent = !this.show_recent;
-                                cx.notify();
-                            })),
+                        .selected(self.show_recent)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_recent = !this.show_recent;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        Button::new("apply")
+                            .small()
+                            .outline()
+                            .label(t!("data-apply-filter"))
+                            .on_click(cx.listener(|this, _, w, cx| this.apply_filter(w, cx))),
+                    )
+                    .child(ui::separator(cx))
+                    .child(
+                        ui::action_button(
+                            "refresh",
+                            IconName::RefreshCw,
+                            t!("data-refresh"),
+                            &Refresh,
                         )
-                        .child(
-                            Button::new("apply")
-                                .small()
-                                .outline()
-                                .label(t!("data-apply-filter"))
-                                .on_click(cx.listener(|this, _, w, cx| this.apply_filter(w, cx))),
-                        )
-                        .child(ui::separator(cx))
-                        .child(
-                            ui::action_button(
-                                "refresh",
-                                IconName::RefreshCw,
-                                t!("data-refresh"),
-                                &Refresh,
-                            )
-                            .on_click(
-                                cx.listener(|_, _, w, cx| w.dispatch_action(Box::new(Refresh), cx)),
-                            ),
-                        )
-                        .child(
-                            ui::action_button(
-                                "export",
-                                IconName::Download,
-                                t!("data-export"),
-                                &ExportData,
-                            )
-                            .on_click(cx.listener(|this, _, w, cx| this.export(w, cx))),
+                        .on_click(
+                            cx.listener(|_, _, w, cx| w.dispatch_action(Box::new(Refresh), cx)),
                         ),
+                    )
+                    .child(
+                        ui::action_button(
+                            "export",
+                            IconName::Download,
+                            t!("data-export"),
+                            &ExportData,
+                        )
+                        .on_click(cx.listener(|this, _, w, cx| this.export(w, cx))),
+                    ),
+            );
+        let value_filters = self
+            .table()
+            .map(|t| t.read(cx).delegate().value_filters.clone())
+            .unwrap_or_default();
+        if let Some((quick, _)) = &self.quick {
+            bar = bar.child(quick.clone());
+        }
+        if !value_filters.is_empty() {
+            let mut chips = h_flex()
+                .flex_wrap()
+                .gap(ui::space::XS)
+                .px(ui::space::SM)
+                .pb(ui::space::SM)
+                .child(
+                    div()
+                        .text_size(ui::text::SM)
+                        .text_color(muted)
+                        .child(t!("data-value-filters")),
                 );
+            for (i, f) in value_filters.iter().enumerate() {
+                chips = chips.child(
+                    Button::new(("value-filter", i))
+                        .xsmall()
+                        .outline()
+                        .label(f.label())
+                        .icon(IconName::Close)
+                        .tooltip(t!("data-remove-value-filter"))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.update_value_filters(w, cx, move |v| {
+                                if i < v.len() {
+                                    v.remove(i);
+                                }
+                            })
+                        })),
+                );
+            }
+            bar = bar.child(chips);
+        }
         if !recent.is_empty() {
             let mut chips = h_flex()
                 .flex_wrap()
@@ -812,6 +1144,42 @@ impl Render for DataTab {
                 );
             }
             bar = bar.child(chips);
+        }
+        let filter_text = self.filter.read(cx).value().to_string();
+        let order_text = self.order_input.read(cx).value().to_string();
+        let problem = self
+            .suggest
+            .as_ref()
+            .and_then(|s| s.read(cx).delegate().problem(&filter_text))
+            .or_else(|| {
+                self.order_suggest
+                    .as_ref()
+                    .and_then(|s| s.read(cx).delegate().problem(&order_text))
+            })
+            .map(|p| p.message.clone());
+        if let Some(e) = &self.order_error {
+            bar = bar.child(
+                h_flex()
+                    .gap(ui::space::XS)
+                    .px(ui::space::MD)
+                    .pb(ui::space::SM)
+                    .text_size(ui::text::SM)
+                    .text_color(danger)
+                    .child(Icon::new(IconName::CircleX).size_3())
+                    .child(e.clone()),
+            );
+        }
+        if let Some(p) = problem {
+            bar = bar.child(
+                h_flex()
+                    .gap(ui::space::XS)
+                    .px(ui::space::MD)
+                    .pb(ui::space::SM)
+                    .text_size(ui::text::SM)
+                    .text_color(muted)
+                    .child(Icon::new(IconName::TriangleAlert).size_3())
+                    .child(p),
+            );
         }
         if let Some(e) = error {
             bar = bar.child(

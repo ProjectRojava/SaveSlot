@@ -289,6 +289,7 @@ impl Engine {
     pub fn stream(
         &mut self,
         sql: &str,
+        params: &[String],
         batch_rows: usize,
         emit: &mut dyn FnMut(StreamEvent) -> bool,
     ) {
@@ -303,6 +304,11 @@ impl Engine {
         let columns = column_meta(&stmt);
         let n = columns.len();
         if !emit(StreamEvent::Columns(columns)) {
+            return;
+        }
+        let bound: Vec<Option<String>> = params.iter().cloned().map(Some).collect();
+        if let Err(e) = bind_named(&mut stmt, &bound) {
+            emit(fail(e));
             return;
         }
         let mut rows = stmt.raw_query();

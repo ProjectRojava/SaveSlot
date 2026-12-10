@@ -7,6 +7,7 @@ mod connections;
 mod db;
 mod drafts;
 mod export_file;
+mod filters;
 mod fsutil;
 mod history;
 mod model_store;
@@ -21,6 +22,7 @@ pub use connections::{CONNECTIONS_VERSION, LoadedConnections};
 pub use db::LocalDb;
 pub use drafts::{Draft, DraftStore, MAX_DRAFT_CHARS};
 pub use export_file::{ExportSink, default_export_dir};
+pub use filters::{FilterHistory, MAX_FILTERS};
 pub use fsutil::atomic_write;
 pub use history::{DEFAULT_MAX_ENTRIES, HistoryEntry, HistoryQuery, HistoryStore, MAX_SQL_CHARS};
 pub use model_store::ModelStore;
@@ -94,11 +96,12 @@ pub struct AppStateFile {
     /// Column widths per table (`profile/db/schema.table` -> column name -> px).
     #[serde(default)]
     pub column_widths: std::collections::BTreeMap<String, std::collections::BTreeMap<String, f32>>,
-    /// Last 10 filters per table.
     /// Fraction of the query tab height given to the editor.
     #[serde(default)]
     pub query_split: Option<f32>,
-    #[serde(default)]
+    /// Filters per table as SaveSlot ≤ 0.4 kept them. Read only to import them into
+    /// `saveslot.db` at startup ([`FilterHistory::import`]); never written again.
+    #[serde(default, skip_serializing)]
     pub recent_filters: std::collections::BTreeMap<String, Vec<String>>,
     /// Database files used in connections (SQLite), newest first.
     #[serde(default)]

@@ -261,6 +261,9 @@ pub struct QueryTab {
     db_select: Entity<SelectState<Vec<String>>>,
     split_state: Entity<ResizableState>,
     selected_cell: Option<(usize, usize, usize)>,
+    /// The open quick filter bar: result tab, bar and its subscription. Its conditions are
+    /// evaluated locally on the fetched rows.
+    quick: Option<(usize, Entity<crate::grid::QuickFilterBar>, Subscription)>,
     /// Rows (first, last) of the statement under the cursor, shared with the editor's decoration.
     current_rows: Rc<Cell<Option<(usize, usize)>>>,
     _band: LineDecorationCollection,
@@ -407,6 +410,7 @@ impl QueryTab {
             db_select,
             split_state,
             selected_cell: None,
+            quick: None,
             current_rows,
             _band: band,
             highlight_task: None,
@@ -1271,8 +1275,9 @@ impl QueryTab {
         cx: &mut Context<Self>,
     ) -> Entity<TableState<ResultSetDelegate>> {
         let idx = self.results.len();
+        let dialect = saveslot_core::dialect_for(self.conns.read(cx).session.info().engine);
         let table = cx.new(|cx| {
-            TableState::new(ResultSetDelegate::new(rs), window, cx).cell_selectable(true)
+            TableState::new(ResultSetDelegate::new(rs, dialect), window, cx).cell_selectable(true)
         });
         self._subs.push(cx.subscribe_in(
             &table,
@@ -1694,6 +1699,94 @@ impl QueryTab {
             d.class(c),
             d.raw(r, c)?,
         ))
+    }
+
+    /// Filter the selected result's rows locally by the selected cell's value (Phase 12d).
+    pub fn filter_result_by_value(&mut self, op: saveslot_core::ValueOp, cx: &mut Context<Self>) {
+        let Some((tab, r, c)) = self.selected_cell else {
+            return;
+        };
+        let Some(ResultBody::Rows { table, .. }) = self.results.get(tab).map(|r| &r.body) else {
+            return;
+        };
+        let added = table.update(cx, |t, cx| {
+            let added = t.delegate_mut().add_value_filter(op, r, c);
+            cx.notify();
+            added
+        });
+        if added {
+            // Display rows moved: the old position no longer names the same cell.
+            self.selected_cell = None;
+        }
+        cx.notify();
+    }
+
+    fn open_result_quick_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((tab, _, col)) = self.selected_cell else {
+            return;
+        };
+        let Some(ResultBody::Rows { table, .. }) = self.results.get(tab).map(|r| &r.body) else {
+            return;
+        };
+        let Some((name, type_name)) = table
+            .read(cx)
+            .delegate()
+            .column_meta(col)
+            .map(|m| (m.name.clone(), m.type_name.clone().unwrap_or_default()))
+        else {
+            return;
+        };
+        let bar = cx.new(|cx| crate::grid::QuickFilterBar::new(name, type_name, window, cx));
+        let sub = cx.subscribe_in(
+            &bar,
+            window,
+            move |this, _, ev: &crate::grid::QuickFilterEvent, _, cx| {
+                if let crate::grid::QuickFilterEvent::Apply(filters) = ev {
+                    let filters = filters.clone();
+                    this.change_result_filters(tab, cx, move |d| d.add_value_filters(col, filters));
+                }
+                this.quick = None;
+                cx.notify();
+            },
+        );
+        self.quick = Some((tab, bar, sub));
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn quick_filter_result_for_test(
+        &mut self,
+        op: crate::grid::QuickOp,
+        value: &str,
+        to: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_result_quick_filter(window, cx);
+        if let Some(bar) = self.quick.as_ref().map(|(_, b, _)| b.clone()) {
+            bar.update(cx, |b, cx| b.fill_for_test(op, value, to, window, cx));
+        }
+    }
+
+    #[cfg(test)]
+    pub fn select_result_cell_for_test(&mut self, tab: usize, row: usize, col: usize) {
+        self.selected_cell = Some((tab, row, col));
+    }
+
+    fn change_result_filters(
+        &mut self,
+        tab: usize,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut ResultSetDelegate),
+    ) {
+        if let Some(ResultBody::Rows { table, .. }) = self.results.get(tab).map(|r| &r.body) {
+            table.update(cx, |t, cx| {
+                change(t.delegate_mut());
+                cx.notify();
+            });
+            self.selected_cell = None;
+            cx.notify();
+        }
     }
 
     pub fn copy_selected_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2230,7 +2323,51 @@ impl Render for QueryTab {
                                 .child(ui::caption(t!("query-no-rows"), cx)),
                         );
                     }
-                    let mut v = v_flex().size_full().child(body);
+                    let mut v = v_flex().size_full();
+                    if let Some((_, bar, _)) = self
+                        .quick
+                        .as_ref()
+                        .filter(|(t, ..)| Some(*t) == self.active)
+                    {
+                        v = v.child(bar.clone());
+                    }
+                    let filters: Vec<String> = table
+                        .read(cx)
+                        .delegate()
+                        .value_filters()
+                        .map(saveslot_core::ValueFilter::label)
+                        .collect();
+                    if !filters.is_empty() {
+                        let tab = self.active.unwrap_or_default();
+                        let mut chips = h_flex()
+                            .flex_wrap()
+                            .gap(ui::space::XS)
+                            .px(ui::space::SM)
+                            .py(ui::space::XS)
+                            .child(
+                                div()
+                                    .text_size(ui::text::SM)
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(t!("data-value-filters")),
+                            );
+                        for (i, label) in filters.into_iter().enumerate() {
+                            chips = chips.child(
+                                Button::new(("result-value-filter", i))
+                                    .xsmall()
+                                    .outline()
+                                    .label(label)
+                                    .icon(IconName::Close)
+                                    .tooltip(t!("data-remove-value-filter"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.change_result_filters(tab, cx, |d| {
+                                            d.remove_value_filter(i)
+                                        })
+                                    })),
+                            );
+                        }
+                        v = v.child(chips);
+                    }
+                    v = v.child(body);
                     let rows_text = t!(
                         "query-rows",
                         count = *rows,
@@ -2386,6 +2523,35 @@ impl Render for QueryTab {
             .size_full()
             .on_action(cx.listener(|this, _: &CopySelection, w, cx| this.copy_selected_cell(w, cx)))
             .on_action(cx.listener(|this, _: &InspectCell, w, cx| this.inspect_cell(w, cx)))
+            .on_action(cx.listener(|this, _: &FilterEqual, _, cx| {
+                this.filter_result_by_value(saveslot_core::ValueOp::Eq, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FilterNotEqual, _, cx| {
+                this.filter_result_by_value(saveslot_core::ValueOp::NotEq, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FilterLess, _, cx| {
+                this.filter_result_by_value(saveslot_core::ValueOp::Lt, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FilterGreater, _, cx| {
+                this.filter_result_by_value(saveslot_core::ValueOp::Gt, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FilterStartsWith, _, cx| {
+                this.filter_result_by_value(saveslot_core::ValueOp::StartsWith, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FilterIsNull, _, cx| {
+                this.filter_result_by_value(saveslot_core::ValueOp::IsNull, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FilterIsNotNull, _, cx| {
+                this.filter_result_by_value(saveslot_core::ValueOp::IsNotNull, cx)
+            }))
+            .on_action(cx.listener(|this, _: &QuickFilterColumn, w, cx| {
+                this.open_result_quick_filter(w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ClearValueFilters, _, cx| {
+                if let Some((tab, _, _)) = this.selected_cell {
+                    this.change_result_filters(tab, cx, ResultSetDelegate::clear_value_filters);
+                }
+            }))
             .child(strip)
             .child(div().flex_1().child(body));
 

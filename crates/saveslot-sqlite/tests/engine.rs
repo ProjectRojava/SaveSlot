@@ -206,6 +206,7 @@ fn pages_are_read_as_text_with_sort_filter_and_limit() {
         order: vec![("id".into(), Dir::Desc)],
         default_order: vec!["id".into()],
         filter: Some("customer_id > 0".into()),
+        value_filters: vec![],
         limit: 1,
         offset: 1,
     };
@@ -376,7 +377,7 @@ fn streaming_sends_columns_then_batches_then_done() {
     );
     let mut e = open(&path, SqliteOpenMode::ReadWrite).unwrap();
     let mut events = vec![];
-    e.stream("SELECT i FROM n", 100, &mut |ev| {
+    e.stream("SELECT i FROM n", &[], 100, &mut |ev| {
         events.push(ev);
         true
     });

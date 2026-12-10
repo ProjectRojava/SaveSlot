@@ -52,7 +52,7 @@ The data grid becomes a professional data editor: typed values behind the text, 
 
 ### 12.4 Sort and filter (GR-2, GR-3)
 
-- [ ] Toggle per grid: server-side (default for tables) vs local (default for query results that are fully loaded).
+- [ ] ~~Toggle per grid: server-side (default for tables) vs local (default for query results that are fully loaded).~~ Replaced in 12d by fixed modes, ADR-039: tables on the server, query results on the fetched rows.
 - [ ] Local sort uses typed comparison; local filter: per-column quick filters (text contains, equals, range, is null) over typed values.
 - [ ] Filter by value context menu: `= v`, `<> v`, `IS NULL`, `IS NOT NULL`, `LIKE 'v%'`, `> v`, `< v`, `IN (selected values)`; composes with the existing filter with `AND`.
 - [ ] Filter bar and `ORDER BY` bar use `saveslot-lang` completion and diagnostics in an expression context scoped to the table.

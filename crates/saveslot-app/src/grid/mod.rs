@@ -15,9 +15,13 @@
 
 pub(crate) mod cell;
 mod paged;
+mod quick_filter;
 mod result;
 
 #[cfg(test)]
 pub use cell::EditState;
 pub use paged::{PagedTableDelegate, error_text};
+#[cfg(test)]
+pub use quick_filter::QuickOp;
+pub use quick_filter::{QuickFilterBar, QuickFilterEvent};
 pub use result::ResultSetDelegate;

@@ -1,39 +1,111 @@
-//! `ResultSetDelegate`: a grid over one in-memory result set, sorted client-side.
-//! Used by query results (Phase 4) and structure tables (Phase 5); unit-tested here.
+//! `ResultSetDelegate`: a grid over one in-memory result set, sorted and filtered client-side with
+//! typed values in the session's engine order (Phase 12d). Used by query results; unit-tested here.
 
 use std::sync::Arc;
 
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::{App, Context, IntoElement, Window, div, px};
-use saveslot_core::{ResultSet, TypeClass, classify, compare_values};
+use saveslot_core::value::{TypeCategory, compare_cells};
+use saveslot_core::{Dialect, EngineKind, ResultSet, TypeClass, ValueFilter, ValueOp, classify};
+
+use crate::actions::*;
 
 use super::cell::{EditState, GridCell, build_cells, render_cell};
 
 pub struct ResultSetDelegate {
     rs: Arc<ResultSet>,
+    engine: EngineKind,
     classes: Vec<TypeClass>,
+    categories: Vec<TypeCategory>,
     cells: Vec<Vec<GridCell>>,
-    /// Display order: indices into `rs.rows`.
+    /// Display order: indices into `rs.rows` that pass `filters`, sorted.
     order: Vec<usize>,
     sort: Option<(usize, ColumnSort)>,
+    /// Filter-by-value conditions evaluated locally, with the column index they apply to.
+    filters: Vec<(usize, ValueFilter)>,
 }
 
 impl ResultSetDelegate {
-    pub fn new(rs: Arc<ResultSet>) -> Self {
+    /// `dialect` is the session's: local order follows its engine where engines differ.
+    pub fn new(rs: Arc<ResultSet>, dialect: &dyn Dialect) -> Self {
+        let engine = dialect.engine();
         let classes: Vec<TypeClass> = rs
             .columns
             .iter()
             .map(|c| c.type_name.as_deref().map_or(TypeClass::Text, classify))
             .collect();
+        let categories = rs
+            .columns
+            .iter()
+            .map(|c| TypeCategory::of_column(dialect, c))
+            .collect();
         let cells = rs.rows.iter().map(|r| build_cells(r, &classes)).collect();
         let order = (0..rs.rows.len()).collect();
         Self {
             rs,
+            engine,
             classes,
+            categories,
             cells,
             order,
             sort: None,
+            filters: Vec::new(),
         }
+    }
+
+    /// The local filter-by-value conditions, for the chips.
+    pub fn value_filters(&self) -> impl Iterator<Item = &ValueFilter> {
+        self.filters.iter().map(|(_, f)| f)
+    }
+
+    /// Add a condition from the cell at display position `(row, col)`; `false` when the operator
+    /// cannot apply (an ordering or prefix test against NULL). A NULL cell turns `=`/`<>` into
+    /// `IS NULL`/`IS NOT NULL`, as on tables.
+    pub fn add_value_filter(&mut self, op: ValueOp, row: usize, col: usize) -> bool {
+        let (Some(value), Some(meta)) = (self.raw(row, col), self.rs.columns.get(col)) else {
+            return false;
+        };
+        let (op, values) = match (op, value) {
+            (ValueOp::IsNull | ValueOp::IsNotNull, _) => (op, vec![]),
+            (_, Some(v)) => (op, vec![v]),
+            (ValueOp::Eq, None) => (ValueOp::IsNull, vec![]),
+            (ValueOp::NotEq, None) => (ValueOp::IsNotNull, vec![]),
+            _ => return false,
+        };
+        let f = ValueFilter {
+            column: meta.name.clone(),
+            type_name: meta.type_name.clone().unwrap_or_default(),
+            op,
+            values,
+        };
+        if !self.filters.iter().any(|(_, g)| *g == f) {
+            self.filters.push((col, f));
+            self.resort();
+        }
+        true
+    }
+
+    /// Add quick filter conditions on column `col` (display position), skipping ones already set.
+    pub fn add_value_filters(&mut self, col: usize, filters: Vec<ValueFilter>) {
+        for f in filters {
+            if !self.filters.iter().any(|(_, g)| *g == f) {
+                self.filters.push((col, f));
+            }
+        }
+        self.resort();
+    }
+
+    pub fn remove_value_filter(&mut self, index: usize) {
+        if index < self.filters.len() {
+            self.filters.remove(index);
+            self.resort();
+        }
+    }
+
+    pub fn clear_value_filters(&mut self) {
+        self.filters.clear();
+        self.resort();
     }
 
     /// True when the result was capped (a "truncated" footer is shown).
@@ -43,18 +115,30 @@ impl ResultSetDelegate {
     }
 
     fn resort(&mut self) {
-        self.order = (0..self.rs.rows.len()).collect();
+        let (engine, rows) = (self.engine, &self.rs.rows);
+        let cell = |r: usize, c: usize| rows.get(r).and_then(|row| row.get(c)?.as_str());
+        let category = |c: usize| {
+            self.categories
+                .get(c)
+                .copied()
+                .unwrap_or(TypeCategory::Scalar(saveslot_core::value::Scalar::Other))
+        };
+        self.order = (0..rows.len())
+            .filter(|r| {
+                self.filters
+                    .iter()
+                    .all(|(c, f)| f.matches(engine, category(*c), cell(*r, *c)))
+            })
+            .collect();
         if let Some((col, dir)) = self.sort
             && dir != ColumnSort::Default
         {
-            let class = self.classes.get(col).copied().unwrap_or(TypeClass::Text);
-            let rows = &self.rs.rows;
+            let cat = category(col);
             self.order.sort_by(|a, b| {
-                let o = compare_values(class, rows[*a][col].as_str(), rows[*b][col].as_str());
-                if dir == ColumnSort::Descending
-                    && rows[*a][col].as_str().is_some()
-                    && rows[*b][col].as_str().is_some()
-                {
+                let (x, y) = (cell(*a, col), cell(*b, col));
+                let o = compare_cells(engine, cat, x, y);
+                // Descending keeps NULLs last, like ascending.
+                if dir == ColumnSort::Descending && x.is_some() && y.is_some() {
                     o.reverse()
                 } else {
                     o
@@ -95,7 +179,32 @@ impl TableDelegate for ResultSetDelegate {
     }
 
     fn rows_count(&self, _: &App) -> usize {
-        self.rs.rows.len()
+        self.order.len()
+    }
+
+    fn context_menu(
+        &mut self,
+        _row: usize,
+        menu: PopupMenu,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> PopupMenu {
+        let mut m = menu
+            .menu("Copy", Box::new(CopySelection))
+            .menu("Inspect cell", Box::new(InspectCell))
+            .separator()
+            .menu("Filter: equal to this value", Box::new(FilterEqual))
+            .menu("Filter: not equal to this value", Box::new(FilterNotEqual))
+            .menu("Filter: less than this value", Box::new(FilterLess))
+            .menu("Filter: greater than this value", Box::new(FilterGreater))
+            .menu("Filter: starts with this value", Box::new(FilterStartsWith))
+            .menu("Filter: is NULL", Box::new(FilterIsNull))
+            .menu("Filter: is not NULL", Box::new(FilterIsNotNull))
+            .menu("Quick filter on this column…", Box::new(QuickFilterColumn));
+        if !self.filters.is_empty() {
+            m = m.menu("Clear value filters", Box::new(ClearValueFilters));
+        }
+        m
     }
 
     fn column(&self, ix: usize, _: &App) -> Column {
@@ -130,8 +239,12 @@ impl TableDelegate for ResultSetDelegate {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let src = self.order.get(row_ix).copied().unwrap_or(row_ix);
-        match self.cells.get(src).and_then(|r| r.get(col_ix)) {
+        match self
+            .order
+            .get(row_ix)
+            .and_then(|src| self.cells.get(*src))
+            .and_then(|r| r.get(col_ix))
+        {
             Some(c) => render_cell(c, &EditState::Normal, false, cx),
             None => div().into_any_element(),
         }
@@ -144,14 +257,15 @@ mod tests {
     use saveslot_core::{Cell, ColumnMeta};
 
     fn rs() -> Arc<ResultSet> {
-        let col = |n: &str, t: &str| ColumnMeta {
+        // Real OIDs: the typed order comes from the type OID, as in server results.
+        let col = |n: &str, t: &str, oid: u32| ColumnMeta {
             name: n.into(),
-            type_oid: 0,
+            type_oid: oid,
             type_name: Some(t.into()),
             origin: None,
         };
         Arc::new(ResultSet {
-            columns: vec![col("n", "integer"), col("s", "text")],
+            columns: vec![col("n", "integer", 23), col("s", "text", 25)],
             rows: vec![
                 vec![Cell::text("10"), Cell::text("b")],
                 vec![Cell::text("9"), Cell::Null],
@@ -164,7 +278,7 @@ mod tests {
 
     #[test]
     fn numeric_columns_sort_numerically_and_nulls_stay_last() {
-        let mut d = ResultSetDelegate::new(rs());
+        let mut d = ResultSetDelegate::new(rs(), &saveslot_core::dialect::PostgresDialect);
         d.sort = Some((0, ColumnSort::Ascending));
         d.resort();
         assert_eq!(d.display_order(), [1, 0, 2]);
@@ -178,5 +292,30 @@ mod tests {
         d.resort();
         assert_eq!(d.display_order(), [0, 1, 2]);
         assert!(d.truncated());
+    }
+
+    #[test]
+    fn value_filters_narrow_rows_locally_and_compose_with_the_sort() {
+        let mut d = ResultSetDelegate::new(rs(), &saveslot_core::dialect::PostgresDialect);
+        // Row 1 holds n = 9: keep n > 9.
+        assert!(d.add_value_filter(ValueOp::Gt, 1, 0));
+        assert_eq!(d.display_order(), [0]);
+        d.clear_value_filters();
+        // A NULL cell turns "equal" into IS NULL; "less than" NULL does not apply.
+        assert!(d.add_value_filter(ValueOp::Eq, 1, 1));
+        assert_eq!(
+            d.value_filters()
+                .map(ValueFilter::label)
+                .collect::<Vec<_>>(),
+            ["s is NULL"]
+        );
+        assert_eq!(d.display_order(), [1]);
+        assert!(!d.add_value_filter(ValueOp::Lt, 0, 1));
+        d.remove_value_filter(0);
+        assert!(d.add_value_filter(ValueOp::IsNotNull, 0, 0));
+        d.sort = Some((0, ColumnSort::Descending));
+        d.resort();
+        assert_eq!(d.display_order(), [0, 1]);
+        assert_eq!(d.raw(1, 0), Some(Some("9".into())));
     }
 }

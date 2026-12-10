@@ -31,7 +31,7 @@ type Collected = (
 /// Run a stream to the end.
 fn collect(s: &SessionHandle, sql: &str, batch: usize, snapshot: bool) -> Collected {
     common::block_on(async {
-        let mut st = s.stream(sql, batch, snapshot).await.unwrap();
+        let mut st = s.stream(sql, vec![], batch, snapshot).await.unwrap();
         let (mut cols, mut rows, mut batches) = (vec![], vec![], 0);
         loop {
             match st.next().await {
@@ -129,7 +129,7 @@ fn duplicate_and_unnamed_columns_are_fine_and_types_are_reported() {
         );
         let types = common::block_on(async {
             let mut st = s
-                .stream("select 1::int8 n, true b, '{}'::jsonb j", 1, false)
+                .stream("select 1::int8 n, true b, '{}'::jsonb j", vec![], 1, false)
                 .await
                 .unwrap();
             match st.next().await {
@@ -209,7 +209,12 @@ fn dropping_the_stream_cancels_the_statement_quickly() {
         let started = Instant::now();
         common::block_on(async {
             let mut st = s
-                .stream("select generate_series(1, 2000000000) as g", 1000, false)
+                .stream(
+                    "select generate_series(1, 2000000000) as g",
+                    vec![],
+                    1000,
+                    false,
+                )
                 .await
                 .unwrap();
             let mut got = 0;

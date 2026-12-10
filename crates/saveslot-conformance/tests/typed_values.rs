@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use saveslot_conformance::{Target, block_on, exec, ok, targets};
-use saveslot_core::value::{TypeCategory, Value, canonical_text, parse};
+use saveslot_core::value::{TypeCategory, Value, canonical_text, compare_cells, parse};
 use saveslot_core::{EngineKind, ExecOptions, StatementOutcome, dialect_for};
 use saveslot_pg::SessionHandle;
 
@@ -319,5 +319,65 @@ fn sqlite_values_parse_by_declared_affinity() {
             }
         }
         t.drop_table(&s, TABLE);
+    }
+}
+
+/// Phase 12d: the local (typed) sort agrees with the server's `ORDER BY` for every type whose
+/// order does not depend on a collation or a structure the client does not model.
+#[test]
+fn local_typed_order_agrees_with_the_server_order() {
+    // Text sorts by collation, JSON by jsonb's own rules, geometry by its bounding box.
+    const UNMODELLED: &[&str] = &[
+        "text",
+        "jsonb",
+        "json",
+        "text[]",
+        "geometry",
+        "geometry line",
+        "geography",
+    ];
+    for t in targets() {
+        if t.engine == EngineKind::Sqlite {
+            continue;
+        }
+        let s = t.connect();
+        for (label, expr, engines) in CASES {
+            // CockroachDB orders some mixed-sign intervals by a normalisation the client does not
+            // model (see `saveslot_core::value::compare`).
+            let crdb_interval = t.engine == EngineKind::Cockroach && *label == "interval";
+            if !engines.contains(&t.engine) || UNMODELLED.contains(label) || crdb_interval {
+                continue;
+            }
+            // The server's order travels as a row number: `rows()` wraps the statement in the
+            // editor's `SELECT * FROM (…) LIMIT n`, which does not keep an inner ORDER BY on
+            // CockroachDB. MATERIALIZED, because CockroachDB otherwise evaluates `random()` once
+            // for the sort key and again for the output.
+            let sql = format!(
+                "WITH s AS MATERIALIZED (SELECT {expr} AS v FROM generate_series(1, 2000) AS g(i)) \
+                 SELECT v, row_number() OVER (ORDER BY v) AS r FROM s WHERE v IS NOT NULL"
+            );
+            let rs = rows(&t, &s, &sql);
+            let category = TypeCategory::of_column(
+                dialect_for(t.engine),
+                rs.columns.first().expect("one column"),
+            );
+            let mut ranked: Vec<(i64, &str)> = rs
+                .rows
+                .iter()
+                .filter_map(|r| Some((r.get(1)?.as_str()?.parse().ok()?, r.first()?.as_str()?)))
+                .collect();
+            ranked.sort_by_key(|(rank, _)| *rank);
+            let values: Vec<&str> = ranked.into_iter().map(|(_, v)| v).collect();
+            for pair in values.windows(2) {
+                if let [a, b] = pair {
+                    assert_ne!(
+                        compare_cells(t.engine, category, Some(a), Some(b)),
+                        std::cmp::Ordering::Greater,
+                        "{}: {label}: the server sorts `{a}` before `{b}`",
+                        t.name()
+                    );
+                }
+            }
+        }
     }
 }

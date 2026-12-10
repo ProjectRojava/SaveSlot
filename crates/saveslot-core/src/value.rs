@@ -15,6 +15,7 @@ mod array;
 #[cfg(any(test, feature = "testing"))]
 mod canonical;
 mod category;
+mod compare;
 mod interval;
 #[cfg(test)]
 mod props;
@@ -30,6 +31,7 @@ pub use array::{ArrayItem, ArrayView, RangeView};
 #[cfg(any(test, feature = "testing"))]
 pub use canonical::canonical_text;
 pub use category::{Scalar, TypeCategory};
+pub use compare::{compare, compare_cells};
 pub use interval::Interval;
 pub use scalar::{GeomView, Inet};
 

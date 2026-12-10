@@ -10,10 +10,9 @@
 use crate::dialect::{Affinity, Dialect};
 use crate::engine::EngineKind;
 use crate::error::CoreError;
+use crate::filter::conditions;
 use crate::model::Cell;
-use crate::page::{
-    Dir, PageQuery, PageRequest, TableColumn, filter_condition, primary_key, select_list,
-};
+use crate::page::{Dir, PageQuery, PageRequest, TableColumn, primary_key, select_list};
 use crate::sql::quote_ident;
 
 /// One column of the paging order.
@@ -122,10 +121,7 @@ pub fn build_keyset_query(
         _ => Dir::Desc,
     };
     let mut params = Vec::new();
-    let mut conditions: Vec<String> = Vec::new();
-    if let Some(w) = filter_condition(&req.filter) {
-        conditions.push(w);
-    }
+    let mut conditions = conditions(dialect, &req.filter, &req.value_filters, &mut params)?;
     if let Seek::After(bound) | Seek::Before(bound) = seek {
         if bound.len() != keys.len() {
             return Err(CoreError::Invalid(format!(
@@ -272,6 +268,7 @@ mod tests {
             order: vec![],
             default_order: vec![],
             filter: filter.map(str::to_owned),
+            value_filters: vec![],
             limit: 500,
             offset: 0,
         }

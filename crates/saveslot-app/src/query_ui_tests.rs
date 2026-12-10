@@ -592,3 +592,95 @@ fn closing_a_console_with_a_script_asks_first(cx: &mut TestAppContext) {
         .unwrap()
     );
 }
+
+#[gpui_kit::test]
+fn result_rows_filter_by_value_locally_with_typed_comparison(cx: &mut TestAppContext) {
+    use saveslot_core::ValueOp;
+    for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
+        let Some(c) = connect_workspace(cx, var) else {
+            continue;
+        };
+        let q = new_query(cx, c.window, &c.ws, None);
+        // 10 sorts after 9 numerically, before it as text.
+        set_text(
+            cx,
+            c.window,
+            &q,
+            "SELECT g FROM generate_series(1, 12) AS t(g)",
+            0,
+        );
+        run(cx, c.window, &q, RunScope::All);
+        finished(cx, &q);
+        let shown = |cx: &mut TestAppContext| {
+            q.read_with(cx, |q, cx| {
+                let ResultBody::Rows { table, .. } = &q.results[0].body else {
+                    panic!("rows expected");
+                };
+                let t = table.read(cx);
+                let n = gpui_kit::component::table::TableDelegate::rows_count(t.delegate(), cx);
+                (0..n)
+                    .filter_map(|r| t.delegate().raw(r, 0).flatten())
+                    .collect::<Vec<_>>()
+            })
+        };
+        // Row 8 holds 9: keep g > 9.
+        q.update(cx, |q, cx| {
+            q.select_result_cell_for_test(0, 8, 0);
+            q.filter_result_by_value(ValueOp::Gt, cx);
+        });
+        assert_eq!(shown(cx), ["10", "11", "12"], "{var}");
+        q.update(cx, |q, cx| {
+            q.select_result_cell_for_test(0, 2, 0);
+            q.filter_result_by_value(ValueOp::NotEq, cx);
+        });
+        assert_eq!(shown(cx), ["10", "11"], "{var}");
+    }
+}
+
+#[gpui_kit::test]
+fn quick_filters_on_results_run_locally_with_typed_ranges_and_contains(cx: &mut TestAppContext) {
+    use crate::grid::QuickOp;
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let q = new_query(cx, c.window, &c.ws, None);
+    set_text(
+        cx,
+        c.window,
+        &q,
+        "SELECT g, 'Row ' || g AS label FROM generate_series(1, 12) AS t(g)",
+        0,
+    );
+    run(cx, c.window, &q, RunScope::All);
+    finished(cx, &q);
+    let shown = |cx: &mut TestAppContext| {
+        q.read_with(cx, |q, cx| {
+            let ResultBody::Rows { table, .. } = &q.results[0].body else {
+                panic!("rows expected");
+            };
+            let t = table.read(cx);
+            let n = gpui_kit::component::table::TableDelegate::rows_count(t.delegate(), cx);
+            (0..n)
+                .filter_map(|r| t.delegate().raw(r, 0).flatten())
+                .collect::<Vec<_>>()
+        })
+    };
+    // 9 ≤ g (numeric, not text: "10".."12" are kept, "2".."8" are not).
+    q.update(cx, |q, _| q.select_result_cell_for_test(0, 0, 0));
+    cx.update_window(c.window, |_, w, cx| {
+        q.update(cx, |q, cx| {
+            q.quick_filter_result_for_test(QuickOp::Range, "9", "", w, cx)
+        })
+    })
+    .unwrap();
+    assert_eq!(shown(cx), ["9", "10", "11", "12"]);
+    // Contains ignores case, on the label column.
+    q.update(cx, |q, _| q.select_result_cell_for_test(0, 0, 1));
+    cx.update_window(c.window, |_, w, cx| {
+        q.update(cx, |q, cx| {
+            q.quick_filter_result_for_test(QuickOp::Contains, "ROW 1", "", w, cx)
+        })
+    })
+    .unwrap();
+    assert_eq!(shown(cx), ["10", "11", "12"]);
+}

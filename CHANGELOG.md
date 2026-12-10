@@ -4,8 +4,18 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+- **Filter and sort bars that know your table:** the filter bar completes the table's columns, functions and keywords as you type and points out unknown columns or syntax errors before you apply. A new **ORDER BY** bar beside it shows the current sort (header clicks included) and takes a list like `created_at DESC, id`; anything other than plain columns with ASC/DESC is refused with a message. See `docs/user/data-viewer.md`.
+- **Quick filters:** right-click a cell and choose **Quick filter on this column…** to filter that column by *contains* (ignoring case), *equals*, a *from … to* range, or *is (not) NULL*. On tables the filter runs on the server; on query results it filters the fetched rows. See `docs/user/data-viewer.md`.
+- **Filter by value:** right-click a cell in a table to filter by it: equal, not equal, less or greater than, starts with, is (not) NULL, or any of the selected values. Conditions show as removable chips, combine with the typed filter, and also apply to row counts and exports. Values are always sent as parameters. Query results offer the same filters on the rows already fetched. See `docs/user/data-viewer.md`.
+
 ### Changed
+- **Longer filter history:** each table now remembers its last 20 filters (was 10), stored with your query history in SaveSlot's local database. Filters remembered by earlier versions are brought over on first start.
+- **Query results sort by value:** numbers exactly (including very large numerics), dates and times chronologically, arrays, ranges and network addresses as the server orders them, following CockroachDB where it differs. See `docs/user/sql-editor.md`.
 - **Fast deep scrolling:** tables with a key are now paged by key instead of by position, so a page a million rows down loads as fast as the first, in both directions and with any sort, and rows changed while you scroll are never skipped or shown twice. A far scrollbar jump reads one page by position and continues by key; the status bar then says "showing about …", since row numbers there can shift as rows change above. See `docs/user/data-viewer.md`.
+
+### Fixed
+- **Pasting a connection URL that can't be used now says why:** before, a `postgresql://` URL with a problem (for example a mistyped `sslmode`) left the form unfilled with no message unless you pressed Enter. The reason now shows under the box as soon as you paste, and the `sslmode` message lists the accepted values.
 
 ### Internal
 - Phase 12 ("Grid Pro") is split into subphases 12a–12m (`docs/phases/v0.5/`).
@@ -13,6 +23,9 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Typed values behind the grid's text cells (`saveslot-core::value`): parsers for every PostgreSQL, CockroachDB and SQLite type the grid shows. Not used by the interface yet. A conformance test round-trips 10,000 random server values per type, and a measurement test checks parse speed. New dependencies: `chrono` and `rust_decimal` in `saveslot-core`.
 - `CLAUDE.md`: every change now adds a changelog line.
 - Keyset paging (Phase 12c, ADR-035): `saveslot-core::keyset` query builder, `Dialect::nulls_first_when_ascending`, `SessionHandle::fetch_keyset_page`, page boundaries in the paged grid. Conformance tests walk tables by key on all three engines (including under concurrent inserts) and check the plans use an index; an ignored benchmark measures deep pages.
+- Filter history moves to `saveslot.db` (migration 4, `saveslot-store::FilterHistory`); the UI state file's `recent_filters` is read once to import and no longer written. Filter and `ORDER BY` bars: `saveslot-lang::FilterContext` analyses the bar's text as a `WHERE` or `ORDER BY` clause of the table; ADR-039: no local/server toggle; tables sort and filter on the server, query results on the fetched rows. Quick filters: `ValueOp::{AtLeast, AtMost, Contains}` and the shared bar `grid/quick_filter.rs`; conformance `value_filter.rs` covers the new operators on all three engines. A visible-window typed-value cache was measured and not built: parsing is about 20% of a 100k-row numeric sort (0.47 s → 0.37 s release), the rest is the comparison itself. `saveslot-core::order_text` parses and formats the sort (ADR-038: the bar takes columns only, since keyset paging seeks on them). Unit tests in all three crates; UI tests type into the real field.
+- Typed comparison for local sort and filter (Phase 12d, `saveslot-core::value::compare`): exact numeric order, dates and timestamps with infinities, arrays, ranges, `inet`, and CockroachDB's own order for float `NaN` and `inet`. A conformance test checks the local order against each server's `ORDER BY`. Query results now sort with it; the old number-or-text comparison (`compare_values`) is removed.
+- Filter by value (ADR-037): `saveslot-core::filter` (`ValueFilter`, `ValueOp`), rendered with bound parameters in the page, keyset, count and export statements; `SessionHandle::stream` and export jobs now carry parameters on both engines. Conformance test `value_filter.rs` runs every operator through all four paths on PostgreSQL, CockroachDB and SQLite; UI tests cover tables and query results.
 
 ## [0.4.0] - 2026-12-10
 

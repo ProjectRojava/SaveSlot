@@ -196,6 +196,83 @@ fn scrolling_seeks_by_key_and_a_far_jump_uses_offset_once_and_is_marked_approxim
     }
 }
 
+fn filter_by_value(
+    cx: &mut TestAppContext,
+    c: &Connected,
+    data: &Entity<DataTab>,
+    table: &Table,
+    cells: ((usize, usize), (usize, usize)),
+    op: saveslot_core::ValueOp,
+) {
+    let ((r0, c0), (r1, c1)) = cells;
+    table.update(cx, |t, _| {
+        t.delegate_mut().select_cell(r0, c0, false);
+        t.delegate_mut().select_cell(r1, c1, true);
+    });
+    cx.update_window(c.window, |_, w, cx| {
+        data.update(cx, |d, cx| d.filter_by_value_for_test(op, w, cx))
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn filter_by_value_from_cells_narrows_rows_and_count_and_clears(cx: &mut TestAppContext) {
+    use saveslot_core::ValueOp;
+    for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
+        let Some(c) = connect_workspace(cx, var) else {
+            continue;
+        };
+        let (data, table) = open_table(cx, &c, "big");
+        let filters = |cx: &mut TestAppContext| {
+            table.read_with(cx, |t, _| {
+                t.delegate()
+                    .value_filters
+                    .iter()
+                    .map(|f| f.label())
+                    .collect::<Vec<_>>()
+            })
+        };
+        // id > 5 (row 5 holds id 5).
+        filter_by_value(cx, &c, &data, &table, ((4, 0), (4, 0)), ValueOp::Gt);
+        wait_for(cx, "id > 5", |cx| {
+            val(cx, &table, 0, 0) == Some(Some("6".into()))
+        });
+        assert_eq!(filters(cx), ["id > 5"], "{var}");
+        // ANDed: any of the ids in rows 0..=2 (6, 7, 8) → three rows.
+        filter_by_value(cx, &c, &data, &table, ((0, 0), (2, 0)), ValueOp::In);
+        wait_for(cx, "id in (6, 7, 8)", |cx| {
+            table.read_with(cx, |t, _| t.delegate().value_filters.len() == 2)
+                && val(cx, &table, 3, 0).is_none()
+        });
+        assert_eq!(filters(cx), ["id > 5", "id in (6, 7, 8)"], "{var}");
+        assert_eq!(val(cx, &table, 2, 0), Some(Some("8".into())), "{var}");
+
+        // A NULL cell turns "equal" into IS NULL; the exact count honours it.
+        cx.update_window(c.window, |_, w, cx| {
+            data.update(cx, |d, cx| d.clear_value_filters_for_test(w, cx))
+        })
+        .unwrap();
+        wait_for(cx, "cleared", |cx| {
+            filters(cx).is_empty() && val(cx, &table, 0, 0) == Some(Some("1".into()))
+        });
+        filter_by_value(cx, &c, &data, &table, ((9, 1), (9, 1)), ValueOp::Eq);
+        wait_for(cx, "email is null", |cx| {
+            table.read_with(cx, |t, _| t.delegate().value_filters.len() == 1)
+                && val(cx, &table, 0, 0) == Some(Some("10".into()))
+        });
+        assert_eq!(filters(cx), ["email is NULL"], "{var}");
+        data.update(cx, |d, cx| d.count_exact_for_test(cx));
+        wait_for(cx, "count", |cx| {
+            table.read_with(cx, |t, _| t.delegate().exact_count.is_some())
+        });
+        assert_eq!(
+            table.read_with(cx, |t, _| t.delegate().exact_count),
+            Some(100_000),
+            "{var}"
+        );
+    }
+}
+
 #[gpui_kit::test]
 fn scrolling_loads_the_needed_pages_and_evicts_far_ones(cx: &mut TestAppContext) {
     let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
@@ -291,7 +368,7 @@ fn sort_filter_and_stale_responses(cx: &mut TestAppContext) {
         Some("id < 5".to_owned())
     );
     // Recent filters were recorded (most recent first).
-    let recent = data.read_with(cx, |d, cx| d.recent_filters(cx));
+    let recent = data.read_with(cx, |d, _| d.recent_filters_for_test().to_vec());
     assert_eq!(recent[0], "nope =");
     assert!(recent.contains(&"email is null".to_owned()));
 }
@@ -558,4 +635,132 @@ fn the_inspector_offers_json_and_hex_views_only_when_they_apply(cx: &mut TestApp
         vec![InspectView::Text, InspectView::Hex]
     );
     assert_eq!(mk(cx, TypeClass::Text, None).0, vec![InspectView::Text]);
+}
+
+#[gpui_kit::test]
+fn the_filter_bar_completes_columns_and_flags_unknown_ones(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let db = c.conns.read_with(cx, |p, _| p.primary_database());
+    c.conns.update(cx, |p, cx| p.load_model(&db, false, cx));
+    wait_for(cx, "model loaded", |cx| {
+        c.conns.read_with(cx, |p, _| {
+            p.models.get(&db).is_some_and(|m| m.model.is_some())
+        })
+    });
+    let (data, _table) = open_table(cx, &c, "big");
+    cx.update_window(c.window, |_, w, cx| {
+        data.update(cx, |d, cx| d.focus_filter_for_test(w, cx))
+    })
+    .unwrap();
+    frame(cx, &c);
+    cx.simulate_input(c.window, "em");
+    cx.run_until_parked();
+    let (labels, problem) = data.read_with(cx, |d, cx| d.filter_suggestions_for_test(cx));
+    assert!(labels.contains(&"email".to_owned()), "{labels:?}");
+    assert_eq!(
+        problem, None,
+        "an unfinished word is offered, not flagged: {problem:?}"
+    );
+    // Accepting the highlighted suggestion writes it into the field.
+    cx.simulate_keystrokes(c.window, "down enter");
+    cx.run_until_parked();
+    let text = data.read_with(cx, |d, cx| d.filter_text_for_test(cx));
+    assert!(text.starts_with("em") && text.len() > 2, "{text}");
+    // An unknown column is named under the bar; the filter can still be applied.
+    cx.simulate_keystrokes(c.window, "secondary-a backspace");
+    cx.simulate_input(c.window, "nope_col = 1");
+    cx.run_until_parked();
+    let (_, problem) = data.read_with(cx, |d, cx| d.filter_suggestions_for_test(cx));
+    assert!(problem.is_some_and(|p| p.contains("nope_col")));
+}
+
+#[gpui_kit::test]
+fn the_order_by_bar_follows_header_sorts_and_applies_typed_columns(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let (data, table) = open_table(cx, &c, "big");
+    // A header sort shows in the bar.
+    table.update(cx, |t, cx| {
+        t.delegate_mut()
+            .reload(None, vec![("id".into(), Dir::Desc)], cx)
+    });
+    wait_for(cx, "sorted desc", |cx| {
+        val(cx, &table, 0, 0) == Some(Some("1000000".into()))
+    });
+    assert_eq!(
+        data.read_with(cx, |d, cx| d.order_bar_for_test(cx)),
+        ("id DESC".to_owned(), None)
+    );
+    // Typed text sorts the grid.
+    cx.update_window(c.window, |_, w, cx| {
+        data.update(cx, |d, cx| d.apply_order_text_for_test("ID asc", w, cx))
+    })
+    .unwrap();
+    wait_for(cx, "sorted asc", |cx| {
+        val(cx, &table, 0, 0) == Some(Some("1".into()))
+    });
+    assert_eq!(
+        table.read_with(cx, |t, _| t.delegate().order.clone()),
+        vec![("id".to_owned(), Dir::Asc)]
+    );
+    assert_eq!(data.read_with(cx, |d, cx| d.order_bar_for_test(cx)).0, "id");
+    // An expression is refused under the bar and the order stays.
+    cx.update_window(c.window, |_, w, cx| {
+        data.update(cx, |d, cx| {
+            d.apply_order_text_for_test("lower(email)", w, cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let (_, error) = data.read_with(cx, |d, cx| d.order_bar_for_test(cx));
+    assert!(error.is_some_and(|e| e.contains("lower")));
+    assert_eq!(
+        table.read_with(cx, |t, _| t.delegate().order.clone()),
+        vec![("id".to_owned(), Dir::Asc)]
+    );
+}
+
+#[gpui_kit::test]
+fn quick_filters_on_a_table_run_on_the_server_and_show_as_chips(cx: &mut TestAppContext) {
+    use crate::grid::QuickOp;
+    for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
+        let Some(c) = connect_workspace(cx, var) else {
+            continue;
+        };
+        let (data, table) = open_table(cx, &c, "big");
+        let labels = |cx: &mut TestAppContext| {
+            table.read_with(cx, |t, _| {
+                t.delegate()
+                    .value_filters
+                    .iter()
+                    .map(|f| f.label())
+                    .collect::<Vec<_>>()
+            })
+        };
+        // A range on id (column 0): typed, so 10 and 12 bound it numerically.
+        table.update(cx, |t, _| t.delegate_mut().select_cell(0, 0, false));
+        cx.update_window(c.window, |_, w, cx| {
+            data.update(cx, |d, cx| {
+                d.quick_filter_for_test(QuickOp::Range, "10", "12", w, cx)
+            })
+        })
+        .unwrap();
+        wait_for(cx, "10 ≤ id ≤ 12", |cx| {
+            val(cx, &table, 0, 0) == Some(Some("10".into())) && val(cx, &table, 3, 0).is_none()
+        });
+        assert_eq!(labels(cx), ["id ≥ 10", "id ≤ 12"], "{var}");
+        assert_eq!(val(cx, &table, 2, 0), Some(Some("12".into())), "{var}");
+        // An empty "contains" is refused in the bar; nothing changes.
+        cx.update_window(c.window, |_, w, cx| {
+            data.update(cx, |d, cx| {
+                d.quick_filter_for_test(QuickOp::Contains, "", "", w, cx)
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(labels(cx).len(), 2, "{var}");
+    }
 }

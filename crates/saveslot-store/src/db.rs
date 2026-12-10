@@ -84,6 +84,15 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (profile_id, slot, name, value)
     );
     ",
+    // 4: filters applied per table (Phase 12d), newest has the largest `used`.
+    "
+    CREATE TABLE filter_history (
+        table_key TEXT NOT NULL,
+        filter TEXT NOT NULL,
+        used INTEGER NOT NULL,
+        PRIMARY KEY (table_key, filter)
+    );
+    ",
 ];
 
 pub struct LocalDb {
