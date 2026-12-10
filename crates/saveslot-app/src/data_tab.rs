@@ -31,7 +31,10 @@ pub use fk::{DataTabEvent, detail_tab_id};
 mod filter_suggest;
 
 use crate::actions::*;
-use crate::grid::{PagedTableDelegate, QuickFilterBar, QuickFilterEvent};
+use crate::grid::{
+    AggregatePanel, AltView, GridView, PagedTableDelegate, PanelInput, QuickFilterBar,
+    QuickFilterEvent, ViewRows, view_switcher,
+};
 use crate::i18n::t;
 use crate::inspector::Inspector;
 use crate::keymap::{CTX_DATA_FILTER, CTX_DATA_GRID};
@@ -69,6 +72,11 @@ pub struct DataTab {
     came_from: Option<fk::CameFrom>,
     /// The detail split below the grid (referencing rows following the selection).
     detail: Option<fk::Detail>,
+    /// The view shown instead of the grid (Phase 12f), with its snapshot of rows.
+    view: GridView,
+    alt: Option<Entity<AltView>>,
+    /// Figures for the selected range (Phase 12f).
+    aggregates: Entity<AggregatePanel>,
     /// Navigation filters that arrived before the grid existed; applied before its first page.
     pending_value_filters: Option<Vec<ValueFilter>>,
     /// The open quick filter bar (one column at a time) and its subscription.
@@ -144,6 +152,9 @@ impl DataTab {
             referencing_picker: false,
             came_from: None,
             detail: None,
+            aggregates: cx.new(|_| AggregatePanel::new()),
+            view: GridView::Grid,
+            alt: None,
             pending_value_filters: None,
             applied_filter: String::new(),
             show_recent: false,
@@ -282,6 +293,7 @@ impl DataTab {
         self._subs
             .push(cx.observe_in(&state, window, |this, table, window, cx| {
                 this.follow_selection(window, cx);
+                this.update_aggregates(cx);
                 let order = table.read(cx).delegate().order.clone();
                 if order != this.shown_order {
                     let text = saveslot_core::format_order(&order);
@@ -795,6 +807,111 @@ impl DataTab {
             Ok(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             Err(m) => notify(window, cx, Notice::new(Severity::Info, "Copy", m)),
         }
+    }
+
+    /// Hand the selected range's cells to the aggregate panel. A single cell shows none.
+    fn update_aggregates(&mut self, cx: &mut Context<Self>) {
+        let Some(table) = self.table().cloned() else {
+            return;
+        };
+        let (engine, input) = {
+            let d = table.read(cx).delegate();
+            let input = match d.range().filter(|r| r.cell_count() > 1) {
+                None => PanelInput::None,
+                Some(range) => match d.values(range) {
+                    Err(row) => PanelInput::Unloaded(row + 1),
+                    Ok(rows) => {
+                        let cats: Vec<_> =
+                            range.col_range().map(|c| d.column_category(c)).collect();
+                        PanelInput::Cells(
+                            rows.into_iter()
+                                .flat_map(|row| cats.iter().copied().zip(row))
+                                .collect(),
+                        )
+                    }
+                },
+            };
+            (d.engine(), input)
+        };
+        self.aggregates.update(cx, |p, cx| p.set(engine, input, cx));
+    }
+
+    /// Show `view` instead of the grid. Leaving the grid takes a snapshot of the selected rows
+    /// (or those on screen); moving between the other views keeps it.
+    pub fn show_view(&mut self, view: GridView, window: &mut Window, cx: &mut Context<Self>) {
+        self.view = view;
+        if view == GridView::Grid {
+            self.alt = None;
+        } else if let Some(alt) = &self.alt {
+            alt.update(cx, |a, cx| a.set_view(view, window, cx));
+        } else if let Some((rows, dialect)) = self.view_rows(cx) {
+            self.alt = Some(cx.new(|cx| AltView::new(view, rows, dialect, window, cx)));
+        }
+        cx.notify();
+    }
+
+    fn view_rows(
+        &self,
+        cx: &gpui_kit::App,
+    ) -> Option<(ViewRows, &'static dyn saveslot_core::Dialect)> {
+        let d = self.table()?.read(cx).delegate();
+        let rows = match d.range().filter(|r| r.row_range().count() > 1) {
+            Some(r) => *r.row_range().start()..r.row_range().end() + 1,
+            None => d.rows_on_screen(),
+        };
+        let headers = d.headers();
+        let cols = headers.len();
+        // Rows whose page is not loaded are left out.
+        let loaded: Vec<(usize, Vec<Option<String>>)> = rows
+            .filter_map(|r| {
+                Some((
+                    r,
+                    (0..cols)
+                        .map(|c| d.raw_value(r, c))
+                        .collect::<Option<_>>()?,
+                ))
+            })
+            .collect();
+        let first_row = loaded.first().map_or(0, |(r, _)| *r);
+        let focus = d.focus.or(d.anchor).map_or(0, |(r, _)| r);
+        let current = loaded.iter().position(|(r, _)| *r == focus).unwrap_or(0);
+        let comment = |name: &str| {
+            d.description()?
+                .columns
+                .iter()
+                .find(|c| c.name == name)?
+                .comment
+                .clone()
+        };
+        let rows = ViewRows {
+            types: (0..cols)
+                .map(|c| {
+                    d.column_meta(c)
+                        .map(|m| m.type_name.clone())
+                        .unwrap_or_default()
+                })
+                .collect(),
+            comments: headers.iter().map(|h| comment(h)).collect(),
+            categories: (0..cols).map(|c| d.column_category(c)).collect(),
+            right_aligned: (0..cols)
+                .map(|c| d.column_class(c).right_aligned())
+                .collect(),
+            headers,
+            rows: loaded.into_iter().map(|(_, r)| r).collect(),
+            first_row,
+            current,
+        };
+        Some((rows, saveslot_core::dialect_for(d.engine())))
+    }
+
+    #[cfg(test)]
+    pub fn alt_view_for_test(&self) -> Option<Entity<AltView>> {
+        self.alt.clone()
+    }
+
+    #[cfg(test)]
+    pub fn aggregates_for_test(&self) -> Entity<AggregatePanel> {
+        self.aggregates.clone()
     }
 
     fn extend(&mut self, delta: (isize, isize), cx: &mut Context<Self>) {
@@ -1390,6 +1507,10 @@ impl Render for DataTab {
             );
         }
         status_bar = status_bar.child(ui::spacer());
+        let this = cx.entity().downgrade();
+        status_bar = status_bar.child(view_switcher(self.view, move |v, w, cx| {
+            let _ = this.update(cx, |t, cx| t.show_view(v, w, cx));
+        }));
         // The editor's keys are not visible anywhere else while it is open.
         if let Some((column, ty)) = editing {
             status_bar = status_bar.child(
@@ -1479,9 +1600,13 @@ impl Render for DataTab {
                     .child(state),
             );
         }
+        if let Some(alt) = &self.alt {
+            body = div().flex_1().min_h_0().child(alt.clone());
+        }
         let detail = self.render_detail(cx);
         root.child(bar)
             .child(body)
+            .child(self.aggregates.clone())
             .child(status_bar)
             .children(detail)
     }

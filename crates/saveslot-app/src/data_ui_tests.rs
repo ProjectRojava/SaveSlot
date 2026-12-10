@@ -940,3 +940,85 @@ fn the_detail_split_follows_the_selected_customer_and_closes_with_the_tab(cx: &m
         run_sql(cx, var, sql);
     }
 }
+
+#[gpui_kit::test]
+fn the_aggregate_panel_sums_a_table_range_exactly_and_hides_for_one_cell(cx: &mut TestAppContext) {
+    use saveslot_core::aggregate::Stat;
+    let var = "SAVESLOT_TEST_PG_URL";
+    let Some(c) = connect_workspace(cx, var) else {
+        return;
+    };
+    for sql in [
+        "DROP TABLE IF EXISTS phase12_agg_ui",
+        "CREATE TABLE phase12_agg_ui (id INT PRIMARY KEY, x NUMERIC)",
+        "INSERT INTO phase12_agg_ui VALUES (1, 1.25), (2, 2.5), (3, NULL), (4, 10)",
+    ] {
+        run_sql(cx, var, sql);
+    }
+    let (tab, grid) = open_table(cx, &c, "phase12_agg_ui");
+    let panel = tab.read_with(cx, |d, _| d.aggregates_for_test());
+    grid.update(cx, |t, cx| {
+        t.delegate_mut().select_cell(0, 1, false);
+        t.delegate_mut().select_cell(3, 1, true);
+        cx.notify();
+    });
+    wait_for(cx, "figures", |cx| {
+        panel.read_with(cx, |p, _| p.figures_for_test().is_some())
+    });
+    let a = panel.read_with(cx, |p, _| p.figures_for_test().cloned().unwrap());
+    // PostgreSQL: sum(x) = 13.75, avg(x) = 4.5833333333333333.
+    assert_eq!((a.count, a.non_null), (4, 3));
+    assert_eq!(a.sum, Stat::Exact("13.75".into()));
+    assert_eq!(a.avg, Stat::Exact("4.5833333333333333".into()));
+    grid.update(cx, |t, cx| {
+        t.delegate_mut().select_cell(1, 1, false);
+        cx.notify();
+    });
+    wait_for(cx, "hidden", |cx| {
+        panel.read_with(cx, |p, _| !p.is_visible_for_test())
+    });
+    run_sql(cx, var, "DROP TABLE phase12_agg_ui");
+}
+
+#[gpui_kit::test]
+fn the_record_view_shows_the_focused_row_with_column_comments(cx: &mut TestAppContext) {
+    use crate::grid::GridView;
+    let var = "SAVESLOT_TEST_PG_URL";
+    let Some(c) = connect_workspace(cx, var) else {
+        return;
+    };
+    for sql in [
+        "DROP TABLE IF EXISTS phase12_views",
+        "CREATE TABLE phase12_views (id INT PRIMARY KEY, name TEXT)",
+        "COMMENT ON COLUMN phase12_views.name IS 'Display name'",
+        "INSERT INTO phase12_views VALUES (1, 'Ada'), (2, 'Grace'), (3, NULL)",
+    ] {
+        run_sql(cx, var, sql);
+    }
+    let (tab, grid) = open_table(cx, &c, "phase12_views");
+    wait_for(cx, "described", |cx| {
+        grid.read_with(cx, |t, _| t.delegate().description().is_some())
+    });
+    grid.update(cx, |t, cx| {
+        t.delegate_mut().select_cell(1, 0, false);
+        cx.notify();
+    });
+    cx.update_window(c.window, |_, w, cx| {
+        tab.update(cx, |d, cx| d.show_view(GridView::Record, w, cx))
+    })
+    .unwrap();
+    let alt = tab
+        .read_with(cx, |d, _| d.alt_view_for_test())
+        .expect("record view");
+    let (row, fields) = alt.read_with(cx, |a, _| a.record_for_test());
+    assert_eq!(row, 1, "opens on the focused row");
+    assert_eq!(fields[1], ("name".into(), Some("Grace".into())));
+    assert_eq!(
+        alt.read_with(cx, |a, _| a.comments_for_test()),
+        [None, Some("Display name".into())]
+    );
+    alt.update(cx, |a, cx| a.step_record_for_test(1, cx));
+    let (_, fields) = alt.read_with(cx, |a, _| a.record_for_test());
+    assert_eq!(fields[1], ("name".into(), None), "NULL stays NULL");
+    run_sql(cx, var, "DROP TABLE phase12_views");
+}

@@ -1,5 +1,6 @@
 //! DB-agnostic model, errors and driver traits. Must not depend on any UI or driver crate.
 
+pub mod aggregate;
 pub mod copy;
 pub mod describe;
 pub mod dialect;
@@ -31,6 +32,7 @@ pub mod tasks;
 pub mod tx_mode;
 pub mod url_parts;
 pub mod value;
+pub mod views;
 pub mod visibility;
 
 pub use copy::*;

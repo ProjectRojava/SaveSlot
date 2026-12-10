@@ -12,7 +12,6 @@
 //! and its `::text` cast differ (`t` / `true`, `10.0.0.1` / `10.0.0.1/32`).
 
 mod array;
-#[cfg(any(test, feature = "testing"))]
 mod canonical;
 mod category;
 mod compare;
@@ -28,7 +27,6 @@ use rust_decimal::Decimal;
 use uuid::Uuid;
 
 pub use array::{ArrayItem, ArrayView, RangeView};
-#[cfg(any(test, feature = "testing"))]
 pub use canonical::canonical_text;
 pub use category::{Scalar, TypeCategory};
 pub use compare::{compare, compare_cells};

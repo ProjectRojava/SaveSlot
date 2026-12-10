@@ -208,6 +208,32 @@ impl PagedTableDelegate {
         self.shown.get(col).map(|i| &self.meta[*i])
     }
 
+    /// Display rows on screen; the pinned new rows count when the top is in view.
+    pub fn rows_on_screen(&self) -> Range<usize> {
+        let n = self.n_new();
+        let start = if self.visible.start == 0 {
+            0
+        } else {
+            self.visible.start + n
+        };
+        start..self.visible.end + n
+    }
+
+    /// The parser for shown column `col`'s values (Phase 12b).
+    pub fn column_category(&self, col: usize) -> saveslot_core::value::TypeCategory {
+        use saveslot_core::value::{Scalar, TypeCategory};
+        self.column_meta(col)
+            .map_or(TypeCategory::Scalar(Scalar::Other), |m| {
+                let meta = saveslot_core::ColumnMeta {
+                    name: m.name.clone(),
+                    type_oid: m.type_oid,
+                    type_name: Some(m.type_name.clone()),
+                    origin: None,
+                };
+                TypeCategory::of_column(dialect_for(self.engine()), &meta)
+            })
+    }
+
     pub fn column_class(&self, col: usize) -> TypeClass {
         self.classes.get(col).copied().unwrap_or(TypeClass::Other)
     }
@@ -915,15 +941,28 @@ impl TableDelegate for PagedTableDelegate {
             (None, Some(v)) => render_cell(&v.cell, &v.state, in_range, cx),
             (None, None) => render_placeholder(row_ix, cx),
         };
-        // Shift+click extends the range; a plain click starts a new one.
-        gpui_kit::div().size_full().child(inner).on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |t, ev: &gpui_kit::MouseDownEvent, _, cx| {
-                t.delegate_mut()
-                    .select_cell(row_ix, col_ix, ev.modifiers.shift);
-                cx.notify();
-            }),
-        )
+        // Shift+click and drag extend the range; a plain click starts a new one.
+        gpui_kit::div()
+            .size_full()
+            .child(inner)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |t, ev: &gpui_kit::MouseDownEvent, _, cx| {
+                    t.delegate_mut()
+                        .select_cell(row_ix, col_ix, ev.modifiers.shift);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(move |t, ev: &gpui_kit::MouseMoveEvent, _, cx| {
+                let d = t.delegate();
+                if ev.pressed_button == Some(MouseButton::Left)
+                    && d.anchor.is_some()
+                    && d.focus != Some((row_ix, col_ix))
+                {
+                    t.delegate_mut().select_cell(row_ix, col_ix, true);
+                    cx.notify();
+                }
+            }))
     }
 
     fn visible_rows_changed(

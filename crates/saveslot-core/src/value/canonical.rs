@@ -1,5 +1,6 @@
-//! The text a server's output function prints for a parsed value. Used only by tests, to prove the
-//! parsers lose nothing: `canonical_text(parse(text)) == text` on server-generated samples. The app
+//! The text a server's output function prints for a parsed value. Tests use it to prove the parsers
+//! lose nothing (`canonical_text(parse(text)) == text` on server-generated samples); the aggregate
+//! panel uses it for values it computes (float sums) and as the distinct-count key. Cell display
 //! never needs it, because the cell text is always at hand.
 
 use std::fmt::Write as _;

@@ -5,13 +5,17 @@ use std::sync::Arc;
 
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
-use gpui_kit::{App, Context, IntoElement, Window, div, px};
+use gpui_kit::{
+    App, Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement as _, Styled as _, Window, div, px,
+};
 use saveslot_core::value::{TypeCategory, compare_cells};
 use saveslot_core::{Dialect, EngineKind, ResultSet, TypeClass, ValueFilter, ValueOp, classify};
 
 use crate::actions::*;
 
 use super::cell::{EditState, GridCell, build_cells, render_cell};
+use super::selection::Selection;
 
 pub struct ResultSetDelegate {
     rs: Arc<ResultSet>,
@@ -24,6 +28,8 @@ pub struct ResultSetDelegate {
     sort: Option<(usize, ColumnSort)>,
     /// Filter-by-value conditions evaluated locally, with the column index they apply to.
     filters: Vec<(usize, ValueFilter)>,
+    /// The selected range, in display positions; cleared when the order changes.
+    selection: Selection,
 }
 
 impl ResultSetDelegate {
@@ -51,7 +57,79 @@ impl ResultSetDelegate {
             order,
             sort: None,
             filters: Vec::new(),
+            selection: Selection::default(),
         }
+    }
+
+    pub fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    pub fn select_cell(&mut self, row: usize, col: usize, extend: bool) {
+        self.selection.select(row, col, extend);
+    }
+
+    /// Shift+arrow: move the focus corner; returns it for scrolling.
+    pub fn extend_selection(&mut self, delta: (isize, isize)) -> Option<(usize, usize)> {
+        let (rows, cols) = (self.order.len(), self.rs.columns.len());
+        self.selection.extend(delta, rows, cols)
+    }
+
+    /// The selected range's cells for the aggregate panel; none for a single cell.
+    pub fn selected_cells(&self) -> super::PanelInput {
+        let Some(range) = self.selection.range().filter(|r| r.cell_count() > 1) else {
+            return super::PanelInput::None;
+        };
+        // The focus can sit past the last row (a drag below the grid); count the rows there are.
+        let last = self.order.len().saturating_sub(1);
+        super::PanelInput::Cells(
+            range
+                .row_range()
+                .filter(|r| *r <= last)
+                .flat_map(|r| {
+                    range
+                        .col_range()
+                        .map(move |c| (self.category(c), self.raw(r, c).flatten()))
+                })
+                .collect(),
+        )
+    }
+
+    /// The rows the other views show: the selected rows when the range spans several, otherwise
+    /// every row, in display order.
+    pub fn view_rows(&self) -> super::ViewRows {
+        let n = self.order.len();
+        let rows = match self.selection.range().filter(|r| r.row_range().count() > 1) {
+            Some(r) => *r.row_range().start()..(r.row_range().end() + 1).min(n),
+            None => 0..n,
+        };
+        let cols = self.rs.columns.len();
+        let focus = self.selection.focus().map_or(0, |(r, _)| r);
+        super::ViewRows {
+            headers: self.rs.columns.iter().map(|c| c.name.clone()).collect(),
+            types: self
+                .rs
+                .columns
+                .iter()
+                .map(|c| c.type_name.clone().unwrap_or_default())
+                .collect(),
+            comments: vec![None; cols],
+            categories: (0..cols).map(|c| self.category(c)).collect(),
+            right_aligned: (0..cols).map(|c| self.class(c).right_aligned()).collect(),
+            current: focus.saturating_sub(rows.start),
+            first_row: rows.start,
+            rows: rows
+                .map(|r| (0..cols).map(|c| self.raw(r, c).flatten()).collect())
+                .collect(),
+        }
+    }
+
+    /// The parser for column `col`'s values.
+    pub fn category(&self, col: usize) -> TypeCategory {
+        self.categories
+            .get(col)
+            .copied()
+            .unwrap_or(TypeCategory::Scalar(saveslot_core::value::Scalar::Other))
     }
 
     /// The local filter-by-value conditions, for the chips.
@@ -115,6 +193,8 @@ impl ResultSetDelegate {
     }
 
     fn resort(&mut self) {
+        // Display positions name other rows now.
+        self.selection.clear();
         let (engine, rows) = (self.engine, &self.rs.rows);
         let cell = |r: usize, c: usize| rows.get(r).and_then(|row| row.get(c)?.as_str());
         let category = |c: usize| {
@@ -245,7 +325,35 @@ impl TableDelegate for ResultSetDelegate {
             .and_then(|src| self.cells.get(*src))
             .and_then(|r| r.get(col_ix))
         {
-            Some(c) => render_cell(c, &EditState::Normal, false, cx),
+            Some(c) => {
+                let in_range = self
+                    .selection
+                    .range()
+                    .is_some_and(|r| r.contains(row_ix, col_ix));
+                // Click starts a range, Shift+click and drag extend it.
+                div()
+                    .size_full()
+                    .child(render_cell(c, &EditState::Normal, in_range, cx))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |t, ev: &MouseDownEvent, _, cx| {
+                            t.delegate_mut()
+                                .select_cell(row_ix, col_ix, ev.modifiers.shift);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(move |t, ev: &MouseMoveEvent, _, cx| {
+                        let s = t.delegate().selection;
+                        if ev.pressed_button == Some(MouseButton::Left)
+                            && s.has_anchor()
+                            && s.focus() != Some((row_ix, col_ix))
+                        {
+                            t.delegate_mut().select_cell(row_ix, col_ix, true);
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element()
+            }
             None => div().into_any_element(),
         }
     }

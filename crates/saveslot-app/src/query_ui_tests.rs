@@ -684,3 +684,199 @@ fn quick_filters_on_results_run_locally_with_typed_ranges_and_contains(cx: &mut 
     .unwrap();
     assert_eq!(shown(cx), ["10", "11", "12"]);
 }
+
+#[gpui_kit::test]
+fn the_aggregate_panel_follows_a_result_range_and_matches_the_server(cx: &mut TestAppContext) {
+    use saveslot_core::aggregate::Stat;
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let q = new_query(cx, c.window, &c.ws, None);
+    q.update(cx, |q, _| q.max_rows = 20_000);
+    set_text(
+        cx,
+        c.window,
+        &q,
+        "SELECT g, g::numeric / 8 AS eighth FROM generate_series(1, 10000) AS t(g)",
+        0,
+    );
+    run(cx, c.window, &q, RunScope::All);
+    finished(cx, &q);
+    let (table, panel) = q.read_with(cx, |q, _| match &q.results[0].body {
+        ResultBody::Rows {
+            table, aggregates, ..
+        } => (table.clone(), aggregates.clone()),
+        _ => panic!("rows expected"),
+    });
+    let select = |cx: &mut TestAppContext, from: (usize, usize), to: (usize, usize)| {
+        table.update(cx, |t, cx| {
+            t.delegate_mut().select_cell(from.0, from.1, false);
+            t.delegate_mut().select_cell(to.0, to.1, true);
+            cx.notify();
+        });
+    };
+    // The whole column: 10,000 cells, summarised off the main thread.
+    select(cx, (0, 1), (9_999, 1));
+    wait_for(cx, "figures", |cx| {
+        panel.read_with(cx, |p, _| p.figures_for_test().is_some())
+    });
+    let a = panel.read_with(cx, |p, _| p.figures_for_test().cloned().unwrap());
+    // Recorded from PostgreSQL's own sum(), avg(), min(), max() over the same values.
+    assert_eq!(a.count, 10_000);
+    assert_eq!(a.sum, Stat::Exact("6250625.00000000000000000000".into()));
+    assert_eq!(a.avg, Stat::Exact("625.06250000000000000000".into()));
+    assert_eq!(a.min, Stat::Exact("0.12500000000000000000".into()));
+    assert_eq!(a.max, Stat::Exact("1250.0000000000000000".into()));
+    // A 2×2 range: figures over both columns, and Copy gives the block as TSV.
+    select(cx, (0, 0), (1, 1));
+    wait_for(cx, "small range", |cx| {
+        panel.read_with(cx, |p, _| {
+            p.figures_for_test().is_some_and(|a| a.count == 4)
+        })
+    });
+    cx.update_window(c.window, |_, w, cx| {
+        q.update(cx, |q, cx| q.copy_selected_cell(w, cx))
+    })
+    .unwrap();
+    let clip = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert_eq!(clip, "1\t0.12500000000000000000\n2\t0.25000000000000000000");
+    // A range past the last row covers only the rows there are.
+    select(cx, (9_998, 0), (20_000, 0));
+    wait_for(cx, "clamped", |cx| {
+        panel.read_with(cx, |p, _| {
+            p.figures_for_test().is_some_and(|a| a.count == 2)
+        })
+    });
+    // One cell hides the panel; a filter clears the range.
+    select(cx, (3, 0), (3, 0));
+    wait_for(cx, "hidden", |cx| {
+        panel.read_with(cx, |p, _| !p.is_visible_for_test())
+    });
+    select(cx, (0, 0), (2, 0));
+    table.update(cx, |t, cx| {
+        let d = t.delegate_mut();
+        assert!(d.selection().range().is_some());
+        d.add_value_filter(saveslot_core::ValueOp::Gt, 5, 0);
+        assert_eq!(
+            d.selection().range(),
+            None,
+            "positions name other rows after a filter"
+        );
+        cx.notify();
+    });
+    wait_for(cx, "hidden after filter", |cx| {
+        panel.read_with(cx, |p, _| !p.is_visible_for_test())
+    });
+}
+
+#[gpui_kit::test]
+fn result_views_transpose_step_records_print_text_and_expand_trees(cx: &mut TestAppContext) {
+    use crate::grid::GridView;
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let q = new_query(cx, c.window, &c.ws, None);
+    set_text(
+        cx,
+        c.window,
+        &q,
+        "SELECT g, 'x' || g AS name, \
+         jsonb_build_object('k', g, 'arr', jsonb_build_array(1, 'two')) AS doc, \
+         ARRAY[g, g * 2] AS nums, ROW(g, 'a b') AS rec FROM generate_series(1, 3) AS t(g)",
+        0,
+    );
+    run(cx, c.window, &q, RunScope::All);
+    finished(cx, &q);
+    let show = |cx: &mut TestAppContext, v: GridView| {
+        cx.update_window(c.window, |_, w, cx| {
+            q.update(cx, |q, cx| q.show_result_view(v, w, cx))
+        })
+        .unwrap();
+        q.read_with(cx, |q, _| q.alt_view_for_test())
+    };
+
+    // Transposed: one row per column, one column per row.
+    let alt = show(cx, GridView::Transposed).expect("a view");
+    let t = alt.read_with(cx, |a, _| a.transposed_for_test()).unwrap();
+    t.read_with(cx, |t, cx| {
+        let d = t.delegate();
+        let col0: Vec<_> = (0..5).filter_map(|r| d.raw(r, 0).flatten()).collect();
+        assert_eq!(col0, ["g", "name", "doc", "nums", "rec"]);
+        assert_eq!(d.raw(1, 3).flatten().as_deref(), Some("x3"));
+        assert_eq!(d.column_meta(1).unwrap().name, "1");
+        let _ = cx;
+    });
+
+    // Record: starts on the first row and stops at the ends.
+    show(cx, GridView::Record);
+    let record = |cx: &mut TestAppContext| alt.read_with(cx, |a, _| a.record_for_test());
+    assert_eq!(record(cx).0, 0);
+    assert_eq!(record(cx).1[1], ("name".into(), Some("x1".into())));
+    for _ in 0..5 {
+        alt.update(cx, |a, cx| a.step_record_for_test(1, cx));
+    }
+    assert_eq!(record(cx).0, 2, "stops at the last row");
+
+    // Text: psql-style, numbers right-aligned.
+    show(cx, GridView::Text);
+    let text = alt.read_with(cx, |a, _| a.text_for_test()).unwrap();
+    let mut lines = text.lines();
+    let doc = r#"{"k": 1, "arr": [1, "two"]}"#;
+    assert_eq!(
+        lines.next().unwrap(),
+        format!(" g | name | {:<w$} | nums  | rec", "doc", w = doc.len())
+    );
+    assert!(lines.next().unwrap().starts_with("---+------+"));
+    assert_eq!(
+        lines.next().unwrap(),
+        " 1 | x1   | {\"k\": 1, \"arr\": [1, \"two\"]} | {1,2} | (1,\"a b\")"
+    );
+
+    // Tree: rows collapsed; JSON, arrays and records expand.
+    show(cx, GridView::Tree);
+    let tree = |cx: &mut TestAppContext| alt.read_with(cx, |a, _| a.tree_lines_for_test());
+    assert_eq!(tree(cx), ["Row 1: (5)", "Row 2: (5)", "Row 3: (5)"]);
+    alt.update(cx, |a, cx| a.toggle_for_test(0, cx));
+    assert_eq!(
+        &tree(cx)[..6],
+        [
+            "Row 1: (5)",
+            "  g: 1",
+            "  name: x1",
+            "  doc: {2}",
+            "  nums: [2]",
+            "  rec: (2)"
+        ]
+    );
+    alt.update(cx, |a, cx| a.toggle_for_test(5, cx));
+    alt.update(cx, |a, cx| a.toggle_for_test(3, cx));
+    assert_eq!(
+        &tree(cx)[3..10],
+        [
+            "  doc: {2}",
+            "    k: 1",
+            "    arr: [2]",
+            "  nums: [2]",
+            "  rec: (2)",
+            "    1: 1",
+            "    2: a b"
+        ]
+    );
+
+    // Back to the grid drops the snapshot; a selection of rows 2–3 is what the views show next.
+    assert!(show(cx, GridView::Grid).is_none());
+    q.read_with(cx, |q, _| match &q.results[0].body {
+        ResultBody::Rows { table, .. } => table.clone(),
+        _ => panic!("rows expected"),
+    })
+    .update(cx, |t, cx| {
+        t.delegate_mut().select_cell(1, 0, false);
+        t.delegate_mut().select_cell(2, 0, true);
+        cx.notify();
+    });
+    let alt = show(cx, GridView::Tree).unwrap();
+    assert_eq!(
+        alt.read_with(cx, |a, _| a.tree_lines_for_test()),
+        ["Row 2: (5)", "Row 3: (5)"]
+    );
+}
