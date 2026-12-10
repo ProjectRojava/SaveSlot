@@ -13,14 +13,14 @@ Resolve names in a parsed script against the object model, with basic typing and
 
 ## Work
 
-- [ ] New crate `saveslot-lang` (→ `saveslot-sql`, `saveslot-model`, `saveslot-core`).
-- [ ] `Analysis::new(text, dialect, Arc<ModelSnapshot>, FileContext { search_path, default_database })`; analysis is per statement, so edits re-analyse only the affected statement.
-- [ ] Script pre-pass: `SET search_path`, earlier `CREATE [TEMP] TABLE` as *local* objects, `\set` variables.
-- [ ] Scopes: per query block; CTE scope visible to later CTEs and the main query; `LATERAL` visibility; correlated subqueries see outer scopes; derived-table and CTE column lists (explicit or inferred); `USING`/`NATURAL` merged columns; recursive CTEs.
-- [ ] Resolution to `Resolved::{Object, Column, CteColumn, Alias, Local, Unknown, Ambiguous(Vec<…>)}`, honouring dialect case folding, quoting and `search_path` order.
-- [ ] Basic types: model column types, literals, casts, function return types via the routine catalog with arity/category overload resolution, operators on known types. Unknown stays `Unknown`, never an error.
-- [ ] **Statement classification:** `Read | Write { bounded } | Ddl | Transaction | Session | Unknown`; `Unknown` counts as write. `bounded` is false for no `WHERE` or a constant-true `WHERE`. Expose target relations for DML/DDL.
-- [ ] Test fixture: a model snapshot builder and a 10k-table generator reusable by 11g and 11m.
+- [x] New crate `saveslot-lang` (→ `saveslot-sql`, `saveslot-model`, `saveslot-core`).
+- [x] `Analysis::new(text, dialect, Arc<ModelSnapshot>, FileContext { search_path, default_database })`; analysis is per statement, so edits re-analyse only the affected statement.
+- [x] Script pre-pass: `SET search_path`, earlier `CREATE [TEMP] TABLE` as *local* objects, `\set` variables.
+- [x] Scopes: per query block; CTE scope visible to later CTEs and the main query; `LATERAL` visibility; correlated subqueries see outer scopes; derived-table and CTE column lists (explicit or inferred); `USING`/`NATURAL` merged columns; recursive CTEs.
+- [x] Resolution to `Resolved::{Object, Column, CteColumn, Alias, Local, Unknown, Ambiguous(Vec<…>)}`, honouring dialect case folding, quoting and `search_path` order.
+- [x] Basic types: model column types, literals, casts, function return types via the routine catalog with arity/category overload resolution, operators on known types. Unknown stays `Unknown`, never an error.
+- [x] **Statement classification:** `Read | Write { bounded } | Ddl | Transaction | Session | Unknown`; `Unknown` counts as write. `bounded` is false for no `WHERE` or a constant-true `WHERE`. Expose target relations for DML/DDL.
+- [x] Test fixture: a model snapshot builder and a 10k-table generator reusable by 11g and 11m.
 
 ## Tests
 

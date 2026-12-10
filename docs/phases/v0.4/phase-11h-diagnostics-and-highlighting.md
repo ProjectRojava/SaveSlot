@@ -13,12 +13,12 @@ The analysis outputs the editor needs for colour, squiggles and Ctrl+Click, as p
 
 ## Work
 
-- [ ] **Semantic tokens:** table, view, column, alias, CTE, function, parameter, keyword, unresolved, local object; stable token-type and modifier legend.
-- [ ] **Diagnostics part 1:** syntax errors (from `ERROR` nodes, with expected-token hints), unresolved object, unresolved column, ambiguous column. Severity, range, message and code per diagnostic; messages follow the UI copy rules.
-- [ ] No false positives on unknown types, `Local` objects, temp tables, or objects in schemas the model hasn't loaded yet (the model's load level decides "unknown" vs "unresolved").
-- [ ] **Go to declaration:** alias/CTE → definition range in file; object → model `ObjectId` (explorer node or source tab); column → table column.
-- [ ] Hover payload: resolved object plus the Phase 10 quick-doc input.
-- [ ] Debounce contract: analysis requests are coalesced at 100 ms by the caller; results carry the text version so stale results are dropped.
+- [x] **Semantic tokens:** table, view, column, alias, CTE, function, parameter, keyword, unresolved, local object; stable token-type and modifier legend.
+- [x] **Diagnostics part 1:** syntax errors (from `ERROR` nodes, with expected-token hints), unresolved object, unresolved column, ambiguous column. Severity, range, message and code per diagnostic; messages follow the UI copy rules.
+- [x] No false positives on unknown types, `Local` objects, temp tables, or objects in schemas the model hasn't loaded yet (the model's load level decides "unknown" vs "unresolved").
+- [x] **Go to declaration:** alias/CTE → definition range in file; object → model `ObjectId` (explorer node or source tab); column → table column.
+- [x] Hover payload: resolved object plus the Phase 10 quick-doc input.
+- [x] Debounce contract: analysis requests are coalesced at 100 ms by the caller; results carry the text version so stale results are dropped.
 
 ## Tests
 

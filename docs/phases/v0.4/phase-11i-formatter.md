@@ -13,12 +13,12 @@ A CST-based formatter that is idempotent and never loses a comment or changes me
 
 ## Work
 
-- [ ] Pretty-printer over the CST with a width-aware layout engine (group, indent, soft break).
-- [ ] Style keys in `code-style.toml`: keyword case, identifier case (unquoted only), function name case, indent size, comma position, `AND`/`OR` placement, max line width, align aliases, align `=` in `SET`, per-clause wrap rules, blank lines between statements.
-- [ ] Comment preservation: line and block comments attach to the nearest node and survive in place (trailing comments stay trailing).
-- [ ] `OPAQUE_STMT` and dollar-quoted bodies are emitted verbatim; `ERROR` regions are left untouched. A file with syntax errors formats what it can.
-- [ ] Format selection (snaps to whole statements) and format file.
-- [ ] Settings loader for `code-style.toml` with typed errors and defaults; user doc section.
+- [x] Pretty-printer over the CST with a width-aware layout engine (group, indent, soft break).
+- [x] Style keys in `code-style.toml`: keyword case, identifier case (unquoted only), function name case, indent size, comma position, `AND`/`OR` placement, max line width, align aliases, align `=` in `SET`, per-clause wrap rules, blank lines between statements.
+- [x] Comment preservation: line and block comments attach to the nearest node and survive in place (trailing comments stay trailing).
+- [x] `OPAQUE_STMT` and dollar-quoted bodies are emitted verbatim; `ERROR` regions are left untouched. A file with syntax errors formats what it can.
+- [x] Format selection (snaps to whole statements) and format file.
+- [x] Settings loader for `code-style.toml` with typed errors and defaults; user doc section.
 
 ## Tests
 

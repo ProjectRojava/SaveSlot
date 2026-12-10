@@ -13,13 +13,13 @@ Settle the decisions that every later subphase builds on, and find out early whe
 
 ## Work
 
-- [ ] **Spike S14: GPUI Kit `Editor` hooks.** For each hook, demonstrate it or document the gap: completion menu with custom items (icon, detail, doc side panel), hover popover, diagnostic underlines (severity, message), inlay hints, code actions menu, multi-cursor and column selection, folding ranges, programmatic selection set, semantic token colouring over tree-sitter. Record results in `docs/decisions/spikes.md`.
-- [ ] **Go/no-go gate:** more than two hooks missing and upstream won't take them in time → write the fallback plan (SaveSlot-owned editor element on GPUI Kit text primitives), re-size 11k and 11l, and stop for a re-plan. Do not build on workarounds that would block Phase 15.
-- [ ] **ADR-022: parser architecture.** Hand-written recursive descent emitting `Start/Token/Finish/Error` events into `rowan`; one `SyntaxKind` enum for all dialects; dialect differences as feature flags plus keyword tables; opaque-statement fallback.
-- [ ] **ADR-023: highlighting source.** Semantic tokens from `saveslot-lang` replace tree-sitter for SQL; tree-sitter stays for JSON and Markdown.
-- [ ] **ADR-024: formatter style model.** Settings keys and defaults (`code-style.toml`).
-- [ ] Decide crate layout and update `scripts/check-deps.sh` and CLAUDE.md: `saveslot-sql` (no workspace deps) and `saveslot-lang` (→ `saveslot-sql`, `saveslot-model`, `saveslot-core`); `saveslot-app` may depend on both.
-- [ ] Check `rowan` version and licence (the registry shows an alpha); pin exactly, or document the fallback of a small in-tree green tree.
+- [x] **Spike S14: GPUI Kit `Editor` hooks.** For each hook, demonstrate it or document the gap: completion menu with custom items (icon, detail, doc side panel), hover popover, diagnostic underlines (severity, message), inlay hints, code actions menu, multi-cursor and column selection, folding ranges, programmatic selection set, semantic token colouring over tree-sitter. Record results in `docs/decisions/spikes.md`.
+- [x] **Go/no-go gate:** more than two hooks missing and upstream won't take them in time → write the fallback plan (SaveSlot-owned editor element on GPUI Kit text primitives), re-size 11k and 11l, and stop for a re-plan. Do not build on workarounds that would block Phase 15.
+- [x] **ADR-022: parser architecture.** Hand-written recursive descent emitting `Start/Token/Finish/Error` events into `rowan`; one `SyntaxKind` enum for all dialects; dialect differences as feature flags plus keyword tables; opaque-statement fallback.
+- [x] **ADR-023: highlighting source.** Semantic tokens from `saveslot-lang` replace tree-sitter for SQL; tree-sitter stays for JSON and Markdown.
+- [x] **ADR-024: formatter style model.** Settings keys and defaults (`code-style.toml`).
+- [x] Decide crate layout and update `scripts/check-deps.sh` and CLAUDE.md: `saveslot-sql` (no workspace deps) and `saveslot-lang` (→ `saveslot-sql`, `saveslot-model`, `saveslot-core`); `saveslot-app` may depend on both.
+- [x] Check `rowan` version and licence (the registry shows an alpha); pin exactly, or document the fallback of a small in-tree green tree.
 
 ## Acceptance
 

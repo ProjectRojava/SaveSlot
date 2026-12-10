@@ -13,13 +13,13 @@ A pure `completions(analysis, offset) -> Vec<CompletionItem>` that is fast enoug
 
 ## Work
 
-- [ ] Position detection on the CST (including error-recovered trees): clause context, qualifier (`u.`), inside call, inside `INSERT` column list or `VALUES`.
-- [ ] Items: position-aware keywords; objects with schema qualification when not on `search_path`; columns of tables in scope (alias-prefixed when ambiguous); CTE columns; functions with signature detail; `*` expansion item.
-- [ ] `INSERT INTO t (` column list and matching `VALUES (` placeholders; `GROUP BY` completion of non-aggregated select items.
-- [ ] Join completion: after `ON`, conditions from FKs (`c.id = o.customer_id`); after `JOIN`, whole clauses (`customers c ON c.id = o.customer_id`).
-- [ ] Ranking: scope locality > type compatibility > usage frequency (from history, local only) > alphabetical.
-- [ ] Parameter info: signature and active argument while inside a call; column-name inlay hints for `INSERT … VALUES` rows (data only; rendering in 11k).
-- [ ] `CompletionItem` carries kind/icon, label, detail, documentation payload, insert text and edit range.
+- [x] Position detection on the CST (including error-recovered trees): clause context, qualifier (`u.`), inside call, inside `INSERT` column list or `VALUES`.
+- [x] Items: position-aware keywords; objects with schema qualification when not on `search_path`; columns of tables in scope (alias-prefixed when ambiguous); CTE columns; functions with signature detail; `*` expansion item.
+- [x] `INSERT INTO t (` column list and matching `VALUES (` placeholders; `GROUP BY` completion of non-aggregated select items.
+- [x] Join completion: after `ON`, conditions from FKs (`c.id = o.customer_id`); after `JOIN`, whole clauses (`customers c ON c.id = o.customer_id`).
+- [x] Ranking: scope locality > type compatibility > usage frequency (from history, local only) > alphabetical.
+- [x] Parameter info: signature and active argument while inside a call; column-name inlay hints for `INSERT … VALUES` rows (data only; rendering in 11k).
+- [x] `CompletionItem` carries kind/icon, label, detail, documentation payload, insert text and edit range.
 
 ## Tests
 

@@ -13,13 +13,13 @@ A new `saveslot-sql` crate that turns any text into a lossless `rowan` tree. Eve
 
 ## Work
 
-- [ ] Create `crates/saveslot-sql`: no workspace dependencies, `unsafe` forbidden, wired into `check-deps.sh`.
-- [ ] Move `saveslot-core/src/sql/lexer.rs` here and extend it: numeric forms (`1_000`, `0x`, `0o`, `0b`), bit strings, `U&''` / `U&""` with `UESCAPE`, multi-char and custom operators, `$n`, dialect-configurable parameter tokens (`:name`, `?`, `${var}`), psql meta-commands (`\set`, `\gexec`) as one token. Never panics; every byte in exactly one token.
-- [ ] `SyntaxKind` enum (tokens and nodes), `Dialect` enum (PG / CRDB / SQLite) and keyword tables with reserved/unreserved classes.
-- [ ] Event-based parser infrastructure: `Start/Token/Finish/Error` events, `Marker` with precede, trivia attachment, tree builder.
-- [ ] Statement framing: split into statements, classify the first keyword, build a known node or `OPAQUE_STMT`. Dollar-quoted bodies and `BEGIN … END` blocks stay one statement.
-- [ ] Error recovery base: synchronise on `;` and clause keywords; `ERROR` nodes never swallow the next statement.
-- [ ] `statements(text) -> Vec<StatementSpan>` and `statement_at(text, offset)` with the same contract as the splitter. Switch `saveslot-app` and `saveslot-core` callers over, keep the splitter's tests as regression tests, then delete the old splitter and lexer from core. Keep the pure helpers that don't belong to framing (`byte_to_line_col`, `command_tag`, …) where they are or move them deliberately.
+- [x] Create `crates/saveslot-sql`: no workspace dependencies, `unsafe` forbidden, wired into `check-deps.sh`.
+- [x] Move `saveslot-core/src/sql/lexer.rs` here and extend it: numeric forms (`1_000`, `0x`, `0o`, `0b`), bit strings, `U&''` / `U&""` with `UESCAPE`, multi-char and custom operators, `$n`, dialect-configurable parameter tokens (`:name`, `?`, `${var}`), psql meta-commands (`\set`, `\gexec`) as one token. Never panics; every byte in exactly one token.
+- [x] `SyntaxKind` enum (tokens and nodes), `Dialect` enum (PG / CRDB / SQLite) and keyword tables with reserved/unreserved classes.
+- [x] Event-based parser infrastructure: `Start/Token/Finish/Error` events, `Marker` with precede, trivia attachment, tree builder.
+- [x] Statement framing: split into statements, classify the first keyword, build a known node or `OPAQUE_STMT`. Dollar-quoted bodies and `BEGIN … END` blocks stay one statement.
+- [x] Error recovery base: synchronise on `;` and clause keywords; `ERROR` nodes never swallow the next statement.
+- [x] `statements(text) -> Vec<StatementSpan>` and `statement_at(text, offset)` with the same contract as the splitter. Switch `saveslot-app` and `saveslot-core` callers over, keep the splitter's tests as regression tests, then delete the old splitter and lexer from core. Keep the pure helpers that don't belong to framing (`byte_to_line_col`, `command_tag`, …) where they are or move them deliberately.
 
 ## Tests
 

@@ -13,16 +13,16 @@ Wire the pure analysis outputs into the GPUI Kit `Editor` (or the fallback decid
 
 ## Work
 
-- [ ] Analysis service entity: owns the current `Analysis`, debounces at 100 ms, drops stale results, runs on a background task, observes model changes.
-- [ ] Semantic highlighting replaces tree-sitter for SQL buffers (ADR-023); JSON and Markdown unchanged.
-- [ ] Completion popup with icons, detail and a documentation side panel; accept/dismiss/trigger keys via actions and key contexts.
-- [ ] Parameter-info popup; hover popover and `Ctrl+Q` using the Phase 10 quick-doc component; inlay hints for `INSERT … VALUES` with a toggle.
-- [ ] Diagnostics: gutter marks, underlines with severity, tooltip message, and a new **Problems** tool window listing them per file with click-to-navigate.
-- [ ] Go to declaration: `Ctrl+Click` / `Ctrl+B`; tables open the explorer node or source tab, aliases and CTEs jump in file.
-- [ ] Editing: multi-cursor and column selection (per S14), folding (statements, CTEs, parenthesised subqueries, dollar-quoted bodies), extend/shrink selection by CST node (`Ctrl+W` / `Ctrl+Shift+W`), toggle line/block comment, duplicate line, move statement up/down, case conversion, join lines, format selection/file.
-- [ ] **Structure** tool window: statements → CTEs → subqueries, click to navigate, follows the caret.
-- [ ] All new actions in `actions.rs` / `keymap.rs`, appear in the shortcut settings; strings via Fluent.
-- [ ] `docs/user/editor.md` sections for the above.
+- [x] Analysis service entity: owns the current `Analysis`, debounces at 100 ms, drops stale results, runs on a background task, observes model changes.
+- [x] Semantic highlighting replaces tree-sitter for SQL buffers (ADR-023); JSON and Markdown unchanged.
+- [x] Completion popup with icons, detail and a documentation side panel; accept/dismiss/trigger keys via actions and key contexts.
+- [x] Parameter-info popup; hover popover and `Ctrl+Q` using the Phase 10 quick-doc component; inlay hints for `INSERT … VALUES` with a toggle.
+- [ ] Diagnostics: gutter marks, underlines with severity, tooltip message, and a new **Problems** tool window listing them per file with click-to-navigate. *Open: no gutter marks (the kit draws underlines only); Problems is a tab, not a separate tool window.*
+- [x] Go to declaration: `Ctrl+Click` / `Ctrl+B`; tables open the explorer node or source tab, aliases and CTEs jump in file.
+- [ ] Editing: multi-cursor and column selection (per S14), folding (statements, CTEs, parenthesised subqueries, dollar-quoted bodies), extend/shrink selection by CST node (`Ctrl+W` / `Ctrl+Shift+W`), toggle line/block comment, duplicate line, move statement up/down, case conversion, join lines, format selection/file. *Open: multi-cursor and column selection were never checked against S14.*
+- [x] **Structure** tool window: statements → CTEs → subqueries, click to navigate, follows the caret.
+- [ ] All new actions in `actions.rs` / `keymap.rs`, appear in the shortcut settings; strings via Fluent. *Open: the new labels are English literals, not Fluent strings yet.*
+- [x] `docs/user/editor.md` sections for the above.
 
 ## Tests
 

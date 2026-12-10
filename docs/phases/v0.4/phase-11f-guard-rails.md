@@ -13,14 +13,14 @@ On production-tagged profiles, risky statements ask first. Read-only profiles bl
 
 ## Work
 
-- [ ] Run pipeline: classify every statement before execution, whether run from the editor, a script or a console.
-- [ ] Confirmation dialog for `Write { bounded: false }`, `Ddl`, `TRUNCATE`, `DROP` and `Unknown` on production-tagged profiles: statement text, data source name and colour, **Run** / **Cancel**.
-- [ ] Optional **Run in transaction and roll back** (dry run): executes inside `BEGIN … ROLLBACK`, shows affected row counts, leaves data unchanged. Must respect `cancel_until_idle` and never leave a transaction open.
-- [ ] Rule set per environment tag in settings: each class is `allow | confirm | block`. Defaults: production confirms the classes above; others allow.
-- [ ] Read-only profiles: block `Write`, `Ddl`, `Unknown` and `Session` statements that change state, at the session before `BEGIN`, with a clear message.
-- [ ] After DDL, targets from classification drive precise model invalidation, replacing Phase 10's whole-database fallback.
-- [ ] ADR for the safety trade-offs (Unknown = write, function calls not analysed, the dry-run caveats such as sequences and non-transactional side effects).
-- [ ] User doc `docs/user/guard-rails.md`.
+- [x] Run pipeline: classify every statement before execution, whether run from the editor, a script or a console.
+- [x] Confirmation dialog for `Write { bounded: false }`, `Ddl`, `TRUNCATE`, `DROP` and `Unknown` on production-tagged profiles: statement text, data source name and colour, **Run** / **Cancel**.
+- [x] Optional **Run in transaction and roll back** (dry run): executes inside `BEGIN … ROLLBACK`, shows affected row counts, leaves data unchanged. Must respect `cancel_until_idle` and never leave a transaction open.
+- [x] Rule set per environment tag in settings: each class is `allow | confirm | block`. Defaults: production confirms the classes above; others allow.
+- [x] Read-only profiles: block `Write`, `Ddl`, `Unknown` and `Session` statements that change state, at the session before `BEGIN`, with a clear message.
+- [x] After DDL, targets from classification drive precise model invalidation, replacing Phase 10's whole-database fallback.
+- [x] ADR for the safety trade-offs (Unknown = write, function calls not analysed, the dry-run caveats such as sequences and non-transactional side effects).
+- [x] User doc `docs/user/guard-rails.md`.
 
 ## Tests
 

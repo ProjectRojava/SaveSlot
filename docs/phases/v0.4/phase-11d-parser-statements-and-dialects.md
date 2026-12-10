@@ -13,13 +13,13 @@ Cover the rest of the statement grammar and the dialect differences. Anything no
 
 ## Work
 
-- [ ] **DML:** `INSERT` (`ON CONFLICT`, `OVERRIDING`, `DEFAULT VALUES`, column list), `UPDATE … FROM`, `DELETE … USING`, `MERGE`, `RETURNING`; CRDB `UPSERT`.
-- [ ] **DDL:** `CREATE/ALTER/DROP` for table (columns, constraints, `LIKE`, partitioning clause as opaque), view, materialized view, index, sequence, schema, type, domain, function/procedure (body kept as an opaque string until Phase 15), trigger, extension; `COMMENT ON`; `GRANT/REVOKE`; `TRUNCATE`.
-- [ ] **Transaction and session:** `BEGIN/START`, `COMMIT`, `ROLLBACK [TO]`, `SAVEPOINT`, `RELEASE`, `SET`, `RESET`, `SHOW`.
-- [ ] **CockroachDB:** `SHOW …` family, hash-sharded and inverted index syntax, `ALTER … CONFIGURE ZONE`, regions, `CREATE CHANGEFEED`, `BACKUP/RESTORE`.
-- [ ] **SQLite:** `PRAGMA`, `ATTACH/DETACH`, `INSERT OR …`, `WITHOUT ROWID`, `STRICT`, `ROWID` aliases, `IIF`, `GLOB`; SQLite-specific quoting (`` `x` ``, `[x]`) behind the dialect flag.
-- [ ] Dialect feature-flag test matrix: the same text parsed under each dialect gives the expected differences.
-- [ ] Typed AST for the new statements, including accessors for "target relation(s)" (used by 11f and 11e).
+- [x] **DML:** `INSERT` (`ON CONFLICT`, `OVERRIDING`, `DEFAULT VALUES`, column list), `UPDATE … FROM`, `DELETE … USING`, `MERGE`, `RETURNING`; CRDB `UPSERT`.
+- [x] **DDL:** `CREATE/ALTER/DROP` for table (columns, constraints, `LIKE`, partitioning clause as opaque), view, materialized view, index, sequence, schema, type, domain, function/procedure (body kept as an opaque string until Phase 15), trigger, extension; `COMMENT ON`; `GRANT/REVOKE`; `TRUNCATE`.
+- [x] **Transaction and session:** `BEGIN/START`, `COMMIT`, `ROLLBACK [TO]`, `SAVEPOINT`, `RELEASE`, `SET`, `RESET`, `SHOW`.
+- [x] **CockroachDB:** `SHOW …` family, hash-sharded and inverted index syntax, `ALTER … CONFIGURE ZONE`, regions, `CREATE CHANGEFEED`, `BACKUP/RESTORE`.
+- [x] **SQLite:** `PRAGMA`, `ATTACH/DETACH`, `INSERT OR …`, `WITHOUT ROWID`, `STRICT`, `ROWID` aliases, `IIF`, `GLOB`; SQLite-specific quoting (`` `x` ``, `[x]`) behind the dialect flag.
+- [x] Dialect feature-flag test matrix: the same text parsed under each dialect gives the expected differences.
+- [x] Typed AST for the new statements, including accessors for "target relation(s)" (used by 11f and 11e).
 
 ## Tests
 

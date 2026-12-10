@@ -13,12 +13,12 @@ Full-fidelity parsing of `SELECT` and the expression grammar for PostgreSQL and 
 
 ## Work
 
-- [ ] **Expressions** with PG precedence: casts (`::`, `CAST`), `CASE`, `ARRAY[]`, row constructors, subscripts and slices, field selection, `IS [NOT] DISTINCT FROM`, `BETWEEN [SYMMETRIC]`, `ANY/ALL/SOME`, `EXISTS`, `COLLATE`, `AT TIME ZONE`, function calls (named args, `FILTER`, `WITHIN GROUP`, `VARIADIC`, `OVER`), custom operators, `OPERATOR(schema.op)`.
-- [ ] **SELECT:** CTEs (`RECURSIVE`, `MATERIALIZED`), `DISTINCT ON`, select list with aliases and `*`/`t.*`, joins of all kinds incl. `LATERAL`, `USING`, `NATURAL`, derived tables with column lists, set operations, `GROUP BY` (`ROLLUP`, `CUBE`, `GROUPING SETS`), `HAVING`, `WINDOW` and frames, `ORDER BY … NULLS`, `LIMIT/OFFSET/FETCH`, `FOR UPDATE/SHARE`, `VALUES`, `TABLE x`.
-- [ ] CRDB additions that live in queries: `AS OF SYSTEM TIME`, `@index` hints.
-- [ ] **Recovery for editing states:** `SELECT u. FROM users u`, `SELECT FROM`, `WHERE` with no expression, unclosed `(` at EOF (missing-token insertion), trailing comma. Each yields one precise error plus a usable tree.
-- [ ] Error messages carry expected-token hints (feeds 11h diagnostics).
-- [ ] Hand-written typed AST accessors (`ast::SelectStmt`, `SelectItem`, `TableRef`, `JoinClause`, `Cte`, `Expr`, `ColumnRef`, `FuncCall`, …) with a documented convention for adding more.
+- [x] **Expressions** with PG precedence: casts (`::`, `CAST`), `CASE`, `ARRAY[]`, row constructors, subscripts and slices, field selection, `IS [NOT] DISTINCT FROM`, `BETWEEN [SYMMETRIC]`, `ANY/ALL/SOME`, `EXISTS`, `COLLATE`, `AT TIME ZONE`, function calls (named args, `FILTER`, `WITHIN GROUP`, `VARIADIC`, `OVER`), custom operators, `OPERATOR(schema.op)`.
+- [x] **SELECT:** CTEs (`RECURSIVE`, `MATERIALIZED`), `DISTINCT ON`, select list with aliases and `*`/`t.*`, joins of all kinds incl. `LATERAL`, `USING`, `NATURAL`, derived tables with column lists, set operations, `GROUP BY` (`ROLLUP`, `CUBE`, `GROUPING SETS`), `HAVING`, `WINDOW` and frames, `ORDER BY … NULLS`, `LIMIT/OFFSET/FETCH`, `FOR UPDATE/SHARE`, `VALUES`, `TABLE x`.
+- [x] CRDB additions that live in queries: `AS OF SYSTEM TIME`, `@index` hints.
+- [x] **Recovery for editing states:** `SELECT u. FROM users u`, `SELECT FROM`, `WHERE` with no expression, unclosed `(` at EOF (missing-token insertion), trailing comma. Each yields one precise error plus a usable tree.
+- [x] Error messages carry expected-token hints (feeds 11h diagnostics).
+- [x] Hand-written typed AST accessors (`ast::SelectStmt`, `SelectItem`, `TableRef`, `JoinClause`, `Cte`, `Expr`, `ColumnRef`, `FuncCall`, …) with a documented convention for adding more.
 
 ## Tests
 

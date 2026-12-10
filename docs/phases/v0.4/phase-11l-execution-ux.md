@@ -13,13 +13,13 @@ Running SQL feels like an IDE console: the right statement runs, results are org
 
 ## Work
 
-- [ ] **Run at caret** from parser ranges: the statement containing the caret (no `;` needed); between statements → the previous one; optional chooser popup for nested subqueries.
-- [ ] Per-console data source, database and schema selectors in the toolbar; changing schema issues `SET search_path` and updates the analysis context (11e `FileContext`).
-- [ ] Consoles: unlimited per data source, auto-named `console 1…`, persisted via Phase 9 drafts, listed in Services.
-- [ ] Result tabs: one per row-returning statement; pin keeps a tab (next run opens a new one); close others; rename.
-- [ ] **Output** tool window: timeline of executed statements (time, duration, rows, outcome), notices and warnings, errors with click-to-source (jumps to statement and error position via `error_offset_in_document`).
-- [ ] Run pipeline order: parse → classify (11f) → parameters (11j) → execute. Cancellation uses `cancel_until_idle`.
-- [ ] Guard destructive paths: closing a pinned tab or a console with unsaved draft.
+- [x] **Run at caret** from parser ranges: the statement containing the caret (no `;` needed); between statements → the previous one; optional chooser popup for nested subqueries.
+- [ ] Per-console data source, database and schema selectors in the toolbar; changing schema issues `SET search_path` and updates the analysis context (11e `FileContext`). *Open: no data-source selector; one workspace is one profile.*
+- [x] Consoles: unlimited per data source, auto-named `console 1…`, persisted via Phase 9 drafts, listed in Services.
+- [x] Result tabs: one per row-returning statement; pin keeps a tab (next run opens a new one); close others; rename.
+- [x] **Output** tool window: timeline of executed statements (time, duration, rows, outcome), notices and warnings, errors with click-to-source (jumps to statement and error position via `error_offset_in_document`).
+- [x] Run pipeline order: parse → classify (11f) → parameters (11j) → execute. Cancellation uses `cancel_until_idle`.
+- [x] Guard destructive paths: closing a pinned tab or a console with unsaved draft.
 
 ## Tests
 

@@ -13,13 +13,13 @@
 
 ## Work
 
-- [ ] Parameter extraction from the CST using the dialect's configured patterns; ignores matches inside strings, comments and dollar bodies.
-- [ ] Configurable patterns per dialect in settings; ambiguity rule between `?` (operator in PG JSON ops) and positional markers documented and tested.
-- [ ] Rewrite to the driver's placeholder form (`$n::text::<type>`, ADR-003) with a typed bind list; same name used twice binds one value.
-- [ ] Type inference from context (`id = :id` → column type); falls back to text.
-- [ ] Parameter dialog: name, inferred type, value, `NULL` toggle, history of previous values per file (stored locally via `saveslot-store`, never for secrets-marked names).
-- [ ] `${var}` text substitution mode: dialog previews the final SQL; substituted text is never treated as bound data. Guard rails (11f) classify the *final* statement.
-- [ ] History records placeholders, not values (CLAUDE.md secrets rule).
+- [x] Parameter extraction from the CST using the dialect's configured patterns; ignores matches inside strings, comments and dollar bodies.
+- [x] Configurable patterns per dialect in settings; ambiguity rule between `?` (operator in PG JSON ops) and positional markers documented and tested.
+- [x] Rewrite to the driver's placeholder form (`$n::text::<type>`, ADR-003) with a typed bind list; same name used twice binds one value.
+- [x] Type inference from context (`id = :id` → column type); falls back to text.
+- [x] Parameter dialog: name, inferred type, value, `NULL` toggle, history of previous values per file (stored locally via `saveslot-store`, never for secrets-marked names).
+- [x] `${var}` text substitution mode: dialog previews the final SQL; substituted text is never treated as bound data. Guard rails (11f) classify the *final* statement.
+- [x] History records placeholders, not values (CLAUDE.md secrets rule).
 
 ## Tests
 
