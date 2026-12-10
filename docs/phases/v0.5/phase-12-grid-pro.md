@@ -131,3 +131,25 @@ The data grid becomes a professional data editor: typed values behind the text, 
 ## Definition of done
 
 Acceptance criteria green on PG, CRDB, SQLite; `docs/user/data-editor.md` updated (navigation, aggregates, views, editors, charts, maps).
+
+## Subphases
+
+This phase is too large for one change. It is implemented as the subphases below; each has its own checklist, tests and acceptance. The criteria above are met when all of them are done.
+
+| Subphase | Scope | Depends on | Size |
+|---|---|---|---|
+| [12a](phase-12a-spikes-and-adrs.md) | Spikes S15 (charts), S16 (maps); ADRs for decimals and keyset paging | Phase 11 | M |
+| [12b](phase-12b-typed-values.md) | `saveslot-core::value`: typed values, parsers, visible-window cache | 12a | L |
+| [12c](phase-12c-keyset-paging.md) | Keyset paging (GR-1) | 12a | M |
+| [12d](phase-12d-sort-and-filter.md) | Local/server sort and filter, filter by value, filter bar (GR-2, GR-3) | 12b, 12c | M |
+| [12e](phase-12e-fk-navigation.md) | FK navigation and detail split (GR-4) | 12d | M |
+| [12f](phase-12f-selection-aggregates-views.md) | Range selection, aggregates, transposed/record/text/tree views (GR-5–GR-7) | 12b | L |
+| [12g](phase-12g-value-editors.md) | Value editors (GR-8) | 12b | L |
+| [12h](phase-12h-bulk-edit-and-submit.md) | Bulk edit, paste, auto-submit (GR-9, GR-10) | 12f | M |
+| [12i](phase-12i-columns-formats-copy-find.md) | Column layouts, display formats, Copy as, find (GR-11–GR-14) | 12b (12d) | L |
+| [12j](phase-12j-editable-query-results.md) | Editable query results (GR-15) | Phase 11 | M |
+| [12k](phase-12k-diff-and-compare.md) | `DiffView` and result compare (RUN-5) | Phase 11 | M |
+| [12l](phase-12l-charts.md) | Charts (VZ-1) | 12a, 12b | L |
+| [12m](phase-12m-geo-viewer.md) | Geo viewer (VZ-2) | 12a, 12b | M |
+
+Suggested order: 12a → 12b, with 12c, 12j and 12k independent of it; then 12d → 12e, 12f → 12h, and 12g, 12i, 12l, 12m in any order. The acceptance criteria that need large fixtures (50M rows, 100k chart points) are measured by benchmark or by hand and reported with the machine, not run in CI.

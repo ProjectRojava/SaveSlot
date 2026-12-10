@@ -14,6 +14,8 @@ Throwaway code lives in `spikes/` (excluded from the workspace). Environment: Ub
 | S7 | Runtime bridge | **Pass** |
 | S8 | Editor | **Partially assessed** (API only); visual checks deferred to Phase 4 start |
 | S9 | Platforms | **Partial**: Linux/Wayland only. See [ADR-004](ADR-004-msrv-edition-platforms.md) |
+| S15 | Charts | **Go**: GPUI Kit charts over downsampled series, SaveSlot scatter/time axis/export. See [ADR-036](ADR-036-charts-and-maps.md) |
+| S16 | Maps and geometry | **Go**: `wkb` + `geo-types`, SaveSlot canvas, tiles opt-in. See [ADR-036](ADR-036-charts-and-maps.md) |
 
 ## S6 `DataTable` fitness (go)
 
@@ -90,3 +92,50 @@ hook are still unchecked and are the first task of the subphase that uses it (11
 **Go/no-go: go.** Two hooks are missing (completion icon, inlay hints) and neither blocks Phase 15 or the acceptance criteria.
 No fallback editor is needed and 11k keeps its size. Follow-ups: ask upstream for a completion-kind icon and inlay hints;
 confirm in a real window, at the start of 11k, semantic-token modifiers, the 5k-line SQL buffer, and the `Ctrl+W` bindings not clashing with the app keymap.
+
+## S15 charts (Phase 12a, go with SaveSlot additions)
+
+Harness: `spikes/chart` (`tests/s15.rs`), release build, headless test window 1600×900, GPUI Kit 0.12.0 from the registry
+(the vendored fork only changes the window frame). Each chart is fed row indices into a shared buffer, as the app would.
+Frame = layout + prepaint + paint on the CPU; not a GPU frame, as for S6.
+
+| n | Line p50 / p95 | Area p50 / p95 | Bar p50 / p95 |
+|---|---|---|---|
+| 1k | 0.7 / 0.9 ms | 0.7 / 0.8 ms | 1.6 / 1.7 ms |
+| 10k | 1.6 / 1.8 ms | 2.0 / 2.2 ms | 4.7 / 4.9 ms |
+| 100k | 13.4 / 13.8 ms | 17.9 / 18.4 ms | 35.9 / 39.4 ms |
+
+Static frames, panning (data window shifted every frame) and hovering cost the same: the charts recompute their scales over
+all data every frame, and tessellation (cached by `PathCache`) is not the bottleneck. Point lookup is by index (O(n) per frame,
+not O(n²)).
+
+| Requirement | Result | Evidence and plan |
+|---|---|---|
+| Line, area, bar, pie | **Works** | `LineChart`, `AreaChart`, `BarChart`, `PieChart` in `gpui_kit::component::chart` (also candlestick, radar, sankey). |
+| Several series | **Partial** | `AreaChart` takes several `y`; `LineChart` and `BarChart` take one. Plan: overlay one `LineChart` per series on shared axes. |
+| Scatter | **Missing** | Plan: SaveSlot `Plot` on `gpui-base` primitives. |
+| Continuous / date x axis | **Missing** | x is a `ScalePoint` over labels, evenly spaced by index; irregular timestamps would be misplaced. Plan: SaveSlot `Plot` with `ScaleLinear` over epoch values. |
+| Hover tooltip | **Works** | Built in, nearest point by index. |
+| Legend | **Missing** | Plan: an element above the plot. |
+| 100k points at 60 fps | **Only with downsampling** | 13–36 ms per frame at 100k, ≈ 2–5 ms at 10k. Plan: bucket to ~2 points per pixel in `saveslot-core`. |
+| Export SVG / PNG | **Missing** | `Window::render_to_image` is test-only and not implemented on Linux. Plan: SaveSlot writes SVG; PNG via `resvg` (already in the build through GPUI). |
+
+Decisions: [ADR-036](ADR-036-charts-and-maps.md). Not measured: a real window, macOS/Windows, the overlaid multi-series cost.
+
+## S16 map rendering and geometry parsing (Phase 12a, go)
+
+Harness: `spikes/geo` (parsing; samples from CockroachDB v26.4 `ST_GeomFromText` output, which is hex EWKB like PostGIS)
+and `spikes/chart` (`tests/s16.rs`, canvas painting).
+
+- **Parsing:** `wkb` 0.9.3 read every sample: point with SRID 4326, linestring, polygon with a hole and SRID 3857, geography
+  multipoint, `POINT Z`, geometry collection, `POINT EMPTY`; it reports dimensions (`Xy`, `Xyz`) but **exposes no SRID**, read
+  from the 9-byte header instead (verified for all samples). `geozero` 0.15 (EWKB → `geo-types`) failed on `POINT EMPTY`.
+  `wkt` 0.15 parses plain WKT but rejects the EWKT `SRID=4326;` prefix. All MIT/Apache-2.0, pure Rust.
+- **PostGIS:** not checked: the dev and CI PostgreSQL images (`postgres:18`) have no PostGIS. 12m needs a `postgis/postgis`
+  service for its fixture.
+- **Painting** (1600×900 canvas, 3 px squares, p50 / p95): 10k points as quads 8.5 / 12.1 ms, as one path 2.2 / 3.2 ms;
+  100k as quads 151.6 / 172.5 ms, as one path 33.1 / 36.5 ms. One quad per point is out; large sets need a cached path and,
+  while the view moves, binning to occupied pixel cells.
+- **Tiles:** not spiked (off by default; an HTTP fetch and image cache are 12m work).
+
+Decisions: [ADR-036](ADR-036-charts-and-maps.md).

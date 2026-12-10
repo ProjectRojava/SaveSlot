@@ -1,0 +1,17 @@
+# Throwaway spike S16: geometry parsing (EWKB hex from PostGIS / CockroachDB, WKT). Run:
+#   cargo run --release -- <file of hex EWKB lines>
+[package]
+name = "saveslot-spike-geo"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+wkb = "0.9.3"
+wkt = "0.15.0"
+geo-types = "0.7.21"
+geo-traits = "*"
+
+hex = "0.4"
