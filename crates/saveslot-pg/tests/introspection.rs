@@ -27,10 +27,12 @@ fn all_queries_execute(url: Option<String>) {
         .unwrap()
         .to_owned();
     for id in QueryId::ALL {
-        // `EnumLabels` takes an oid too; the schema's oid is no enum, so it returns no rows.
+        // `EnumLabels` and `OriginTable` take an oid too; the schema's oid is no enum and no
+        // table, so they return no rows.
         let by_name = (!format!("{id:?}").starts_with("Model")
             || id == QueryId::ModelRelationStats)
-            && id != QueryId::EnumLabels;
+            && id != QueryId::EnumLabels
+            && id != QueryId::OriginTable;
         let params: Vec<String> = if by_name {
             ["public", "types_demo"]
                 .iter()

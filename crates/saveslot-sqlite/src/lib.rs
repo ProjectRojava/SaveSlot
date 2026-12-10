@@ -429,11 +429,22 @@ pub(crate) fn bind_named(
 
 pub(crate) fn column_meta(stmt: &rusqlite::Statement<'_>) -> Vec<ColumnMeta> {
     stmt.columns()
-        .map(|c| ColumnMeta {
+        .zip(stmt.columns_with_metadata())
+        .map(|(c, m)| ColumnMeta {
             name: c.name().to_owned(),
             type_oid: 0,
             type_name: c.decl_type().map(str::to_owned),
-            origin: None,
+            // The table column behind the value (Phase 12j); `None` for expressions.
+            origin: match (m.database_name(), m.table_name(), m.origin_name()) {
+                (Some(schema), Some(table), Some(column)) => {
+                    Some(saveslot_core::ColumnOrigin::Named {
+                        schema: schema.to_owned(),
+                        table: table.to_owned(),
+                        column: column.to_owned(),
+                    })
+                }
+                _ => None,
+            },
         })
         .collect()
 }

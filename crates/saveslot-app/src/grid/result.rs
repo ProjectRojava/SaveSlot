@@ -1,5 +1,10 @@
 //! `ResultSetDelegate`: a grid over one in-memory result set, sorted and filtered client-side with
 //! typed values in the session's engine order (Phase 12d). Used by query results; unit-tested here.
+//! An editable result (Phase 12j) also carries pending changes, in `editing`.
+
+mod editing;
+
+pub use editing::ResultEditing;
 
 use std::sync::Arc;
 
@@ -14,7 +19,7 @@ use saveslot_core::{Dialect, EngineKind, ResultSet, TypeClass, ValueFilter, Valu
 
 use crate::actions::*;
 
-use super::cell::{EditState, GridCell, build_cells, render_cell};
+use super::cell::{GridCell, build_cells, render_cell};
 use super::selection::Selection;
 
 pub struct ResultSetDelegate {
@@ -30,6 +35,8 @@ pub struct ResultSetDelegate {
     filters: Vec<(usize, ValueFilter)>,
     /// The selected range, in display positions; cleared when the order changes.
     selection: Selection,
+    /// Set when the result can be edited (Phase 12j).
+    edit: Option<ResultEditing>,
 }
 
 impl ResultSetDelegate {
@@ -62,6 +69,7 @@ impl ResultSetDelegate {
             sort: None,
             filters: Vec::new(),
             selection: Selection::default(),
+            edit: None,
         }
     }
 
@@ -273,7 +281,16 @@ impl TableDelegate for ResultSetDelegate {
         _: &mut Window,
         _: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
-        let mut m = menu
+        let mut m = menu;
+        if self.edit.is_some() {
+            m = m
+                .menu("Edit cell…", Box::new(EditCell))
+                .menu("Set NULL", Box::new(SetNull))
+                .menu("Revert", Box::new(RevertCell))
+                .menu("Delete row / restore row", Box::new(DeleteRow))
+                .separator();
+        }
+        m = m
             .menu("Copy", Box::new(CopySelection))
             .menu("Inspect cell", Box::new(InspectCell))
             .separator()
@@ -329,7 +346,8 @@ impl TableDelegate for ResultSetDelegate {
             .and_then(|src| self.cells.get(*src))
             .and_then(|r| r.get(col_ix))
         {
-            Some(c) => {
+            Some(base) => {
+                let (c, state) = self.edited_cell(row_ix, col_ix, base);
                 let in_range = self
                     .selection
                     .range()
@@ -337,7 +355,7 @@ impl TableDelegate for ResultSetDelegate {
                 // Click starts a range, Shift+click and drag extend it.
                 div()
                     .size_full()
-                    .child(render_cell(c, &EditState::Normal, in_range, cx))
+                    .child(render_cell(&c, &state, in_range, cx))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |t, ev: &MouseDownEvent, _, cx| {

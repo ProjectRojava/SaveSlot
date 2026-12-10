@@ -103,7 +103,7 @@ async fn stream_inner(
             name: c.name().to_owned(),
             type_oid: c.type_().oid(),
             type_name: Some(c.type_().name().to_owned()),
-            origin: None,
+            origin: crate::exec::origin_of(c),
         })
         .collect();
     if columns.is_empty() {

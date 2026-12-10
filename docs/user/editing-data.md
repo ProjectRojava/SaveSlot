@@ -54,3 +54,16 @@ All changes run in **one transaction**: either everything is applied or nothing 
 - If the connection drops while committing, the outcome is *unknown*. SaveSlot does not retry; it reloads the table so you can check, and keeps your changes.
 
 Sorting, filtering, refreshing, closing the tab, disconnecting or quitting with pending changes asks whether to discard them.
+
+## Editing query results
+The rows of a query in a console can be edited too, when each result row is one row of one table: for example `SELECT id, email FROM users WHERE created_at > now() - interval '1 day'`. After a run, a line above each result says whether it can be edited.
+
+- **Editable** results name the table and its key. Double-click a cell (or right-click → **Edit cell…**) to change it in the value editor; right-click also offers **Set NULL**, **Revert** and **Delete row / restore row**. Columns that are expressions (`upper(name)`, `price * 2`) and a column shown a second time are read-only. New rows are added in the table's own Data tab.
+- **Read-only** results say why: the query joins tables, groups rows (`GROUP BY`, `HAVING`, `DISTINCT`, aggregates), combines results (`UNION`, `INTERSECT`, `EXCEPT`), reads from a subquery, `WITH` query, function or `VALUES`, the table has no primary or unique key, or the result leaves out a key column (add it to the `SELECT` list). Results on read-only connections are never editable.
+
+Changes are pending until you press **Review and apply…** in that line; **Discard** drops them. Applying works exactly as in a table: the same review dialog and SQL, one transaction, the same checks that each row still has the values you saw. Afterwards the query runs again so the result shows what is stored now.
+
+- Applying runs its own transaction on the console's connection, so it is refused while the console has a transaction open: commit or roll back first.
+- A result with unapplied changes stays open when you run again (like a pinned result). Closing the console, disconnecting or quitting asks before the changes are lost.
+- If the query has parameters, running it again after applying fails (the Output panel says the changes were applied); run it yourself to see the new values.
+

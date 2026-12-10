@@ -29,5 +29,5 @@ pub use paged::{PagedTableDelegate, error_text};
 #[cfg(test)]
 pub use quick_filter::QuickOp;
 pub use quick_filter::{QuickFilterBar, QuickFilterEvent};
-pub use result::ResultSetDelegate;
+pub use result::{ResultEditing, ResultSetDelegate};
 pub use views::{AltView, GridView, ViewRows, view_switcher};

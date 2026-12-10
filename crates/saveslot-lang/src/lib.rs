@@ -23,6 +23,7 @@ mod insight;
 pub mod invariants;
 mod names;
 mod params;
+mod result_shape;
 mod routines;
 mod scope;
 mod snapshot;
@@ -56,6 +57,7 @@ pub use params::{
     BoundStatement, Param, ParamError, ParamKind, ParamPatterns, bind, find_params, infer_types,
     is_secret_name, mask_params, param_ranges,
 };
+pub use result_shape::query_shape;
 pub use saveslot_sql::Dialect as SqlDialect;
 pub use scope::{ColumnOwner, CteDef, RefKind, Reference, Resolved, Scope, Source, SourceKind};
 pub use snapshot::{ColumnInfo, ModelSnapshot};

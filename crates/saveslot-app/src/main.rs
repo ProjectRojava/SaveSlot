@@ -56,6 +56,8 @@ mod query_tab;
 mod query_ui_tests;
 #[cfg(test)]
 mod restore_ui_tests;
+#[cfg(test)]
+mod result_edit_ui_tests;
 mod review;
 mod services;
 #[cfg(test)]

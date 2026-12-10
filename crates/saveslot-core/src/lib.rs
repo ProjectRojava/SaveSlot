@@ -29,6 +29,7 @@ pub mod paging;
 pub mod pgpass;
 pub mod profile;
 pub mod report;
+pub mod result_edit;
 pub mod schema;
 pub mod secret;
 pub mod session_options;

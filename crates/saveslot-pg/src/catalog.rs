@@ -40,10 +40,13 @@ pub enum QueryId {
     ModelRelationStats,
     /// `$1` = the enum type's oid as text. Read on demand by the value editor (Phase 12g, ADR-041).
     EnumLabels,
+    /// `$1` = a table's oid as text: its schema, name and live columns, for the origins of query
+    /// result columns (Phase 12j, ADR-044).
+    OriginTable,
 }
 
 impl QueryId {
-    pub const ALL: [QueryId; 27] = [
+    pub const ALL: [QueryId; 28] = [
         QueryId::ListDatabases,
         QueryId::ListSchemas,
         QueryId::ListRelations,
@@ -71,6 +74,7 @@ impl QueryId {
         QueryId::ModelShared,
         QueryId::ModelRelationStats,
         QueryId::EnumLabels,
+        QueryId::OriginTable,
     ];
 
     /// Number of bind parameters the query expects.
@@ -90,7 +94,8 @@ impl QueryId {
             | QueryId::ModelGrants
             | QueryId::ModelDependencies
             | QueryId::ModelFingerprint
-            | QueryId::EnumLabels => 1,
+            | QueryId::EnumLabels
+            | QueryId::OriginTable => 1,
             _ => 2,
         }
     }
@@ -126,6 +131,7 @@ pub fn pg_sql(id: QueryId) -> &'static str {
         QueryId::ListRelations => include_str!("queries/pg/list_relations.sql"),
         QueryId::EstimateRows => include_str!("queries/pg/estimate_rows.sql"),
         QueryId::EnumLabels => include_str!("queries/pg/enum_labels.sql"),
+        QueryId::OriginTable => include_str!("queries/pg/origin_table.sql"),
         QueryId::TableColumns => include_str!("queries/pg/table_columns.sql"),
         QueryId::DescribeRelation => include_str!("queries/pg/describe_relation.sql"),
         QueryId::DescribeColumns => include_str!("queries/pg/describe_columns.sql"),
@@ -180,7 +186,8 @@ pub fn crdb_sql(id: QueryId) -> Option<&'static str> {
         | QueryId::ModelRoutines
         | QueryId::ModelRelationStats
         | QueryId::ModelGrants
-        | QueryId::EnumLabels => return None,
+        | QueryId::EnumLabels
+        | QueryId::OriginTable => return None,
     })
 }
 

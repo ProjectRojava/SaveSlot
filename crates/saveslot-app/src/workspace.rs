@@ -854,6 +854,19 @@ impl Workspace {
         let Some(q) = self.tabs.get(ix).and_then(|t| t.query_view().cloned()) else {
             return self.close_tab(ix, cx);
         };
+        // Unapplied edits in its results (Phase 12j): discard them first, then close as usual.
+        let n = q.read(cx).pending_result_changes(cx);
+        if n > 0 {
+            let (me, id) = (cx.entity(), self.tabs[ix].id);
+            return guard_result_changes(window, cx, n, move |window, cx| {
+                q.update(cx, |q, cx| q.discard_all_result_changes(cx));
+                me.update(cx, |w, cx| {
+                    if let Some(ix) = w.tabs.iter().position(|t| t.id == id) {
+                        w.request_close_tab(ix, window, cx);
+                    }
+                });
+            });
+        }
         if !q.read(cx).tx_open() {
             // A console with a script in it would lose the draft on close: ask first.
             if self.tabs[ix].draft_slot.is_some() && !q.read(cx).draft_text(cx).0.trim().is_empty()
@@ -992,6 +1005,21 @@ impl Workspace {
             .find(|d| d.read(cx).pending_count(cx) > 0)
     }
 
+    /// Unapplied edits in the consoles' query results (Phase 12j).
+    pub fn pending_result_changes(&self, cx: &gpui_kit::App) -> usize {
+        self.tabs
+            .iter()
+            .filter_map(|t| t.query_view())
+            .map(|q| q.read(cx).pending_result_changes(cx))
+            .sum()
+    }
+
+    pub fn discard_all_result_changes(&mut self, cx: &mut Context<Self>) {
+        for q in self.tabs.iter().filter_map(|t| t.query_view().cloned()) {
+            q.update(cx, |q, cx| q.discard_all_result_changes(cx));
+        }
+    }
+
     #[cfg(test)]
     pub fn pending_changes(&self, cx: &gpui_kit::App) -> usize {
         self.tabs
@@ -1002,6 +1030,16 @@ impl Workspace {
     }
 
     pub fn disconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let n = self.pending_result_changes(cx);
+        if n > 0 {
+            let me = cx.entity();
+            return guard_result_changes(window, cx, n, move |window, cx| {
+                me.update(cx, |w, cx| {
+                    w.discard_all_result_changes(cx);
+                    w.disconnect(window, cx);
+                });
+            });
+        }
         if let Some(data) = self.first_pending(cx) {
             let me = cx.entity();
             data.update(cx, |d, cx| {
@@ -1580,4 +1618,26 @@ fn hash_text(s: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.hash(&mut h);
     h.finish()
+}
+
+/// Ask before unapplied edits in query results are lost; `discard_and_continue` runs on OK.
+pub fn guard_result_changes(
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+    count: usize,
+    discard_and_continue: impl Fn(&mut Window, &mut gpui_kit::App) + 'static,
+) {
+    let proceed = std::rc::Rc::new(discard_and_continue);
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let proceed = proceed.clone();
+        alert
+            .title(t!("result-edit-discard-title"))
+            .description(t!("result-edit-discard-description", count = count))
+            .ok_text(t!("result-edit-discard-ok"))
+            .show_cancel(true)
+            .on_ok(move |_, window, cx| {
+                proceed(window, cx);
+                true
+            })
+    });
 }

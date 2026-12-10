@@ -262,6 +262,44 @@ query-rows = { $count ->
 }
 query-millis = { $ms } ms
 query-truncated = More rows exist: raise the row limit in Run options and run again
+result-edit-checking = Checking whether these rows can be edited…
+result-edit-read-only = Read-only result: { $reason }
+result-edit-editable = Editable: changes go to { $table } by its key ({ $key }). Double-click a cell to edit it.
+result-edit-pending = { $count ->
+    [one] 1 pending change
+   *[other] { $count } pending changes
+}
+result-edit-review = Review and apply…
+result-edit-discard = Discard
+result-edit-not-select = only the rows of a SELECT can be edited
+result-edit-join = the query joins tables, so a result row is not one table row
+result-edit-grouped = rows are grouped or made distinct (GROUP BY, HAVING or DISTINCT)
+result-edit-set-operation = the query combines results (UNION, INTERSECT or EXCEPT)
+result-edit-derived = the rows do not come straight from a table (a subquery, a WITH query, a function or VALUES)
+result-edit-no-table-columns = no column comes from a table
+result-edit-several-tables = the columns come from more than one table
+result-edit-unknown-table = the table the columns come from could not be found
+result-edit-no-identity = { $table } cannot be edited: { $reason }
+result-edit-missing-identity = the key columns ({ $columns }) are not all in the result; add them to the SELECT list
+result-edit-read-only-connection = this connection is read-only
+result-edit-check-failed = could not check the table ({ $error })
+result-edit-cannot-edit = Cannot edit this cell
+result-edit-nothing = Nothing to apply
+result-edit-tx-open-title = Finish the open transaction first
+result-edit-tx-open = Applying runs its own transaction. Commit or roll back the console's transaction, then apply.
+result-edit-running = Wait for the run to finish, then apply.
+result-edit-applied = Changes applied
+result-edit-applied-body = { $count ->
+    [one] 1 statement ran in one transaction.
+   *[other] { $count } statements ran in one transaction.
+}
+result-edit-rerun-failed = The changes were applied, but running the query again failed: { $error }
+result-edit-discard-title = Discard unapplied changes?
+result-edit-discard-description = { $count ->
+    [one] 1 change in a query result has not been applied. It is lost if you continue.
+   *[other] { $count } changes in query results have not been applied. They are lost if you continue.
+}
+result-edit-discard-ok = Discard and continue
 query-copy-csv = Copy as CSV
 query-copy-json = Copy as JSON
 query-export = Export…

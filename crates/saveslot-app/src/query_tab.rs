@@ -59,6 +59,10 @@ pub(crate) mod editing;
 mod language;
 mod output;
 mod params;
+mod result_edit;
+
+#[cfg(test)]
+pub use result_edit::EditStatus;
 mod schema;
 pub use params::ParamEntry;
 
@@ -112,6 +116,8 @@ pub enum ResultBody {
         truncated: bool,
         /// The statement that produced it, so an export can re-run it without a row limit.
         sql: String,
+        /// Whether its rows can be edited (Phase 12j).
+        edit: result_edit::EditStatus,
     },
     Command {
         tag: String,
@@ -275,6 +281,11 @@ pub struct QueryTab {
     current_rows: Rc<Cell<Option<(usize, usize)>>>,
     _band: LineDecorationCollection,
     highlight_task: Option<Task<()>>,
+    /// Checks whether finished results can be edited (Phase 12j).
+    edit_check_task: Option<Task<()>>,
+    /// Applies a result's edits, then runs its query again.
+    edit_apply_task: Option<Task<()>>,
+    review_sub: Option<Subscription>,
     _subs: Vec<Subscription>,
 }
 
@@ -422,6 +433,9 @@ impl QueryTab {
             current_rows,
             _band: band,
             highlight_task: None,
+            edit_check_task: None,
+            edit_apply_task: None,
+            review_sub: None,
             _subs: subs,
         };
         this.install_language(cx);
@@ -763,8 +777,12 @@ impl QueryTab {
             return;
         }
         self.dry_run = dry_run;
-        // Pinned results stay; the new ones open beside them.
-        self.results.retain(|r| r.pinned);
+        // Pinned results stay, and so do results with unapplied edits; the new ones open beside them.
+        self.results.retain(|r| {
+            r.pinned
+                || matches!(&r.body, ResultBody::Rows { table, .. }
+                    if table.read(cx).delegate().pending_count() > 0)
+        });
         self.active = None;
         self.selected_cell = None;
         self.clear_error_decoration(cx);
@@ -1158,6 +1176,7 @@ impl QueryTab {
                         error: None,
                     }),
                 );
+                let edit = self.initial_edit_status(&rs, &sql, cx);
                 let (table, aggregates) = self.result_table(rs, window, cx);
                 let title = format!(
                     "Result {n} ({count} rows{})",
@@ -1172,6 +1191,7 @@ impl QueryTab {
                         rows: count,
                         truncated: trunc,
                         sql: sql.clone(),
+                        edit,
                     },
                     elapsed: res.elapsed,
                 });
@@ -1274,6 +1294,7 @@ impl QueryTab {
             self.tx = s.tx_status();
         }
         self.note_tx_state(window, cx);
+        self.check_editable(window, cx);
         cx.notify();
     }
 
@@ -1286,7 +1307,6 @@ impl QueryTab {
         Entity<TableState<ResultSetDelegate>>,
         Entity<AggregatePanel>,
     ) {
-        let idx = self.results.len();
         let engine = self.conns.read(cx).session.info().engine;
         let dialect = saveslot_core::dialect_for(engine);
         let table = cx.new(|cx| {
@@ -1301,23 +1321,31 @@ impl QueryTab {
         self._subs.push(cx.subscribe_in(
             &table,
             window,
-            move |this, table, ev: &TableEvent, window, cx| match ev {
-                TableEvent::SelectCell(r, c) => {
-                    this.selected_cell = Some((idx, *r, *c));
-                    // Keyboard navigation (no shift) restarts the range; a click already set it.
-                    table.update(cx, |t, cx| {
-                        let d = t.delegate_mut();
-                        if d.selection().focus() != Some((*r, *c)) {
-                            d.select_cell(*r, *c, false);
-                            cx.notify();
-                        }
-                    });
+            move |this, table, ev: &TableEvent, window, cx| {
+                // Looked up now: kept (pinned or edited) results move when a run replaces the rest.
+                let Some(idx) = this.results.iter().position(
+                    |r| matches!(&r.body, ResultBody::Rows { table: t, .. } if t == table),
+                ) else {
+                    return;
+                };
+                match ev {
+                    TableEvent::SelectCell(r, c) => {
+                        this.selected_cell = Some((idx, *r, *c));
+                        // Keyboard navigation (no shift) restarts the range; a click already set it.
+                        table.update(cx, |t, cx| {
+                            let d = t.delegate_mut();
+                            if d.selection().focus() != Some((*r, *c)) {
+                                d.select_cell(*r, *c, false);
+                                cx.notify();
+                            }
+                        });
+                    }
+                    TableEvent::DoubleClickedCell(r, c) => {
+                        this.selected_cell = Some((idx, *r, *c));
+                        this.edit_result_cell(window, cx);
+                    }
+                    _ => {}
                 }
-                TableEvent::DoubleClickedCell(r, c) => {
-                    this.selected_cell = Some((idx, *r, *c));
-                    this.inspect_cell(window, cx);
-                }
-                _ => {}
             },
         ));
         (table, aggregates)
@@ -2441,7 +2469,9 @@ impl Render for QueryTab {
                                 .child(ui::caption(t!("query-no-rows"), cx)),
                         );
                     }
-                    let mut v = v_flex().size_full();
+                    let mut v = v_flex()
+                        .size_full()
+                        .children(self.render_edit_banner(self.active.unwrap_or_default(), cx));
                     if let Some((_, bar, _)) = self
                         .quick
                         .as_ref()
@@ -2642,58 +2672,63 @@ impl Render for QueryTab {
                 }
             },
         };
-        let results =
-            v_flex()
-                .id("query-results")
-                .key_context(CTX_DATA_GRID)
-                .size_full()
-                .on_action(
-                    cx.listener(|this, _: &CopySelection, w, cx| this.copy_selected_cell(w, cx)),
-                )
-                .on_action(cx.listener(|this, _: &InspectCell, w, cx| this.inspect_cell(w, cx)))
-                .on_action(cx.listener(|this, _: &ExtendUp, _, cx| {
-                    this.extend_result_selection((-1, 0), cx)
-                }))
-                .on_action(cx.listener(|this, _: &ExtendDown, _, cx| {
-                    this.extend_result_selection((1, 0), cx)
-                }))
-                .on_action(cx.listener(|this, _: &ExtendLeft, _, cx| {
+        let results = v_flex()
+            .id("query-results")
+            .key_context(CTX_DATA_GRID)
+            .size_full()
+            .on_action(cx.listener(|this, _: &CopySelection, w, cx| this.copy_selected_cell(w, cx)))
+            .on_action(cx.listener(|this, _: &InspectCell, w, cx| this.inspect_cell(w, cx)))
+            .on_action(cx.listener(|this, _: &EditCell, w, cx| this.edit_result_cell(w, cx)))
+            .on_action(cx.listener(|this, _: &SetNull, w, cx| this.set_result_null(w, cx)))
+            .on_action(cx.listener(|this, _: &RevertCell, w, cx| this.revert_result_cell(w, cx)))
+            .on_action(cx.listener(|this, _: &DeleteRow, w, cx| this.delete_result_row(w, cx)))
+            .on_action(
+                cx.listener(|this, _: &ExtendUp, _, cx| this.extend_result_selection((-1, 0), cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ExtendDown, _, cx| this.extend_result_selection((1, 0), cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ExtendLeft, _, cx| {
                     this.extend_result_selection((0, -1), cx)
-                }))
-                .on_action(cx.listener(|this, _: &ExtendRight, _, cx| {
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &ExtendRight, _, cx| {
                     this.extend_result_selection((0, 1), cx)
-                }))
-                .on_action(cx.listener(|this, _: &FilterEqual, _, cx| {
-                    this.filter_result_by_value(saveslot_core::ValueOp::Eq, cx)
-                }))
-                .on_action(cx.listener(|this, _: &FilterNotEqual, _, cx| {
-                    this.filter_result_by_value(saveslot_core::ValueOp::NotEq, cx)
-                }))
-                .on_action(cx.listener(|this, _: &FilterLess, _, cx| {
-                    this.filter_result_by_value(saveslot_core::ValueOp::Lt, cx)
-                }))
-                .on_action(cx.listener(|this, _: &FilterGreater, _, cx| {
-                    this.filter_result_by_value(saveslot_core::ValueOp::Gt, cx)
-                }))
-                .on_action(cx.listener(|this, _: &FilterStartsWith, _, cx| {
-                    this.filter_result_by_value(saveslot_core::ValueOp::StartsWith, cx)
-                }))
-                .on_action(cx.listener(|this, _: &FilterIsNull, _, cx| {
-                    this.filter_result_by_value(saveslot_core::ValueOp::IsNull, cx)
-                }))
-                .on_action(cx.listener(|this, _: &FilterIsNotNull, _, cx| {
-                    this.filter_result_by_value(saveslot_core::ValueOp::IsNotNull, cx)
-                }))
-                .on_action(cx.listener(|this, _: &QuickFilterColumn, w, cx| {
-                    this.open_result_quick_filter(w, cx)
-                }))
-                .on_action(cx.listener(|this, _: &ClearValueFilters, _, cx| {
-                    if let Some((tab, _, _)) = this.selected_cell {
-                        this.change_result_filters(tab, cx, ResultSetDelegate::clear_value_filters);
-                    }
-                }))
-                .child(strip)
-                .child(div().flex_1().child(body));
+                }),
+            )
+            .on_action(cx.listener(|this, _: &FilterEqual, _, cx| {
+                this.filter_result_by_value(saveslot_core::ValueOp::Eq, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FilterNotEqual, _, cx| {
+                this.filter_result_by_value(saveslot_core::ValueOp::NotEq, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FilterLess, _, cx| {
+                this.filter_result_by_value(saveslot_core::ValueOp::Lt, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FilterGreater, _, cx| {
+                this.filter_result_by_value(saveslot_core::ValueOp::Gt, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FilterStartsWith, _, cx| {
+                this.filter_result_by_value(saveslot_core::ValueOp::StartsWith, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FilterIsNull, _, cx| {
+                this.filter_result_by_value(saveslot_core::ValueOp::IsNull, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FilterIsNotNull, _, cx| {
+                this.filter_result_by_value(saveslot_core::ValueOp::IsNotNull, cx)
+            }))
+            .on_action(cx.listener(|this, _: &QuickFilterColumn, w, cx| {
+                this.open_result_quick_filter(w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ClearValueFilters, _, cx| {
+                if let Some((tab, _, _)) = this.selected_cell {
+                    this.change_result_filters(tab, cx, ResultSetDelegate::clear_value_filters);
+                }
+            }))
+            .child(strip)
+            .child(div().flex_1().child(body));
 
         let split = cx
             .global::<AppState>()

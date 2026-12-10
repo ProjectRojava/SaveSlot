@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use saveslot_core::result_edit::OriginTableInfo;
 use saveslot_core::{
     CoreError, DatabaseInfo, EngineKind, KeyColumn, PageQuery, PageRequest, RelationInfo,
     RelationKind, ResultSet, SchemaInfo, Seek, TableColumn, build_count_query, build_keyset_query,
@@ -123,6 +124,36 @@ impl SessionHandle {
         let oid = type_oid.to_string();
         let rs = self.run_query_id(QueryId::EnumLabels, &[&oid]).await?;
         Ok(rs.rows.iter().filter_map(|r| cell(r, 0)).collect())
+    }
+
+    /// The table a result column's origin names (`oid`): schema, name and its columns by number.
+    /// `None` when no such table exists (dropped meanwhile). SQLite names origins directly, so it
+    /// never asks (Phase 12j, ADR-044).
+    pub async fn origin_table(&self, oid: u32) -> Result<Option<OriginTableInfo>, CoreError> {
+        if self.is_sqlite() {
+            return Ok(None);
+        }
+        let oid = oid.to_string();
+        let rs = self.run_query_id(QueryId::OriginTable, &[&oid]).await?;
+        let mut info: Option<OriginTableInfo> = None;
+        for r in &rs.rows {
+            let (Some(schema), Some(table), Some(num), Some(name)) =
+                (cell(r, 0), cell(r, 1), cell(r, 2), cell(r, 3))
+            else {
+                continue;
+            };
+            let Ok(num) = num.parse::<i16>() else {
+                continue;
+            };
+            info.get_or_insert_with(|| OriginTableInfo {
+                schema,
+                table,
+                columns: Default::default(),
+            })
+            .columns
+            .insert(num, name);
+        }
+        Ok(info)
     }
 
     /// Columns (including hidden ones) with types and primary-key positions.
