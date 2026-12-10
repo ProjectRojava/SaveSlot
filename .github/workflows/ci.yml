@@ -17,7 +17,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15, windows-2022]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -45,12 +45,18 @@ jobs:
       - name: Tests (headless Linux)
         if: runner.os == 'Linux'
         run: xvfb-run -a cargo test --workspace
+      - name: Latency thresholds (parse, analyse, complete)
+        if: runner.os == 'Linux'
+        run: cargo test --release -p saveslot-lang perf_gates
+      - name: Fuzz crate still builds
+        if: runner.os == 'Linux'
+        run: cargo check --manifest-path fuzz/Cargo.toml
 
   supply-chain:
     name: cargo deny (licenses, advisories, sources)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check

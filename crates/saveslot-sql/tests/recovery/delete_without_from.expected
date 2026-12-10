@@ -1,0 +1,19 @@
+ROOT@0..20
+  DELETE_STMT@0..20
+    WORD "delete"
+    WHITESPACE " "
+    TARGET_REF@7..8
+      WORD "t"
+    WHITESPACE " "
+    WHERE_CLAUSE@9..20
+      WORD "where"
+      WHITESPACE " "
+      BIN_EXPR@15..20
+        COLUMN_REF@15..16
+          WORD "a"
+        WHITESPACE " "
+        OPERATOR "="
+        WHITESPACE " "
+        LITERAL@19..20
+          NUMBER "1"
+error 7..8: expected `FROM`, found `t`

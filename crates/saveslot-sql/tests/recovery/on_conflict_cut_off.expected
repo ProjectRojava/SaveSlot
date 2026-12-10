@@ -1,0 +1,31 @@
+ROOT@0..43
+  INSERT_STMT@0..43
+    WORD "insert"
+    WHITESPACE " "
+    WORD "into"
+    WHITESPACE " "
+    TARGET_REF@12..13
+      WORD "t"
+    WHITESPACE " "
+    SELECT_STMT@14..24
+      VALUES_CLAUSE@14..24
+        WORD "values"
+        WHITESPACE " "
+        VALUES_ROW@21..24
+          PUNCT "("
+          LITERAL@22..23
+            NUMBER "1"
+          PUNCT ")"
+    WHITESPACE " "
+    ON_CONFLICT_CLAUSE@25..43
+      WORD "on"
+      WHITESPACE " "
+      WORD "conflict"
+      WHITESPACE " "
+      PUNCT "("
+      COLUMN_REF@38..39
+        WORD "a"
+      PUNCT ")"
+      WHITESPACE " "
+      WORD "do"
+error 43..43: expected `NOTHING` or `UPDATE`, found the end of the input

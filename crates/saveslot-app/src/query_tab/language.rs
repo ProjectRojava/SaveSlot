@@ -1,0 +1,712 @@
+//! The SQL language service of a query tab (Phase 11k): analysis of the script after each edit
+//! (debounced, on a background thread, stale results dropped), diagnostics in the editor,
+//! completion, hover and formatting.
+//!
+//! The pure logic lives in `saveslot-lang` and is tested there; this module only connects it to
+//! the editor kit's providers. Parameters (`:id`, `${var}`) are masked with same-length filler
+//! before analysis so the script parses and every offset stays valid.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui_kit::Result;
+use gpui_kit::component::input::{
+    CompletionProvider, DefinitionProvider, DocumentRangeSemanticTokensProvider, FoldRange,
+    HoverProvider, Rope,
+};
+use lsp_types as lsp;
+use saveslot_lang::{
+    Analysis, FileContext, FormatStyle, ModelSnapshot, ParamPatterns, SqlDialect, mask_params,
+    param_ranges,
+};
+use saveslot_model::DatabaseModel;
+
+use super::editing::{Hint, Problem, StructureRow, flatten};
+use super::params::patterns_for;
+use super::*;
+
+/// Edits are analysed after this much quiet.
+const DEBOUNCE: Duration = Duration::from_millis(100);
+
+/// What the editor's providers read: the newest finished analysis and what it was built with.
+pub(super) struct Shared {
+    analysis: Option<Arc<Analysis>>,
+    snapshot: Arc<ModelSnapshot>,
+    /// Identity of the model the snapshot was built from (`Arc` address), to rebuild only on change.
+    model_key: usize,
+    engine: saveslot_core::EngineKind,
+    dialect: SqlDialect,
+    patterns: ParamPatterns,
+    /// The console's `search_path`, when the user chose a schema.
+    search_path: Vec<String>,
+}
+
+pub(super) struct Language {
+    shared: Rc<RefCell<Shared>>,
+    /// Counts edits; a result for an older count is dropped.
+    version: u64,
+    task: Option<Task<()>>,
+    /// The diagnostics of the newest analysis, for the Problems panel.
+    pub(super) problems: Vec<Problem>,
+    /// The Structure panel's rows.
+    pub(super) structure: Vec<StructureRow>,
+    pub(super) caret_row: Option<usize>,
+    pub(super) hint: Option<Hint>,
+    pub(super) hints_on: bool,
+    /// Selections Extend walked through, so Shrink can walk back.
+    pub(super) selection_stack: Vec<Range<usize>>,
+}
+
+impl Language {
+    pub(super) fn new(
+        engine: saveslot_core::EngineKind,
+        dialect: SqlDialect,
+        patterns: ParamPatterns,
+    ) -> Self {
+        Self {
+            shared: Rc::new(RefCell::new(Shared {
+                analysis: None,
+                snapshot: Arc::new(ModelSnapshot::empty(engine)),
+                model_key: 0,
+                engine,
+                dialect,
+                patterns,
+                search_path: Vec::new(),
+            })),
+            version: 0,
+            task: None,
+            problems: Vec::new(),
+            structure: Vec::new(),
+            caret_row: None,
+            hint: None,
+            hints_on: true,
+            selection_stack: Vec::new(),
+        }
+    }
+
+    pub(super) fn dialect(&self) -> SqlDialect {
+        self.shared.borrow().dialect
+    }
+
+    /// Parameter info or the column of the value at `cursor`, from the newest analysis when it
+    /// matches the text (nothing while a newer edit is still being analysed).
+    pub(super) fn hint_at(&self, text: &str, cursor: usize) -> Option<Hint> {
+        let s = self.shared.borrow();
+        let masked = mask_params(text, s.dialect, s.patterns);
+        let a = s.analysis.as_ref().filter(|a| a.text() == masked)?;
+        if let Some(h) = saveslot_lang::signature_help(a, cursor) {
+            let sig = h.signatures.get(h.active_signature)?;
+            return Some(Hint::Signature {
+                label: sig.label.clone(),
+                active: sig.parameters.get(h.active_parameter).cloned(),
+            });
+        }
+        saveslot_lang::value_hints(a, cursor..cursor)
+            .into_iter()
+            .rfind(|h| h.offset <= cursor)
+            .map(|h| Hint::Column(h.column))
+    }
+}
+
+impl Language {
+    pub(super) fn set_search_path(&mut self, path: Vec<String>) {
+        self.shared.borrow_mut().search_path = path;
+    }
+}
+
+fn model_key(model: &Option<Arc<DatabaseModel>>) -> usize {
+    model.as_ref().map_or(0, |m| Arc::as_ptr(m) as usize)
+}
+
+/// Everything the background thread needs, so it touches no entity.
+struct Job {
+    masked: String,
+    dialect: SqlDialect,
+    engine: saveslot_core::EngineKind,
+    model: Option<Arc<DatabaseModel>>,
+    key: usize,
+    cached: Option<Arc<ModelSnapshot>>,
+    search_path: Vec<String>,
+    version: u64,
+}
+
+struct Done {
+    analysis: Arc<Analysis>,
+    snapshot: Arc<ModelSnapshot>,
+    key: usize,
+    diagnostics: Vec<saveslot_lang::Diagnostic>,
+    outline: Vec<saveslot_lang::OutlineItem>,
+    folds: Vec<Range<usize>>,
+}
+
+impl Job {
+    fn run(self) -> Done {
+        let snapshot = self.cached.unwrap_or_else(|| {
+            Arc::new(match self.model {
+                Some(m) => ModelSnapshot::new(self.engine, m),
+                None => ModelSnapshot::empty(self.engine),
+            })
+        });
+        let context = FileContext {
+            search_path: self.search_path,
+            version: self.version,
+            ..FileContext::default()
+        };
+        let analysis = Arc::new(Analysis::new(
+            &self.masked,
+            self.dialect,
+            snapshot.clone(),
+            context,
+        ));
+        Done {
+            outline: saveslot_lang::outline(&self.masked, self.dialect),
+            folds: saveslot_lang::fold_ranges(&self.masked, self.dialect),
+            diagnostics: saveslot_lang::diagnostics(&analysis),
+            analysis,
+            snapshot,
+            key: self.key,
+        }
+    }
+}
+
+/// The provider the editor calls: it reads [`Shared`] and, when the text moved on since the last
+/// analysis (typing is faster than the debounce), analyses the current text itself, which takes
+/// milliseconds for a script.
+struct SqlProvider {
+    shared: Rc<RefCell<Shared>>,
+}
+
+impl SqlProvider {
+    fn analysis_for(&self, text: &str) -> Arc<Analysis> {
+        let s = self.shared.borrow();
+        let masked = mask_params(text, s.dialect, s.patterns);
+        match &s.analysis {
+            Some(a) if a.text() == masked => a.clone(),
+            _ => Arc::new(Analysis::new(
+                &masked,
+                s.dialect,
+                s.snapshot.clone(),
+                FileContext::default(),
+            )),
+        }
+    }
+}
+
+fn lsp_range(text: &Rope, r: &Range<usize>) -> lsp::Range {
+    lsp::Range::new(
+        text.offset_to_position(r.start),
+        text.offset_to_position(r.end),
+    )
+}
+
+fn lsp_kind(k: saveslot_lang::CompletionKind) -> lsp::CompletionItemKind {
+    use saveslot_lang::CompletionKind as K;
+    match k {
+        K::Keyword => lsp::CompletionItemKind::KEYWORD,
+        K::Schema => lsp::CompletionItemKind::MODULE,
+        K::Table | K::Cte => lsp::CompletionItemKind::CLASS,
+        K::View => lsp::CompletionItemKind::INTERFACE,
+        K::Column => lsp::CompletionItemKind::FIELD,
+        K::Function => lsp::CompletionItemKind::FUNCTION,
+        K::Alias => lsp::CompletionItemKind::VARIABLE,
+        K::Snippet => lsp::CompletionItemKind::SNIPPET,
+    }
+}
+
+impl CompletionProvider for SqlProvider {
+    fn completions(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _trigger: lsp::CompletionContext,
+        _window: &mut Window,
+        _cx: &mut gpui_kit::App,
+    ) -> Task<Result<lsp::CompletionResponse>> {
+        let analysis = self.analysis_for(&text.to_string());
+        let items = saveslot_lang::completions(&analysis, offset)
+            .into_iter()
+            .enumerate()
+            .map(|(i, c)| lsp::CompletionItem {
+                // The menu shows no icon per kind (kit gap, spike S14): the kind leads the detail.
+                detail: Some(match &c.detail {
+                    Some(d) => format!("{} · {d}", c.kind.label()),
+                    None => c.kind.label().to_owned(),
+                }),
+                kind: Some(lsp_kind(c.kind)),
+                documentation: c.documentation.map(|d| {
+                    lsp::Documentation::MarkupContent(lsp::MarkupContent {
+                        kind: lsp::MarkupKind::Markdown,
+                        value: d,
+                    })
+                }),
+                sort_text: Some(format!("{i:05}")),
+                text_edit: Some(lsp::CompletionTextEdit::Edit(lsp::TextEdit {
+                    range: lsp_range(text, &c.replace),
+                    new_text: c.insert_text,
+                })),
+                label: c.label,
+                ..lsp::CompletionItem::default()
+            })
+            .collect();
+        Task::ready(Ok(lsp::CompletionResponse::Array(items)))
+    }
+
+    fn is_completion_trigger(
+        &self,
+        _offset: usize,
+        new_text: &str,
+        _cx: &mut gpui_kit::App,
+    ) -> bool {
+        !new_text.is_empty()
+            && new_text
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '"'))
+    }
+}
+
+impl HoverProvider for SqlProvider {
+    fn hover(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _window: &mut Window,
+        _cx: &mut gpui_kit::App,
+    ) -> Task<Result<Option<lsp::Hover>>> {
+        let analysis = self.analysis_for(&text.to_string());
+        let hover = saveslot_lang::hover(&analysis, offset).map(|h| lsp::Hover {
+            range: Some(lsp_range(text, &h.range)),
+            contents: lsp::HoverContents::Markup(lsp::MarkupContent {
+                kind: lsp::MarkupKind::Markdown,
+                value: h.text,
+            }),
+        });
+        Task::ready(Ok(hover))
+    }
+}
+
+/// The theme's name for each [`saveslot_lang::SemanticKind`], in the order of `TOKEN_LEGEND`.
+/// `unresolved` has none: the diagnostic underline says it, and the syntax colour shows through.
+const THEME_NAMES: [&str; 10] = [
+    "type",
+    "enum",
+    "property",
+    "variable",
+    "constructor",
+    "function",
+    "variable.special",
+    "keyword",
+    "hint",
+    "type",
+];
+
+impl DocumentRangeSemanticTokensProvider for SqlProvider {
+    fn legend(&self) -> lsp::SemanticTokensLegend {
+        lsp::SemanticTokensLegend {
+            token_types: THEME_NAMES
+                .iter()
+                .map(|n| lsp::SemanticTokenType::new(n))
+                .collect(),
+            token_modifiers: Vec::new(),
+        }
+    }
+
+    fn semantic_tokens(
+        &self,
+        text: &Rope,
+        _range: Range<usize>,
+        _window: &mut Window,
+        _cx: &mut gpui_kit::App,
+    ) -> Task<Result<lsp::SemanticTokens>> {
+        Task::ready(Ok(lsp::SemanticTokens {
+            result_id: None,
+            data: self.token_data(text),
+        }))
+    }
+}
+
+impl SqlProvider {
+    fn token_data(&self, text: &Rope) -> Vec<lsp::SemanticToken> {
+        let analysis = self.analysis_for(&text.to_string());
+        let mut data = Vec::new();
+        let (mut prev_line, mut prev_start) = (0, 0);
+        for t in saveslot_lang::semantic_tokens(&analysis) {
+            if t.kind == saveslot_lang::SemanticKind::Unresolved {
+                continue;
+            }
+            let start = text.offset_to_position(t.range.start);
+            let end = text.offset_to_position(t.range.end);
+            // Names and keywords are one line; the kit decodes single-line tokens only.
+            if start.line != end.line || end.character <= start.character {
+                continue;
+            }
+            data.push(lsp::SemanticToken {
+                delta_line: start.line - prev_line,
+                delta_start: if start.line == prev_line {
+                    start.character - prev_start
+                } else {
+                    start.character
+                },
+                length: end.character - start.character,
+                token_type: t.kind as u32,
+                token_modifiers_bitset: t.modifiers,
+            });
+            (prev_line, prev_start) = (start.line, start.character);
+        }
+        data
+    }
+}
+
+/// Scheme of the locations that name a model object: the host opens it in the explorer
+/// (`ShowDocumentHandler`), the offset in the path says which name was meant.
+const DECLARATION_URI: &str = "saveslot://declaration/";
+
+impl DefinitionProvider for SqlProvider {
+    fn definitions(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _window: &mut Window,
+        _cx: &mut gpui_kit::App,
+    ) -> Task<Result<Vec<lsp::LocationLink>>> {
+        let analysis = self.analysis_for(&text.to_string());
+        let Some(nav) = saveslot_lang::declaration(&analysis, offset) else {
+            return Task::ready(Ok(Vec::new()));
+        };
+        let (uri, range) = match &nav.target {
+            saveslot_lang::Declaration::InFile(r) => {
+                ("file:///saveslot/script.sql".to_owned(), lsp_range(text, r))
+            }
+            _ => (format!("{DECLARATION_URI}{offset}"), lsp::Range::default()),
+        };
+        let Ok(target_uri) = uri.parse::<lsp::Uri>() else {
+            return Task::ready(Ok(Vec::new()));
+        };
+        Task::ready(Ok(vec![lsp::LocationLink {
+            origin_selection_range: Some(lsp_range(text, &nav.from)),
+            target_uri,
+            target_range: range,
+            target_selection_range: range,
+        }]))
+    }
+}
+
+fn lsp_severity(s: saveslot_lang::Severity) -> DiagnosticSeverity {
+    match s {
+        saveslot_lang::Severity::Error => DiagnosticSeverity::Error,
+        saveslot_lang::Severity::Warning => DiagnosticSeverity::Warning,
+    }
+}
+
+impl QueryTab {
+    /// Give the editor its completion and hover providers and analyse what it holds.
+    pub(super) fn install_language(&mut self, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
+        let provider = Rc::new(SqlProvider {
+            shared: self.language.shared.clone(),
+        });
+        self.editor.update(cx, |e, _| {
+            let lsp = e.lsp_mut();
+            lsp.completion_provider = Some(provider.clone());
+            lsp.hover_provider = Some(provider.clone());
+            lsp.semantic_tokens_provider = Some(provider.clone());
+            lsp.definition_provider = Some(provider);
+            let weak = weak.clone();
+            lsp.show_document = Some(Rc::new(move |params, window, cx| {
+                let Some(offset) = params
+                    .uri
+                    .as_str()
+                    .strip_prefix(DECLARATION_URI)
+                    .and_then(|o| o.parse().ok())
+                else {
+                    return false;
+                };
+                weak.update(cx, |tab, cx| tab.open_declaration(offset, window, cx))
+                    .is_ok()
+            }));
+        });
+        self.schedule_analysis(cx);
+    }
+
+    /// The object model of the tab's database changed (or was first loaded): analyse again.
+    pub(super) fn language_model_changed(&mut self, cx: &mut Context<Self>) {
+        let key = model_key(&self.current_model(cx));
+        if key != self.language.shared.borrow().model_key {
+            self.schedule_analysis(cx);
+        }
+    }
+
+    pub(super) fn current_model(&self, cx: &gpui_kit::App) -> Option<Arc<DatabaseModel>> {
+        self.conns
+            .read(cx)
+            .models
+            .get(&self.database)
+            .and_then(|m| m.model.clone())
+    }
+
+    /// Analyse after the edits settle. Each call supersedes the one before it.
+    pub(super) fn schedule_analysis(&mut self, cx: &mut Context<Self>) {
+        self.language.version += 1;
+        let version = self.language.version;
+        self.language.task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DEBOUNCE).await;
+            let Ok(Some(job)) = this.update(cx, |t, cx| t.analysis_job(version, cx)) else {
+                return;
+            };
+            let done = cx
+                .background_executor()
+                .spawn(async move { job.run() })
+                .await;
+            this.update(cx, |t, cx| t.analysis_done(version, done, cx))
+                .ok();
+        }));
+    }
+
+    fn analysis_job(&self, version: u64, cx: &gpui_kit::App) -> Option<Job> {
+        if version != self.language.version {
+            return None;
+        }
+        let s = self.language.shared.borrow();
+        let model = self.current_model(cx);
+        let key = model_key(&model);
+        Some(Job {
+            masked: mask_params(&self.text(cx), s.dialect, s.patterns),
+            dialect: s.dialect,
+            engine: s.engine,
+            model,
+            key,
+            cached: (key == s.model_key).then(|| s.snapshot.clone()),
+            search_path: s.search_path.clone(),
+            version,
+        })
+    }
+
+    fn analysis_done(&mut self, version: u64, done: Done, cx: &mut Context<Self>) {
+        if version != self.language.version {
+            return;
+        }
+        {
+            let mut s = self.language.shared.borrow_mut();
+            s.analysis = Some(done.analysis);
+            s.snapshot = done.snapshot;
+            s.model_key = done.key;
+        }
+        let text = self.text(cx);
+        let (dialect, patterns) = {
+            let s = self.language.shared.borrow();
+            (s.dialect, s.patterns)
+        };
+        // A message inside a parameter is about the filler, not what the user wrote.
+        let params = param_ranges(&text, dialect, patterns);
+        let diagnostics: Vec<_> = done
+            .diagnostics
+            .into_iter()
+            .filter(|d| {
+                !params
+                    .iter()
+                    .any(|p| p.start < d.range.end && d.range.start < p.end)
+            })
+            .collect();
+        self.language.problems = diagnostics
+            .iter()
+            .map(|d| {
+                let (line, column) = saveslot_core::sql::byte_to_line_col(&text, d.range.start);
+                Problem {
+                    range: d.range.clone(),
+                    line: line + 1,
+                    column: column + 1,
+                    severity: d.severity,
+                    message: d.message.clone(),
+                }
+            })
+            .collect();
+        self.language.structure.clear();
+        flatten(&done.outline, 0, &mut self.language.structure);
+        let mut folds: Vec<FoldRange> = Vec::new();
+        for r in &done.folds {
+            let first = saveslot_core::sql::byte_to_line_col(&text, r.start).0;
+            let last = saveslot_core::sql::byte_to_line_col(&text, r.end).0;
+            // One candidate per start line: the widest wins, and the kit wants them sorted.
+            match folds.iter_mut().find(|f| f.start_line == first) {
+                Some(f) if f.end_line < last => *f = FoldRange::new(first, last),
+                Some(_) => {}
+                None if first < last => folds.push(FoldRange::new(first, last)),
+                None => {}
+            }
+        }
+        folds.sort_by_key(|f| f.start_line);
+        self.editor.update(cx, |e, cx| {
+            e.apply_highlighter_fold_candidates(folds, cx);
+            let rope = e.text().clone();
+            if let Some(set) = e.diagnostics_mut() {
+                set.reset(&rope);
+                for d in diagnostics {
+                    let range = rope.offset_to_position(d.range.start)
+                        ..rope.offset_to_position(d.range.end);
+                    let mut diag = Diagnostic::new(range, d.message);
+                    diag.severity = lsp_severity(d.severity);
+                    diag.code = Some(d.code.into());
+                    diag.source = Some("saveslot".into());
+                    set.push(diag);
+                }
+            }
+            cx.notify();
+        });
+        self.update_caret_state(cx);
+    }
+
+    /// Open what the name at `offset` refers to: select an alias or CTE in the script, or ask the
+    /// workspace to open a table or view of the model.
+    pub(super) fn open_declaration(
+        &mut self,
+        offset: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let provider = SqlProvider {
+            shared: self.language.shared.clone(),
+        };
+        let analysis = provider.analysis_for(&self.text(cx));
+        let Some(nav) = saveslot_lang::declaration(&analysis, offset) else {
+            return;
+        };
+        match nav.target {
+            saveslot_lang::Declaration::InFile(range) => self.reveal_range(range, window, cx),
+            saveslot_lang::Declaration::Object(id)
+            | saveslot_lang::Declaration::Column { object: id, .. } => {
+                let snapshot = self.language.shared.borrow().snapshot.clone();
+                if let Some((schema, object)) = snapshot.index().locate(snapshot.database(), &id) {
+                    cx.emit(QueryEvent::OpenObject(crate::sidebar::ObjectRef {
+                        database: self.database.clone(),
+                        schema: schema.to_owned(),
+                        name: object.meta.name.clone(),
+                        kind: object.meta.kind,
+                        id,
+                    }));
+                }
+            }
+        }
+    }
+
+    /// Open the completion menu at the caret.
+    pub fn trigger_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |e, cx| e.show_completions(window, cx));
+    }
+
+    /// The `code-style.toml` in the config folder, or the default style when there is none or it
+    /// does not parse (the problem is reported in the messages).
+    fn format_style(&mut self, cx: &gpui_kit::App) -> FormatStyle {
+        let path = cx
+            .global::<AppState>()
+            .store
+            .config_dir
+            .join("code-style.toml");
+        match std::fs::read_to_string(&path) {
+            Ok(text) => FormatStyle::from_toml(&text).unwrap_or_else(|e| {
+                self.log(true, format!("code-style.toml was not used: {e}"));
+                FormatStyle::default()
+            }),
+            Err(_) => FormatStyle::default(),
+        }
+    }
+
+    /// Format the selection, or the whole script when nothing is selected. One undo step.
+    pub fn format_sql(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.text(cx);
+        let dialect = self.language.shared.borrow().dialect;
+        let style = self.format_style(cx);
+        let sel = self.editor.read(cx).selected_range();
+        let edit = if sel.is_empty() {
+            let formatted = saveslot_lang::format_text(&text, dialect, &style);
+            (formatted != text).then_some(saveslot_lang::TextEdit {
+                range: 0..text.len(),
+                text: formatted,
+            })
+        } else {
+            saveslot_lang::format_range(&text, dialect, &style, sel)
+        };
+        let Some(edit) = edit else {
+            return;
+        };
+        self.editor.update(cx, |e, cx| {
+            let rope = e.text().clone();
+            let range = lsp::Range::new(
+                rope.offset_to_position(edit.range.start),
+                rope.offset_to_position(edit.range.end),
+            );
+            e.apply_lsp_edits(
+                &vec![lsp::TextEdit {
+                    range,
+                    new_text: edit.text,
+                }],
+                window,
+                cx,
+            );
+        });
+    }
+
+    /// The patterns this tab's dialect uses for parameters, from the settings.
+    pub(super) fn language_patterns(dialect: SqlDialect, cx: &gpui_kit::App) -> ParamPatterns {
+        patterns_for(dialect, &cx.global::<AppState>().settings.user.parameters)
+    }
+
+    #[cfg(test)]
+    pub fn search_path_for_test(&self) -> Vec<String> {
+        self.language.shared.borrow().search_path.clone()
+    }
+
+    /// The newest analysis was made for the newest edit.
+    #[cfg(test)]
+    pub fn analysis_is_current_for_test(&self) -> bool {
+        self.language
+            .shared
+            .borrow()
+            .analysis
+            .as_ref()
+            .is_some_and(|a| a.version() == self.language.version)
+    }
+
+    #[cfg(test)]
+    pub fn analysis_for_test(&self) -> Option<Arc<Analysis>> {
+        self.language.shared.borrow().analysis.clone()
+    }
+
+    /// The semantic tokens of `text` as (word, theme name) pairs.
+    #[cfg(test)]
+    pub fn semantic_tokens_for_test(&self, text: &str) -> Vec<(String, String)> {
+        let p = SqlProvider {
+            shared: self.language.shared.clone(),
+        };
+        let rope = Rope::from(text);
+        let (mut line, mut start) = (0u32, 0u32);
+        p.token_data(&rope)
+            .into_iter()
+            .map(|t| {
+                if t.delta_line > 0 {
+                    line += t.delta_line;
+                    start = t.delta_start;
+                } else {
+                    start += t.delta_start;
+                }
+                let from = rope.position_to_offset(&lsp::Position::new(line, start));
+                let to = rope.position_to_offset(&lsp::Position::new(line, start + t.length));
+                (
+                    text[from..to].to_owned(),
+                    THEME_NAMES[t.token_type as usize].to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub fn completions_for_test(&self, text: &str, offset: usize) -> Vec<String> {
+        let p = SqlProvider {
+            shared: self.language.shared.clone(),
+        };
+        let a = p.analysis_for(text);
+        saveslot_lang::completions(&a, offset)
+            .into_iter()
+            .map(|c| c.label)
+            .collect()
+    }
+}

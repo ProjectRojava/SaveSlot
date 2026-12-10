@@ -59,3 +59,7 @@ Press **F1** (or Ctrl/Cmd+`/`) for the list of every shortcut, grouped by where 
 The value is an action name as used by the shortcut list (`NewQueryTab`, `ToggleTheme`, `ExportData`, …). Entries with an unknown action or an invalid key are skipped and logged. Custom shortcuts work everywhere (they are not tied to a focus area).
 
 `saveslot --perf` prints a timing summary (connect, tree load, describe, page fetch, query, export) when the app quits.
+
+## Query parameters
+
+`[parameters]` switches the notations a dialect recognises as query parameters (`<dialect>-colon-named`, `<dialect>-question-mark`, `<dialect>-dollar-brace`, with dialect `postgres`, `cockroachdb` or `sqlite`). Absent keys keep the defaults. See [query parameters](query-parameters.md).

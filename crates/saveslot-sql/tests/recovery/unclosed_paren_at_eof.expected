@@ -1,0 +1,30 @@
+ROOT@0..28
+  SELECT_STMT@0..28
+    SELECT_CORE@0..28
+      WORD "select"
+      WHITESPACE " "
+      SELECT_CLAUSE@7..8
+        SELECT_ITEM@7..8
+          STAR_EXPR@7..8
+            OPERATOR "*"
+      WHITESPACE " "
+      FROM_CLAUSE@9..15
+        WORD "from"
+        WHITESPACE " "
+        TABLE_REF@14..15
+          WORD "t"
+      WHITESPACE " "
+      WHERE_CLAUSE@16..28
+        WORD "where"
+        WHITESPACE " "
+        PAREN_EXPR@22..28
+          PUNCT "("
+          BIN_EXPR@23..28
+            COLUMN_REF@23..24
+              WORD "a"
+            WHITESPACE " "
+            OPERATOR "="
+            WHITESPACE " "
+            LITERAL@27..28
+              NUMBER "1"
+error 28..28: expected `)`, found the end of the input

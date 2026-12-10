@@ -409,3 +409,119 @@ fn a_read_only_session_refuses_writes_and_edit_plans() {
         t.drop_table(&s, TABLE);
     }
 }
+
+fn run_bound(
+    s: &SessionHandle,
+    sql: &str,
+    values: &[Option<&str>],
+    hints: &[Option<&str>],
+) -> saveslot_core::ExecResult {
+    let binds = saveslot_core::Binds {
+        values: values.iter().map(|v| v.map(str::to_owned)).collect(),
+        hints: hints.iter().map(|v| v.map(str::to_owned)).collect(),
+    };
+    block_on(s.execute_bound(sql, binds, saveslot_core::ExecOptions::default()))
+        .expect("the session is open")
+}
+
+fn rows_of(t: &Target, r: saveslot_core::ExecResult, sql: &str) -> Vec<Vec<String>> {
+    ok(t, &r, sql);
+    let StatementOutcome::Rows(rs) = r.outcome else {
+        panic!("{}: `{sql}` returned no rows", t.name());
+    };
+    rs.rows
+        .iter()
+        .map(|r| {
+            r.iter()
+                .map(|c| c.as_str().unwrap_or("NULL").to_owned())
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn bound_values_reach_the_server_as_values_and_never_as_sql() {
+    const TABLE: &str = "phase11_conf_bound";
+    for t in targets() {
+        let s = t.connect();
+        t.create_fixture(&s, TABLE);
+        let n = t.name();
+
+        // The server infers integer for `id`; the text value is cast to it.
+        let sql = format!("SELECT name FROM {TABLE} WHERE id = $1");
+        let r = run_bound(&s, &sql, &[Some("2")], &[]);
+        assert_eq!(rows_of(&t, r, &sql), [["b"]], "{n}");
+
+        // A value that looks like SQL is data: nothing matches and nothing is dropped.
+        let evil = "1; DROP TABLE phase11_conf_bound; --";
+        let r = run_bound(&s, &sql, &[Some(evil)], &[]);
+        match r.outcome {
+            StatementOutcome::Rows(rs) => assert!(rs.rows.is_empty(), "{n}"),
+            StatementOutcome::Error(_) => {} // not a valid integer: refused, still inert
+            other => panic!("{n}: unexpected {other:?}"),
+        }
+        assert_eq!(
+            column(&t, &s, &format!("SELECT count(*) FROM {TABLE}")),
+            ["3"],
+            "{n}"
+        );
+
+        // The same placeholder twice binds one value; NULL is bindable.
+        let sql = format!("SELECT id FROM {TABLE} WHERE id = $1 OR id = $1 + 1 ORDER BY id");
+        let r = run_bound(&s, &sql, &[Some("1")], &[]);
+        assert_eq!(rows_of(&t, r, &sql), [["1"], ["2"]], "{n}");
+        let sql = format!("SELECT id FROM {TABLE} WHERE qty IS NOT DISTINCT FROM $1");
+        let r = run_bound(&s, &sql, &[None], &[]);
+        assert_eq!(rows_of(&t, r, &sql), [["3"]], "{n}");
+
+        // Data-changing statements report their command tag; values are bound there too.
+        let sql = format!("UPDATE {TABLE} SET name = $1 WHERE id = $2");
+        let r = run_bound(&s, &sql, &[Some("x'; --"), Some("1")], &[]);
+        ok(&t, &r, &sql);
+        assert!(
+            matches!(
+                &r.outcome,
+                StatementOutcome::Command {
+                    rows_affected: 1,
+                    ..
+                }
+            ),
+            "{n}: {:?}",
+            r.outcome
+        );
+        assert_eq!(
+            column(&t, &s, &format!("SELECT name FROM {TABLE} WHERE id = 1")),
+            ["x'; --"],
+            "{n}"
+        );
+
+        t.drop_table(&s, TABLE);
+    }
+}
+
+#[test]
+fn a_bound_statement_with_a_bad_value_reports_the_server_error() {
+    const TABLE: &str = "phase11_conf_bound_err";
+    for t in targets() {
+        let s = t.connect();
+        t.create_fixture(&s, TABLE);
+        let sql = format!("INSERT INTO {TABLE} VALUES ($1, $2, $3)");
+        let r = run_bound(&s, &sql, &[Some("9"), Some("z"), Some("5")], &[]);
+        ok(&t, &r, &sql);
+        let r = run_bound(&s, &sql, &[Some("abc"), Some("z"), Some("5")], &[]);
+        if t.engine != saveslot_core::EngineKind::Sqlite {
+            assert!(
+                matches!(r.outcome, StatementOutcome::Error(_)),
+                "{}",
+                t.name()
+            );
+        }
+        assert_eq!(
+            column(&t, &s, &format!("SELECT count(*) FROM {TABLE}")),
+            ["4"],
+            "{}",
+            t.name()
+        );
+        t.drop_table(&s, TABLE);
+    }
+}

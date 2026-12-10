@@ -1,0 +1,14 @@
+ROOT@0..23
+  DROP_STMT@0..23
+    WORD "drop"
+    WHITESPACE " "
+    WORD "table"
+    WHITESPACE " "
+    WORD "if"
+    WHITESPACE " "
+    WORD "exists"
+    WHITESPACE " "
+    TARGET_REF@21..22
+      WORD "a"
+    PUNCT ","
+error 23..23: expected a name, found the end of the input

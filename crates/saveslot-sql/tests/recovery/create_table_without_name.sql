@@ -1,0 +1,1 @@
+create table (a int); select 1

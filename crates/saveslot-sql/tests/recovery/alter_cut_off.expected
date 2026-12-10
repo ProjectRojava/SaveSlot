@@ -1,0 +1,21 @@
+ROOT@0..43
+  ALTER_STMT@0..43
+    WORD "alter"
+    WHITESPACE " "
+    WORD "table"
+    WHITESPACE " "
+    TARGET_REF@12..13
+      WORD "t"
+    WHITESPACE " "
+    WORD "add"
+    WHITESPACE " "
+    WORD "column"
+    WHITESPACE " "
+    WORD "c"
+    WHITESPACE " "
+    WORD "int"
+    PUNCT ","
+    WHITESPACE " "
+    WORD "drop"
+    WHITESPACE " "
+    WORD "column"

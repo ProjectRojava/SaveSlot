@@ -1,6 +1,8 @@
-//! The connection form (side panel): General, Server and TLS sections, URL paste, Save/Test.
-//! Engines without network access (SQLite) show a File section instead of Server, TLS and Route;
-//! which sections apply is decided by the engine's capabilities.
+//! The connection form, shown in a dialog over the connection list: a type picker (server or
+//! SQLite file), a URL paste box, then tabs — Connection, Security, Proxy and Session for servers,
+//! Connection and Session for files — and a footer with the test result and Save / Test / Cancel.
+//! Which tabs apply is decided by the engine's capabilities. The form only edits values; its owner
+//! saves, tests and closes it (see [`FormEvent`]).
 
 use std::path::PathBuf;
 
@@ -12,19 +14,29 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Disableable as _, IndexPath, Sizable as _, h_flex, v_flex};
-use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, px,
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{
+    Disableable as _, Icon, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
-use saveslot_core::{Capabilities, ConnectionProfile, Secret, SqliteOpenMode, TlsMode};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, AppContext as _, Context, Div, Entity, EventEmitter, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window,
+    div, px,
+};
+use saveslot_core::{
+    Capabilities, ConnectionProfile, EngineKind, EnvTag, Secret, SqliteOpenMode, TlsMode, UrlPart,
+    UrlSegment, url_segments,
+};
 
 use crate::form_model::{
-    AUTH_SOURCES, COLOR_CHOICES, ENGINE_CHOICES, FormValues, OPEN_MODES, ROUTES, auth_source_name,
-    color_from_name, color_index, engine_choice, engine_from_choice, open_mode_from_name,
-    open_mode_name, port_hint, route_name,
+    AUTH_SOURCES, ENV_CHOICES, FormValues, OPEN_MODES, ROUTES, auth_source_name,
+    open_mode_from_name, open_mode_name, route_name,
 };
+use crate::i18n::t;
+use crate::theme::{env_color, is_dark};
+use crate::ui;
 
 /// What the form asks its owner to do.
 pub enum FormEvent {
@@ -49,10 +61,61 @@ enum PathField {
     Database,
 }
 
+/// The form's tabs. Security and Proxy exist only for engines with network access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormTab {
+    Connection,
+    Security,
+    Proxy,
+    Session,
+}
+
+/// What the shown password looks like in the pasted URL: never the password, nor its length.
+const MASKED_PASSWORD: &str = "••••••";
+
+/// The last URL applied from the paste box, kept on screen coloured by part.
+struct Pasted {
+    /// The URL's parts, the password already masked.
+    segments: Vec<UrlSegment>,
+    /// The form as the URL left it: a field keeps its colour while it still holds this value.
+    values: FormValues,
+}
+
+/// The colour of each field the pasted URL filled, while it still holds what the URL put there.
+#[derive(Default, Clone, Copy)]
+struct Tints {
+    host: Option<Hsla>,
+    port: Option<Hsla>,
+    database: Option<Hsla>,
+    user: Option<Hsla>,
+    password: Option<Hsla>,
+    tls: Option<Hsla>,
+}
+
+/// The colour a part of the pasted URL is shown in, and the field it filled is marked with.
+/// Scheme, punctuation and other parameters stay muted: no field shows them.
+fn part_color(part: UrlPart, cx: &gpui_kit::App) -> Option<Hsla> {
+    let t = cx.theme();
+    match part {
+        UrlPart::User => Some(t.chart_1),
+        UrlPart::Password => Some(t.chart_2),
+        UrlPart::Host => Some(t.chart_3),
+        UrlPart::Port => Some(t.chart_4),
+        UrlPart::Database => Some(t.chart_5),
+        UrlPart::Tls => Some(t.info),
+        UrlPart::Scheme | UrlPart::Option | UrlPart::Punctuation => None,
+    }
+}
+
+/// Height of the tab body. Fixed, so the dialog does not jump when switching tabs; a longer tab
+/// scrolls inside it.
+const BODY_HEIGHT: f32 = 430.;
+
 pub struct ConnectionForm {
     base: ConnectionProfile,
     is_new: bool,
-    engine: Entity<SelectState<Vec<&'static str>>>,
+    engine: EngineKind,
+    tab: FormTab,
     file_path: Entity<InputState>,
     open_mode: Entity<SelectState<Vec<&'static str>>>,
     /// Recently used database files, newest first (from `state.json`).
@@ -81,19 +144,23 @@ pub struct ConnectionForm {
     startup_script: Entity<EditorState>,
     cert: Entity<InputState>,
     key: Entity<InputState>,
-    color: Entity<SelectState<Vec<&'static str>>>,
+    color: EnvTag,
     tls: Entity<SelectState<Vec<&'static str>>>,
     save_password: bool,
     read_only: bool,
     keychain_persistent: bool,
-    /// Validation or paste error shown under the form.
+    /// The values the form opened with: anything else is an unsaved change.
+    initial: FormValues,
+    /// Validation error, shown in the footer so it is visible from every tab.
     pub error: Option<SharedString>,
-    /// Why the pasted URL was rejected; shown under the URL box, which is at the top of a long
-    /// scrolling form (the general error is at the bottom and easy to miss).
+    /// Why the pasted URL was rejected; shown under the URL box.
     url_error: Option<SharedString>,
-    /// Outcome of the last connection test (rendered under the buttons).
+    /// Outcome of the last connection test (rendered in the footer).
     pub test_result: Option<Result<SharedString, (SharedString, SharedString)>>,
     pub testing: bool,
+    /// Length of the paste box at the last change, to tell a paste from typing.
+    url_len: usize,
+    pasted: Option<Pasted>,
     _subs: Vec<Subscription>,
 }
 
@@ -102,10 +169,9 @@ impl EventEmitter<FormEvent> for ConnectionForm {}
 fn input(
     window: &mut Window,
     cx: &mut Context<ConnectionForm>,
-    placeholder: &str,
+    placeholder: String,
 ) -> Entity<InputState> {
-    let ph = placeholder.to_owned();
-    cx.new(|cx| InputState::new(window, cx).placeholder(ph))
+    cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
 }
 
 impl ConnectionForm {
@@ -118,24 +184,60 @@ impl ConnectionForm {
     ) -> Self {
         let is_new = profile.is_none();
         let base = profile.unwrap_or_else(|| ConnectionProfile::new(""));
-        let engine = cx.new(|cx| {
-            let ix = ENGINE_CHOICES
-                .iter()
-                .position(|n| *n == engine_choice(base.engine))
-                .unwrap_or(0);
-            SelectState::new(
-                ENGINE_CHOICES.to_vec(),
-                Some(IndexPath::new(ix)),
-                window,
-                cx,
-            )
-        });
+        Self::build_form(
+            base,
+            is_new,
+            None,
+            keychain_persistent,
+            recent_files,
+            window,
+            cx,
+        )
+    }
+
+    /// A new connection prefilled from `source` (and its saved password): a fresh id and the name
+    /// "<name> (copy)", everything else as it was.
+    pub fn new_copy(
+        source: ConnectionProfile,
+        password: Option<Secret>,
+        keychain_persistent: bool,
+        recent_files: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut base = source;
+        base.id = uuid::Uuid::new_v4();
+        base.name = format!("{} (copy)", base.name);
+        Self::build_form(
+            base,
+            true,
+            password,
+            keychain_persistent,
+            recent_files,
+            window,
+            cx,
+        )
+    }
+
+    fn build_form(
+        base: ConnectionProfile,
+        is_new: bool,
+        password_value: Option<Secret>,
+        keychain_persistent: bool,
+        recent_files: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let open_mode =
             cx.new(|cx| SelectState::new(OPEN_MODES.to_vec(), Some(IndexPath::new(0)), window, cx));
         let password = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Password")
+                .placeholder(if is_new {
+                    t!("connections-form-password-placeholder")
+                } else {
+                    t!("connections-form-password-keep")
+                })
         });
         let route = cx.new(|cx| {
             SelectState::new(
@@ -153,7 +255,7 @@ impl ConnectionForm {
         let proxy_password = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Proxy password (blank keeps the saved one)")
+                .placeholder(t!("connections-form-proxy-password-placeholder"))
         });
         let auth_source = cx.new(|cx| {
             SelectState::new(
@@ -168,14 +270,6 @@ impl ConnectionForm {
                 cx,
             )
         });
-        let color = cx.new(|cx| {
-            SelectState::new(
-                COLOR_CHOICES.to_vec(),
-                Some(IndexPath::new(color_index(base.color))),
-                window,
-                cx,
-            )
-        });
         let tls_names: Vec<&'static str> = TlsMode::ALL.iter().map(|m| m.as_str()).collect();
         let tls_ix = TlsMode::ALL
             .iter()
@@ -186,60 +280,78 @@ impl ConnectionForm {
         let mut this = Self {
             base: base.clone(),
             is_new,
-            engine,
-            file_path: input(window, cx, "/path/to/database.sqlite"),
+            engine: base.engine,
+            tab: FormTab::Connection,
+            file_path: input(window, cx, "/path/to/database.sqlite".into()),
             open_mode,
             recent_files,
-            name: input(window, cx, "Connection name"),
-            folder: input(window, cx, "Folder, e.g. Prod/EU (empty: no folder)"),
-            url: input(
-                window,
-                cx,
-                "Paste postgresql://user:pass@host:5432/db?sslmode=…",
-            ),
-            host: input(window, cx, "localhost"),
-            port: input(window, cx, "5432"),
-            database: input(window, cx, "postgres"),
-            user: input(window, cx, "postgres"),
+            name: input(window, cx, t!("connections-form-name-placeholder")),
+            folder: input(window, cx, t!("connections-form-folder-placeholder")),
+            url: input(window, cx, t!("connections-form-url-placeholder")),
+            host: input(window, cx, "localhost".into()),
+            port: input(window, cx, "5432".into()),
+            database: input(window, cx, "postgres".into()),
+            user: input(window, cx, "postgres".into()),
             password,
             route,
-            proxy_addr: input(window, cx, "host:port"),
-            proxy_user: input(window, cx, "user (optional)"),
+            proxy_addr: input(window, cx, "host:port".into()),
+            proxy_user: input(window, cx, t!("connections-form-optional")),
             proxy_password,
             auth_source,
-            auth_detail: input(window, cx, "Variable name, or command and arguments"),
-            statement_timeout: input(window, cx, "seconds, empty = server default, 0 = off"),
-            lock_timeout: input(window, cx, "seconds"),
-            idle_tx_timeout: input(window, cx, "seconds"),
-            app_suffix: input(window, cx, "shown in pg_stat_activity"),
-            keepalive: input(window, cx, "ping every N seconds while idle, empty = off"),
+            auth_detail: input(window, cx, String::new()),
+            statement_timeout: input(window, cx, t!("connections-form-server-default")),
+            lock_timeout: input(window, cx, t!("connections-form-server-default")),
+            idle_tx_timeout: input(window, cx, t!("connections-form-server-default")),
+            app_suffix: input(window, cx, t!("connections-form-app-suffix-placeholder")),
+            keepalive: input(window, cx, t!("connections-form-off")),
             extra_sets: cx.new(|cx| EditorState::new(window, cx).line_number(false)),
             startup_script: cx.new(|cx| {
                 EditorState::new(window, cx)
                     .language("sql")
                     .line_number(true)
             }),
-            ca: input(window, cx, "CA certificate (PEM)"),
-            cert: input(window, cx, "Client certificate (PEM)"),
-            key: input(window, cx, "Client key (PEM)"),
-            color,
+            ca: input(window, cx, t!("connections-form-ca-placeholder")),
+            cert: input(window, cx, t!("connections-form-cert-placeholder")),
+            key: input(window, cx, t!("connections-form-key-placeholder")),
+            color: base.color,
             tls,
             save_password: true,
             read_only: base.read_only,
             keychain_persistent,
+            initial: FormValues::from_profile(&base),
             error: None,
             url_error: None,
             test_result: None,
             testing: false,
+            url_len: 0,
+            pasted: None,
             _subs: Vec::new(),
         };
-        this.set_values(&FormValues::from_profile(&base), window, cx);
-        // Pressing Enter in the URL box applies the URL.
-        let sub = cx.subscribe_in(&this.url, window, |this, _, ev: &InputEvent, window, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. }) {
-                this.paste_url(window, cx);
-            }
-        });
+        let mut values = FormValues::from_profile(&base);
+        if let Some(pw) = password_value {
+            values.password = pw.expose().to_owned();
+        }
+        this.set_values(&values, window, cx);
+        // What the fields read back, not what was put in, so nothing counts as changed at first.
+        this.initial = this.values(cx);
+        // Pasting into the URL box fills the form at once; typing waits for Enter, so a half-typed
+        // URL is never applied.
+        let sub = cx.subscribe_in(
+            &this.url,
+            window,
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::PressEnter { .. } => this.paste_url(window, cx),
+                InputEvent::Change => {
+                    let len = Self::text(&this.url, cx).len();
+                    let pasted = len > this.url_len + 1;
+                    this.url_len = len;
+                    if pasted {
+                        this.paste_url_quietly(window, cx);
+                    }
+                }
+                _ => {}
+            },
+        );
         this._subs.push(sub);
         this
     }
@@ -248,15 +360,18 @@ impl ConnectionForm {
         e.read(cx).value().to_string()
     }
 
+    pub fn is_new(&self) -> bool {
+        self.is_new
+    }
+
+    /// Whether any field differs from what the form opened with.
+    pub fn is_dirty(&self, cx: &gpui_kit::App) -> bool {
+        self.values(cx) != self.initial
+    }
+
     pub fn values(&self, cx: &gpui_kit::App) -> FormValues {
         FormValues {
-            engine: engine_from_choice(
-                self.engine
-                    .read(cx)
-                    .selected_value()
-                    .copied()
-                    .unwrap_or(ENGINE_CHOICES[0]),
-            ),
+            engine: self.engine,
             file_path: Self::text(&self.file_path, cx),
             open_mode: open_mode_from_name(
                 self.open_mode
@@ -272,13 +387,7 @@ impl ConnectionForm {
             database: Self::text(&self.database, cx),
             user: Self::text(&self.user, cx),
             password: Self::text(&self.password, cx),
-            auth_source: self
-                .auth_source
-                .read(cx)
-                .selected_value()
-                .copied()
-                .unwrap_or(AUTH_SOURCES[0])
-                .to_owned(),
+            auth_source: self.auth_source_name(cx).to_owned(),
             auth_detail: Self::text(&self.auth_detail, cx),
             route: self
                 .route
@@ -299,13 +408,7 @@ impl ConnectionForm {
             startup_script: self.startup_script.read(cx).value().to_string(),
             save_password: self.save_password,
             read_only: self.read_only,
-            color: color_from_name(
-                self.color
-                    .read(cx)
-                    .selected_value()
-                    .copied()
-                    .unwrap_or("none"),
-            ),
+            color: self.color,
             tls_mode: self
                 .tls
                 .read(cx)
@@ -318,14 +421,20 @@ impl ConnectionForm {
         }
     }
 
+    fn auth_source_name(&self, cx: &gpui_kit::App) -> &'static str {
+        self.auth_source
+            .read(cx)
+            .selected_value()
+            .copied()
+            .unwrap_or(AUTH_SOURCES[0])
+    }
+
     pub fn set_values(&mut self, v: &FormValues, window: &mut Window, cx: &mut Context<Self>) {
         let set = |e: &Entity<InputState>, t: &str, window: &mut Window, cx: &mut Context<Self>| {
             let t = t.to_owned();
             e.update(cx, |s, cx| s.set_value(t, window, cx));
         };
-        let engine = engine_choice(v.engine);
-        self.engine
-            .update(cx, |s, cx| s.set_selected_value(&engine, window, cx));
+        self.set_engine(v.engine, cx);
         set(&self.file_path, &v.file_path, window, cx);
         let mode = open_mode_name(v.open_mode);
         self.open_mode
@@ -370,13 +479,51 @@ impl ConnectionForm {
         set(&self.key, &v.client_key, window, cx);
         self.save_password = v.save_password;
         self.read_only = v.read_only;
-        let color = COLOR_CHOICES[color_index(v.color)];
-        self.color
-            .update(cx, |s, cx| s.set_selected_value(&color, window, cx));
+        self.color = v.color;
         let mode = v.tls_mode.as_str();
         self.tls
             .update(cx, |s, cx| s.set_selected_value(&mode, window, cx));
         cx.notify();
+    }
+
+    /// Switch between a server and a file connection. A tab the new kind does not have falls back
+    /// to Connection.
+    fn set_engine(&mut self, engine: EngineKind, cx: &mut Context<Self>) {
+        self.engine = engine;
+        if !self.tabs().contains(&self.tab) {
+            self.tab = FormTab::Connection;
+        }
+        cx.notify();
+    }
+
+    /// The tabs the current engine has, in order.
+    fn tabs(&self) -> Vec<FormTab> {
+        if self.engine.capabilities().contains(Capabilities::NETWORK) {
+            vec![
+                FormTab::Connection,
+                FormTab::Security,
+                FormTab::Proxy,
+                FormTab::Session,
+            ]
+        } else {
+            vec![FormTab::Connection, FormTab::Session]
+        }
+    }
+
+    #[cfg(test)]
+    pub fn tab_for_test(&self) -> FormTab {
+        self.tab
+    }
+
+    #[cfg(test)]
+    pub fn show_tab_for_test(&mut self, tab: FormTab, cx: &mut Context<Self>) {
+        self.tab = tab;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn set_engine_for_test(&mut self, engine: EngineKind, cx: &mut Context<Self>) {
+        self.set_engine(engine, cx);
     }
 
     /// Put `url` in the paste box and apply it (what typing + Enter does).
@@ -401,6 +548,15 @@ impl ConnectionForm {
         });
     }
 
+    /// Apply a pasted URL; one that does not parse stays in the box without an error, since the
+    /// text may be something else (the user can still press Enter to see why it fails).
+    fn paste_url_quietly(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url = Self::text(&self.url, cx);
+        if self.values(cx).apply_url(&url).is_ok() {
+            self.paste_url(window, cx);
+        }
+    }
+
     fn paste_url(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url = Self::text(&self.url, cx);
         if url.trim().is_empty() {
@@ -412,6 +568,19 @@ impl ConnectionForm {
                 self.error = None;
                 self.url_error = None;
                 self.set_values(&v, window, cx);
+                let segments = url_segments(url.trim())
+                    .into_iter()
+                    .map(|mut s| {
+                        if s.part == UrlPart::Password {
+                            s.text = MASKED_PASSWORD.into();
+                        }
+                        s
+                    })
+                    .collect();
+                self.pasted = Some(Pasted {
+                    segments,
+                    values: self.values(cx),
+                });
                 self.url.update(cx, |s, cx| s.set_value("", window, cx));
             }
             Err(e) => self.url_error = Some(e.to_string().into()),
@@ -473,7 +642,7 @@ impl ConnectionForm {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Select file".into()),
+            prompt: Some(t!("connections-form-select-file").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
@@ -544,316 +713,886 @@ impl ConnectionForm {
     }
 }
 
-fn field(label: &'static str, body: impl IntoElement, cx: &gpui_kit::App) -> impl IntoElement {
+// ---- layout pieces -------------------------------------------------------------------------
+
+/// A labelled control that shares its row with others.
+fn field(label: impl Into<SharedString>, body: impl IntoElement, cx: &gpui_kit::App) -> Div {
     v_flex()
-        .gap_1()
+        .flex_1()
+        .min_w_0()
+        .gap(ui::space::XS)
         .child(
             Label::new(label)
-                .text_color(cx.theme().muted_foreground)
-                .text_size(px(12.)),
+                .text_size(ui::text::SM)
+                .text_color(cx.theme().muted_foreground),
         )
         .child(body)
+}
+
+/// [`field`] for a control the pasted URL filled: a dot in the URL part's colour beside the label,
+/// matching the colour of that part in the URL shown above. Label and border stay neutral, so the
+/// colours never read as validation states.
+fn marked(
+    label: impl Into<SharedString>,
+    tint: Option<Hsla>,
+    body: impl IntoElement,
+    cx: &gpui_kit::App,
+) -> Div {
+    let Some(color) = tint else {
+        return field(label, body, cx);
+    };
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap(ui::space::XS)
+        .child(
+            h_flex()
+                .gap(ui::space::XS)
+                .child(div().size(px(6.)).rounded_full().bg(color))
+                .child(
+                    Label::new(label)
+                        .text_size(ui::text::SM)
+                        .text_color(cx.theme().muted_foreground),
+                ),
+        )
+        .child(body)
+}
+
+/// Fields side by side.
+fn row() -> Div {
+    h_flex().w_full().gap(ui::space::LG).items_start()
+}
+
+/// The title of a group of fields inside a tab, with a hairline beside it.
+fn group(title: String, cx: &gpui_kit::App) -> Div {
+    h_flex()
+        .pt(ui::space::XS)
+        .gap(ui::space::SM)
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(ui::text::SM)
+                .font_semibold()
+                .text_color(cx.theme().muted_foreground)
+                .child(title),
+        )
+        .child(div().flex_1().h(px(1.)).bg(cx.theme().border))
+}
+
+/// A short explanation under a control.
+fn note(text: impl Into<SharedString>, color: gpui_kit::Hsla) -> Div {
+    div()
+        .text_size(ui::text::SM)
+        .text_color(color)
+        .child(text.into())
 }
 
 impl ConnectionForm {
     fn file_row(
         &self,
         id: &'static str,
-        label: &'static str,
+        label: String,
         state: &Entity<InputState>,
         which: PathField,
+        tint: Option<Hsla>,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        field(
+    ) -> Div {
+        marked(
             label,
+            tint,
             h_flex()
-                .gap_2()
-                .child(div().flex_1().child(Input::new(state)))
-                .child(Button::new(id).label("Browse…").small().on_click(
-                    cx.listener(move |this, _, window, cx| this.browse(which, window, cx)),
-                )),
+                .gap(ui::space::SM)
+                .child(div().flex_1().min_w_0().child(Input::new(state)))
+                .child(
+                    Button::new(id)
+                        .outline()
+                        .label(t!("connections-form-browse"))
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.browse(which, window, cx)),
+                        ),
+                ),
             cx,
         )
     }
+
+    /// The "what are you connecting to" switch at the top: two segments in one bordered pill, so
+    /// it takes one short row. The captions are tooltips.
+    fn type_switch(&self, cx: &mut Context<Self>) -> Div {
+        let t = cx.theme();
+        let (primary, border, hover, muted_fg) =
+            (t.primary, t.border, t.list_hover, t.muted_foreground);
+        let networked = self.engine.is_networked();
+        let segment = |id: &'static str,
+                       engine: EngineKind,
+                       icon: IconName,
+                       title: String,
+                       caption: String,
+                       cx: &mut Context<Self>| {
+            let selected = networked == engine.is_networked();
+            h_flex()
+                .id(id)
+                .h(px(28.))
+                .px(ui::space::MD)
+                .gap(ui::space::XS)
+                .rounded(ui::RADIUS)
+                .cursor_pointer()
+                .text_size(ui::text::MD)
+                .map(|el| {
+                    if selected {
+                        el.bg(primary.opacity(0.14))
+                            .text_color(primary)
+                            .font_semibold()
+                    } else {
+                        el.text_color(muted_fg).hover(move |s| s.bg(hover))
+                    }
+                })
+                .child(Icon::new(icon).size_3p5())
+                .child(title)
+                .tooltip(move |window, cx| Tooltip::new(caption.clone()).build(window, cx))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_engine(engine, cx)))
+        };
+        let server = segment(
+            "type-server",
+            EngineKind::Postgres,
+            IconName::Database,
+            t!("connections-form-type-server"),
+            t!("connections-form-type-server-caption"),
+            cx,
+        );
+        let file = segment(
+            "type-file",
+            EngineKind::Sqlite,
+            IconName::FileBox,
+            t!("connections-form-type-file"),
+            t!("connections-form-type-file-caption"),
+            cx,
+        );
+        h_flex().child(
+            h_flex()
+                .gap(px(2.))
+                .p(px(2.))
+                .rounded(ui::RADIUS)
+                .border_1()
+                .border_color(border)
+                .child(server)
+                .child(file),
+        )
+    }
+
+    fn tints(&self, cx: &gpui_kit::App) -> Tints {
+        let Some(p) = self
+            .pasted
+            .as_ref()
+            .filter(|_| self.engine.capabilities().contains(Capabilities::NETWORK))
+        else {
+            return Tints::default();
+        };
+        let (now, then) = (self.values(cx), &p.values);
+        let tint = |part: UrlPart, unchanged: bool| {
+            (unchanged && p.segments.iter().any(|s| s.part == part))
+                .then(|| part_color(part, cx))
+                .flatten()
+        };
+        Tints {
+            host: tint(UrlPart::Host, now.host == then.host),
+            port: tint(UrlPart::Port, now.port == then.port),
+            database: tint(UrlPart::Database, now.database == then.database),
+            user: tint(UrlPart::User, now.user == then.user),
+            password: tint(
+                UrlPart::Password,
+                !now.password.is_empty() && now.password == then.password,
+            ),
+            tls: tint(
+                UrlPart::Tls,
+                (
+                    &now.tls_mode,
+                    &now.ca_path,
+                    &now.client_cert,
+                    &now.client_key,
+                ) == (
+                    &then.tls_mode,
+                    &then.ca_path,
+                    &then.client_cert,
+                    &then.client_key,
+                ),
+            ),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn tinted_fields_for_test(&self, cx: &gpui_kit::App) -> Vec<&'static str> {
+        let t = self.tints(cx);
+        [
+            ("host", t.host),
+            ("port", t.port),
+            ("database", t.database),
+            ("user", t.user),
+            ("password", t.password),
+            ("tls", t.tls),
+        ]
+        .into_iter()
+        .filter_map(|(name, c)| c.map(|_| name))
+        .collect()
+    }
+
+    #[cfg(test)]
+    pub fn pasted_text_for_test(&self) -> Option<String> {
+        self.pasted
+            .as_ref()
+            .map(|p| p.segments.iter().map(|s| s.text.as_str()).collect())
+    }
+
+    /// Drop the shown URL and put the cursor in the empty paste box (the fields keep their values).
+    pub fn paste_another(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pasted = None;
+        self.url.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    /// The last pasted URL, coloured by part, in place of the paste box: one row, the height of an
+    /// input, so the form does not grow when a URL is applied.
+    fn pasted_url(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let p = self.pasted.as_ref()?;
+        let mut text = String::new();
+        let mut highlights = Vec::new();
+        for s in &p.segments {
+            let start = text.len();
+            text.push_str(&s.text);
+            if let Some(color) = part_color(s.part, cx) {
+                highlights.push((
+                    start..text.len(),
+                    HighlightStyle {
+                        color: Some(color),
+                        ..HighlightStyle::default()
+                    },
+                ));
+            }
+        }
+        let t = cx.theme();
+        Some(
+            h_flex()
+                .gap(ui::space::SM)
+                .pl(ui::space::MD)
+                .pr(ui::space::XS)
+                .py(px(3.))
+                .rounded(ui::RADIUS)
+                .border_1()
+                .border_color(t.border)
+                .bg(t.muted.opacity(0.4))
+                .child(
+                    Icon::new(IconName::Link)
+                        .size_3p5()
+                        .flex_shrink_0()
+                        .text_color(t.muted_foreground),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(t.mono_font_family.clone())
+                        .text_size(ui::text::SM)
+                        .text_color(t.muted_foreground)
+                        .child(StyledText::new(text).with_highlights(highlights)),
+                )
+                .child(
+                    ui::icon_button(
+                        "paste-another",
+                        IconName::X,
+                        t!("connections-form-paste-another"),
+                    )
+                    .xsmall()
+                    .on_click(cx.listener(|this, _, window, cx| this.paste_another(window, cx))),
+                ),
+        )
+    }
+
+    /// The environment as a row of chips: one click, and the colour is visible before saving.
+    fn environment_chips(&self, cx: &mut Context<Self>) -> Div {
+        let dark = is_dark(cx);
+        let chips = ENV_CHOICES.into_iter().enumerate().map(|(i, tag)| {
+            let t = cx.theme();
+            let selected = self.color == tag;
+            let (primary, border, hover) = (t.primary, t.border, t.list_hover);
+            let label = t!(match tag {
+                EnvTag::Dev => "connections-env-dev",
+                EnvTag::Staging => "connections-env-staging",
+                EnvTag::Prod => "connections-env-prod",
+                EnvTag::None | EnvTag::Custom(_) => "connections-env-none",
+            });
+            h_flex()
+                .id(("env", i))
+                .h(px(28.))
+                .px(ui::space::SM)
+                .gap(ui::space::XS)
+                .rounded(ui::RADIUS)
+                .border_1()
+                .cursor_pointer()
+                .text_size(ui::text::MD)
+                .map(|el| {
+                    if selected {
+                        el.border_color(primary).bg(primary.opacity(0.08))
+                    } else {
+                        el.border_color(border).hover(move |s| s.bg(hover))
+                    }
+                })
+                .children(
+                    env_color(tag, dark)
+                        .map(|c| div().size(px(8.)).rounded_full().flex_shrink_0().bg(c)),
+                )
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.color = tag;
+                    cx.notify();
+                }))
+        });
+        h_flex().gap(ui::space::XS).flex_wrap().children(chips)
+    }
+
+    fn tab_strip(&self, cx: &mut Context<Self>) -> Div {
+        let customised = self.values(cx).customised();
+        let tls_tint = self.tints(cx).tls;
+        let accent = cx.theme().primary;
+        let tabs = self.tabs().into_iter().map(|tab| {
+            let (id, icon, label, changed) = match tab {
+                FormTab::Connection => (
+                    "tab-connection",
+                    IconName::Database,
+                    t!("connections-form-tab-connection"),
+                    false,
+                ),
+                FormTab::Security => (
+                    "tab-security",
+                    IconName::ShieldCheck,
+                    t!("connections-form-tab-security"),
+                    customised.security || tls_tint.is_some(),
+                ),
+                FormTab::Proxy => (
+                    "tab-proxy",
+                    IconName::Waypoints,
+                    t!("connections-form-tab-proxy"),
+                    customised.proxy,
+                ),
+                FormTab::Session => (
+                    "tab-session",
+                    IconName::SlidersHorizontal,
+                    t!("connections-form-tab-session"),
+                    customised.session,
+                ),
+            };
+            ui::strip_tab(id, icon, label, self.tab == tab, cx)
+                // A dot says the tab holds settings beyond the defaults, without opening it.
+                // On Security it takes the TLS colour of the pasted URL when the URL set TLS.
+                .children(changed.then(|| {
+                    let color = match tab {
+                        FormTab::Security => tls_tint.unwrap_or(accent),
+                        _ => accent,
+                    };
+                    div().size(px(6.)).rounded_full().bg(color).flex_shrink_0()
+                }))
+                .when(changed, |el| {
+                    el.tooltip(|window, cx| {
+                        Tooltip::new(t!("connections-form-tab-changed")).build(window, cx)
+                    })
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.tab = tab;
+                    cx.notify();
+                }))
+        });
+        h_flex()
+            .h(ui::TAB_HEIGHT)
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .children(tabs)
+    }
 }
 
-impl Render for ConnectionForm {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        let danger = cx.theme().danger;
-        let section = |t: &'static str| Label::new(t).text_size(px(13.)).text_color(muted);
-        let values = self.values(cx);
-        let tls_mode = values.tls_mode;
-        let caps = values.engine.capabilities();
+// ---- tabs ----------------------------------------------------------------------------------
 
-        let mut col = v_flex()
-            .id("connection-form")
-            .overflow_y_scroll()
-            .size_full()
-            .gap_3()
-            .p_4()
+impl ConnectionForm {
+    fn connection_tab(&self, cx: &mut Context<Self>) -> Div {
+        let networked = self.engine.capabilities().contains(Capabilities::NETWORK);
+        let mut col = v_flex().gap(ui::space::MD).child(field(
+            t!("connections-form-name"),
+            Input::new(&self.name),
+            cx,
+        ));
+        col = if networked {
+            self.server_fields(col, cx)
+        } else {
+            self.file_fields(col, cx)
+        };
+        col.child(group(t!("connections-form-group-organise"), cx))
             .child(
-                Label::new(if self.is_new {
-                    "New connection"
-                } else {
-                    "Edit connection"
-                })
-                .text_size(px(16.)),
+                row()
+                    .child(field(
+                        t!("connections-form-folder"),
+                        Input::new(&self.folder),
+                        cx,
+                    ))
+                    .child(field(
+                        t!("connections-form-environment"),
+                        self.environment_chips(cx),
+                        cx,
+                    )),
             )
-            .child(field("Database type", Select::new(&self.engine), cx));
-        if caps.contains(Capabilities::NETWORK) {
-            col = col.child(field(
-                "Paste URL (Enter to apply)",
-                v_flex().gap_1().child(Input::new(&self.url)).children(
-                    self.url_error
-                        .as_ref()
-                        .map(|e| Label::new(e.clone()).text_color(cx.theme().danger)),
-                ),
-                cx,
-            ));
-        }
-        col = col
-            .child(section("GENERAL"))
-            .child(field("Name", Input::new(&self.name), cx))
-            .child(field("Folder", Input::new(&self.folder), cx))
-            .child(field("Environment colour", Select::new(&self.color), cx))
             .child(
                 Switch::new("read-only")
-                    .label("Read-only (blocks writes)")
+                    .label(t!("connections-form-read-only"))
                     .checked(self.read_only)
                     .on_click(cx.listener(|this, v: &bool, _, cx| {
                         this.read_only = *v;
                         cx.notify();
                     })),
-            );
-        if caps.contains(Capabilities::LOCAL_FILE) {
-            col =
-                col.child(section("FILE")).child(field(
-                    "Database file",
-                    h_flex()
-                        .gap_2()
-                        .child(div().flex_1().child(Input::new(&self.file_path)))
-                        .child(Button::new("browse-db").label("Browse…").small().on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.browse(PathField::Database, window, cx)
-                            }),
-                        ))
-                        .child(Button::new("new-db").label("New file…").small().on_click(
-                            cx.listener(|this, _, window, cx| this.new_database_file(window, cx)),
-                        )),
-                    cx,
-                ));
-            col = col.child(field("Open", Select::new(&self.open_mode), cx));
-            if !self.recent_files.is_empty() {
-                let recent = self.recent_files.iter().enumerate().map(|(i, p)| {
-                    let path = p.clone();
-                    Button::new(("recent-db", i))
-                        .ghost()
-                        .xsmall()
-                        .label(p.to_string_lossy().into_owned())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.pick_file(path.clone(), SqliteOpenMode::ReadWrite, window, cx)
-                        }))
-                });
-                col = col.child(field(
-                    "Recent files",
-                    v_flex().items_start().children(recent),
-                    cx,
-                ));
-            }
-            col = col.child(section("SESSION")).child(field(
-                "Startup script (runs once per new session; a failure fails the connection)",
-                div()
-                    .h(px(110.))
-                    .child(Editor::new(&self.startup_script).h(gpui_kit::relative(1.))),
+            )
+    }
+
+    fn server_fields(&self, col: Div, cx: &mut Context<Self>) -> Div {
+        let (muted, warning) = (cx.theme().muted_foreground, cx.theme().warning);
+        let source = self.auth_source_name(cx);
+        let tints = self.tints(cx);
+        let mut sign_in = row().child(field(
+            t!("connections-form-password-from"),
+            Select::new(&self.auth_source),
+            cx,
+        ));
+        let mut notes = v_flex().gap(ui::space::XS);
+        if source == AUTH_SOURCES[0] {
+            sign_in = sign_in.child(marked(
+                t!("connections-form-password"),
+                tints.password,
+                Input::new(&self.password),
                 cx,
             ));
-            return self.render_footer(col, cx);
-        }
-        col = col
-            .child(section("SERVER"))
-            .child(field("Host", Input::new(&self.host), cx))
-            .child(field("Port", Input::new(&self.port), cx))
-            .child(Label::new(port_hint()).text_size(px(11.)).text_color(muted))
-            .child(field("Database", Input::new(&self.database), cx))
-            .child(field("User", Input::new(&self.user), cx))
-            .child(field("Password from", Select::new(&self.auth_source), cx));
-        let source = self
-            .auth_source
-            .read(cx)
-            .selected_value()
-            .copied()
-            .unwrap_or(AUTH_SOURCES[0]);
-        if source == AUTH_SOURCES[0] {
-            col = col
-                .child(field("Password", Input::new(&self.password), cx))
-                .child(
-                    Checkbox::new("save-password")
-                        .label("Save password in the keychain")
-                        .checked(self.save_password)
-                        .on_click(cx.listener(|this, v: &bool, _, cx| {
-                            this.save_password = *v;
-                            cx.notify();
-                        })),
-                );
+            notes = notes.child(
+                Checkbox::new("save-password")
+                    .label(t!("connections-form-save-password"))
+                    .checked(self.save_password)
+                    .on_click(cx.listener(|this, v: &bool, _, cx| {
+                        this.save_password = *v;
+                        cx.notify();
+                    })),
+            );
+            if !self.keychain_persistent {
+                notes = notes.child(note(t!("connections-form-no-keychain"), warning));
+            }
         } else if source == AUTH_SOURCES[4] || source == AUTH_SOURCES[5] {
-            col = col
-                .child(field(
-                    if source == AUTH_SOURCES[4] {
-                        "Variable"
-                    } else {
-                        "Command"
-                    },
-                    Input::new(&self.auth_detail),
+            let env = source == AUTH_SOURCES[4];
+            sign_in = sign_in.child(field(
+                if env {
+                    t!("connections-form-variable")
+                } else {
+                    t!("connections-form-command")
+                },
+                Input::new(&self.auth_detail),
+                cx,
+            ));
+            notes = notes.child(note(
+                if env {
+                    t!("connections-form-variable-note")
+                } else {
+                    t!("connections-form-command-note")
+                },
+                muted,
+            ));
+        } else {
+            sign_in = sign_in.child(div().flex_1());
+            notes = notes.child(note(
+                match source {
+                    s if s == AUTH_SOURCES[1] => t!("connections-form-ask-every-time-note"),
+                    s if s == AUTH_SOURCES[2] => t!("connections-form-ask-once-note"),
+                    _ => t!("connections-form-pgpass-note"),
+                },
+                muted,
+            ));
+        }
+        col.child(
+            row()
+                .child(marked(
+                    t!("connections-form-host"),
+                    tints.host,
+                    Input::new(&self.host),
                     cx,
                 ))
                 .child(
-                    Label::new(if source == AUTH_SOURCES[4] {
-                        "Read when you connect."
-                    } else {
-                        "Run without a shell when you connect (10 s limit). Its output is used as the password and never saved or logged."
-                    })
-                    .text_size(px(11.))
-                    .text_color(muted),
-                );
-        }
-        if source == AUTH_SOURCES[0] && !self.keychain_persistent {
-            col = col.child(
-                Label::new("No system keychain found: passwords will not be saved.")
-                    .text_color(danger),
+                    marked(
+                        t!("connections-form-port"),
+                        tints.port,
+                        Input::new(&self.port),
+                        cx,
+                    )
+                    .flex_none()
+                    .w(px(120.)),
+                ),
+        )
+        .child(
+            row()
+                .child(marked(
+                    t!("connections-form-database"),
+                    tints.database,
+                    Input::new(&self.database),
+                    cx,
+                ))
+                .child(marked(
+                    t!("connections-form-user"),
+                    tints.user,
+                    Input::new(&self.user),
+                    cx,
+                )),
+        )
+        .child(group(t!("connections-form-group-sign-in"), cx))
+        .child(sign_in)
+        .child(notes)
+    }
+
+    fn file_fields(&self, col: Div, cx: &mut Context<Self>) -> Div {
+        let mut col = col
+            .child(field(
+                t!("connections-form-file"),
+                h_flex()
+                    .gap(ui::space::SM)
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.file_path)))
+                    .child(
+                        Button::new("browse-db")
+                            .outline()
+                            .label(t!("connections-form-browse"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.browse(PathField::Database, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("new-db")
+                            .outline()
+                            .icon(IconName::Plus)
+                            .label(t!("connections-form-new-file"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.new_database_file(window, cx)
+                            })),
+                    ),
+                cx,
+            ))
+            .child(
+                row()
+                    .child(field(
+                        t!("connections-form-open"),
+                        Select::new(&self.open_mode),
+                        cx,
+                    ))
+                    .child(div().flex_1()),
             );
+        if !self.recent_files.is_empty() {
+            let recent = self.recent_files.iter().enumerate().map(|(i, p)| {
+                let path = p.clone();
+                Button::new(("recent-db", i))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::FileBox)
+                    .label(p.to_string_lossy().into_owned())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.pick_file(path.clone(), SqliteOpenMode::ReadWrite, window, cx)
+                    }))
+            });
+            col = col.child(field(
+                t!("connections-form-recent"),
+                v_flex().items_start().children(recent),
+                cx,
+            ));
         }
-        col = col
-            .child(section("TLS"))
-            .child(field("Mode", Select::new(&self.tls), cx));
-        if tls_mode == TlsMode::Require || tls_mode == TlsMode::Prefer {
-            col = col.child(
-                Label::new("This mode encrypts but does not verify the server. Use verify-full for production.")
-                    .text_size(px(11.))
-                    .text_color(danger),
-            );
-        }
-        col = col
-            .child(self.file_row("browse-ca", "CA file", &self.ca.clone(), PathField::Ca, cx))
+        col
+    }
+
+    fn security_tab(&self, cx: &mut Context<Self>) -> Div {
+        let (muted, warning) = (cx.theme().muted_foreground, cx.theme().warning);
+        let mode = self.values(cx).tls_mode;
+        let tls_tint = self.tints(cx).tls;
+        let explain = match mode {
+            TlsMode::Require | TlsMode::Prefer => {
+                note(t!("connections-form-tls-unverified"), warning)
+            }
+            TlsMode::Disable => note(t!("connections-form-tls-off"), warning),
+            _ => note(t!("connections-form-tls-verified"), muted),
+        };
+        v_flex()
+            .gap(ui::space::MD)
+            .child(
+                row()
+                    .child(marked(
+                        t!("connections-form-tls-mode"),
+                        tls_tint,
+                        Select::new(&self.tls),
+                        cx,
+                    ))
+                    .child(div().flex_1()),
+            )
+            .child(explain)
+            .child(group(t!("connections-form-group-certificates"), cx))
+            .child(self.file_row(
+                "browse-ca",
+                t!("connections-form-ca"),
+                &self.ca.clone(),
+                PathField::Ca,
+                tls_tint.filter(|_| !self.values(cx).ca_path.is_empty()),
+                cx,
+            ))
             .child(self.file_row(
                 "browse-cert",
-                "Client certificate",
+                t!("connections-form-cert"),
                 &self.cert.clone(),
                 PathField::Cert,
+                tls_tint.filter(|_| !self.values(cx).client_cert.is_empty()),
                 cx,
             ))
             .child(self.file_row(
                 "browse-key",
-                "Client key",
+                t!("connections-form-key"),
                 &self.key.clone(),
                 PathField::Key,
+                tls_tint.filter(|_| !self.values(cx).client_key.is_empty()),
                 cx,
-            ));
-        col = col.child(section("ROUTE"));
-        col = col.child(field("Connect", Select::new(&self.route), cx));
+            ))
+            .child(note(t!("connections-form-cert-note"), muted))
+    }
+
+    fn proxy_tab(&self, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
         let routed = self.route.read(cx).selected_value().copied() != Some(ROUTES[0]);
-        if routed {
-            col = col
-                .child(field("Proxy address", Input::new(&self.proxy_addr), cx))
-                .child(field("Proxy user", Input::new(&self.proxy_user), cx))
+        let col = v_flex().gap(ui::space::MD).child(
+            row()
                 .child(field(
-                    "Proxy password",
+                    t!("connections-form-route"),
+                    Select::new(&self.route),
+                    cx,
+                ))
+                .child(div().flex_1()),
+        );
+        if !routed {
+            return col.child(note(t!("connections-form-direct-note"), muted));
+        }
+        col.child(field(
+            t!("connections-form-proxy-address"),
+            Input::new(&self.proxy_addr),
+            cx,
+        ))
+        .child(
+            row()
+                .child(field(
+                    t!("connections-form-proxy-user"),
+                    Input::new(&self.proxy_user),
+                    cx,
+                ))
+                .child(field(
+                    t!("connections-form-proxy-password"),
                     Input::new(&self.proxy_password),
                     cx,
-                ));
+                )),
+        )
+        .child(note(t!("connections-form-proxy-note"), muted))
+    }
+
+    fn session_tab(&self, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let script = field(
+            t!("connections-form-startup-script"),
+            v_flex()
+                .gap(ui::space::XS)
+                .child(
+                    div()
+                        .h(px(110.))
+                        .child(Editor::new(&self.startup_script).h(gpui_kit::relative(1.))),
+                )
+                .child(note(t!("connections-form-startup-script-note"), muted)),
+            cx,
+        );
+        if !self.engine.capabilities().contains(Capabilities::NETWORK) {
+            return v_flex().gap(ui::space::MD).child(script);
         }
-        col = col
-            .child(section("SESSION"))
+        v_flex()
+            .gap(ui::space::MD)
+            .child(
+                row()
+                    .child(field(
+                        t!("connections-form-statement-timeout"),
+                        Input::new(&self.statement_timeout),
+                        cx,
+                    ))
+                    .child(field(
+                        t!("connections-form-lock-timeout"),
+                        Input::new(&self.lock_timeout),
+                        cx,
+                    )),
+            )
+            .child(
+                row()
+                    .child(field(
+                        t!("connections-form-idle-timeout"),
+                        Input::new(&self.idle_tx_timeout),
+                        cx,
+                    ))
+                    .child(field(
+                        t!("connections-form-keepalive"),
+                        Input::new(&self.keepalive),
+                        cx,
+                    )),
+            )
+            .child(note(t!("connections-form-seconds-note"), muted))
             .child(field(
-                "Statement timeout (s)",
-                Input::new(&self.statement_timeout),
-                cx,
-            ))
-            .child(field(
-                "Lock timeout (s)",
-                Input::new(&self.lock_timeout),
-                cx,
-            ))
-            .child(field(
-                "Idle-in-transaction timeout (s)",
-                Input::new(&self.idle_tx_timeout),
-                cx,
-            ))
-            .child(field(
-                "Application name suffix",
+                t!("connections-form-app-suffix"),
                 Input::new(&self.app_suffix),
                 cx,
             ))
-            .child(field("Keep-alive (s)", Input::new(&self.keepalive), cx))
             .child(field(
-                "Extra settings (name = value, one per line)",
+                t!("connections-form-extra-settings"),
                 div()
                     .h(px(70.))
                     .child(Editor::new(&self.extra_sets).h(gpui_kit::relative(1.))),
                 cx,
             ))
-            .child(field(
-                "Startup script (runs once per new session; a failure fails the connection)",
-                div()
-                    .h(px(110.))
-                    .child(Editor::new(&self.startup_script).h(gpui_kit::relative(1.))),
-                cx,
-            ));
-        self.render_footer(col, cx)
+            .child(script)
     }
-}
 
-impl ConnectionForm {
-    /// Error, test result and the Save / Test / Cancel buttons.
-    fn render_footer(
-        &self,
-        mut col: gpui_kit::Stateful<gpui_kit::Div>,
-        cx: &mut Context<Self>,
-    ) -> gpui_kit::Stateful<gpui_kit::Div> {
-        let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
+    /// Error, test result and the Test / Cancel / Save buttons. The owner puts them in the dialog's
+    /// footer, which stays in view while the rest scrolls (in a short window, or with a pasted URL
+    /// shown), whichever tab is open.
+    pub fn footer(&self, cx: &mut Context<Self>) -> Div {
+        let t = cx.theme();
+        let (muted, danger, success) = (t.muted_foreground, t.danger, t.success);
+        // The icon sits in a box one text line high, so it is centred on the first line however
+        // many lines a long error wraps to.
+        let line = px(20.);
+        let status_line = |icon: IconName, color, text: SharedString| {
+            h_flex()
+                .gap(ui::space::SM)
+                .items_start()
+                .child(
+                    h_flex()
+                        .h(line)
+                        .flex_shrink_0()
+                        .items_center()
+                        .child(Icon::new(icon).size_4().text_color(color)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .line_height(line)
+                        .text_color(color)
+                        .child(text),
+                )
+        };
+        let mut status = v_flex().gap(ui::space::XS);
         if let Some(e) = &self.error {
-            col = col.child(Label::new(e.clone()).text_color(danger));
+            status = status.child(status_line(IconName::CircleX, danger, e.clone()));
         }
         match &self.test_result {
             Some(Ok(msg)) => {
-                col = col.child(Label::new(msg.clone()).text_color(cx.theme().success))
+                status = status.child(status_line(IconName::CircleCheck, success, msg.clone()))
             }
             Some(Err((title, details))) => {
-                col = col
-                    .child(Label::new(title.clone()).text_color(danger))
+                status = status
+                    .child(status_line(IconName::CircleX, danger, title.clone()))
                     .child(
-                        Label::new(details.clone())
-                            .text_size(px(11.))
-                            .text_color(muted),
+                        div()
+                            .pl(px(24.))
+                            .text_size(ui::text::XS)
+                            .text_color(muted)
+                            .child(details.clone()),
                     );
             }
             None => {}
         }
-        col.child(
-            h_flex()
-                .gap_2()
+        // Secondary actions on the left, the primary one last on the right (ADR-032).
+        v_flex()
+            .gap(ui::space::SM)
+            .pt(ui::space::MD)
+            .border_t_1()
+            .border_color(t.border)
+            .child(status)
+            .child(
+                h_flex()
+                    .gap(ui::space::SM)
+                    .child(
+                        Button::new("test")
+                            .outline()
+                            .icon(IconName::PlugZap)
+                            .loading(self.testing)
+                            .label(if self.testing {
+                                t!("connections-form-testing")
+                            } else {
+                                t!("connections-form-test")
+                            })
+                            .disabled(self.testing)
+                            .on_click(cx.listener(|this, _, _, cx| this.test(cx))),
+                    )
+                    .child(ui::spacer())
+                    .child(
+                        Button::new("cancel")
+                            .ghost()
+                            .label(t!("connections-cancel"))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(FormEvent::Cancel))),
+                    )
+                    .child(
+                        Button::new("save")
+                            .primary()
+                            .icon(IconName::Check)
+                            .label(if self.is_new {
+                                t!("connections-form-save-new")
+                            } else {
+                                t!("connections-form-save")
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                    ),
+            )
+    }
+}
+
+impl Render for ConnectionForm {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let networked = self.engine.capabilities().contains(Capabilities::NETWORK);
+        let muted = cx.theme().muted_foreground;
+        let body: AnyElement = match self.tab {
+            FormTab::Connection => self.connection_tab(cx).into_any_element(),
+            FormTab::Security => self.security_tab(cx).into_any_element(),
+            FormTab::Proxy => self.proxy_tab(cx).into_any_element(),
+            FormTab::Session => self.session_tab(cx).into_any_element(),
+        };
+        let types = self.type_switch(cx);
+        let url = networked.then(|| match self.pasted_url(cx) {
+            Some(pasted) => pasted,
+            None => v_flex()
+                .gap(ui::space::XS)
                 .child(
-                    Button::new("save")
-                        .primary()
-                        .label("Save")
-                        .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                    Input::new(&self.url)
+                        .prefix(Icon::new(IconName::Link).size_3p5().text_color(muted)),
                 )
-                .child(
-                    Button::new("test")
-                        .icon(IconName::Play)
-                        .label(if self.testing {
-                            "Testing…"
-                        } else {
-                            "Test connection"
-                        })
-                        .disabled(self.testing)
-                        .on_click(cx.listener(|this, _, _, cx| this.test(cx))),
-                )
-                .child(
-                    Button::new("cancel")
-                        .label("Cancel")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(FormEvent::Cancel))),
+                .children(
+                    self.url_error
+                        .as_ref()
+                        .map(|e| note(e.clone(), cx.theme().danger)),
                 ),
-        )
+        });
+        v_flex()
+            .id("connection-form")
+            .w_full()
+            .gap(ui::space::MD)
+            .child(ui::caption(
+                if self.is_new {
+                    t!("connections-form-new-subtitle")
+                } else {
+                    t!("connections-form-edit-subtitle")
+                },
+                cx,
+            ))
+            .child(types)
+            .children(url)
+            .child(self.tab_strip(cx))
+            .child(
+                div()
+                    .id("connection-form-body")
+                    .h(px(BODY_HEIGHT))
+                    .overflow_y_scroll()
+                    .pr(ui::space::XS)
+                    .child(body),
+            )
     }
 }

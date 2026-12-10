@@ -50,7 +50,6 @@ impl SessionHandle {
             let (schema, table) = (schema.to_owned(), table.to_owned());
             return self.on_sqlite(move |e| e.describe(&schema, &table)).await;
         }
-        let crdb = self.info().engine == EngineKind::Cockroach;
         let rel = self
             .describe_query(QueryId::DescribeRelation, schema, table)
             .await?;
@@ -209,12 +208,8 @@ impl SessionHandle {
                     predicate,
                     is_constraint: flag(r, 5),
                     definition,
-                    // CockroachDB reports 0 for everything.
-                    size_bytes: if crdb {
-                        None
-                    } else {
-                        cell(r, 6).and_then(|s| s.parse().ok())
-                    },
+                    // NULL on CockroachDB, which has no index sizes.
+                    size_bytes: cell(r, 6).and_then(|s| s.parse().ok()),
                 })
             })
             .collect();

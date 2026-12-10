@@ -58,6 +58,19 @@ pub struct Editor {
     pub ligatures: bool,
 }
 
+/// Keys `[parameters]` accepts.
+pub const PARAMETER_KEYS: &[&str] = &[
+    "postgres-colon-named",
+    "postgres-question-mark",
+    "postgres-dollar-brace",
+    "cockroachdb-colon-named",
+    "cockroachdb-question-mark",
+    "cockroachdb-dollar-brace",
+    "sqlite-colon-named",
+    "sqlite-question-mark",
+    "sqlite-dollar-brace",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Data {
@@ -110,6 +123,13 @@ pub struct UserSettings {
     pub connections: Connections,
     pub history: History,
     pub advanced: Advanced,
+    /// Guard-rail overrides: `<tag>-<class> = "allow" | "confirm" | "block"` (ADR-026). Edited in
+    /// the file; absent keys keep the built-in rule.
+    pub guard: BTreeMap<String, String>,
+    /// Which query-parameter notations each dialect recognises (ADR-029):
+    /// `<dialect>-<notation> = true | false`, with dialect `postgres`, `cockroachdb` or `sqlite`
+    /// and notation `colon-named`, `question-mark` or `dollar-brace`. Absent keys keep the default.
+    pub parameters: BTreeMap<String, bool>,
     /// Extra key bindings: chord (`ctrl-shift-x`) → action name (`NewQueryTab`), applied after the defaults.
     pub keybindings: BTreeMap<String, String>,
 }
@@ -186,6 +206,8 @@ impl Default for UserSettings {
             connections: Connections::default(),
             history: History::default(),
             advanced: Advanced::default(),
+            guard: BTreeMap::new(),
+            parameters: BTreeMap::new(),
             keybindings: BTreeMap::new(),
         }
     }
@@ -234,6 +256,9 @@ impl UserSettings {
             self.connections.schema_refresh_minutes.min(1_440);
         self.history.max_entries = self.history.max_entries.clamp(100, 1_000_000);
         self.history.max_age_days = self.history.max_age_days.min(36_500);
+        saveslot_core::GuardRules::sanitize_table(&mut self.guard);
+        self.parameters
+            .retain(|k, _| PARAMETER_KEYS.contains(&k.as_str()));
         if !["error", "warn", "info", "debug", "trace"].contains(&self.advanced.log_level.as_str())
         {
             self.advanced.log_level = d.advanced.log_level;
@@ -444,6 +469,18 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let s = Store::new(d.path().join("cfg"), d.path().join("data"));
         (d, s)
+    }
+
+    #[test]
+    fn parameter_switches_keep_known_keys_and_drop_the_rest() {
+        let mut u = UserSettings::default();
+        u.parameters.insert("postgres-question-mark".into(), true);
+        u.parameters.insert("oracle-colon-named".into(), true);
+        let u = u.sanitized();
+        assert_eq!(
+            u.parameters.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["postgres-question-mark"]
+        );
     }
 
     #[test]

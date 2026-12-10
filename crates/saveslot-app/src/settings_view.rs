@@ -2,6 +2,7 @@
 //! what can change immediately (theme, interface size). Session-level settings (time zone,
 //! statement timeout) apply to connections opened afterwards.
 
+use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
@@ -351,7 +352,7 @@ impl Render for SettingsView {
             .into_iter()
             .map(|(t, label)| {
                 let b = Button::new(("theme", t as usize)).small().label(label);
-                let b = if g.theme == t { b.primary() } else { b.ghost() };
+                let b = b.ghost().selected(g.theme == t);
                 b.on_click(cx.listener(move |this, _, _, cx| {
                     this.draft.general.theme = t;
                     cx.notify();
@@ -367,11 +368,7 @@ impl Render for SettingsView {
                     .map(|(i, name)| {
                         let id = (if dark { "dark-theme" } else { "light-theme" }, i);
                         let b = Button::new(id).small().label(name.clone());
-                        let b = if name.as_ref() == current.as_str() {
-                            b.primary()
-                        } else {
-                            b.ghost()
-                        };
+                        let b = b.ghost().selected(name.as_ref() == current.as_str());
                         let name = name.to_string();
                         b.on_click(cx.listener(move |this, _, _, cx| {
                             if dark {
@@ -415,11 +412,7 @@ impl Render for SettingsView {
             .gap_1()
             .children(FONT_STEPS.into_iter().enumerate().map(|(i, p)| {
                 let b = Button::new(("scale", i)).small().label(format!("{p}%"));
-                let b = if g.ui_font_percent == p {
-                    b.primary()
-                } else {
-                    b.ghost()
-                };
+                let b = b.ghost().selected(g.ui_font_percent == p);
                 b.on_click(cx.listener(move |this, _, _, cx| {
                     this.draft.general.ui_font_percent = p;
                     cx.notify();
@@ -429,11 +422,7 @@ impl Render for SettingsView {
             .gap_1()
             .children(LOG_LEVELS.into_iter().enumerate().map(|(i, l)| {
                 let b = Button::new(("log", i)).small().label(l);
-                let b = if self.draft.advanced.log_level == l {
-                    b.primary()
-                } else {
-                    b.ghost()
-                };
+                let b = b.ghost().selected(self.draft.advanced.log_level == l);
                 b.on_click(cx.listener(move |this, _, _, cx| {
                     this.draft.advanced.log_level = l.to_owned();
                     cx.notify();
@@ -459,7 +448,7 @@ impl Render for SettingsView {
                         .into_iter()
                         .map(move |(v, label)| {
                             let b = Button::new((id, usize::from(v))).small().label(label);
-                            let b = if on == v { b.primary() } else { b.ghost() };
+                            let b = b.ghost().selected(on == v);
                             b.on_click(cx.listener(move |this, _, _, cx| {
                                 set(&mut this.draft, v);
                                 cx.notify();
@@ -625,11 +614,7 @@ impl Render for SettingsView {
                 let b = Button::new(("category", c as usize))
                     .small()
                     .label(c.label());
-                let b = if !searching && self.category == c {
-                    b.primary()
-                } else {
-                    b.ghost()
-                };
+                let b = b.ghost().selected(!searching && self.category == c);
                 b.on_click(cx.listener(move |this, _, _, cx| {
                     this.category = c;
                     this.modified_only = false;
@@ -650,11 +635,7 @@ impl Render for SettingsView {
                         let b = Button::new("modified-only")
                             .small()
                             .label(t!("settings-modified-only"));
-                        let b = if self.modified_only {
-                            b.primary()
-                        } else {
-                            b.ghost()
-                        };
+                        let b = b.ghost().selected(self.modified_only);
                         b.on_click(cx.listener(|this, _, _, cx| {
                             this.modified_only = !this.modified_only;
                             cx.notify();

@@ -1,0 +1,24 @@
+ROOT@0..30
+  CREATE_STMT@0..20
+    WORD "create"
+    WHITESPACE " "
+    WORD "table"
+    WHITESPACE " "
+    PUNCT "("
+    COLUMN_DEF@14..19
+      WORD "a"
+      WHITESPACE " "
+      TYPE_NAME@16..19
+        WORD "int"
+    PUNCT ")"
+  SEMICOLON ";"
+  WHITESPACE " "
+  SELECT_STMT@22..30
+    SELECT_CORE@22..30
+      WORD "select"
+      WHITESPACE " "
+      SELECT_CLAUSE@29..30
+        SELECT_ITEM@29..30
+          LITERAL@29..30
+            NUMBER "1"
+error 13..14: expected a name, found `(`

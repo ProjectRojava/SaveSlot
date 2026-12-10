@@ -1,0 +1,18 @@
+ROOT@0..16
+  SELECT_STMT@0..16
+    SELECT_CORE@0..16
+      WORD "select"
+      WHITESPACE " "
+      SELECT_CLAUSE@7..10
+        SELECT_ITEM@7..8
+          COLUMN_REF@7..8
+            WORD "a"
+        PUNCT ","
+        WHITESPACE " "
+        SELECT_ITEM@10..10
+      FROM_CLAUSE@10..16
+        WORD "from"
+        WHITESPACE " "
+        TABLE_REF@15..16
+          WORD "t"
+error 10..14: expected an expression, found `from`

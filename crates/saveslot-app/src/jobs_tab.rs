@@ -4,7 +4,6 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::{
@@ -13,7 +12,9 @@ use gpui_kit::{
 };
 use saveslot_model::{JobAction, JobInfo};
 
+use crate::i18n::t;
 use crate::profile_connections::ProfileConnections;
+use crate::ui;
 
 enum Phase {
     Loading,
@@ -169,7 +170,12 @@ impl Render for JobsTab {
             );
         }
         match &self.phase {
-            Phase::Loading => col.child(Spinner::new()),
+            Phase::Loading => col.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(ui::loading(t!("loading-jobs"), cx)),
+            ),
             Phase::Failed(e) => {
                 col.child(Label::new(format!("Could not list the jobs: {e}")).text_color(danger))
             }

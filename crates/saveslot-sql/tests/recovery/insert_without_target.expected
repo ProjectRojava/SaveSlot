@@ -1,0 +1,6 @@
+ROOT@0..11
+  INSERT_STMT@0..11
+    WORD "insert"
+    WHITESPACE " "
+    WORD "into"
+error 11..11: expected a name, found the end of the input

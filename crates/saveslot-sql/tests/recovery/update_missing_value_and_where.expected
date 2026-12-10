@@ -1,0 +1,31 @@
+ROOT@0..30
+  UPDATE_STMT@0..30
+    WORD "update"
+    WHITESPACE " "
+    TARGET_REF@7..8
+      WORD "t"
+    WHITESPACE " "
+    SET_CLAUSE@9..24
+      WORD "set"
+      WHITESPACE " "
+      SET_ITEM@13..16
+        COLUMN_REF@13..14
+          WORD "a"
+        WHITESPACE " "
+        OPERATOR "="
+      WHITESPACE " "
+      PUNCT ","
+      WHITESPACE " "
+      SET_ITEM@19..24
+        COLUMN_REF@19..20
+          WORD "b"
+        WHITESPACE " "
+        OPERATOR "="
+        WHITESPACE " "
+        LITERAL@23..24
+          NUMBER "2"
+    WHITESPACE " "
+    WHERE_CLAUSE@25..30
+      WORD "where"
+error 17..18: expected an expression, found `,`
+error 30..30: expected an expression, found the end of the input

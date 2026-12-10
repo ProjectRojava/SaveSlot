@@ -1,7 +1,7 @@
 # SaveSlot
 
 Native Rust database client for PostgreSQL, CockroachDB and SQLite, built on GPUI + GPUI Kit (`gpui-kit =0.12.0`). Work is planned phase by phase in `docs/phases/vX.Y/phase-N-*.md` (one folder per release; v0.1 is phases 0–8);
-design lives in `docs/design.md`; decisions in `docs/decisions/ADR-NNN-*.md` (next free number: ADR-022). User docs in `docs/user/`.
+design lives in `docs/design.md`; decisions in `docs/decisions/ADR-NNN-*.md` (next free number: ADR-034). User docs in `docs/user/`.
 
 ## Commands
 
@@ -25,6 +25,7 @@ Everything that touches the database must pass on **both** PostgreSQL and Cockro
 - Comments explain *why* (constraints, server quirks, invariants), not what. Module docs (`//!`) state purpose and boundaries.
 - Don't mark a phase doc complete, commit or push unless asked. When asked to commit, end the message with the attribution line required by the session.
 - Every non-obvious decision (protocol, SQL strategy, safety trade-off) gets an ADR; every user-visible feature gets a page in `docs/user/`.
+- Every change to the codebase that users or contributors would notice (feature, fix, behaviour change, new crate or dependency rule) gets a line under `## [Unreleased]` in `CHANGELOG.md` in the same change, in Keep a Changelog form (`Added`, `Changed`, `Fixed`, `Removed`), written for users in plain language. Pure refactors and test-only changes need none.
 
 ## 2. Rust standards
 
@@ -42,7 +43,7 @@ Everything that touches the database must pass on **both** PostgreSQL and Cockro
 
 Crates and their direction of dependency (arrows = "may depend on"):
 
-`saveslot-app` → `saveslot-pg`, `saveslot-store`, `saveslot-model`, `saveslot-core`; `saveslot-pg` → `saveslot-core`, `saveslot-model`, `saveslot-net`, `saveslot-sqlite`; `saveslot-sqlite` → `saveslot-core`, `saveslot-model`; `saveslot-model` → `saveslot-core`; `saveslot-store` → `saveslot-core`, `saveslot-model`; `saveslot-net` has no workspace dependencies. `saveslot-conformance` (tests only) → `saveslot-pg`, `saveslot-model`, `saveslot-core`.
+`saveslot-app` → `saveslot-pg`, `saveslot-store`, `saveslot-model`, `saveslot-core`; `saveslot-pg` → `saveslot-core`, `saveslot-model`, `saveslot-net`, `saveslot-sqlite`; `saveslot-sqlite` → `saveslot-core`, `saveslot-model`; `saveslot-model` → `saveslot-core`; `saveslot-store` → `saveslot-core`, `saveslot-model`; `saveslot-net` has no workspace dependencies. `saveslot-sql` (lexer, parser, rowan CST, statement framing; no workspace dependencies, ADR-022) is used by `saveslot-core`, which re-exports `split`/`tokenize`. `saveslot-lang` (semantic analysis, ADR-025; later completion and formatter) → `saveslot-sql`, `saveslot-model`, `saveslot-core`; `saveslot-app` may depend on both (not yet wired). `saveslot-conformance` (tests only) → `saveslot-pg`, `saveslot-model`, `saveslot-core`.
 
 - **`saveslot-core`**: pure model, SQL generation, planning (`edit`, `describe`, lexer). No I/O, no UI, no async runtime. Anything decidable without a connection lives here and is unit/property tested.
 - **`saveslot-pg`**: driver. `DriverRuntime` (tokio) owns all I/O; `SessionHandle` is an actor with commands. Values travel as text protocol (ADR-003). SQLite sessions are the same handle served by a `saveslot-sqlite::Engine` on a dedicated OS thread (ADR-018).

@@ -11,6 +11,7 @@ pub mod error;
 pub mod exec;
 pub mod export;
 pub mod folders;
+pub mod guard;
 pub mod history;
 pub mod model;
 pub mod page;
@@ -24,6 +25,7 @@ pub mod session_options;
 pub mod sql;
 pub mod tasks;
 pub mod tx_mode;
+pub mod url_parts;
 pub mod visibility;
 
 pub use copy::*;
@@ -36,6 +38,7 @@ pub use error::{ConnectErrorKind, CoreError, DbError};
 pub use exec::*;
 pub use export::*;
 pub use folders::FolderMeta;
+pub use guard::{GuardAction, GuardClass, GuardRules};
 pub use history::{HISTORY_LIMIT, History};
 pub use model::*;
 pub use page::*;
@@ -49,4 +52,5 @@ pub use session_options::{SessionOptions, SetOption, format_extra_sets, parse_ex
 pub use tx_mode::{
     Isolation, Savepoints, StatementClass, TxMode, begin_before, classify_statement,
 };
+pub use url_parts::{UrlPart, UrlSegment, url_segments};
 pub use visibility::{PatternList, Visibility, glob_match};

@@ -1,0 +1,23 @@
+ROOT@0..23
+  SELECT_STMT@0..22
+    SELECT_CORE@0..22
+      WORD "select"
+      WHITESPACE " "
+      SELECT_CLAUSE@7..8
+        SELECT_ITEM@7..8
+          STAR_EXPR@7..8
+            OPERATOR "*"
+      WHITESPACE " "
+      FROM_CLAUSE@9..22
+        WORD "from"
+        WHITESPACE " "
+        JOIN_CLAUSE@14..22
+          TABLE_REF@14..15
+            WORD "a"
+          WHITESPACE " "
+          WORD "join"
+          WHITESPACE " "
+          TABLE_REF@21..22
+            WORD "b"
+  WHITESPACE " "
+error 23..23: expected `ON` or `USING`, found the end of the input

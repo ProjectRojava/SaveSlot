@@ -1,10 +1,10 @@
-//! SQL text helpers: identifier quoting, the lexer and statement splitter, position mapping.
+//! SQL text helpers: identifier quoting and position mapping. The lexer, the parser and statement
+//! framing live in `saveslot-sql` and are re-exported here for the rest of the workspace.
 
-pub mod lexer;
-pub mod split;
+mod text;
 
-pub use lexer::{Token, TokenKind, tokenize};
-pub use split::*;
+pub use saveslot_sql::{StatementSpan, Token, TokenKind, split, statement_at, tokenize};
+pub use text::*;
 
 use crate::error::CoreError;
 

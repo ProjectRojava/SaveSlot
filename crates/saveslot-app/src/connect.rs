@@ -14,7 +14,7 @@ pub fn tls_label(t: TlsState) -> &'static str {
     }
 }
 
-/// `✓ CockroachDB v26.4.0 · TLS verified · 120 ms`; a local file has no TLS part.
+/// `CockroachDB v26.4.0 · TLS verified · 120 ms`; a local file has no TLS part.
 pub fn success_summary(info: &ServerInfo, elapsed: Duration) -> String {
     let tls = if info.capabilities.contains(Capabilities::NETWORK) {
         format!(" · {}", tls_label(info.tls))
@@ -22,7 +22,7 @@ pub fn success_summary(info: &ServerInfo, elapsed: Duration) -> String {
         String::new()
     };
     format!(
-        "✓ {} {}{tls} · {} ms",
+        "{} {}{tls} · {} ms",
         info.engine.display_name(),
         info.server_version,
         elapsed.as_millis()
@@ -89,14 +89,14 @@ mod tests {
                 &info(EngineKind::Cockroach, TlsState::Verified),
                 Duration::from_millis(120)
             ),
-            "✓ CockroachDB v26.4.0 · TLS verified · 120 ms"
+            "CockroachDB v26.4.0 · TLS verified · 120 ms"
         );
         assert_eq!(
             success_summary(
                 &info(EngineKind::Sqlite, TlsState::Off),
                 Duration::from_millis(3)
             ),
-            "✓ SQLite v26.4.0 · 3 ms"
+            "SQLite v26.4.0 · 3 ms"
         );
     }
 

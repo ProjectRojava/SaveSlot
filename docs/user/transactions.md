@@ -1,6 +1,6 @@
 # Transactions
 
-Each console (query tab) has a **transaction mode**, shown in the toolbar as `Tx: …`. Click it to change.
+Each console (query tab) has a **transaction mode**, shown on the toolbar's transaction button (⇄ *Auto-commit*, *Manual* or *Smart*). Click it to pick another mode from its menu.
 
 | Mode | What SaveSlot does |
 |---|---|
@@ -14,11 +14,11 @@ SaveSlot decides from the statement text, and errs on the side of "this writes":
 
 ## While a transaction is open
 
-- The badge shows how long it has been open and how many statements it holds: `Tx open 12s · 3 statements`. If a statement fails the badge says the transaction must be rolled back.
-- **Commit** (Ctrl+Alt+Enter) and **Rollback** end it. Closing the tab, disconnecting or quitting asks what to do with it.
-- **Savepoint** marks a point you can return to; one `↩ sp_1` button per savepoint rolls back to it (later savepoints are dropped, the one you rolled back to stays). Savepoints you type yourself appear too.
+- The badge shows how long it has been open and how many statements it holds: `Transaction open 12s · 3 statements`. If a statement fails the badge says the transaction must be rolled back.
+- **Commit** (Ctrl+Alt+Enter) and **Roll back** appear in the toolbar only while a transaction is open, and end it. Closing the tab, disconnecting or quitting asks what to do with it.
+- The bookmark-plus button creates a savepoint, a point you can return to. The bookmark button next to it lists the savepoints; picking one rolls back to it (later savepoints are dropped, the one you rolled back to stays). Savepoints you type yourself appear too.
 - After 5 minutes idle (Settings → Connections) SaveSlot warns once that the transaction is still holding locks.
 
 ## Isolation level
 
-The second toolbar button picks the level used the next time SaveSlot starts a transaction: the server default, `READ COMMITTED`, `REPEATABLE READ` (PostgreSQL only) or `SERIALIZABLE`. It cannot be changed while a transaction is open. CockroachDB offers `READ COMMITTED` only if the cluster has enabled it.
+The lower half of the transaction button's menu picks the level used the next time SaveSlot starts a transaction: the server default, `READ COMMITTED`, `REPEATABLE READ` (PostgreSQL only) or `SERIALIZABLE`. It cannot be changed while a transaction is open. CockroachDB offers `READ COMMITTED` only if the cluster has enabled it.

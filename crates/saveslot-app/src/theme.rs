@@ -1,5 +1,5 @@
 //! Theming: the theme catalogue (built-in pastel themes plus the user's theme files), light/dark
-//! selection, the app-wide square-corner rule, and environment-tag colours (none/dev/staging/prod).
+//! selection, the app-wide control-radius rule, and environment-tag colours (none/dev/staging/prod).
 //!
 //! Themes are gpui-component theme sets (JSON). SaveSlot keeps its own catalogue instead of the
 //! component library's `ThemeRegistry`, whose directory reload drops themes loaded from code (ADR-014).
@@ -13,6 +13,7 @@ use saveslot_core::EnvTag;
 use saveslot_store::{DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, DEFAULT_PASTEL_HUE};
 
 mod palette;
+pub use palette::CONTROL_RADIUS;
 
 /// Every theme the user can pick, and the theme files that could not be used.
 pub struct ThemeCatalog {
@@ -171,13 +172,17 @@ pub fn initial_dark(choice: saveslot_store::ThemeChoice, remembered: Option<bool
     }
 }
 
+/// Interface font size at 100 %: a desktop tool's density (ADR-032); the rem every component and
+/// the `ui::text` scale are sized in.
+pub const BASE_FONT_PX: f32 = 14.0;
+
 /// Scale the interface (`percent` of the default size) through the theme's base font size, which
 /// the window root turns into the rem size every frame. Components sized in rems follow; the few
 /// fixed-pixel labels do not.
 pub fn apply_ui_scale(cx: &mut App, percent: u32) {
     let k = percent.clamp(100, 200) as f32 / 100.0;
     let t = Theme::global_mut(cx);
-    t.font_size = gpui_kit::px(16.0 * k);
+    t.font_size = gpui_kit::px(BASE_FONT_PX * k);
     t.mono_font_size = gpui_kit::px(13.0 * k);
     cx.refresh_windows();
 }
@@ -245,10 +250,12 @@ pub fn set_dark(dark: bool, cx: &mut App) {
         None,
         cx,
     );
-    // No round corners anywhere, whatever a theme file says; `radius_full` follows `radius`.
+    // One corner radius for every control, whatever a theme file says (ADR-032): small rounding on
+    // buttons, inputs and popovers; `radius_full` follows `radius`. The window stays square.
+    let r = px(f32::from(CONTROL_RADIUS));
     Theme::update(cx, |t| {
-        t.radius = px(0.);
-        t.radius_lg = px(0.);
+        t.radius = r;
+        t.radius_lg = r;
         t.window_radius = px(0.);
     });
     // Loading a theme resets the base font size: put the user's scale back.
@@ -335,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn the_built_in_themes_are_pastel_square_and_cover_both_modes() {
+    fn the_built_in_themes_are_pastel_with_the_control_radius_and_cover_both_modes() {
         let c = catalog(Vec::new());
         assert!(c.problems.is_empty(), "{:?}", c.problems);
         for (name, dark) in [(DEFAULT_LIGHT_THEME, false), (DEFAULT_DARK_THEME, true)] {
@@ -344,7 +351,11 @@ mod tests {
             assert_eq!(t.mode.is_dark(), dark);
             assert_eq!(
                 (t.radius, t.radius_lg, t.window_radius),
-                (Some(0), Some(0), Some(0))
+                (
+                    Some(CONTROL_RADIUS.into()),
+                    Some(CONTROL_RADIUS.into()),
+                    Some(0)
+                )
             );
             // Each built-in brings its own syntax colours, so switching modes never keeps the
             // other mode's highlighting.

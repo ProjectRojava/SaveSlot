@@ -2,7 +2,6 @@
 //! sizes and the row estimate, read from the server when the tab is shown.
 
 use gpui_kit::component::label::Label;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::v_flex;
 use gpui_kit::{
@@ -11,7 +10,9 @@ use gpui_kit::{
 use saveslot_core::{RelationRef, dialect_for, format_age, format_size, group_digits};
 use saveslot_model::RelationStats;
 
+use crate::i18n::t;
 use crate::profile_connections::ProfileConnections;
+use crate::ui;
 
 enum Stats {
     NotLoaded,
@@ -135,7 +136,7 @@ impl Render for InfoTab {
         }
         match &self.stats {
             Stats::Loading | Stats::NotLoaded => {
-                col = col.child(Spinner::new());
+                col = col.child(ui::loading_inline(t!("loading-sizes"), cx));
             }
             Stats::Failed(e) => {
                 col = col.child(

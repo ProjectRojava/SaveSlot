@@ -99,8 +99,13 @@ fn serve(
             Command::Params { sql, params, reply } => {
                 let _ = reply.send(engine.query_params(&sql, &params).map(Arc::new));
             }
-            Command::Exec { sql, opts, reply } => {
-                let res = engine.execute(&sql, opts);
+            Command::Exec {
+                sql,
+                binds,
+                opts,
+                reply,
+            } => {
+                let res = engine.execute_bound(&sql, &binds.values, opts);
                 tx_status.store(res.tx.to_u8(), Ordering::SeqCst);
                 let _ = reply.send(res);
             }

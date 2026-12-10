@@ -51,6 +51,7 @@ enum Command {
     /// Run one editor statement (bounded fetch, notices, transaction tracking).
     Exec {
         sql: String,
+        binds: saveslot_core::Binds,
         opts: saveslot_core::ExecOptions,
         reply: oneshot::Sender<saveslot_core::ExecResult>,
     },
@@ -378,7 +379,12 @@ impl SessionHandle {
                 };
                 let Some(cmd) = next else { break };
                 match cmd {
-                    Command::Exec { sql, opts, reply } => {
+                    Command::Exec {
+                        sql,
+                        binds,
+                        opts,
+                        reply,
+                    } => {
                         let _ = state_tx.send(SessionState::Busy);
                         let mut fut = std::pin::pin!(exec_statement(
                             &client,
@@ -386,6 +392,7 @@ impl SessionHandle {
                             &notices,
                             &mut tx_state,
                             &sql,
+                            &binds,
                             opts
                         ));
                         let mut timed_out = false;
@@ -730,10 +737,23 @@ impl SessionHandle {
         sql: &str,
         opts: saveslot_core::ExecOptions,
     ) -> Result<saveslot_core::ExecResult, CoreError> {
+        self.execute_bound(sql, saveslot_core::Binds::default(), opts)
+            .await
+    }
+
+    /// Like [`execute`](Self::execute) for a statement with `$1…` placeholders bound to `binds`
+    /// (ADR-029): the values never become part of the statement text.
+    pub async fn execute_bound(
+        &self,
+        sql: &str,
+        binds: saveslot_core::Binds,
+        opts: saveslot_core::ExecOptions,
+    ) -> Result<saveslot_core::ExecResult, CoreError> {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(Command::Exec {
                 sql: sql.to_owned(),
+                binds,
                 opts,
                 reply,
             })

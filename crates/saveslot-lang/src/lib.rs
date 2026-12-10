@@ -1,0 +1,97 @@
+//! SQL semantic analysis (Phase 11e): scopes, name resolution against the object model, basic
+//! types and statement classification, over the syntax tree of `saveslot-sql`.
+//!
+//! Everything here is a pure function of the text, the dialect, a [`ModelSnapshot`] and a
+//! [`FileContext`]; there is no I/O and no UI. Anything the model has not loaded resolves to
+//! [`Resolved::Unknown`], never to an error: only [`Resolved::NotFound`] means a name is missing.
+
+mod analysis;
+#[cfg(any(test, feature = "testing"))]
+pub mod bench_inputs;
+mod classify;
+mod completion;
+mod cursor;
+mod data;
+mod editing;
+#[cfg(any(test, feature = "testing"))]
+pub mod fixtures;
+mod format;
+mod guard;
+mod insight;
+#[cfg(any(test, feature = "testing"))]
+pub mod invariants;
+mod names;
+mod params;
+mod routines;
+mod scope;
+mod snapshot;
+mod ty;
+mod walk;
+
+pub use analysis::{Analysis, FileContext, StatementAnalysis, VisibleSource};
+pub use classify::{RelationName, StatementClass, classify};
+pub use completion::{
+    CompletionItem, CompletionKind, CompletionOptions, Signature, SignatureHelp, ValueHint,
+    completions, completions_with, signature_help, value_hints,
+};
+pub use editing::{
+    CaseMode, OutlineItem, OutlineKind, convert_case, duplicate_lines, extend_selection,
+    fold_ranges, inner_query_at, join_lines, move_statement, outline, toggle_block_comment,
+    toggle_line_comment,
+};
+pub use format::{
+    Case, CommaPosition, FormatStyle, OperatorPosition, StyleError, TextEdit, Wrap, format_range,
+    format_text,
+};
+pub use guard::{Guarded, ddl_schemas, guard_statement};
+pub use insight::{
+    Declaration, Diagnostic, Hover, MODIFIER_AMBIGUOUS, MODIFIER_DEFINITION, MODIFIER_LEGEND,
+    Navigation, SemanticKind, SemanticToken, Severity, TOKEN_LEGEND, declaration, diagnostics,
+    hover, semantic_tokens,
+};
+pub use names::Name;
+pub use params::{
+    BoundStatement, Param, ParamError, ParamKind, ParamPatterns, bind, find_params, infer_types,
+    is_secret_name, mask_params, param_ranges,
+};
+pub use saveslot_sql::Dialect as SqlDialect;
+pub use scope::{ColumnOwner, CteDef, RefKind, Reference, Resolved, Scope, Source, SourceKind};
+pub use snapshot::{ColumnInfo, ModelSnapshot};
+pub use ty::Ty;
+
+/// The SQL dialect a connection of `engine` speaks.
+pub fn sql_dialect(engine: saveslot_core::EngineKind) -> SqlDialect {
+    use saveslot_core::EngineKind;
+    match engine {
+        EngineKind::Cockroach => SqlDialect::CockroachDb,
+        EngineKind::Sqlite => SqlDialect::Sqlite,
+        _ => SqlDialect::Postgres,
+    }
+}
+
+#[cfg(test)]
+mod completion_tests;
+#[cfg(test)]
+mod corpus_tests;
+#[cfg(test)]
+mod editing_tests;
+#[cfg(test)]
+mod format_tests;
+#[cfg(test)]
+mod insight_tests;
+#[cfg(test)]
+mod params_tests;
+#[cfg(all(test, not(debug_assertions)))]
+mod perf_gates;
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod send_check {
+    fn is_send_sync<T: Send + Sync>() {}
+    #[test]
+    fn analysis_can_be_built_off_the_main_thread_and_shared() {
+        is_send_sync::<crate::Analysis>();
+        is_send_sync::<crate::ModelSnapshot>();
+    }
+}

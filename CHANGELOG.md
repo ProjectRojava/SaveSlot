@@ -4,6 +4,44 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-10
+
+Phase 11 ("SQL language engine I"): a SQL editor that understands your queries, safety checks before risky statements, and a refreshed look.
+
+### Added
+- **Smarter SQL editor:** completion for keywords, tables, columns, functions and whole joins (Ctrl/Cmd+Space or as you type); underlines for syntax errors and unknown or ambiguous names; colours by meaning; hover info; parameter hints; Go to declaration (Ctrl/Cmd+B); **Problems** and **Structure** tabs; folding; and new editing commands such as extend selection, duplicate line and **Run inner query**. Works with PostgreSQL, CockroachDB and SQLite syntax, even in half-typed statements. See `docs/user/sql-editor.md`.
+- **Formatter:** Alt+L tidies the selection or the whole script, keeping every comment in place. The style is configurable in `code-style.toml`. See `docs/user/formatting.md`.
+- **Guard rails:** on production connections SaveSlot asks before risky statements such as `UPDATE`/`DELETE` without a `WHERE`, `TRUNCATE` or `DROP`. Rules per environment are set in `settings.toml`. **Run in transaction and roll back** (Ctrl+Alt+Shift+Enter) previews what a script would do without changing any data. See `docs/user/guard-rails.md`.
+- **Query parameters:** `:name`, `?`, `$1` and `${name}` in a script ask for values when you run it. Values are sent safely as parameters, never pasted into the SQL, and recent values are remembered (except for names like `password`). See `docs/user/query-parameters.md`.
+- **Better results:** result tabs can be pinned, renamed and closed in bulk. The new **Output** tab (formerly Messages) lists every statement you ran with its timing and outcome; click one to jump to it. PostgreSQL and CockroachDB consoles have a schema selector.
+- **Copy connection string:** copies a `postgresql://` URL with the password left out, safe to share.
+
+### Changed
+- **Refreshed interface:** a single compact title bar, icon toolbars with shortcut tooltips, tidier query options, tabs with counts, helpful empty screens, and a new pixel-art app icon and logo. See `docs/user/interface.md`.
+- **New connection dialog:** adding or editing a connection opens a tabbed dialog. Paste a `postgresql://` URL to fill in every field at once, and you'll be asked before unsaved changes are discarded. See `docs/user/connections.md`.
+- **Connection details at a glance:** selecting a connection shows its address, sign-in, security, the server it reached last time and when, with Connect, Edit, Duplicate and Delete buttons.
+- **No duplicate connections:** SaveSlot won't save two connections to the same place, and **Duplicate** now opens a prefilled form for you to adjust. Existing connections are untouched.
+- Deleting a connection now says exactly what is removed, and that the database itself is not touched.
+- The cell editor stays in place inside the cell; Shift+Enter opens the full editor.
+- Empty tables and filters with no matches now explain why and offer **Add a row** or **Clear filter**.
+- Read-only connections block writes before they reach the server, with a clear message.
+- Ctrl/Cmd+Enter on a blank line between two statements now runs the one above.
+- New consoles are named `console 1`, `console 2`, …, and closing one that still holds a script asks first.
+- After a schema change, only the affected schemas are refreshed in the explorer.
+
+### Removed
+- The leftover *Async demo* button on the connection screen.
+
+### Fixed
+- Tables on some CockroachDB clusters (such as CockroachDB Cloud) were wrongly shown as read-only.
+- CockroachDB's `:::` type annotations (e.g. `1:::INT`) are no longer reported as syntax errors.
+- Confirming a NULL cell without typing no longer turns it into an empty string.
+- Clicking away from an open cell editor no longer loses what you typed.
+- A table that couldn't be described no longer says "still loading" forever; it shows the error and a **Retry** button.
+- Pressing Enter after pasting a connection URL no longer also connects the selected profile.
+- The empty-table icon no longer overlaps the column headers.
+- Running the statement at the cursor no longer crashes when the cursor sits next to an emoji or other multi-byte character.
+
 ## [0.3.0] - 2026-12-07
 
 Phase 10 ("Model"): an object model, a new explorer, SQLite and search.
@@ -67,6 +105,7 @@ First public beta. SaveSlot is a native desktop client for PostgreSQL and Cockro
 - Screen reader support has **not** been verified on any platform.
 - Several design §14 performance targets have not been measured yet (see `docs/perf/beta-baseline.md`).
 
+[0.4.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.4.0
 [0.3.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.3.0
 [0.2.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.2.0
 [0.1.0-beta.1]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.1.0-beta.1

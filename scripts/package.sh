@@ -35,7 +35,9 @@ OUT="dist/$NAME"
 rm -rf "$OUT"; mkdir -p "$OUT" dist
 cp "$BIN" "$OUT/"
 cp LICENSE README.md CHANGELOG.md THIRD-PARTY-NOTICES.md "$OUT/"
-mkdir -p "$OUT/icons"; cp packaging/icons/saveslot*.png packaging/icons/saveslot.svg "$OUT/icons/"
+mkdir -p "$OUT/icons"; cp packaging/icons/saveslot*.png "$OUT/icons/"
+# The icon theme looks it up by the desktop file's `Icon=saveslot`, whatever the source is called.
+cp packaging/icons/saveslot-pixel-icon.svg "$OUT/icons/saveslot.svg"
 [ "$OS" = windows ] && cp packaging/icons/saveslot.ico "$OUT/icons/"
 [ "$OS" = linux ] && cp packaging/linux/saveslot.desktop "$OUT/"
 

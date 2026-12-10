@@ -29,6 +29,18 @@ pub enum EnvTag {
     Custom([u8; 3]),
 }
 
+/// Whether `host` names this machine: `localhost` (and `*.localhost`, RFC 6761) or a loopback
+/// address, with or without IPv6 brackets. Name-based only; nothing is resolved.
+pub fn is_local_host(host: &str) -> bool {
+    let host = host.trim().trim_matches(['[', ']']).trim_end_matches('.');
+    let lower = host.to_ascii_lowercase();
+    lower == "localhost"
+        || lower.ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AuthMethod {
@@ -448,6 +460,27 @@ impl ConnectionProfile {
         )
     }
 
+    /// Whether `self` and `other` open the same thing: the same file for SQLite, otherwise the same
+    /// user on the same database, host and port, reached the same way. Name, folder, colour and
+    /// session options do not count: they change how a connection looks or behaves, not what it
+    /// reaches, so two entries differing only in those are duplicates.
+    pub fn same_target(&self, other: &Self) -> bool {
+        if self.engine.is_networked() != other.engine.is_networked() {
+            return false;
+        }
+        if !self.engine.is_networked() {
+            return match (&self.sqlite, &other.sqlite) {
+                (Some(a), Some(b)) => a.path == b.path,
+                _ => false,
+            };
+        }
+        self.host.trim().eq_ignore_ascii_case(other.host.trim())
+            && self.port == other.port
+            && self.database == other.database
+            && self.user == other.user
+            && self.transport == other.transport
+    }
+
     pub fn is_local(&self) -> bool {
         matches!(self.host.as_str(), "localhost" | "127.0.0.1" | "::1")
     }
@@ -613,6 +646,17 @@ impl ConnectionProfile {
 
     /// Format as a URL. Never includes a password.
     pub fn to_url(&self) -> String {
+        self.format_url(false)
+    }
+
+    /// Like [`Self::to_url`], but a password-authenticated profile gets a visible
+    /// `<password>` placeholder, so the string can be shared or pasted into a tool and the
+    /// reader sees where the secret goes. The real password is never read.
+    pub fn to_url_with_password_placeholder(&self) -> String {
+        self.format_url(self.auth == AuthMethod::Password)
+    }
+
+    fn format_url(&self, password_placeholder: bool) -> String {
         const KEEP: &AsciiSet = &NON_ALPHANUMERIC
             .remove(b'-')
             .remove(b'_')
@@ -642,8 +686,13 @@ impl ConnectionProfile {
             .iter()
             .map(|(k, v)| format!("{}={}", enc(k), enc(v)))
             .collect();
+        let password = if password_placeholder {
+            ":<password>"
+        } else {
+            ""
+        };
         format!(
-            "postgresql://{}@{}:{}/{}?{}",
+            "postgresql://{}{password}@{}:{}/{}?{}",
             enc(&self.user),
             host,
             self.port,
@@ -656,6 +705,85 @@ impl ConnectionProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profiles_are_the_same_target_when_they_reach_the_same_database_as_the_same_user() {
+        let base = ConnectionProfile::new("a");
+        let mut other = ConnectionProfile::new("b");
+        other.color = EnvTag::Prod;
+        other.read_only = true;
+        other.folder = Some("Prod".into());
+        other.host = " LocalHost ".into();
+        assert!(
+            base.same_target(&other),
+            "name, colour, folder and host case do not count"
+        );
+        for change in [
+            |p: &mut ConnectionProfile| p.port = 26258,
+            |p: &mut ConnectionProfile| p.database = "other".into(),
+            |p: &mut ConnectionProfile| p.user = "other".into(),
+            |p: &mut ConnectionProfile| p.host = "db.internal".into(),
+            |p: &mut ConnectionProfile| {
+                p.transport = Transport::Socks5 {
+                    host: "proxy".into(),
+                    port: 1080,
+                    user: None,
+                }
+            },
+        ] {
+            let mut p = base.clone();
+            change(&mut p);
+            assert!(!base.same_target(&p));
+        }
+    }
+
+    #[test]
+    fn sqlite_profiles_are_the_same_target_when_they_open_the_same_file() {
+        let a = ConnectionProfile::sqlite("a", SqliteSettings::new("/data/app.db"));
+        let b = ConnectionProfile::sqlite("b", SqliteSettings::new("/data/app.db"));
+        let c = ConnectionProfile::sqlite("c", SqliteSettings::new("/data/other.db"));
+        assert!(a.same_target(&b));
+        assert!(!a.same_target(&c));
+        assert!(!a.same_target(&ConnectionProfile::new("server")));
+    }
+
+    #[test]
+    fn only_names_and_addresses_of_this_machine_are_local() {
+        for h in [
+            "localhost",
+            "LOCALHOST",
+            "localhost.",
+            "app.localhost",
+            "127.0.0.1",
+            "127.1.2.3",
+            "::1",
+            "[::1]",
+        ] {
+            assert!(is_local_host(h), "{h}");
+        }
+        for h in [
+            "",
+            "db.example.com",
+            "localhost.example.com",
+            "mylocalhost",
+            "10.0.0.5",
+            "0.0.0.0",
+            "::",
+        ] {
+            assert!(!is_local_host(h), "{h}");
+        }
+    }
+
+    #[test]
+    fn placeholder_url_marks_the_password_and_never_leaks_it() {
+        let (mut p, _) =
+            ConnectionProfile::from_url("postgres://me:s3cret@db.example.com/app").unwrap();
+        let url = p.to_url_with_password_placeholder();
+        assert!(url.starts_with("postgresql://me:<password>@db.example.com:5432/app?"));
+        assert!(!url.contains("s3cret"));
+        p.auth = AuthMethod::Cert;
+        assert!(!p.to_url_with_password_placeholder().contains("<password>"));
+    }
 
     #[test]
     fn parses_crdb_cloud_style_url() {

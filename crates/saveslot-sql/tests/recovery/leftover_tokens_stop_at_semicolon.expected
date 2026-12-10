@@ -1,0 +1,30 @@
+ROOT@0..29
+  SELECT_STMT@0..19
+    SELECT_CORE@0..10
+      WORD "select"
+      WHITESPACE " "
+      SELECT_CLAUSE@7..10
+        SELECT_ITEM@7..10
+          COLUMN_REF@7..8
+            WORD "a"
+          WHITESPACE " "
+          ALIAS@9..10
+            WORD "b"
+    WHITESPACE " "
+    ERROR@11..19
+      WORD "c"
+      WHITESPACE " "
+      WORD "from"
+      WHITESPACE " "
+      WORD "t"
+  SEMICOLON ";"
+  WHITESPACE " "
+  SELECT_STMT@21..29
+    SELECT_CORE@21..29
+      WORD "select"
+      WHITESPACE " "
+      SELECT_CLAUSE@28..29
+        SELECT_ITEM@28..29
+          LITERAL@28..29
+            NUMBER "2"
+error 11..12: unexpected `c`; expected the end of the statement
