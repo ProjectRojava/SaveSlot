@@ -40,6 +40,7 @@ Phase 11 ("SQL language engine I"): a SQL editor that understands your queries, 
 - A table that couldn't be described no longer says "still loading" forever; it shows the error and a **Retry** button.
 - Pressing Enter after pasting a connection URL no longer also connects the selected profile.
 - The empty-table icon no longer overlaps the column headers.
+- Running the statement at the cursor no longer crashes when the cursor sits next to an emoji or other multi-byte character.
 
 ## [0.3.0] - 2026-12-07
 

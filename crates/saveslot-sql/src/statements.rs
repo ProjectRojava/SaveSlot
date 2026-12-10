@@ -93,7 +93,9 @@ fn spans(root: &SyntaxNode, text_len: usize) -> Vec<StatementSpan> {
 /// one, between statements, it picks the statement before; before the first statement, the first.
 pub fn statement_at(sql: &str, cursor: usize) -> Option<StatementSpan> {
     let spans = split(sql);
-    let cursor = cursor.min(sql.len());
+    // A cursor inside a multi-byte character would panic the slicing below; snap it back to the
+    // start of that character.
+    let cursor = sql.floor_char_boundary(cursor);
     for s in &spans {
         // A terminated statement also owns blanks after its `;` on the same line.
         let owned_end = if s.region_end > s.byte_range.end {
@@ -254,6 +256,15 @@ mod tests {
         assert_eq!(at("\n|\nselect 1;\nselect 2;", ""), "select 1");
         assert_eq!(at("select 1;\nselect 2;\n\n|", ""), "select 2");
         assert_eq!(at("select 1;\nselect 2;\n-- t|ail", ""), "select 2");
+    }
+
+    #[test]
+    fn a_cursor_inside_a_multi_byte_character_does_not_panic() {
+        // Found by the property test on CI: offset 24 falls inside the first emoji.
+        let sql = "'E';----😀 😀 é --😀\n'";
+        for cursor in 0..=sql.len() {
+            assert!(statement_at(sql, cursor).is_some());
+        }
     }
 
     #[test]
