@@ -267,6 +267,12 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
     b("enter", "EditCell", Some(CTX_DATA_GRID), "Edit the cell"),
     b("f2", "EditCell", Some(CTX_DATA_GRID), "Edit the cell"),
     b(
+        "shift-enter",
+        "OpenCellEditor",
+        Some(CTX_DATA_GRID),
+        "Edit the cell in the value editor",
+    ),
+    b(
         m!("shift-n"),
         "SetNull",
         Some(CTX_DATA_GRID),
@@ -500,10 +506,6 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("RevertRow", "cell context menu"),
     ("DiscardChanges", "toolbar button"),
     ("CommitCellEdit", "Enter inside the cell editor"),
-    (
-        "OpenCellEditor",
-        "Shift+Enter or the expand button inside the cell editor",
-    ),
     ("CopyAsCsv", "grid context menu"),
     ("CopyAsJson", "grid context menu"),
     ("CopyAsSqlIn", "grid context menu"),

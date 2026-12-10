@@ -95,6 +95,11 @@ pub struct DataTab {
     describe_task: Option<Task<()>>,
     /// Subscription to the in-cell editor while a cell is being edited.
     edit_sub: Option<Subscription>,
+    /// Labels of the enum types among the columns, by type oid (the value editor's dropdown).
+    enum_labels: std::collections::BTreeMap<u32, Vec<String>>,
+    /// The value editor last opened, for tests to drive.
+    #[cfg(test)]
+    value_editor: Option<Entity<crate::value_editor::ValueEditor>>,
     review_sub: Option<Subscription>,
     notified_read_only: bool,
     applying: bool,
@@ -166,6 +171,9 @@ impl DataTab {
             init_task: None,
             describe_task: None,
             edit_sub: None,
+            enum_labels: Default::default(),
+            #[cfg(test)]
+            value_editor: None,
             review_sub: None,
             notified_read_only: false,
             applying: false,
@@ -197,6 +205,24 @@ impl DataTab {
                 }
             };
             let cols = session.table_columns(&object.schema, &object.name).await;
+            // Enum labels for the value editor (ADR-041), read once per tab. User-defined types
+            // have oids from 16384 up (PostgreSQL's FirstNormalObjectId; CockroachDB's are higher
+            // still), so built-in types cost no query; SQLite reports no oids.
+            let mut enum_labels = std::collections::BTreeMap::new();
+            if let Ok(cols) = &cols {
+                let oids: std::collections::BTreeSet<u32> = cols
+                    .iter()
+                    .map(|c| c.type_oid)
+                    .filter(|o| *o >= 16384)
+                    .collect();
+                for oid in oids {
+                    if let Ok(labels) = session.enum_labels(oid).await
+                        && !labels.is_empty()
+                    {
+                        enum_labels.insert(oid, labels);
+                    }
+                }
+            }
             // The full description decides editability; the grid still works without it (read-only).
             let described = std::time::Instant::now();
             let desc = session
@@ -215,7 +241,10 @@ impl DataTab {
                         Phase::Failed("The table has no columns (or it no longer exists).".into());
                     cx.notify();
                 }
-                Ok(cols) => t.finish_init(session, cols, estimate, desc, window, cx),
+                Ok(cols) => {
+                    t.enum_labels = enum_labels;
+                    t.finish_init(session, cols, estimate, desc, window, cx)
+                }
                 Err(e) => {
                     t.phase = Phase::Failed(crate::grid::error_text(&e).into());
                     cx.notify();

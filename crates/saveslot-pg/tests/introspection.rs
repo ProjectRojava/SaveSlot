@@ -27,7 +27,10 @@ fn all_queries_execute(url: Option<String>) {
         .unwrap()
         .to_owned();
     for id in QueryId::ALL {
-        let by_name = !format!("{id:?}").starts_with("Model") || id == QueryId::ModelRelationStats;
+        // `EnumLabels` takes an oid too; the schema's oid is no enum, so it returns no rows.
+        let by_name = (!format!("{id:?}").starts_with("Model")
+            || id == QueryId::ModelRelationStats)
+            && id != QueryId::EnumLabels;
         let params: Vec<String> = if by_name {
             ["public", "types_demo"]
                 .iter()

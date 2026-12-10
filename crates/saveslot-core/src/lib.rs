@@ -32,6 +32,7 @@ pub mod tasks;
 pub mod tx_mode;
 pub mod url_parts;
 pub mod value;
+pub mod value_edit;
 pub mod views;
 pub mod visibility;
 

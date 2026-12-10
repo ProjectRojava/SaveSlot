@@ -9,6 +9,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::table::TableState;
 use gpui_kit::component::{Sizable as _, v_flex};
 use gpui_kit::{AppContext as _, Context, ParentElement as _, Styled as _, Window, px};
+use saveslot_core::value_edit::{EditorKind, editor_kind};
 use saveslot_core::{
     ApplyError, ApplyOptions, ApplyOutcome, CellInput, EditPlan, PlanOptions, TypeClass, plan,
 };
@@ -16,10 +17,11 @@ use saveslot_store::HistoryEntry;
 
 use super::DataTab;
 use crate::grid::PagedTableDelegate;
-use crate::inspector::Inspector;
+use crate::i18n::t;
 use crate::notify::{Notice, Severity, notify};
 use crate::review::{ReviewDialog, ReviewEvent};
 use crate::state::AppState;
+use crate::value_editor::{SaveFn, ValueEditor};
 
 /// Run after the user has dealt with pending changes.
 pub type Proceed = Rc<dyn Fn(&mut DataTab, &mut Window, &mut Context<DataTab>)>;
@@ -75,8 +77,9 @@ impl DataTab {
 
     // ---- cell edits ---------------------------------------------------------------------------------
 
-    /// `Enter` / `F2` / double click: edit in place, or in the inspector for long, multi-line and JSON
-    /// values. Read-only grids inspect instead (and explain why once).
+    /// `Enter` / `F2` / double click: edit in place, or in the value editor for JSON, XML, binary
+    /// and enum columns and for long or multi-line values. Read-only grids inspect instead (and
+    /// explain why once).
     pub fn edit_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(table), Some((row, col))) = (self.table().cloned(), self.cursor_cell(cx)) else {
             return;
@@ -96,60 +99,98 @@ impl DataTab {
             }
             return self.inspect(window, cx);
         }
-        let (needs_inspector, class, name, ty) = {
+        let (needs_inspector, class) = {
+            let d = table.read(cx).delegate();
+            (d.needs_inspector(row, col), d.column_class(col))
+        };
+        if class == TypeClass::Bool {
+            return self.toggle_bool(window, cx);
+        }
+        let value = table.read(cx).delegate().raw_value(row, col).flatten();
+        let kind = self.editor_kind_at(col, value.as_deref(), cx);
+        // Dates and one-dimensional arrays stay in the cell on Enter, where most edits are small;
+        // Shift+Enter opens their calendar or list.
+        let in_dialog = needs_inspector
+            || matches!(
+                kind,
+                EditorKind::Json | EditorKind::Xml | EditorKind::Binary | EditorKind::Enum(_)
+            );
+        if in_dialog {
+            self.open_full_editor(row, col, kind, value, window, cx);
+            return;
+        }
+        self.begin_inline(row, col, None, window, cx);
+    }
+
+    /// The value editor for column `col` holding `value` (ADR-041).
+    fn editor_kind_at(&self, col: usize, value: Option<&str>, cx: &gpui_kit::App) -> EditorKind {
+        let Some(table) = self.table() else {
+            return EditorKind::Text;
+        };
+        let d = table.read(cx).delegate();
+        let (ty, labels) = d.column_meta(col).map_or((String::new(), &[][..]), |m| {
+            (
+                m.type_name.clone(),
+                self.enum_labels
+                    .get(&m.type_oid)
+                    .map_or(&[][..], Vec::as_slice),
+            )
+        });
+        editor_kind(
+            d.column_class(col),
+            d.column_category(col),
+            &ty,
+            labels,
+            value,
+        )
+    }
+
+    /// Edit a cell in the value editor dialog, starting from `value`; Save puts the result in the
+    /// pending changes.
+    fn open_full_editor(
+        &mut self,
+        row: usize,
+        col: usize,
+        kind: EditorKind,
+        value: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(table) = self.table().cloned() else {
+            return;
+        };
+        let (name, ty) = {
             let d = table.read(cx).delegate();
             (
-                d.needs_inspector(row, col),
-                d.column_class(col),
                 d.column_name(col).unwrap_or("").to_owned(),
                 d.column_meta(col)
                     .map(|m| m.type_name.clone())
                     .unwrap_or_default(),
             )
         };
-        if class == TypeClass::Bool {
-            return self.toggle_bool(window, cx);
-        }
-        if needs_inspector {
-            let value = table.read(cx).delegate().raw_value(row, col).flatten();
-            self.open_full_editor(row, col, name, ty, class, value, window, cx);
-            return;
-        }
-        self.begin_inline(row, col, None, window, cx);
-    }
-
-    /// Edit a cell in the inspector dialog (long, multi-line and JSON values), starting from `value`.
-    #[allow(clippy::too_many_arguments)]
-    fn open_full_editor(
-        &mut self,
-        row: usize,
-        col: usize,
-        name: String,
-        ty: String,
-        class: TypeClass,
-        value: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         let me = cx.entity();
-        #[allow(clippy::type_complexity)]
-        let on_save: Rc<dyn Fn(String, &mut Window, &mut gpui_kit::App)> =
-            Rc::new(move |text, _w, cx| {
-                me.update(cx, |t, cx| {
-                    t.set_cell_value(row, col, CellInput::Value(text), cx)
-                });
-            });
-        let insp = cx
-            .new(|cx| Inspector::new_editable(name.clone(), ty, class, value, on_save, window, cx));
+        let on_save: SaveFn = Rc::new(move |input, _w, cx| {
+            me.update(cx, |t, cx| t.set_cell_value(row, col, input, cx));
+        });
+        let title = t!("value-edit-title", column = name.clone());
+        let editor = cx.new(|cx| ValueEditor::new(name, ty, kind, value, on_save, window, cx));
+        #[cfg(test)]
+        {
+            self.value_editor = Some(editor.clone());
+        }
         window.open_dialog(cx, move |d, _, _| {
-            d.title(format!("Edit {name}"))
-                .width(px(760.))
-                .child(insp.clone())
+            d.title(title.clone()).width(px(760.)).child(editor.clone())
         });
     }
 
-    /// Shift+Enter or the expand button in the cell editor: carry on in the full editor with what
-    /// was typed so far. Nothing is stored until the full editor saves.
+    #[cfg(test)]
+    pub fn value_editor_for_test(&self) -> Option<gpui_kit::Entity<ValueEditor>> {
+        self.value_editor.clone()
+    }
+
+    /// Shift+Enter or the expand button in the cell editor: carry on in the value editor with what
+    /// was typed so far. Shift+Enter on a cell opens it on the cell's value. Nothing is stored
+    /// until the value editor saves.
     pub fn open_cell_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(table) = self.table().cloned() else {
             return;
@@ -160,20 +201,20 @@ impl DataTab {
             tcx.notify();
             r
         }) else {
+            let Some((row, col)) = self.cursor_cell(cx) else {
+                return;
+            };
+            if self.read_only_reason(cx).is_some() {
+                return self.inspect(window, cx);
+            }
+            let value = table.read(cx).delegate().raw_value(row, col).flatten();
+            let kind = self.editor_kind_at(col, value.as_deref(), cx);
+            self.open_full_editor(row, col, kind, value, window, cx);
             return;
         };
-        let (name, ty, class) = {
-            let d = table.read(cx).delegate();
-            (
-                d.column_name(col).unwrap_or("").to_owned(),
-                d.column_meta(col)
-                    .map(|m| m.type_name.clone())
-                    .unwrap_or_default(),
-                d.column_class(col),
-            )
-        };
         window.focus(&self.focus, cx);
-        self.open_full_editor(row, col, name, ty, class, Some(text), window, cx);
+        let kind = self.editor_kind_at(col, Some(&text), cx);
+        self.open_full_editor(row, col, kind, Some(text), window, cx);
     }
 
     /// Start editing a cell in place; `initial` replaces the value (typing on a selected cell).

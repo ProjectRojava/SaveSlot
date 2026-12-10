@@ -1431,3 +1431,35 @@ fn a_new_sqlite_file_connection_opens_the_workspace_and_lists_its_tables(cx: &mu
     });
     assert!(has_label(&rows(cx, &c), "main"));
 }
+
+#[gpui_kit::test]
+fn the_folder_field_offers_existing_folders(cx: &mut TestAppContext) {
+    setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    conns.update(cx, |m, cx| {
+        let mut p = ConnectionProfile::new("pg-eu");
+        p.folder = Some("Prod/EU".into());
+        m.save_profile(p, None, false, cx);
+        m.create_folder(None, "Archive", cx).unwrap();
+    });
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |c, cx| c.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    let suggestions = |cx: &mut TestAppContext, q: &'static str| {
+        cx.update_window(window, |_, w, cx| {
+            form.update(cx, |f, cx| f.folder_suggestions_for_test(q, w, cx))
+        })
+        .unwrap()
+    };
+    // Declared folders, folders named by profiles, and their parents.
+    assert_eq!(suggestions(cx, ""), ["Archive", "Prod", "Prod/EU"]);
+    assert_eq!(suggestions(cx, "eu"), ["Prod/EU"]);
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| f.pick_folder_for_test("pro", 1, w, cx))
+    })
+    .unwrap();
+    assert_eq!(form.read_with(cx, |f, cx| f.folder_for_test(cx)), "Prod/EU");
+}

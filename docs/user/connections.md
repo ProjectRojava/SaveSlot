@@ -28,7 +28,7 @@ A connection list never holds two entries for the same target: the same user on 
 
 ## Folders
 
-Group connections in folders. Type a path in the *Folder* field (`Prod/EU`; up to 8 levels), or right-click a connection → **Move to folder…**.
+Group connections in folders. Type a path in the *Folder* field (`Prod/EU`; up to 8 levels), or right-click a connection → **Move to folder…**. The *Folder* field lists the folders you already have: typing narrows the list, Down shows them all, and the arrow button at the end of the field opens the full list for the mouse. A path that does not exist yet creates the folder.
 **New folder** (toolbar) creates an empty folder; right-click a folder to rename it, delete it, or cycle its colour (none → Dev → Staging → Prod).
 A connection without a colour of its own takes its folder's colour, including the production confirmations that go with it.
 Deleting a folder moves its connections and sub-folders up one level; nothing is deleted. Click a folder to collapse it.

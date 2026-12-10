@@ -114,6 +114,17 @@ impl SessionHandle {
             .filter(|n| *n >= 0))
     }
 
+    /// The labels of the enum type `type_oid`, in declared order; empty for other types and on
+    /// SQLite, which has no enums. The value editor's dropdown (Phase 12g, ADR-041).
+    pub async fn enum_labels(&self, type_oid: u32) -> Result<Vec<String>, CoreError> {
+        if self.is_sqlite() {
+            return Ok(Vec::new());
+        }
+        let oid = type_oid.to_string();
+        let rs = self.run_query_id(QueryId::EnumLabels, &[&oid]).await?;
+        Ok(rs.rows.iter().filter_map(|r| cell(r, 0)).collect())
+    }
+
     /// Columns (including hidden ones) with types and primary-key positions.
     pub async fn table_columns(
         &self,

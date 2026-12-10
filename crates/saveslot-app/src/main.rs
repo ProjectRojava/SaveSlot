@@ -72,6 +72,9 @@ mod tx_ui_tests;
 mod ui;
 #[cfg(test)]
 mod ui_tests;
+mod value_editor;
+#[cfg(test)]
+mod value_editor_ui_tests;
 mod workspace;
 
 use std::sync::Arc;

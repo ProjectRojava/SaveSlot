@@ -333,3 +333,24 @@ view-record-next = Next row
 view-record-position = Row { $row } ({ $index } of { $count })
 view-transposed-cut = Showing the first { $count } rows as columns.
 view-text-copy = Copy as text
+connections-form-choose-folder = Choose an existing folder
+
+## Value editor (Phase 12g)
+value-edit-title = Edit { $column }
+value-was-null = was NULL
+value-format = Format
+value-validate = Validate
+value-valid = Looks valid. The server checks it again when you apply.
+value-json-invalid = This is not valid JSON.
+value-xml-invalid = Not well-formed XML at line { $line }, column { $column }: { $message }
+value-wrap = Wrap lines
+value-lines = { $lines } lines · { $chars } characters
+value-load-file = Load from file…
+value-save-file = Save to file…
+value-loaded = Loaded { $size }. Save to put it in the pending changes.
+value-saved-file = Saved the value to the file.
+value-file-error = Could not use the file: { $message }
+value-add-element = Add element
+value-set-null = Set NULL
+value-cancel = Cancel
+value-save = Save
