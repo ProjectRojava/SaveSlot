@@ -83,6 +83,8 @@ actions!(
         FilterInSelection,
         ClearValueFilters,
         QuickFilterColumn,
+        GoToReferencedRow,
+        ShowReferencingRows,
         InspectCell,
         ToggleHiddenColumns,
         CountExact,

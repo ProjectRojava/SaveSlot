@@ -26,6 +26,8 @@ use saveslot_pg::SessionHandle;
 use saveslot_store::FilterHistory;
 
 mod edit;
+mod fk;
+pub use fk::{DataTabEvent, detail_tab_id};
 mod filter_suggest;
 
 use crate::actions::*;
@@ -61,6 +63,14 @@ pub struct DataTab {
     shown_order: Vec<(String, saveslot_core::Dir)>,
     /// Why the `ORDER BY` bar's text was not applied.
     order_error: Option<String>,
+    /// The picker of keys pointing at this table is open (Show referencing rows).
+    referencing_picker: bool,
+    /// The tab foreign-key navigation came from, for the back button.
+    came_from: Option<fk::CameFrom>,
+    /// The detail split below the grid (referencing rows following the selection).
+    detail: Option<fk::Detail>,
+    /// Navigation filters that arrived before the grid existed; applied before its first page.
+    pending_value_filters: Option<Vec<ValueFilter>>,
     /// The open quick filter bar (one column at a time) and its subscription.
     quick: Option<(Entity<QuickFilterBar>, Subscription)>,
     applied_filter: String,
@@ -131,6 +141,10 @@ impl DataTab {
             shown_order: Vec::new(),
             order_error: None,
             quick: None,
+            referencing_picker: false,
+            came_from: None,
+            detail: None,
+            pending_value_filters: None,
             applied_filter: String::new(),
             show_recent: false,
             recent_filters: Vec::new(),
@@ -258,12 +272,16 @@ impl DataTab {
                 delegate.set_description_error(e, read_only_profile);
             }
         }
+        if let Some(filters) = self.pending_value_filters.take() {
+            delegate.value_filters = filters;
+        }
         let state = cx.new(|cx| TableState::new(delegate, window, cx).cell_selectable(true));
         self._subs
             .push(cx.subscribe_in(&state, window, Self::on_table_event));
         // Header clicks sort inside the grid: show the new order in the `ORDER BY` bar.
         self._subs
             .push(cx.observe_in(&state, window, |this, table, window, cx| {
+                this.follow_selection(window, cx);
                 let order = table.read(cx).delegate().order.clone();
                 if order != this.shown_order {
                     let text = saveslot_core::format_order(&order);
@@ -912,6 +930,12 @@ impl Render for DataTab {
             .on_action(
                 cx.listener(|this, _: &QuickFilterColumn, w, cx| this.open_quick_filter(w, cx)),
             )
+            .on_action(
+                cx.listener(|this, _: &GoToReferencedRow, w, cx| this.go_to_referenced_row(w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ShowReferencingRows, w, cx| {
+                this.open_referencing_picker(w, cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleHiddenColumns, _, cx| this.toggle_hidden(cx)))
             .on_action(cx.listener(|this, _: &CountExact, _, cx| this.count_exact(cx)))
             .on_action(cx.listener(|this, _: &ExportData, w, cx| this.export(w, cx)))
@@ -1088,6 +1112,9 @@ impl Render for DataTab {
             .table()
             .map(|t| t.read(cx).delegate().value_filters.clone())
             .unwrap_or_default();
+        if let Some(nav) = self.render_navigation(cx) {
+            bar = bar.child(nav);
+        }
         if let Some((quick, _)) = &self.quick {
             bar = bar.child(quick.clone());
         }
@@ -1452,7 +1479,11 @@ impl Render for DataTab {
                     .child(state),
             );
         }
-        root.child(bar).child(body).child(status_bar)
+        let detail = self.render_detail(cx);
+        root.child(bar)
+            .child(body)
+            .child(status_bar)
+            .children(detail)
     }
 }
 

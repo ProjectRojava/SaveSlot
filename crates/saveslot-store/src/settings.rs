@@ -82,6 +82,8 @@ pub struct Data {
     pub null_text: String,
     /// `TimeZone` for new sessions (an IANA name such as `UTC` or `Europe/Berlin`).
     pub timezone: String,
+    /// Foreign-key navigation opens a new tab each time instead of reusing the table's open tab.
+    pub fk_open_in_new_tab: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +166,7 @@ impl Default for Data {
             max_result_rows: 1_000,
             null_text: "NULL".into(),
             timezone: "UTC".into(),
+            fk_open_in_new_tab: false,
         }
     }
 }

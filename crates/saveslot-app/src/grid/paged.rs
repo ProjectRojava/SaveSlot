@@ -980,6 +980,18 @@ impl TableDelegate for PagedTableDelegate {
                 Box::new(FilterInSelection),
             )
             .menu("Quick filter on this column…", Box::new(QuickFilterColumn));
+        if let Some(d) = self.description() {
+            let focused = self
+                .focus
+                .or(self.anchor)
+                .and_then(|(_, c)| self.column_name(c));
+            if focused.is_some_and(|c| d.is_fk_column(c)) {
+                m = m.menu("Go to referenced row", Box::new(GoToReferencedRow));
+            }
+            if !d.referenced_by.is_empty() {
+                m = m.menu("Show referencing rows…", Box::new(ShowReferencingRows));
+            }
+        }
         if !self.value_filters.is_empty() {
             m = m.menu("Clear value filters", Box::new(ClearValueFilters));
         }

@@ -223,6 +223,12 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
     ),
     // Data grid
     b(
+        m!("b"),
+        "GoToReferencedRow",
+        Some(CTX_DATA_GRID),
+        "Go to the row a foreign-key cell references",
+    ),
+    b(
         m!("c"),
         "CopySelection",
         Some(CTX_DATA_GRID),
@@ -511,6 +517,7 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("FilterInSelection", "grid context menu"),
     ("ClearValueFilters", "grid context menu"),
     ("QuickFilterColumn", "grid context menu"),
+    ("ShowReferencingRows", "grid context menu"),
     ("InspectCell", "grid context menu"),
     ("ToggleHiddenColumns", "status bar button"),
     ("CountExact", "status bar button"),
@@ -825,6 +832,8 @@ mod tests {
             m!("n"),
             // Copy connection string (connection list) and Copy with headers (data grid).
             m!("shift-c"),
+            // "Go to": declaration (SQL editor) and referenced row (data grid).
+            m!("b"),
             "tab",
             "up",
             "down",

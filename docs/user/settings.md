@@ -13,6 +13,7 @@ Open **Settings** from the toolbar, the application menu (macOS), or Ctrl/Cmd+`,
 | Max rows in query results | default row cap (100–100,000) | query tabs opened afterwards |
 | NULL is shown as | text shown for NULL in grids | immediately |
 | Session time zone | `TimeZone` of database sessions, e.g. `UTC`, `Europe/Berlin` | new connections |
+| Foreign-key navigation opens a new tab | Off (default): **Go to referenced row** and **Show referencing rows** reuse the table's open tab. On: each opens a new tab | immediately |
 | Sessions per connection | metadata session limit (2–32) | next connection |
 | Statement timeout | seconds, 0 = off; not applied to exports | new connections |
 | Idle transaction warning | minutes, 0 = never | consoles opened afterwards |

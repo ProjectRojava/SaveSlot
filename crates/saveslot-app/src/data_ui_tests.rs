@@ -86,17 +86,18 @@ pub(crate) fn val(
     t.read_with(cx, |t, _| t.delegate().raw_value(r, c))
 }
 
-pub(crate) fn run_sql(cx: &mut TestAppContext, var: &str, sql: &'static str) {
+pub(crate) fn run_sql(cx: &mut TestAppContext, var: &str, sql: &str) {
     let (p, pw) = crate::ui_tests::profile_from(var).unwrap();
+    let sql = sql.to_owned();
     let rt = cx.update(|cx| cx.global::<AppState>().runtime.clone());
     let (tx, rx) = std::sync::mpsc::channel();
     let rt2 = rt.clone();
     rt.spawn(async move {
         let s = SessionHandle::connect(&rt2, &p, pw).await.unwrap();
-        s.query(sql, 1).await.unwrap();
+        s.query(&sql, 1).await.unwrap();
         let _ = tx.send(());
     });
-    wait_for(cx, sql, |_| rx.try_recv().is_ok());
+    wait_for(cx, "setup SQL", |_| rx.try_recv().is_ok());
 }
 
 #[gpui_kit::test]
@@ -762,5 +763,180 @@ fn quick_filters_on_a_table_run_on_the_server_and_show_as_chips(cx: &mut TestApp
         .unwrap();
         cx.run_until_parked();
         assert_eq!(labels(cx).len(), 2, "{var}");
+    }
+}
+
+/// The active tab's data view, once its grid is ready.
+fn active_data(cx: &mut TestAppContext, c: &Connected) -> (Entity<DataTab>, Table) {
+    let data = c.ws.read_with(cx, |w, cx| {
+        w.active
+            .and_then(|a| w.tabs.get(a))
+            .and_then(|t| t.table_view())
+            .expect("a table tab is active")
+            .read(cx)
+            .data
+            .clone()
+    });
+    wait_for(cx, "table ready", |cx| {
+        data.read_with(cx, |d, _| d.is_ready())
+    });
+    let table = data.read_with(cx, |d, _| d.table_for_test().unwrap());
+    (data, table)
+}
+
+/// Customers and orders for one test, named `<p>_customers`/`<p>_orders` (tests share servers).
+fn fk_sql(p: &str) -> [String; 6] {
+    [
+        format!("DROP TABLE IF EXISTS {p}_orders"),
+        format!("DROP TABLE IF EXISTS {p}_customers"),
+        format!("CREATE TABLE {p}_customers (id INT PRIMARY KEY, name TEXT)"),
+        format!(
+            "CREATE TABLE {p}_orders (id INT PRIMARY KEY, \
+             customer_id INT REFERENCES {p}_customers (id), total INT)"
+        ),
+        format!("INSERT INTO {p}_customers VALUES (1, 'Ada'), (2, 'Grace')"),
+        format!("INSERT INTO {p}_orders VALUES (10, 2, 5), (11, 1, 7), (12, 2, 9), (13, NULL, 1)"),
+    ]
+}
+
+#[gpui_kit::test]
+fn from_an_order_go_to_its_customer_back_and_on_to_the_customers_orders(cx: &mut TestAppContext) {
+    for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
+        let Some(c) = connect_workspace(cx, var) else {
+            continue;
+        };
+        for sql in fk_sql("phase12_fknav") {
+            run_sql(cx, var, &sql);
+        }
+        let (orders, orders_grid) = open_table(cx, &c, "phase12_fknav_orders");
+        let orders_tab =
+            c.ws.read_with(cx, |w, _| w.active.map(|a| w.tabs[a].id))
+                .unwrap();
+        // Order 10 (row 0) → customer 2 (column 1 is customer_id).
+        orders_grid.update(cx, |t, _| t.delegate_mut().select_cell(0, 1, false));
+        cx.update_window(c.window, |_, w, cx| {
+            orders.update(cx, |d, cx| d.go_to_referenced_row_for_test(w, cx))
+        })
+        .unwrap();
+        let (customers, customers_grid) = active_data(cx, &c);
+        wait_for(cx, "customer 2 only", |cx| {
+            val(cx, &customers_grid, 0, 1) == Some(Some("Grace".into()))
+                && val(cx, &customers_grid, 1, 0).is_none()
+        });
+        assert_eq!(
+            customers_grid.read_with(cx, |t, _| t.delegate().value_filters[0].label()),
+            "id = 2",
+            "{var}"
+        );
+        // The back button returns to the orders tab.
+        customers.update(cx, |_, cx| {
+            cx.emit(crate::data_tab::DataTabEvent::Back(orders_tab))
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            c.ws.read_with(cx, |w, _| w.active.map(|a| w.tabs[a].id)),
+            Some(orders_tab),
+            "{var}: back"
+        );
+        // A NULL foreign key goes nowhere (order 13, row 3): still on the orders tab.
+        orders_grid.update(cx, |t, _| t.delegate_mut().select_cell(3, 1, false));
+        cx.update_window(c.window, |_, w, cx| {
+            orders.update(cx, |d, cx| d.go_to_referenced_row_for_test(w, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            c.ws.read_with(cx, |w, _| w.active.map(|a| w.tabs[a].id)),
+            Some(orders_tab),
+            "{var}: NULL key"
+        );
+        // From customer 2, its orders: the orders tab is reused, filtered to 10 and 12.
+        let customers_tab =
+            c.ws.read_with(cx, |w, _| {
+                w.tabs
+                    .iter()
+                    .find(|t| t.title == "phase12_fknav_customers")
+                    .map(|t| t.id)
+            })
+            .unwrap();
+        c.ws.update(cx, |w, cx| {
+            let ix = w.tabs.iter().position(|t| t.id == customers_tab).unwrap();
+            w.active = Some(ix);
+            cx.notify();
+        });
+        customers_grid.update(cx, |t, _| t.delegate_mut().select_cell(0, 0, false));
+        cx.update_window(c.window, |_, w, cx| {
+            customers.update(cx, |d, cx| d.show_referencing_for_test(0, w, cx))
+        })
+        .unwrap();
+        let (_, grid) = active_data(cx, &c);
+        assert!(grid == orders_grid, "{var}: the open orders tab is reused");
+        wait_for(cx, "orders of customer 2", |cx| {
+            val(cx, &orders_grid, 0, 0) == Some(Some("10".into()))
+                && val(cx, &orders_grid, 1, 0) == Some(Some("12".into()))
+                && val(cx, &orders_grid, 2, 0).is_none()
+        });
+        for sql in &fk_sql("phase12_fknav")[..2] {
+            run_sql(cx, var, sql);
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn the_detail_split_follows_the_selected_customer_and_closes_with_the_tab(cx: &mut TestAppContext) {
+    let var = "SAVESLOT_TEST_PG_URL";
+    let Some(c) = connect_workspace(cx, var) else {
+        return;
+    };
+    for sql in fk_sql("phase12_fkdetail") {
+        run_sql(cx, var, &sql);
+    }
+    let (customers, grid) = open_table(cx, &c, "phase12_fkdetail_customers");
+    let tab =
+        c.ws.read_with(cx, |w, _| w.active.map(|a| w.tabs[a].id))
+            .unwrap();
+    let sessions = |cx: &mut TestAppContext| c.conns.read_with(cx, |p, _| p.session_count());
+    let before = sessions(cx);
+    // Ada (row 0) has order 11.
+    grid.update(cx, |t, cx| {
+        t.delegate_mut().select_cell(0, 0, false);
+        cx.notify();
+    });
+    let detail = cx
+        .update_window(c.window, |_, w, cx| {
+            customers.update(cx, |d, cx| d.show_below_for_test(0, w, cx))
+        })
+        .unwrap()
+        .expect("detail opens");
+    wait_for(cx, "detail ready", |cx| {
+        detail.read_with(cx, |d, _| d.is_ready())
+    });
+    let rows = detail.read_with(cx, |d, _| d.table_for_test().unwrap());
+    wait_for(cx, "Ada's orders", |cx| {
+        val(cx, &rows, 0, 0) == Some(Some("11".into())) && val(cx, &rows, 1, 0).is_none()
+    });
+    assert_eq!(
+        sessions(cx),
+        before + 1,
+        "the detail has its own data session"
+    );
+    // Selecting Grace (row 1) shows her orders 10 and 12.
+    grid.update(cx, |t, cx| {
+        t.delegate_mut().select_cell(1, 0, false);
+        cx.notify();
+    });
+    wait_for(cx, "Grace's orders", |cx| {
+        val(cx, &rows, 0, 0) == Some(Some("10".into()))
+            && val(cx, &rows, 1, 0) == Some(Some("12".into()))
+            && val(cx, &rows, 2, 0).is_none()
+    });
+    // Closing the tab closes both sessions.
+    c.ws.update(cx, |ws, cx| {
+        let ix = ws.tabs.iter().position(|t| t.id == tab).unwrap();
+        ws.close_tab(ix, cx)
+    });
+    wait_for(cx, "sessions closed", |cx| sessions(cx) == before - 1);
+    for sql in &fk_sql("phase12_fkdetail")[..2] {
+        run_sql(cx, var, sql);
     }
 }

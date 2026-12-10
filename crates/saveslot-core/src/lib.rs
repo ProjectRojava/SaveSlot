@@ -11,6 +11,7 @@ pub mod error;
 pub mod exec;
 pub mod export;
 pub mod filter;
+pub mod fk_nav;
 pub mod folders;
 pub mod guard;
 pub mod history;

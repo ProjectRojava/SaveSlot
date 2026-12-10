@@ -460,6 +460,13 @@ impl Render for SettingsView {
             d.editor.ligatures = v
         });
 
+        let fk_new_tab = toggle(
+            "fk-new-tab",
+            self.draft.data.fk_open_in_new_tab,
+            cx,
+            |d, v| d.data.fk_open_in_new_tab = v,
+        );
+
         let note = |text: &'static str| {
             Label::new(text)
                 .text_color(muted)
@@ -506,6 +513,7 @@ impl Render for SettingsView {
             Field { key: Some("data.max_result_rows"), category: Category::Data, label: "Max rows in query results", control: field(&self.max_rows).into_any_element() },
             Field { key: Some("data.null_text"), category: Category::Data, label: "NULL is shown as", control: field(&self.null_text).into_any_element() },
             Field { key: Some("data.timezone"), category: Category::Data, label: "Session time zone", control: field(&self.timezone).into_any_element() },
+            Field { key: Some("data.fk_open_in_new_tab"), category: Category::Data, label: "Foreign-key navigation opens a new tab", control: fk_new_tab.into_any_element() },
             Field { key: Some("connections.max_sessions"), category: Category::Connections, label: "Sessions per connection", control: field(&self.max_sessions).into_any_element() },
             Field { key: Some("connections.statement_timeout_secs"), category: Category::Connections, label: "Statement timeout (seconds, 0 = off)", control: field(&self.timeout).into_any_element() },
             Field { key: Some("connections.idle_transaction_warning_minutes"), category: Category::Connections, label: "Warn about an idle transaction after (minutes, 0 = never)", control: field(&self.idle_warning).into_any_element() },
@@ -680,6 +688,11 @@ pub const SETTING_ENTRIES: &[(&str, &str, &str)] = &[
     ("data.max_result_rows", "Max rows in query results", "Data"),
     ("data.null_text", "NULL is shown as", "Data"),
     ("data.timezone", "Session time zone", "Data"),
+    (
+        "data.fk_open_in_new_tab",
+        "Foreign-key navigation opens a new tab",
+        "Data",
+    ),
     (
         "connections.max_sessions",
         "Sessions per connection",

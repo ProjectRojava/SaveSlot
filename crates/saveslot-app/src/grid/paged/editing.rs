@@ -186,6 +186,21 @@ impl PagedTableDelegate {
     }
 
     /// The text to copy / inspect for a display cell, with pending edits applied.
+    /// The value of column `name` in display row `row`, for foreign-key navigation: the stored
+    /// value when `stored` (other rows reference what is saved), else what the grid shows,
+    /// pending edits included. `None` when the column is not shown or the row has no stored value
+    /// (a new row) or is not loaded.
+    pub fn value_by_name(&self, row: usize, name: &str, stored: bool) -> Option<Option<String>> {
+        let col = (0..self.shown_len()).find(|c| self.column_name(*c) == Some(name))?;
+        if !stored {
+            return self.effective_value(row, col);
+        }
+        match self.loc(row) {
+            Loc::New(_) => None,
+            Loc::Paged(prow) => self.original(prow, col),
+        }
+    }
+
     pub fn effective_value(&self, row: usize, col: usize) -> Option<Option<String>> {
         match self.loc(row) {
             Loc::New(id) => {

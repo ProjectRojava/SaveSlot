@@ -530,30 +530,93 @@ impl Workspace {
             }
             self.set_active(ix);
         } else {
-            let id = self.next_tab_id;
-            self.next_tab_id += 1;
-            let conns = self.conns.clone();
-            let view = cx.new(|cx| TableTab::new(target.clone(), sub, conns, id, window, cx));
-            self._subs.push(cx.subscribe_in(
-                &view,
-                window,
-                |this, _, ev: &TableTabEvent, window, cx| match ev {
-                    TableTabEvent::Open(r) => {
-                        this.open_relation(r.clone(), SubView::Data, window, cx)
+            self.create_table_tab(target, sub, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// A new table tab for `target`, made active; its index.
+    fn create_table_tab(
+        &mut self,
+        target: RelationRef,
+        sub: SubView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let conns = self.conns.clone();
+        let view = cx.new(|cx| TableTab::new(target.clone(), sub, conns, id, window, cx));
+        self._subs.push(cx.subscribe_in(
+            &view,
+            window,
+            |this, _, ev: &TableTabEvent, window, cx| match ev {
+                TableTabEvent::Open(r) => this.open_relation(r.clone(), SubView::Data, window, cx),
+                TableTabEvent::OpenQuery { database, sql } => {
+                    this.new_query_tab(database.clone(), Some(sql.clone()), window, cx)
+                }
+                TableTabEvent::Navigate {
+                    target,
+                    filters,
+                    from,
+                } => this.navigate_fk(target.clone(), filters.clone(), *from, window, cx),
+                TableTabEvent::Back(tab) => {
+                    if let Some(ix) = this.tabs.iter().position(|t| t.id == *tab) {
+                        this.set_active(ix);
+                        cx.notify();
                     }
-                    TableTabEvent::OpenQuery { database, sql } => {
-                        this.new_query_tab(database.clone(), Some(sql.clone()), window, cx)
-                    }
-                },
-            ));
-            self.tabs.push(WorkspaceTab {
-                id,
-                title: target.name.clone(),
-                view: TabView::Table(Box::new(target), view),
-                dirty: false,
-                draft_slot: None,
+                }
+            },
+        ));
+        self.tabs.push(WorkspaceTab {
+            id,
+            title: target.name.clone(),
+            view: TabView::Table(Box::new(target), view),
+            dirty: false,
+            draft_slot: None,
+        });
+        self.set_active(self.tabs.len() - 1);
+        self.tabs.len() - 1
+    }
+
+    /// Foreign-key navigation: show `target` filtered to `filters` in the table's open tab, or in
+    /// a new tab when there is none or the setting asks for one each time.
+    fn navigate_fk(
+        &mut self,
+        target: RelationRef,
+        filters: Vec<saveslot_core::ValueFilter>,
+        from: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let came_from = self
+            .tabs
+            .iter()
+            .find(|t| t.id == from)
+            .map(|t| (from, t.title.clone()));
+        let new_tab = cx
+            .global::<AppState>()
+            .settings
+            .user
+            .data
+            .fk_open_in_new_tab;
+        let existing = (!new_tab)
+            .then(|| self.tabs.iter().position(|t| t.object() == Some(&target)))
+            .flatten();
+        let ix = match existing {
+            Some(ix) => {
+                self.set_active(ix);
+                ix
+            }
+            None => self.create_table_tab(target, SubView::Data, window, cx),
+        };
+        if let Some(view) = self.tabs.get(ix).and_then(|t| t.table_view()).cloned() {
+            let data = view.update(cx, |t, cx| {
+                t.sub = SubView::Data;
+                cx.notify();
+                t.data.clone()
             });
-            self.set_active(self.tabs.len() - 1);
+            data.update(cx, |d, cx| d.navigate_here(filters, came_from, window, cx));
         }
         cx.notify();
     }
@@ -875,9 +938,11 @@ impl Workspace {
                 .forget(&self.profile_key(cx), slot);
             self.saved_drafts.remove(&slot);
         }
-        // The tab's dedicated data session goes with it.
-        self.conns
-            .update(cx, |c, cx| c.close_data_session(closed.id, cx));
+        // The tab's dedicated data session goes with it, and its detail split's.
+        self.conns.update(cx, |c, cx| {
+            c.close_data_session(closed.id, cx);
+            c.close_data_session(crate::data_tab::detail_tab_id(closed.id), cx);
+        });
         self.active = match (self.active, self.tabs.len()) {
             (_, 0) => None,
             (Some(a), _) if a > ix => Some(a - 1),
