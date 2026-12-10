@@ -6,6 +6,8 @@ mod actions;
 mod app_view;
 #[cfg(test)]
 mod auth_ui_tests;
+#[cfg(test)]
+mod bulk_ui_tests;
 mod comment_dialog;
 mod connect;
 mod connection_form;

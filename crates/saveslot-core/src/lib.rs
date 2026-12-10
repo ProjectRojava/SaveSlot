@@ -1,6 +1,7 @@
 //! DB-agnostic model, errors and driver traits. Must not depend on any UI or driver crate.
 
 pub mod aggregate;
+pub mod bulk;
 pub mod copy;
 pub mod describe;
 pub mod dialect;

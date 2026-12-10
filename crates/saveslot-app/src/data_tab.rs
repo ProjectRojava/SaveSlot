@@ -25,6 +25,7 @@ use saveslot_core::{
 use saveslot_pg::SessionHandle;
 use saveslot_store::FilterHistory;
 
+mod bulk;
 mod edit;
 mod fk;
 pub use fk::{DataTabEvent, detail_tab_id};
@@ -95,6 +96,11 @@ pub struct DataTab {
     describe_task: Option<Task<()>>,
     /// Subscription to the in-cell editor while a cell is being edited.
     edit_sub: Option<Subscription>,
+    /// Auto-submit (Phase 12h): each finished row change is applied on its own. Off by default.
+    auto_submit: bool,
+    /// The paste mapping dialog last opened, for tests to drive.
+    #[cfg(test)]
+    paste_mapping: Option<Entity<bulk::PasteMapping>>,
     /// Labels of the enum types among the columns, by type oid (the value editor's dropdown).
     enum_labels: std::collections::BTreeMap<u32, Vec<String>>,
     /// The value editor last opened, for tests to drive.
@@ -172,6 +178,9 @@ impl DataTab {
             describe_task: None,
             edit_sub: None,
             enum_labels: Default::default(),
+            auto_submit: false,
+            #[cfg(test)]
+            paste_mapping: None,
             #[cfg(test)]
             value_editor: None,
             review_sub: None,
@@ -323,6 +332,8 @@ impl DataTab {
             .push(cx.observe_in(&state, window, |this, table, window, cx| {
                 this.follow_selection(window, cx);
                 this.update_aggregates(cx);
+                // A new row is submitted once the selection leaves it.
+                this.submit_next(window, cx);
                 let order = table.read(cx).delegate().order.clone();
                 if order != this.shown_order {
                     let text = saveslot_core::format_order(&order);
@@ -1104,6 +1115,16 @@ impl Render for DataTab {
             .on_action(cx.listener(|this, _: &RevertRow, _, cx| this.revert_row(cx)))
             .on_action(cx.listener(|this, _: &DeleteRow, w, cx| this.delete_row(w, cx)))
             .on_action(cx.listener(|this, _: &InsertRow, w, cx| this.insert_row(w, cx)))
+            .on_action(cx.listener(|this, _: &FillDown, w, cx| this.fill_down(w, cx)))
+            .on_action(cx.listener(|this, _: &CloneRow, w, cx| this.clone_row(w, cx)))
+            .on_action(cx.listener(|this, _: &PasteCells, w, cx| this.paste(w, cx)))
+            .on_action(cx.listener(|this, _: &PasteAsNewRows, w, cx| this.paste_as_new_rows(w, cx)))
+            .on_action(
+                cx.listener(|this, _: &SetSelectionValue, w, cx| this.set_selection_value(w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleAutoSubmit, w, cx| this.toggle_auto_submit(w, cx)),
+            )
             .on_action(cx.listener(|this, _: &ApplyChanges, w, cx| this.review(w, cx)))
             .on_action(cx.listener(|this, _: &ToggleBool, w, cx| this.toggle_bool(w, cx)))
             .on_action(cx.listener(|this, _: &CancelCellEdit, w, cx| this.cancel_cell_edit(w, cx)))
@@ -1444,6 +1465,16 @@ impl Render for DataTab {
                         )
                         .on_click(cx.listener(|this, _, w, cx| this.delete_row(w, cx))),
                     )
+                    .child(
+                        Button::new("auto-submit")
+                            .small()
+                            .ghost()
+                            .icon(IconName::Zap)
+                            .label(t!("auto-submit"))
+                            .selected(self.auto_submit())
+                            .tooltip(t!("auto-submit-tooltip"))
+                            .on_click(cx.listener(|this, _, w, cx| this.toggle_auto_submit(w, cx))),
+                    )
                     .child(ui::spacer());
                 if pending > 0 {
                     edit_row = edit_row
@@ -1534,6 +1565,9 @@ impl Render for DataTab {
                     .label(t!("data-cancel-load"))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_load(cx))),
             );
+        }
+        if self.auto_submit() {
+            status_bar = status_bar.child(ui::badge(t!("auto-submit"), cx.theme().warning));
         }
         status_bar = status_bar.child(ui::spacer());
         let this = cx.entity().downgrade();

@@ -1038,12 +1038,17 @@ impl TableDelegate for PagedTableDelegate {
         if self.is_editable() {
             m = m
                 .menu("Edit cell", Box::new(EditCell))
+                .menu("Set value…", Box::new(SetSelectionValue))
                 .menu("Set NULL", Box::new(SetNull))
                 .menu("Set DEFAULT (new rows)", Box::new(SetDefault))
+                .menu("Fill down", Box::new(FillDown))
+                .menu("Paste", Box::new(PasteCells))
+                .menu("Paste as new rows", Box::new(PasteAsNewRows))
                 .menu("Revert cell", Box::new(RevertCell))
                 .menu("Revert row", Box::new(RevertRow))
                 .menu("Delete row", Box::new(DeleteRow))
-                .menu("Insert row", Box::new(InsertRow));
+                .menu("Insert row", Box::new(InsertRow))
+                .menu("Clone row", Box::new(CloneRow));
         }
         if self.has_hidden_columns() {
             m = m.menu(

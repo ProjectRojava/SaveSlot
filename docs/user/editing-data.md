@@ -8,7 +8,24 @@ Open a table's **Data** tab. If the table can be edited, a toolbar shows **Row**
 - **Value editor:** Shift+Enter on a cell opens it in the value editor; in the cell editor, Shift+Enter or the expand button carries what you typed there. Enter opens it straight away for JSON, XML, binary and enum columns and for long or multi-line values. Nothing is stored until you press **Save** (see [Value editors](#value-editors)).
 - **NULL / DEFAULT:** right-click the cell (Ctrl+Shift+N sets NULL). A NULL cell opens with *NULL* as a grey placeholder; Enter without typing keeps the NULL. Otherwise an empty editor means an empty string, not NULL (to store an empty string in a NULL cell, use the value editor). DEFAULT is available on new rows.
 - **Booleans:** Space or Enter cycles true → false → NULL; Shift+Enter offers the three as buttons.
-- **Insert / delete:** Ctrl+Insert adds a row at the top; Ctrl+Delete marks the row for deletion (strike-through). Right-click → Revert cell / Revert row undoes a change.
+- **Insert / delete:** Ctrl+Insert adds a row at the top; Ctrl+Delete marks the selected rows for deletion (strike-through; again un-marks them). Right-click → Revert cell / Revert row undoes a change in the selected cells or rows.
+
+## Editing many cells at once
+Select a range (drag, Shift+click or Shift+arrows), then:
+
+- **Set value…** (right-click): one value for every selected cell. **Set NULL** (Ctrl+Shift+N) and **Set DEFAULT** work on the whole selection too.
+- **Fill down** (Ctrl+D): copies the top row of the selection into the rows below it. With a single row selected, it copies the row above.
+- **Clone row** (right-click): a new row with the same values, except the key, identity and generated columns, which are left to their defaults.
+- **Paste** (Ctrl+V): pastes copied cells (from SaveSlot or a spreadsheet: tab-separated, or CSV) starting at the selected cell. A single value fills the whole selection. A block that does not fit below or to the right of the selection is refused.
+- **Paste as new rows** (Ctrl+Shift+V): every pasted line becomes a new row. If the first line names columns, or the number of pasted columns differs from the table's, a dialog lets you choose the column each pasted column goes into (or skip it) before the rows are added.
+
+In pasted text an empty field means NULL; `""` (an empty quoted field) means an empty string. If any cell of a bulk operation is refused (for example NULL in a NOT NULL column), nothing changes and the message names the cell. As always, nothing is written until you apply.
+
+## Auto-submit
+Turn on **Auto-submit** in the editing toolbar to apply each row change as soon as you finish it, each in its own transaction, without the review step: an edited or deleted row right away, a new row when you move to another row. The status bar shows *Auto-submit* while it is on.
+
+- It is off when a table opens. On a connection tagged *production* SaveSlot asks before turning it on; on read-only connections it is not available.
+- A change the server rejects stays pending and marked; it is tried again only after you edit it (or use Review & apply). If the connection fails at the moment of commit, auto-submit turns off and SaveSlot reloads the table, so the change is never applied twice.
 
 Changed cells are tinted, new rows green, deleted rows struck through. **Nothing is sent to the server until you apply.**
 

@@ -354,3 +354,27 @@ value-add-element = Add element
 value-set-null = Set NULL
 value-cancel = Cancel
 value-save = Save
+
+## Bulk editing and auto-submit (Phase 12h)
+bulk-set-title = Set { $count ->
+    [one] 1 cell
+   *[other] { $count } cells
+} to
+bulk-set = Set
+paste-mapping-title = Paste as new rows
+paste-mapping-help = Choose the column each pasted column goes into. Columns you skip keep their default.
+paste-skip = Skip
+paste-header-cell = header: { $name }
+paste-first-row-header = The first row names the columns (it is not added)
+paste-add-rows = Add { $count ->
+    [one] 1 row
+   *[other] { $count } rows
+}
+auto-submit = Auto-submit
+auto-submit-tooltip = Apply each row change as soon as you finish it, one transaction per row
+auto-submit-title = Auto-submit
+auto-submit-read-only = Auto-submit is not available: { $reason }.
+auto-submit-prod-title = Turn on auto-submit for production?
+auto-submit-prod-body = This connection is tagged production. With auto-submit on, each row change is applied as soon as you finish it, without the review step.
+auto-submit-prod-ok = Turn on
+auto-submit-not-applied = Not applied. Edit the row again to retry, or review and apply.
