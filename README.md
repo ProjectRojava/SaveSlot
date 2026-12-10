@@ -9,13 +9,13 @@
 
 A fast, native database client for **PostgreSQL**, **CockroachDB** and **SQLite**, built with Rust, [GPUI](https://www.gpui.rs) and GPUI Kit.
 
-> **Beta (v0.3.0).** Expect rough edges; please [report them](https://github.com/ProjectRojava/SaveSlot/issues/new?template=bug_report.yml). Builds are unsigned (see [Install](docs/user/install.md)).
+> **Beta (v0.4.0).** Expect rough edges; please [report them](https://github.com/ProjectRojava/SaveSlot/issues/new?template=bug_report.yml). Builds are unsigned (see [Install](docs/user/install.md)).
 
 ## What it does
 
 - **Connect** from a URL or a form; TLS from `disable` to `verify-full` with CA and client certificates; CockroachDB Cloud options; passwords in the OS keychain; read-only profiles; a PROD colour tag.
 - **Browse** databases, schemas, tables, views, routines, triggers, types and sequences in a model-driven explorer with search (Ctrl+N, Ctrl+K); open a table as a paged grid that stays fast on millions of rows (server-side sort and filter); inspect long text, JSON and binary values.
-- **Query** with a SQL editor (highlighting, run statement / run all, cancel, error positions, transactions, history).
+- **Query** with a SQL editor that understands your SQL: completion, error underlines, hover info, go to declaration, a formatter (Alt+L), query parameters, guard rails before risky statements on production, run statement / run all, cancel, transactions and history.
 - **Edit** rows safely: changes are buffered, reviewed as exact SQL, applied in one transaction with conflict detection, and retried on CockroachDB serialization failures. Ambiguous commits are never retried.
 - **Connect your way:** passwords from `~/.pgpass`, an environment variable or a command (for example a password manager's CLI); SOCKS5 and HTTP proxies; per-connection timeouts, startup script and keep-alive.
 - **Control transactions:** Auto-commit, Manual or Smart mode per console (Smart by default for PROD), isolation levels, savepoints, and consoles that come back after a crash.
