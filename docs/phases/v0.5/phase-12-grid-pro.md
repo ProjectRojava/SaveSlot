@@ -6,7 +6,7 @@
 | **Depends on** | Phase 10 (model: FKs, types), Phase 11 (filter-bar completion, statement origin) |
 | **Unblocks** | Phase 13 |
 | **Size** | L |
-| **Roadmap refs** | [§6.3 Typed values](../../roadmap-v1.md#63-typed-value-layer), [§7.7 GR](../../roadmap-v1.md#77-data-editor-gr), [§7.8 VZ](../../roadmap-v1.md#78-visualization-vz) |
+| **Roadmap refs** | [§6.3 Typed values](../../roadmap.md#63-typed-value-layer), [§7.7 GR](../../roadmap.md#77-data-editor-gr), [§7.8 VZ](../../roadmap.md#78-visualization-vz) |
 | **Feature IDs** | GR-1–GR-15; VZ-1, VZ-2; RUN-5 |
 
 ## Goal

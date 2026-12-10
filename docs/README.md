@@ -5,7 +5,7 @@ This folder has the design and the phased plan that take SaveSlot from a counter
 ## Start here
 
 - **[Design document](design.md)**: goals, architecture, data access, execution model, editing safety, UI, security, testing, and release. [§5.4](design.md#54-why-gpui--gpui-kit) explains why GPUI was chosen.
-- **[Road to v1.0.0](roadmap-v1.md)**: what comes after the beta. DataGrip-level feature parity for PostgreSQL, CockroachDB, SQLite, MySQL, and MariaDB, the architecture changes it needs (language engine, object model, typed values, IDE shell), and milestones v0.2 → v1.0.
+- **[Road to v0.10](roadmap.md)**: what comes after the beta. DataGrip-level feature parity for PostgreSQL, CockroachDB, SQLite, MySQL, and MariaDB, the architecture changes it needs (language engine, object model, typed values, IDE shell), and milestones v0.2 → v0.10.
 
 ## Implementation phases
 
@@ -23,9 +23,9 @@ This folder has the design and the phased plan that take SaveSlot from a counter
 
 Sizes are relative (S < M < L < XL), not time estimates. They assume the Phase 0 spikes confirm GPUI Kit's `DataTable` and `Editor`; if a custom grid is needed, Phase 3 goes back to XL. Phases 3, 4, and 5 can run in parallel once Phase 2 lands.
 
-## Road to v1.0.0 phases
+## Road to v0.10 phases
 
-One phase per milestone in the [v1.0 roadmap](roadmap-v1.md#12-milestones). Feature IDs (CN-3, ED-2, …) refer to the roadmap's [§7 feature tables](roadmap-v1.md#7-feature-specifications).
+One phase per milestone in the [roadmap](roadmap.md#12-milestones). Feature IDs (CN-3, ED-2, …) refer to the roadmap's [§7 feature tables](roadmap.md#7-feature-specifications).
 
 | # | Phase | Release | Size | Depends on | Outcome |
 |---|---|---|---|---|---|
@@ -38,7 +38,7 @@ One phase per milestone in the [v1.0 roadmap](roadmap-v1.md#12-milestones). Feat
 | 15 | [Insight](phases/v0.8/phase-15-insight.md) | v0.8 | L | 14 | Inspections, quick fixes, refactorings, visual explain, roles, activity, locks |
 | 16 | [MySQL and MariaDB](phases/v0.9/phase-16-mysql-mariadb.md) | v0.9 | L | 11 | Tier 2 support across every feature area |
 | 17 | [Workspace and AI](phases/v0.9/phase-17-workspace-ai.md) | v0.9 | XL | 15 | Workspaces, local history, Git status, keymaps, themes, opt-in AI assistant, debugger (stretch) |
-| 18 | [v1.0 release](phases/v1.0/phase-18-v1-release.md) | v1.0 | M | all | RC cycle, quality gates, signing, auto-update, docs site, stability promises |
+| 18 | [v0.10 release](phases/v0.10/phase-18-release.md) | v0.10 | M | all | RC cycle, quality gates, signing, auto-update, docs site, stability promises |
 
 Phase 16 can start once Phase 11 lands and run alongside Phases 12–15. It enables each MySQL/MariaDB feature area as the matching phase merges.
 

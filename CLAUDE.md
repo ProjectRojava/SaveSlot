@@ -1,7 +1,7 @@
 # SaveSlot
 
 Native Rust database client for PostgreSQL, CockroachDB and SQLite, built on GPUI + GPUI Kit (`gpui-kit =0.12.0`). Work is planned phase by phase in `docs/phases/vX.Y/phase-N-*.md` (one folder per release; v0.1 is phases 0–8);
-design lives in `docs/design.md`; decisions in `docs/decisions/ADR-NNN-*.md` (next free number: ADR-045). User docs in `docs/user/`.
+design lives in `docs/design.md`; decisions in `docs/decisions/ADR-NNN-*.md` (next free number: ADR-047). User docs in `docs/user/`.
 
 ## Commands
 
@@ -23,6 +23,7 @@ Everything that touches the database must pass on **both** PostgreSQL and Cockro
 - Test-only helpers are `#[cfg(test)]`. Tests use unique table names per test (tests share servers) and clean up after themselves; serialise tests that share a table.
 - Prefer pure, unit/property-tested logic in `saveslot-core`; UI tests only prove wiring.
 - Comments explain *why* (constraints, server quirks, invariants), not what. Module docs (`//!`) state purpose and boundaries.
+- SaveSlot stays at **0.x** (beta). Never plan, name or promise a 1.x version (in docs, plans, ADRs, comments or UI) unless the owner explicitly says so (ADR-046); later work goes to v0.10, v0.11, ….
 - Don't mark a phase doc complete, commit or push unless asked. When asked to commit, end the message with the attribution line required by the session.
 - Every non-obvious decision (protocol, SQL strategy, safety trade-off) gets an ADR; every user-visible feature gets a page in `docs/user/`.
 - **Every change updates `CHANGELOG.md`, no exceptions**: features, fixes, behaviour changes, new dependencies, refactors, tests, docs, ADRs, spikes and phase work alike. Add or extend a line under `## [Unreleased]` in the same change (same commit), in Keep a Changelog form (`Added`, `Changed`, `Fixed`, `Removed`). Write user-visible items for users in plain language; put internal work (refactors, tests, dependencies, docs, ADRs) under a `### Internal` heading so users can skip it. Check the changelog is in the diff before saying a change is done or committing it.

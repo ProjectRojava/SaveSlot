@@ -6,7 +6,7 @@
 | **Depends on** | Phase 15 |
 | **Unblocks** | Phase 18 |
 | **Size** | XL |
-| **Roadmap refs** | [§7.13 WS](../../roadmap-v1.md#713-workspace-files-and-history-ws), [§7.14 AI](../../roadmap-v1.md#714-ai-assistant-ai), [§7.15 CU](../../roadmap-v1.md#715-customization-and-extensibility-cu), [§8 Security](../../roadmap-v1.md#8-security-privacy-and-safety) |
+| **Roadmap refs** | [§7.13 WS](../../roadmap.md#713-workspace-files-and-history-ws), [§7.14 AI](../../roadmap.md#714-ai-assistant-ai), [§7.15 CU](../../roadmap.md#715-customization-and-extensibility-cu), [§8 Security](../../roadmap.md#8-security-privacy-and-safety) |
 | **Feature IDs** | WS-1–WS-5; SC-11; CN-2, CN-15; NAV-1 (files, symbols), NAV-6; RUN-9; AI-1–AI-6; CU-2, CU-3, CU-5, CU-6; DBG-1 (stretch) |
 
 ## Goal
@@ -28,8 +28,8 @@ SaveSlot becomes a place where SQL *projects* live: folders of scripts bound to 
 ## Out of scope
 
 - Git operations (commit, branch, merge, push): roadmap §3.2
-- Integrated terminal (WS-8, post-1.0)
-- WASM plugins (CU-8, post-1.0)
+- Integrated terminal (WS-8, after v0.10)
+- WASM plugins (CU-8, after v0.10)
 
 ## Work breakdown
 
@@ -94,7 +94,7 @@ SaveSlot becomes a place where SQL *projects* live: folders of scripts bound to 
 ### 17.10 PL/pgSQL debugger (DBG-1, stretch)
 
 - [ ] Only if S25 is go. Detect `pldbgapi`; explain installation if missing. Breakpoints in the routine editor gutter, start a debug run with parameters, step over/into/out, continue, variables panel (with edits where supported), call stack, stop. Debug sessions use dedicated connections and are cleaned up on stop or disconnect.
-- [ ] If no-go or not finished at feature freeze: moves to 1.1 without blocking 1.0 (roadmap §3.2, V6).
+- [ ] If no-go or not finished at feature freeze: moves to a later milestone without blocking v0.10 (roadmap §3.2, V6).
 
 ## Acceptance criteria
 
@@ -117,7 +117,7 @@ SaveSlot becomes a place where SQL *projects* live: folders of scripts bound to 
 
 - **AI trust:** consent enforced in code and tested; off by default; local model option.
 - **File watching across platforms** (inotify limits, network drives): polling fallback with a warning.
-- **Scope:** this is the largest phase; DBG-1 is already slippable; if needed, external tools and settings export can move to 1.1 without affecting stability promises.
+- **Scope:** this is the largest phase; DBG-1 is already slippable; if needed, external tools and settings export can move to a later milestone without affecting stability promises.
 
 ## Definition of done
 

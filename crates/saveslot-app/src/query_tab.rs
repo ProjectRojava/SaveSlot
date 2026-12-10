@@ -55,6 +55,7 @@ use crate::profile_connections::ProfileConnections;
 use crate::state::AppState;
 use crate::ui;
 
+mod compare;
 pub(crate) mod editing;
 mod language;
 mod output;
@@ -126,6 +127,10 @@ pub enum ResultBody {
     Error {
         error: Box<DbError>,
         stmt_start: usize,
+    },
+    /// A comparison of two row results (Phase 12k).
+    Diff {
+        view: Entity<crate::diff_view::DiffView>,
     },
 }
 
@@ -286,6 +291,8 @@ pub struct QueryTab {
     /// Applies a result's edits, then runs its query again.
     edit_apply_task: Option<Task<()>>,
     review_sub: Option<Subscription>,
+    /// Computes a comparison of two results (Phase 12k).
+    compare_task: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
 
@@ -436,6 +443,7 @@ impl QueryTab {
             edit_check_task: None,
             edit_apply_task: None,
             review_sub: None,
+            compare_task: None,
             _subs: subs,
         };
         this.install_language(cx);
@@ -2286,6 +2294,7 @@ impl Render for QueryTab {
                 ResultBody::Rows { .. } => (IconName::Table, None),
                 ResultBody::Command { .. } => (IconName::Check, Some(cx.theme().success)),
                 ResultBody::Error { .. } => (IconName::CircleX, Some(danger)),
+                ResultBody::Diff { .. } => (IconName::GitCompare, None),
             };
             tabs = tabs.child(
                 ui::strip_tab(
@@ -2367,6 +2376,17 @@ impl Render for QueryTab {
                 strip = strip.child(div().w(px(220.)).child(Input::new(input).small()));
             } else {
                 let pinned = self.results[i].pinned;
+                if matches!(self.results[i].body, ResultBody::Rows { .. }) {
+                    strip = strip.child(
+                        ui::icon_button(
+                            "result-compare",
+                            IconName::GitCompare,
+                            t!("query-compare"),
+                        )
+                        .disabled(self.compare_candidates(i).is_empty())
+                        .on_click(cx.listener(move |this, _, w, cx| this.open_compare(i, w, cx))),
+                    );
+                }
                 strip = strip
                     .child(
                         ui::icon_button(
@@ -2593,6 +2613,7 @@ impl Render for QueryTab {
                     );
                     v.into_any_element()
                 }
+                ResultBody::Diff { view } => view.clone().into_any_element(),
                 ResultBody::Command { tag, rows_affected } => v_flex()
                     .p_4()
                     .gap_1()

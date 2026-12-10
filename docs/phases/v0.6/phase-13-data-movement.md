@@ -6,7 +6,7 @@
 | **Depends on** | Phase 12 (typed values, extractor trait), Phase 9 (task system) |
 | **Unblocks** | Phase 14 |
 | **Size** | L |
-| **Roadmap refs** | [§6.6 Background tasks](../../roadmap-v1.md#66-background-task-system), [§7.10 IO](../../roadmap-v1.md#710-import-export-and-data-movement-io), [§8 Security](../../roadmap-v1.md#8-security-privacy-and-safety) |
+| **Roadmap refs** | [§6.6 Background tasks](../../roadmap.md#66-background-task-system), [§7.10 IO](../../roadmap.md#710-import-export-and-data-movement-io), [§8 Security](../../roadmap.md#8-security-privacy-and-safety) |
 | **Feature IDs** | IO-1–IO-7; GR-16; NAV-4; RUN-7; SC-12 |
 
 ## Goal
@@ -28,13 +28,13 @@ Data moves in and out of SaveSlot in every common format, between any two suppor
 
 - CockroachDB `BACKUP`/`RESTORE`/`IMPORT INTO` job UI (IO-8, Phase 15)
 - DDL export with dependency ordering (IO-9, Phase 14 needs the SQL generator)
-- Scheduled/recurring transfers (post-1.0)
+- Scheduled/recurring transfers (after v0.10)
 
 ## Work breakdown
 
 ### 13.1 Decisions and spikes
 
-- [ ] **ADR: template engine for extractors.** MiniJinja in sandboxed mode (no file/network access, fuel/instruction limit, output size limit). Define the template context (stable API from 1.0): `columns[] {name, type, category, nullable}`, `rows` (streamed iterator), `row.values[]`, helpers `quote_ident`, `quote_literal(dialect)`, `json`, `csv_escape`, `xml_escape`, `md_escape`, `format_number`, `format_date`, plus `header`/`row`/`footer` blocks so templates stream instead of buffering.
+- [ ] **ADR: template engine for extractors.** MiniJinja in sandboxed mode (no file/network access, fuel/instruction limit, output size limit). Define the template context (stable API from v0.10): `columns[] {name, type, category, nullable}`, `rows` (streamed iterator), `row.values[]`, helpers `quote_ident`, `quote_literal(dialect)`, `json`, `csv_escape`, `xml_escape`, `md_escape`, `format_number`, `format_date`, plus `header`/`row`/`footer` blocks so templates stream instead of buffering.
 - [ ] **Spike S17: COPY on CockroachDB.** `tokio-postgres` `copy_in` with text and CSV formats against both CRDB majors; measure throughput vs batched `INSERT`. Record limits (CRDB COPY transaction size, atomic vs non-atomic COPY setting).
 - [ ] **Spike S18: Excel and Parquet.** `calamine` read (xlsx/xls/ods, dates, merged headers), `rust_xlsxwriter` streaming write (constant-memory mode), `parquet`/`arrow` write and read with dictionary encoding. Measure binary size; put Parquet behind a default-on feature.
 
@@ -118,4 +118,4 @@ Data moves in and out of SaveSlot in every common format, between any two suppor
 
 ## Definition of done
 
-Acceptance criteria green; extractor template API documented in `docs/user/extractors.md` and marked "stable from 1.0"; `docs/user/import-export.md` and `docs/user/dump-restore.md` written.
+Acceptance criteria green; extractor template API documented in `docs/user/extractors.md` and marked "stable from v0.10"; `docs/user/import-export.md` and `docs/user/dump-restore.md` written.

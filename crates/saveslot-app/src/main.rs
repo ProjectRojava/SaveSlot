@@ -11,6 +11,8 @@ mod bulk_ui_tests;
 #[cfg(test)]
 mod columns_ui_tests;
 mod comment_dialog;
+#[cfg(test)]
+mod compare_ui_tests;
 mod connect;
 mod connection_form;
 mod connection_manager;
@@ -18,6 +20,7 @@ mod data_tab;
 #[cfg(test)]
 mod data_ui_tests;
 mod deps_tab;
+mod diff_view;
 #[cfg(test)]
 mod edit_ui_tests;
 #[cfg(test)]

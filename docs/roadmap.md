@@ -1,9 +1,9 @@
-# SaveSlot: Road to v1.0.0 (Design Document)
+# SaveSlot: Road to v0.10 (Design Document)
 
 | | |
 |---|---|
 | **Status** | Draft |
-| **Target release** | v1.0.0 |
+| **Target release** | v0.10.0 (still a beta: SaveSlot stays at 0.x, §11.1) |
 | **Builds on** | [v0.1 beta design](design.md) and its [phase plan](README.md#implementation-phases) |
 | **Benchmark** | JetBrains DataGrip: feature parity on the workflows SaveSlot supports |
 | **Databases in scope** | PostgreSQL, CockroachDB (Tier 1); SQLite, MySQL, MariaDB (Tier 2) |
@@ -13,7 +13,7 @@
 
 ## 1. Summary
 
-v0.1 beta makes SaveSlot a fast, safe replacement for `psql` plus a spreadsheet: connect, browse, view and edit table data, run SQL, export. v1.0.0 makes it a **full database IDE**, matching DataGrip feature for feature on the workflows a developer or DBA uses every day:
+v0.1 beta makes SaveSlot a fast, safe replacement for `psql` plus a spreadsheet: connect, browse, view and edit table data, run SQL, export. v0.10 makes it a **full database IDE**, matching DataGrip feature for feature on the workflows a developer or DBA uses every day:
 
 - an editor that *understands* SQL against the live schema (completion, resolution, inspections, quick fixes, refactoring, formatting, navigation),
 - a complete database object model with every object kind, its source, and its dependencies,
@@ -30,37 +30,37 @@ It stays what v0.1 set out to be: native Rust, GPU-rendered with GPUI, AGPL-3.0,
 
 ## 2. What "as feature-rich as DataGrip" means
 
-DataGrip supports dozens of engines. SaveSlot does not try to match that count for 1.0. The target is:
+DataGrip supports dozens of engines. SaveSlot does not try to match that count for v0.10. The target is:
 
 > **For every engine SaveSlot supports, a DataGrip user finds the same capability, reached in a comparable number of steps, at equal or better speed.**
 
 Four principles decide trade-offs:
 
-1. **Depth before breadth.** Tier 1 engines (PostgreSQL, CockroachDB) get every feature. Tier 2 engines (SQLite, MySQL, MariaDB) get the core feature set and grow toward Tier 1 after 1.0. A new engine never ships half-working in the editor or grid.
+1. **Depth before breadth.** Tier 1 engines (PostgreSQL, CockroachDB) get every feature. Tier 2 engines (SQLite, MySQL, MariaDB) get the core feature set and grow toward Tier 1 after v0.10. A new engine never ships half-working in the editor or grid.
 2. **Native speed is a feature.** Every feature has a latency budget (§9). A feature that blocks the UI thread does not ship.
 3. **Safe by default.** Production-tagged data sources get guard rails that DataGrip leaves to the user: confirmation for unbounded `UPDATE`/`DELETE`, `DROP`, and `TRUNCATE`; read-only enforced at the session level; every generated change is previewed as SQL before it runs.
 4. **Your data stays yours.** No telemetry. Every network call that is not to the user's own database (update check, AI provider) is opt-in and visible in settings. Config is human-readable TOML.
 
 Where SaveSlot deliberately *exceeds* DataGrip (production guard rails, server activity and locks, CockroachDB-specific tooling), it is marked **SaveSlot extra** in the feature tables.
 
-## 3. Goals and non-goals for v1.0
+## 3. Goals and non-goals for v0.10
 
 ### 3.1 Goals
 
-1. Every capability in the parity tables (§7) marked for a milestone up to and including v1.0 ships and passes its acceptance criteria.
+1. Every capability in the parity tables (§7) marked for a milestone up to and including v0.10 ships and passes its acceptance criteria.
 2. Tier 1 engines (PostgreSQL, CockroachDB) at full feature depth. Tier 2 engines (SQLite, MySQL, MariaDB) at the core feature set defined in §4.
 3. A SQL language engine with error-tolerant parsing and schema-aware analysis for every supported dialect (§6.5).
 4. Signed, notarized, auto-updating builds on macOS, Windows, and Linux, available through the platform package managers (§11).
-5. Stability promises from 1.0 onward: config and workspace formats, action names (for keymaps), and the extractor template API are versioned and migrated, never broken silently (§11.4).
+5. Stability promises from v0.10 onward: config and workspace formats, action names (for keymaps), and the extractor template API are versioned and migrated, never broken silently (§11.4).
 
-### 3.2 Non-goals for v1.0
+### 3.2 Non-goals for v0.10
 
-- **Engine count parity.** SQL Server, Oracle, ClickHouse, DuckDB, Redshift, Snowflake, BigQuery, and NoSQL stores (MongoDB, Redis, Cassandra) come after 1.0 (§14).
+- **Engine count parity.** SQL Server, Oracle, ClickHouse, DuckDB, Redshift, Snowflake, BigQuery, and NoSQL stores (MongoDB, Redis, Cassandra) come after v0.10 (§14).
 - **A full version-control client.** SaveSlot shows Git status in the file tree and change markers in the editor gutter. Commits, branches, and merges stay in the user's Git tool.
-- **A general plugin API.** v1.0 has *declarative* extension points (extractor templates, live templates, external tools, themes, keymaps). A WASM plugin API is post-1.0.
-- **Routine debugging on Tier 2 engines.** The PL/pgSQL debugger is a v1.0 stretch goal for PostgreSQL only (DBG-1).
+- **A general plugin API.** v0.10 has *declarative* extension points (extractor templates, live templates, external tools, themes, keymaps). A WASM plugin API is after v0.10.
+- **Routine debugging on Tier 2 engines.** The PL/pgSQL debugger is a v0.10 stretch goal for PostgreSQL only (DBG-1).
 - **Team or cloud features.** No shared server, accounts, or settings-sync service. Settings export/import to a file is supported.
-- **Localization.** UI strings are externalized (Fluent) from v0.2 so translation is possible later, but 1.0 ships English only.
+- **Localization.** UI strings are externalized (Fluent) from v0.2 so translation is possible later, but v0.10 ships English only.
 
 ## 4. Engine support tiers
 
@@ -84,9 +84,9 @@ Where SaveSlot deliberately *exceeds* DataGrip (production guard rails, server a
 
 ## 5. Parity at a glance
 
-| Area | DataGrip reference capability | SaveSlot at v1.0 | Milestone |
+| Area | DataGrip reference capability | SaveSlot at v0.10 | Milestone |
 |---|---|---|---|
-| Connectivity | Many auth methods, SSH/SSL/proxy, data source groups, driver settings | Parity for supported engines; Kerberos/GSSAPI post-1.0 | v0.2 |
+| Connectivity | Many auth methods, SSH/SSL/proxy, data source groups, driver settings | Parity for supported engines; Kerberos/GSSAPI after v0.10 | v0.2 |
 | Sessions and transactions | Auto/manual commit, isolation levels, attach console to session | Parity | v0.2 |
 | Database Explorer | Every object kind, filtering, introspection levels, quick doc | Parity, plus dependency graph view | v0.3 |
 | Navigation and search | Go to object/file/symbol, Search Everywhere, find usages, full-text data search | Parity | v0.3, v0.6, v0.8 |
@@ -98,16 +98,16 @@ Where SaveSlot deliberately *exceeds* DataGrip (production guard rails, server a
 | Schema tooling | Create/modify dialogs, SQL generator, diagrams, schema compare + migration | Parity | v0.7 |
 | Query performance | Explain plan tree/diagram, flame graph | Parity, plus plan comparison | v0.8 |
 | Administration | Roles in explorer, modify grants | Parity, plus server activity and locks (SaveSlot extra) | v0.8 |
-| Routine debugging | PL/pgSQL debugger | Stretch for 1.0 | v0.9 |
+| Routine debugging | PL/pgSQL debugger | Stretch for v0.10 | v0.9 |
 | Workspace | Projects, attached folders, scratches, local history, VCS integration | Projects, files, scratches, local history, Git status (no full VCS client) | v0.9 |
 | AI | AI assistant | Opt-in, bring your own provider, schema-scoped consent | v0.9 |
 | Customization | Keymaps, themes, code style, plugins | Keymaps, themes, code style, templates, external tools; no plugin API | v0.9 |
 
 ## 6. Architecture evolution
 
-v0.1's architecture (design.md §5–§7) holds: GPUI + GPUI Kit UI, a dedicated tokio runtime per driver family, session actors, text-protocol values, all dialect logic behind one trait. v1.0 adds six pieces: a capability model for multiple engines, a typed value layer, a persisted object model, a language engine, a background task system, and an IDE-style shell.
+v0.1's architecture (design.md §5–§7) holds: GPUI + GPUI Kit UI, a dedicated tokio runtime per driver family, session actors, text-protocol values, all dialect logic behind one trait. v0.10 adds six pieces: a capability model for multiple engines, a typed value layer, a persisted object model, a language engine, a background task system, and an IDE-style shell.
 
-### 6.1 Workspace layout at v1.0
+### 6.1 Workspace layout at v0.10
 
 ```
 crates/
@@ -127,11 +127,11 @@ crates/
 └── saveslot-app/         # GPUI + GPUI Kit application
 ```
 
-**Dependency rule (extends v0.1's):** `saveslot-sql` and `saveslot-lang` depend only on `saveslot-core` and `saveslot-model`. They never touch a driver, a runtime, or GPUI. That keeps the language engine testable in microseconds and leaves the door open to shipping it as an LSP server after 1.0 (§14).
+**Dependency rule (extends v0.1's):** `saveslot-sql` and `saveslot-lang` depend only on `saveslot-core` and `saveslot-model`. They never touch a driver, a runtime, or GPUI. That keeps the language engine testable in microseconds and leaves the door open to shipping it as an LSP server after v0.10 (§14).
 
 ### 6.2 Multiple engines: drivers, dialects, capabilities
 
-v0.1 has one driver (`saveslot-pg`) and a `Dialect` with two flavors. v1.0 generalizes:
+v0.1 has one driver (`saveslot-pg`) and a `Dialect` with two flavors. v0.10 generalizes:
 
 ```rust
 pub trait Driver: Send + Sync {
@@ -168,7 +168,7 @@ bitflags! {
 
 ### 6.3 Typed value layer
 
-v0.1 stores every cell as text, which is right for lossless display and round-trip editing. v1.0 features need *typed* values: local sort and filter, the aggregate view, charts, numeric formatting, import type inference, and cross-engine copy.
+v0.1 stores every cell as text, which is right for lossless display and round-trip editing. v0.10 features need *typed* values: local sort and filter, the aggregate view, charts, numeric formatting, import type inference, and cross-engine copy.
 
 Design: **text stays the source of truth; types are derived lazily.**
 
@@ -232,7 +232,7 @@ This is the largest new system and the one that makes SaveSlot an IDE rather tha
 
 **Semantic layer (`saveslot-lang`)**
 
-- **Analysis unit: one statement.** Statements are short, so re-analyzing the statement under the cursor on every keystroke costs well under a millisecond. Script-level facts (temp tables created earlier in the script, `SET search_path`, variables) are collected by a cheap linear pre-pass. This avoids an incremental-computation framework (salsa) for 1.0; revisit only if profiling demands it.
+- **Analysis unit: one statement.** Statements are short, so re-analyzing the statement under the cursor on every keystroke costs well under a millisecond. Script-level facts (temp tables created earlier in the script, `SET search_path`, variables) are collected by a cheap linear pre-pass. This avoids an incremental-computation framework (salsa) for v0.10; revisit only if profiling demands it.
 - **Scopes and resolution:** CTEs (including recursive), subqueries, derived tables, `LATERAL`, aliases, `USING`/`NATURAL` joins, correlated references, `search_path` (from the session, overridable per file), and cross-database names on CockroachDB.
 - **Types:** column types from the model; literal types; function and operator return types from the model's function catalog (overload resolution simplified to arity plus category matching). Types power completion ranking, inspections, and parameter hints.
 - **Output:** a `Analysis` value that the editor queries for completions, hovers, diagnostics, go-to targets, highlights, inlay hints, and code actions. The interface is LSP-shaped on purpose.
@@ -251,7 +251,7 @@ Exports, imports, cross-source copies, dumps, restores, full-text search, schema
 
 ### 6.7 Local storage
 
-v0.1 keeps history in `history.jsonl`. v1.0 needs indexed search over history, local history of files, persisted object models, and saved result snapshots. These move into one embedded SQLite database:
+v0.1 keeps history in `history.jsonl`. v0.10 needs indexed search over history, local history of files, persisted object models, and saved result snapshots. These move into one embedded SQLite database:
 
 | Store | Format | Content |
 |---|---|---|
@@ -336,7 +336,7 @@ Each table lists features with an ID, the milestone that ships it, and notes. ID
 | CN-13 | Schema/database visibility patterns ("show only `public`, `app_*`") | v0.3 | Drives introspection scope |
 | CN-14 | Introspection level per schema (§6.4) | v0.3 | |
 | CN-15 | Import data sources from DBeaver and DataGrip config files | v0.9 | One-way import; passwords not imported |
-| CN-16 | Kerberos / GSSAPI | Post-1.0 | `tokio-postgres` lacks GSSAPI; needs upstream work |
+| CN-16 | Kerberos / GSSAPI | After v0.10 | `tokio-postgres` lacks GSSAPI; needs upstream work |
 | CN-17 | Production guard rails per environment tag: confirm unbounded DML, DDL, and `TRUNCATE`; optional "dry run in transaction then roll back" | v0.4 | **SaveSlot extra**; needs the parser |
 
 ### 7.2 Sessions and transactions (TX)
@@ -498,7 +498,7 @@ Each table lists features with an ID, the milestone that ships it, and notes. ID
 
 | ID | Feature | Milestone | Notes |
 |---|---|---|---|
-| DBG-1 | PL/pgSQL debugger: breakpoints, step in/over/out, variables, call stack, for functions and procedures, via the `pldbgapi` extension | v0.9 (stretch) | Requires the extension on the server; detected and explained if missing. May slip to 1.1 without blocking 1.0 |
+| DBG-1 | PL/pgSQL debugger: breakpoints, step in/over/out, variables, call stack, for functions and procedures, via the `pldbgapi` extension | v0.9 (stretch) | Requires the extension on the server; detected and explained if missing. May slip to a later milestone without blocking v0.10 |
 | DBG-2 | Routine editor: edit source, compile (`CREATE OR REPLACE`) with diagnostics mapped to lines, run with parameter prompt | v0.7 | |
 | DBG-3 | Trigger and rule source editing with the same flow | v0.7 | |
 
@@ -513,7 +513,7 @@ Each table lists features with an ID, the milestone that ships it, and notes. ID
 | WS-5 | Git status: file colors in the tree, gutter change markers, diff against `HEAD` | v0.9 | Read-only via `gix`; no commit UI (§3.2) |
 | WS-6 | Diff viewer: files, DDL, results, plans | v0.7 | Shared component used by SC-7, VZ-4, RUN-5 |
 | WS-7 | Session restore: reopen tabs, consoles, layouts, and unsaved console text after restart or crash | v0.2 | |
-| WS-8 | Integrated terminal tool window | Post-1.0 | GPUI Kit has no terminal component; low value vs. effort |
+| WS-8 | Integrated terminal tool window | After v0.10 | GPUI Kit has no terminal component; low value vs. effort |
 
 ### 7.14 AI assistant (AI)
 
@@ -533,17 +533,17 @@ Off by default. Each item below works only after the user enables AI, picks a pr
 | ID | Feature | Milestone | Notes |
 |---|---|---|---|
 | CU-1 | Settings UI with search, covering every setting in `settings.toml` | v0.2 | |
-| CU-2 | Keymaps: SaveSlot default, IntelliJ/DataGrip-style, VS Code-style; user overrides; conflict detection | v0.9 | Action names are a stable API from 1.0 |
+| CU-2 | Keymaps: SaveSlot default, IntelliJ/DataGrip-style, VS Code-style; user overrides; conflict detection | v0.9 | Action names are a stable API from v0.10 |
 | CU-3 | Themes: light/dark/high-contrast built in; user themes (GPUI Kit theme JSON); follow OS appearance | v0.9 | |
 | CU-4 | Editor fonts, ligatures, line height, UI scale | v0.2 | |
 | CU-5 | External tools: run a configured command with placeholders (`$FILE`, `$DATASOURCE_URL` without password, `$SELECTION`) | v0.9 | |
 | CU-6 | Settings export/import (single file, secrets excluded) | v0.9 | |
 | CU-7 | Code style, inspection profiles, live templates, extractors stored per user or per workspace | v0.8 | |
-| CU-8 | WASM plugin API | Post-1.0 | §14 |
+| CU-8 | WASM plugin API | After v0.10 | §14 |
 
 ## 8. Security, privacy, and safety
 
-v0.1's rules (design.md §12) all stand. v1.0 adds:
+v0.1's rules (design.md §12) all stand. v0.10 adds:
 
 - **Secrets:** SSH passphrases, cloud credentials (when not using the standard credential chains), and AI keys go in the OS keychain under the same scheme. Workspace files (`.saveslot/`) are designed to be committed, so they never contain secrets; a check at write time refuses anything that looks like a credential.
 - **SSH:** strict host-key checking with a first-use prompt; agent forwarding is never enabled; tunnels bind to `127.0.0.1` on a random port.
@@ -556,7 +556,7 @@ v0.1's rules (design.md §12) all stand. v1.0 adds:
 - **Telemetry:** none. Crash reports stay local; the crash dialog offers to open a pre-filled GitHub issue with the report attached by the user.
 - **Supply chain:** `cargo-deny` (licenses, advisories, duplicate versions) and `cargo-vet` or `cargo-audit` in CI; release builds are reproducible from the tag; SBOM published with each release.
 
-## 9. Performance budgets for v1.0
+## 9. Performance budgets for v0.10
 
 v0.1 budgets (design.md §14) stay. New ones:
 
@@ -591,15 +591,16 @@ Extends design.md §15:
 | Compatibility matrix | PostgreSQL 14–19 (all supported majors at release), CockroachDB latest two majors, SQLite (bundled + system), MySQL 8.0/8.4 LTS/latest, MariaDB LTS releases; managed services RDS, Cloud SQL, Azure in a scheduled (not per-PR) job | Matrix pinned at RC time |
 | UI scenarios | GPUI test harness: scripted workflows for every milestone's acceptance criteria | |
 | Soak | 8-hour scripted session: open/close tabs, run queries, edit, export; memory and handle growth must be flat | Before each RC |
-| Accessibility | Keyboard-only walkthrough of every workflow; screen reader pass on each OS | v1.0 RC gate |
+| Accessibility | Keyboard-only walkthrough of every workflow; screen reader pass on each OS | v0.10 RC gate |
 | Manual release checklist | Per OS, per engine | |
 
 ## 11. Release engineering and distribution
 
 ### 11.1 Versioning
 
-- `0.N.0` per milestone, with `0.N.0-beta.K` pre-releases. Pre-1.0 minor versions may change config formats, always with an automatic migration and a backup of the old file.
-- `1.0.0-rc.K` after feature freeze; `1.0.0` when the RC exit criteria (§12, v1.0) hold for two consecutive RCs with no release blockers.
+- SaveSlot stays at **0.x** (beta) for as long as the project owner wishes. No 1.x version is planned; there is a 1.0 only when the owner explicitly decides so (ADR-046).
+- `0.N.0` per milestone, with `0.N.0-beta.K` pre-releases. Minor versions before v0.10 may change config formats, always with an automatic migration and a backup of the old file.
+- `0.10.0-rc.K` after feature freeze; `0.10.0` when the RC exit criteria (§12, v0.10) hold for two consecutive RCs with no release blockers.
 
 ### 11.2 Signing and updates
 
@@ -612,11 +613,11 @@ Extends design.md §15:
 
 Stable and Preview (nightly from `main`). Preview uses a separate config directory so a broken nightly cannot damage stable settings.
 
-### 11.4 Stability promises from 1.0
+### 11.4 Stability promises from v0.10
 
-- `connections.toml`, `settings.toml`, `keymap.toml`, `code-style.toml`, and workspace `.saveslot/` files: versioned; every later 1.x reads every earlier 1.x format.
-- Action names (used in keymaps): never removed in 1.x; renamed only with an alias.
-- Extractor template context (variable names and helper functions): additive only in 1.x.
+- `connections.toml`, `settings.toml`, `keymap.toml`, `code-style.toml`, and workspace `.saveslot/` files: versioned; from v0.10 on, every later version reads every earlier format.
+- Action names (used in keymaps): never removed after v0.10; renamed only with an alias.
+- Extractor template context (variable names and helper functions): additive only after v0.10.
 - Command-line flags (`saveslot [path] [--data-source name]`): additive only.
 
 ### 11.5 Documentation
@@ -637,7 +638,7 @@ Sizes are relative (S < M < L < XL), as in the v0.1 plan, not time estimates. Ea
 | v0.7 | [Phase 14: Schema tooling](phases/v0.7/phase-14-schema-tooling.md) |
 | v0.8 | [Phase 15: Insight](phases/v0.8/phase-15-insight.md) |
 | v0.9 | [Phase 16: MySQL and MariaDB](phases/v0.9/phase-16-mysql-mariadb.md) + [Phase 17: Workspace and AI](phases/v0.9/phase-17-workspace-ai.md) |
-| v1.0 | [Phase 18: v1.0 release](phases/v1.0/phase-18-v1-release.md) |
+| v0.10 | [Phase 18: v0.10 release](phases/v0.10/phase-18-release.md) |
 
 ### v0.2 "Connected": connectivity, sessions, shell (L)
 
@@ -680,7 +681,7 @@ Sizes are relative (S < M < L < XL), as in the v0.1 plan, not time estimates. Ea
 - **Scope:** MySQL/MariaDB driver and dialects (to Tier 2 per §4); WS-1–5; SC-11; CN-2, CN-15; NAV-1 (files, symbols), NAV-6; RUN-9; AI-1–6; CU-2, 3, 5, 6; DBG-1 (stretch).
 - **Exit criteria:** MySQL 8.4 and MariaDB LTS pass the conformance suite and the language corpus thresholds; a workspace with committed `.saveslot/` opens on another machine with only passwords missing; AI consent property tests pass; DataGrip keymap covers every SaveSlot action that has a DataGrip equivalent.
 
-### v1.0 "Release": hardening (M)
+### v0.10 "Release": hardening (M)
 
 - **Scope:** feature freeze. Bug fixing, performance budget sign-off (§9), accessibility audit, signing and notarization, auto-update, package-manager submissions, docs site, stability promises (§11.4) frozen.
 - **Exit criteria:** all milestones' acceptance criteria green on the full compatibility matrix; zero open release blockers; benchmark suite within budgets; two consecutive RCs without blockers; soak test flat.
@@ -699,7 +700,7 @@ flowchart LR
     M4 --> M9a[MySQL/MariaDB driver work]
     M8 --> M9[v0.9 Workspace + AI]
     M9a --> M9
-    M9 --> R[v1.0 Release]
+    M9 --> R[v0.10 Release]
 ```
 
 The MySQL/MariaDB driver and dialect can start in parallel once the language engine's dialect interfaces exist (after v0.4), and land in v0.9. Typed values (start of v0.5) and the diff engine (start of v0.7) are the critical-path enablers inside their milestones.
@@ -713,17 +714,17 @@ The MySQL/MariaDB driver and dialect can start in parallel once the language eng
 | V3 | Abstractions leak when engines 3–5 arrive | Rework of model and UI | SQLite as the second engine early (v0.3); capability gating; conformance suite |
 | V4 | Typed-value layer causes lossy edits | Data corruption | Text stays the source of truth for writes (§6.3); property tests on round-trip per type |
 | V5 | Diff engine generates destructive or wrong migrations | Data loss | Never auto-run; destructive changes flagged and opt-in; live-database property tests (v0.7 exit criteria) |
-| V6 | Scope creep: 150+ features | 1.0 never ships | Milestone exit criteria are the contract; features without an exit-criteria owner move to post-1.0; DBG-1 already marked as slippable |
+| V6 | Scope creep: 150+ features | v0.10 never ships | Milestone exit criteria are the contract; features without an exit-criteria owner move to after v0.10; DBG-1 already marked as slippable |
 | V7 | ER diagram canvas performance in GPUI | Poor UX on large schemas | Custom GPUI element with viewport culling; layout off the UI thread |
-| V8 | Windows signing cost/eligibility | Unsigned Windows 1.0 | Decide in v0.9; fallback is a signed MSI via an open-source signing program |
-| V9 | `tokio-postgres` gaps (GSSAPI, some COPY variants on CRDB) | Missing auth or slow import | GSSAPI post-1.0 (CN-16); COPY fallback to batched INSERT |
+| V8 | Windows signing cost/eligibility | Unsigned Windows v0.10 | Decide in v0.9; fallback is a signed MSI via an open-source signing program |
+| V9 | `tokio-postgres` gaps (GSSAPI, some COPY variants on CRDB) | Missing auth or slow import | GSSAPI after v0.10 (CN-16); COPY fallback to batched INSERT |
 | V10 | AI features erode the privacy story | Trust | Off by default, consent enforced in code, audit log, local-model option |
 | Q1 | MySQL driver crate: `mysql_async` vs `sqlx` | Driver effort | Decide in a spike after v0.4; criteria: text protocol access, cancel, streaming, TLS via rustls |
 | Q2 | Persisted model format: postcard blobs vs normalized SQLite tables | Search and incremental update speed | Prototype both in v0.3 against the 10k-table fixture |
-| Q3 | Should the language engine ship as an LSP server in 1.0? | Reach (VS Code, Zed, Neovim users) | Not for 1.0; the crate boundary keeps it possible (§14) |
+| Q3 | Should the language engine ship as an LSP server in v0.10? | Reach (VS Code, Zed, Neovim users) | Not for v0.10; the crate boundary keeps it possible (§14) |
 | Q4 | Paid/sponsor features? | Sustainability | Out of scope for this document; AGPL-3.0 for everything here |
 
-## 14. Post-1.0 horizon
+## 14. Beyond v0.10
 
 Ordered by expected value:
 

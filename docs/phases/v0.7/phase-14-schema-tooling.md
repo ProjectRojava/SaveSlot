@@ -6,7 +6,7 @@
 | **Depends on** | Phase 10 (object model), Phase 11 (parser, formatter), Phase 13 (type mapping) |
 | **Unblocks** | Phase 15 |
 | **Size** | XL |
-| **Roadmap refs** | [§6.4 Diff engine](../../roadmap-v1.md#64-database-object-model-and-introspection), [§7.9 SC](../../roadmap-v1.md#79-schema-tooling-sc), [§7.12 DBG](../../roadmap-v1.md#712-routine-development-and-debugging-dbg) |
+| **Roadmap refs** | [§6.4 Diff engine](../../roadmap.md#64-database-object-model-and-introspection), [§7.9 SC](../../roadmap.md#79-schema-tooling-sc), [§7.12 DBG](../../roadmap.md#712-routine-development-and-debugging-dbg) |
 | **Feature IDs** | SC-1–SC-10; DBG-2, DBG-3; IO-9; WS-6 |
 
 ## Goal

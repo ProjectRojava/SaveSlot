@@ -86,7 +86,7 @@ pub enum ColumnOrigin {
 
 /// One cell. Values are transported as server text; `Arc<str>` converts to GPUI's
 /// `SharedString` without copying.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Cell {
     Null,
     Text(Arc<str>),

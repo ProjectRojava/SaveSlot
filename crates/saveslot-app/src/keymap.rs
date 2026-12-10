@@ -17,6 +17,7 @@ pub const CTX_SIDEBAR: &str = "Sidebar";
 pub const CTX_CONNECTION_MANAGER: &str = "ConnectionManager";
 pub const CTX_PALETTE: &str = "SearchPalette";
 pub const CTX_FIND_BAR: &str = "FindBar";
+pub const CTX_DIFF_VIEW: &str = "DiffView";
 
 /// Back / forward: Ctrl+Alt+arrows, Cmd+[ and Cmd+] on macOS.
 #[cfg(target_os = "macos")]
@@ -327,6 +328,18 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
         "CloseFind",
         Some(CTX_FIND_BAR),
         "Close the find bar",
+    ),
+    b(
+        "f7",
+        "NextDifference",
+        Some(CTX_DIFF_VIEW),
+        "Next difference",
+    ),
+    b(
+        "shift-f7",
+        "PreviousDifference",
+        Some(CTX_DIFF_VIEW),
+        "Previous difference",
     ),
     b(
         "shift-enter",
@@ -675,6 +688,7 @@ pub fn context_title(ctx: Option<&str>) -> &'static str {
         Some(CTX_CELL_EDIT) => "While editing a cell",
         Some(CTX_DATA_FILTER) => "Filter bar",
         Some(CTX_SQL_EDITOR) => "SQL editor",
+        Some(CTX_DIFF_VIEW) => "Comparison",
         Some(_) => "Other",
     }
 }

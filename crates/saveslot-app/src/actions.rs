@@ -90,6 +90,8 @@ actions!(
         HideColumn,
         FindInGrid,
         FindNext,
+        NextDifference,
+        PreviousDifference,
         FindPrevious,
         CloseFind,
         FilterEqual,

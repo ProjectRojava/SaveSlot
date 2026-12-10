@@ -262,6 +262,26 @@ query-rows = { $count ->
 }
 query-millis = { $ms } ms
 query-truncated = More rows exist: raise the row limit in Run options and run again
+query-compare = Compare with another result…
+compare-title = Compare results
+compare-title-of = Compare { $result } with…
+compare-with = Compare with
+compare-match = Match rows
+compare-by-key = By key columns
+compare-by-position = By position
+compare-no-common-columns = The two results have no column names in common: compare by position.
+compare-run = Compare
+compare-need-two = Run another query first: there is no other result to compare with.
+compare-tab-title = { $left } ↔ { $right }
+diff-summary = { $changed } changed, { $added } added, { $removed } removed, { $same } the same
+diff-duplicate-keys = { $count ->
+    [one] 1 row repeats a key (matched in order)
+   *[other] { $count } rows repeat a key (matched in order)
+}
+diff-position = Difference { $at } of { $total }
+diff-no-differences = No differences
+diff-previous = Previous difference (Shift+F7)
+diff-next = Next difference (F7)
 result-edit-checking = Checking whether these rows can be edited…
 result-edit-read-only = Read-only result: { $reason }
 result-edit-editable = Editable: changes go to { $table } by its key ({ $key }). Double-click a cell to edit it.

@@ -6,7 +6,7 @@
 | **Depends on** | Phase 11 (language engine I), Phase 14 (DDL generator, DiffView text mode) |
 | **Unblocks** | Phase 17 |
 | **Size** | L |
-| **Roadmap refs** | [§6.5 Language engine](../../roadmap-v1.md#65-sql-language-engine), [§7.5 ED](../../roadmap-v1.md#75-sql-editor-and-language-intelligence-ed), [§7.8 VZ](../../roadmap-v1.md#78-visualization-vz), [§7.11 AD](../../roadmap-v1.md#711-administration-and-monitoring-ad) |
+| **Roadmap refs** | [§6.5 Language engine](../../roadmap.md#65-sql-language-engine), [§7.5 ED](../../roadmap.md#75-sql-editor-and-language-intelligence-ed), [§7.8 VZ](../../roadmap.md#78-visualization-vz), [§7.11 AD](../../roadmap.md#711-administration-and-monitoring-ad) |
 | **Feature IDs** | ED-9–ED-13, ED-17, ED-19; NAV-3; RUN-4, RUN-10; VZ-3–VZ-6; AD-1–AD-7; IO-8; CU-7 |
 
 ## Goal
