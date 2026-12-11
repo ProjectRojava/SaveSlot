@@ -6752,7 +6752,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-app"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "fluent-bundle",
@@ -6777,7 +6777,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-conformance"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "saveslot-core",
  "saveslot-model",
@@ -6787,7 +6787,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -6808,7 +6808,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-lang"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "criterion",
  "proptest",
@@ -6822,7 +6822,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-model"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "postcard",
  "proptest",
@@ -6833,7 +6833,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-net"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
  "thiserror 2.0.21",
@@ -6842,7 +6842,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-pg"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "futures-util",
  "rustls",
@@ -6861,7 +6861,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-sql"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "proptest",
  "rowan",
@@ -6869,7 +6869,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-sqlite"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rusqlite",
  "saveslot-core",
@@ -6879,7 +6879,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-store"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "directories",
  "keyring",
