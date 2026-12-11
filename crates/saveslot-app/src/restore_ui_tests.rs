@@ -2,12 +2,14 @@
 
 use std::time::Duration;
 
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::dialog::Confirm;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 use saveslot_core::ConnectionProfile;
 use saveslot_pg::SessionHandle;
 use saveslot_store::DraftStore;
 
-use crate::app_view::AppView;
+use crate::app_view::{AppView, Screen};
 use crate::query_ui_tests::{new_query, set_text};
 use crate::state::AppState;
 use crate::ui_tests::{open, setup};
@@ -110,12 +112,27 @@ fn closing_a_console_on_purpose_forgets_it_and_profiles_do_not_mix(cx: &mut Test
     // Close the second console from the UI path.
     ws.update(cx, |w, cx| w.close_tab(1, cx));
     assert_eq!(saved(cx, &p1).len(), 1, "closing deletes the draft");
-    // Disconnecting (not closing) keeps what is open.
+    // Disconnecting (not closing) keeps what is open. It always asks first.
     cx.update_window(window, |_, w, cx| {
         ws.update(cx, |w2, cx| w2.disconnect(w, cx))
     })
     .unwrap();
     cx.run_until_parked();
+    assert!(
+        cx.update_window(window, |_, w, cx| w.has_active_dialog(cx))
+            .unwrap(),
+        "disconnect asks before closing the connection"
+    );
+    cx.dispatch_action(window, Confirm { secondary: false });
+    cx.run_until_parked();
+    assert!(
+        !cx.update_window(window, |_, w, cx| w.has_active_dialog(cx))
+            .unwrap()
+    );
+    assert!(
+        view.read_with(cx, |v, _| matches!(v.screen, Screen::Connections)),
+        "confirming disconnects"
+    );
     cx.update_window(window, |_, w, cx| {
         view.update(cx, |v, cx| v.close_workspace(w, cx))
     })

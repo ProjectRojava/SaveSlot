@@ -1,16 +1,25 @@
 //! The settings dialog. Edits a draft of `settings.toml`; Save validates, persists, and applies
 //! what can change immediately (theme, interface size). Session-level settings (time zone,
 //! statement timeout) apply to connections opened afterwards.
+//!
+//! Every row is described once in [`SETTINGS`] (page, group, label, description); the sidebar,
+//! the search, the Modified filter and "Search everywhere" all read that table, and `render` only
+//! supplies the control for each row.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::Selectable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::label::Label;
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState, NumberInput};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, AppContext as _, Context, Div, Entity, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, px,
 };
 use saveslot_store::{ThemeChoice, UserSettings};
 
@@ -23,12 +32,338 @@ const FONT_STEPS: [u32; 5] = [100, 125, 150, 175, 200];
 const LOG_LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
 /// Preset hues (degrees) for the SaveSlot pastel themes; any 0–359 can be typed instead.
 const PASTEL_HUES: [u16; 12] = [350, 15, 30, 50, 85, 145, 175, 200, 225, 250, 280, 320];
+const DIALOG_WIDTH: f32 = 980.;
+const DIALOG_HEIGHT: f32 = 640.;
+/// Room for the reset button, kept even when it is hidden so controls line up.
+const RESET_SLOT: f32 = 28.;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Page {
+    Appearance,
+    Editor,
+    Data,
+    Connections,
+    History,
+    Advanced,
+}
+
+impl Page {
+    const ALL: [Page; 6] = [
+        Page::Appearance,
+        Page::Editor,
+        Page::Data,
+        Page::Connections,
+        Page::History,
+        Page::Advanced,
+    ];
+
+    pub(crate) fn label(self) -> String {
+        t!(match self {
+            Page::Appearance => "settings-cat-appearance",
+            Page::Editor => "settings-cat-editor",
+            Page::Data => "settings-cat-data",
+            Page::Connections => "settings-cat-connections",
+            Page::History => "settings-cat-history",
+            Page::Advanced => "settings-cat-advanced",
+        })
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Page::Appearance => "Themes, colours and the size of the interface.",
+            Page::Editor => "How SQL looks in query consoles.",
+            Page::Data => "How table data and query results are fetched and shown.",
+            Page::Connections => "Sessions, timeouts and checks for every connection.",
+            Page::History => "The statements SaveSlot remembers for you.",
+            Page::Advanced => "Logging, external tools and where SaveSlot keeps its files.",
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Page::Appearance => IconName::Palette,
+            Page::Editor => IconName::SquareTerminal,
+            Page::Data => IconName::Table,
+            Page::Connections => IconName::Plug,
+            Page::History => IconName::RotateCcwClock,
+            Page::Advanced => IconName::Wrench,
+        }
+    }
+}
+
+/// One row of the dialog. `key` is the `settings.toml` key; `None` marks a row that is an action
+/// (open a folder, clear history) rather than a stored value.
+pub(crate) struct Setting {
+    pub key: Option<&'static str>,
+    pub page: Page,
+    pub group: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+}
+
+const fn row(
+    key: &'static str,
+    page: Page,
+    group: &'static str,
+    label: &'static str,
+    description: &'static str,
+) -> Setting {
+    Setting {
+        key: Some(key),
+        page,
+        group,
+        label,
+        description,
+    }
+}
+
+const fn action(
+    page: Page,
+    group: &'static str,
+    label: &'static str,
+    description: &'static str,
+) -> Setting {
+    Setting {
+        key: None,
+        page,
+        group,
+        label,
+        description,
+    }
+}
+
+// Labels of the action rows, matched in `control`.
+const THEME_FILES: &str = "Theme files";
+const CLEAR_HISTORY: &str = "Clear history";
+const FOLDERS: &str = "Configuration and logs";
+const SHORTCUTS: &str = "Keyboard shortcuts";
+const ABOUT: &str = "About SaveSlot";
+
+/// Every row, in display order (grouped by page, then by group).
+pub(crate) const SETTINGS: &[Setting] = &[
+    row(
+        "general.theme",
+        Page::Appearance,
+        "Theme",
+        "Theme",
+        "Follow the system, or always use the light or the dark theme.",
+    ),
+    row(
+        "general.light_theme",
+        Page::Appearance,
+        "Theme",
+        "Light theme",
+        "Used while the interface is light.",
+    ),
+    row(
+        "general.dark_theme",
+        Page::Appearance,
+        "Theme",
+        "Dark theme",
+        "Used while the interface is dark.",
+    ),
+    row(
+        "general.pastel_hue",
+        Page::Appearance,
+        "Theme",
+        "SaveSlot Pastel hue",
+        "The accent colour of the two SaveSlot Pastel themes, 0–359°.",
+    ),
+    action(
+        Page::Appearance,
+        "Theme",
+        THEME_FILES,
+        "Add .json theme files to the themes folder, then reopen Settings to pick them.",
+    ),
+    row(
+        "general.ui_font_percent",
+        Page::Appearance,
+        "Interface",
+        "Interface size",
+        "Scales all text and controls.",
+    ),
+    row(
+        "editor.font_family",
+        Page::Editor,
+        "Font",
+        "Editor font",
+        "Leave empty to use the default monospace font.",
+    ),
+    row(
+        "editor.font_size",
+        Page::Editor,
+        "Font",
+        "Editor font size",
+        "In pixels, 8–32.",
+    ),
+    row(
+        "editor.line_height_percent",
+        Page::Editor,
+        "Font",
+        "Line height",
+        "Space between lines, 100–250% of the font size.",
+    ),
+    row(
+        "editor.ligatures",
+        Page::Editor,
+        "Font",
+        "Font ligatures",
+        "Draw pairs such as != and => as one symbol, when the font has them.",
+    ),
+    row(
+        "data.page_size",
+        Page::Data,
+        "Table grid",
+        "Rows per page",
+        "Rows fetched at a time while you scroll a table, 50–5,000.",
+    ),
+    row(
+        "data.null_text",
+        Page::Data,
+        "Table grid",
+        "NULL is shown as",
+        "Up to 16 characters.",
+    ),
+    row(
+        "data.fk_open_in_new_tab",
+        Page::Data,
+        "Table grid",
+        "Foreign-key navigation opens a new tab",
+        "Following a foreign key opens the referenced rows in a tab of their own.",
+    ),
+    row(
+        "data.max_result_rows",
+        Page::Data,
+        "Query results",
+        "Max rows in query results",
+        "Rows a console fetches per result, 100–100,000. Longer results are cut off.",
+    ),
+    row(
+        "data.timezone",
+        Page::Data,
+        "Dates and times",
+        "Session time zone",
+        "Such as UTC or Europe/Berlin. Applies to connections opened after saving.",
+    ),
+    row(
+        "map.tiles",
+        Page::Data,
+        "Maps",
+        "Map tiles under geometry",
+        "Off by default. When on, the geo view downloads map images from the server below, which then sees the areas you look at.",
+    ),
+    row(
+        "map.tile_url",
+        Page::Data,
+        "Maps",
+        "Map tile URL template",
+        "Use {z}, {x} and {y} for the position of a tile.",
+    ),
+    row(
+        "map.tile_attribution",
+        Page::Data,
+        "Maps",
+        "Map tile attribution",
+        "The credit shown on the map, as the tile provider asks.",
+    ),
+    row(
+        "connections.max_sessions",
+        Page::Connections,
+        "Sessions",
+        "Sessions per connection",
+        "The most sessions one connection opens at once, 2–32.",
+    ),
+    row(
+        "connections.statement_timeout_secs",
+        Page::Connections,
+        "Sessions",
+        "Statement timeout",
+        "Stop a statement that runs longer than this. 0 turns it off. Applies to new connections.",
+    ),
+    row(
+        "connections.idle_transaction_warning_minutes",
+        Page::Connections,
+        "Checks",
+        "Idle transaction warning",
+        "Warn when a transaction stays open and idle this long. 0 never warns.",
+    ),
+    row(
+        "connections.schema_refresh_minutes",
+        Page::Connections,
+        "Checks",
+        "Check schemas for outside changes",
+        "How often to look for changes made outside SaveSlot. 0 turns it off.",
+    ),
+    row(
+        "history.max_entries",
+        Page::History,
+        "Query history",
+        "Keep at most",
+        "The oldest entries are removed past this number, 100–1,000,000.",
+    ),
+    row(
+        "history.max_age_days",
+        Page::History,
+        "Query history",
+        "Delete entries older than",
+        "0 keeps entries until the limit above removes them.",
+    ),
+    action(
+        Page::History,
+        "Query history",
+        CLEAR_HISTORY,
+        "Delete every saved statement. This cannot be undone.",
+    ),
+    row(
+        "advanced.log_level",
+        Page::Advanced,
+        "Diagnostics",
+        "Log level",
+        "How much SaveSlot writes to its log. Takes effect at the next start.",
+    ),
+    row(
+        "advanced.pg_tools_dir",
+        Page::Advanced,
+        "Tools",
+        "PostgreSQL client tools folder",
+        "Where pg_dump, pg_restore and psql are. Leave empty to search for them.",
+    ),
+    action(
+        Page::Advanced,
+        "Files",
+        FOLDERS,
+        "settings.toml lives in the configuration folder.",
+    ),
+    action(
+        Page::Advanced,
+        "Files",
+        SHORTCUTS,
+        "Override shortcuts in settings.toml under [keybindings].",
+    ),
+    action(
+        Page::Advanced,
+        "Files",
+        ABOUT,
+        "Version, licences and links.",
+    ),
+];
+
+impl Setting {
+    fn matches(&self, query: &str) -> bool {
+        query.is_empty()
+            || [self.label, self.description, self.group]
+                .iter()
+                .any(|s| s.to_lowercase().contains(query))
+            || self.key.is_some_and(|k| k.contains(query))
+            || self.page.label().to_lowercase().contains(query)
+    }
+}
 
 pub struct SettingsView {
     draft: UserSettings,
     /// Theme names per mode (light, dark) and the theme files that could not be used, read when the
     /// dialog opens so newly added files show up.
-    theme_names: [Vec<gpui_kit::SharedString>; 2],
+    theme_names: [Vec<SharedString>; 2],
     theme_problems: Vec<String>,
     page_size: Entity<InputState>,
     max_rows: Entity<InputState>,
@@ -48,53 +383,35 @@ pub struct SettingsView {
     pg_tools_dir: Entity<InputState>,
     tile_attribution: Entity<InputState>,
     search: Entity<InputState>,
-    category: Category,
+    page: Page,
     modified_only: bool,
+    /// The form's scroll position; a new page or search starts at the top.
+    scroll: gpui_kit::ScrollHandle,
     _subs: Vec<gpui_kit::Subscription>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Category {
-    General,
-    Editor,
-    Data,
-    Connections,
-    History,
-    Advanced,
-}
-
-impl Category {
-    const ALL: [Category; 6] = [
-        Category::General,
-        Category::Editor,
-        Category::Data,
-        Category::Connections,
-        Category::History,
-        Category::Advanced,
-    ];
-
-    fn label(self) -> String {
-        t!(match self {
-            Category::General => "settings-cat-general",
-            Category::Editor => "settings-cat-editor",
-            Category::Data => "settings-cat-data",
-            Category::Connections => "settings-cat-connections",
-            Category::History => "settings-cat-history",
-            Category::Advanced => "settings-cat-advanced",
-        })
-    }
-}
-
-/// One row of the form. `key` is the `settings.toml` key (`None` for buttons that are not settings).
-struct Field {
-    key: Option<&'static str>,
-    category: Category,
-    label: &'static str,
-    control: gpui_kit::AnyElement,
+    _tasks: Vec<gpui_kit::Task<()>>,
 }
 
 fn input(window: &mut Window, cx: &mut Context<SettingsView>, v: String) -> Entity<InputState> {
     cx.new(|cx| InputState::new(window, cx).default_value(v))
+}
+
+/// A number field: the stepper and Up/Down move by `step` inside `min..=max` (the store clamps
+/// again on save, so typed text out of range is harmless).
+fn number(
+    window: &mut Window,
+    cx: &mut Context<SettingsView>,
+    v: String,
+    min: f64,
+    max: f64,
+    step: f64,
+) -> Entity<InputState> {
+    cx.new(|cx| {
+        InputState::new(window, cx)
+            .default_value(v)
+            .step(step)
+            .min(min)
+            .max(max)
+    })
 }
 
 impl SettingsView {
@@ -104,55 +421,164 @@ impl SettingsView {
         let catalog = cx.global::<theme::ThemeCatalog>();
         let theme_names = [catalog.names(false), catalog.names(true)];
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("settings-search")));
-        let subs = vec![cx.subscribe(
-            &search,
-            |_, _, ev: &gpui_kit::component::input::InputEvent, cx| {
-                if matches!(ev, gpui_kit::component::input::InputEvent::Change) {
-                    cx.notify();
-                }
-            },
-        )];
-        Self {
-            search,
-            category: Category::General,
-            modified_only: false,
-            _subs: subs,
-            font_family: input(window, cx, draft.editor.font_family.clone()),
-            font_size: input(window, cx, draft.editor.font_size.to_string()),
-            line_height: input(window, cx, draft.editor.line_height_percent.to_string()),
-            idle_warning: input(
+        let c = &draft.connections;
+        let mut this = Self {
+            font_family: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Default monospace")
+                    .default_value(draft.editor.font_family.clone())
+            }),
+            font_size: number(window, cx, draft.editor.font_size.to_string(), 8., 32., 1.),
+            line_height: number(
                 window,
                 cx,
-                draft
-                    .connections
-                    .idle_transaction_warning_minutes
-                    .to_string(),
+                draft.editor.line_height_percent.to_string(),
+                100.,
+                250.,
+                5.,
             ),
-            schema_refresh: input(
+            idle_warning: number(
                 window,
                 cx,
-                draft.connections.schema_refresh_minutes.to_string(),
+                c.idle_transaction_warning_minutes.to_string(),
+                0.,
+                1_440.,
+                1.,
+            ),
+            schema_refresh: number(
+                window,
+                cx,
+                c.schema_refresh_minutes.to_string(),
+                0.,
+                1_440.,
+                1.,
             ),
             theme_names,
             theme_problems,
-            page_size: input(window, cx, draft.data.page_size.to_string()),
-            max_rows: input(window, cx, draft.data.max_result_rows.to_string()),
-            null_text: input(window, cx, draft.data.null_text.clone()),
-            timezone: input(window, cx, draft.data.timezone.clone()),
-            max_sessions: input(window, cx, draft.connections.max_sessions.to_string()),
-            timeout: input(
+            page_size: number(
                 window,
                 cx,
-                draft.connections.statement_timeout_secs.to_string(),
+                draft.data.page_size.to_string(),
+                50.,
+                5_000.,
+                50.,
             ),
-            history_max: input(window, cx, draft.history.max_entries.to_string()),
-            history_days: input(window, cx, draft.history.max_age_days.to_string()),
-            pastel_hue: input(window, cx, draft.general.pastel_hue.to_string()),
+            max_rows: number(
+                window,
+                cx,
+                draft.data.max_result_rows.to_string(),
+                100.,
+                100_000.,
+                100.,
+            ),
+            null_text: input(window, cx, draft.data.null_text.clone()),
+            timezone: input(window, cx, draft.data.timezone.clone()),
+            max_sessions: number(window, cx, c.max_sessions.to_string(), 2., 32., 1.),
+            timeout: number(
+                window,
+                cx,
+                c.statement_timeout_secs.to_string(),
+                0.,
+                86_400.,
+                5.,
+            ),
+            history_max: number(
+                window,
+                cx,
+                draft.history.max_entries.to_string(),
+                100.,
+                1_000_000.,
+                1_000.,
+            ),
+            history_days: number(
+                window,
+                cx,
+                draft.history.max_age_days.to_string(),
+                0.,
+                36_500.,
+                1.,
+            ),
+            pastel_hue: number(
+                window,
+                cx,
+                draft.general.pastel_hue.to_string(),
+                0.,
+                359.,
+                5.,
+            ),
             tile_url: input(window, cx, draft.map.tile_url.clone()),
-            pg_tools_dir: input(window, cx, draft.advanced.pg_tools_dir.clone()),
+            pg_tools_dir: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Search automatically")
+                    .default_value(draft.advanced.pg_tools_dir.clone())
+            }),
             tile_attribution: input(window, cx, draft.map.tile_attribution.clone()),
+            search,
+            page: Page::Appearance,
+            modified_only: false,
+            scroll: gpui_kit::ScrollHandle::new(),
+            _subs: Vec::new(),
+            _tasks: Vec::new(),
             draft,
+        };
+        // Any typed change can alter the modified markers and the unsaved count.
+        let inputs = this.inputs().map(|(e, _)| e.clone());
+        this._subs.push(cx.subscribe(
+            &this.search,
+            |this, _, ev: &gpui_kit::component::input::InputEvent, cx| {
+                if matches!(ev, gpui_kit::component::input::InputEvent::Change) {
+                    this.scroll_to_top();
+                    cx.notify();
+                }
+            },
+        ));
+        for e in inputs {
+            this._subs.push(cx.subscribe(
+                &e,
+                |_, _, ev: &gpui_kit::component::input::InputEvent, cx| {
+                    if matches!(ev, gpui_kit::component::input::InputEvent::Change) {
+                        cx.notify();
+                    }
+                },
+            ));
         }
+        this
+    }
+
+    /// Every text field with the value it shows for `d`.
+    fn inputs_for(&self, d: &UserSettings) -> [(&Entity<InputState>, String); 17] {
+        [
+            (&self.page_size, d.data.page_size.to_string()),
+            (&self.max_rows, d.data.max_result_rows.to_string()),
+            (&self.null_text, d.data.null_text.clone()),
+            (&self.timezone, d.data.timezone.clone()),
+            (&self.tile_url, d.map.tile_url.clone()),
+            (&self.pg_tools_dir, d.advanced.pg_tools_dir.clone()),
+            (&self.tile_attribution, d.map.tile_attribution.clone()),
+            (&self.max_sessions, d.connections.max_sessions.to_string()),
+            (
+                &self.timeout,
+                d.connections.statement_timeout_secs.to_string(),
+            ),
+            (&self.history_max, d.history.max_entries.to_string()),
+            (&self.history_days, d.history.max_age_days.to_string()),
+            (&self.pastel_hue, d.general.pastel_hue.to_string()),
+            (&self.font_family, d.editor.font_family.clone()),
+            (&self.font_size, d.editor.font_size.to_string()),
+            (&self.line_height, d.editor.line_height_percent.to_string()),
+            (
+                &self.idle_warning,
+                d.connections.idle_transaction_warning_minutes.to_string(),
+            ),
+            (
+                &self.schema_refresh,
+                d.connections.schema_refresh_minutes.to_string(),
+            ),
+        ]
+    }
+
+    fn inputs(&self) -> [(&Entity<InputState>, String); 17] {
+        self.inputs_for(&self.draft)
     }
 
     /// The draft with the text fields applied. Unparseable numbers keep their previous value;
@@ -188,6 +614,17 @@ impl SettingsView {
             s.connections.schema_refresh_minutes,
         );
         s.sanitized()
+    }
+
+    /// Keys whose value differs from what is saved now.
+    fn unsaved_keys(&self, collected: &UserSettings, cx: &gpui_kit::App) -> Vec<String> {
+        let saved = cx.global::<AppState>().settings.user.flat();
+        collected
+            .flat()
+            .into_iter()
+            .filter(|(k, v)| saved.get(k) != Some(v))
+            .map(|(k, _)| k)
+            .collect()
     }
 
     #[cfg(test)]
@@ -231,6 +668,38 @@ impl SettingsView {
         self.save(window, cx);
     }
 
+    #[cfg(test)]
+    pub fn unsaved_for_test(&self, cx: &gpui_kit::App) -> Vec<String> {
+        self.unsaved_keys(&self.collect(cx), cx)
+    }
+
+    /// The labels of the rows on screen (the page, or every match while searching).
+    #[cfg(test)]
+    pub fn shown_for_test(&self, cx: &gpui_kit::App) -> Vec<&'static str> {
+        self.shown(cx).iter().map(|s| s.label).collect()
+    }
+
+    #[cfg(test)]
+    pub fn show_page_for_test(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.show_page(page, cx);
+    }
+
+    #[cfg(test)]
+    pub fn search_for_test(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let t = text.to_owned();
+        self.search.update(cx, |s, cx| s.set_value(t, window, cx));
+    }
+
+    #[cfg(test)]
+    pub fn modified_only_for_test(&mut self, on: bool) {
+        self.modified_only = on;
+    }
+
+    #[cfg(test)]
+    pub fn reset_page_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_page(window, cx);
+    }
+
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let new = self.collect(cx);
         let store = cx.global::<AppState>().store.clone();
@@ -258,46 +727,37 @@ impl SettingsView {
 
     /// Put the text fields back in step with `d` (after a reset).
     fn load_inputs(&self, d: &UserSettings, window: &mut Window, cx: &mut Context<Self>) {
-        let pairs = [
-            (&self.page_size, d.data.page_size.to_string()),
-            (&self.max_rows, d.data.max_result_rows.to_string()),
-            (&self.null_text, d.data.null_text.clone()),
-            (&self.timezone, d.data.timezone.clone()),
-            (&self.tile_url, d.map.tile_url.clone()),
-            (&self.pg_tools_dir, d.advanced.pg_tools_dir.clone()),
-            (&self.tile_attribution, d.map.tile_attribution.clone()),
-            (&self.max_sessions, d.connections.max_sessions.to_string()),
-            (
-                &self.timeout,
-                d.connections.statement_timeout_secs.to_string(),
-            ),
-            (&self.history_max, d.history.max_entries.to_string()),
-            (&self.history_days, d.history.max_age_days.to_string()),
-            (&self.pastel_hue, d.general.pastel_hue.to_string()),
-            (&self.font_family, d.editor.font_family.clone()),
-            (&self.font_size, d.editor.font_size.to_string()),
-            (&self.line_height, d.editor.line_height_percent.to_string()),
-            (
-                &self.idle_warning,
-                d.connections.idle_transaction_warning_minutes.to_string(),
-            ),
-            (
-                &self.schema_refresh,
-                d.connections.schema_refresh_minutes.to_string(),
-            ),
-        ];
-        for (e, v) in pairs {
-            e.update(cx, |s, cx| s.set_value(v, window, cx));
+        for (e, v) in self.inputs_for(d) {
+            if e.read(cx).value().trim() != v.trim() {
+                e.update(cx, |s, cx| s.set_value(v, window, cx));
+            }
         }
     }
 
-    /// Set one setting back to its default.
-    fn reset(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Set settings back to their defaults.
+    fn reset_keys(&mut self, keys: &[&str], window: &mut Window, cx: &mut Context<Self>) {
         let mut d = self.collect(cx);
-        d.reset_key(key);
+        for key in keys {
+            d.reset_key(key);
+        }
         self.load_inputs(&d, window, cx);
         self.draft = d;
         cx.notify();
+    }
+
+    fn reset(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_keys(&[key], window, cx);
+    }
+
+    /// Reset every setting of the page on display.
+    fn reset_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.page;
+        let keys: Vec<&str> = SETTINGS
+            .iter()
+            .filter(|s| s.page == page)
+            .filter_map(|s| s.key)
+            .collect();
+        self.reset_keys(&keys, window, cx);
     }
 
     #[cfg(test)]
@@ -310,12 +770,44 @@ impl SettingsView {
         self.collect(cx).modified_keys()
     }
 
+    fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        self.modified_only = false;
+        self.scroll_to_top();
+        cx.notify();
+    }
+
+    fn scroll_to_top(&self) {
+        self.scroll.set_offset(gpui_kit::point(px(0.), px(0.)));
+    }
+
+    fn searching(&self, cx: &gpui_kit::App) -> bool {
+        self.modified_only || !self.search.read(cx).value().trim().is_empty()
+    }
+
+    /// The rows on screen: the page, or every match while searching or filtering.
+    fn shown(&self, cx: &gpui_kit::App) -> Vec<&'static Setting> {
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        if !self.searching(cx) {
+            return SETTINGS.iter().filter(|s| s.page == self.page).collect();
+        }
+        let modified = self.collect(cx).modified_keys();
+        SETTINGS
+            .iter()
+            .filter(|s| s.matches(&query))
+            .filter(|s| {
+                !self.modified_only || s.key.is_some_and(|k| modified.iter().any(|m| m == k))
+            })
+            .collect()
+    }
+
     fn clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.open_alert_dialog(cx, |alert, _, _| {
             alert
                 .title("Clear query history?")
                 .description("Every saved statement is deleted. This cannot be undone.")
                 .ok_text("Clear history")
+                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(|_, window, cx| {
                     let h = cx.global::<AppState>().history.clone();
@@ -335,6 +827,28 @@ impl SettingsView {
                 })
         });
     }
+
+    fn browse_pg_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(mut p))) = rx.await
+                && let Some(p) = p.pop()
+            {
+                this.update_in(cx, |v, window, cx| {
+                    let text = p.display().to_string();
+                    v.pg_tools_dir
+                        .update(cx, |s, cx| s.set_value(text, window, cx));
+                    cx.notify();
+                })
+                .ok();
+            }
+        }));
+    }
 }
 
 /// Apply the settings that take effect without a restart.
@@ -353,409 +867,839 @@ fn apply(s: &UserSettings, window: &mut Window, cx: &mut gpui_kit::App) {
     }
 }
 
-impl Render for SettingsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        let g = &self.draft.general;
+/// A colour from a theme file (`#rrggbb[aa]`), or `fallback` when it is missing or unreadable.
+fn theme_color(hex: Option<&SharedString>, fallback: Hsla) -> Hsla {
+    hex.and_then(|h| gpui_kit::Rgba::try_from(h.as_ref()).ok())
+        .map_or(fallback, Hsla::from)
+}
 
-        let themes = h_flex().gap_1().children(
-            [
-                (ThemeChoice::System, "System"),
-                (ThemeChoice::Light, "Light"),
-                (ThemeChoice::Dark, "Dark"),
-            ]
-            .into_iter()
-            .map(|(t, label)| {
-                let b = Button::new(("theme", t as usize)).small().label(label);
-                let b = b.ghost().selected(g.theme == t);
-                b.on_click(cx.listener(move |this, _, _, cx| {
-                    this.draft.general.theme = t;
+/// A row of buttons of which one is on; `on_pick` gets the index clicked.
+fn segmented(
+    id: &'static str,
+    labels: Vec<(SharedString, Option<IconName>)>,
+    selected: usize,
+    cx: &mut Context<SettingsView>,
+    on_pick: fn(&mut SettingsView, usize),
+) -> ButtonGroup {
+    let me = cx.entity().downgrade();
+    // The chosen segment is filled; the outline style alone does not show a selection.
+    ButtonGroup::new(id)
+        .small()
+        .children(labels.into_iter().enumerate().map(|(i, (label, icon))| {
+            let b = Button::new((id, i))
+                .label(label)
+                .when_some(icon, |b, icon| b.icon(icon))
+                .selected(i == selected);
+            if i == selected {
+                b.primary()
+            } else {
+                b.outline()
+            }
+        }))
+        .on_click(move |picked: &Vec<usize>, _, cx| {
+            if let Some(&i) = picked.first() {
+                me.update(cx, |v, cx| {
+                    on_pick(v, i);
                     cx.notify();
-                }))
-            }),
-        );
-        let picker = |dark: bool, cx: &mut Context<Self>| {
-            let current = if dark { &g.dark_theme } else { &g.light_theme };
-            h_flex().gap_1().flex_wrap().children(
-                self.theme_names[usize::from(dark)]
-                    .iter()
-                    .enumerate()
-                    .map(|(i, name)| {
-                        let id = (if dark { "dark-theme" } else { "light-theme" }, i);
-                        let b = Button::new(id).small().label(name.clone());
-                        let b = b.ghost().selected(name.as_ref() == current.as_str());
-                        let name = name.to_string();
-                        b.on_click(cx.listener(move |this, _, _, cx| {
-                            if dark {
-                                this.draft.general.dark_theme = name.clone();
-                            } else {
-                                this.draft.general.light_theme = name.clone();
-                            }
-                            cx.notify();
-                        }))
-                    }),
+                })
+                .ok();
+            }
+        })
+}
+
+impl SettingsView {
+    fn text_field(e: &Entity<InputState>, width: f32) -> AnyElement {
+        div()
+            .w(px(width))
+            .child(Input::new(e).small())
+            .into_any_element()
+    }
+
+    fn number_field(e: &Entity<InputState>, unit: &'static str, cx: &Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        h_flex()
+            .gap_2()
+            .items_center()
+            .child(div().w(px(130.)).child(NumberInput::new(e).small()))
+            .child(div().w(px(52.)).text_xs().text_color(muted).child(unit))
+            .into_any_element()
+    }
+
+    fn switch(
+        id: &'static str,
+        on: bool,
+        cx: &mut Context<Self>,
+        set: fn(&mut UserSettings, bool),
+    ) -> AnyElement {
+        Switch::new(id)
+            .checked(on)
+            .on_click(cx.listener(move |this, v: &bool, _, cx| {
+                set(&mut this.draft, *v);
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// The themes of one mode as small previews: background, text and accent of each.
+    fn theme_tiles(&self, dark: bool, cx: &mut Context<Self>) -> AnyElement {
+        let current = if dark {
+            self.draft.general.dark_theme.clone()
+        } else {
+            self.draft.general.light_theme.clone()
+        };
+        let (fallback_bg, fallback_fg) = if dark {
+            (
+                gpui_kit::rgb(0x18181b).into(),
+                gpui_kit::rgb(0xfafafa).into(),
+            )
+        } else {
+            (
+                gpui_kit::rgb(0xffffff).into(),
+                gpui_kit::rgb(0x09090b).into(),
             )
         };
+        let (ring, muted) = (cx.theme().primary, cx.theme().muted_foreground);
+        let tiles: Vec<AnyElement> = self.theme_names[usize::from(dark)]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let cfg = cx.global::<theme::ThemeCatalog>().resolve(name, dark);
+                let c = &cfg.colors;
+                let bg = theme_color(c.background.as_ref(), fallback_bg);
+                let fg = theme_color(c.foreground.as_ref(), fallback_fg);
+                let primary = theme_color(c.primary.as_ref(), fg);
+                let edge = theme_color(c.border.as_ref(), fg.opacity(0.15));
+                let selected = name.as_ref() == current.as_str();
+                let id = (if dark { "dark-theme" } else { "light-theme" }, i);
+                let pick = name.to_string();
+                v_flex()
+                    .id(id)
+                    .w(px(124.))
+                    .gap_1()
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .h(px(58.))
+                            .rounded_md()
+                            .p(px(2.))
+                            .border_2()
+                            .border_color(if selected {
+                                ring
+                            } else {
+                                cx.theme().transparent
+                            })
+                            .child(
+                                v_flex()
+                                    .size_full()
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(edge)
+                                    .bg(bg)
+                                    .p_2()
+                                    .gap(px(5.))
+                                    .child(div().h(px(5.)).w(px(56.)).rounded_full().bg(fg))
+                                    .child(
+                                        div()
+                                            .h(px(5.))
+                                            .w(px(80.))
+                                            .rounded_full()
+                                            .bg(fg.opacity(0.35)),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .gap_1()
+                                            .child(
+                                                div().h(px(8.)).w(px(28.)).rounded_sm().bg(primary),
+                                            )
+                                            .child(
+                                                div()
+                                                    .h(px(8.))
+                                                    .w(px(16.))
+                                                    .rounded_sm()
+                                                    .border_1()
+                                                    .border_color(edge),
+                                            ),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .px(px(2.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .when(selected, |d| d.font_medium())
+                                    .when(!selected, |d| d.text_color(muted))
+                                    .child(name.clone()),
+                            )
+                            .when(selected, |d| {
+                                d.child(Icon::new(IconName::Check).size_3().text_color(ring))
+                            }),
+                    )
+                    .hover(|s| s.opacity(0.85))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if dark {
+                            this.draft.general.dark_theme = pick.clone();
+                        } else {
+                            this.draft.general.light_theme = pick.clone();
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        h_flex()
+            .flex_wrap()
+            .gap_x_3()
+            .gap_y_3()
+            .children(tiles)
+            .into_any_element()
+    }
+
+    fn hue_picker(&self, cx: &mut Context<Self>) -> AnyElement {
         let hue_now: Option<u16> = self.pastel_hue.read(cx).value().trim().parse().ok();
-        let swatches = h_flex()
-            .gap_1()
+        let (ring, bg) = (cx.theme().foreground, cx.theme().background);
+        h_flex()
+            .gap_1p5()
             .items_center()
             .children(PASTEL_HUES.into_iter().map(|h| {
                 let selected = hue_now.map(|n| n % 360) == Some(h);
                 div()
                     .id(("pastel-hue", usize::from(h)))
-                    .size(px(20.))
-                    .bg(gpui_kit::hsla(f32::from(h) / 360.0, 0.75, 0.81, 1.0))
+                    .size(px(22.))
+                    .rounded_full()
+                    .p(px(2.))
                     .border_2()
-                    .border_color(if selected {
-                        cx.theme().foreground
-                    } else {
-                        cx.theme().transparent
-                    })
+                    .border_color(if selected { ring } else { bg })
                     .cursor_pointer()
+                    .child(div().size_full().rounded_full().bg(gpui_kit::hsla(
+                        f32::from(h) / 360.0,
+                        0.75,
+                        0.75,
+                        1.0,
+                    )))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.pastel_hue
                             .update(cx, |s, cx| s.set_value(h.to_string(), window, cx));
                         cx.notify();
                     }))
             }))
-            .child(div().w(px(56.)).child(Input::new(&self.pastel_hue)))
-            .child(Label::new("°").text_color(muted));
-        let light_picker = picker(false, cx);
-        let dark_picker = picker(true, cx);
-        let sizes = h_flex()
-            .gap_1()
-            .children(FONT_STEPS.into_iter().enumerate().map(|(i, p)| {
-                let b = Button::new(("scale", i)).small().label(format!("{p}%"));
-                let b = b.ghost().selected(g.ui_font_percent == p);
-                b.on_click(cx.listener(move |this, _, _, cx| {
-                    this.draft.general.ui_font_percent = p;
-                    cx.notify();
-                }))
-            }));
-        let levels = h_flex()
-            .gap_1()
-            .children(LOG_LEVELS.into_iter().enumerate().map(|(i, l)| {
-                let b = Button::new(("log", i)).small().label(l);
-                let b = b.ghost().selected(self.draft.advanced.log_level == l);
-                b.on_click(cx.listener(move |this, _, _, cx| {
-                    this.draft.advanced.log_level = l.to_owned();
-                    cx.notify();
-                }))
-            }));
-        let field = |e: &Entity<InputState>| div().w(px(220.)).child(Input::new(e));
+            .child(
+                div()
+                    .ml_2()
+                    .w(px(96.))
+                    .child(NumberInput::new(&self.pastel_hue).small().suffix("°")),
+            )
+            .into_any_element()
+    }
 
-        let store = cx.global::<AppState>().store.clone();
-        let (cfg_dir, log_dir, themes_dir) = (
-            store.config_dir.clone(),
-            store.log_dir(),
-            store.themes_dir(),
-        );
-
-        let toggle = |id: &'static str,
-                      on: bool,
-                      cx: &mut Context<Self>,
-                      set: fn(&mut UserSettings, bool)| {
-            h_flex()
-                .gap_1()
-                .children(
-                    [(true, "On"), (false, "Off")]
-                        .into_iter()
-                        .map(move |(v, label)| {
-                            let b = Button::new((id, usize::from(v))).small().label(label);
-                            let b = b.ghost().selected(on == v);
-                            b.on_click(cx.listener(move |this, _, _, cx| {
-                                set(&mut this.draft, v);
-                                cx.notify();
-                            }))
-                        }),
-                )
-        };
-        let ligatures = toggle("ligatures", self.draft.editor.ligatures, cx, |d, v| {
-            d.editor.ligatures = v
-        });
-
-        let fk_new_tab = toggle(
-            "fk-new-tab",
-            self.draft.data.fk_open_in_new_tab,
-            cx,
-            |d, v| d.data.fk_open_in_new_tab = v,
-        );
-
-        let map_tiles = toggle("map-tiles", self.draft.map.tiles, cx, |d, v| {
-            d.map.tiles = v
-        });
-
-        let note = |text: &'static str| {
-            Label::new(text)
-                .text_color(muted)
-                .text_size(px(12.))
-                .into_any_element()
-        };
-        let fields: Vec<Field> = vec![
-            Field { key: Some("general.theme"), category: Category::General, label: "Theme", control: themes.into_any_element() },
-            Field { key: Some("general.light_theme"), category: Category::General, label: "Light theme", control: light_picker.into_any_element() },
-            Field { key: Some("general.dark_theme"), category: Category::General, label: "Dark theme", control: dark_picker.into_any_element() },
-            Field { key: Some("general.pastel_hue"), category: Category::General, label: "SaveSlot Pastel hue", control: swatches.into_any_element() },
-            Field {
-                key: None,
-                category: Category::General,
-                label: "Theme files",
-                control: v_flex()
-                    .gap_1()
-                    .children(self.theme_problems.iter().map(|p| {
-                        Label::new(format!("Theme file not used: {p}"))
-                            .text_color(cx.theme().danger)
-                            .text_size(px(12.))
-                    }))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(Button::new("open-themes").small().label("Open themes folder").on_click(
-                                move |_, _, cx| {
-                                    // The folder may not exist yet; revealing it is still the useful thing.
-                                    let _ = std::fs::create_dir_all(&themes_dir);
-                                    cx.reveal_path(&themes_dir)
-                                },
-                            ))
-                            .child(note("Add theme files (.json), then reopen Settings to pick them.")),
+    /// The control of one row, and whether it needs the full width under the label.
+    fn control(&mut self, s: &Setting, cx: &mut Context<Self>) -> (AnyElement, bool) {
+        let d = &self.draft;
+        let line = |e: AnyElement| (e, false);
+        match (s.key, s.label) {
+            (Some("general.theme"), _) => {
+                let selected = match d.general.theme {
+                    ThemeChoice::System => 0,
+                    ThemeChoice::Light => 1,
+                    ThemeChoice::Dark => 2,
+                };
+                line(
+                    segmented(
+                        "theme",
+                        vec![
+                            ("System".into(), Some(IconName::Monitor)),
+                            ("Light".into(), Some(IconName::Sun)),
+                            ("Dark".into(), Some(IconName::Moon)),
+                        ],
+                        selected,
+                        cx,
+                        |v, i| {
+                            v.draft.general.theme =
+                                [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark]
+                                    [i.min(2)];
+                        },
                     )
                     .into_any_element(),
-            },
-            Field { key: Some("general.ui_font_percent"), category: Category::General, label: "Interface size", control: sizes.into_any_element() },
-            Field { key: Some("editor.font_family"), category: Category::Editor, label: "Editor font (empty = default monospace)", control: field(&self.font_family).into_any_element() },
-            Field { key: Some("editor.font_size"), category: Category::Editor, label: "Editor font size", control: field(&self.font_size).into_any_element() },
-            Field { key: Some("editor.line_height_percent"), category: Category::Editor, label: "Line height (% of font size)", control: field(&self.line_height).into_any_element() },
-            Field { key: Some("editor.ligatures"), category: Category::Editor, label: "Font ligatures", control: ligatures.into_any_element() },
-            Field { key: Some("data.page_size"), category: Category::Data, label: "Rows per page", control: field(&self.page_size).into_any_element() },
-            Field { key: Some("data.max_result_rows"), category: Category::Data, label: "Max rows in query results", control: field(&self.max_rows).into_any_element() },
-            Field { key: Some("data.null_text"), category: Category::Data, label: "NULL is shown as", control: field(&self.null_text).into_any_element() },
-            Field { key: Some("data.timezone"), category: Category::Data, label: "Session time zone", control: field(&self.timezone).into_any_element() },
-            Field { key: Some("data.fk_open_in_new_tab"), category: Category::Data, label: "Foreign-key navigation opens a new tab", control: fk_new_tab.into_any_element() },
-            Field { key: Some("map.tiles"), category: Category::Data, label: "Map tiles under geometry", control: v_flex().gap_1().child(map_tiles).child(note("Off by default. When on, the geo view downloads map images from the server below, which then sees the areas you look at.")).into_any_element() },
-            Field { key: Some("map.tile_url"), category: Category::Data, label: "Map tile URL template ({z}, {x}, {y})", control: field(&self.tile_url).into_any_element() },
-            Field { key: Some("map.tile_attribution"), category: Category::Data, label: "Map tile attribution", control: field(&self.tile_attribution).into_any_element() },
-            Field { key: Some("connections.max_sessions"), category: Category::Connections, label: "Sessions per connection", control: field(&self.max_sessions).into_any_element() },
-            Field { key: Some("connections.statement_timeout_secs"), category: Category::Connections, label: "Statement timeout (seconds, 0 = off)", control: field(&self.timeout).into_any_element() },
-            Field { key: Some("connections.idle_transaction_warning_minutes"), category: Category::Connections, label: "Warn about an idle transaction after (minutes, 0 = never)", control: field(&self.idle_warning).into_any_element() },
-            Field { key: Some("connections.schema_refresh_minutes"), category: Category::Connections, label: "Check schemas for outside changes every (minutes, 0 = off)", control: field(&self.schema_refresh).into_any_element() },
-            Field { key: Some("history.max_entries"), category: Category::History, label: "Keep at most (entries)", control: field(&self.history_max).into_any_element() },
-            Field { key: Some("history.max_age_days"), category: Category::History, label: "Delete older than (days, 0 = never)", control: field(&self.history_days).into_any_element() },
-            Field {
-                key: None,
-                category: Category::History,
-                label: "Clear history",
-                control: Button::new("clear-history")
+                )
+            }
+            (Some("general.light_theme"), _) => (self.theme_tiles(false, cx), true),
+            (Some("general.dark_theme"), _) => (self.theme_tiles(true, cx), true),
+            (Some("general.pastel_hue"), _) => line(self.hue_picker(cx)),
+            (Some("general.ui_font_percent"), _) => {
+                let selected = FONT_STEPS
+                    .iter()
+                    .position(|p| *p == d.general.ui_font_percent)
+                    .unwrap_or(usize::MAX);
+                line(
+                    segmented(
+                        "scale",
+                        FONT_STEPS
+                            .iter()
+                            .map(|p| (format!("{p}%").into(), None))
+                            .collect(),
+                        selected,
+                        cx,
+                        |v, i| {
+                            if let Some(p) = FONT_STEPS.get(i) {
+                                v.draft.general.ui_font_percent = *p;
+                            }
+                        },
+                    )
+                    .into_any_element(),
+                )
+            }
+            (Some("editor.font_family"), _) => line(Self::text_field(&self.font_family, 240.)),
+            (Some("editor.font_size"), _) => line(Self::number_field(&self.font_size, "px", cx)),
+            (Some("editor.line_height_percent"), _) => {
+                line(Self::number_field(&self.line_height, "%", cx))
+            }
+            (Some("editor.ligatures"), _) => {
+                line(Self::switch("ligatures", d.editor.ligatures, cx, |d, v| {
+                    d.editor.ligatures = v
+                }))
+            }
+            (Some("data.page_size"), _) => line(Self::number_field(&self.page_size, "rows", cx)),
+            (Some("data.null_text"), _) => line(Self::text_field(&self.null_text, 140.)),
+            (Some("data.fk_open_in_new_tab"), _) => line(Self::switch(
+                "fk-new-tab",
+                d.data.fk_open_in_new_tab,
+                cx,
+                |d, v| d.data.fk_open_in_new_tab = v,
+            )),
+            (Some("data.max_result_rows"), _) => {
+                line(Self::number_field(&self.max_rows, "rows", cx))
+            }
+            (Some("data.timezone"), _) => line(Self::text_field(&self.timezone, 200.)),
+            (Some("map.tiles"), _) => line(Self::switch("map-tiles", d.map.tiles, cx, |d, v| {
+                d.map.tiles = v
+            })),
+            (Some("map.tile_url"), _) => line(Self::text_field(&self.tile_url, 320.)),
+            (Some("map.tile_attribution"), _) => {
+                line(Self::text_field(&self.tile_attribution, 320.))
+            }
+            (Some("connections.max_sessions"), _) => {
+                line(Self::number_field(&self.max_sessions, "sessions", cx))
+            }
+            (Some("connections.statement_timeout_secs"), _) => {
+                line(Self::number_field(&self.timeout, "seconds", cx))
+            }
+            (Some("connections.idle_transaction_warning_minutes"), _) => {
+                line(Self::number_field(&self.idle_warning, "minutes", cx))
+            }
+            (Some("connections.schema_refresh_minutes"), _) => {
+                line(Self::number_field(&self.schema_refresh, "minutes", cx))
+            }
+            (Some("history.max_entries"), _) => {
+                line(Self::number_field(&self.history_max, "entries", cx))
+            }
+            (Some("history.max_age_days"), _) => {
+                line(Self::number_field(&self.history_days, "days", cx))
+            }
+            (Some("advanced.log_level"), _) => {
+                let selected = LOG_LEVELS
+                    .iter()
+                    .position(|l| *l == d.advanced.log_level)
+                    .unwrap_or(usize::MAX);
+                line(
+                    segmented(
+                        "log",
+                        LOG_LEVELS
+                            .iter()
+                            .map(|l| (SharedString::from(*l), None))
+                            .collect(),
+                        selected,
+                        cx,
+                        |v, i| {
+                            if let Some(l) = LOG_LEVELS.get(i) {
+                                v.draft.advanced.log_level = (*l).to_owned();
+                            }
+                        },
+                    )
+                    .into_any_element(),
+                )
+            }
+            (Some("advanced.pg_tools_dir"), _) => line(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(260.))
+                            .child(Input::new(&self.pg_tools_dir).small()),
+                    )
+                    .child(
+                        Button::new("browse-pg-tools")
+                            .small()
+                            .outline()
+                            .icon(IconName::FolderOpen)
+                            .label("Browse…")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.browse_pg_tools(window, cx)),
+                            ),
+                    )
+                    .into_any_element(),
+            ),
+            (None, THEME_FILES) => {
+                let themes_dir = cx.global::<AppState>().store.themes_dir();
+                let danger = cx.theme().danger;
+                let problems: Vec<String> = self
+                    .theme_problems
+                    .iter()
+                    .map(|p| format!("Not used: {p}"))
+                    .collect();
+                line(
+                    v_flex()
+                        .items_end()
+                        .gap_1()
+                        .child(
+                            Button::new("open-themes")
+                                .small()
+                                .outline()
+                                .icon(IconName::FolderOpen)
+                                .label("Open themes folder")
+                                .on_click(move |_, _, cx| {
+                                    // The folder may not exist yet; revealing it is still the
+                                    // useful thing.
+                                    let _ = std::fs::create_dir_all(&themes_dir);
+                                    cx.reveal_path(&themes_dir)
+                                }),
+                        )
+                        .children(
+                            problems
+                                .into_iter()
+                                .map(|p| div().text_xs().text_color(danger).child(p)),
+                        )
+                        .into_any_element(),
+                )
+            }
+            (None, CLEAR_HISTORY) => line(
+                Button::new("clear-history")
                     .small()
+                    .danger()
+                    .outline()
+                    .icon(IconName::Trash)
                     .label("Clear history…")
                     .on_click(cx.listener(|this, _, window, cx| this.clear_history(window, cx)))
                     .into_any_element(),
-            },
-            Field { key: Some("advanced.log_level"), category: Category::Advanced, label: "Log level (next start)", control: levels.into_any_element() },
-            Field { key: Some("advanced.pg_tools_dir"), category: Category::Advanced, label: "PostgreSQL client tools folder (empty = search)", control: field(&self.pg_tools_dir).into_any_element() },
-            Field {
-                key: None,
-                category: Category::Advanced,
-                label: "Folders",
-                control: h_flex()
-                    .gap_2()
-                    .child(Button::new("open-config").small().label("Open config folder").on_click({
-                        let p = cfg_dir.clone();
-                        move |_, _, cx| cx.reveal_path(&p)
-                    }))
-                    .child(Button::new("open-logs").small().label("Open log folder").on_click(
-                        move |_, _, cx| cx.reveal_path(&log_dir),
-                    ))
-                    .child(Button::new("about").small().label("About").on_click(
-                        |_, window, cx| crate::help::open_about(window, cx),
-                    ))
-                    .into_any_element(),
-            },
-            Field {
-                key: None,
-                category: Category::Advanced,
-                label: "Keyboard shortcuts",
-                control: note("Override shortcuts in settings.toml under [keybindings] (F1 shows the current ones).")
-                    .into_any_element(),
-            },
-        ];
-
-        // Filtering: a search or the Modified filter looks across every category; otherwise the
-        // selected category is shown.
-        let query = self.search.read(cx).value().trim().to_lowercase();
-        let modified = self.collect(cx).modified_keys();
-        let searching = !query.is_empty() || self.modified_only;
-        let shown: Vec<Field> = fields
-            .into_iter()
-            .filter(|f| {
-                if searching {
-                    let hit = query.is_empty()
-                        || f.label.to_lowercase().contains(&query)
-                        || f.key.is_some_and(|k| k.contains(&query));
-                    let mod_ok = !self.modified_only
-                        || f.key.is_some_and(|k| modified.iter().any(|m| m == k));
-                    hit && mod_ok
-                } else {
-                    f.category == self.category
-                }
-            })
-            .collect();
-
-        let mut form = v_flex()
-            .id("settings-form")
-            .gap_2()
-            .flex_1()
-            .max_h(px(460.))
-            .overflow_y_scroll();
-        if shown.is_empty() {
-            form = form.child(Label::new(t!("settings-nothing-found")).text_color(muted));
-        }
-        let mut last = None;
-        for (i, f) in shown.into_iter().enumerate() {
-            if searching && last != Some(f.category as usize) {
-                last = Some(f.category as usize);
-                form = form.child(Label::new(f.category.label()).text_color(muted));
+            ),
+            (None, FOLDERS) => {
+                let store = cx.global::<AppState>().store.clone();
+                let (cfg_dir, log_dir) = (store.config_dir.clone(), store.log_dir());
+                line(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("open-config")
+                                .small()
+                                .outline()
+                                .icon(IconName::FolderOpen)
+                                .label("Configuration folder")
+                                .on_click(move |_, _, cx| cx.reveal_path(&cfg_dir)),
+                        )
+                        .child(
+                            Button::new("open-logs")
+                                .small()
+                                .outline()
+                                .icon(IconName::FolderOpen)
+                                .label("Log folder")
+                                .on_click(move |_, _, cx| cx.reveal_path(&log_dir)),
+                        )
+                        .into_any_element(),
+                )
             }
-            let mut line = h_flex()
-                .gap_3()
-                .items_center()
-                .child(div().w(px(200.)).child(Label::new(f.label)))
-                .child(div().flex_1().child(f.control));
-            if let Some(key) = f.key
-                && modified.iter().any(|m| m == key)
-            {
-                line = line.child(
-                    Button::new(("reset", i))
-                        .small()
-                        .ghost()
-                        .label(t!("settings-reset"))
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| this.reset(key, window, cx)),
-                        ),
-                );
-            }
-            form = form.child(line);
-        }
-
-        let tree = v_flex()
-            .gap_1()
-            .w(px(130.))
-            .children(Category::ALL.into_iter().map(|c| {
-                let b = Button::new(("category", c as usize))
+            (None, SHORTCUTS) => line(
+                Button::new("show-shortcuts")
                     .small()
-                    .label(c.label());
-                let b = b.ghost().selected(!searching && self.category == c);
-                b.on_click(cx.listener(move |this, _, _, cx| {
-                    this.category = c;
-                    this.modified_only = false;
-                    cx.notify();
-                }))
-            }));
+                    .outline()
+                    .icon(IconName::Keyboard)
+                    .label("Show shortcuts")
+                    .on_click(|_, window, cx| crate::help::open_shortcuts(window, cx))
+                    .into_any_element(),
+            ),
+            (None, ABOUT) => line(
+                Button::new("about")
+                    .small()
+                    .outline()
+                    .icon(IconName::Info)
+                    .label("About")
+                    .on_click(|_, window, cx| crate::help::open_about(window, cx))
+                    .into_any_element(),
+            ),
+            _ => line(div().into_any_element()),
+        }
+    }
 
-        v_flex()
-            .id("settings")
-            .gap_2()
-            .w_full()
+    /// One row: label and description on the left, the control and its reset on the right.
+    fn render_row(
+        &mut self,
+        ix: usize,
+        s: &'static Setting,
+        modified: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (control, wide) = self.control(s, cx);
+        let theme = cx.theme();
+        let (muted, primary) = (theme.muted_foreground, theme.primary);
+        let reset = match s.key {
+            Some(key) if modified => Button::new(("reset", ix))
+                .xsmall()
+                .ghost()
+                .icon(IconName::Undo2)
+                .tooltip(t!("settings-reset"))
+                .on_click(cx.listener(move |this, _, window, cx| this.reset(key, window, cx)))
+                .into_any_element(),
+            _ => div().into_any_element(),
+        };
+        let text = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_0p5()
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap_1p5()
                     .items_center()
-                    .child(div().flex_1().child(Input::new(&self.search)))
-                    .child({
-                        let b = Button::new("modified-only")
-                            .small()
-                            .label(t!("settings-modified-only"));
-                        let b = b.ghost().selected(self.modified_only);
-                        b.on_click(cx.listener(|this, _, _, cx| {
-                            this.modified_only = !this.modified_only;
-                            cx.notify();
-                        }))
+                    .child(div().text_sm().font_medium().child(s.label))
+                    .when(modified, |d| {
+                        d.child(div().size(px(6.)).rounded_full().bg(primary))
                     }),
             )
-            .child(h_flex().gap_3().items_start().child(tree).child(form))
+            .child(div().text_xs().text_color(muted).child(s.description));
+        let reset_slot = h_flex()
+            .w(px(RESET_SLOT))
+            .flex_shrink_0()
+            .justify_end()
+            .child(reset);
+        if wide {
+            v_flex()
+                .px_4()
+                .py_3()
+                .gap_3()
+                .child(h_flex().gap_4().items_start().child(text).child(reset_slot))
+                .child(control)
+        } else {
+            h_flex()
+                .px_4()
+                .py_3()
+                .gap_4()
+                .items_center()
+                .child(text)
+                .child(div().flex_shrink_0().child(control))
+                .child(reset_slot)
+        }
+    }
+
+    fn render_sidebar(&self, searching: bool, modified: &[String], cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let (muted, fg) = (theme.muted_foreground, theme.foreground);
+        let (active_bg, active_fg, hover) = (
+            theme.sidebar_accent,
+            theme.sidebar_accent_foreground,
+            theme.sidebar_accent.opacity(0.6),
+        );
+        let count = |p: Page| {
+            SETTINGS
+                .iter()
+                .filter(|s| s.page == p)
+                .filter_map(|s| s.key)
+                .filter(|k| modified.iter().any(|m| m == k))
+                .count()
+        };
+        let nav = v_flex().gap_0p5().children(Page::ALL.into_iter().map(|p| {
+            let active = !searching && self.page == p;
+            let n = count(p);
+            h_flex()
+                .id(("settings-page", p as usize))
+                .px_2()
+                .py(px(6.))
+                .gap_2()
+                .items_center()
+                .rounded_md()
+                .cursor_pointer()
+                .text_sm()
+                .when(active, |d| {
+                    d.bg(active_bg).text_color(active_fg).font_medium()
+                })
+                .when(!active, |d| d.text_color(fg).hover(|s| s.bg(hover)))
+                .child(Icon::new(p.icon()).size_4().text_color(if active {
+                    active_fg
+                } else {
+                    muted
+                }))
+                .child(div().flex_1().child(p.label()))
+                .when(n > 0, |d| {
+                    d.child(div().text_xs().text_color(muted).child(n.to_string()))
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.search.update(cx, |s, cx| s.set_value("", window, cx));
+                    this.show_page(p, cx);
+                }))
+        }));
+        v_flex()
+            .w(px(220.))
+            .h_full()
+            .flex_shrink_0()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.border)
+            .p_3()
+            .gap_3()
+            .child(
+                div()
+                    .px_1()
+                    .pt_1()
+                    .text_lg()
+                    .font_semibold()
+                    .child(t!("settings-title")),
+            )
+            .child(
+                Input::new(&self.search)
+                    .small()
+                    .prefix(Icon::new(IconName::Search).size_4().text_color(muted))
+                    .cleanable(true),
+            )
+            .child(nav)
+            .child(div().flex_1())
             .child(
                 h_flex()
+                    .px_1()
                     .gap_2()
-                    .child(div().flex_1())
+                    .items_center()
                     .child(
-                        Button::new("settings-cancel")
-                            .small()
-                            .label(t!("settings-cancel"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                        Switch::new("modified-only")
+                            .checked(self.modified_only)
+                            .on_click(cx.listener(|this, v: &bool, _, cx| {
+                                this.modified_only = *v;
+                                this.scroll_to_top();
+                                cx.notify();
+                            })),
                     )
                     .child(
-                        Button::new("settings-save")
-                            .small()
-                            .primary()
-                            .label(t!("settings-save"))
-                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(if modified.is_empty() {
+                                t!("settings-modified-only")
+                            } else {
+                                format!("{} ({})", t!("settings-modified-only"), modified.len())
+                            }),
                     ),
             )
     }
 }
 
-/// Every setting the dialog offers, for "Search everywhere": key, label, category. Keep in step
-/// with the fields built in `render` (the test below checks the labels).
-pub const SETTING_ENTRIES: &[(&str, &str, &str)] = &[
-    ("general.theme", "Theme", "General"),
-    ("general.light_theme", "Light theme", "General"),
-    ("general.dark_theme", "Dark theme", "General"),
-    ("general.pastel_hue", "SaveSlot Pastel hue", "General"),
-    ("general.ui_font_percent", "Interface size", "General"),
-    ("editor.font_family", "Editor font", "Editor"),
-    ("editor.font_size", "Editor font size", "Editor"),
-    ("editor.line_height_percent", "Line height", "Editor"),
-    ("editor.ligatures", "Font ligatures", "Editor"),
-    ("data.page_size", "Rows per page", "Data"),
-    ("data.max_result_rows", "Max rows in query results", "Data"),
-    ("data.null_text", "NULL is shown as", "Data"),
-    ("data.timezone", "Session time zone", "Data"),
-    (
-        "data.fk_open_in_new_tab",
-        "Foreign-key navigation opens a new tab",
-        "Data",
-    ),
-    ("map.tiles", "Map tiles under geometry", "Data"),
-    ("map.tile_url", "Map tile URL template", "Data"),
-    ("map.tile_attribution", "Map tile attribution", "Data"),
-    (
-        "connections.max_sessions",
-        "Sessions per connection",
-        "Connections",
-    ),
-    (
-        "connections.statement_timeout_secs",
-        "Statement timeout",
-        "Connections",
-    ),
-    (
-        "connections.idle_transaction_warning_minutes",
-        "Idle transaction warning",
-        "Connections",
-    ),
-    (
-        "connections.schema_refresh_minutes",
-        "Check schemas for outside changes",
-        "Connections",
-    ),
-    (
-        "history.max_entries",
-        "History: keep at most (entries)",
-        "History",
-    ),
-    (
-        "history.max_age_days",
-        "History: delete older than (days)",
-        "History",
-    ),
-    ("advanced.log_level", "Log level", "Advanced"),
-    (
-        "advanced.pg_tools_dir",
-        "PostgreSQL client tools folder (pg_dump, pg_restore, psql)",
-        "Advanced",
-    ),
-];
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let collected = self.collect(cx);
+        let modified = collected.modified_keys();
+        let unsaved = self.unsaved_keys(&collected, cx).len();
+        let searching = self.searching(cx);
+        let shown = self.shown(cx);
+        let page = self.page;
+
+        // Header: the page, or what the search found.
+        let page_modified = SETTINGS
+            .iter()
+            .filter(|s| s.page == page)
+            .filter_map(|s| s.key)
+            .any(|k| modified.iter().any(|m| m == k));
+        let (title, subtitle): (String, String) = if searching {
+            let what = if self.modified_only {
+                "Changed from the default"
+            } else {
+                "Search results"
+            };
+            let n = shown.iter().filter(|s| s.key.is_some()).count();
+            (
+                what.to_owned(),
+                format!("{n} setting{}", if n == 1 { "" } else { "s" }),
+            )
+        } else {
+            (page.label(), page.description().to_owned())
+        };
+        let theme = cx.theme().clone();
+        let header = h_flex()
+            .px_6()
+            .pt_5()
+            .pb_4()
+            // The dialog's close button sits in this corner.
+            .pr(px(56.))
+            .gap_3()
+            .items_start()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .gap_1()
+                    .child(div().text_xl().font_semibold().child(title))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(subtitle),
+                    ),
+            )
+            .when(!searching && page_modified, |d| {
+                d.child(
+                    Button::new("reset-page")
+                        .small()
+                        .ghost()
+                        .icon(IconName::Undo2)
+                        .label("Reset page")
+                        .on_click(cx.listener(|this, _, window, cx| this.reset_page(window, cx))),
+                )
+            });
+
+        // Groups of rows, each a card under its title; while searching, pages head their groups.
+        let mut body = v_flex().px_6().pb_6().gap_5();
+        if shown.is_empty() {
+            body = body.child(
+                v_flex()
+                    .py_16()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Icon::new(IconName::Search)
+                            .size_6()
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child(div().text_sm().child(t!("settings-nothing-found")))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Try another word, or clear the search."),
+                    ),
+            );
+        }
+        let mut i = 0;
+        let mut last_page = None;
+        while i < shown.len() {
+            let first = shown[i];
+            let mut j = i;
+            while j < shown.len() && shown[j].page == first.page && shown[j].group == first.group {
+                j += 1;
+            }
+            if searching && last_page != Some(first.page) {
+                last_page = Some(first.page);
+                body = body.child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .text_sm()
+                        .font_semibold()
+                        .child(
+                            Icon::new(first.page.icon())
+                                .size_4()
+                                .text_color(theme.muted_foreground),
+                        )
+                        .child(first.page.label()),
+                );
+            }
+            let mut card = v_flex()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background);
+            for (n, s) in shown[i..j].iter().enumerate() {
+                let ix = SETTINGS
+                    .iter()
+                    .position(|x| std::ptr::eq(x, *s))
+                    .unwrap_or(0);
+                let is_modified = s.key.is_some_and(|k| modified.iter().any(|m| m == k));
+                let row = self.render_row(ix, s, is_modified, cx);
+                card = card.child(if n == 0 {
+                    row
+                } else {
+                    row.border_t_1().border_color(theme.border)
+                });
+            }
+            body = body.child(
+                v_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .px_1()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(theme.muted_foreground)
+                            .child(first.group.to_uppercase()),
+                    )
+                    .child(card),
+            );
+            i = j;
+        }
+
+        let footer = h_flex()
+            .px_6()
+            .py_3()
+            .gap_2()
+            .items_center()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(if unsaved > 0 {
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .text_sm()
+                    .child(div().size(px(8.)).rounded_full().bg(theme.warning))
+                    .child(format!(
+                        "{unsaved} unsaved change{}",
+                        if unsaved == 1 { "" } else { "s" }
+                    ))
+            } else {
+                h_flex()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("No unsaved changes")
+            })
+            .child(div().flex_1())
+            .child(
+                Button::new("settings-cancel")
+                    .outline()
+                    .label(t!("settings-cancel"))
+                    .on_click(|_, window, cx| window.close_dialog(cx)),
+            )
+            .child(
+                Button::new("settings-save")
+                    .primary()
+                    .label(t!("settings-save"))
+                    .disabled(unsaved == 0)
+                    .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+            );
+
+        let max_h = (window.viewport_size().height - px(64.)).max(px(320.));
+        let sidebar = self.render_sidebar(searching, &modified, cx);
+        h_flex()
+            .id("settings")
+            .w_full()
+            .h(px(DIALOG_HEIGHT))
+            .max_h(max_h)
+            .overflow_hidden()
+            .child(sidebar)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .bg(theme.secondary.opacity(0.35))
+                    .child(header)
+                    .child(
+                        div()
+                            .id("settings-form")
+                            .track_scroll(&self.scroll)
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(body),
+                    )
+                    .child(footer.bg(theme.background)),
+            )
+    }
+}
 
 /// Open the settings dialog with `query` typed into its search box.
 pub fn open_settings_for(query: &str, window: &mut Window, cx: &mut gpui_kit::App) {
@@ -764,18 +1708,71 @@ pub fn open_settings_for(query: &str, window: &mut Window, cx: &mut gpui_kit::Ap
     view.update(cx, |v, cx| {
         v.search.update(cx, |s, cx| s.set_value(q, window, cx));
     });
-    window.open_dialog(cx, move |d, _, _| {
-        d.title(t!("settings-title"))
-            .width(px(820.))
-            .child(view.clone())
-    });
+    open(view, window, cx);
 }
 
 pub fn open_settings(window: &mut Window, cx: &mut gpui_kit::App) {
     let view = cx.new(|cx| SettingsView::new(window, cx));
+    open(view, window, cx);
+}
+
+fn open(view: Entity<SettingsView>, window: &mut Window, cx: &mut gpui_kit::App) {
     window.open_dialog(cx, move |d, _, _| {
-        d.title(t!("settings-title"))
-            .width(px(820.))
-            .child(view.clone())
+        // The view draws its own title, sidebar and footer edge to edge.
+        d.width(px(DIALOG_WIDTH)).p_0().child(view.clone())
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_stored_setting_has_one_row_and_rows_are_grouped_in_order() {
+        let keys: Vec<&str> = SETTINGS.iter().filter_map(|s| s.key).collect();
+        let unique: std::collections::BTreeSet<&str> = keys.iter().copied().collect();
+        assert_eq!(keys.len(), unique.len(), "a key has two rows");
+        // Guard rules and parameter switches are edited elsewhere (and in the file).
+        let flat = UserSettings::default().flat();
+        for k in flat
+            .keys()
+            .filter(|k| !k.starts_with("guard.") && !k.starts_with("parameters."))
+        {
+            assert!(unique.contains(k.as_str()), "no row for {k}");
+        }
+        for k in &keys {
+            assert!(flat.contains_key(*k), "{k} is not a stored setting");
+        }
+        // A page's groups are contiguous, and pages come in sidebar order.
+        let mut seen: Vec<(usize, &str)> = Vec::new();
+        for s in SETTINGS {
+            let at = (
+                Page::ALL.iter().position(|p| *p == s.page).unwrap_or(0),
+                s.group,
+            );
+            if seen.last() != Some(&at) {
+                assert!(!seen.contains(&at), "group {:?} is split", at);
+                if let Some(last) = seen.last() {
+                    assert!(last.0 <= at.0, "pages out of order at {}", s.label);
+                }
+                seen.push(at);
+            }
+        }
+    }
+
+    #[test]
+    fn search_matches_label_description_group_and_key() {
+        let hit = |q: &str| -> Vec<&str> {
+            SETTINGS
+                .iter()
+                .filter(|s| s.matches(&q.to_lowercase()))
+                .map(|s| s.label)
+                .collect()
+        };
+        assert_eq!(hit("Rows per page"), ["Rows per page"]);
+        assert!(hit("data.page_size").contains(&"Rows per page"));
+        assert!(hit("pg_dump").contains(&"PostgreSQL client tools folder"));
+        assert!(hit("maps").contains(&"Map tile URL template"));
+        assert!(hit("zzzz").is_empty());
+    }
 }

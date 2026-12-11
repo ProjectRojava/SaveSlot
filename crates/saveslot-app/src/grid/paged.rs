@@ -105,16 +105,42 @@ struct Staged {
     order: Vec<(String, Dir)>,
 }
 
+/// How many rows the table (with its filters) holds, as far as the grid knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TotalRows {
+    /// Counted, or the last page was reached.
+    Exact(usize),
+    /// From the server's statistics (`pg_class.reltuples` or CockroachDB's table stats).
+    Estimate(usize),
+    /// No statistics (SQLite, or a filter) and the end has not been reached yet.
+    Unknown,
+}
+
 /// What the status line needs.
 #[derive(Debug, Clone)]
 pub struct StatusInfo {
-    pub rows_label: String,
+    pub total: TotalRows,
+    /// Rows held in memory now. Pages far from the view are dropped, so on a big table this stays
+    /// a window of the table rather than growing towards the total.
+    pub loaded: usize,
+    /// Rows asked for and not yet returned.
+    pub fetching: usize,
     pub showing: Option<Range<usize>>,
     pub elapsed: Option<Duration>,
-    pub busy: bool,
-    pub exact: Option<i64>,
     /// The rows on screen were reached by a far jump, so their row numbers are approximate.
     pub approximate_position: bool,
+}
+
+impl StatusInfo {
+    /// The total as one phrase: "518 rows", "≈ 518 rows" or "unknown".
+    #[cfg(test)]
+    pub fn rows_label_for_test(&self) -> String {
+        match self.total {
+            TotalRows::Exact(n) => format!("{} rows", saveslot_core::group_digits(n as i64)),
+            TotalRows::Estimate(n) => format!("≈ {} rows", saveslot_core::group_digits(n as i64)),
+            TotalRows::Unknown => "unknown".to_owned(),
+        }
+    }
 }
 
 pub struct PagedTableDelegate {
@@ -848,23 +874,34 @@ impl PagedTableDelegate {
 
     pub fn status(&self) -> StatusInfo {
         let end = self.end_row;
-        let rows_label = match (self.exact_count, end, self.estimate) {
-            (Some(n), _, _) => format!("{} rows", saveslot_core::group_digits(n)),
-            (None, Some(n), _) => format!("{} rows", saveslot_core::group_digits(n as i64)),
-            (None, None, Some(e)) => format!("≈ {} rows", saveslot_core::group_digits(e)),
-            _ => "rows: unknown".to_owned(),
+        let total = match (self.exact_count, end, self.estimate) {
+            (Some(n), _, _) => TotalRows::Exact(usize::try_from(n).unwrap_or(0)),
+            (None, Some(n), _) => TotalRows::Exact(n),
+            // A filter makes the table-wide estimate meaningless (it is cleared then).
+            (None, None, Some(e)) => TotalRows::Estimate(usize::try_from(e).unwrap_or(0)),
+            _ => TotalRows::Unknown,
         };
+        let loaded = self.pages.values().map(|p| p.cells.len()).sum();
+        // A page asks for `page_size` rows; once the end is known, the last one asks for the rest.
+        let fetching = self
+            .loading
+            .keys()
+            .map(|p| match end {
+                Some(e) => e.saturating_sub(p * self.page_size).min(self.page_size),
+                None => self.page_size,
+            })
+            .sum();
         let showing = if self.visible.is_empty() {
             None
         } else {
             Some(self.visible.start..self.visible.end.min(self.total_rows()))
         };
         StatusInfo {
-            rows_label,
+            total,
+            loaded,
+            fetching,
             showing,
             elapsed: self.last_elapsed,
-            busy: self.is_loading(),
-            exact: self.exact_count,
             approximate_position: !self.visible.is_empty()
                 && self.approximate(self.visible.start / self.page_size),
         }

@@ -22,7 +22,7 @@ SaveSlot reads a database's structure once and keeps a copy on disk. When you re
 - **System databases** sit in a collapsed *System* folder once all databases are shown.
 - **Find anything:** Ctrl/Cmd+N goes to an object, Ctrl/Cmd+K searches everywhere; see [Search and navigation](search-and-navigation.md).
 - **Column comments:** *Edit comment…* is also on a column row and runs `COMMENT ON COLUMN …`.
-- **Tabs:** Ctrl/Cmd+W closes a tab; Ctrl/Cmd+Shift+PageUp/PageDown moves it. Ctrl/Cmd+Shift+W disconnects, Ctrl/Cmd+R reconnects.
+- **Tabs:** Ctrl/Cmd+W closes a tab; Ctrl/Cmd+Shift+PageUp/PageDown moves it. Ctrl/Cmd+Shift+W disconnects (after you confirm), Ctrl/Cmd+R reconnects.
 
 Partition levels are listed under their parent table on PostgreSQL. CockroachDB has no partition-inheritance metadata, so none are shown there.
 

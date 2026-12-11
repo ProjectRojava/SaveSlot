@@ -10,7 +10,7 @@ A coloured stripe and badge mark the environment (dev, staging, prod); a lock ma
 
 ## While connected
 
-- **Title bar:** the connection (with its environment colour and a *Read-only* badge when it is one), the database picker, then buttons for **Search everywhere**, **New query console**, **Keyboard shortcuts**, **Light / dark mode**, **Settings** and **Disconnect**. Hover any button to see what it does and its shortcut.
+- **Title bar:** the connection (with its environment colour and a *Read-only* badge when it is one), the database picker, then buttons for **Search everywhere**, **New query console**, **Keyboard shortcuts**, **Light / dark mode**, **Settings** and **Disconnect** (in red; it asks before closing the connection). Hover any button to see what it does and its shortcut.
 - **Explorer** (left): the databases, schemas and objects. The filter box narrows the tree; the buttons next to it show all databases, system objects and empty groups, sort by kind, and reload.
 - **Tabs:** tables open with a grid icon, consoles with a terminal icon. A dot on a tab means unapplied edits or an open transaction. The **+** at the end of the strip opens a new console. With no tab open, the middle shows the main shortcuts.
 - **Status bar** (bottom): environment, engine and version, user and database (or the file), the TLS state, the number of sessions, background tasks and the read-only state. Its top edge carries the environment colour.
@@ -23,7 +23,7 @@ Under the editor, the results strip holds one tab per result, then **Output**, *
 
 ## Tables
 
-A table tab has **Data**, **Structure**, **DDL** and **Info** tabs. In Data, the filter box takes a `WHERE` condition; the clock button shows recent filters. The second row adds and deletes rows and, once you have edits, shows how many are pending with **Discard** and **Review & apply**. The footer shows the row count and time, and has buttons to show hidden columns and count rows exactly. See [Data viewer](data-viewer.md) and [Editing data](editing-data.md).
+A table tab has **Data**, **Structure**, **DDL** and **Info** tabs. In Data, the filter box takes a `WHERE` condition; the clock button shows recent filters. The second row adds and deletes rows and, once you have edits, shows how many are pending with **Discard** and **Review & apply**. The footer shows the total rows, how many are loaded and being fetched, the rows on screen and the time of the last fetch, and has buttons to count rows exactly and show hidden columns. See [Data viewer](data-viewer.md) and [Editing data](editing-data.md).
 
 ## Size and colours
 

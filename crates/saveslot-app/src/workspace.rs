@@ -1,7 +1,9 @@
 //! Workspace: sidebar (schema tree) + tab strip + tab content + status bar.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{
+    Button, ButtonCustomVariant, ButtonVariant, ButtonVariants as _,
+};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::status_bar::StatusBar;
@@ -1292,23 +1294,28 @@ impl Workspace {
             .tabs
             .iter()
             .any(|t| t.query_view().is_some_and(|q| q.read(cx).tx_open()));
-        if self.conns.read(cx).busy() || tx_open {
-            let me = cx.entity();
-            window.open_alert_dialog(cx, move |alert, _, _| {
-                let me = me.clone();
-                alert
-                    .title("Disconnect?")
-                    .description("A query is running or a transaction is open. Disconnecting will stop and roll it back.")
-                    .ok_text("Disconnect")
-                    .show_cancel(true)
-                    .on_ok(move |_, _, cx| {
-                        me.update(cx, |w, cx| w.do_disconnect(cx));
-                        true
-                    })
-            });
+        // Always asked: the button sits next to harmless view buttons and closes every tab.
+        let conns = self.conns.read(cx);
+        let title = format!("Disconnect from {}?", conns.profile.name);
+        let description = if conns.busy() || tx_open {
+            "A query is running or a transaction is open. Disconnecting will stop and roll it back."
         } else {
-            self.do_disconnect(cx);
-        }
+            "All tabs of this connection close. Query consoles are saved and reopen when you connect again."
+        };
+        let me = cx.entity();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let me = me.clone();
+            alert
+                .title(title.clone())
+                .description(description)
+                .ok_text("Disconnect")
+                .ok_variant(ButtonVariant::Danger)
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    me.update(cx, |w, cx| w.do_disconnect(cx));
+                    true
+                })
+        });
     }
 
     /// Disconnect without confirmation.
@@ -1335,6 +1342,7 @@ impl Workspace {
     /// environment colour, the database picker, then the workspace and app commands as icon buttons.
     pub fn title_bar_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
+        let danger = cx.theme().danger;
         let c = self.conns.read(cx);
         let (profile, info) = (c.profile.clone(), c.session.info().clone());
         let dark = is_dark(cx);
@@ -1401,6 +1409,13 @@ impl Workspace {
                     t!("workspace-disconnect"),
                     &Disconnect,
                 )
+                // Red so it does not read as one of the harmless view buttons beside it.
+                .with_variant(ButtonVariant::Custom(
+                    ButtonCustomVariant::new(cx)
+                        .foreground(danger)
+                        .hover(danger.opacity(0.15))
+                        .active(danger.opacity(0.25)),
+                ))
                 .on_click(cx.listener(|this, _, window, cx| this.disconnect(window, cx))),
             )
             .into_any_element()

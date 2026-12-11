@@ -40,6 +40,14 @@ The **Data** view pages rows from the server as you scroll, so large tables open
 - **Display:** NULL is shown distinctly from an empty string; numbers are right-aligned; long text is truncated in the cell but copied in full.
 - **Refresh:** F5 reloads the current page window.
 
-**Deep scrolling:** tables with a primary key (or CockroachDB's hidden `rowid`, or SQLite's `rowid`) are paged by key, so a page deep in a large table loads as fast as the first one, in either direction and with any sort. Rows added or removed while you scroll are not skipped or shown twice. Dragging the scrollbar far away loads the page you land on by position once, then continues by key from there. Row numbers there are counted from where you landed, so the status bar says **showing about …** (hover it for why): rows added or removed above since then can shift the numbers, but no row is skipped or repeated. Scrolling back near the top, or to the end of an exact count, makes them exact again. With an exact row count (**Count rows**), jumping to the end reads the last page directly.
+**Status bar:** the bar under the grid shows where you are in the table:
+
+- **Total:** how many rows the table has, with its filters. **≈ 518** is an estimate from the table statistics (hover for details); **unknown** means the database keeps no statistics (SQLite) or a filter is applied, until you reach the last row. Click **Σ** to count the rows exactly; the total then has no **≈**.
+- **Loaded:** how many rows are held in memory now, out of the total, with a small bar. Pages far from where you are looking are dropped and fetched again when you scroll back, so on a big table this stays a window of the table.
+- **Fetching:** appears with a spinner while pages are on their way, with the number of rows asked for and a **Cancel** button.
+- **Viewing:** the rows on screen. **≈** in front means the numbers are approximate after a far jump (see below).
+- The clock shows how long the last page took to fetch.
+
+**Deep scrolling:** tables with a primary key (or CockroachDB's hidden `rowid`, or SQLite's `rowid`) are paged by key, so a page deep in a large table loads as fast as the first one, in either direction and with any sort. Rows added or removed while you scroll are not skipped or shown twice. Dragging the scrollbar far away loads the page you land on by position once, then continues by key from there. Row numbers there are counted from where you landed, so the status bar's **Viewing** shows **≈** in front of them (hover it for why): rows added or removed above since then can shift the numbers, but no row is skipped or repeated. Scrolling back near the top, or to the end of an exact count, makes them exact again. With an exact row count (**Count rows**), jumping to the end reads the last page directly.
 
 Tables without a key, and SQLite tables keyed by a `BLOB` column, are paged by position, so very deep pages are slower there, especially on CockroachDB. To change data see [Editing data](editing-data.md).

@@ -32,7 +32,7 @@ mod filter_suggest;
 use crate::actions::*;
 use crate::grid::{
     AggregatePanel, AltView, GridView, PagedTableDelegate, PanelInput, QuickFilterBar,
-    QuickFilterEvent, ViewRows, view_switcher,
+    QuickFilterEvent, StatusInfo, TotalRows, ViewRows, view_switcher,
 };
 use crate::i18n::t;
 use crate::inspector::Inspector;
@@ -773,6 +773,174 @@ impl DataTab {
     }
 
     // ---- counting ------------------------------------------------------------------------------
+
+    /// The status line's left part: total, loaded, fetching, viewing and the last fetch time,
+    /// each a labelled value so the numbers read at a glance.
+    fn status_segments(&self, status: &StatusInfo, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let theme = cx.theme();
+        let (muted, fg, border, primary) = (
+            theme.muted_foreground,
+            theme.foreground,
+            theme.border,
+            theme.primary,
+        );
+        let sep = || div().w(px(1.)).h(px(14.)).bg(border);
+        let value = |v: String| {
+            div()
+                .text_color(fg)
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .child(v)
+        };
+        let digits = |n: usize| saveslot_core::group_digits(n as i64);
+
+        // Total, with the exact count next to it.
+        let total = match status.total {
+            TotalRows::Exact(n) => value(digits(n)).into_any_element(),
+            TotalRows::Estimate(n) => div()
+                .id("total-estimate")
+                .child(value(format!("≈ {}", digits(n))))
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(t!("data-total-estimate-tip"))
+                        .build(window, cx)
+                })
+                .into_any_element(),
+            TotalRows::Unknown => div()
+                .id("total-unknown")
+                .child(t!("data-total-unknown"))
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(t!("data-total-unknown-tip"))
+                        .build(window, cx)
+                })
+                .into_any_element(),
+        };
+        let mut total_part = h_flex()
+            .gap(ui::space::XS)
+            .items_center()
+            .child(t!("data-total"))
+            .child(total);
+        if self.counting {
+            total_part = total_part
+                .child(Spinner::new().xsmall())
+                .child(t!("data-counting"));
+        } else if !matches!(status.total, TotalRows::Exact(_)) {
+            total_part = total_part.child(
+                ui::icon_button("count", IconName::Sigma, t!("data-count-exact"))
+                    .xsmall()
+                    .on_click(cx.listener(|this, _, _, cx| this.count_exact(cx))),
+            );
+        }
+
+        // Loaded: rows held now, out of the total, with a small bar when the total is known.
+        let known_total = match status.total {
+            TotalRows::Exact(n) | TotalRows::Estimate(n) => Some(n),
+            TotalRows::Unknown => None,
+        };
+        let mut loaded_part = h_flex()
+            .id("loaded")
+            .gap(ui::space::XS)
+            .items_center()
+            .child(t!("data-loaded"))
+            .child(value(digits(status.loaded)));
+        if let Some(n) = known_total.filter(|n| *n > 0) {
+            let share = (status.loaded as f32 / n as f32).clamp(0., 1.);
+            loaded_part = loaded_part
+                .child(t!("data-of-total", total = digits(n)))
+                .child(
+                    div().w(px(48.)).h(px(4.)).rounded_full().bg(border).child(
+                        div()
+                            .h_full()
+                            // A sliver stays visible when a big table has only a little loaded.
+                            .w(px(if status.loaded > 0 {
+                                (48. * share).max(2.)
+                            } else {
+                                0.
+                            }))
+                            .rounded_full()
+                            .bg(primary),
+                    ),
+                );
+        }
+        let loaded_part = loaded_part.tooltip(|window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(t!("data-loaded-tip")).build(window, cx)
+        });
+
+        let mut bar = h_flex()
+            .flex_shrink_0()
+            .gap(ui::space::MD)
+            .px(ui::space::MD)
+            .h(ui::FOOTER_HEIGHT)
+            .items_center()
+            .border_t_1()
+            .border_color(border)
+            .bg(cx.theme().tab_bar)
+            .text_size(ui::text::SM)
+            .text_color(muted)
+            .child(total_part)
+            .child(sep())
+            .child(loaded_part);
+
+        if status.fetching > 0 || self.counting {
+            bar = bar.child(sep());
+            let mut fetching = h_flex().gap(ui::space::XS).items_center();
+            if status.fetching > 0 {
+                fetching = fetching
+                    .child(Spinner::new().xsmall())
+                    .child(t!("data-fetching"))
+                    .child(value(t!(
+                        "data-fetching-rows",
+                        count = status.fetching as i64,
+                        rows = digits(status.fetching)
+                    )));
+            }
+            bar = bar.child(
+                fetching.child(
+                    Button::new("cancel-load")
+                        .xsmall()
+                        .ghost()
+                        .label(t!("data-cancel-load"))
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_load(cx))),
+                ),
+            );
+        }
+
+        if let Some(range) = status.showing.clone().map(format_range) {
+            let viewing = h_flex()
+                .gap(ui::space::XS)
+                .items_center()
+                .child(t!("data-viewing"))
+                .child(value(if status.approximate_position {
+                    format!("≈ {range}")
+                } else {
+                    range
+                }));
+            bar = bar.child(sep()).child(if status.approximate_position {
+                viewing
+                    .id("showing-approx")
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(t!("data-showing-approx-tip"))
+                            .build(window, cx)
+                    })
+                    .into_any_element()
+            } else {
+                viewing.into_any_element()
+            });
+        }
+        if let Some(e) = status.elapsed {
+            bar = bar.child(sep()).child(
+                h_flex()
+                    .id("last-fetch")
+                    .gap(ui::space::XS)
+                    .items_center()
+                    .child(Icon::new(IconName::Clock).size_3())
+                    .child(fmt_elapsed(e))
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(t!("data-last-fetch-tip"))
+                            .build(window, cx)
+                    }),
+            );
+        }
+        bar
+    }
 
     fn count_exact(&mut self, cx: &mut Context<Self>) {
         let (Some(session), Some(table)) = (self.session.clone(), self.table().cloned()) else {
@@ -1531,55 +1699,8 @@ impl Render for DataTab {
             );
         }
 
-        let showing = status.showing.clone().map(format_range);
-        let mut status_bar = h_flex()
-            .flex_shrink_0()
-            .gap(ui::space::MD)
-            .px(ui::space::MD)
-            .h(ui::FOOTER_HEIGHT)
-            .border_t_1()
-            .border_color(border)
-            .bg(cx.theme().tab_bar)
-            .text_size(ui::text::SM)
-            .text_color(muted)
-            .child(
-                div()
-                    .text_color(cx.theme().foreground)
-                    .child(status.rows_label.clone()),
-            );
-        if let Some(s) = showing {
-            status_bar = status_bar.child(if status.approximate_position {
-                div()
-                    .id("showing-approx")
-                    .child(t!("data-showing-approx", range = s))
-                    .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(t!("data-showing-approx-tip"))
-                            .build(window, cx)
-                    })
-                    .into_any_element()
-            } else {
-                div()
-                    .child(t!("data-showing", range = s))
-                    .into_any_element()
-            });
-        }
-        if let Some(e) = status.elapsed {
-            status_bar = status_bar.child(
-                h_flex()
-                    .gap(ui::space::XS)
-                    .child(Icon::new(IconName::Clock).size_3())
-                    .child(fmt_elapsed(e)),
-            );
-        }
-        if status.busy || self.counting {
-            status_bar = status_bar.child(Spinner::new().xsmall()).child(
-                Button::new("cancel-load")
-                    .xsmall()
-                    .ghost()
-                    .label(t!("data-cancel-load"))
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel_load(cx))),
-            );
-        }
+        let status_bar = self.status_segments(&status, cx);
+        let mut status_bar = status_bar;
         if self.auto_submit() {
             status_bar = status_bar.child(ui::badge(t!("auto-submit"), cx.theme().warning));
         }
@@ -1616,12 +1737,6 @@ impl Render for DataTab {
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_hidden(cx))),
             );
         }
-        status_bar = status_bar.child(
-            ui::icon_button("count", IconName::Sigma, t!("data-count-exact"))
-                .xsmall()
-                .disabled(self.counting || status.exact.is_some())
-                .on_click(cx.listener(|this, _, _, cx| this.count_exact(cx))),
-        );
 
         let empty = table.read(cx).delegate().known_empty();
         let mut body = div().flex_1().relative().child(DataTable::new(&table));
