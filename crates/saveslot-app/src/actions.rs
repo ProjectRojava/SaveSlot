@@ -135,6 +135,8 @@ actions!(
         SelectStarQuery,
         ExportRelation,
         ExportSchemaTables,
+        ImportIntoTable,
+        ImportIntoNewTable,
         EditTemplates,
         ShowSource,
         CopyDdl,

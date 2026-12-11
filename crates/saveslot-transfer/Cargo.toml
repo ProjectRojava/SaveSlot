@@ -16,7 +16,10 @@ saveslot-core.workspace = true
 saveslot-pg.workspace = true
 arrow-array = { workspace = true, optional = true }
 arrow-schema = { workspace = true, optional = true }
+calamine.workspace = true
+chardetng.workspace = true
 chrono.workspace = true
+encoding_rs.workspace = true
 parquet = { workspace = true, optional = true }
 rust_xlsxwriter.workspace = true
 flate2.workspace = true
@@ -24,14 +27,12 @@ futures-channel.workspace = true
 futures-util.workspace = true
 minijinja.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 zstd.workspace = true
 
 [dev-dependencies]
 bytes = "1"
-# Reads the Excel exports back in tests (13e makes it the Excel reader).
-calamine = "=0.40.0"
 saveslot-conformance.workspace = true
 proptest = "1"
 tempfile = "3"

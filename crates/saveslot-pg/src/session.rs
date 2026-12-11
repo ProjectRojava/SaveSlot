@@ -75,6 +75,12 @@ enum Command {
         dur: Duration,
         reply: Reply<Arc<ResultSet>>,
     },
+    /// Load rows into a table: batches arrive on `rx` until finished or dropped (see `load.rs`).
+    Load {
+        spec: saveslot_core::load::LoadSpec,
+        rx: mpsc::Receiver<crate::load::LoadMsg>,
+        ready: oneshot::Sender<Result<(), CoreError>>,
+    },
     /// Engine-specific work for a SQLite session; any other actor drops it (`SessionClosed`).
     Sqlite(sqlite::SqliteJob),
     Close,
@@ -360,6 +366,7 @@ impl SessionHandle {
         let tx_status = Arc::new(AtomicU8::new(0));
         let (actor_tx_status, actor_cancel) = (tx_status.clone(), cancel.clone());
         let crdb = info.engine == EngineKind::Cockroach;
+        let (caps, dialect) = (info.capabilities, saveslot_core::dialect_for(info.engine));
         let keepalive = (profile.session.keepalive_secs > 0)
             .then(|| Duration::from_secs(profile.session.keepalive_secs));
         tokio::spawn(async move {
@@ -495,6 +502,13 @@ impl SessionHandle {
                             let _ = state_tx.send(SessionState::Idle);
                         }
                         let _ = reply.send(res);
+                    }
+                    Command::Load { spec, rx, ready } => {
+                        let _ = state_tx.send(SessionState::Busy);
+                        crate::load::run_load(&client, caps, dialect, spec, rx, ready).await;
+                        if *state_tx.borrow() == SessionState::Busy {
+                            let _ = state_tx.send(SessionState::Idle);
+                        }
                     }
                     Command::Sleep { reply, .. } => {
                         let _ = reply.send(Err(CoreError::Invalid("not a fake session".into())));
@@ -642,6 +656,9 @@ impl SessionHandle {
                     Command::Params { reply, .. } => {
                         let _ = reply.send(Ok(Arc::new(ResultSet::default())));
                     }
+                    Command::Load { ready, .. } => {
+                        let _ = ready.send(Err(CoreError::Invalid("not a real session".into())));
+                    }
                     Command::Sqlite(_) => {}
                     Command::Close => break,
                 }
@@ -787,6 +804,29 @@ impl SessionHandle {
             .map_err(|_| saveslot_core::ApplyError::Session("the session is closed".into()))?;
         rx.await
             .map_err(|_| saveslot_core::ApplyError::Session("the session is closed".into()))?
+    }
+
+    /// Start loading rows into `spec.target` (Phase 13e). The session is busy until the returned
+    /// [`Loader`](crate::Loader) finishes or is dropped, so use a dedicated session. Read-only
+    /// sessions are refused before `BEGIN`.
+    pub async fn load(
+        &self,
+        spec: saveslot_core::load::LoadSpec,
+    ) -> Result<crate::Loader, CoreError> {
+        if self.info().read_only {
+            return Err(CoreError::Invalid(
+                "this connection is read-only, so nothing can be loaded".into(),
+            ));
+        }
+        crate::load::check_spec(&spec)?;
+        let (tx, rx) = mpsc::channel(1);
+        let (ready, ready_rx) = oneshot::channel();
+        self.tx
+            .send(Command::Load { spec, rx, ready })
+            .await
+            .map_err(|_| CoreError::SessionClosed)?;
+        ready_rx.await.map_err(|_| CoreError::SessionClosed)??;
+        Ok(crate::Loader { tx })
     }
 
     /// Transaction status after the last [`execute`](Self::execute).

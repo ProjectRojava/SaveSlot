@@ -46,7 +46,7 @@ Download from the [Releases](https://github.com/ProjectRojava/SaveSlot/releases)
 3. Press **Ctrl/Cmd+T** for a query tab, **Ctrl/Cmd+Enter** to run the statement under the cursor.
 4. Press **F1** to see every keyboard shortcut.
 
-More: [the window](docs/user/interface.md) · [connections](docs/user/connections.md) · [schema browser](docs/user/schema-browser.md) · [search & navigation](docs/user/search-and-navigation.md) · [data viewer](docs/user/data-viewer.md) · [SQL editor](docs/user/sql-editor.md) · [table structure](docs/user/table-structure.md) · [editing data](docs/user/editing-data.md) · [exporting](docs/user/exporting.md) · [extractors](docs/user/extractors.md) · [settings & shortcuts](docs/user/settings.md) · [troubleshooting](docs/user/troubleshooting.md)
+More: [the window](docs/user/interface.md) · [connections](docs/user/connections.md) · [schema browser](docs/user/schema-browser.md) · [search & navigation](docs/user/search-and-navigation.md) · [data viewer](docs/user/data-viewer.md) · [SQL editor](docs/user/sql-editor.md) · [table structure](docs/user/table-structure.md) · [editing data](docs/user/editing-data.md) · [exporting](docs/user/exporting.md) · [importing](docs/user/importing.md) · [extractors](docs/user/extractors.md) · [settings & shortcuts](docs/user/settings.md) · [troubleshooting](docs/user/troubleshooting.md)
 
 ## Known limitations (beta)
 

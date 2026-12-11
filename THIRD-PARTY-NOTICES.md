@@ -54,7 +54,7 @@ SOFTWARE.
 
 ## Rust crates
 
-The build graph (all platforms) contains 953 third-party crates; a single platform's binary links a subset. Each crate's own license text is in its source package; the license below is the SPDX expression it declares.
+The build graph (all platforms) contains 961 third-party crates; a single platform's binary links a subset. Each crate's own license text is in its source package; the license below is the SPDX expression it declares.
 
 | Crate | Version | License |
 |---|---|---|
@@ -116,6 +116,7 @@ The build graph (all platforms) contains 953 third-party crates; a single platfo
 | async-signal | 0.2.10 | Apache-2.0 OR MIT |
 | async-task | 4.7.1 | Apache-2.0 OR MIT |
 | async-trait | 0.1.88 | MIT OR Apache-2.0 |
+| atoi_simd | 0.18.1 | MIT OR Apache-2.0 |
 | atomic | 0.5.3 | Apache-2.0/MIT |
 | atomic-waker | 1.1.2 | Apache-2.0 OR MIT |
 | atspi | 0.29.0 | Apache-2.0 OR MIT |
@@ -156,6 +157,7 @@ The build graph (all platforms) contains 953 third-party crates; a single platfo
 | byteorder-lite | 0.1.0 | Unlicense OR MIT |
 | bytes | 1.12.2 | MIT |
 | c-enum | 0.2.3 | MIT OR Apache-2.0 |
+| calamine | 0.40.0 | MIT |
 | calloop | 0.14.5 | MIT |
 | calloop-wayland-source | 0.4.1 | MIT |
 | cast | 0.3.0 | MIT OR Apache-2.0 |
@@ -163,9 +165,11 @@ The build graph (all platforms) contains 953 third-party crates; a single platfo
 | cbc | 0.2.1 | MIT OR Apache-2.0 |
 | cbindgen | 0.28.0 | MPL-2.0 |
 | cc | 1.12.0 | MIT OR Apache-2.0 |
+| cfb | 0.17.0 | MIT |
 | cfg-if | 1.0.0 | MIT/Apache-2.0 |
 | cfg_aliases | 0.2.2 | MIT |
 | chacha20 | 0.10.2 | MIT OR Apache-2.0 |
+| chardetng | 0.1.17 | Apache-2.0 OR MIT |
 | chrono | 0.4.45 | MIT OR Apache-2.0 |
 | ciborium | 0.2.2 | Apache-2.0 |
 | ciborium-io | 0.2.2 | Apache-2.0 |
@@ -179,6 +183,7 @@ The build graph (all platforms) contains 953 third-party crates; a single platfo
 | cobs | 0.3.0 | MIT OR Apache-2.0 |
 | cocoa | 0.25.0 | MIT OR Apache-2.0 |
 | cocoa-foundation | 0.1.2 | MIT OR Apache-2.0 |
+| codepage | 0.1.3 | Apache-2.0 OR MIT |
 | codespan-reporting | 0.13.1 | Apache-2.0 |
 | color_quant | 1.1.0 | MIT |
 | concurrent-queue | 2.5.0 | Apache-2.0 OR MIT |
@@ -219,6 +224,7 @@ The build graph (all platforms) contains 953 third-party crates; a single platfo
 | ctor | 1.0.14 | Apache-2.0 OR MIT |
 | ctutils | 0.4.8 | Apache-2.0 OR MIT |
 | data-url | 0.3.2 | MIT OR Apache-2.0 |
+| debug_unsafe | 0.1.4 | MIT OR Apache-2.0 |
 | deranged | 0.5.9 | MIT OR Apache-2.0 |
 | derive_more | 2.1.1 | MIT |
 | derive_more-impl | 2.1.1 | MIT |
@@ -261,6 +267,7 @@ The build graph (all platforms) contains 953 third-party crates; a single platfo
 | fallible-iterator | 0.2.0 | MIT/Apache-2.0 |
 | fallible-iterator | 0.3.0 | MIT/Apache-2.0 |
 | fallible-streaming-iterator | 0.1.9 | MIT/Apache-2.0 |
+| fast-float2 | 0.2.4 | MIT OR Apache-2.0 |
 | fastrand | 2.3.0 | Apache-2.0 OR MIT |
 | fax | 0.2.7 | MIT |
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 |
@@ -613,6 +620,7 @@ The build graph (all platforms) contains 953 third-party crates; a single platfo
 | quick-error | 1.2.3 | MIT/Apache-2.0 |
 | quick-error | 2.0.1 | MIT/Apache-2.0 |
 | quick-xml | 0.41.0 | MIT |
+| quick-xml | 0.42.0 | MIT |
 | quinn | 0.11.12 | MIT OR Apache-2.0 |
 | quinn-proto | 0.11.19 | MIT OR Apache-2.0 |
 | quinn-udp | 0.5.16 | MIT OR Apache-2.0 |

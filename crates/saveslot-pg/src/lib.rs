@@ -7,6 +7,7 @@ mod classify;
 mod describe;
 mod exec;
 mod introspect;
+mod load;
 mod model;
 mod pipeline;
 mod runtime;
@@ -15,6 +16,7 @@ mod stream;
 mod tls;
 
 pub use classify::{classify, classify_sqlstate, connect_error};
+pub use load::Loader;
 pub use pipeline::{CancelFlag, PipelineOptions, PipelineResult, PipelineStats, Progress};
 pub use runtime::DriverRuntime;
 pub use session::{RowStream, SessionHandle, SessionState, parse_crdb_version, parse_pg_version};

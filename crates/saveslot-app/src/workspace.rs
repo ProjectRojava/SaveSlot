@@ -31,6 +31,7 @@ use crate::connect::tls_label;
 use crate::deps_tab::DepsTab;
 use crate::export::{ExportEvent, ExportStatus, ExportTasks, human_bytes};
 use crate::i18n::t;
+use crate::import::{ImportEvent, ImportStatus, ImportTasks};
 use crate::jobs_tab::JobsTab;
 use crate::keymap::CTX_WORKSPACE;
 use crate::notify::{Notice, Severity, notify};
@@ -201,6 +202,20 @@ impl Workspace {
                     );
                     crate::export_dialog::open_export_dialog(req, window, cx);
                 }
+                SidebarEvent::Import {
+                    database,
+                    schema,
+                    table,
+                } => {
+                    let req = crate::import_dialog::request_for(
+                        &this.conns,
+                        database,
+                        schema,
+                        table.clone(),
+                        cx,
+                    );
+                    crate::import_dialog::open_import_dialog(req, window, cx);
+                }
                 SidebarEvent::ShowSource(o) => {
                     this.remember_object(&o.id);
                     this.open_source(o.clone(), window, cx)
@@ -261,6 +276,41 @@ impl Workspace {
             }),
         );
         subs.push(cx.observe(&tasks, |_, _, cx| cx.notify()));
+        let imports = ImportTasks::global(cx);
+        subs.push(cx.subscribe_in(
+            &imports,
+            window,
+            |this, imports, ev: &ImportEvent, window, cx| {
+                let ImportEvent::Finished { id } = ev;
+                let Some(t) = imports.read(cx).get(*id) else {
+                    return;
+                };
+                let notice = match &t.status {
+                    ImportStatus::Done(s) => Notice::new(
+                        if s.rejected > 0 {
+                            Severity::Warning
+                        } else {
+                            Severity::Success
+                        },
+                        "Import finished",
+                        crate::import::summary_text(t, s),
+                    ),
+                    ImportStatus::Cancelled => Notice::new(
+                        Severity::Info,
+                        "Import cancelled",
+                        "The load was rolled back; rows committed by \"commit every\" stay.",
+                    ),
+                    ImportStatus::Failed(m) => {
+                        Notice::new(Severity::Error, "Import failed", m.clone())
+                    }
+                    ImportStatus::Running => return,
+                };
+                // A new table (or new rows) shows in the tree and its counts.
+                let db = t.job.database.clone();
+                this.sidebar.update(cx, |s, cx| s.refresh_database(&db, cx));
+                notify(window, cx, notice);
+            },
+        ));
         let manager = TaskManager::global(cx);
         subs.push(cx.observe(&manager, |_, _, cx| cx.notify()));
         subs.push(cx.subscribe_in(

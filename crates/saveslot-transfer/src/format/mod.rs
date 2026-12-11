@@ -16,6 +16,7 @@ use std::io::{self, Write};
 use saveslot_core::extract::ExtractColumn;
 use saveslot_core::{Cell, ColumnMeta, EngineKind, classify};
 
+pub(crate) use csv::record_text;
 pub use csv::{CsvOptions, CsvReadOptions, CsvReader, CsvRecord, CsvWriter, NullRepr};
 pub use excel::ExcelWriter;
 pub use json::{JsonOptions, JsonWriter, json_value};

@@ -12,12 +12,14 @@ pub const KEEP_FINISHED: usize = 50;
 #[non_exhaustive]
 pub enum TaskKind {
     Export,
+    Import,
 }
 
 impl TaskKind {
     pub fn label(self) -> &'static str {
         match self {
             TaskKind::Export => "Export",
+            TaskKind::Import => "Import",
         }
     }
 }

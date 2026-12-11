@@ -35,6 +35,9 @@ rust_xlsxwriter = { version = "=0.105.0", features = ["constant_memory", "chrono
 parquet = { version = "=60.2.0", default-features = false, features = ["arrow", "zstd"] }
 arrow-array = "=60.2.0"
 arrow-schema = "=60.2.0"
+calamine = { version = "=0.40.0", features = ["dates"] }
+chardetng = "=0.1.17"
+encoding_rs = "=0.8.44"
 # User extractor templates (ADR-050): only the sandbox-safe features.
 minijinja = { version = "=3.1.0", default-features = false, features = ["builtins", "macros", "multi_template", "fuel", "json", "serde", "std_collections", "speedups"] }
 # Typed `numeric` values (ADR-034); same 1.x line as gpui-base's optional `decimal` feature.

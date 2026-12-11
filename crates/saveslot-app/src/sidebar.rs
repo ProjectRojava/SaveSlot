@@ -64,6 +64,12 @@ pub enum SidebarEvent {
         schema: String,
         tables: Vec<RelationRef>,
     },
+    /// Import a file into `table`, or into a new table of `schema` when `None`.
+    Import {
+        database: String,
+        schema: String,
+        table: Option<RelationRef>,
+    },
     /// Open the object's source (DDL) in a read-only tab.
     ShowSource(ObjectRef),
     /// Put the object's DDL on the clipboard.
@@ -928,6 +934,7 @@ fn render_row(
                 Box::new(ResetSchemaLevel),
             )
             .menu("Export tables…", Box::new(ExportSchemaTables))
+            .menu("Import into new table…", Box::new(ImportIntoNewTable))
             .menu("Refresh", Box::new(Refresh)),
         MenuKind::Relation => menu
             .menu("Open data", Box::new(OpenData))
@@ -943,6 +950,7 @@ fn render_row(
             .menu("SELECT * in new query tab", Box::new(SelectStarQuery))
             .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
             .menu("Export…", Box::new(ExportRelation))
+            .menu("Import data…", Box::new(ImportIntoTable))
             .menu("Refresh", Box::new(Refresh)),
         MenuKind::Object => menu
             .menu("View source", Box::new(ShowSource))
@@ -1029,6 +1037,43 @@ impl Render for SchemaSidebar {
                         database,
                         schema,
                         tables,
+                    });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ImportIntoTable, window, cx| {
+                let Some(t) = this.selected_target() else {
+                    return;
+                };
+                if matches!(
+                    t.kind,
+                    saveslot_core::RelationKind::Table | saveslot_core::RelationKind::PartitionedTable
+                ) {
+                    cx.emit(SidebarEvent::Import {
+                        database: t.database.clone(),
+                        schema: t.schema.clone(),
+                        table: Some(t),
+                    });
+                } else {
+                    crate::notify::notify(
+                        window,
+                        cx,
+                        crate::notify::Notice::new(
+                            crate::notify::Severity::Info,
+                            "Cannot import",
+                            "Data can only be imported into a table. Use \"Import into new table…\" on the schema to create one.",
+                        ),
+                    );
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ImportIntoNewTable, _, cx| {
+                if let Some(row) = this.selected_row()
+                    && matches!(row.kind, NodeKind::Schema { .. })
+                    && let Some(database) = row.database
+                {
+                    cx.emit(SidebarEvent::Import {
+                        database,
+                        schema: row.label,
+                        table: None,
                     });
                 }
             }))

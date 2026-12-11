@@ -612,6 +612,8 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("SelectStarQuery", "tree context menu"),
     ("ExportRelation", "tree context menu"),
     ("ExportSchemaTables", "tree context menu (schema)"),
+    ("ImportIntoTable", "tree context menu (table)"),
+    ("ImportIntoNewTable", "tree context menu (schema)"),
     ("EditTemplates", "grid context menu and Export dialog"),
     ("ShowSource", "tree context menu"),
     ("CopyDdl", "tree context menu"),

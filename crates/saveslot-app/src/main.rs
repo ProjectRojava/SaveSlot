@@ -45,6 +45,10 @@ mod guard_dialog;
 mod guard_ui_tests;
 mod help;
 mod i18n;
+mod import;
+mod import_dialog;
+#[cfg(test)]
+mod import_ui_tests;
 mod info_tab;
 mod inspector;
 mod jobs_tab;

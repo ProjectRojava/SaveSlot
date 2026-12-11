@@ -67,6 +67,11 @@ pub struct CsvWriter<W: Write> {
 }
 
 impl<W: Write> CsvWriter<W> {
+    /// The output, once everything is written.
+    pub fn into_inner(self) -> W {
+        self.out
+    }
+
     pub fn new(out: W, opts: CsvOptions) -> Self {
         Self {
             out,
@@ -168,6 +173,10 @@ pub struct CsvReadOptions {
     pub null: NullRepr,
     /// Custom NULL text; overrides `null` when set. Only an unquoted field equal to it is NULL.
     pub null_text: Option<String>,
+    /// Must be ASCII; `"` unless a file quotes with something else (`'`).
+    pub quote: char,
+    /// Records skipped before the header (a title line, notes above the data).
+    pub skip_rows: usize,
 }
 
 impl Default for CsvReadOptions {
@@ -177,6 +186,8 @@ impl Default for CsvReadOptions {
             header: true,
             null: NullRepr::Empty,
             null_text: None,
+            quote: '"',
+            skip_rows: 0,
         }
     }
 }
@@ -189,6 +200,7 @@ impl CsvReadOptions {
             header: opts.header,
             null: opts.null,
             null_text: opts.null_text.clone(),
+            ..Self::default()
         }
     }
 
@@ -223,6 +235,7 @@ pub struct CsvReader<R: BufRead> {
     r: R,
     opts: CsvReadOptions,
     delim: u8,
+    quote: u8,
     /// Next line number (1-based).
     line: u64,
     /// Data records returned so far (the header does not count).
@@ -235,8 +248,14 @@ pub struct CsvReader<R: BufRead> {
 
 impl<R: BufRead> CsvReader<R> {
     pub fn new(r: R, opts: CsvReadOptions) -> io::Result<Self> {
+        if !opts.quote.is_ascii() || matches!(opts.quote, '\r' | '\n') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{:?} cannot be a CSV quote", opts.quote),
+            ));
+        }
         if !opts.delimiter.is_ascii()
-            || opts.delimiter == '"'
+            || opts.delimiter == opts.quote
             || matches!(opts.delimiter, '\r' | '\n')
         {
             return Err(io::Error::new(
@@ -247,6 +266,7 @@ impl<R: BufRead> CsvReader<R> {
         Ok(Self {
             r,
             delim: opts.delimiter as u8,
+            quote: opts.quote as u8,
             opts,
             line: 1,
             rows: 0,
@@ -271,6 +291,11 @@ impl<R: BufRead> CsvReader<R> {
         let buf = self.r.fill_buf().map_err(TransferError::Read)?;
         if buf.starts_with(b"\xEF\xBB\xBF") {
             self.r.consume(3);
+        }
+        for _ in 0..self.opts.skip_rows {
+            if self.raw_record().map_err(TransferError::Read)?.is_none() {
+                break;
+            }
         }
         if self.opts.header {
             match self.raw_record().map_err(TransferError::Read)? {
@@ -297,6 +322,11 @@ impl<R: BufRead> CsvReader<R> {
             }
         }
         Ok(())
+    }
+
+    /// Data records read so far, malformed ones included (the header does not count).
+    pub fn rows_read(&self) -> u64 {
+        self.rows
     }
 
     /// The next data record, or `None` at the end. A malformed record is `Some(Err(..))`; the
@@ -400,7 +430,7 @@ impl<R: BufRead> CsvReader<R> {
                 any = true;
                 match state {
                     State::Quoted => {
-                        if b == b'"' {
+                        if b == self.quote {
                             state = State::QuoteInQuoted;
                         } else {
                             if b == b'\n' {
@@ -410,8 +440,8 @@ impl<R: BufRead> CsvReader<R> {
                         }
                     }
                     State::Start | State::Unquoted | State::QuoteInQuoted => {
-                        if state == State::QuoteInQuoted && b == b'"' {
-                            field.push(b'"');
+                        if state == State::QuoteInQuoted && b == self.quote {
+                            field.push(b);
                             state = State::Quoted;
                         } else if b == self.delim {
                             fields.push((std::mem::take(&mut field), std::mem::take(&mut quoted)));
@@ -421,7 +451,7 @@ impl<R: BufRead> CsvReader<R> {
                             self.skip_lf = b == b'\r';
                             done = true;
                             break;
-                        } else if state == State::Start && b == b'"' {
+                        } else if state == State::Start && b == self.quote {
                             quoted = true;
                             state = State::Quoted;
                         } else {
@@ -448,7 +478,7 @@ impl<R: BufRead> CsvReader<R> {
 }
 
 /// A record written back as CSV text (for the rejects file when the width was wrong).
-fn record_text(rec: &CsvRecord, opts: &CsvReadOptions) -> Vec<u8> {
+pub(crate) fn record_text(rec: &CsvRecord, opts: &CsvReadOptions) -> Vec<u8> {
     let mut w = CsvWriter::new(
         Vec::new(),
         CsvOptions {

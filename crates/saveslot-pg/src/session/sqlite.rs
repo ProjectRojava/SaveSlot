@@ -135,6 +135,9 @@ fn serve(
             Command::Sleep { reply, .. } => {
                 let _ = reply.send(Err(CoreError::Invalid("not a fake session".into())));
             }
+            Command::Load { spec, rx, ready } => {
+                crate::load::serve_sqlite_load(&mut engine, spec, rx, ready)
+            }
             Command::Sqlite(job) => job(&mut engine),
             Command::Close => {}
         }
