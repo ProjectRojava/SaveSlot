@@ -31,7 +31,12 @@ allow = [
 
 [advisories]
 # Add `{ id = "RUSTSEC-…", reason = "…" }` entries here, with a reason, for advisories that cannot be fixed yet.
-ignore = []
+ignore = [
+  # chrono is unmaintained (no fixed version exists). GPUI, pinned at gpui-kit =0.12.0, depends on
+  # it directly, so it cannot leave the build; SaveSlot's own date and time handling uses it too.
+  # Revisit when GPUI drops it, then move saveslot-core/saveslot-app to jiff or time.
+  { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; required by pinned GPUI, no alternative release" },
+]
 
 [bans]
 multiple-versions = "allow"

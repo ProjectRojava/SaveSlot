@@ -4,6 +4,9 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Internal
+- `cargo deny` accepts advisory RUSTSEC-2026-0543 (chrono is unmaintained, no fixed release) with a recorded reason: the pinned GPUI depends on chrono, so it cannot be removed yet. `serde` updated from the yanked 1.0.229 to 1.0.230.
+
 ## [0.5.0] - 2026-12-11
 
 Phase 12 ("Grid Pro"): charts and maps of your results, new ways to view, filter and edit table data, and fast scrolling through very large tables.
