@@ -1573,7 +1573,7 @@ impl Render for DataTab {
         }
         status_bar = status_bar.child(ui::spacer());
         let this = cx.entity().downgrade();
-        status_bar = status_bar.child(view_switcher(self.view, move |v, w, cx| {
+        status_bar = status_bar.child(view_switcher(Some(self.view), move |v, w, cx| {
             let _ = this.update(cx, |t, cx| t.show_view(v, w, cx));
         }));
         // The editor's keys are not visible anywhere else while it is open.

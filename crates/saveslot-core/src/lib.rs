@@ -2,6 +2,7 @@
 
 pub mod aggregate;
 pub mod bulk;
+pub mod chart;
 pub mod column_format;
 pub mod copy;
 pub mod describe;

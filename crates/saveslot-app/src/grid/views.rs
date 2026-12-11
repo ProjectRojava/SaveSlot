@@ -488,8 +488,9 @@ impl Render for AltView {
 }
 
 /// The view buttons for a grid footer. `on_pick` gets the chosen view.
+/// `current` is `None` when none of these views is shown (the chart is).
 pub fn view_switcher(
-    current: GridView,
+    current: Option<GridView>,
     on_pick: impl Fn(GridView, &mut Window, &mut App) + Clone + 'static,
 ) -> AnyElement {
     let mut row = h_flex().gap(px(2.));
@@ -500,7 +501,7 @@ pub fn view_switcher(
                 .xsmall()
                 .ghost()
                 .label(v.label())
-                .selected(v == current)
+                .selected(Some(v) == current)
                 .on_click(move |_, w, cx| pick(v, w, cx)),
         );
     }

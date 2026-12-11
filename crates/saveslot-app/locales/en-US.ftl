@@ -391,6 +391,58 @@ view-record-next = Next row
 view-record-position = Row { $row } ({ $index } of { $count })
 view-transposed-cut = Showing the first { $count } rows as columns.
 view-text-copy = Copy as text
+view-chart = Chart
+chart-title = Chart
+chart-type = Chart type
+chart-kind-line = Line
+chart-kind-area = Area
+chart-kind-bar = Bar
+chart-kind-scatter = Scatter
+chart-kind-pie = Pie
+chart-x = X axis
+chart-row-number = Row number
+chart-values = Values
+chart-split = Split into series by
+chart-no-split = No split
+chart-aggregation = Combine rows with the same x
+chart-agg-none = None (one point per row)
+chart-agg-sum = Sum
+chart-agg-avg = Average
+chart-agg-count = Count
+chart-agg-min = Min
+chart-agg-max = Max
+chart-sort = Order of categories
+chart-sort-result = As in the result
+chart-sort-x-asc = By x, ascending
+chart-sort-x-desc = By x, descending
+chart-sort-value-asc = By value, ascending
+chart-sort-value-desc = By value, descending
+chart-export-png = PNG
+chart-export-svg = SVG
+chart-exported = Chart saved.
+chart-export-failed = Could not save the chart: { $message }
+chart-building = Building the chart…
+chart-empty = Nothing to draw: no row has both an x and a value.
+chart-no-value = Choose a value column, or Count to count rows.
+chart-unknown-column = The column { $column } is not in this result. Choose another.
+chart-not-numeric = The column { $column } is not numeric. Choose Count, or a numeric column.
+chart-tooltip-value = Value: { $value }
+chart-tooltip-row = Row { $row }
+chart-points = { $count ->
+    [one] 1 point
+   *[other] { $count } points
+}
+chart-skipped = { $count ->
+    [one] 1 row left out (NULL or not a number)
+   *[other] { $count } rows left out (NULL or not a number)
+}
+chart-dropped-series = { $count ->
+    [one] 1 more series not shown
+   *[other] { $count } more series not shown
+}
+chart-truncated = The result is truncated: the chart shows the fetched rows only.
+chart-hint = Scroll to zoom, drag to pan, double-click to reset
+chart-reset-zoom = Reset zoom
 connections-form-choose-folder = Choose an existing folder
 
 ## Value editor (Phase 12g)

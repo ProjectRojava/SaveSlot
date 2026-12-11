@@ -44,6 +44,7 @@ use saveslot_pg::SessionHandle;
 use saveslot_store::HistoryEntry;
 
 use crate::actions::*;
+use crate::chart::ChartView;
 use crate::grid::{
     AggregatePanel, AltView, GridView, ResultSetDelegate, error_text, view_switcher,
 };
@@ -119,6 +120,11 @@ pub enum ResultBody {
         sql: String,
         /// Whether its rows can be edited (Phase 12j).
         edit: result_edit::EditStatus,
+        /// Its chart (Phase 12l), made when first shown; kept, with its settings, while the
+        /// result is (a pinned result keeps it across runs).
+        chart: Option<Entity<ChartView>>,
+        /// The chart is shown instead of the grid.
+        show_chart: bool,
     },
     Command {
         tag: String,
@@ -1200,6 +1206,8 @@ impl QueryTab {
                         truncated: trunc,
                         sql: sql.clone(),
                         edit,
+                        chart: None,
+                        show_chart: false,
                     },
                     elapsed: res.elapsed,
                 });
@@ -1384,6 +1392,11 @@ impl QueryTab {
         cx: &mut Context<Self>,
     ) {
         let Some(ix) = self.active else { return };
+        if let Some(ResultBody::Rows { show_chart, .. }) =
+            self.results.get_mut(ix).map(|r| &mut r.body)
+        {
+            *show_chart = false;
+        }
         let Some(ResultBody::Rows { table, .. }) = self.results.get(ix).map(|r| &r.body) else {
             return;
         };
@@ -1399,6 +1412,39 @@ impl QueryTab {
             self.alt = Some((id, alt));
         }
         cx.notify();
+    }
+
+    /// Show result `ix` as a chart, made from its rows the first time.
+    pub fn show_result_chart(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let engine = self.conns.read(cx).session.info().engine;
+        let Some(ResultBody::Rows {
+            table,
+            chart,
+            show_chart,
+            ..
+        }) = self.results.get_mut(ix).map(|r| &mut r.body)
+        else {
+            return;
+        };
+        if chart.is_none() {
+            let rs = table.read(cx).delegate().result_set().clone();
+            let dialect = saveslot_core::dialect_for(engine);
+            *chart = Some(cx.new(|cx| ChartView::new(rs, dialect, window, cx)));
+        }
+        *show_chart = true;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn chart_for_test(&self, ix: usize) -> Option<(Entity<ChartView>, bool)> {
+        match &self.results.get(ix)?.body {
+            ResultBody::Rows {
+                chart: Some(c),
+                show_chart,
+                ..
+            } => Some((c.clone(), *show_chart)),
+            _ => None,
+        }
     }
 
     #[cfg(test)]
@@ -2472,13 +2518,18 @@ impl Render for QueryTab {
                     aggregates,
                     truncated,
                     rows,
+                    chart,
+                    show_chart,
                     ..
                 } => {
+                    let chart = chart.as_ref().filter(|_| *show_chart);
                     let mut body = div().flex_1().relative().child(DataTable::new(table));
-                    if let Some(alt) = self.active_alt() {
+                    if let Some(chart) = chart {
+                        body = div().flex_1().min_h_0().child(chart.clone());
+                    } else if let Some(alt) = self.active_alt() {
                         body = div().flex_1().min_h_0().child(alt.clone());
                     }
-                    if *rows == 0 {
+                    if *rows == 0 && chart.is_none() {
                         body = body.child(
                             div()
                                 .absolute()
@@ -2543,74 +2594,89 @@ impl Render for QueryTab {
                     );
                     let time = t!("query-millis", ms = r.elapsed.as_millis() as u64);
                     let ix = self.active.unwrap_or(0);
-                    v = v.child(
-                        h_flex()
-                            .flex_shrink_0()
-                            .gap(ui::space::SM)
-                            .px(ui::space::MD)
-                            .h(ui::FOOTER_HEIGHT)
-                            .border_t_1()
-                            .border_color(border)
-                            .bg(cx.theme().tab_bar)
-                            .text_size(ui::text::SM)
-                            .text_color(muted)
-                            .child(rows_text)
-                            .child(Icon::new(IconName::Clock).size_3())
-                            .child(time)
-                            .children(truncated.then(|| {
-                                h_flex()
-                                    .gap(ui::space::XS)
-                                    .text_color(cx.theme().warning)
-                                    .child(Icon::new(IconName::TriangleAlert).size_3())
-                                    .child(t!("query-truncated"))
-                            }))
-                            .child(ui::spacer())
-                            .child(view_switcher(self.result_view(cx), {
-                                let this = cx.entity().downgrade();
-                                move |v, w, cx| {
-                                    let _ = this.update(cx, |q, cx| q.show_result_view(v, w, cx));
-                                }
-                            }))
-                            .child(
-                                ui::icon_button(
-                                    "copy-csv",
-                                    IconName::FileSpreadsheet,
-                                    t!("query-copy-csv"),
-                                )
-                                .xsmall()
-                                .on_click(cx.listener(
-                                    move |this, _, w, cx| {
-                                        this.copy_result_as(ix, ExportFormat::Csv, w, cx)
+                    v =
+                        v.child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .gap(ui::space::SM)
+                                .px(ui::space::MD)
+                                .h(ui::FOOTER_HEIGHT)
+                                .border_t_1()
+                                .border_color(border)
+                                .bg(cx.theme().tab_bar)
+                                .text_size(ui::text::SM)
+                                .text_color(muted)
+                                .child(rows_text)
+                                .child(Icon::new(IconName::Clock).size_3())
+                                .child(time)
+                                .children(truncated.then(|| {
+                                    h_flex()
+                                        .gap(ui::space::XS)
+                                        .text_color(cx.theme().warning)
+                                        .child(Icon::new(IconName::TriangleAlert).size_3())
+                                        .child(t!("query-truncated"))
+                                }))
+                                .child(ui::spacer())
+                                .child(view_switcher(
+                                    // No grid view is current while the chart is shown.
+                                    chart.map_or(Some(self.result_view(cx)), |_| None),
+                                    {
+                                        let this = cx.entity().downgrade();
+                                        move |v, w, cx| {
+                                            let _ = this
+                                                .update(cx, |q, cx| q.show_result_view(v, w, cx));
+                                        }
                                     },
-                                )),
-                            )
-                            .child(
-                                ui::icon_button(
-                                    "copy-json",
-                                    IconName::FileBraces,
-                                    t!("query-copy-json"),
+                                ))
+                                .child(
+                                    Button::new("result-chart")
+                                        .xsmall()
+                                        .ghost()
+                                        .icon(IconName::ChartLine)
+                                        .label(t!("view-chart"))
+                                        .selected(chart.is_some())
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            this.show_result_chart(ix, w, cx)
+                                        })),
                                 )
-                                .xsmall()
-                                .on_click(cx.listener(
-                                    move |this, _, w, cx| {
-                                        this.copy_result_as(ix, ExportFormat::Json, w, cx)
-                                    },
-                                )),
-                            )
-                            .child(
-                                ui::icon_button(
-                                    "export-result",
-                                    IconName::Download,
-                                    t!("query-export"),
+                                .child(
+                                    ui::icon_button(
+                                        "copy-csv",
+                                        IconName::FileSpreadsheet,
+                                        t!("query-copy-csv"),
+                                    )
+                                    .xsmall()
+                                    .on_click(cx.listener(
+                                        move |this, _, w, cx| {
+                                            this.copy_result_as(ix, ExportFormat::Csv, w, cx)
+                                        },
+                                    )),
                                 )
-                                .xsmall()
-                                .on_click(
-                                    cx.listener(move |this, _, w, cx| {
-                                        this.export_result(ix, w, cx)
-                                    }),
+                                .child(
+                                    ui::icon_button(
+                                        "copy-json",
+                                        IconName::FileBraces,
+                                        t!("query-copy-json"),
+                                    )
+                                    .xsmall()
+                                    .on_click(cx.listener(
+                                        move |this, _, w, cx| {
+                                            this.copy_result_as(ix, ExportFormat::Json, w, cx)
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    ui::icon_button(
+                                        "export-result",
+                                        IconName::Download,
+                                        t!("query-export"),
+                                    )
+                                    .xsmall()
+                                    .on_click(cx.listener(
+                                        move |this, _, w, cx| this.export_result(ix, w, cx),
+                                    )),
                                 ),
-                            ),
-                    );
+                        );
                     v.into_any_element()
                 }
                 ResultBody::Diff { view } => view.clone().into_any_element(),

@@ -8,6 +8,9 @@ mod app_view;
 mod auth_ui_tests;
 #[cfg(test)]
 mod bulk_ui_tests;
+mod chart;
+#[cfg(test)]
+mod chart_ui_tests;
 #[cfg(test)]
 mod columns_ui_tests;
 mod comment_dialog;

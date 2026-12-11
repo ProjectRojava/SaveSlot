@@ -6705,6 +6705,7 @@ dependencies = [
  "fluent-bundle",
  "gpui-kit",
  "lsp-types",
+ "resvg",
  "saveslot-core",
  "saveslot-lang",
  "saveslot-model",

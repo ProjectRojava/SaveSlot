@@ -1,6 +1,6 @@
 # ADR-036: Charts use GPUI Kit over downsampled series; maps are a SaveSlot canvas
 
-- **Status:** Accepted (Phase 12a, from spikes S15 and S16 in `spikes.md`).
+- **Status:** Accepted (Phase 12a, from spikes S15 and S16 in `spikes.md`). §2 and §3 amended by [ADR-047](ADR-047-one-chart-renderer.md): one SaveSlot renderer draws every chart kind.
 
 ## Context
 

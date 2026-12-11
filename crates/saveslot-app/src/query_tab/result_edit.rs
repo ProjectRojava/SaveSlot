@@ -497,16 +497,22 @@ impl QueryTab {
             t.refresh(cx);
             cx.notify();
         });
+        let rs = table.read(cx).delegate().result_set().clone();
         if let ResultBody::Rows {
             edit,
             rows,
             truncated,
+            chart,
             ..
         } = &mut self.results[ix].body
         {
             *edit = status;
             *rows = count;
             *truncated = trunc;
+            if let Some(chart) = chart {
+                let dialect = saveslot_core::dialect_for(engine);
+                chart.update(cx, |c, cx| c.set_rows(rs, dialect, window, cx));
+            }
         }
         if self.selected_cell.is_some_and(|(t, ..)| t == ix) {
             self.selected_cell = None;

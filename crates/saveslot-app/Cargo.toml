@@ -28,6 +28,8 @@ tracing-subscriber.workspace = true
 serde_json.workspace = true
 # The editor kit speaks LSP types (completion items, hovers, text edits); pinned to its version.
 lsp-types = { version = "=0.97.0", features = ["proposed"] }
+# Chart PNG export rasterises the chart's SVG (ADR-036 §4); pinned to the version GPUI already builds.
+resvg = { version = "=0.49.0", default-features = false, features = ["text", "system-fonts"] }
 
 [dev-dependencies]
 gpui-kit = { version = "=0.12.0", features = ["test-support"] }
