@@ -503,14 +503,20 @@ impl QueryTab {
             rows,
             truncated,
             chart,
+            mappable,
+            geo,
             ..
         } = &mut self.results[ix].body
         {
             *edit = status;
             *rows = count;
             *truncated = trunc;
+            let dialect = saveslot_core::dialect_for(engine);
+            *mappable = crate::geo::mappable(&rs, dialect);
+            if let Some(geo) = geo {
+                geo.update(cx, |g, cx| g.set_rows(dialect, window, cx));
+            }
             if let Some(chart) = chart {
-                let dialect = saveslot_core::dialect_for(engine);
                 chart.update(cx, |c, cx| c.set_rows(rs, dialect, window, cx));
             }
         }

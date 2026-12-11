@@ -136,6 +136,28 @@ impl ResultSetDelegate {
         }
     }
 
+    /// Result rows (indices into the result set) of the selected range, or of the focused cell,
+    /// at most `limit` of them; for views that follow the grid's selection (Phase 12m).
+    pub fn selected_rows(&self, limit: usize) -> Vec<usize> {
+        let rows = match (self.selection.range(), self.selection.focus()) {
+            (Some(r), _) => r.row_range(),
+            (None, Some((f, _))) => f..=f,
+            (None, None) => return Vec::new(),
+        };
+        rows.filter_map(|d| self.order.get(d).copied())
+            .take(limit)
+            .collect()
+    }
+
+    /// Select result row `row` (an index into the result set) in the grid, keeping the selected
+    /// column; returns its display position, or `None` when it is filtered out.
+    pub fn select_row(&mut self, row: usize) -> Option<usize> {
+        let display = self.order.iter().position(|r| *r == row)?;
+        let col = self.selection.focus().map_or(0, |(_, c)| c);
+        self.selection.select(display, col, false);
+        Some(display)
+    }
+
     /// The parser for column `col`'s values.
     pub fn category(&self, col: usize) -> TypeCategory {
         self.categories

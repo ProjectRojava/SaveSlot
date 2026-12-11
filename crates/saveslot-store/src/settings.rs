@@ -86,6 +86,19 @@ pub struct Data {
     pub fk_open_in_new_tab: bool,
 }
 
+/// The geo viewer's background map (ADR-048). Off by default: nothing is fetched until the user
+/// turns tiles on and gives a tile server's URL template.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Map {
+    /// Draw tiles under geometry in Web Mercator.
+    pub tiles: bool,
+    /// XYZ URL template with `{z}`, `{x}` and `{y}`, e.g. `https://tile.example.org/{z}/{x}/{y}.png`.
+    pub tile_url: String,
+    /// Shown in the map's corner, as tile providers require.
+    pub tile_attribution: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Connections {
@@ -122,6 +135,7 @@ pub struct UserSettings {
     pub general: General,
     pub editor: Editor,
     pub data: Data,
+    pub map: Map,
     pub connections: Connections,
     pub history: History,
     pub advanced: Advanced,
@@ -206,6 +220,7 @@ impl Default for UserSettings {
             general: General::default(),
             editor: Editor::default(),
             data: Data::default(),
+            map: Map::default(),
             connections: Connections::default(),
             history: History::default(),
             advanced: Advanced::default(),
@@ -250,6 +265,8 @@ impl UserSettings {
         if !valid_timezone(&self.data.timezone) {
             self.data.timezone = d.data.timezone;
         }
+        self.map.tile_url = self.map.tile_url.trim().chars().take(500).collect();
+        self.map.tile_attribution = self.map.tile_attribution.trim().chars().take(200).collect();
         self.connections.max_sessions = self.connections.max_sessions.clamp(2, 32);
         self.connections.statement_timeout_secs =
             self.connections.statement_timeout_secs.min(86_400);
@@ -527,6 +544,23 @@ mod tests {
         assert_eq!(l.data.page_size, 250);
         assert_eq!(l.data.max_result_rows, 1_000);
         assert_eq!(l.general.theme, ThemeChoice::Light);
+    }
+
+    #[test]
+    fn map_tiles_are_off_until_turned_on_and_their_text_is_trimmed() {
+        assert_eq!(UserSettings::default().map, Map::default());
+        assert!(!UserSettings::default().map.tiles);
+        let (_d, s) = store();
+        fs::create_dir_all(&s.config_dir).unwrap();
+        fs::write(
+            s.config_dir.join("settings.toml"),
+            "[map]\ntiles = true\ntile_url = \"  https://t.example/{z}/{x}/{y}.png \"\ntile_attribution = \" © Example \"\n",
+        )
+        .unwrap();
+        let m = s.load_settings().settings.map;
+        assert!(m.tiles);
+        assert_eq!(m.tile_url, "https://t.example/{z}/{x}/{y}.png");
+        assert_eq!(m.tile_attribution, "© Example");
     }
 
     #[test]

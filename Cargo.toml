@@ -30,6 +30,10 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 # Typed `numeric` values (ADR-034); same 1.x line as gpui-base's optional `decimal` feature.
 rust_decimal = { version = "1.43", default-features = false, features = ["std"] }
 zeroize = "1"
+# Geometry (ADR-036 §5): EWKB reading and plain geometry types for the geo viewer.
+wkb = "0.9.3"
+geo-types = { version = "0.7", default-features = false, features = ["std"] }
+geo-traits = "0.3"
 toml = "1"
 toml_edit = "0.25"
 fluent-bundle = "0.16"

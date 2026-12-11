@@ -1,5 +1,5 @@
 # Local test databases for SaveSlot.
-#   docker compose -f dev/docker-compose.yml up -d            # postgres + cockroach (insecure)
+#   docker compose -f dev/docker-compose.yml up -d            # postgres, postgis + cockroach (insecure)
 #   docker compose -f dev/docker-compose.yml --profile secure up -d   # + secure cockroach (needs dev/certs)
 services:
   postgres:
@@ -9,6 +9,20 @@ services:
       POSTGRES_PASSWORD: saveslot
       POSTGRES_DB: saveslot
     ports: ["54320:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U saveslot -d saveslot"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # PostgreSQL with PostGIS, for the geo viewer's fixture (Phase 12m).
+  postgis:
+    image: postgis/postgis:18-3.6
+    environment:
+      POSTGRES_USER: saveslot
+      POSTGRES_PASSWORD: saveslot
+      POSTGRES_DB: saveslot
+    ports: ["54322:5432"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U saveslot -d saveslot"]
       interval: 2s

@@ -392,6 +392,7 @@ view-record-position = Row { $row } ({ $index } of { $count })
 view-transposed-cut = Showing the first { $count } rows as columns.
 view-text-copy = Copy as text
 view-chart = Chart
+view-map = Map
 chart-title = Chart
 chart-type = Chart type
 chart-kind-line = Line
@@ -443,6 +444,40 @@ chart-dropped-series = { $count ->
 chart-truncated = The result is truncated: the chart shows the fetched rows only.
 chart-hint = Scroll to zoom, drag to pan, double-click to reset
 chart-reset-zoom = Reset zoom
+
+## Map of a query result (Phase 12m)
+geo-location = Location
+geo-latitude = Latitude
+geo-longitude = Longitude
+geo-lat-lon = Latitude and longitude columns
+geo-fit = Fit to data
+geo-building = Building the map…
+geo-no-location = Nothing to map: the result has no geometry column. Pick latitude and longitude columns.
+geo-empty = No row has a location to draw.
+geo-features = { $count ->
+    [one] 1 feature
+   *[other] { $count } features
+}
+geo-skipped = { $count ->
+    [one] 1 row without a usable location
+   *[other] { $count } rows without a usable location
+}
+geo-empty-rows = { $count ->
+    [one] 1 empty geometry
+   *[other] { $count } empty geometries
+}
+geo-other-srid = { $count ->
+    [one] 1 row in another SRID left out
+   *[other] { $count } rows in another SRID left out
+}
+geo-planar-srid = SRID { $srid }: drawn as plain x/y, without map tiles
+geo-planar = No SRID: drawn as plain x/y, without map tiles
+geo-truncated = The result is truncated: the map shows the fetched rows only.
+geo-hint = Scroll to zoom, drag to pan, click to select, double-click to fit
+geo-tooltip-row = Row { $row }
+geo-unknown-column = The column { $column } is not in this result.
+geo-not-geometry = The column { $column } is not a geometry or geography column.
+geo-not-numeric = The column { $column } is not numeric.
 connections-form-choose-folder = Choose an existing folder
 
 ## Value editor (Phase 12g)

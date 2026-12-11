@@ -34,7 +34,7 @@ pub use secrets::{
 };
 pub use settings::{
     Advanced, Connections, DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, DEFAULT_PASTEL_HUE, Data,
-    General, History, LoadedSettings, SETTINGS_VERSION, ThemeChoice, UserSettings,
+    General, History, LoadedSettings, Map, SETTINGS_VERSION, ThemeChoice, UserSettings,
 };
 use std::path::{Path, PathBuf};
 

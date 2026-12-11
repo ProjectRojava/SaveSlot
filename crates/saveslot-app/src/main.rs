@@ -35,6 +35,9 @@ mod export_dialog;
 #[cfg(test)]
 mod export_ui_tests;
 mod form_model;
+mod geo;
+#[cfg(test)]
+mod geo_ui_tests;
 mod grid;
 mod guard_dialog;
 #[cfg(test)]

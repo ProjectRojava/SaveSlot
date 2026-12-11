@@ -1,7 +1,7 @@
 # SaveSlot
 
 Native Rust database client for PostgreSQL, CockroachDB and SQLite, built on GPUI + GPUI Kit (`gpui-kit =0.12.0`). Work is planned phase by phase in `docs/phases/vX.Y/phase-N-*.md` (one folder per release; v0.1 is phases 0–8);
-design lives in `docs/design.md`; decisions in `docs/decisions/ADR-NNN-*.md` (next free number: ADR-048). User docs in `docs/user/`.
+design lives in `docs/design.md`; decisions in `docs/decisions/ADR-NNN-*.md` (next free number: ADR-049). User docs in `docs/user/`.
 
 ## Commands
 
@@ -12,7 +12,7 @@ cargo test --workspace            # needs the test servers (env vars below)
 ./scripts/check-deps.sh           # enforces the dependency rules
 ```
 
-Integration and UI tests read `SAVESLOT_TEST_PG_URL`, `SAVESLOT_TEST_PG_TLS_URL`, `SAVESLOT_TEST_CRDB_URL`, `SAVESLOT_TEST_CRDB_TLS_URL`. A test whose variable is unset skips itself.
+Integration and UI tests read `SAVESLOT_TEST_PG_URL`, `SAVESLOT_TEST_PG_TLS_URL`, `SAVESLOT_TEST_CRDB_URL`, `SAVESLOT_TEST_CRDB_TLS_URL` and `SAVESLOT_TEST_POSTGIS_URL` (PostGIS, for the geo viewer). A test whose variable is unset skips itself.
 Everything that touches the database must pass on **both** PostgreSQL and CockroachDB, and on SQLite where the feature applies (the conformance suite runs on all three).
 
 ## 1. Coding standards
