@@ -75,6 +75,8 @@ pub enum SidebarEvent {
     RunScript {
         database: String,
     },
+    /// Fill a table with generated test rows.
+    GenerateTestData(RelationRef),
     /// Search the data of `database` (all schemas, or `schema`).
     SearchData {
         database: String,
@@ -1058,6 +1060,7 @@ fn render_row(
             .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
             .menu("Export…", Box::new(ExportRelation))
             .menu("Import data…", Box::new(ImportIntoTable))
+            .menu("Generate test data…", Box::new(GenerateTestData))
             .menu("Copy to…", Box::new(CopyRelationTo))
             .menu("Refresh", Box::new(Refresh)),
         MenuKind::Object => menu
@@ -1146,6 +1149,27 @@ impl Render for SchemaSidebar {
                         schema,
                         tables,
                     });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &GenerateTestData, window, cx| {
+                let Some(t) = this.selected_target() else {
+                    return;
+                };
+                if matches!(
+                    t.kind,
+                    saveslot_core::RelationKind::Table | saveslot_core::RelationKind::PartitionedTable
+                ) {
+                    cx.emit(SidebarEvent::GenerateTestData(t));
+                } else {
+                    crate::notify::notify(
+                        window,
+                        cx,
+                        crate::notify::Notice::new(
+                            crate::notify::Severity::Info,
+                            "Cannot generate test data",
+                            "Test data can only be generated for a table.",
+                        ),
+                    );
                 }
             }))
             .on_action(cx.listener(|this, _: &ImportIntoTable, window, cx| {

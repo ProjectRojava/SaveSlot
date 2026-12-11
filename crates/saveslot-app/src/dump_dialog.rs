@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -31,6 +31,8 @@ use saveslot_core::tasks::{TaskKind, TaskState};
 use saveslot_core::{Capabilities, ConnectionProfile, EnvTag, Secret};
 use saveslot_pg::tools::{ToolCommand, ToolEvent, ToolKiller, find_tools, run_tool};
 use saveslot_pg::{BackupProgress, DriverRuntime, SessionHandle};
+use saveslot_transfer::Control;
+use saveslot_transfer::generate::{GenerateJob, generate, with_referenced_tables};
 use saveslot_transfer::script::{ScriptControl, ScriptOptions, run_script};
 
 use crate::notify::{Notice, Severity};
@@ -958,6 +960,14 @@ pub enum RunJob {
         path: PathBuf,
         options: ScriptOptions,
     },
+    /// Test rows for a table (Phase 13j); with `referenced_rows`, the tables it references are
+    /// filled first with that many rows each.
+    TestData {
+        profile: ConnectionProfile,
+        password: Option<Secret>,
+        job: GenerateJob,
+        referenced_rows: Option<u64>,
+    },
 }
 
 pub enum ToolRunEvent {
@@ -983,8 +993,8 @@ impl Global for GlobalRuns {}
 #[derive(Default)]
 struct Stop {
     cancelled: AtomicBool,
-    /// A running script's own flag (it checks it between statements).
-    script_cancel: Arc<AtomicBool>,
+    /// The flag a script or a test-data run checks between statements and batches.
+    flag: Arc<AtomicBool>,
     killer: Mutex<Option<ToolKiller>>,
     session: Mutex<Option<(SessionHandle, Arc<DriverRuntime>)>>,
     backup: Mutex<Option<Arc<BackupProgress>>>,
@@ -993,7 +1003,7 @@ struct Stop {
 impl Stop {
     fn stop(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
-        self.script_cancel.store(true, Ordering::SeqCst);
+        self.flag.store(true, Ordering::SeqCst);
         if let Some(k) = self.killer.lock().ok().and_then(|k| k.clone()) {
             k.kill();
         }
@@ -1031,12 +1041,14 @@ impl ToolRuns {
             RunJob::SqliteBackup { .. } => "SQLite online backup".into(),
             RunJob::SqliteRestore { .. } => "SQLite restore".into(),
             RunJob::Script { path, .. } => file_name(path),
+            RunJob::TestData { job, .. } => format!("{}.{}", job.plan.schema, job.plan.table),
         };
         let unit = match &job.run {
             RunJob::Tool { .. } => "lines",
             RunJob::SqliteBackup { .. } => "pages",
             RunJob::SqliteRestore { .. } => "tables",
             RunJob::Script { .. } => "bytes",
+            RunJob::TestData { .. } => "rows",
         };
         let id = manager.update(cx, |m, cx| {
             let id = m.register(
@@ -1119,6 +1131,25 @@ impl ToolRuns {
                     path,
                     options,
                 } => run_script_job(&runtime, profile, password, path, options, &stop, id, &manager, cx).await,
+                RunJob::TestData {
+                    profile,
+                    password,
+                    job,
+                    referenced_rows,
+                } => {
+                    run_test_data_job(
+                        &runtime,
+                        profile,
+                        password,
+                        job,
+                        referenced_rows,
+                        &stop,
+                        id,
+                        &manager,
+                        cx,
+                    )
+                    .await
+                }
             };
             let cancelled = stop.cancelled.load(Ordering::Relaxed);
             let state = match (&outcome, cancelled) {
@@ -1169,7 +1200,7 @@ async fn run_script_job(
         *g = Some((session.clone(), runtime.clone()));
     }
     let mut control = ScriptControl::default();
-    control.cancel = stop.script_cancel.clone();
+    control.cancel = stop.flag.clone();
     let (s2, c2, p2) = (session.clone(), control.clone(), path.clone());
     let job = cx.background_spawn(async move { run_script(&s2, &p2, options, &c2).await });
     let (ticker, m2) = (control.clone(), manager.clone());
@@ -1221,6 +1252,73 @@ async fn run_script_job(
             }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_test_data_job(
+    runtime: &Arc<DriverRuntime>,
+    mut profile: ConnectionProfile,
+    password: Option<Secret>,
+    job: GenerateJob,
+    referenced_rows: Option<u64>,
+    stop: &Stop,
+    id: u64,
+    manager: &Entity<TaskManager>,
+    cx: &mut gpui_kit::AsyncApp,
+) -> Result<String, String> {
+    // Like an import, a large load is not cut off by the statement timeout.
+    profile
+        .options
+        .remove(saveslot_core::OPT_STATEMENT_TIMEOUT_MS);
+    let session = SessionHandle::connect(runtime, &profile, password)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Ok(mut g) = stop.session.lock() {
+        *g = Some((session.clone(), runtime.clone()));
+    }
+    let jobs = match referenced_rows {
+        Some(n) => {
+            let (s2, db) = (session.clone(), profile.database.clone());
+            let r = cx
+                .background_spawn(async move { with_referenced_tables(&s2, &db, job, n).await })
+                .await;
+            match r {
+                Ok(jobs) => jobs,
+                Err(e) => {
+                    session.close();
+                    return Err(e.to_string());
+                }
+            }
+        }
+        None => vec![job],
+    };
+    let total: u64 = jobs.iter().map(|j| j.rows).sum();
+    let control = Control {
+        cancel: stop.flag.clone(),
+        rows: Arc::new(AtomicU64::new(0)),
+    };
+    let (s2, c2) = (session.clone(), control.clone());
+    let job = cx.background_spawn(async move { generate(&s2, jobs, &c2).await });
+    let (rows, m2) = (control.rows.clone(), manager.clone());
+    let result = with_ticks(job, cx, move |cx| {
+        let done = rows.load(Ordering::Relaxed);
+        m2.update(cx, |m, cx| m.set_progress(id, done, Some(total), cx));
+    })
+    .await;
+    let done = control.rows.load(Ordering::Relaxed);
+    cx.update(|cx| manager.update(cx, |m, cx| m.set_progress(id, done, Some(total), cx)));
+    session.close();
+    let tables = result.map_err(|e| e.to_string())?;
+    let rows: u64 = tables.iter().map(|(_, n)| n).sum();
+    let each = tables
+        .iter()
+        .map(|(t, n)| format!("{t} ({})", saveslot_core::group_digits(*n as i64)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Ok(format!(
+        "Generated {} rows: {each}.",
+        saveslot_core::group_digits(rows as i64)
+    ))
 }
 
 /// Await `job` while calling `tick` every quarter second (progress of a SQLite backup).

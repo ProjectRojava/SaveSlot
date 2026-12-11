@@ -43,6 +43,7 @@ pub mod session_options;
 pub mod sql;
 pub mod table_copy;
 pub mod tasks;
+pub mod test_data;
 pub mod tx_mode;
 pub mod type_map;
 pub mod url_parts;

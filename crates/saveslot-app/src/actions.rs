@@ -144,6 +144,7 @@ actions!(
         RestoreDatabase,
         RunSqlScript,
         SearchData,
+        GenerateTestData,
         EditTemplates,
         ShowSource,
         CopyDdl,

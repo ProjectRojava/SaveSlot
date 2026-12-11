@@ -21,6 +21,7 @@ pub enum TaskKind {
     Dump,
     Restore,
     Script,
+    TestData,
 }
 
 impl TaskKind {
@@ -32,6 +33,7 @@ impl TaskKind {
             TaskKind::Dump => "Dump",
             TaskKind::Restore => "Restore",
             TaskKind::Script => "Script",
+            TaskKind::TestData => "Test data",
         }
     }
 }

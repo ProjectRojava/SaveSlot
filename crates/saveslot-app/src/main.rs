@@ -99,6 +99,9 @@ mod tabs;
 mod task_list;
 mod task_manager;
 mod template_tab;
+mod test_data_dialog;
+#[cfg(test)]
+mod test_data_ui_tests;
 mod theme;
 #[cfg(test)]
 mod tx_ui_tests;

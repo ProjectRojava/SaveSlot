@@ -10,6 +10,7 @@ pub mod compress;
 pub mod copy;
 mod error;
 pub mod format;
+pub mod generate;
 pub mod import;
 pub mod pipeline;
 pub mod policy;

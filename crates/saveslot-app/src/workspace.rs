@@ -218,6 +218,10 @@ impl Workspace {
                     );
                     crate::copy_dialog::open_copy_dialog(req, window, cx);
                 }
+                SidebarEvent::GenerateTestData(table) => {
+                    let req = crate::test_data_dialog::request_for(&this.conns, table.clone(), cx);
+                    crate::test_data_dialog::open_test_data_dialog(req, window, cx);
+                }
                 SidebarEvent::SearchData { database, schema } => {
                     this.open_data_search(database, schema.clone(), window, cx);
                 }
