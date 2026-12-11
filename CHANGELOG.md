@@ -5,6 +5,8 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 ## [Unreleased]
 
 ### Internal
+- Phase 13 (v0.6, data movement) is split into subphases 13a–13j, each with its own checklist and acceptance (`docs/phases/v0.6/`).
+- Phase 13a: spikes S17 (COPY on CockroachDB: refused through the extended protocol, so CockroachDB will load with batched `INSERT`) and S18 (Excel and Parquet: constant-memory paths, Parquet +8.8 MB behind a feature); ADR-049 (`saveslot-transfer` crate and pipeline) and ADR-050 (MiniJinja extractor templates); `scripts/check-deps.sh` rules for the new crate. Spike harnesses in `spikes/copy`, `spikes/formats` and `spikes/template`.
 - Contributor docs no longer describe a beta feature freeze: SaveSlot is in beta for the whole 0.x series (ADR-046), so features are accepted alongside fixes. The pull request and feature request templates, `CONTRIBUTING.md` and `.github/labels.yml` drop the `post-0.1` label.
 - `cargo deny` accepts advisory RUSTSEC-2026-0543 (chrono is unmaintained, no fixed release) with a recorded reason: the pinned GPUI depends on chrono, so it cannot be removed yet. `serde` updated from the yanked 1.0.229 to 1.0.230.
 
