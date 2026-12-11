@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use saveslot_core::RelationRef;
 
-use crate::data_tab::DataTab;
+use crate::data_tab::{DataTab, DataTabEvent};
 use crate::i18n::t;
 use crate::info_tab::InfoTab;
 use crate::profile_connections::ProfileConnections;
@@ -60,6 +60,14 @@ pub enum TableTabEvent {
         database: String,
         sql: String,
     },
+    /// Foreign-key navigation: open `target` filtered to `filters`, from tab `from`.
+    Navigate {
+        target: RelationRef,
+        filters: Vec<saveslot_core::ValueFilter>,
+        from: u64,
+    },
+    /// Go back to tab `0` (the navigated tab's back button).
+    Back(u64),
 }
 
 impl EventEmitter<TableTabEvent> for TableTab {}
@@ -72,7 +80,7 @@ pub struct TableTab {
     pub data: Entity<DataTab>,
     pub structure: Entity<StructureTab>,
     pub info: Entity<InfoTab>,
-    _sub: Subscription,
+    _subs: Vec<Subscription>,
 }
 
 impl TableTab {
@@ -96,13 +104,25 @@ impl TableTab {
                 sql: sql.clone(),
             }),
         });
+        let data_handle = cx.subscribe(&data, |_, _, ev: &DataTabEvent, cx| match ev {
+            DataTabEvent::Navigate {
+                target,
+                filters,
+                from,
+            } => cx.emit(TableTabEvent::Navigate {
+                target: target.clone(),
+                filters: filters.clone(),
+                from: *from,
+            }),
+            DataTabEvent::Back(tab) => cx.emit(TableTabEvent::Back(*tab)),
+        });
         Self {
             object,
             sub,
             data,
             structure,
             info,
-            _sub: sub_handle,
+            _subs: vec![sub_handle, data_handle],
         }
     }
 }

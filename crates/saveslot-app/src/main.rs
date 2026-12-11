@@ -6,7 +6,16 @@ mod actions;
 mod app_view;
 #[cfg(test)]
 mod auth_ui_tests;
+#[cfg(test)]
+mod bulk_ui_tests;
+mod chart;
+#[cfg(test)]
+mod chart_ui_tests;
+#[cfg(test)]
+mod columns_ui_tests;
 mod comment_dialog;
+#[cfg(test)]
+mod compare_ui_tests;
 mod connect;
 mod connection_form;
 mod connection_manager;
@@ -14,6 +23,7 @@ mod data_tab;
 #[cfg(test)]
 mod data_ui_tests;
 mod deps_tab;
+mod diff_view;
 #[cfg(test)]
 mod edit_ui_tests;
 #[cfg(test)]
@@ -25,6 +35,9 @@ mod export_dialog;
 #[cfg(test)]
 mod export_ui_tests;
 mod form_model;
+mod geo;
+#[cfg(test)]
+mod geo_ui_tests;
 mod grid;
 mod guard_dialog;
 #[cfg(test)]
@@ -52,6 +65,8 @@ mod query_tab;
 mod query_ui_tests;
 #[cfg(test)]
 mod restore_ui_tests;
+#[cfg(test)]
+mod result_edit_ui_tests;
 mod review;
 mod services;
 #[cfg(test)]
@@ -72,6 +87,9 @@ mod tx_ui_tests;
 mod ui;
 #[cfg(test)]
 mod ui_tests;
+mod value_editor;
+#[cfg(test)]
+mod value_editor_ui_tests;
 mod workspace;
 
 use std::sync::Arc;
@@ -121,6 +139,10 @@ fn main() {
     }
     let pending_crashes = store.pending_crashes();
     let saved = store.load_state();
+    // Filter history moved from the state file to `saveslot.db` in 0.5; bring the old lists over.
+    if let Err(e) = saveslot_store::FilterHistory::new(db.clone()).import(&saved.recent_filters) {
+        tracing::warn!(error = %e, "could not import the filter history");
+    }
     let window_state = saved.window.unwrap_or_default();
     let saved_dark = saved.dark_mode;
 

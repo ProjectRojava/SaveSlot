@@ -19,7 +19,7 @@ A coloured stripe and badge mark the environment (dev, staging, prod); a lock ma
 
 The toolbar reads left to right: **Run** (the statement at the caret), run the whole script, cancel · database and schema · the **transaction** button (mode and isolation level, see [Transactions](transactions.md)) and, while a transaction is open, **Commit**, **Roll back** and savepoints · on the right **Run options** (rows to fetch, *Stop on error*, hints under the editor), **Format SQL** and **Query history**.
 
-Under the editor, the results strip holds one tab per result, then **Output**, **Problems** and **Structure** (with counts). The footer under a result shows rows and time and has *Copy as CSV*, *Copy as JSON* and *Export…*. See [SQL editor](sql-editor.md).
+Under the editor, the results strip holds one tab per result, then **Output**, **Problems** and **Structure** (with counts). The footer under a result shows rows and time and has the view buttons (Grid, Transposed, Record, Text, Tree, **Chart** and, for results with a location, **Map**), *Copy as CSV*, *Copy as JSON* and *Export…*. See [SQL editor](sql-editor.md), [Charts](charts.md) and [Maps](maps.md).
 
 ## Tables
 

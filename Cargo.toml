@@ -5,7 +5,7 @@ members = ["crates/*"]
 exclude = ["spikes", "vendor", "fuzz"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-only"
@@ -26,7 +26,14 @@ rowan = "=0.16.1"
 percent-encoding = "2"
 url = "2"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+# Typed `numeric` values (ADR-034); same 1.x line as gpui-base's optional `decimal` feature.
+rust_decimal = { version = "1.43", default-features = false, features = ["std"] }
 zeroize = "1"
+# Geometry (ADR-036 §5): EWKB reading and plain geometry types for the geo viewer.
+wkb = "0.9.3"
+geo-types = { version = "0.7", default-features = false, features = ["std"] }
+geo-traits = "0.3"
 toml = "1"
 toml_edit = "0.25"
 fluent-bundle = "0.16"
@@ -57,6 +64,12 @@ all = { level = "warn", priority = -1 }
 
 [profile.dev]
 debug = "line-tables-only"
+
+# Dependencies (GPUI, its layout and text engines) are built optimised even in dev builds:
+# unoptimised, a grid redraw takes ~38 ms (a row hover lags the pointer) against ~5 ms optimised.
+# SaveSlot's own crates stay unoptimised, so incremental builds stay fast.
+[profile.dev.package."*"]
+opt-level = 2
 
 # Local fork of the pinned gpui-component with no Linux shadow margin (ADR-013). Drop this once
 # upstream makes the margin configurable.

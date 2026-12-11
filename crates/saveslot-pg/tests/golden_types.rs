@@ -26,6 +26,7 @@ fn render(url: &str) -> String {
         default_order: primary_key(&cols).iter().map(|c| c.name.clone()).collect(),
         // Row 5 holds now() / gen_random_uuid(): not reproducible.
         filter: Some("id < 5".into()),
+        value_filters: vec![],
         limit: 100,
         offset: 0,
     };

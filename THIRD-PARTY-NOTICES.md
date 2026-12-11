@@ -54,7 +54,7 @@ SOFTWARE.
 
 ## Rust crates
 
-The build graph (all platforms) contains 918 third-party crates; a single platform's binary links a subset. Each crate's own license text is in its source package; the license below is the SPDX expression it declares.
+The build graph (all platforms) contains 928 third-party crates; a single platform's binary links a subset. Each crate's own license text is in its source package; the license below is the SPDX expression it declares.
 
 | Crate | Version | License |
 |---|---|---|
@@ -86,6 +86,7 @@ The build graph (all platforms) contains 918 third-party crates; a single platfo
 | anstyle | 1.0.15 | MIT OR Apache-2.0 |
 | anyhow | 1.0.105 | MIT OR Apache-2.0 |
 | apple-native-keyring-store | 1.0.3 | MIT OR Apache-2.0 |
+| approx | 0.5.1 | Apache-2.0 |
 | arbitrary | 1.5.0 | MIT OR Apache-2.0 |
 | arc-swap | 1.9.5 | MIT OR Apache-2.0 |
 | arg_enum_proc_macro | 0.3.4 | MIT |
@@ -291,6 +292,8 @@ The build graph (all platforms) contains 918 third-party crates; a single platfo
 | futures-task | 0.3.34 | MIT OR Apache-2.0 |
 | futures-util | 0.3.34 | MIT OR Apache-2.0 |
 | generic-array | 0.14.7 | MIT |
+| geo-traits | 0.3.0 | MIT OR Apache-2.0 |
+| geo-types | 0.7.21 | MIT OR Apache-2.0 |
 | gethostname | 0.4.3 | Apache-2.0 |
 | getrandom | 0.2.15 | MIT OR Apache-2.0 |
 | getrandom | 0.3.4 | MIT OR Apache-2.0 |
@@ -492,6 +495,8 @@ The build graph (all platforms) contains 918 third-party crates; a single platfo
 | num-rational | 0.4.2 | MIT OR Apache-2.0 |
 | num-traits | 0.2.19 | MIT OR Apache-2.0 |
 | num_cpus | 1.16.0 | MIT OR Apache-2.0 |
+| num_enum | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 |
+| num_enum_derive | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 |
 | objc | 0.2.7 | MIT |
 | objc-foundation | 0.1.1 | MIT |
 | objc-sys | 0.3.5 | MIT |
@@ -601,7 +606,7 @@ The build graph (all platforms) contains 918 third-party crates; a single platfo
 | r-efi | 5.2.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
 | r-efi | 6.0.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
 | rand | 0.10.4 | MIT OR Apache-2.0 |
-| rand | 0.8.5 | MIT OR Apache-2.0 |
+| rand | 0.8.8 | MIT OR Apache-2.0 |
 | rand | 0.9.5 | MIT OR Apache-2.0 |
 | rand_chacha | 0.3.1 | MIT OR Apache-2.0 |
 | rand_chacha | 0.9.0 | MIT OR Apache-2.0 |
@@ -644,6 +649,7 @@ The build graph (all platforms) contains 918 third-party crates; a single platfo
 | rust-i18n | 4.2.4 | MIT |
 | rust-i18n-macro | 4.2.4 | MIT |
 | rust-i18n-support | 4.2.4 | MIT |
+| rust_decimal | 1.43.0 | MIT |
 | rustc-demangle | 0.1.28 | MIT/Apache-2.0 |
 | rustc-hash | 1.1.0 | Apache-2.0/MIT |
 | rustc-hash | 2.1.1 | Apache-2.0 OR MIT |
@@ -672,11 +678,11 @@ The build graph (all platforms) contains 918 third-party crates; a single platfo
 | security-framework-sys | 2.17.0 | MIT OR Apache-2.0 |
 | self_cell | 1.3.0 | Apache-2.0 OR GPL-2.0-only |
 | semver | 1.0.28 | MIT OR Apache-2.0 |
-| serde | 1.0.229 | MIT OR Apache-2.0 |
+| serde | 1.0.230 | MIT OR Apache-2.0 |
 | serde-saphyr | 1.3.0 | MIT OR Apache-2.0 |
 | serde_bytes | 0.11.19 | MIT OR Apache-2.0 |
-| serde_core | 1.0.229 | MIT OR Apache-2.0 |
-| serde_derive | 1.0.229 | MIT OR Apache-2.0 |
+| serde_core | 1.0.230 | MIT OR Apache-2.0 |
+| serde_derive | 1.0.230 | MIT OR Apache-2.0 |
 | serde_derive_internals | 0.30.0 | MIT OR Apache-2.0 |
 | serde_json | 1.0.157 | MIT OR Apache-2.0 |
 | serde_repr | 0.1.20 | MIT OR Apache-2.0 |
@@ -804,9 +810,12 @@ The build graph (all platforms) contains 918 third-party crates; a single platfo
 | unicode-vo | 0.1.0 | MIT/Apache-2.0 |
 | unicode-width | 0.2.3 | MIT OR Apache-2.0 |
 | untrusted | 0.9.0 | ISC |
+| ureq | 3.5.2 | MIT OR Apache-2.0 |
+| ureq-proto | 0.7.2 | MIT OR Apache-2.0 |
 | url | 2.5.9 | MIT OR Apache-2.0 |
 | usvg | 0.49.0 | Apache-2.0 OR MIT |
 | utf-8 | 0.7.6 | MIT OR Apache-2.0 |
+| utf8-zero | 0.8.1 | MIT OR Apache-2.0 |
 | utf8_iter | 1.1.0 | Apache-2.0 OR MIT |
 | utf_types | 1.0.0 | Apache-2.0 OR MIT |
 | uuid | 1.29.3 | Apache-2.0 OR MIT |
@@ -925,6 +934,7 @@ The build graph (all platforms) contains 918 third-party crates; a single platfo
 | wio | 0.2.2 | MIT/Apache-2.0 |
 | wit-bindgen | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | wit-bindgen-rt | 0.39.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| wkb | 0.9.3 | MIT OR Apache-2.0 |
 | writeable | 0.6.4 | Unicode-3.0 |
 | x11 | 2.21.0 | MIT |
 | x11rb | 0.13.1 | MIT OR Apache-2.0 |

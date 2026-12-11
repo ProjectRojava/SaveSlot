@@ -8,7 +8,12 @@ license.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+chrono.workspace = true
+geo-traits.workspace = true
+geo-types.workspace = true
+wkb.workspace = true
 percent-encoding.workspace = true
+rust_decimal.workspace = true
 saveslot-sql.workspace = true
 serde.workspace = true
 serde_json.workspace = true

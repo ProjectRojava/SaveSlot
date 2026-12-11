@@ -1,17 +1,17 @@
-# Phase 18: v1.0 "Release": hardening and launch
+# Phase 18: v0.10 "Release": hardening and launch
 
 | | |
 |---|---|
-| **Milestone** | v1.0.0 |
+| **Milestone** | v0.10.0 |
 | **Depends on** | Phases 9–17 |
 | **Unblocks** | — |
 | **Size** | M |
-| **Roadmap refs** | [§9 Performance budgets](../../roadmap-v1.md#9-performance-budgets-for-v10), [§10 Quality](../../roadmap-v1.md#10-quality-and-testing-strategy), [§11 Release engineering](../../roadmap-v1.md#11-release-engineering-and-distribution), [§12 Milestones](../../roadmap-v1.md#12-milestones) |
+| **Roadmap refs** | [§9 Performance budgets](../../roadmap.md#9-performance-budgets-for-v010), [§10 Quality](../../roadmap.md#10-quality-and-testing-strategy), [§11 Release engineering](../../roadmap.md#11-release-engineering-and-distribution), [§12 Milestones](../../roadmap.md#12-milestones) |
 | **Feature IDs** | None new (feature freeze) |
 
 ## Goal
 
-Ship v1.0.0: every milestone's acceptance criteria green on the full compatibility matrix, performance budgets met, signed and auto-updating builds on every platform, documentation complete, and the 1.0 stability promises frozen.
+Ship v0.10.0: every milestone's acceptance criteria green on the full compatibility matrix, performance budgets met, signed and auto-updating builds on every platform, documentation complete, and the stability promises frozen (SaveSlot stays at 0.x, ADR-046).
 
 ## In scope
 
@@ -24,20 +24,20 @@ Ship v1.0.0: every milestone's acceptance criteria green on the full compatibili
 
 ## Out of scope
 
-- New features. Anything not merged at freeze moves to 1.1 (including DBG-1 if unfinished).
+- New features. Anything not merged at freeze moves to a later milestone (including DBG-1 if unfinished).
 
 ## Work breakdown
 
 ### 18.1 Freeze and RC cycle
 
-- [ ] Declare feature freeze; create `release/1.0` branch; only fixes merge there (cherry-picked from `main`).
-- [ ] Triage labels: `release-blocker`, `1.0-fix`, `1.1`. Blocker definition: data loss or silent wrong data, security issue, crash in a core workflow, guard-rail/read-only bypass, budget miss > 10%, accessibility blocker in a core workflow.
-- [ ] `1.0.0-rc.K` every time the blocker list empties; two consecutive RCs with no new blockers → `1.0.0`.
+- [ ] Declare feature freeze; create `release/0.10` branch; only fixes merge there (cherry-picked from `main`).
+- [ ] Triage labels: `release-blocker`, `0.10-fix`, `later`. Blocker definition: data loss or silent wrong data, security issue, crash in a core workflow, guard-rail/read-only bypass, budget miss > 10%, accessibility blocker in a core workflow.
+- [ ] `0.10.0-rc.K` every time the blocker list empties; two consecutive RCs with no new blockers → `0.10.0`.
 
 ### 18.2 Quality gates
 
 - [ ] Full compatibility matrix green (roadmap §10): PG supported majors, CRDB two majors, SQLite, MySQL 8.0/8.4/latest, MariaDB LTS, plus the scheduled managed-service job (RDS, Cloud SQL, Azure).
-- [ ] Re-run every phase's acceptance criteria (Phases 0–17) as a scripted checklist; record results in `docs/release/1.0-checklist.md`.
+- [ ] Re-run every phase's acceptance criteria (Phases 0–17) as a scripted checklist; record results in `docs/release/0.10-checklist.md`.
 - [ ] Benchmark suite on reference hardware (one Linux, one macOS, one Windows machine, specs recorded) against all budgets in roadmap §9 and design §14.
 - [ ] 8-hour soak per OS: memory, file handles, sessions, GPU memory flat (within 5%).
 - [ ] Fuzzers: ≥ 7 CPU-days cumulative since the last parser change with no open crash.
@@ -69,21 +69,21 @@ Ship v1.0.0: every milestone's acceptance criteria green on the full compatibili
 ### 18.6 Stability promises (roadmap §11.4)
 
 - [ ] Freeze and document: config/workspace file schemas (with JSON Schema files for editor support), action names, extractor template context, CLI flags.
-- [ ] Add compatibility tests that load fixture files from 1.0 and must keep passing in every 1.x.
+- [ ] Add compatibility tests that load fixture files from v0.10 and must keep passing in every later version.
 
 ## Acceptance criteria
 
 1. Zero open `release-blocker` issues; two consecutive RCs without new blockers.
 2. Every phase acceptance checklist green on the full matrix; budgets met on all three reference machines.
-3. Signed/notarized artifacts install without security warnings on macOS and Windows; auto-update from `1.0.0-rc.N` to `1.0.0` works on all platforms.
+3. Signed/notarized artifacts install without security warnings on macOS and Windows; auto-update from `0.10.0-rc.N` to `0.10.0` works on all platforms.
 4. Docs site live with every section in §18.5.
 5. Stability compatibility tests in CI.
 
 ## Risks
 
-- **Late blockers in big subsystems** (language engine, diff engine): the RC cycle allows multiple rounds; features may be disabled behind a setting rather than delaying 1.0 if the blocker is isolated and the feature is not a core workflow.
+- **Late blockers in big subsystems** (language engine, diff engine): the RC cycle allows multiple rounds; features may be disabled behind a setting rather than delaying v0.10 if the blocker is isolated and the feature is not a core workflow.
 - **Signing logistics** (certificates, Apple account): start procurement in Phase 17.
 
 ## Definition of done
 
-`v1.0.0` tagged and published on all channels; roadmap marked "Shipped" with a pointer to the 1.1 plan; post-1.0 horizon (roadmap §14) turned into the next design document.
+`v0.10.0` tagged and published on all channels; roadmap marked "Shipped" with a pointer to the next plan; the roadmap's later horizon (§14) turned into the next design document.

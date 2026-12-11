@@ -209,6 +209,8 @@ impl ConnectionManager {
             }
             None => ConnectionForm::new(edit, persistent, recent, window, cx),
         });
+        let paths = folders::all_paths(&self.profiles, &self.folders);
+        form.update(cx, |f, cx| f.set_folders(paths, cx));
         self.form_sub = Some(cx.subscribe_in(&form, window, Self::on_form_event));
         self.form = Some(form.clone());
         let me = cx.entity();

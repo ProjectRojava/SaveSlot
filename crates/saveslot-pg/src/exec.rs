@@ -179,7 +179,7 @@ async fn run_limited(
                 name: c.name().to_owned(),
                 type_oid: c.type_().oid(),
                 type_name: Some(c.type_().name().to_owned()),
-                origin: None,
+                origin: crate::exec::origin_of(c),
             })
             .collect()
     });
@@ -399,7 +399,7 @@ async fn run_bound(
             name: c.name().to_owned(),
             type_oid: c.type_().oid(),
             type_name: Some(c.type_().name().to_owned()),
-            origin: None,
+            origin: crate::exec::origin_of(c),
         })
         .collect();
     let first_kw = split(sql)
@@ -479,4 +479,13 @@ async fn run_bound(
         truncated,
         command_tag: Some(format!("SELECT {n}")),
     }))
+}
+
+/// The table column a prepared statement's result column comes from, as the server's row
+/// description says (Phase 12j). Expressions have none.
+pub(crate) fn origin_of(c: &tokio_postgres::Column) -> Option<saveslot_core::ColumnOrigin> {
+    Some(saveslot_core::ColumnOrigin::Oid {
+        table: c.table_oid()?,
+        column: c.column_id().filter(|n| *n > 0)?,
+    })
 }

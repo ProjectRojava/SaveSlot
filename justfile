@@ -2,6 +2,7 @@
 compose := "docker compose -f dev/docker-compose.yml"
 pg_url   := "postgresql://saveslot:saveslot@localhost:54320/saveslot"
 crdb_url := "postgresql://root@localhost:26258/defaultdb?sslmode=disable"
+postgis_url := "postgresql://saveslot:saveslot@localhost:54322/saveslot"
 
 db-up:
     {{compose}} up -d --wait
@@ -20,6 +21,7 @@ db-seed:
 
 test-int:
     SAVESLOT_TEST_PG_URL="{{pg_url}}" SAVESLOT_TEST_CRDB_URL="{{crdb_url}}" \
+    SAVESLOT_TEST_POSTGIS_URL="{{postgis_url}}" \
     SAVESLOT_TEST_PG_TLS_URL="postgresql://saveslot:saveslot@localhost:54321/saveslot" \
     SAVESLOT_TEST_CRDB_TLS_URL="postgresql://root@localhost:26259/defaultdb" \
     cargo test -p saveslot-pg -p saveslot-app

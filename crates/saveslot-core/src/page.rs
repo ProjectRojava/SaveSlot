@@ -2,6 +2,7 @@
 
 use crate::dialect::Dialect;
 use crate::error::CoreError;
+use crate::filter::{ValueFilter, conditions, where_sql};
 use crate::schema::RelationRef;
 use crate::sql::quote_ident;
 
@@ -43,6 +44,8 @@ pub struct PageRequest {
     pub default_order: Vec<String>,
     /// Raw `WHERE` expression typed by the user (wrapped in parentheses).
     pub filter: Option<String>,
+    /// Filter-by-value conditions, ANDed with `filter` (ADR-037).
+    pub value_filters: Vec<ValueFilter>,
     pub limit: u32,
     pub offset: u64,
 }
@@ -58,11 +61,26 @@ fn q(s: &str) -> Result<String, CoreError> {
     quote_ident(s)
 }
 
-fn where_clause(filter: &Option<String>) -> String {
+/// The user's filter as one parenthesised condition, if there is one.
+pub(crate) fn filter_condition(filter: &Option<String>) -> Option<String> {
     match filter.as_deref().map(str::trim) {
-        Some(f) if !f.is_empty() => format!("\nWHERE ({f})"),
-        _ => String::new(),
+        Some(f) if !f.is_empty() => Some(format!("({f})")),
+        _ => None,
     }
+}
+
+/// `"a"::text AS "a", …`: every column as the text the driver returns (design §7.2).
+pub(crate) fn select_list(d: &dyn Dialect, columns: &[String]) -> Result<String, CoreError> {
+    if columns.is_empty() {
+        return Err(CoreError::Invalid(
+            "a page needs at least one column".into(),
+        ));
+    }
+    let select: Result<Vec<String>, _> = columns
+        .iter()
+        .map(|c| q(c).map(|qc| format!("{} AS {qc}", d.text_expr(&qc))))
+        .collect();
+    Ok(select?.join(", "))
 }
 
 /// `\nORDER BY "_t"."a" ASC, …` (empty for no order). Columns are qualified with the table alias: a
@@ -85,44 +103,40 @@ fn order_by_sql(order: &[(String, Dir)]) -> Result<String, CoreError> {
     Ok(format!("\nORDER BY {}", parts?.join(", ")))
 }
 
-/// The statement behind a table export: the shown columns, the current filter and (only when the
+/// The statement behind a table export: the shown columns, the current filters and (only when the
 /// user sorted) the sort. No `LIMIT`, no `::text` casts (the exporter adds those) and no default
 /// primary-key order, so rows start flowing without a sort.
 pub fn build_export_query(
+    d: &dyn Dialect,
     table: &RelationRef,
     columns: &[String],
     order: &[(String, Dir)],
     filter: &Option<String>,
-) -> Result<String, CoreError> {
+    value_filters: &[ValueFilter],
+) -> Result<PageQuery, CoreError> {
     if columns.is_empty() {
         return Err(CoreError::Invalid(
             "an export needs at least one column".into(),
         ));
     }
     let select: Result<Vec<String>, _> = columns.iter().map(|c| q(c)).collect();
-    Ok(format!(
+    let mut params = Vec::new();
+    let conditions = conditions(d, filter, value_filters, &mut params)?;
+    let sql = format!(
         "SELECT {}\nFROM {}.{} AS \"_t\"{}{}",
         select?.join(", "),
         q(&table.schema)?,
         q(&table.name)?,
-        where_clause(filter),
+        where_sql(&conditions),
         order_by_sql(order)?,
-    ))
+    );
+    Ok(PageQuery { sql, params })
 }
 
 /// Build the page query. Every column is turned into text so any type can be displayed (design §7.2);
 /// `LIMIT`/`OFFSET` are bound parameters.
 pub fn build_page_query(d: &dyn Dialect, req: &PageRequest) -> Result<PageQuery, CoreError> {
-    if req.columns.is_empty() {
-        return Err(CoreError::Invalid(
-            "a page needs at least one column".into(),
-        ));
-    }
-    let select: Result<Vec<String>, _> = req
-        .columns
-        .iter()
-        .map(|c| q(c).map(|qc| format!("{} AS {qc}", d.text_expr(&qc))))
-        .collect();
+    let select = select_list(d, &req.columns)?;
     let order: Vec<(String, Dir)> = if req.order.is_empty() {
         req.default_order
             .iter()
@@ -132,35 +146,40 @@ pub fn build_page_query(d: &dyn Dialect, req: &PageRequest) -> Result<PageQuery,
         req.order.clone()
     };
     let order_sql = order_by_sql(&order)?;
+    let mut params = Vec::new();
+    let conditions = conditions(d, &req.filter, &req.value_filters, &mut params)?;
+    params.push(req.limit.to_string());
+    params.push(req.offset.to_string());
     let sql = format!(
         "SELECT {}\nFROM {}.{} AS \"_t\"{}{}\nLIMIT {} OFFSET {}",
-        select?.join(", "),
+        select,
         q(&req.table.schema)?,
         q(&req.table.name)?,
-        where_clause(&req.filter),
+        where_sql(&conditions),
         order_sql,
-        d.typed_param(1, "bigint"),
-        d.typed_param(2, "bigint"),
+        d.typed_param(params.len() - 1, "bigint"),
+        d.typed_param(params.len(), "bigint"),
     );
-    Ok(PageQuery {
-        sql,
-        params: vec![req.limit.to_string(), req.offset.to_string()],
-    })
+    Ok(PageQuery { sql, params })
 }
 
-/// `SELECT count(*) …` for the exact row count (honours the filter).
+/// `SELECT count(*) …` for the exact row count (honours the filters).
 pub fn build_count_query(
     d: &dyn Dialect,
     table: &RelationRef,
     filter: &Option<String>,
-) -> Result<String, CoreError> {
-    Ok(format!(
+    value_filters: &[ValueFilter],
+) -> Result<PageQuery, CoreError> {
+    let mut params = Vec::new();
+    let conditions = conditions(d, filter, value_filters, &mut params)?;
+    let sql = format!(
         "SELECT {} FROM {}.{} AS \"_t\"{}",
         d.text_expr("count(*)"),
         q(&table.schema)?,
         q(&table.name)?,
-        where_clause(filter)
-    ))
+        where_sql(&conditions)
+    );
+    Ok(PageQuery { sql, params })
 }
 
 #[cfg(test)]
@@ -180,6 +199,7 @@ mod tests {
             order: vec![],
             default_order: vec![],
             filter: None,
+            value_filters: vec![],
             limit: 500,
             offset: 1000,
         }
@@ -206,20 +226,42 @@ mod tests {
         };
         let cols = vec!["id".to_owned(), "we\"ird".to_owned()];
         assert_eq!(
-            build_export_query(&table, &cols, &[], &None).unwrap(),
+            build_export_query(
+                &crate::dialect::PostgresDialect,
+                &table,
+                &cols,
+                &[],
+                &None,
+                &[]
+            )
+            .unwrap()
+            .sql,
             "SELECT \"id\", \"we\"\"ird\"\nFROM \"public\".\"orders\" AS \"_t\""
         );
         assert_eq!(
             build_export_query(
+                &crate::dialect::PostgresDialect,
                 &table,
                 &cols,
                 &[("id".into(), Dir::Desc)],
-                &Some("status = 'open'".into())
+                &Some("status = 'open'".into()),
+                &[]
             )
-            .unwrap(),
+            .unwrap()
+            .sql,
             "SELECT \"id\", \"we\"\"ird\"\nFROM \"public\".\"orders\" AS \"_t\"\nWHERE (status = 'open')\nORDER BY \"_t\".\"id\" DESC"
         );
-        assert!(build_export_query(&table, &[], &[], &None).is_err());
+        assert!(
+            build_export_query(
+                &crate::dialect::PostgresDialect,
+                &table,
+                &[],
+                &[],
+                &None,
+                &[]
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -323,17 +365,50 @@ mod tests {
         r.columns.clear();
         assert!(build_page_query(&crate::dialect::PostgresDialect, &r).is_err());
         assert_eq!(
-            build_count_query(&crate::dialect::PostgresDialect, &req().table, &None).unwrap(),
+            build_count_query(&crate::dialect::PostgresDialect, &req().table, &None, &[])
+                .unwrap()
+                .sql,
             "SELECT count(*)::text FROM \"public\".\"users\" AS \"_t\""
         );
         assert!(
             build_count_query(
                 &crate::dialect::PostgresDialect,
                 &req().table,
-                &Some("a = 1".into())
+                &Some("a = 1".into()),
+                &[]
             )
             .unwrap()
+            .sql
             .ends_with("WHERE (a = 1)")
+        );
+    }
+
+    #[test]
+    fn value_filters_come_before_limit_and_offset_in_the_parameters() {
+        let mut r = req();
+        r.value_filters = vec![crate::ValueFilter {
+            column: "id".into(),
+            type_name: "integer".into(),
+            op: crate::ValueOp::Eq,
+            values: vec!["7".into()],
+        }];
+        r.offset = 500;
+        let q = build_page_query(&crate::dialect::PostgresDialect, &r).unwrap();
+        assert!(
+            q.sql
+                .contains("\nWHERE \"_t\".\"id\" = $1::text::integer\n"),
+            "{}",
+            q.sql
+        );
+        assert!(
+            q.sql
+                .ends_with("LIMIT $2::text::bigint OFFSET $3::text::bigint"),
+            "{}",
+            q.sql
+        );
+        assert_eq!(
+            q.params,
+            ["7".to_owned(), r.limit.to_string(), "500".to_owned()]
         );
     }
 }

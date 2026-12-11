@@ -121,13 +121,14 @@ fn serve(
             }
             Command::Stream {
                 sql,
+                params,
                 batch_rows,
                 out,
                 ..
             } => {
                 // Cancel interrupts the statement (`Canceller::Sqlite`); a dropped receiver stops
                 // it through `emit`.
-                engine.stream(&sql, batch_rows, &mut |ev: StreamEvent| {
+                engine.stream(&sql, &params, batch_rows, &mut |ev: StreamEvent| {
                     out.blocking_send(ev).is_ok()
                 });
             }

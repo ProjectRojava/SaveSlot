@@ -40,10 +40,16 @@ pub(crate) fn wrap_statement(body: &str, columns: usize) -> String {
     )
 }
 
+/// The statement to stream and its text parameters (`$1`, `$2`, …).
+pub(crate) struct Statement<'a> {
+    pub sql: &'a str,
+    pub params: &'a [String],
+}
+
 pub(crate) async fn run_stream(
     client: &Client,
     crdb: bool,
-    sql: &str,
+    statement: Statement<'_>,
     batch_rows: usize,
     snapshot: bool,
     out: &mpsc::Sender<StreamEvent>,
@@ -52,7 +58,7 @@ pub(crate) async fn run_stream(
     let result = stream_inner(
         client,
         crdb,
-        sql,
+        statement,
         batch_rows.max(1),
         snapshot,
         out,
@@ -73,7 +79,7 @@ pub(crate) async fn run_stream(
 async fn stream_inner(
     client: &Client,
     crdb: bool,
-    sql: &str,
+    Statement { sql, params }: Statement<'_>,
     batch_rows: usize,
     snapshot: bool,
     out: &mpsc::Sender<StreamEvent>,
@@ -97,7 +103,7 @@ async fn stream_inner(
             name: c.name().to_owned(),
             type_oid: c.type_().oid(),
             type_name: Some(c.type_().name().to_owned()),
-            origin: None,
+            origin: crate::exec::origin_of(c),
         })
         .collect();
     if columns.is_empty() {
@@ -111,7 +117,8 @@ async fn stream_inner(
     }
 
     let wrapped = wrap_statement(body, n);
-    let params: Vec<&(dyn ToSql + Sync)> = Vec::new();
+    let params: Vec<&(dyn ToSql + Sync)> =
+        params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
     let rows = client
         .query_raw(&wrapped, params)
         .await
