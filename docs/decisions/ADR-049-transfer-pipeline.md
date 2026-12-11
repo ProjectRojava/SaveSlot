@@ -49,6 +49,12 @@ Phase 13 moves data in every direction: table or query → file (export), file �
    - Excel writes through `rust_xlsxwriter`'s constant-memory worksheet (6 MB at 1M rows, S18) and reads through `calamine`'s streaming cells reader, never the whole-sheet range.
    - Parquet sits behind a `parquet` feature of `saveslot-transfer`, enabled by default in `saveslot-app`, so a slimmer build can leave it out.
    - gzip uses `flate2`, zstd the `zstd` crate. Both wrap any file reader or writer.
+8. **Export format details (amendment, Phase 13c).**
+   - Every text writer renders rows with the same functions as Copy as (`saveslot-core::extract`), so a file and the clipboard never disagree.
+   - Excel: numbers, booleans, dates and timestamps become typed cells. A number with more than 15 significant digits, a date outside 1900–9999, `infinity` and `timestamptz` stay text, so nothing is rounded or shifted. Past 1,048,576 rows the export continues on a new sheet with the header repeated, rather than failing or dropping rows. A value over Excel's 32,767-character cell limit stops the export with its row and column.
+   - Parquet: booleans, integers, floats, dates, timestamps (`timestamptz` as UTC) and binary keep their types; `numeric` stays a string, because Parquet's decimal needs one precision and scale per column and `numeric` has none. A value that does not fit its column (`infinity`, text in a SQLite `INTEGER` column) stops the export with its row and column. One row group per batch keeps memory at one batch.
+   - SQL: statements are written in the chosen target dialect. `UPDATE` and upsert match on the table's row identity (ADR-009), read on the export's own session. Upsert is `INSERT … ON CONFLICT … DO UPDATE` on PostgreSQL, `UPSERT` on CockroachDB and `INSERT OR REPLACE` on SQLite; the SQLite file starts with a comment on its delete-and-insert semantics. SQLite blobs (shown as `\x…` hex) are written as `X'…'`.
+   - Clipboard exports are capped at 8 MB; larger results must go to a file.
 
 ## Consequences
 

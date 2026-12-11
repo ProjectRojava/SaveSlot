@@ -571,6 +571,10 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("CopyAsSqlInsert", "grid context menu"),
     ("CopyAsSqlUpdate", "grid context menu"),
     ("CopyAsSqlWhere", "grid context menu"),
+    ("CopyAsJsonLines", "grid context menu"),
+    ("CopyAsXml", "grid context menu"),
+    ("CopyAsHtml", "grid context menu"),
+    ("CopyAsSqlUpsert", "grid context menu"),
     (
         "ChooseColumns",
         "grid context menu and the data tab toolbar",
@@ -602,6 +606,7 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("CopyQualifiedName", "tree context menu"),
     ("SelectStarQuery", "tree context menu"),
     ("ExportRelation", "tree context menu"),
+    ("ExportSchemaTables", "tree context menu (schema)"),
     ("ShowSource", "tree context menu"),
     ("CopyDdl", "tree context menu"),
     ("ToggleFavorite", "tree context menu"),

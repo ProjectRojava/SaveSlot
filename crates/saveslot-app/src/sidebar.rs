@@ -58,6 +58,12 @@ pub enum SidebarEvent {
     SelectStar(RelationRef),
     /// Export the whole table or view.
     Export(RelationRef),
+    /// Export the tables of a schema, each to its own file.
+    ExportTables {
+        database: String,
+        schema: String,
+        tables: Vec<RelationRef>,
+    },
     /// Open the object's source (DDL) in a read-only tab.
     ShowSource(ObjectRef),
     /// Put the object's DDL on the clipboard.
@@ -484,6 +490,37 @@ impl SchemaSidebar {
         })
     }
 
+    /// The tables of the selected schema node, from the object model.
+    fn selected_schema_tables(&self, cx: &App) -> Option<(String, String, Vec<RelationRef>)> {
+        let row = self.selected_row()?;
+        if !matches!(row.kind, NodeKind::Schema { .. }) {
+            return None;
+        }
+        let db = row.database?;
+        let c = self.conns.read(cx);
+        let model = c.models.get(&db)?.model.as_deref()?;
+        let schema = model.schemas.iter().find(|s| s.name == row.label)?;
+        let tables = schema
+            .objects
+            .iter()
+            .filter(|o| {
+                matches!(
+                    o.meta.kind,
+                    ObjectKind::Table | ObjectKind::PartitionedTable
+                )
+            })
+            .filter_map(|o| {
+                Some(RelationRef {
+                    database: db.clone(),
+                    schema: schema.name.clone(),
+                    name: o.meta.name.clone(),
+                    kind: relation_kind_of(o.meta.kind)?,
+                })
+            })
+            .collect();
+        Some((db, schema.name.clone(), tables))
+    }
+
     fn selected_target(&self) -> Option<RelationRef> {
         self.selected_row().and_then(|r| self.relation_of(&r))
     }
@@ -890,6 +927,7 @@ fn render_row(
                 "Choose the level by object count",
                 Box::new(ResetSchemaLevel),
             )
+            .menu("Export tables…", Box::new(ExportSchemaTables))
             .menu("Refresh", Box::new(Refresh)),
         MenuKind::Relation => menu
             .menu("Open data", Box::new(OpenData))
@@ -983,6 +1021,15 @@ impl Render for SchemaSidebar {
             .on_action(cx.listener(|this, _: &ExportRelation, _, cx| {
                 if let Some(t) = this.selected_target() {
                     cx.emit(SidebarEvent::Export(t));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ExportSchemaTables, _, cx| {
+                if let Some((database, schema, tables)) = this.selected_schema_tables(cx) {
+                    cx.emit(SidebarEvent::ExportTables {
+                        database,
+                        schema,
+                        tables,
+                    });
                 }
             }))
             .on_action(cx.listener(|this, _: &SelectStarQuery, _, cx| {

@@ -4,42 +4,143 @@
 //! Writers are incremental: `begin` once with the columns, `write_rows` per batch, `finish` once.
 
 mod csv;
+mod excel;
 mod json;
+#[cfg(feature = "parquet")]
+mod parquet;
+mod sql;
+mod text;
 
 use std::io::{self, Write};
 
-use saveslot_core::{Cell, ColumnMeta};
+use saveslot_core::extract::ExtractColumn;
+use saveslot_core::{Cell, ColumnMeta, EngineKind, classify};
 
 pub use csv::{CsvOptions, CsvReadOptions, CsvReader, CsvRecord, CsvWriter, NullRepr};
+pub use excel::ExcelWriter;
 pub use json::{JsonOptions, JsonWriter, json_value};
+#[cfg(feature = "parquet")]
+pub use parquet::ParquetWriter;
+pub use sql::{SQL_TARGETS, SqlKind, SqlOptions, SqlWriter};
+pub use text::{HtmlWriter, MarkdownWriter, XmlOptions, XmlWriter};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ExportFormat {
     #[default]
     Csv,
+    /// CSV with tabs (spreadsheet paste style: fields with tabs or line breaks are quoted).
+    Tsv,
     /// One JSON array of objects.
     Json,
     /// One JSON object per line.
     Ndjson,
+    Xml,
+    Html,
+    Markdown,
+    Excel,
+    SqlInsert,
+    /// One `UPDATE` per row, by the table's row identity.
+    SqlUpdate,
+    /// The target dialect's insert-or-update.
+    SqlUpsert,
+    #[cfg(feature = "parquet")]
+    Parquet,
 }
 
 impl ExportFormat {
-    pub const ALL: [ExportFormat; 3] =
-        [ExportFormat::Csv, ExportFormat::Json, ExportFormat::Ndjson];
+    pub const ALL: &[ExportFormat] = &[
+        ExportFormat::Csv,
+        ExportFormat::Tsv,
+        ExportFormat::Json,
+        ExportFormat::Ndjson,
+        ExportFormat::Xml,
+        ExportFormat::Html,
+        ExportFormat::Markdown,
+        ExportFormat::Excel,
+        #[cfg(feature = "parquet")]
+        ExportFormat::Parquet,
+        ExportFormat::SqlInsert,
+        ExportFormat::SqlUpdate,
+        ExportFormat::SqlUpsert,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             ExportFormat::Csv => "CSV",
+            ExportFormat::Tsv => "TSV",
             ExportFormat::Json => "JSON (array)",
-            ExportFormat::Ndjson => "NDJSON (one object per line)",
+            ExportFormat::Ndjson => "JSON lines",
+            ExportFormat::Xml => "XML",
+            ExportFormat::Html => "HTML table",
+            ExportFormat::Markdown => "Markdown",
+            ExportFormat::Excel => "Excel",
+            ExportFormat::SqlInsert => "SQL INSERT",
+            ExportFormat::SqlUpdate => "SQL UPDATE",
+            ExportFormat::SqlUpsert => "SQL upsert",
+            #[cfg(feature = "parquet")]
+            ExportFormat::Parquet => "Parquet",
+        }
+    }
+
+    /// A stable short name, for element ids and saved settings.
+    pub fn key(self) -> &'static str {
+        match self {
+            ExportFormat::Csv => "csv",
+            ExportFormat::Tsv => "tsv",
+            ExportFormat::Json => "json",
+            ExportFormat::Ndjson => "ndjson",
+            ExportFormat::Xml => "xml",
+            ExportFormat::Html => "html",
+            ExportFormat::Markdown => "markdown",
+            ExportFormat::Excel => "excel",
+            ExportFormat::SqlInsert => "sql-insert",
+            ExportFormat::SqlUpdate => "sql-update",
+            ExportFormat::SqlUpsert => "sql-upsert",
+            #[cfg(feature = "parquet")]
+            ExportFormat::Parquet => "parquet",
         }
     }
 
     pub fn extension(self) -> &'static str {
         match self {
             ExportFormat::Csv => "csv",
+            ExportFormat::Tsv => "tsv",
             ExportFormat::Json => "json",
-            ExportFormat::Ndjson => "ndjson",
+            ExportFormat::Ndjson => "jsonl",
+            ExportFormat::Xml => "xml",
+            ExportFormat::Html => "html",
+            ExportFormat::Markdown => "md",
+            ExportFormat::Excel => "xlsx",
+            ExportFormat::SqlInsert | ExportFormat::SqlUpdate | ExportFormat::SqlUpsert => "sql",
+            #[cfg(feature = "parquet")]
+            ExportFormat::Parquet => "parquet",
+        }
+    }
+
+    /// Text formats can go to the clipboard and be compressed; Excel and Parquet are binary and
+    /// already compressed.
+    pub fn is_text(self) -> bool {
+        !matches!(self, ExportFormat::Excel) && !self.is_parquet()
+    }
+
+    fn is_parquet(self) -> bool {
+        #[cfg(feature = "parquet")]
+        {
+            self == ExportFormat::Parquet
+        }
+        #[cfg(not(feature = "parquet"))]
+        {
+            false
+        }
+    }
+
+    /// The SQL statement kind, for the SQL formats.
+    pub fn sql_kind(self) -> Option<SqlKind> {
+        match self {
+            ExportFormat::SqlInsert => Some(SqlKind::Insert),
+            ExportFormat::SqlUpdate => Some(SqlKind::Update),
+            ExportFormat::SqlUpsert => Some(SqlKind::Upsert),
+            _ => None,
         }
     }
 }
@@ -49,6 +150,12 @@ pub struct ExportOptions {
     pub format: ExportFormat,
     pub csv: CsvOptions,
     pub json: JsonOptions,
+    pub xml: XmlOptions,
+    pub sql: SqlOptions,
+    /// The engine the rows come from: typed formats (Excel, Parquet) read the text by it.
+    pub source: EngineKind,
+    /// Shown as the HTML page title.
+    pub title: String,
 }
 
 /// Incremental writer for one export.
@@ -65,25 +172,66 @@ pub fn writer<'a, W: Write + Send + 'a>(
 ) -> Box<dyn RowWriter + Send + 'a> {
     match opts.format {
         ExportFormat::Csv => Box::new(CsvWriter::new(w, opts.csv.clone())),
+        ExportFormat::Tsv => Box::new(CsvWriter::new(
+            w,
+            CsvOptions {
+                delimiter: '\t',
+                ..opts.csv.clone()
+            },
+        )),
         ExportFormat::Json => Box::new(JsonWriter::new(w, opts.json, true)),
         ExportFormat::Ndjson => Box::new(JsonWriter::new(w, opts.json, false)),
+        ExportFormat::Xml => Box::new(XmlWriter::new(w, &opts.xml)),
+        ExportFormat::Html => Box::new(HtmlWriter::new(w, &opts.title)),
+        ExportFormat::Markdown => Box::new(MarkdownWriter::new(w)),
+        ExportFormat::Excel => Box::new(ExcelWriter::new(w, opts.source)),
+        ExportFormat::SqlInsert | ExportFormat::SqlUpdate | ExportFormat::SqlUpsert => {
+            let kind = opts.format.sql_kind().unwrap_or(SqlKind::Insert);
+            Box::new(SqlWriter::new(w, kind, opts.sql.clone()))
+        }
+        #[cfg(feature = "parquet")]
+        ExportFormat::Parquet => Box::new(ParquetWriter::new(w, opts.source)),
     }
 }
 
-/// Render rows that are already in memory ("Copy loaded rows as…"); no file is involved.
+/// Column names and display classes, as the Copy as renderers take them.
+pub(crate) fn extract_columns(columns: &[ColumnMeta]) -> Vec<ExtractColumn> {
+    columns
+        .iter()
+        .map(|c| ExtractColumn {
+            name: c.name.clone(),
+            class: classify(c.type_name.as_deref().unwrap_or("")),
+        })
+        .collect()
+}
+
+/// A row as borrowed text (NULL is `None`).
+pub(crate) fn borrow_row(row: &[Cell]) -> Vec<Option<&str>> {
+    row.iter().map(Cell::as_str).collect()
+}
+
+/// Render rows that are already in memory ("Copy loaded rows as…", the clipboard destination);
+/// no file is involved. Only text formats; a writer's refusal (a SQL format without a table name
+/// or key, say) comes back as the error.
 pub fn render_to_string(
     opts: &ExportOptions,
     columns: &[ColumnMeta],
     rows: &[Vec<Cell>],
-) -> String {
+) -> io::Result<String> {
+    if !opts.format.is_text() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a text format", opts.format.label()),
+        ));
+    }
     let mut out = Vec::new();
-    let mut w = writer(&mut out, opts);
-    // Writing to a Vec cannot fail.
-    let _ = w.begin(columns);
-    let _ = w.write_rows(rows);
-    let _ = w.finish();
-    drop(w);
-    String::from_utf8_lossy(&out).into_owned()
+    {
+        let mut w = writer(&mut out, opts);
+        w.begin(columns)?;
+        w.write_rows(rows)?;
+        w.finish()?;
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 #[cfg(test)]
@@ -98,6 +246,29 @@ pub(crate) mod test_util {
                 type_oid: 0,
                 type_name: Some((*t).into()),
                 origin: None,
+            })
+            .collect()
+    }
+
+    /// Columns as PostgreSQL reports them: built-in types by OID.
+    pub fn pg_cols(names: &[(&str, &str)]) -> Vec<ColumnMeta> {
+        let oid = |t: &str| match t {
+            "bool" => 16,
+            "bytea" => 17,
+            "int8" => 20,
+            "text" => 25,
+            "float8" => 701,
+            "date" => 1082,
+            "timestamp" => 1114,
+            "timestamptz" => 1184,
+            "numeric" => 1700,
+            other => panic!("no OID for {other} in the test helper"),
+        };
+        cols(names)
+            .into_iter()
+            .map(|c| ColumnMeta {
+                type_oid: oid(c.type_name.as_deref().unwrap_or("")),
+                ..c
             })
             .collect()
     }
@@ -131,6 +302,11 @@ mod tests {
         let o = ExportOptions::default();
         let c = cols(&[("a", "text"), ("b", "text")]);
         let r = vec![row(&[Some("1"), None])];
-        assert_eq!(render_to_string(&o, &c, &r), "a,b\n1,\n");
+        assert_eq!(render_to_string(&o, &c, &r).unwrap(), "a,b\n1,\n");
+        let excel = ExportOptions {
+            format: ExportFormat::Excel,
+            ..ExportOptions::default()
+        };
+        assert!(render_to_string(&excel, &c, &r).is_err());
     }
 }

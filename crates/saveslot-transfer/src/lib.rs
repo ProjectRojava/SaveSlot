@@ -16,7 +16,7 @@ pub use compress::Compression;
 pub use error::TransferError;
 pub use format::{
     CsvOptions, CsvReadOptions, CsvReader, ExportFormat, ExportOptions, JsonOptions, NullRepr,
-    RowWriter, render_to_string, writer,
+    RowWriter, SQL_TARGETS, SqlKind, SqlOptions, XmlOptions, render_to_string, writer,
 };
 pub use pipeline::{BATCH_ROWS, Control, FileSink, RowSource, export_stream};
 pub use policy::{ErrorPolicy, Rejects, RowError};

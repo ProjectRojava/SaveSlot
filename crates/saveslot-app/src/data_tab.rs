@@ -457,15 +457,16 @@ impl DataTab {
         if let Some(n) = count {
             scope.push_str(&format!(", {} rows", saveslot_core::group_digits(n)));
         }
-        let mut req = crate::export_dialog::request_for(
+        let req = crate::export_dialog::request_for(
             &self.conns,
             &self.object.database,
             name,
             scope,
             query.sql,
             cx,
-        );
-        req.params = query.params;
+        )
+        .with_params(query.params)
+        .with_relation(self.object.clone());
         crate::export_dialog::open_export_dialog(req, window, cx);
     }
 
@@ -1035,6 +1036,14 @@ impl Render for DataTab {
             )
             .on_action(
                 cx.listener(|this, _: &CopyAsSqlWhere, w, cx| this.copy(CopyAs::SqlWhere, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &CopyAsJsonLines, w, cx| this.copy(CopyAs::JsonLines, w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &CopyAsXml, w, cx| this.copy(CopyAs::Xml, w, cx)))
+            .on_action(cx.listener(|this, _: &CopyAsHtml, w, cx| this.copy(CopyAs::Html, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &CopyAsSqlUpsert, w, cx| this.copy(CopyAs::SqlUpsert, w, cx)),
             )
             .on_action(cx.listener(|this, _: &ChooseColumns, w, cx| this.choose_columns(w, cx)))
             .on_action(cx.listener(|this, _: &FormatColumn, w, cx| this.format_column(w, cx)))

@@ -29,6 +29,12 @@ percent-encoding = "2"
 url = "2"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+# Excel export (S18): constant-memory worksheets keep a million-row export at a few MB.
+rust_xlsxwriter = { version = "=0.105.0", features = ["constant_memory", "chrono"] }
+# Parquet export (S18), behind saveslot-transfer's default-on `parquet` feature (+8.8 MB).
+parquet = { version = "=60.2.0", default-features = false, features = ["arrow", "zstd"] }
+arrow-array = "=60.2.0"
+arrow-schema = "=60.2.0"
 # Typed `numeric` values (ADR-034); same 1.x line as gpui-base's optional `decimal` feature.
 rust_decimal = { version = "1.43", default-features = false, features = ["std"] }
 zeroize = "1"

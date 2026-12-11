@@ -170,6 +170,21 @@ impl Workspace {
                         format!("{} {name}, all rows", relation_noun(t)),
                         t.export_all_sql(),
                         cx,
+                    )
+                    .with_relation(t.clone());
+                    crate::export_dialog::open_export_dialog(req, window, cx);
+                }
+                SidebarEvent::ExportTables {
+                    database,
+                    schema,
+                    tables,
+                } => {
+                    let req = crate::export_dialog::request_for_tables(
+                        &this.conns,
+                        database,
+                        schema,
+                        tables.clone(),
+                        cx,
                     );
                     crate::export_dialog::open_export_dialog(req, window, cx);
                 }
@@ -205,12 +220,19 @@ impl Workspace {
                     ExportStatus::Done => Notice::new(
                         Severity::Success,
                         "Export finished",
-                        format!(
-                            "{} rows, {} written to {}",
-                            saveslot_core::group_digits(t.rows() as i64),
-                            human_bytes(t.bytes()),
-                            t.job.path.display()
-                        ),
+                        match t.job.path() {
+                            Some(p) => format!(
+                                "{} rows, {} written to {}",
+                                saveslot_core::group_digits(t.rows() as i64),
+                                human_bytes(t.bytes()),
+                                p.display()
+                            ),
+                            None => format!(
+                                "{} rows, {} copied to the clipboard",
+                                saveslot_core::group_digits(t.rows() as i64),
+                                human_bytes(t.bytes()),
+                            ),
+                        },
                     ),
                     ExportStatus::Cancelled => Notice::new(
                         Severity::Info,

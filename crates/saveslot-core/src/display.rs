@@ -36,7 +36,8 @@ pub fn classify(type_name: &str) -> TypeClass {
         "boolean" | "bool" => TypeClass::Bool,
         "text" | "character varying" | "varchar" | "character" | "char" | "bpchar" | "name"
         | "string" | "citext" | "uuid" => TypeClass::Text,
-        "bytea" | "bytes" => TypeClass::Bytea,
+        // SQLite reports the declared type; its BLOB cells arrive as `\x…` hex like bytea.
+        "bytea" | "bytes" | "blob" => TypeClass::Bytea,
         "json" | "jsonb" => TypeClass::Json,
         "timestamp"
         | "timestamptz"

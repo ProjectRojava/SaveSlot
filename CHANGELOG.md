@@ -4,7 +4,17 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+- **Many more export formats:** besides CSV and JSON, export to TSV, JSON lines, XML, an HTML table, Markdown, Excel (`.xlsx` with real numbers and dates), Parquet, and SQL: `INSERT`, `UPDATE` by primary key, or an upsert in PostgreSQL, CockroachDB or SQLite form. SQL can be written for a different database than the one you export from. See Exporting data (`docs/user/exporting.md`).
+- **Export several tables at once:** right-click a schema and choose **Export tables…** to write one file per table into a folder.
+- **Compressed exports and new destinations:** text exports can be gzip- or zstd-compressed, sent to the clipboard (up to 8 MB), and the folder can open by itself when the export is done.
+- **Copy as** in the table grid now also offers JSON lines, XML, an HTML table and an SQL upsert.
+
+### Fixed
+- Copy as SQL and SQL exports from SQLite now write blob values as blob literals (`X'00ff'`), so running the SQL stores the same bytes instead of the text `\x00ff`. SQLite `BLOB` columns are also treated as binary in the grid (hex inspector, binary display formats).
+
 ### Internal
+- Phase 13c: export writers for every format in `saveslot-transfer` (Markdown, XML, HTML and SQL share their row rendering with Copy as in `saveslot-core::extract`; Excel through `rust_xlsxwriter`, Parquet through `parquet`/`arrow` behind the default-on `parquet` feature). The export dialog takes several sources, a folder or the clipboard as destination, and compression; SQL exports of a table read its key on the export's session. ADR-049 gains the format details. New dependencies: `rust_xlsxwriter`, `parquet`, `arrow-array`, `arrow-schema` (and `calamine`, `bytes` for tests). The conformance crate has a type fixture table used by the new cross-engine export test (every format on SQLite, PostgreSQL and CockroachDB; SQL output is run back and compared with `EXCEPT`).
 - Phase 13b: new crate `saveslot-transfer` (ADR-049) with the export pipeline: the format writer runs on its own thread behind a bounded queue of four batches, with cancel, abort and progress. The CSV, JSON and NDJSON writers moved there from `saveslot-core`, joined by a streaming CSV reader, gzip/zstd wrappers and the error policy for bad rows (stop, skip and log, write a rejects file). Exports run on the pipeline with no visible change. `saveslot-core::type_map` maps column types between engines; its table is `docs/type-mapping.md`, checked by a test. New dependencies: `zstd`, `flate2` and `futures-channel` (workspace). The 10M-row export benchmark moved to `saveslot-transfer`.
 - Phase 13 (v0.6, data movement) is split into subphases 13a–13j, each with its own checklist and acceptance (`docs/phases/v0.6/`).
 - Phase 13a: spikes S17 (COPY on CockroachDB: refused through the extended protocol, so CockroachDB will load with batched `INSERT`) and S18 (Excel and Parquet: constant-memory paths, Parquet +8.8 MB behind a feature); ADR-049 (`saveslot-transfer` crate and pipeline) and ADR-050 (MiniJinja extractor templates); `scripts/check-deps.sh` rules for the new crate. Spike harnesses in `spikes/copy`, `spikes/formats` and `spikes/template`.

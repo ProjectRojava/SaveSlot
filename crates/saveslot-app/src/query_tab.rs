@@ -1909,7 +1909,17 @@ impl QueryTab {
             json: saveslot_transfer::JsonOptions { typed: true },
             ..Default::default()
         };
-        let text = saveslot_transfer::render_to_string(&opts, &rs.columns, &rs.rows);
+        let text = match saveslot_transfer::render_to_string(&opts, &rs.columns, &rs.rows) {
+            Ok(t) => t,
+            Err(e) => {
+                notify(
+                    window,
+                    cx,
+                    UiNotice::new(Severity::Error, "Copy failed", e.to_string()),
+                );
+                return;
+            }
+        };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         notify(
             window,
