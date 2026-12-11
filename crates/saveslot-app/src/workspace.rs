@@ -530,30 +530,93 @@ impl Workspace {
             }
             self.set_active(ix);
         } else {
-            let id = self.next_tab_id;
-            self.next_tab_id += 1;
-            let conns = self.conns.clone();
-            let view = cx.new(|cx| TableTab::new(target.clone(), sub, conns, id, window, cx));
-            self._subs.push(cx.subscribe_in(
-                &view,
-                window,
-                |this, _, ev: &TableTabEvent, window, cx| match ev {
-                    TableTabEvent::Open(r) => {
-                        this.open_relation(r.clone(), SubView::Data, window, cx)
+            self.create_table_tab(target, sub, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// A new table tab for `target`, made active; its index.
+    fn create_table_tab(
+        &mut self,
+        target: RelationRef,
+        sub: SubView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let conns = self.conns.clone();
+        let view = cx.new(|cx| TableTab::new(target.clone(), sub, conns, id, window, cx));
+        self._subs.push(cx.subscribe_in(
+            &view,
+            window,
+            |this, _, ev: &TableTabEvent, window, cx| match ev {
+                TableTabEvent::Open(r) => this.open_relation(r.clone(), SubView::Data, window, cx),
+                TableTabEvent::OpenQuery { database, sql } => {
+                    this.new_query_tab(database.clone(), Some(sql.clone()), window, cx)
+                }
+                TableTabEvent::Navigate {
+                    target,
+                    filters,
+                    from,
+                } => this.navigate_fk(target.clone(), filters.clone(), *from, window, cx),
+                TableTabEvent::Back(tab) => {
+                    if let Some(ix) = this.tabs.iter().position(|t| t.id == *tab) {
+                        this.set_active(ix);
+                        cx.notify();
                     }
-                    TableTabEvent::OpenQuery { database, sql } => {
-                        this.new_query_tab(database.clone(), Some(sql.clone()), window, cx)
-                    }
-                },
-            ));
-            self.tabs.push(WorkspaceTab {
-                id,
-                title: target.name.clone(),
-                view: TabView::Table(Box::new(target), view),
-                dirty: false,
-                draft_slot: None,
+                }
+            },
+        ));
+        self.tabs.push(WorkspaceTab {
+            id,
+            title: target.name.clone(),
+            view: TabView::Table(Box::new(target), view),
+            dirty: false,
+            draft_slot: None,
+        });
+        self.set_active(self.tabs.len() - 1);
+        self.tabs.len() - 1
+    }
+
+    /// Foreign-key navigation: show `target` filtered to `filters` in the table's open tab, or in
+    /// a new tab when there is none or the setting asks for one each time.
+    fn navigate_fk(
+        &mut self,
+        target: RelationRef,
+        filters: Vec<saveslot_core::ValueFilter>,
+        from: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let came_from = self
+            .tabs
+            .iter()
+            .find(|t| t.id == from)
+            .map(|t| (from, t.title.clone()));
+        let new_tab = cx
+            .global::<AppState>()
+            .settings
+            .user
+            .data
+            .fk_open_in_new_tab;
+        let existing = (!new_tab)
+            .then(|| self.tabs.iter().position(|t| t.object() == Some(&target)))
+            .flatten();
+        let ix = match existing {
+            Some(ix) => {
+                self.set_active(ix);
+                ix
+            }
+            None => self.create_table_tab(target, SubView::Data, window, cx),
+        };
+        if let Some(view) = self.tabs.get(ix).and_then(|t| t.table_view()).cloned() {
+            let data = view.update(cx, |t, cx| {
+                t.sub = SubView::Data;
+                cx.notify();
+                t.data.clone()
             });
-            self.set_active(self.tabs.len() - 1);
+            data.update(cx, |d, cx| d.navigate_here(filters, came_from, window, cx));
         }
         cx.notify();
     }
@@ -791,6 +854,19 @@ impl Workspace {
         let Some(q) = self.tabs.get(ix).and_then(|t| t.query_view().cloned()) else {
             return self.close_tab(ix, cx);
         };
+        // Unapplied edits in its results (Phase 12j): discard them first, then close as usual.
+        let n = q.read(cx).pending_result_changes(cx);
+        if n > 0 {
+            let (me, id) = (cx.entity(), self.tabs[ix].id);
+            return guard_result_changes(window, cx, n, move |window, cx| {
+                q.update(cx, |q, cx| q.discard_all_result_changes(cx));
+                me.update(cx, |w, cx| {
+                    if let Some(ix) = w.tabs.iter().position(|t| t.id == id) {
+                        w.request_close_tab(ix, window, cx);
+                    }
+                });
+            });
+        }
         if !q.read(cx).tx_open() {
             // A console with a script in it would lose the draft on close: ask first.
             if self.tabs[ix].draft_slot.is_some() && !q.read(cx).draft_text(cx).0.trim().is_empty()
@@ -875,9 +951,11 @@ impl Workspace {
                 .forget(&self.profile_key(cx), slot);
             self.saved_drafts.remove(&slot);
         }
-        // The tab's dedicated data session goes with it.
-        self.conns
-            .update(cx, |c, cx| c.close_data_session(closed.id, cx));
+        // The tab's dedicated data session goes with it, and its detail split's.
+        self.conns.update(cx, |c, cx| {
+            c.close_data_session(closed.id, cx);
+            c.close_data_session(crate::data_tab::detail_tab_id(closed.id), cx);
+        });
         self.active = match (self.active, self.tabs.len()) {
             (_, 0) => None,
             (Some(a), _) if a > ix => Some(a - 1),
@@ -927,6 +1005,21 @@ impl Workspace {
             .find(|d| d.read(cx).pending_count(cx) > 0)
     }
 
+    /// Unapplied edits in the consoles' query results (Phase 12j).
+    pub fn pending_result_changes(&self, cx: &gpui_kit::App) -> usize {
+        self.tabs
+            .iter()
+            .filter_map(|t| t.query_view())
+            .map(|q| q.read(cx).pending_result_changes(cx))
+            .sum()
+    }
+
+    pub fn discard_all_result_changes(&mut self, cx: &mut Context<Self>) {
+        for q in self.tabs.iter().filter_map(|t| t.query_view().cloned()) {
+            q.update(cx, |q, cx| q.discard_all_result_changes(cx));
+        }
+    }
+
     #[cfg(test)]
     pub fn pending_changes(&self, cx: &gpui_kit::App) -> usize {
         self.tabs
@@ -937,6 +1030,16 @@ impl Workspace {
     }
 
     pub fn disconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let n = self.pending_result_changes(cx);
+        if n > 0 {
+            let me = cx.entity();
+            return guard_result_changes(window, cx, n, move |window, cx| {
+                me.update(cx, |w, cx| {
+                    w.discard_all_result_changes(cx);
+                    w.disconnect(window, cx);
+                });
+            });
+        }
         if let Some(data) = self.first_pending(cx) {
             let me = cx.entity();
             data.update(cx, |d, cx| {
@@ -1515,4 +1618,26 @@ fn hash_text(s: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.hash(&mut h);
     h.finish()
+}
+
+/// Ask before unapplied edits in query results are lost; `discard_and_continue` runs on OK.
+pub fn guard_result_changes(
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+    count: usize,
+    discard_and_continue: impl Fn(&mut Window, &mut gpui_kit::App) + 'static,
+) {
+    let proceed = std::rc::Rc::new(discard_and_continue);
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let proceed = proceed.clone();
+        alert
+            .title(t!("result-edit-discard-title"))
+            .description(t!("result-edit-discard-description", count = count))
+            .ok_text(t!("result-edit-discard-ok"))
+            .show_cancel(true)
+            .on_ok(move |_, window, cx| {
+                proceed(window, cx);
+                true
+            })
+    });
 }

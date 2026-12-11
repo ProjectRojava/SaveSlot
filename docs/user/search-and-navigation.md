@@ -8,6 +8,7 @@ One search window finds objects, actions, settings and text inside sources. Open
 | Find an action | Ctrl+Shift+A |
 | Search everywhere (all tabs) | Ctrl+K, or press Shift twice quickly |
 | Search in view, routine and trigger sources | Ctrl+Shift+F |
+| Go to the row a foreign-key cell references (data grid) | Ctrl+B |
 | Back to the previous tab | Ctrl+Alt+Left (Cmd+[ on macOS) |
 | Forward | Ctrl+Alt+Right (Cmd+] on macOS) |
 

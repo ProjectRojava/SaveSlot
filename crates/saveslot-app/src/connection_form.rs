@@ -4,6 +4,9 @@
 //! Which tabs apply is decided by the engine's capabilities. The form only edits values; its owner
 //! saves, tests and closes it (see [`FormEvent`]).
 
+mod folder_suggest;
+
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
@@ -11,6 +14,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::list::ListState;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::theme::ActiveTheme as _;
@@ -122,6 +127,8 @@ pub struct ConnectionForm {
     recent_files: Vec<PathBuf>,
     name: Entity<InputState>,
     folder: Entity<InputState>,
+    /// Existing folders offered under the folder field.
+    folder_suggest: Entity<ListState<folder_suggest::FolderSuggest>>,
     url: Entity<InputState>,
     host: Entity<InputState>,
     port: Entity<InputState>,
@@ -219,6 +226,87 @@ impl ConnectionForm {
         )
     }
 
+    /// The folders that exist, offered by the folder field.
+    pub fn set_folders(&mut self, paths: BTreeSet<String>, cx: &mut Context<Self>) {
+        self.folder_suggest
+            .update(cx, |l, _| l.delegate_mut().set_paths(paths));
+        cx.notify();
+    }
+
+    /// The folder field: suggestions while typing (Down lists them all) and, when folders
+    /// exist, a menu of them for the mouse.
+    fn folder_field(&self, cx: &mut Context<Self>) -> AnyElement {
+        let paths: Vec<String> = self
+            .folder_suggest
+            .read(cx)
+            .delegate()
+            .paths()
+            .iter()
+            .cloned()
+            .collect();
+        let mut field = Input::new(&self.folder).list(&self.folder_suggest);
+        if !paths.is_empty() {
+            let folder = self.folder.clone();
+            field = field.suffix(
+                Button::new("choose-folder")
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::ChevronDown)
+                    .tooltip(t!("connections-form-choose-folder"))
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for p in &paths {
+                            let (folder, path) = (folder.clone(), p.clone());
+                            menu = menu.item(PopupMenuItem::new(p.clone()).on_click(
+                                move |_, window, cx| {
+                                    folder
+                                        .update(cx, |i, cx| i.set_value(path.clone(), window, cx));
+                                },
+                            ));
+                        }
+                        menu
+                    }),
+            );
+        }
+        field.into_any_element()
+    }
+
+    #[cfg(test)]
+    pub fn folder_suggestions_for_test(
+        &mut self,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<String> {
+        use gpui_kit::component::list::ListDelegate as _;
+        self.folder_suggest.update(cx, |l, cx| {
+            l.delegate_mut().perform_search(query, window, cx).detach();
+            l.delegate().items_for_test().to_vec()
+        })
+    }
+
+    /// Pick suggestion `ix` for `query` as Down and Enter would.
+    #[cfg(test)]
+    pub fn pick_folder_for_test(
+        &mut self,
+        query: &str,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::list::ListDelegate as _;
+        self.folder_suggest.update(cx, |l, cx| {
+            let d = l.delegate_mut();
+            d.perform_search(query, window, cx).detach();
+            d.set_selected_index(Some(IndexPath::new(ix)), window, cx);
+            d.confirm(false, window, cx);
+        });
+    }
+
+    #[cfg(test)]
+    pub fn folder_for_test(&self, cx: &gpui_kit::App) -> String {
+        self.folder.read(cx).value().to_string()
+    }
+
     fn build_form(
         base: ConnectionProfile,
         is_new: bool,
@@ -277,6 +365,7 @@ impl ConnectionForm {
             .unwrap_or(1);
         let tls =
             cx.new(|cx| SelectState::new(tls_names, Some(IndexPath::new(tls_ix)), window, cx));
+        let folder = input(window, cx, t!("connections-form-folder-placeholder"));
         let mut this = Self {
             base: base.clone(),
             is_new,
@@ -286,7 +375,9 @@ impl ConnectionForm {
             open_mode,
             recent_files,
             name: input(window, cx, t!("connections-form-name-placeholder")),
-            folder: input(window, cx, t!("connections-form-folder-placeholder")),
+            folder: folder.clone(),
+            folder_suggest: cx
+                .new(|cx| ListState::new(folder_suggest::FolderSuggest::new(folder), window, cx)),
             url: input(window, cx, t!("connections-form-url-placeholder")),
             host: input(window, cx, "localhost".into()),
             port: input(window, cx, "5432".into()),
@@ -347,6 +438,9 @@ impl ConnectionForm {
                     this.url_len = len;
                     if pasted {
                         this.paste_url_quietly(window, cx);
+                    } else if this.url_error.take().is_some() {
+                        // The user is fixing the URL: the old reason no longer applies.
+                        cx.notify();
                     }
                 }
                 _ => {}
@@ -548,11 +642,15 @@ impl ConnectionForm {
         });
     }
 
-    /// Apply a pasted URL; one that does not parse stays in the box without an error, since the
-    /// text may be something else (the user can still press Enter to see why it fails).
+    /// Apply a pasted URL. Text that is not a connection URL stays in the box without an error
+    /// (it may be something else; Enter still says why it fails), but a `postgres(ql)://` URL that
+    /// is rejected, say for a mistyped `sslmode`, says why at once: otherwise the paste seems to
+    /// do nothing.
     fn paste_url_quietly(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url = Self::text(&self.url, cx);
-        if self.values(cx).apply_url(&url).is_ok() {
+        let scheme = url.trim_start().to_ascii_lowercase();
+        let is_url = scheme.starts_with("postgres://") || scheme.starts_with("postgresql://");
+        if is_url || self.values(cx).apply_url(&url).is_ok() {
             self.paste_url(window, cx);
         }
     }
@@ -1128,7 +1226,7 @@ impl ConnectionForm {
                 row()
                     .child(field(
                         t!("connections-form-folder"),
-                        Input::new(&self.folder),
+                        self.folder_field(cx),
                         cx,
                     ))
                     .child(field(

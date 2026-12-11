@@ -44,6 +44,8 @@ pub struct SettingsView {
     line_height: Entity<InputState>,
     idle_warning: Entity<InputState>,
     schema_refresh: Entity<InputState>,
+    tile_url: Entity<InputState>,
+    tile_attribution: Entity<InputState>,
     search: Entity<InputState>,
     category: Category,
     modified_only: bool,
@@ -145,6 +147,8 @@ impl SettingsView {
             history_max: input(window, cx, draft.history.max_entries.to_string()),
             history_days: input(window, cx, draft.history.max_age_days.to_string()),
             pastel_hue: input(window, cx, draft.general.pastel_hue.to_string()),
+            tile_url: input(window, cx, draft.map.tile_url.clone()),
+            tile_attribution: input(window, cx, draft.map.tile_attribution.clone()),
             draft,
         }
     }
@@ -161,6 +165,8 @@ impl SettingsView {
         s.data.max_result_rows = num(text(&self.max_rows), s.data.max_result_rows);
         s.data.null_text = self.null_text.read(cx).value().to_string();
         s.data.timezone = text(&self.timezone);
+        s.map.tile_url = text(&self.tile_url);
+        s.map.tile_attribution = text(&self.tile_attribution);
         s.connections.max_sessions = num(text(&self.max_sessions), s.connections.max_sessions);
         s.connections.statement_timeout_secs =
             num(text(&self.timeout), s.connections.statement_timeout_secs);
@@ -208,6 +214,8 @@ impl SettingsView {
             "line_height" => &self.line_height,
             "idle_warning" => &self.idle_warning,
             "schema_refresh" => &self.schema_refresh,
+            "tile_url" => &self.tile_url,
+            "tile_attribution" => &self.tile_attribution,
             _ => &self.history_max,
         };
         let t = text.to_owned();
@@ -251,6 +259,8 @@ impl SettingsView {
             (&self.max_rows, d.data.max_result_rows.to_string()),
             (&self.null_text, d.data.null_text.clone()),
             (&self.timezone, d.data.timezone.clone()),
+            (&self.tile_url, d.map.tile_url.clone()),
+            (&self.tile_attribution, d.map.tile_attribution.clone()),
             (&self.max_sessions, d.connections.max_sessions.to_string()),
             (
                 &self.timeout,
@@ -460,6 +470,17 @@ impl Render for SettingsView {
             d.editor.ligatures = v
         });
 
+        let fk_new_tab = toggle(
+            "fk-new-tab",
+            self.draft.data.fk_open_in_new_tab,
+            cx,
+            |d, v| d.data.fk_open_in_new_tab = v,
+        );
+
+        let map_tiles = toggle("map-tiles", self.draft.map.tiles, cx, |d, v| {
+            d.map.tiles = v
+        });
+
         let note = |text: &'static str| {
             Label::new(text)
                 .text_color(muted)
@@ -506,6 +527,10 @@ impl Render for SettingsView {
             Field { key: Some("data.max_result_rows"), category: Category::Data, label: "Max rows in query results", control: field(&self.max_rows).into_any_element() },
             Field { key: Some("data.null_text"), category: Category::Data, label: "NULL is shown as", control: field(&self.null_text).into_any_element() },
             Field { key: Some("data.timezone"), category: Category::Data, label: "Session time zone", control: field(&self.timezone).into_any_element() },
+            Field { key: Some("data.fk_open_in_new_tab"), category: Category::Data, label: "Foreign-key navigation opens a new tab", control: fk_new_tab.into_any_element() },
+            Field { key: Some("map.tiles"), category: Category::Data, label: "Map tiles under geometry", control: v_flex().gap_1().child(map_tiles).child(note("Off by default. When on, the geo view downloads map images from the server below, which then sees the areas you look at.")).into_any_element() },
+            Field { key: Some("map.tile_url"), category: Category::Data, label: "Map tile URL template ({z}, {x}, {y})", control: field(&self.tile_url).into_any_element() },
+            Field { key: Some("map.tile_attribution"), category: Category::Data, label: "Map tile attribution", control: field(&self.tile_attribution).into_any_element() },
             Field { key: Some("connections.max_sessions"), category: Category::Connections, label: "Sessions per connection", control: field(&self.max_sessions).into_any_element() },
             Field { key: Some("connections.statement_timeout_secs"), category: Category::Connections, label: "Statement timeout (seconds, 0 = off)", control: field(&self.timeout).into_any_element() },
             Field { key: Some("connections.idle_transaction_warning_minutes"), category: Category::Connections, label: "Warn about an idle transaction after (minutes, 0 = never)", control: field(&self.idle_warning).into_any_element() },
@@ -680,6 +705,14 @@ pub const SETTING_ENTRIES: &[(&str, &str, &str)] = &[
     ("data.max_result_rows", "Max rows in query results", "Data"),
     ("data.null_text", "NULL is shown as", "Data"),
     ("data.timezone", "Session time zone", "Data"),
+    (
+        "data.fk_open_in_new_tab",
+        "Foreign-key navigation opens a new tab",
+        "Data",
+    ),
+    ("map.tiles", "Map tiles under geometry", "Data"),
+    ("map.tile_url", "Map tile URL template", "Data"),
+    ("map.tile_attribution", "Map tile attribution", "Data"),
     (
         "connections.max_sessions",
         "Sessions per connection",

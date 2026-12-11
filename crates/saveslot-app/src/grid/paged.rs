@@ -15,12 +15,15 @@ use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, SharedString, Styled as _, Task, Window, px,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
+    Window, px,
 };
+use saveslot_core::find::Needle;
 use saveslot_core::{
-    CellRange, CopyValue, CoreError, DEFAULT_PAGE_SIZE, Dir, KEEP_PAGES, PREFETCH_PAGES,
-    PageRequest, RelationRef, ResultSet, TableColumn, TypeClass, classify, pages_to_evict,
-    pages_to_load, primary_key,
+    CellRange, ColumnFormat, ColumnLayout, CopyValue, CoreError, DEFAULT_PAGE_SIZE, Dir,
+    KEEP_PAGES, KeyColumn, KeyValues, PREFETCH_PAGES, PageRequest, RelationRef, ResultSet, Seek,
+    TableColumn, TypeClass, ValueFilter, ValueOp, classify, dialect_for, key_order, key_sort,
+    key_values, pages_to_evict, pages_to_load, primary_key,
 };
 use saveslot_pg::{DriverRuntime, SessionHandle};
 
@@ -36,10 +39,69 @@ struct Page {
     raw: Arc<ResultSet>,
 }
 
+/// `rs` (with columns `from`) with its columns in the order `to`; `None` when a column of `to` is
+/// not in `from`.
+fn reorder(rs: &ResultSet, from: &[String], to: &[String]) -> Option<ResultSet> {
+    let idx = to
+        .iter()
+        .map(|n| from.iter().position(|m| m == n))
+        .collect::<Option<Vec<usize>>>()?;
+    Some(ResultSet {
+        columns: idx
+            .iter()
+            .map(|i| rs.columns.get(*i).cloned())
+            .collect::<Option<_>>()?,
+        rows: rs
+            .rows
+            .iter()
+            .map(|r| {
+                idx.iter()
+                    .map(|i| r.get(*i).cloned())
+                    .collect::<Option<_>>()
+            })
+            .collect::<Option<_>>()?,
+        truncated: rs.truncated,
+        command_tag: rs.command_tag.clone(),
+    })
+}
+
+/// Find in grid (Phase 12i): the term and the loaded cells that match it, in row-major order.
+pub struct Find {
+    pub needle: Needle,
+    pub matches: Vec<(usize, usize)>,
+}
+
+/// What a finished fetch needs to file its rows.
+struct Fetched {
+    page: usize,
+    columns: Vec<String>,
+    keys: Option<Vec<KeyColumn>>,
+    reversed: bool,
+    approximate: bool,
+}
+
+/// The first and last row keys of a fetched page (ADR-035). Kept after the page is evicted (they
+/// are small), so scrolling back seeks from them instead of using OFFSET.
+struct PageBounds {
+    first: KeyValues,
+    last: KeyValues,
+    /// The page's row numbers come from a far-jump OFFSET read (directly or by key from one): rows
+    /// added or removed between it and the top since then shift them (ADR-035 §6).
+    approximate: bool,
+}
+
+/// A page request and the keyset order it pages by (`None`: the relation has no row identity, or
+/// the sort cannot be keyed, so pages use OFFSET).
+struct Planned {
+    req: PageRequest,
+    keys: Option<Vec<KeyColumn>>,
+}
+
 /// A request waiting for its first page: the old results stay on screen until it succeeds.
 struct Staged {
     generation: u64,
     filter: Option<String>,
+    value_filters: Vec<ValueFilter>,
     order: Vec<(String, Dir)>,
 }
 
@@ -51,6 +113,8 @@ pub struct StatusInfo {
     pub elapsed: Option<Duration>,
     pub busy: bool,
     pub exact: Option<i64>,
+    /// The rows on screen were reached by a far jump, so their row numbers are approximate.
+    pub approximate_position: bool,
 }
 
 pub struct PagedTableDelegate {
@@ -58,13 +122,21 @@ pub struct PagedTableDelegate {
     pub meta: Vec<TableColumn>,
     shown: Vec<usize>,
     classes: Vec<TypeClass>,
+    /// Display formats of the shown columns (from `layout`).
+    formats: Vec<Option<ColumnFormat>>,
+    /// Column order, hidden and frozen columns and formats (Phase 12i, ADR-043).
+    pub layout: ColumnLayout,
+    pub find: Option<Find>,
     session: SessionHandle,
     runtime: Arc<DriverRuntime>,
     pub filter: Option<String>,
+    /// Filter-by-value conditions, ANDed with `filter` (ADR-037).
+    pub value_filters: Vec<ValueFilter>,
     pub order: Vec<(String, Dir)>,
     pub show_hidden: bool,
     pub page_size: usize,
     pages: BTreeMap<usize, Page>,
+    bounds: BTreeMap<usize, PageBounds>,
     loading: HashMap<usize, Task<()>>,
     generation: u64,
     staged: Option<Staged>,
@@ -80,6 +152,9 @@ pub struct PagedTableDelegate {
     widths: BTreeMap<String, f32>,
     /// Page requests issued (for tests and the status line).
     pub requests_issued: usize,
+    /// Pages fetched by OFFSET after the first (for tests: keyset paging should make these rare).
+    #[cfg(test)]
+    offset_fetches: usize,
     /// Pending edits (design §10).
     pub edit: EditBuffer,
 }
@@ -92,19 +167,25 @@ impl PagedTableDelegate {
         session: SessionHandle,
         runtime: Arc<DriverRuntime>,
         widths: BTreeMap<String, f32>,
+        layout: ColumnLayout,
     ) -> Self {
         let mut this = Self {
             table,
             meta,
             shown: Vec::new(),
             classes: Vec::new(),
+            formats: Vec::new(),
+            layout,
+            find: None,
             session,
             runtime,
             filter: None,
+            value_filters: Vec::new(),
             order: Vec::new(),
             show_hidden: false,
             page_size: DEFAULT_PAGE_SIZE,
             pages: BTreeMap::new(),
+            bounds: BTreeMap::new(),
             loading: HashMap::new(),
             generation: 0,
             staged: None,
@@ -118,25 +199,195 @@ impl PagedTableDelegate {
             focus: None,
             widths,
             requests_issued: 0,
+            #[cfg(test)]
+            offset_fetches: 0,
             edit: EditBuffer::default(),
         };
         this.recompute_shown();
         this
     }
 
-    fn recompute_shown(&mut self) {
-        self.shown = self
-            .meta
+    /// Columns the layout arranges (system-hidden ones only when shown), as positions in `meta`.
+    fn layout_candidates(&self) -> Vec<usize> {
+        self.meta
             .iter()
             .enumerate()
             .filter(|(_, c)| self.show_hidden || !c.hidden)
             .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn recompute_shown(&mut self) {
+        let candidates = self.layout_candidates();
+        let names: Vec<&str> = candidates
+            .iter()
+            .map(|i| self.meta[*i].name.as_str())
+            .collect();
+        self.shown = self
+            .layout
+            .arrange(&names)
+            .into_iter()
+            .map(|i| candidates[i])
             .collect();
         self.classes = self
             .shown
             .iter()
             .map(|i| classify(&self.meta[*i].type_name))
             .collect();
+        self.recompute_formats();
+    }
+
+    fn recompute_formats(&mut self) {
+        self.formats = self
+            .shown
+            .iter()
+            .map(|i| self.layout.format(&self.meta[*i].name).cloned())
+            .collect();
+    }
+
+    /// Change the layout. A different column set reloads the rows (`true`: the caller refreshes
+    /// the table); a new order or format re-arranges the loaded rows in place.
+    pub fn set_layout(&mut self, layout: ColumnLayout, cx: &mut Context<TableState<Self>>) {
+        let old = self.headers();
+        self.layout = layout;
+        self.recompute_shown();
+        let new = self.headers();
+        let mut same_set = old.clone();
+        same_set.sort();
+        let mut new_set = new.clone();
+        new_set.sort();
+        if old != new {
+            self.anchor = None;
+            self.focus = None;
+        }
+        self.rearrange_pages(&old);
+        if same_set != new_set {
+            self.refresh(cx);
+        }
+        self.refresh_find();
+        cx.notify();
+    }
+
+    /// The header tooltip: name and type, key and NOT NULL, and the column's comment.
+    fn header_tooltip(&self, col: usize) -> SharedString {
+        let Some(m) = self.column_meta(col) else {
+            return SharedString::default();
+        };
+        let mut lines = vec![format!("{} {}", m.name, m.type_name)];
+        let mut flags = Vec::new();
+        if m.pk_position.is_some() {
+            flags.push(t!("grid-header-primary-key"));
+        }
+        if m.not_null {
+            flags.push("NOT NULL".to_owned());
+        }
+        if !flags.is_empty() {
+            lines.push(flags.join(", "));
+        }
+        if let Some(c) = self.col_def(col).and_then(|d| d.comment.as_deref()) {
+            lines.push(c.to_owned());
+        }
+        lines.join("\n").into()
+    }
+
+    /// Put every loaded page's columns in the current order (they were in `old` order) and rebuild
+    /// the display cells (formats may have changed). A page without a newly shown column is
+    /// dropped until the reload brings it back: its rows must never be read with the wrong
+    /// columns (row keys are read by position).
+    fn rearrange_pages(&mut self, old: &[String]) {
+        let new = self.headers();
+        // A hidden identity column now rides along after the shown ones, as `make_request` asks.
+        let identity = self.extra_identity_columns();
+        let pages = std::mem::take(&mut self.pages);
+        for (n, page) in pages {
+            let from: Vec<String> = page.raw.columns.iter().map(|c| c.name.clone()).collect();
+            let mut to = new.clone();
+            for c in identity
+                .iter()
+                .chain(from.iter().filter(|n| !old.contains(n)))
+            {
+                if !to.contains(c) {
+                    to.push(c.clone());
+                }
+            }
+            let Some(raw) = reorder(&page.raw, &from, &to) else {
+                continue;
+            };
+            let cells = raw
+                .rows
+                .iter()
+                .map(|r| build_cells(r, &self.classes, &self.formats))
+                .collect();
+            self.pages.insert(
+                n,
+                Page {
+                    cells,
+                    raw: Arc::new(raw),
+                },
+            );
+        }
+    }
+
+    /// Every column the layout arranges, in display order, with whether the user hid it.
+    pub fn layout_columns(&self) -> Vec<(String, bool)> {
+        let names: Vec<String> = self
+            .layout_candidates()
+            .into_iter()
+            .map(|i| self.meta[i].name.clone())
+            .collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        self.layout
+            .ordered(&refs)
+            .into_iter()
+            .map(|i| (names[i].clone(), self.layout.hidden.contains(&names[i])))
+            .collect()
+    }
+
+    /// The display format of shown column `col`.
+    pub fn column_format(&self, col: usize) -> Option<&ColumnFormat> {
+        self.formats.get(col).and_then(Option::as_ref)
+    }
+
+    // ---- find ---------------------------------------------------------------------------------
+
+    /// Search the loaded rows for `term` (empty: stop searching).
+    pub fn set_find(&mut self, term: &str) {
+        self.find = Needle::new(term).map(|needle| Find {
+            needle,
+            matches: Vec::new(),
+        });
+        self.refresh_find();
+    }
+
+    /// Recompute the matches (rows arrived, values were edited, columns moved).
+    pub fn refresh_find(&mut self) {
+        let Some(needle) = self.find.as_ref().map(|f| f.needle.clone()) else {
+            return;
+        };
+        let n = self.n_new();
+        let mut rows: Vec<usize> = (0..n).collect();
+        for (p, page) in &self.pages {
+            rows.extend((0..page.cells.len()).map(|i| n + p * self.page_size + i));
+        }
+        let mut matches = Vec::new();
+        for r in rows {
+            for c in 0..self.shown.len() {
+                if let Some(v) = self.raw_value(r, c)
+                    && needle.matches(v.as_deref())
+                {
+                    matches.push((r, c));
+                }
+            }
+        }
+        if let Some(f) = self.find.as_mut() {
+            f.matches = matches;
+        }
+    }
+
+    fn is_match(&self, row: usize, col: usize) -> bool {
+        self.find
+            .as_ref()
+            .is_some_and(|f| f.matches.binary_search(&(row, col)).is_ok())
     }
 
     /// True once the server has said there are no rows (and no new row is being typed).
@@ -168,6 +419,32 @@ impl PagedTableDelegate {
         self.shown.get(col).map(|i| &self.meta[*i])
     }
 
+    /// Display rows on screen; the pinned new rows count when the top is in view.
+    pub fn rows_on_screen(&self) -> Range<usize> {
+        let n = self.n_new();
+        let start = if self.visible.start == 0 {
+            0
+        } else {
+            self.visible.start + n
+        };
+        start..self.visible.end + n
+    }
+
+    /// The parser for shown column `col`'s values (Phase 12b).
+    pub fn column_category(&self, col: usize) -> saveslot_core::value::TypeCategory {
+        use saveslot_core::value::{Scalar, TypeCategory};
+        self.column_meta(col)
+            .map_or(TypeCategory::Scalar(Scalar::Other), |m| {
+                let meta = saveslot_core::ColumnMeta {
+                    name: m.name.clone(),
+                    type_oid: m.type_oid,
+                    type_name: Some(m.type_name.clone()),
+                    origin: None,
+                };
+                TypeCategory::of_column(dialect_for(self.engine()), &meta)
+            })
+    }
+
     pub fn column_class(&self, col: usize) -> TypeClass {
         self.classes.get(col).copied().unwrap_or(TypeClass::Other)
     }
@@ -179,10 +456,6 @@ impl PagedTableDelegate {
             .collect()
     }
 
-    pub fn classes(&self) -> &[TypeClass] {
-        &self.classes
-    }
-
     pub fn is_loading(&self) -> bool {
         !self.loading.is_empty() || self.staged.is_some()
     }
@@ -192,41 +465,101 @@ impl PagedTableDelegate {
     fn make_request(
         &self,
         filter: &Option<String>,
+        value_filters: &[ValueFilter],
         order: &[(String, Dir)],
         page: usize,
-    ) -> PageRequest {
-        PageRequest {
+    ) -> Planned {
+        let keys = key_order(dialect_for(self.session.info().engine), order, &self.meta);
+        // Hidden identity columns (CockroachDB `rowid`) ride along so rows can be keyed for editing;
+        // key columns that are not shown ride along after them so page boundaries can be read.
+        let mut columns = self.headers();
+        columns.extend(self.extra_identity_columns());
+        for k in keys.iter().flatten() {
+            if !columns.contains(&k.name) {
+                columns.push(k.name.clone());
+            }
+        }
+        let req = PageRequest {
             table: self.table.clone(),
-            // Hidden identity columns (CockroachDB `rowid`) ride along so rows can be keyed for editing.
-            columns: {
-                let mut c = self.headers();
-                c.extend(self.extra_identity_columns());
-                c
-            },
-            order: order.to_vec(),
+            columns,
+            // With a key, OFFSET pages use the same total order as keyset pages, so the two agree.
+            order: keys.as_deref().map_or_else(|| order.to_vec(), key_sort),
             default_order: primary_key(&self.meta)
                 .iter()
                 .map(|c| c.name.clone())
                 .collect(),
             filter: filter.clone(),
+            value_filters: value_filters.to_vec(),
             limit: self.page_size as u32,
             offset: (page * self.page_size) as u64,
+        };
+        Planned { req, keys }
+    }
+
+    /// How to fetch `page` (ADR-035): after the previous page's last key, before the next page's
+    /// first key, the reversed query for a last page whose size is known, or OFFSET (page 0 and far
+    /// jumps) when no neighbouring boundary is known.
+    fn seek_for(&self, page: usize) -> Option<Seek> {
+        if page == 0 {
+            return None;
         }
+        if let Some(b) = self.bounds.get(&(page - 1)) {
+            return Some(Seek::After(b.last.clone()));
+        }
+        if let Some(b) = self.bounds.get(&(page + 1)) {
+            return Some(Seek::Before(b.first.clone()));
+        }
+        let end = self.end_row?;
+        (end > page * self.page_size && (end - 1) / self.page_size == page).then_some(Seek::End)
+    }
+
+    fn approximate(&self, page: usize) -> bool {
+        self.bounds.get(&page).is_some_and(|b| b.approximate)
     }
 
     fn spawn_fetch(
         &mut self,
         page: usize,
-        req: PageRequest,
+        planned: Planned,
+        seek: Option<Seek>,
         generation: u64,
         cx: &mut Context<TableState<Self>>,
     ) -> Task<()> {
         self.requests_issued += 1;
+        #[cfg(test)]
+        if seek.is_none() && page > 0 {
+            self.offset_fetches += 1;
+        }
         let (session, meta) = (self.session.clone(), self.meta.clone());
+        let Planned { mut req, keys } = planned;
+        // Page 0 and the end are anchored; a seek inherits its neighbour's anchoring; any other
+        // OFFSET read is a far-jump landing.
+        let approximate = match &seek {
+            None => page > 0,
+            Some(Seek::End) => false,
+            Some(Seek::After(_)) => self.approximate(page - 1),
+            Some(Seek::Before(_)) => self.approximate(page + 1),
+        };
+        if seek == Some(Seek::End)
+            && let Some(end) = self.end_row
+        {
+            // The last page holds what is left after the full pages before it.
+            req.limit = (end - page * self.page_size) as u32;
+        }
         cx.spawn(async move |this, cx| {
-            let res = session.fetch_page(&req, &meta).await;
+            let res = match (&keys, &seek) {
+                (Some(k), Some(s)) => session.fetch_keyset_page(&req, k, s, &meta).await,
+                _ => session.fetch_page(&req, &meta).await,
+            };
+            let fetched = Fetched {
+                page,
+                columns: req.columns,
+                keys,
+                reversed: seek.as_ref().is_some_and(Seek::is_reversed),
+                approximate,
+            };
             this.update(cx, |t, cx| {
-                t.delegate_mut().on_page(generation, page, res, cx)
+                t.delegate_mut().on_page(generation, fetched, res, cx)
             })
             .ok();
         })
@@ -239,8 +572,28 @@ impl PagedTableDelegate {
         {
             return;
         }
-        let req = self.make_request(&self.filter.clone(), &self.order.clone(), page);
-        let task = self.spawn_fetch(page, req, self.generation, cx);
+        let planned = self.make_request(
+            &self.filter.clone(),
+            &self.value_filters.clone(),
+            &self.order.clone(),
+            page,
+        );
+        let seek = planned.keys.as_ref().and_then(|_| self.seek_for(page));
+        // Without a boundary, only a page on screen lands by OFFSET. A prefetch page, or one whose
+        // neighbour is still in flight, waits for that neighbour's boundary (`on_page` calls
+        // `ensure_pages` again), so a far jump costs one OFFSET read.
+        let on_screen = page * self.page_size < self.visible.end.max(1)
+            && (page + 1) * self.page_size > self.visible.start;
+        if planned.keys.is_some()
+            && seek.is_none()
+            && page > 0
+            && (!on_screen
+                || self.loading.contains_key(&(page - 1))
+                || self.loading.contains_key(&(page + 1)))
+        {
+            return;
+        }
+        let task = self.spawn_fetch(page, planned, seek, self.generation, cx);
         self.loading.insert(page, task);
         cx.notify();
     }
@@ -273,10 +626,11 @@ impl PagedTableDelegate {
     fn on_page(
         &mut self,
         generation: u64,
-        page: usize,
+        fetched: Fetched,
         res: Result<(Arc<ResultSet>, Duration), CoreError>,
         cx: &mut Context<TableState<Self>>,
     ) {
+        let page = fetched.page;
         // A response for a request that was superseded (sort/filter change, cancel) is ignored.
         let staged_match = self
             .staged
@@ -294,8 +648,10 @@ impl PagedTableDelegate {
                         .expect("staged is Some: `staged_match` was computed from it above");
                     self.generation = st.generation;
                     self.filter = st.filter;
+                    self.value_filters = st.value_filters;
                     self.order = st.order;
                     self.pages.clear();
+                    self.bounds.clear();
                     self.loading.clear();
                     self.end_row = None;
                     self.exact_count = None;
@@ -307,15 +663,48 @@ impl PagedTableDelegate {
                     self.loading.remove(&page);
                 }
                 let len = rs.rows.len();
-                if len < self.page_size {
+                // A short page read forwards is the end; a backward read is sized to fit, or short
+                // because rows went away, and says nothing about the end.
+                if len < self.page_size && !fetched.reversed {
                     self.end_row = Some(page * self.page_size + len);
                 }
+                if let Some(keys) = &fetched.keys {
+                    let key = |row: Option<&Vec<saveslot_core::Cell>>| {
+                        row.and_then(|r| key_values(keys, &fetched.columns, r))
+                    };
+                    if let (Some(first), Some(last)) = (key(rs.rows.first()), key(rs.rows.last())) {
+                        self.bounds.insert(
+                            page,
+                            PageBounds {
+                                first,
+                                last,
+                                approximate: fetched.approximate,
+                            },
+                        );
+                    }
+                }
+                // Columns moved while this page was on its way: put it in the current order.
+                let shown = self.headers();
+                let rs = if fetched.columns.starts_with(&shown) {
+                    rs
+                } else {
+                    let extra = fetched.columns.iter().filter(|n| !shown.contains(n));
+                    let to: Vec<String> = shown.iter().cloned().chain(extra.cloned()).collect();
+                    match reorder(&rs, &fetched.columns, &to) {
+                        Some(r) => Arc::new(r),
+                        None => {
+                            cx.notify();
+                            return;
+                        }
+                    }
+                };
                 let cells = rs
                     .rows
                     .iter()
-                    .map(|r| build_cells(r, &self.classes))
+                    .map(|r| build_cells(r, &self.classes, &self.formats))
                     .collect();
                 self.pages.insert(page, Page { cells, raw: rs });
+                self.refresh_find();
                 self.last_elapsed = Some(elapsed);
                 crate::perf::record("page_fetch", elapsed);
                 self.error = None;
@@ -342,18 +731,39 @@ impl PagedTableDelegate {
         order: Vec<(String, Dir)>,
         cx: &mut Context<TableState<Self>>,
     ) {
+        self.reload_with(filter, self.value_filters.clone(), order, cx);
+    }
+
+    /// Replace the filter-by-value conditions; like a filter change, the old rows and conditions
+    /// stay until the new first page arrives.
+    pub fn set_value_filters(
+        &mut self,
+        value_filters: Vec<ValueFilter>,
+        cx: &mut Context<TableState<Self>>,
+    ) {
+        self.reload_with(self.filter.clone(), value_filters, self.order.clone(), cx);
+    }
+
+    fn reload_with(
+        &mut self,
+        filter: Option<String>,
+        value_filters: Vec<ValueFilter>,
+        order: Vec<(String, Dir)>,
+        cx: &mut Context<TableState<Self>>,
+    ) {
         self.generation += 1;
         let generation = self.generation;
         // Everything in flight belongs to the old request: drop it.
         self.loading.clear();
         self.error = None;
-        let req = self.make_request(&filter, &order, 0);
+        let planned = self.make_request(&filter, &value_filters, &order, 0);
         self.staged = Some(Staged {
             generation,
             filter,
+            value_filters,
             order,
         });
-        let task = self.spawn_fetch(0, req, generation, cx);
+        let task = self.spawn_fetch(0, planned, None, generation, cx);
         self.loading.insert(0, task);
         cx.notify();
     }
@@ -384,10 +794,12 @@ impl PagedTableDelegate {
         if self.show_hidden == show {
             return;
         }
+        let old = self.headers();
         self.show_hidden = show;
         self.recompute_shown();
         self.anchor = None;
         self.focus = None;
+        self.rearrange_pages(&old);
         // Column set changed: reload with the new column list.
         self.refresh(cx);
     }
@@ -428,6 +840,11 @@ impl PagedTableDelegate {
         }
     }
 
+    /// The session's engine, for the statements built from this grid (export, count).
+    pub fn engine(&self) -> saveslot_core::EngineKind {
+        self.session.info().engine
+    }
+
     pub fn status(&self) -> StatusInfo {
         let end = self.end_row;
         let rows_label = match (self.exact_count, end, self.estimate) {
@@ -447,6 +864,8 @@ impl PagedTableDelegate {
             elapsed: self.last_elapsed,
             busy: self.is_loading(),
             exact: self.exact_count,
+            approximate_position: !self.visible.is_empty()
+                && self.approximate(self.visible.start / self.page_size),
         }
     }
 
@@ -488,6 +907,45 @@ impl PagedTableDelegate {
     }
 
     /// Text of a display cell (pending edits applied); `None` when its page is not loaded.
+    /// A filter-by-value condition from the selection (ADR-037): the focused cell's column and
+    /// value, or for `In` the distinct values of that column in the selected rows. A NULL cell turns
+    /// `=`/`<>` into `IS NULL`/`IS NOT NULL`; `None` when the operator cannot apply (an ordering or
+    /// prefix test against NULL, a row that is not loaded).
+    pub fn value_filter_from_selection(&self, op: ValueOp) -> Option<ValueFilter> {
+        let (row, col) = self.focus.or(self.anchor)?;
+        let meta = self.column_meta(col)?;
+        let (op, values) = match op {
+            ValueOp::IsNull | ValueOp::IsNotNull => (op, vec![]),
+            ValueOp::In => {
+                let range = self.range()?;
+                let mut values: Vec<String> = Vec::new();
+                for r in range.rows.0..=range.rows.1 {
+                    if let Some(v) = self.raw_value(r, col)?
+                        && !values.contains(&v)
+                    {
+                        values.push(v);
+                    }
+                }
+                if values.is_empty() {
+                    return None;
+                }
+                (op, values)
+            }
+            _ => match (op, self.raw_value(row, col)?) {
+                (_, Some(v)) => (op, vec![v]),
+                (ValueOp::Eq, None) => (ValueOp::IsNull, vec![]),
+                (ValueOp::NotEq, None) => (ValueOp::IsNotNull, vec![]),
+                _ => return None,
+            },
+        };
+        Some(ValueFilter {
+            column: meta.name.clone(),
+            type_name: meta.type_name.clone(),
+            op,
+            values,
+        })
+    }
+
     pub fn raw_value(&self, row: usize, col: usize) -> Option<CopyValue> {
         self.effective_value(row, col)
     }
@@ -601,10 +1059,36 @@ impl TableDelegate for PagedTableDelegate {
             .sort(sort)
             .movable(true)
             .resizable(true);
+        // At least one column keeps scrolling.
+        if ix < self.layout.frozen.min(self.shown.len().saturating_sub(1)) {
+            c = c.fixed_left();
+        }
         if self.column_class(ix).right_aligned() {
             c = c.text_right();
         }
         c
+    }
+
+    fn move_column(
+        &mut self,
+        col_ix: usize,
+        to_ix: usize,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) {
+        let old = self.headers();
+        let names: Vec<String> = self
+            .layout_candidates()
+            .into_iter()
+            .map(|i| self.meta[i].name.clone())
+            .collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        self.layout.move_column(&names, col_ix, to_ix);
+        self.recompute_shown();
+        self.anchor = None;
+        self.focus = None;
+        self.rearrange_pages(&old);
+        self.refresh_find();
     }
 
     fn perform_sort(
@@ -678,15 +1162,24 @@ impl TableDelegate for PagedTableDelegate {
     ) -> impl IntoElement {
         let m = &self.meta[self.shown[col_ix]];
         let muted = cx.theme().muted_foreground;
-        let mut h = h_flex().gap_1().w_full().overflow_hidden();
+        let mut h = h_flex()
+            .id(SharedString::from(format!("th-{}", m.name)))
+            .gap_1()
+            .w_full()
+            .overflow_hidden();
         if m.pk_position.is_some() {
             h = h.child(Icon::new(IconName::KeyRound).size_3().text_color(muted));
         }
-        h.child(Label::new(m.name.clone())).child(
-            Label::new(m.type_name.clone())
-                .text_color(muted)
-                .text_size(px(10.)),
-        )
+        let tip = self.header_tooltip(col_ix);
+        h.child(Label::new(m.name.clone()))
+            .child(
+                Label::new(m.type_name.clone())
+                    .text_color(muted)
+                    .text_size(px(10.)),
+            )
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
     }
 
     fn render_td(
@@ -708,15 +1201,31 @@ impl TableDelegate for PagedTableDelegate {
             (None, Some(v)) => render_cell(&v.cell, &v.state, in_range, cx),
             (None, None) => render_placeholder(row_ix, cx),
         };
-        // Shift+click extends the range; a plain click starts a new one.
-        gpui_kit::div().size_full().child(inner).on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |t, ev: &gpui_kit::MouseDownEvent, _, cx| {
-                t.delegate_mut()
-                    .select_cell(row_ix, col_ix, ev.modifiers.shift);
-                cx.notify();
-            }),
-        )
+        let mut outer = gpui_kit::div().size_full();
+        if self.is_match(row_ix, col_ix) {
+            outer = outer.border_1().border_color(cx.theme().warning);
+        }
+        // Shift+click and drag extend the range; a plain click starts a new one.
+        outer
+            .child(inner)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |t, ev: &gpui_kit::MouseDownEvent, _, cx| {
+                    t.delegate_mut()
+                        .select_cell(row_ix, col_ix, ev.modifiers.shift);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(move |t, ev: &gpui_kit::MouseMoveEvent, _, cx| {
+                let d = t.delegate();
+                if ev.pressed_button == Some(MouseButton::Left)
+                    && d.anchor.is_some()
+                    && d.focus != Some((row_ix, col_ix))
+                {
+                    t.delegate_mut().select_cell(row_ix, col_ix, true);
+                    cx.notify();
+                }
+            }))
     }
 
     fn visible_rows_changed(
@@ -759,17 +1268,66 @@ impl TableDelegate for PagedTableDelegate {
             .menu("Copy as CSV", Box::new(CopyAsCsv))
             .menu("Copy as JSON", Box::new(CopyAsJson))
             .menu("Copy as SQL IN (…)", Box::new(CopyAsSqlIn))
-            .menu("Inspect cell", Box::new(InspectCell));
+            .menu("Copy as Markdown", Box::new(CopyAsMarkdown))
+            .menu("Copy as SQL INSERT", Box::new(CopyAsSqlInsert))
+            .menu("Copy as SQL UPDATE", Box::new(CopyAsSqlUpdate))
+            .menu("Copy as SQL WHERE", Box::new(CopyAsSqlWhere))
+            .menu("Inspect cell", Box::new(InspectCell))
+            .separator()
+            .menu("Filter: equal to this value", Box::new(FilterEqual))
+            .menu("Filter: not equal to this value", Box::new(FilterNotEqual))
+            .menu("Filter: less than this value", Box::new(FilterLess))
+            .menu("Filter: greater than this value", Box::new(FilterGreater))
+            .menu("Filter: starts with this value", Box::new(FilterStartsWith))
+            .menu("Filter: is NULL", Box::new(FilterIsNull))
+            .menu("Filter: is not NULL", Box::new(FilterIsNotNull))
+            .menu(
+                "Filter: any of the selected values",
+                Box::new(FilterInSelection),
+            )
+            .menu("Quick filter on this column…", Box::new(QuickFilterColumn));
+        if let Some(d) = self.description() {
+            let focused = self
+                .focus
+                .or(self.anchor)
+                .and_then(|(_, c)| self.column_name(c));
+            if focused.is_some_and(|c| d.is_fk_column(c)) {
+                m = m.menu("Go to referenced row", Box::new(GoToReferencedRow));
+            }
+            if !d.referenced_by.is_empty() {
+                m = m.menu("Show referencing rows…", Box::new(ShowReferencingRows));
+            }
+        }
+        if !self.value_filters.is_empty() {
+            m = m.menu("Clear value filters", Box::new(ClearValueFilters));
+        }
+        m = m.separator();
         if self.is_editable() {
             m = m
                 .menu("Edit cell", Box::new(EditCell))
+                .menu("Set value…", Box::new(SetSelectionValue))
                 .menu("Set NULL", Box::new(SetNull))
                 .menu("Set DEFAULT (new rows)", Box::new(SetDefault))
+                .menu("Fill down", Box::new(FillDown))
+                .menu("Paste", Box::new(PasteCells))
+                .menu("Paste as new rows", Box::new(PasteAsNewRows))
                 .menu("Revert cell", Box::new(RevertCell))
                 .menu("Revert row", Box::new(RevertRow))
                 .menu("Delete row", Box::new(DeleteRow))
-                .menu("Insert row", Box::new(InsertRow));
+                .menu("Insert row", Box::new(InsertRow))
+                .menu("Clone row", Box::new(CloneRow));
         }
+        m = m
+            .separator()
+            .menu("Format column…", Box::new(FormatColumn))
+            .menu("Hide column", Box::new(HideColumn))
+            .menu("Freeze columns up to here", Box::new(FreezeColumns));
+        if self.layout.frozen > 0 {
+            m = m.menu("Unfreeze columns", Box::new(UnfreezeColumns));
+        }
+        m = m
+            .menu("Columns…", Box::new(ChooseColumns))
+            .menu("Find…", Box::new(FindInGrid));
         if self.has_hidden_columns() {
             m = m.menu(
                 if self.show_hidden {

@@ -16,6 +16,8 @@ pub const CTX_DATA_FILTER: &str = "DataFilter";
 pub const CTX_SIDEBAR: &str = "Sidebar";
 pub const CTX_CONNECTION_MANAGER: &str = "ConnectionManager";
 pub const CTX_PALETTE: &str = "SearchPalette";
+pub const CTX_FIND_BAR: &str = "FindBar";
+pub const CTX_DIFF_VIEW: &str = "DiffView";
 
 /// Back / forward: Ctrl+Alt+arrows, Cmd+[ and Cmd+] on macOS.
 #[cfg(target_os = "macos")]
@@ -223,6 +225,12 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
     ),
     // Data grid
     b(
+        m!("b"),
+        "GoToReferencedRow",
+        Some(CTX_DATA_GRID),
+        "Go to the row a foreign-key cell references",
+    ),
+    b(
         m!("c"),
         "CopySelection",
         Some(CTX_DATA_GRID),
@@ -261,6 +269,12 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
     b("enter", "EditCell", Some(CTX_DATA_GRID), "Edit the cell"),
     b("f2", "EditCell", Some(CTX_DATA_GRID), "Edit the cell"),
     b(
+        "shift-enter",
+        "OpenCellEditor",
+        Some(CTX_DATA_GRID),
+        "Edit the cell in the value editor",
+    ),
+    b(
         m!("shift-n"),
         "SetNull",
         Some(CTX_DATA_GRID),
@@ -277,6 +291,61 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
         "InsertRow",
         Some(CTX_DATA_GRID),
         "Insert a row",
+    ),
+    b(
+        m!("d"),
+        "FillDown",
+        Some(CTX_DATA_GRID),
+        "Fill down: copy the top row of the selection into the rows below",
+    ),
+    b(
+        m!("v"),
+        "PasteCells",
+        Some(CTX_DATA_GRID),
+        "Paste into the selected cells",
+    ),
+    b(
+        m!("shift-v"),
+        "PasteAsNewRows",
+        Some(CTX_DATA_GRID),
+        "Paste as new rows",
+    ),
+    b(
+        m!("f"),
+        "FindInGrid",
+        Some(CTX_DATA_GRID),
+        "Find in the loaded rows",
+    ),
+    b("f3", "FindNext", Some(CTX_DATA_GRID), "Next match"),
+    b(
+        "shift-f3",
+        "FindPrevious",
+        Some(CTX_DATA_GRID),
+        "Previous match",
+    ),
+    b(
+        "escape",
+        "CloseFind",
+        Some(CTX_FIND_BAR),
+        "Close the find bar",
+    ),
+    b(
+        "f7",
+        "NextDifference",
+        Some(CTX_DIFF_VIEW),
+        "Next difference",
+    ),
+    b(
+        "shift-f7",
+        "PreviousDifference",
+        Some(CTX_DIFF_VIEW),
+        "Previous difference",
+    ),
+    b(
+        "shift-enter",
+        "FindPrevious",
+        Some(CTX_FIND_BAR),
+        "Previous match",
     ),
     b(
         m!("s"),
@@ -490,17 +559,39 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("BackToConnections", "button; Disconnect has the shortcut"),
     ("RollbackTransaction", "toolbar button in the query tab"),
     ("SetDefault", "cell context menu"),
+    ("CloneRow", "cell context menu"),
+    ("SetSelectionValue", "cell context menu"),
+    ("ToggleAutoSubmit", "toolbar toggle in the data tab"),
     ("RevertCell", "cell context menu"),
     ("RevertRow", "cell context menu"),
     ("DiscardChanges", "toolbar button"),
     ("CommitCellEdit", "Enter inside the cell editor"),
-    (
-        "OpenCellEditor",
-        "Shift+Enter or the expand button inside the cell editor",
-    ),
     ("CopyAsCsv", "grid context menu"),
+    ("CopyAsMarkdown", "grid context menu"),
+    ("CopyAsSqlInsert", "grid context menu"),
+    ("CopyAsSqlUpdate", "grid context menu"),
+    ("CopyAsSqlWhere", "grid context menu"),
+    (
+        "ChooseColumns",
+        "grid context menu and the data tab toolbar",
+    ),
+    ("FormatColumn", "grid context menu"),
+    ("FreezeColumns", "grid context menu"),
+    ("UnfreezeColumns", "grid context menu"),
+    ("HideColumn", "grid context menu"),
     ("CopyAsJson", "grid context menu"),
     ("CopyAsSqlIn", "grid context menu"),
+    ("FilterEqual", "grid context menu"),
+    ("FilterNotEqual", "grid context menu"),
+    ("FilterLess", "grid context menu"),
+    ("FilterGreater", "grid context menu"),
+    ("FilterStartsWith", "grid context menu"),
+    ("FilterIsNull", "grid context menu"),
+    ("FilterIsNotNull", "grid context menu"),
+    ("FilterInSelection", "grid context menu"),
+    ("ClearValueFilters", "grid context menu"),
+    ("QuickFilterColumn", "grid context menu"),
+    ("ShowReferencingRows", "grid context menu"),
     ("InspectCell", "grid context menu"),
     ("ToggleHiddenColumns", "status bar button"),
     ("CountExact", "status bar button"),
@@ -597,6 +688,7 @@ pub fn context_title(ctx: Option<&str>) -> &'static str {
         Some(CTX_CELL_EDIT) => "While editing a cell",
         Some(CTX_DATA_FILTER) => "Filter bar",
         Some(CTX_SQL_EDITOR) => "SQL editor",
+        Some(CTX_DIFF_VIEW) => "Comparison",
         Some(_) => "Other",
     }
 }
@@ -815,6 +907,12 @@ mod tests {
             m!("n"),
             // Copy connection string (connection list) and Copy with headers (data grid).
             m!("shift-c"),
+            // "Go to": declaration (SQL editor) and referenced row (data grid).
+            m!("b"),
+            // Filter the schema tree (workspace) and find in the grid (data grid, focused).
+            m!("f"),
+            // Open the value editor (data grid) and previous match (find bar, inside the grid).
+            "shift-enter",
             "tab",
             "up",
             "down",

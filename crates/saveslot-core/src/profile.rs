@@ -607,7 +607,9 @@ impl ConnectionProfile {
             match k.as_ref() {
                 "sslmode" => {
                     p.tls.mode = TlsMode::parse(&v)
-                        .ok_or_else(|| CoreError::Invalid(format!("unsupported sslmode `{v}`")))?
+                        .ok_or_else(|| CoreError::Invalid(format!(
+                        "unsupported sslmode `{v}`: use disable, allow, prefer, require, verify-ca or verify-full"
+                    )))?
                 }
                 "sslrootcert" => p.tls.ca_path = Some(PathBuf::from(v)),
                 "sslcert" => p.tls.client_cert = Some(PathBuf::from(v)),

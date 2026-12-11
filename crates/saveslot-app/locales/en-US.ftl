@@ -262,6 +262,64 @@ query-rows = { $count ->
 }
 query-millis = { $ms } ms
 query-truncated = More rows exist: raise the row limit in Run options and run again
+query-compare = Compare with another result…
+compare-title = Compare results
+compare-title-of = Compare { $result } with…
+compare-with = Compare with
+compare-match = Match rows
+compare-by-key = By key columns
+compare-by-position = By position
+compare-no-common-columns = The two results have no column names in common: compare by position.
+compare-run = Compare
+compare-need-two = Run another query first: there is no other result to compare with.
+compare-tab-title = { $left } ↔ { $right }
+diff-summary = { $changed } changed, { $added } added, { $removed } removed, { $same } the same
+diff-duplicate-keys = { $count ->
+    [one] 1 row repeats a key (matched in order)
+   *[other] { $count } rows repeat a key (matched in order)
+}
+diff-position = Difference { $at } of { $total }
+diff-no-differences = No differences
+diff-previous = Previous difference (Shift+F7)
+diff-next = Next difference (F7)
+result-edit-checking = Checking whether these rows can be edited…
+result-edit-read-only = Read-only result: { $reason }
+result-edit-editable = Editable: changes go to { $table } by its key ({ $key }). Double-click a cell to edit it.
+result-edit-pending = { $count ->
+    [one] 1 pending change
+   *[other] { $count } pending changes
+}
+result-edit-review = Review and apply…
+result-edit-discard = Discard
+result-edit-not-select = only the rows of a SELECT can be edited
+result-edit-join = the query joins tables, so a result row is not one table row
+result-edit-grouped = rows are grouped or made distinct (GROUP BY, HAVING or DISTINCT)
+result-edit-set-operation = the query combines results (UNION, INTERSECT or EXCEPT)
+result-edit-derived = the rows do not come straight from a table (a subquery, a WITH query, a function or VALUES)
+result-edit-no-table-columns = no column comes from a table
+result-edit-several-tables = the columns come from more than one table
+result-edit-unknown-table = the table the columns come from could not be found
+result-edit-no-identity = { $table } cannot be edited: { $reason }
+result-edit-missing-identity = the key columns ({ $columns }) are not all in the result; add them to the SELECT list
+result-edit-read-only-connection = this connection is read-only
+result-edit-check-failed = could not check the table ({ $error })
+result-edit-cannot-edit = Cannot edit this cell
+result-edit-nothing = Nothing to apply
+result-edit-tx-open-title = Finish the open transaction first
+result-edit-tx-open = Applying runs its own transaction. Commit or roll back the console's transaction, then apply.
+result-edit-running = Wait for the run to finish, then apply.
+result-edit-applied = Changes applied
+result-edit-applied-body = { $count ->
+    [one] 1 statement ran in one transaction.
+   *[other] { $count } statements ran in one transaction.
+}
+result-edit-rerun-failed = The changes were applied, but running the query again failed: { $error }
+result-edit-discard-title = Discard unapplied changes?
+result-edit-discard-description = { $count ->
+    [one] 1 change in a query result has not been applied. It is lost if you continue.
+   *[other] { $count } changes in query results have not been applied. They are lost if you continue.
+}
+result-edit-discard-ok = Discard and continue
 query-copy-csv = Copy as CSV
 query-copy-json = Copy as JSON
 query-export = Export…
@@ -287,6 +345,10 @@ data-discard = Discard
 data-review-apply = Review & apply
 data-apply-failed = Last apply failed: { $message }
 data-showing = showing { $range }
+data-value-filters = Filtered by value:
+data-remove-value-filter = Remove this condition
+data-showing-approx = showing about { $range }
+data-showing-approx-tip = You jumped here with the scrollbar, so row numbers are counted from where you landed. Rows added or removed above since then can shift them. Rows are never skipped or repeated.
 data-cancel-load = Cancel
 data-hide-hidden = Hide hidden columns
 data-show-hidden = Show hidden columns
@@ -308,3 +370,208 @@ query-problem-error = Error
 query-problem-warning = Warning
 query-problem-at = { $kind } · line { $line }, column { $column }
 query-hint-column = Value for column { $name }
+agg-count = Count
+agg-non-null = Non-null
+agg-distinct = Distinct
+agg-sum = Sum
+agg-avg = Avg
+agg-median = Median
+agg-min = Min
+agg-max = Max
+agg-computing = Computing aggregates over { $cells } cells…
+agg-unloaded = Row { $row } of the selection is not loaded yet; scroll to it for aggregates.
+view-grid = Grid
+view-transposed = Transposed
+view-record = Record
+view-text = Text
+view-tree = Tree
+view-row = Row { $n }
+view-record-prev = Previous row
+view-record-next = Next row
+view-record-position = Row { $row } ({ $index } of { $count })
+view-transposed-cut = Showing the first { $count } rows as columns.
+view-text-copy = Copy as text
+view-chart = Chart
+view-map = Map
+chart-title = Chart
+chart-type = Chart type
+chart-kind-line = Line
+chart-kind-area = Area
+chart-kind-bar = Bar
+chart-kind-scatter = Scatter
+chart-kind-pie = Pie
+chart-x = X axis
+chart-row-number = Row number
+chart-values = Values
+chart-split = Split into series by
+chart-no-split = No split
+chart-aggregation = Combine rows with the same x
+chart-agg-none = None (one point per row)
+chart-agg-sum = Sum
+chart-agg-avg = Average
+chart-agg-count = Count
+chart-agg-min = Min
+chart-agg-max = Max
+chart-sort = Order of categories
+chart-sort-result = As in the result
+chart-sort-x-asc = By x, ascending
+chart-sort-x-desc = By x, descending
+chart-sort-value-asc = By value, ascending
+chart-sort-value-desc = By value, descending
+chart-export-png = PNG
+chart-export-svg = SVG
+chart-exported = Chart saved.
+chart-export-failed = Could not save the chart: { $message }
+chart-building = Building the chart…
+chart-empty = Nothing to draw: no row has both an x and a value.
+chart-no-value = Choose a value column, or Count to count rows.
+chart-unknown-column = The column { $column } is not in this result. Choose another.
+chart-not-numeric = The column { $column } is not numeric. Choose Count, or a numeric column.
+chart-tooltip-value = Value: { $value }
+chart-tooltip-row = Row { $row }
+chart-points = { $count ->
+    [one] 1 point
+   *[other] { $count } points
+}
+chart-skipped = { $count ->
+    [one] 1 row left out (NULL or not a number)
+   *[other] { $count } rows left out (NULL or not a number)
+}
+chart-dropped-series = { $count ->
+    [one] 1 more series not shown
+   *[other] { $count } more series not shown
+}
+chart-truncated = The result is truncated: the chart shows the fetched rows only.
+chart-hint = Scroll to zoom, drag to pan, double-click to reset
+chart-reset-zoom = Reset zoom
+
+## Map of a query result (Phase 12m)
+geo-location = Location
+geo-latitude = Latitude
+geo-longitude = Longitude
+geo-lat-lon = Latitude and longitude columns
+geo-fit = Fit to data
+geo-building = Building the map…
+geo-no-location = Nothing to map: the result has no geometry column. Pick latitude and longitude columns.
+geo-empty = No row has a location to draw.
+geo-features = { $count ->
+    [one] 1 feature
+   *[other] { $count } features
+}
+geo-skipped = { $count ->
+    [one] 1 row without a usable location
+   *[other] { $count } rows without a usable location
+}
+geo-empty-rows = { $count ->
+    [one] 1 empty geometry
+   *[other] { $count } empty geometries
+}
+geo-other-srid = { $count ->
+    [one] 1 row in another SRID left out
+   *[other] { $count } rows in another SRID left out
+}
+geo-planar-srid = SRID { $srid }: drawn as plain x/y, without map tiles
+geo-planar = No SRID: drawn as plain x/y, without map tiles
+geo-truncated = The result is truncated: the map shows the fetched rows only.
+geo-hint = Scroll to zoom, drag to pan, click to select, double-click to fit
+geo-tooltip-row = Row { $row }
+geo-unknown-column = The column { $column } is not in this result.
+geo-not-geometry = The column { $column } is not a geometry or geography column.
+geo-not-numeric = The column { $column } is not numeric.
+connections-form-choose-folder = Choose an existing folder
+
+## Value editor (Phase 12g)
+value-edit-title = Edit { $column }
+value-was-null = was NULL
+value-format = Format
+value-validate = Validate
+value-valid = Looks valid. The server checks it again when you apply.
+value-json-invalid = This is not valid JSON.
+value-xml-invalid = Not well-formed XML at line { $line }, column { $column }: { $message }
+value-wrap = Wrap lines
+value-lines = { $lines } lines · { $chars } characters
+value-load-file = Load from file…
+value-save-file = Save to file…
+value-loaded = Loaded { $size }. Save to put it in the pending changes.
+value-saved-file = Saved the value to the file.
+value-file-error = Could not use the file: { $message }
+value-add-element = Add element
+value-set-null = Set NULL
+value-cancel = Cancel
+value-save = Save
+
+## Bulk editing and auto-submit (Phase 12h)
+bulk-set-title = Set { $count ->
+    [one] 1 cell
+   *[other] { $count } cells
+} to
+bulk-set = Set
+paste-mapping-title = Paste as new rows
+paste-mapping-help = Choose the column each pasted column goes into. Columns you skip keep their default.
+paste-skip = Skip
+paste-header-cell = header: { $name }
+paste-first-row-header = The first row names the columns (it is not added)
+paste-add-rows = Add { $count ->
+    [one] 1 row
+   *[other] { $count } rows
+}
+auto-submit = Auto-submit
+auto-submit-tooltip = Apply each row change as soon as you finish it, one transaction per row
+auto-submit-title = Auto-submit
+auto-submit-read-only = Auto-submit is not available: { $reason }.
+auto-submit-prod-title = Turn on auto-submit for production?
+auto-submit-prod-body = This connection is tagged production. With auto-submit on, each row change is applied as soon as you finish it, without the review step.
+auto-submit-prod-ok = Turn on
+auto-submit-not-applied = Not applied. Edit the row again to retry, or review and apply.
+grid-header-primary-key = primary key
+
+## Columns, formats, Copy as and find (Phase 12i)
+columns-title = Columns
+columns-frozen = { $count ->
+    [0] No columns frozen
+    [one] First column frozen
+   *[other] First { $count } columns frozen
+}
+columns-reset = Reset layout
+columns-not-saved = The column layout could not be saved: { $reason }
+format-title = Format { $column }
+format-none-for-type = This column's type has no display formats. Formats apply to numbers, dates and times, binary values and booleans.
+format-grouping = Thousands separators
+format-decimals = Decimals
+format-decimals-as-is = As stored
+format-pattern = Pattern
+format-pattern-help = strftime fields, for example %d.%m.%Y %H:%M or %e %b %Y. Leave empty for the server's format.
+format-zone = Time zone
+format-zone-session = Session (as sent by the server)
+format-zone-local = This computer
+format-zone-utc = UTC
+format-binary = Show as
+format-binary-hex = Hex
+format-binary-base64 = Base64
+format-binary-text = Text (UTF-8)
+format-bool = Show as
+format-bool-text = true / false
+format-bool-check-box = Check box
+format-bad-decimals = Decimals must be a whole number from 0 to 20.
+format-bad-pattern = The pattern has a field chrono does not know (see the strftime fields).
+format-reset = Reset
+format-cancel = Cancel
+format-apply = Apply
+copy-title = Copy
+copy-loading = The table is still loading.
+copy-select-first = Select a cell first.
+copy-row-not-loaded = Row { $row } is not loaded yet; scroll to it first.
+copy-not-available = Not available: { $reason }.
+find-title = Find in the loaded rows
+find-placeholder = Find in loaded rows
+find-no-matches = No matches in the loaded rows
+find-count = { $count ->
+    [one] 1 match
+   *[other] { $count } matches
+} in the loaded rows
+find-position = { $current } of { $count }
+find-previous = Previous match (Shift+F3)
+find-next = Next match (F3)
+find-close = Close (Esc)
+find-server-side = Search server-side
+find-server-side-tooltip = Filter the whole table to rows where a shown column contains the text

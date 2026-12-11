@@ -34,6 +34,8 @@ pub struct ExportJob {
     /// One line describing what is exported ("Table public.orders, filter: status = 'open'").
     pub scope: String,
     pub sql: String,
+    /// Text values bound to `$1`, `$2`, … in `sql`.
+    pub params: Vec<String>,
     pub options: ExportOptions,
     pub path: PathBuf,
     /// CockroachDB only: read a slightly stale, contention-free snapshot.
@@ -352,7 +354,10 @@ async fn run_export(
     rows: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
 ) -> Outcome {
-    let mut stream = match session.stream(&job.sql, BATCH_ROWS, job.snapshot).await {
+    let mut stream = match session
+        .stream(&job.sql, job.params.clone(), BATCH_ROWS, job.snapshot)
+        .await
+    {
         Ok(s) => s,
         Err(e) => return Outcome::Failed(e.to_string()),
     };

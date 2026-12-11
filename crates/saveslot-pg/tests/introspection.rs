@@ -27,7 +27,12 @@ fn all_queries_execute(url: Option<String>) {
         .unwrap()
         .to_owned();
     for id in QueryId::ALL {
-        let by_name = !format!("{id:?}").starts_with("Model") || id == QueryId::ModelRelationStats;
+        // `EnumLabels` and `OriginTable` take an oid too; the schema's oid is no enum and no
+        // table, so they return no rows.
+        let by_name = (!format!("{id:?}").starts_with("Model")
+            || id == QueryId::ModelRelationStats)
+            && id != QueryId::EnumLabels
+            && id != QueryId::OriginTable;
         let params: Vec<String> = if by_name {
             ["public", "types_demo"]
                 .iter()
@@ -257,6 +262,7 @@ fn request(table: &str, cols: &[TableColumn], limit: u32, offset: u64) -> PageRe
         order: vec![],
         default_order: primary_key(cols).iter().map(|c| c.name.clone()).collect(),
         filter: None,
+        value_filters: vec![],
         limit,
         offset,
     }
@@ -286,7 +292,7 @@ fn paging_works(url: Option<String>) {
     let (f, _) = common::block_on(s.fetch_page(&r, &cols)).unwrap();
     assert!(f.rows.iter().all(|row| row[1].as_str().is_none()));
     assert_eq!(
-        common::block_on(s.count_exact(&rel("big"), &Some("email is null".into()))).unwrap(),
+        common::block_on(s.count_exact(&rel("big"), &Some("email is null".into()), &[])).unwrap(),
         100_000
     );
     // Invalid filter: a database error with a position, not a panic.

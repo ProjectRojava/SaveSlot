@@ -4,6 +4,72 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Internal
+- `cargo deny` accepts advisory RUSTSEC-2026-0543 (chrono is unmaintained, no fixed release) with a recorded reason: the pinned GPUI depends on chrono, so it cannot be removed yet. `serde` updated from the yanked 1.0.229 to 1.0.230.
+
+## [0.5.0] - 2026-12-11
+
+Phase 12 ("Grid Pro"): charts and maps of your results, new ways to view, filter and edit table data, and fast scrolling through very large tables.
+
+### Added
+
+**Look at your data in new ways**
+- **Charts:** click **Chart** under any query result to see it as a line, area, bar, scatter or pie chart. Pick what goes on each axis, split the data into several series, and add up, average or count rows that share a value. Hover to read values, scroll to zoom, drag to move around, and save the chart as a PNG or SVG image. See Charts (`docs/user/charts.md`).
+- **Maps:** results with locations (PostGIS or CockroachDB geometry, or latitude and longitude columns) can be shown on a map next to the grid. Click a point or shape to jump to its row, and the rows you select in the grid light up on the map. A background street map can be turned on in Settings. It's off by default, so nothing is sent over the network unless you choose to. See Maps (`docs/user/maps.md`).
+- **Other views of the same rows:** besides the usual grid, you can flip a table on its side, look at one row at a time like a form, get a plain-text table you can paste anywhere, or open JSON and other nested values as a tree. Use the buttons at the bottom of the grid. See Viewing table data (`docs/user/data-viewer.md`).
+- **Quick sums for a selection:** select some cells and a line under the grid shows their count, sum, average, median, smallest and largest value. The numbers match what the database itself would calculate, and a click copies one. See Viewing table data (`docs/user/data-viewer.md`).
+- **Compare two results:** put two query results side by side to see which rows were added, removed or changed, with changed cells highlighted. F7 jumps to the next difference. See SQL editor (`docs/user/sql-editor.md`).
+- **Arrange columns your way:** drag columns to reorder them, hide the ones you don't need, and pin the first few so they stay put when you scroll sideways. Hover a column name to see its type and description. SaveSlot remembers the layout for each table. See Viewing table data (`docs/user/data-viewer.md`).
+- **Choose how values look:** show numbers with thousands separators or a fixed number of decimals, dates in your own format or time zone, and true/false as check boxes. This only changes what you see; the stored data is untouched. See Viewing table data (`docs/user/data-viewer.md`).
+
+**Find what you're looking for**
+- **Smarter filter and sort bars:** the filter bar suggests column names as you type and warns you about typos before you run anything. A new sort bar next to it shows how the table is sorted and lets you type a sort order directly. See Viewing table data (`docs/user/data-viewer.md`).
+- **Filter with a right-click:** right-click a cell to show only rows with the same value (or a different, larger or smaller one), or use **Quick filter** to search a column. Filters appear as tags you can remove one by one. See Viewing table data (`docs/user/data-viewer.md`).
+- **Find in the grid:** Ctrl/Cmd+F searches the rows on screen and steps through the matches. One click turns the search into a filter on the whole table. See Viewing table data (`docs/user/data-viewer.md`).
+- **Follow links between tables:** when a cell points to a row in another table, Ctrl/Cmd+B takes you there, and **Back** returns you. You can also list every row that points at the current one, in a tab or in a panel under the grid. See Viewing table data (`docs/user/data-viewer.md`).
+
+**Edit faster**
+- **Editors for every kind of value:** Shift+Enter opens an editor that fits the cell: a formatter and checker for JSON and XML, a preview for images stored in the database, a calendar for dates, a list for arrays and fixed choices. See Editing data (`docs/user/editing-data.md`).
+- **Change many cells at once:** select a block of cells to set them all to one value, clear them, fill a value down, or delete many rows in one go. Paste straight from a spreadsheet, either over existing cells or as new rows. If any cell can't be changed, nothing is. See Editing data (`docs/user/editing-data.md`).
+- **Edit query results:** the rows of a simple query on one table (one that includes the table's key) can now be edited like the table itself, with the same review before saving. When a result can't be edited, SaveSlot tells you why. See Editing data (`docs/user/editing-data.md`).
+- **Auto-submit:** an optional switch that saves each row as soon as you finish editing it, skipping the review step. It starts off, asks first on production connections, and isn't available on read-only ones. See Editing data (`docs/user/editing-data.md`).
+- **More ways to copy:** copy selected rows as a Markdown table, as SQL `INSERT` or `UPDATE` statements, or as a `WHERE` condition, as well as CSV and JSON. See Viewing table data (`docs/user/data-viewer.md`).
+
+### Changed
+- **Scrolling far into big tables is fast:** jumping a million rows down now loads as quickly as the first page, in any sort order, and rows that change while you scroll are never skipped or shown twice. See Viewing table data (`docs/user/data-viewer.md`).
+- **Query results sort properly:** numbers, dates and other values now sort in their natural order, the same way the database sorts them, instead of alphabetically. See SQL editor (`docs/user/sql-editor.md`).
+- **Folders are easier to pick:** the *Folder* box in the connection form suggests your existing folders as you type. See Connections (`docs/user/connections.md`).
+- **Longer filter history:** each table remembers your last 20 filters instead of 10. Filters from earlier versions are kept.
+- **Copy as SQL `IN (…)`** writes true/false and special numbers correctly and lists each value only once.
+
+### Fixed
+- In a pinned query result, clicking a cell after running the query again could show or act on a different result's value.
+- Showing or hiding CockroachDB's hidden columns briefly displayed rows under the wrong column names.
+- Pasting a connection address with a mistake in it (for example a misspelt security setting) now explains the problem straight away, instead of silently leaving the form empty.
+
+### Internal
+- SaveSlot stays at 0.x (ADR-046): no 1.x version is planned. The release-hardening milestone is v0.10 and ships 0.10.0; "post-1.0" and "1.1" plans now say "after v0.10" or "a later milestone". The roadmap is now `docs/roadmap.md` and the Phase 18 plan `docs/phases/v0.10/phase-18-release.md`.
+- Dev builds compile dependencies (GPUI and its layout and text engines) optimised (`[profile.dev.package."*"] opt-level = 2`); SaveSlot's own crates stay unoptimised for fast incremental builds. Unoptimised, one grid redraw took about 38 ms, so the row hover highlight lagged the pointer; a release build takes about 5 ms. The first dev build after this change rebuilds every dependency.
+- Maps (Phase 12m, ADR-048): `saveslot-core::geo` (EWKB reading, 4326 → 3857 projection, view fitting, pan/zoom, culled and binned layout with hit testing, XYZ tile grid) with unit and property tests; `saveslot-app::geo` (`GeoView`, canvas painter, grid selection sync, tile fetcher); `[map]` settings; new dependencies `wkb` 0.9, `geo-types` 0.7 and `geo-traits` 0.3 (`saveslot-core`), `ureq` 3 (rustls) and `futures-channel` 0.3 (`saveslot-app`); a `postgis` service in `dev/docker-compose.yml` and the `SAVESLOT_TEST_POSTGIS_URL` test variable; UI tests on SQLite and PostGIS, driver tests on PostGIS and CockroachDB; user page `docs/user/maps.md`.
+- Charts (Phase 12l, ADR-047, amending ADR-036): `saveslot-core::chart` (series building and aggregation from typed values, downsampling, pan/zoom, axis ticks, pixel layout, SVG writer) with unit, snapshot and property tests; `saveslot-app::chart` (`ChartView`, canvas painter, PNG export); `resvg` 0.49 added as a direct dependency of `saveslot-app` (already built by GPUI); UI test on SQLite; user page `docs/user/charts.md`.
+- Result compare (Phase 12k, ADR-045): `saveslot-core::row_diff` (match by key or position, aligned rows, cell-level changes, navigation) with unit and property tests; `Cell` now implements `Hash`; the reusable `DiffView` component (`diff_view.rs`) that Phase 14's text diff builds on; `query_tab/compare.rs` with the compare dialog; key context `DiffView` with F7 / Shift+F7; UI test on SQLite.
+- Editable query results (Phase 12j, ADR-044): `ColumnMeta::origin` is now a `ColumnOrigin` filled by the drivers (prepared row descriptions on PostgreSQL/CockroachDB, rusqlite's `column_metadata` feature on SQLite); catalog query `OriginTable` and `SessionHandle::origin_table`; `saveslot-core::result_edit` and `saveslot_lang::query_shape` with table tests; conformance test `column_origins.rs` on all three engines; result-grid editing in `grid/result/editing.rs` and `query_tab/result_edit.rs`; UI tests on PostgreSQL, CockroachDB and SQLite.
+- Column layouts, display formats, Copy as and find (Phase 12i, ADR-043): `saveslot-core` modules `column_format`, `layout`, `extract` (the `Extractor` trait Phase 13 extends) and `find`, plus `filter::search_filter`, with unit, snapshot and property tests; `copy::format_sql_in_list` replaced by the `IN` extractor; `saveslot.db` migration 5 (`column_layouts`) and `ColumnLayouts` in `saveslot-store`; loaded pages re-arranged in place when columns move; `data_tab/columns.rs`; `saveslot-app` now enables chrono's `clock` feature for the local time zone; UI tests on SQLite.
+- Bulk editing and auto-submit (Phase 12h, ADR-042): `saveslot-core::bulk` (paste parsing, placement, column mapping, clone values, one-change sets) with unit and property tests; all-or-nothing range operations in the grid; `data_tab/bulk.rs` with the Set value and paste mapping dialogs; apply errors reported in one place. UI tests including the 1,000-row paste applied in one transaction on PostgreSQL and CockroachDB.
+- Value editors (Phase 12g, ADR-041): `saveslot-core::value_edit` with unit and property tests; catalog query `EnumLabels` and `SessionHandle::enum_labels` with conformance test `enum_labels.rs` on all three engines; `value_editor.rs` replaces the inspector's edit mode (the inspector is read-only again); UI tests for each editor, including a 5 MB jsonb round trip and a PNG in bytea.
+- `saveslot-core::folders::matching` (folder suggestions, unit-tested) and a UI test for the form's folder list.
+- Aggregates (Phase 12f, ADR-034 §4): `saveslot-core::aggregate` copies PostgreSQL's `numeric` division scale and CockroachDB's 20-digit rounding and number spelling, with unit and property tests; conformance test `aggregates.rs` compares the figures over 100,000 `numeric` cells with the server's on PostgreSQL, CockroachDB and SQLite. `value::canonical_text` is now part of `saveslot-core` (the `testing` feature that exposed it to tests is gone). Shared `grid::selection::Selection` for result grids; UI tests for both panels.
+- Grid views (Phase 12f): `saveslot-core::views` (transpose, aligned text table, value trees with a JSON reader that keeps number text and key order, PostgreSQL record literals), with unit and property tests (every document `serde_json` writes parses; arbitrary text never panics); `grid::views::AltView` with UI tests on results and tables.
+- Foreign-key navigation (Phase 12e, ADR-040): `saveslot-core::fk_nav` (`fk_links`, the single lookup for Phase 14's virtual keys; `row_filters`), navigation as value filters, detail views on their own data session. Conformance test `fk_navigation.rs` on PostgreSQL, CockroachDB and SQLite; UI tests for go-to, back, referencing rows and the detail split. Test helper `run_sql` takes any string.
+- Phase 12 ("Grid Pro") is split into subphases 12a–12m (`docs/phases/v0.5/`).
+- Spikes S15 (charts) and S16 (maps and geometry parsing) are recorded in `docs/decisions/spikes.md`, with their harnesses in `spikes/chart` and `spikes/geo`. New decisions: ADR-034 (exact decimal values), ADR-035 (keyset paging) and ADR-036 (charts and maps).
+- Typed values behind the grid's text cells (`saveslot-core::value`): parsers for every PostgreSQL, CockroachDB and SQLite type the grid shows. Not used by the interface yet. A conformance test round-trips 10,000 random server values per type, and a measurement test checks parse speed. New dependencies: `chrono` and `rust_decimal` in `saveslot-core`.
+- `CLAUDE.md`: every change now adds a changelog line.
+- Keyset paging (Phase 12c, ADR-035): `saveslot-core::keyset` query builder, `Dialect::nulls_first_when_ascending`, `SessionHandle::fetch_keyset_page`, page boundaries in the paged grid. Conformance tests walk tables by key on all three engines (including under concurrent inserts) and check the plans use an index; an ignored benchmark measures deep pages.
+- Filter history moves to `saveslot.db` (migration 4, `saveslot-store::FilterHistory`); the UI state file's `recent_filters` is read once to import and no longer written. Filter and `ORDER BY` bars: `saveslot-lang::FilterContext` analyses the bar's text as a `WHERE` or `ORDER BY` clause of the table; ADR-039: no local/server toggle; tables sort and filter on the server, query results on the fetched rows. Quick filters: `ValueOp::{AtLeast, AtMost, Contains}` and the shared bar `grid/quick_filter.rs`; conformance `value_filter.rs` covers the new operators on all three engines. A visible-window typed-value cache was measured and not built: parsing is about 20% of a 100k-row numeric sort (0.47 s → 0.37 s release), the rest is the comparison itself. `saveslot-core::order_text` parses and formats the sort (ADR-038: the bar takes columns only, since keyset paging seeks on them). Unit tests in all three crates; UI tests type into the real field.
+- Typed comparison for local sort and filter (Phase 12d, `saveslot-core::value::compare`): exact numeric order, dates and timestamps with infinities, arrays, ranges, `inet`, and CockroachDB's own order for float `NaN` and `inet`. A conformance test checks the local order against each server's `ORDER BY`. Query results now sort with it; the old number-or-text comparison (`compare_values`) is removed.
+- Filter by value (ADR-037): `saveslot-core::filter` (`ValueFilter`, `ValueOp`), rendered with bound parameters in the page, keyset, count and export statements; `SessionHandle::stream` and export jobs now carry parameters on both engines. Conformance test `value_filter.rs` runs every operator through all four paths on PostgreSQL, CockroachDB and SQLite; UI tests cover tables and query results.
+
 ## [0.4.0] - 2026-12-10
 
 Phase 11 ("SQL language engine I"): a SQL editor that understands your queries, safety checks before risky statements, and a refreshed look.
@@ -105,6 +171,7 @@ First public beta. SaveSlot is a native desktop client for PostgreSQL and Cockro
 - Screen reader support has **not** been verified on any platform.
 - Several design §14 performance targets have not been measured yet (see `docs/perf/beta-baseline.md`).
 
+[0.5.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.5.0
 [0.4.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.4.0
 [0.3.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.3.0
 [0.2.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.2.0

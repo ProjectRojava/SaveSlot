@@ -3,10 +3,11 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use saveslot_core::result_edit::OriginTableInfo;
 use saveslot_core::{
-    CoreError, DatabaseInfo, EngineKind, PageRequest, RelationInfo, RelationKind, ResultSet,
-    SchemaInfo, TableColumn, build_count_query, build_page_query, dialect_for, is_system_database,
-    is_system_schema,
+    CoreError, DatabaseInfo, EngineKind, KeyColumn, PageQuery, PageRequest, RelationInfo,
+    RelationKind, ResultSet, SchemaInfo, Seek, TableColumn, build_count_query, build_keyset_query,
+    build_page_query, dialect_for, is_system_database, is_system_schema,
 };
 
 use crate::catalog::{Catalog, QueryId};
@@ -114,6 +115,47 @@ impl SessionHandle {
             .filter(|n| *n >= 0))
     }
 
+    /// The labels of the enum type `type_oid`, in declared order; empty for other types and on
+    /// SQLite, which has no enums. The value editor's dropdown (Phase 12g, ADR-041).
+    pub async fn enum_labels(&self, type_oid: u32) -> Result<Vec<String>, CoreError> {
+        if self.is_sqlite() {
+            return Ok(Vec::new());
+        }
+        let oid = type_oid.to_string();
+        let rs = self.run_query_id(QueryId::EnumLabels, &[&oid]).await?;
+        Ok(rs.rows.iter().filter_map(|r| cell(r, 0)).collect())
+    }
+
+    /// The table a result column's origin names (`oid`): schema, name and its columns by number.
+    /// `None` when no such table exists (dropped meanwhile). SQLite names origins directly, so it
+    /// never asks (Phase 12j, ADR-044).
+    pub async fn origin_table(&self, oid: u32) -> Result<Option<OriginTableInfo>, CoreError> {
+        if self.is_sqlite() {
+            return Ok(None);
+        }
+        let oid = oid.to_string();
+        let rs = self.run_query_id(QueryId::OriginTable, &[&oid]).await?;
+        let mut info: Option<OriginTableInfo> = None;
+        for r in &rs.rows {
+            let (Some(schema), Some(table), Some(num), Some(name)) =
+                (cell(r, 0), cell(r, 1), cell(r, 2), cell(r, 3))
+            else {
+                continue;
+            };
+            let Ok(num) = num.parse::<i16>() else {
+                continue;
+            };
+            info.get_or_insert_with(|| OriginTableInfo {
+                schema,
+                table,
+                columns: Default::default(),
+            })
+            .columns
+            .insert(num, name);
+        }
+        Ok(info)
+    }
+
     /// Columns (including hidden ones) with types and primary-key positions.
     pub async fn table_columns(
         &self,
@@ -152,10 +194,37 @@ impl SessionHandle {
         meta: &[TableColumn],
     ) -> Result<(Arc<ResultSet>, Duration), CoreError> {
         let q = build_page_query(dialect_for(self.info().engine), req)?;
+        self.run_page(req, meta, q, false).await
+    }
+
+    /// Fetch one page by key (ADR-035). Rows come back in display order: a backward or end seek is
+    /// run in reverse and turned around here.
+    pub async fn fetch_keyset_page(
+        &self,
+        req: &PageRequest,
+        keys: &[KeyColumn],
+        seek: &Seek,
+        meta: &[TableColumn],
+    ) -> Result<(Arc<ResultSet>, Duration), CoreError> {
+        let q = build_keyset_query(dialect_for(self.info().engine), req, keys, seek)?;
+        self.run_page(req, meta, q, seek.is_reversed()).await
+    }
+
+    async fn run_page(
+        &self,
+        req: &PageRequest,
+        meta: &[TableColumn],
+        q: PageQuery,
+        reverse: bool,
+    ) -> Result<(Arc<ResultSet>, Duration), CoreError> {
         let started = Instant::now();
         let rs = self.query_params(&q.sql, q.params).await?;
+        let mut rows = rs.rows.clone();
+        if reverse {
+            rows.reverse();
+        }
         let mut out = ResultSet {
-            rows: rs.rows.clone(),
+            rows,
             ..Default::default()
         };
         out.columns = req
@@ -175,14 +244,20 @@ impl SessionHandle {
         Ok((Arc::new(out), started.elapsed()))
     }
 
-    /// Exact `count(*)` honouring the filter. Cancel with [`SessionHandle::cancel`].
+    /// Exact `count(*)` honouring the filters. Cancel with [`SessionHandle::cancel`].
     pub async fn count_exact(
         &self,
         table: &saveslot_core::RelationRef,
         filter: &Option<String>,
+        value_filters: &[saveslot_core::ValueFilter],
     ) -> Result<i64, CoreError> {
-        let sql = build_count_query(dialect_for(self.info().engine), table, filter)?;
-        let rs = self.query_params(&sql, vec![]).await?;
+        let q = build_count_query(
+            dialect_for(self.info().engine),
+            table,
+            filter,
+            value_filters,
+        )?;
+        let rs = self.query_params(&q.sql, q.params).await?;
         rs.rows
             .first()
             .and_then(|r| cell(r, 0))

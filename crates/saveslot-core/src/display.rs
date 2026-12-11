@@ -265,28 +265,6 @@ pub fn format_unix_utc(secs: u64) -> String {
     )
 }
 
-/// Client-side sort order for result sets: NULLs last, numbers numerically, everything else by text.
-pub fn compare_values(class: TypeClass, a: Option<&str>, b: Option<&str>) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    match (a, b) {
-        (None, None) => Ordering::Equal,
-        (None, Some(_)) => Ordering::Greater,
-        (Some(_), None) => Ordering::Less,
-        (Some(x), Some(y)) => {
-            if class == TypeClass::Number
-                && let (Ok(fx), Ok(fy)) = (x.parse::<f64>(), y.parse::<f64>())
-            {
-                // Equal as floats can still differ as text (huge numerics): fall back to text.
-                return fx
-                    .partial_cmp(&fy)
-                    .filter(|o| *o != Ordering::Equal)
-                    .unwrap_or_else(|| x.cmp(y));
-            }
-            x.cmp(y)
-        }
-    }
-}
-
 /// Hex dump (offset, hex bytes, ASCII) of a `\x…` bytea value, 16 bytes per line.
 pub fn hex_dump(hex: &str) -> String {
     let body = hex.strip_prefix("\\x").unwrap_or(hex);
@@ -418,29 +396,6 @@ mod tests {
             json_pretty("{\"n\": 12345678901234567890.123456789}")
                 .unwrap()
                 .contains("12345678901234567890.123456789")
-        );
-    }
-
-    #[test]
-    fn client_side_sort_is_numeric_for_numbers_and_puts_nulls_last() {
-        use std::cmp::Ordering::*;
-        assert_eq!(
-            compare_values(TypeClass::Number, Some("9"), Some("10")),
-            Less
-        );
-        assert_eq!(
-            compare_values(TypeClass::Text, Some("9"), Some("10")),
-            Greater
-        );
-        assert_eq!(
-            compare_values(TypeClass::Number, Some("-1.5"), Some("-1.25")),
-            Less
-        );
-        assert_eq!(compare_values(TypeClass::Number, None, Some("1")), Greater);
-        assert_eq!(compare_values(TypeClass::Text, Some("a"), None), Less);
-        assert_eq!(
-            compare_values(TypeClass::Number, Some("NaN"), Some("1")),
-            Greater
         );
     }
 

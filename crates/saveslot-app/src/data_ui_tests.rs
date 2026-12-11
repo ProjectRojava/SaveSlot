@@ -9,11 +9,12 @@ use saveslot_core::{
 };
 use saveslot_pg::SessionHandle;
 
-use crate::data_tab::{CopyFormat, DataTab};
+use crate::data_tab::DataTab;
 use crate::grid::PagedTableDelegate;
 use crate::state::AppState;
 use crate::tabs::SubView;
 use crate::ui_tests::{Connected, connect_workspace, wait_for};
+use saveslot_core::extract::CopyAs;
 
 type Table = Entity<TableState<PagedTableDelegate>>;
 
@@ -86,17 +87,18 @@ pub(crate) fn val(
     t.read_with(cx, |t, _| t.delegate().raw_value(r, c))
 }
 
-pub(crate) fn run_sql(cx: &mut TestAppContext, var: &str, sql: &'static str) {
+pub(crate) fn run_sql(cx: &mut TestAppContext, var: &str, sql: &str) {
     let (p, pw) = crate::ui_tests::profile_from(var).unwrap();
+    let sql = sql.to_owned();
     let rt = cx.update(|cx| cx.global::<AppState>().runtime.clone());
     let (tx, rx) = std::sync::mpsc::channel();
     let rt2 = rt.clone();
     rt.spawn(async move {
         let s = SessionHandle::connect(&rt2, &p, pw).await.unwrap();
-        s.query(sql, 1).await.unwrap();
+        s.query(&sql, 1).await.unwrap();
         let _ = tx.send(());
     });
-    wait_for(cx, sql, |_| rx.try_recv().is_ok());
+    wait_for(cx, "setup SQL", |_| rx.try_recv().is_ok());
 }
 
 #[gpui_kit::test]
@@ -120,6 +122,156 @@ fn opening_a_big_table_shows_the_first_page_and_an_estimate(cx: &mut TestAppCont
         // NULL vs empty string stay distinct in the raw/display data.
         let d = table.read_with(cx, |t, _| t.delegate().raw_value(9, 1));
         assert_eq!(d, Some(None), "row 10 has a NULL email");
+    }
+}
+
+/// Scroll to `row` and wait until it shows `big`'s id for that row (ids are 1..=1,000,000 in order).
+fn scroll_and_check(cx: &mut TestAppContext, c: &Connected, table: &Table, row: usize) {
+    scroll_to(cx, c, table, row);
+    wait_for(cx, "row after scrolling", |cx| {
+        frame(cx, c);
+        val(cx, table, row, 0).is_some()
+    });
+    assert_eq!(val(cx, table, row, 0), Some(Some((row + 1).to_string())));
+}
+
+#[gpui_kit::test]
+fn scrolling_seeks_by_key_and_a_far_jump_uses_offset_once_and_is_marked_approximate(
+    cx: &mut TestAppContext,
+) {
+    for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
+        let Some(c) = connect_workspace(cx, var) else {
+            continue;
+        };
+        let (_data, table) = open_table(cx, &c, "big");
+        let offsets = |cx: &mut TestAppContext| {
+            table.read_with(cx, |t, _| t.delegate().offset_fetches_for_test())
+        };
+        let approx = |cx: &mut TestAppContext| {
+            table.read_with(cx, |t, _| t.delegate().status().approximate_position)
+        };
+        for row in (500..5_000).step_by(500) {
+            scroll_and_check(cx, &c, &table, row);
+        }
+        assert_eq!(
+            offsets(cx),
+            0,
+            "{var}: adjacent pages seek from the previous page's key"
+        );
+        assert!(
+            !approx(cx),
+            "{var}: positions reached from the top are exact"
+        );
+
+        // A far jump lands with one OFFSET read; its prefetched neighbours seek from it...
+        scroll_and_check(cx, &c, &table, 500_000);
+        let landed = offsets(cx);
+        assert_eq!(landed, 1, "{var}: OFFSET reads for one jump");
+        assert!(
+            approx(cx),
+            "{var}: a far jump marks the position as approximate"
+        );
+        // ...then paging on from there, forwards and backwards, seeks by key again.
+        for row in [500_500, 501_000, 501_500, 499_000, 498_500, 498_000] {
+            scroll_and_check(cx, &c, &table, row);
+        }
+        assert_eq!(
+            offsets(cx),
+            landed,
+            "{var}: paging around the landing used keys"
+        );
+        assert!(
+            approx(cx),
+            "{var}: pages reached by key from the landing stay approximate"
+        );
+
+        // With an exact count, the last page is read by the reversed query, not OFFSET.
+        table.update(cx, |t, _| t.delegate_mut().set_exact_count(Some(1_000_000)));
+        scroll_and_check(cx, &c, &table, 999_999);
+        assert_eq!(offsets(cx), landed, "{var}: the end was read by key");
+        assert!(!approx(cx), "{var}: the end of an exact count is exact");
+        scroll_and_check(cx, &c, &table, 2_000);
+        assert!(
+            !approx(cx),
+            "{var}: back near the top, positions are exact again"
+        );
+    }
+}
+
+fn filter_by_value(
+    cx: &mut TestAppContext,
+    c: &Connected,
+    data: &Entity<DataTab>,
+    table: &Table,
+    cells: ((usize, usize), (usize, usize)),
+    op: saveslot_core::ValueOp,
+) {
+    let ((r0, c0), (r1, c1)) = cells;
+    table.update(cx, |t, _| {
+        t.delegate_mut().select_cell(r0, c0, false);
+        t.delegate_mut().select_cell(r1, c1, true);
+    });
+    cx.update_window(c.window, |_, w, cx| {
+        data.update(cx, |d, cx| d.filter_by_value_for_test(op, w, cx))
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn filter_by_value_from_cells_narrows_rows_and_count_and_clears(cx: &mut TestAppContext) {
+    use saveslot_core::ValueOp;
+    for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
+        let Some(c) = connect_workspace(cx, var) else {
+            continue;
+        };
+        let (data, table) = open_table(cx, &c, "big");
+        let filters = |cx: &mut TestAppContext| {
+            table.read_with(cx, |t, _| {
+                t.delegate()
+                    .value_filters
+                    .iter()
+                    .map(|f| f.label())
+                    .collect::<Vec<_>>()
+            })
+        };
+        // id > 5 (row 5 holds id 5).
+        filter_by_value(cx, &c, &data, &table, ((4, 0), (4, 0)), ValueOp::Gt);
+        wait_for(cx, "id > 5", |cx| {
+            val(cx, &table, 0, 0) == Some(Some("6".into()))
+        });
+        assert_eq!(filters(cx), ["id > 5"], "{var}");
+        // ANDed: any of the ids in rows 0..=2 (6, 7, 8) → three rows.
+        filter_by_value(cx, &c, &data, &table, ((0, 0), (2, 0)), ValueOp::In);
+        wait_for(cx, "id in (6, 7, 8)", |cx| {
+            table.read_with(cx, |t, _| t.delegate().value_filters.len() == 2)
+                && val(cx, &table, 3, 0).is_none()
+        });
+        assert_eq!(filters(cx), ["id > 5", "id in (6, 7, 8)"], "{var}");
+        assert_eq!(val(cx, &table, 2, 0), Some(Some("8".into())), "{var}");
+
+        // A NULL cell turns "equal" into IS NULL; the exact count honours it.
+        cx.update_window(c.window, |_, w, cx| {
+            data.update(cx, |d, cx| d.clear_value_filters_for_test(w, cx))
+        })
+        .unwrap();
+        wait_for(cx, "cleared", |cx| {
+            filters(cx).is_empty() && val(cx, &table, 0, 0) == Some(Some("1".into()))
+        });
+        filter_by_value(cx, &c, &data, &table, ((9, 1), (9, 1)), ValueOp::Eq);
+        wait_for(cx, "email is null", |cx| {
+            table.read_with(cx, |t, _| t.delegate().value_filters.len() == 1)
+                && val(cx, &table, 0, 0) == Some(Some("10".into()))
+        });
+        assert_eq!(filters(cx), ["email is NULL"], "{var}");
+        data.update(cx, |d, cx| d.count_exact_for_test(cx));
+        wait_for(cx, "count", |cx| {
+            table.read_with(cx, |t, _| t.delegate().exact_count.is_some())
+        });
+        assert_eq!(
+            table.read_with(cx, |t, _| t.delegate().exact_count),
+            Some(100_000),
+            "{var}"
+        );
     }
 }
 
@@ -218,7 +370,7 @@ fn sort_filter_and_stale_responses(cx: &mut TestAppContext) {
         Some("id < 5".to_owned())
     );
     // Recent filters were recorded (most recent first).
-    let recent = data.read_with(cx, |d, cx| d.recent_filters(cx));
+    let recent = data.read_with(cx, |d, _| d.recent_filters_for_test().to_vec());
     assert_eq!(recent[0], "nope =");
     assert!(recent.contains(&"email is null".to_owned()));
 }
@@ -292,31 +444,31 @@ fn copying_a_range_produces_spreadsheet_safe_tsv(cx: &mut TestAppContext) {
         cx.notify();
     });
     let tsv = data
-        .read_with(cx, |d, cx| d.copy_text(CopyFormat::Tsv, cx))
+        .read_with(cx, |d, cx| d.copy_text(CopyAs::Tsv, cx))
         .unwrap();
     assert_eq!(
         tsv,
         "1\t\"a\tb\"\t\"line1\nline2\"\t\"q\"\"x\"\n2\t\t\tplain\n3\tx\ty\tz"
     );
     let with_h = data
-        .read_with(cx, |d, cx| d.copy_text(CopyFormat::TsvWithHeaders, cx))
+        .read_with(cx, |d, cx| d.copy_text(CopyAs::TsvWithHeaders, cx))
         .unwrap();
     assert!(with_h.starts_with("id\tt\tn\tq\n1\t"));
     // The action writes to the clipboard.
     cx.update_window(c.window, |_, w, cx| {
-        data.update(cx, |d, cx| d.copy(CopyFormat::Csv, w, cx))
+        data.update(cx, |d, cx| d.copy(CopyAs::Csv, w, cx))
     })
     .unwrap();
     let clip = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
     assert!(clip.starts_with("id,t,n,q\r\n1,"));
     // JSON keeps types and null.
     let json = data
-        .read_with(cx, |d, cx| d.copy_text(CopyFormat::Json, cx))
+        .read_with(cx, |d, cx| d.copy_text(CopyAs::Json, cx))
         .unwrap();
     assert!(json.contains("\"id\": 1") && json.contains("\"n\": null"));
     // SQL IN needs one column.
     assert!(
-        data.read_with(cx, |d, cx| d.copy_text(CopyFormat::SqlIn, cx))
+        data.read_with(cx, |d, cx| d.copy_text(CopyAs::SqlInList, cx))
             .is_err()
     );
     table.update(cx, |t, cx| {
@@ -325,7 +477,7 @@ fn copying_a_range_produces_spreadsheet_safe_tsv(cx: &mut TestAppContext) {
         cx.notify();
     });
     assert_eq!(
-        data.read_with(cx, |d, cx| d.copy_text(CopyFormat::SqlIn, cx))
+        data.read_with(cx, |d, cx| d.copy_text(CopyAs::SqlInList, cx))
             .unwrap(),
         "(1, 2, 3)"
     );
@@ -485,4 +637,389 @@ fn the_inspector_offers_json_and_hex_views_only_when_they_apply(cx: &mut TestApp
         vec![InspectView::Text, InspectView::Hex]
     );
     assert_eq!(mk(cx, TypeClass::Text, None).0, vec![InspectView::Text]);
+}
+
+#[gpui_kit::test]
+fn the_filter_bar_completes_columns_and_flags_unknown_ones(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let db = c.conns.read_with(cx, |p, _| p.primary_database());
+    c.conns.update(cx, |p, cx| p.load_model(&db, false, cx));
+    wait_for(cx, "model loaded", |cx| {
+        c.conns.read_with(cx, |p, _| {
+            p.models.get(&db).is_some_and(|m| m.model.is_some())
+        })
+    });
+    let (data, _table) = open_table(cx, &c, "big");
+    cx.update_window(c.window, |_, w, cx| {
+        data.update(cx, |d, cx| d.focus_filter_for_test(w, cx))
+    })
+    .unwrap();
+    frame(cx, &c);
+    cx.simulate_input(c.window, "em");
+    cx.run_until_parked();
+    let (labels, problem) = data.read_with(cx, |d, cx| d.filter_suggestions_for_test(cx));
+    assert!(labels.contains(&"email".to_owned()), "{labels:?}");
+    assert_eq!(
+        problem, None,
+        "an unfinished word is offered, not flagged: {problem:?}"
+    );
+    // Accepting the highlighted suggestion writes it into the field.
+    cx.simulate_keystrokes(c.window, "down enter");
+    cx.run_until_parked();
+    let text = data.read_with(cx, |d, cx| d.filter_text_for_test(cx));
+    assert!(text.starts_with("em") && text.len() > 2, "{text}");
+    // An unknown column is named under the bar; the filter can still be applied.
+    cx.simulate_keystrokes(c.window, "secondary-a backspace");
+    cx.simulate_input(c.window, "nope_col = 1");
+    cx.run_until_parked();
+    let (_, problem) = data.read_with(cx, |d, cx| d.filter_suggestions_for_test(cx));
+    assert!(problem.is_some_and(|p| p.contains("nope_col")));
+}
+
+#[gpui_kit::test]
+fn the_order_by_bar_follows_header_sorts_and_applies_typed_columns(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let (data, table) = open_table(cx, &c, "big");
+    // A header sort shows in the bar.
+    table.update(cx, |t, cx| {
+        t.delegate_mut()
+            .reload(None, vec![("id".into(), Dir::Desc)], cx)
+    });
+    wait_for(cx, "sorted desc", |cx| {
+        val(cx, &table, 0, 0) == Some(Some("1000000".into()))
+    });
+    assert_eq!(
+        data.read_with(cx, |d, cx| d.order_bar_for_test(cx)),
+        ("id DESC".to_owned(), None)
+    );
+    // Typed text sorts the grid.
+    cx.update_window(c.window, |_, w, cx| {
+        data.update(cx, |d, cx| d.apply_order_text_for_test("ID asc", w, cx))
+    })
+    .unwrap();
+    wait_for(cx, "sorted asc", |cx| {
+        val(cx, &table, 0, 0) == Some(Some("1".into()))
+    });
+    assert_eq!(
+        table.read_with(cx, |t, _| t.delegate().order.clone()),
+        vec![("id".to_owned(), Dir::Asc)]
+    );
+    assert_eq!(data.read_with(cx, |d, cx| d.order_bar_for_test(cx)).0, "id");
+    // An expression is refused under the bar and the order stays.
+    cx.update_window(c.window, |_, w, cx| {
+        data.update(cx, |d, cx| {
+            d.apply_order_text_for_test("lower(email)", w, cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let (_, error) = data.read_with(cx, |d, cx| d.order_bar_for_test(cx));
+    assert!(error.is_some_and(|e| e.contains("lower")));
+    assert_eq!(
+        table.read_with(cx, |t, _| t.delegate().order.clone()),
+        vec![("id".to_owned(), Dir::Asc)]
+    );
+}
+
+#[gpui_kit::test]
+fn quick_filters_on_a_table_run_on_the_server_and_show_as_chips(cx: &mut TestAppContext) {
+    use crate::grid::QuickOp;
+    for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
+        let Some(c) = connect_workspace(cx, var) else {
+            continue;
+        };
+        let (data, table) = open_table(cx, &c, "big");
+        let labels = |cx: &mut TestAppContext| {
+            table.read_with(cx, |t, _| {
+                t.delegate()
+                    .value_filters
+                    .iter()
+                    .map(|f| f.label())
+                    .collect::<Vec<_>>()
+            })
+        };
+        // A range on id (column 0): typed, so 10 and 12 bound it numerically.
+        table.update(cx, |t, _| t.delegate_mut().select_cell(0, 0, false));
+        cx.update_window(c.window, |_, w, cx| {
+            data.update(cx, |d, cx| {
+                d.quick_filter_for_test(QuickOp::Range, "10", "12", w, cx)
+            })
+        })
+        .unwrap();
+        wait_for(cx, "10 ≤ id ≤ 12", |cx| {
+            val(cx, &table, 0, 0) == Some(Some("10".into())) && val(cx, &table, 3, 0).is_none()
+        });
+        assert_eq!(labels(cx), ["id ≥ 10", "id ≤ 12"], "{var}");
+        assert_eq!(val(cx, &table, 2, 0), Some(Some("12".into())), "{var}");
+        // An empty "contains" is refused in the bar; nothing changes.
+        cx.update_window(c.window, |_, w, cx| {
+            data.update(cx, |d, cx| {
+                d.quick_filter_for_test(QuickOp::Contains, "", "", w, cx)
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(labels(cx).len(), 2, "{var}");
+    }
+}
+
+/// The active tab's data view, once its grid is ready.
+fn active_data(cx: &mut TestAppContext, c: &Connected) -> (Entity<DataTab>, Table) {
+    let data = c.ws.read_with(cx, |w, cx| {
+        w.active
+            .and_then(|a| w.tabs.get(a))
+            .and_then(|t| t.table_view())
+            .expect("a table tab is active")
+            .read(cx)
+            .data
+            .clone()
+    });
+    wait_for(cx, "table ready", |cx| {
+        data.read_with(cx, |d, _| d.is_ready())
+    });
+    let table = data.read_with(cx, |d, _| d.table_for_test().unwrap());
+    (data, table)
+}
+
+/// Customers and orders for one test, named `<p>_customers`/`<p>_orders` (tests share servers).
+fn fk_sql(p: &str) -> [String; 6] {
+    [
+        format!("DROP TABLE IF EXISTS {p}_orders"),
+        format!("DROP TABLE IF EXISTS {p}_customers"),
+        format!("CREATE TABLE {p}_customers (id INT PRIMARY KEY, name TEXT)"),
+        format!(
+            "CREATE TABLE {p}_orders (id INT PRIMARY KEY, \
+             customer_id INT REFERENCES {p}_customers (id), total INT)"
+        ),
+        format!("INSERT INTO {p}_customers VALUES (1, 'Ada'), (2, 'Grace')"),
+        format!("INSERT INTO {p}_orders VALUES (10, 2, 5), (11, 1, 7), (12, 2, 9), (13, NULL, 1)"),
+    ]
+}
+
+#[gpui_kit::test]
+fn from_an_order_go_to_its_customer_back_and_on_to_the_customers_orders(cx: &mut TestAppContext) {
+    for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
+        let Some(c) = connect_workspace(cx, var) else {
+            continue;
+        };
+        for sql in fk_sql("phase12_fknav") {
+            run_sql(cx, var, &sql);
+        }
+        let (orders, orders_grid) = open_table(cx, &c, "phase12_fknav_orders");
+        let orders_tab =
+            c.ws.read_with(cx, |w, _| w.active.map(|a| w.tabs[a].id))
+                .unwrap();
+        // Order 10 (row 0) → customer 2 (column 1 is customer_id).
+        orders_grid.update(cx, |t, _| t.delegate_mut().select_cell(0, 1, false));
+        cx.update_window(c.window, |_, w, cx| {
+            orders.update(cx, |d, cx| d.go_to_referenced_row_for_test(w, cx))
+        })
+        .unwrap();
+        let (customers, customers_grid) = active_data(cx, &c);
+        wait_for(cx, "customer 2 only", |cx| {
+            val(cx, &customers_grid, 0, 1) == Some(Some("Grace".into()))
+                && val(cx, &customers_grid, 1, 0).is_none()
+        });
+        assert_eq!(
+            customers_grid.read_with(cx, |t, _| t.delegate().value_filters[0].label()),
+            "id = 2",
+            "{var}"
+        );
+        // The back button returns to the orders tab.
+        customers.update(cx, |_, cx| {
+            cx.emit(crate::data_tab::DataTabEvent::Back(orders_tab))
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            c.ws.read_with(cx, |w, _| w.active.map(|a| w.tabs[a].id)),
+            Some(orders_tab),
+            "{var}: back"
+        );
+        // A NULL foreign key goes nowhere (order 13, row 3): still on the orders tab.
+        orders_grid.update(cx, |t, _| t.delegate_mut().select_cell(3, 1, false));
+        cx.update_window(c.window, |_, w, cx| {
+            orders.update(cx, |d, cx| d.go_to_referenced_row_for_test(w, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            c.ws.read_with(cx, |w, _| w.active.map(|a| w.tabs[a].id)),
+            Some(orders_tab),
+            "{var}: NULL key"
+        );
+        // From customer 2, its orders: the orders tab is reused, filtered to 10 and 12.
+        let customers_tab =
+            c.ws.read_with(cx, |w, _| {
+                w.tabs
+                    .iter()
+                    .find(|t| t.title == "phase12_fknav_customers")
+                    .map(|t| t.id)
+            })
+            .unwrap();
+        c.ws.update(cx, |w, cx| {
+            let ix = w.tabs.iter().position(|t| t.id == customers_tab).unwrap();
+            w.active = Some(ix);
+            cx.notify();
+        });
+        customers_grid.update(cx, |t, _| t.delegate_mut().select_cell(0, 0, false));
+        cx.update_window(c.window, |_, w, cx| {
+            customers.update(cx, |d, cx| d.show_referencing_for_test(0, w, cx))
+        })
+        .unwrap();
+        let (_, grid) = active_data(cx, &c);
+        assert!(grid == orders_grid, "{var}: the open orders tab is reused");
+        wait_for(cx, "orders of customer 2", |cx| {
+            val(cx, &orders_grid, 0, 0) == Some(Some("10".into()))
+                && val(cx, &orders_grid, 1, 0) == Some(Some("12".into()))
+                && val(cx, &orders_grid, 2, 0).is_none()
+        });
+        for sql in &fk_sql("phase12_fknav")[..2] {
+            run_sql(cx, var, sql);
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn the_detail_split_follows_the_selected_customer_and_closes_with_the_tab(cx: &mut TestAppContext) {
+    let var = "SAVESLOT_TEST_PG_URL";
+    let Some(c) = connect_workspace(cx, var) else {
+        return;
+    };
+    for sql in fk_sql("phase12_fkdetail") {
+        run_sql(cx, var, &sql);
+    }
+    let (customers, grid) = open_table(cx, &c, "phase12_fkdetail_customers");
+    let tab =
+        c.ws.read_with(cx, |w, _| w.active.map(|a| w.tabs[a].id))
+            .unwrap();
+    let sessions = |cx: &mut TestAppContext| c.conns.read_with(cx, |p, _| p.session_count());
+    let before = sessions(cx);
+    // Ada (row 0) has order 11.
+    grid.update(cx, |t, cx| {
+        t.delegate_mut().select_cell(0, 0, false);
+        cx.notify();
+    });
+    let detail = cx
+        .update_window(c.window, |_, w, cx| {
+            customers.update(cx, |d, cx| d.show_below_for_test(0, w, cx))
+        })
+        .unwrap()
+        .expect("detail opens");
+    wait_for(cx, "detail ready", |cx| {
+        detail.read_with(cx, |d, _| d.is_ready())
+    });
+    let rows = detail.read_with(cx, |d, _| d.table_for_test().unwrap());
+    wait_for(cx, "Ada's orders", |cx| {
+        val(cx, &rows, 0, 0) == Some(Some("11".into())) && val(cx, &rows, 1, 0).is_none()
+    });
+    assert_eq!(
+        sessions(cx),
+        before + 1,
+        "the detail has its own data session"
+    );
+    // Selecting Grace (row 1) shows her orders 10 and 12.
+    grid.update(cx, |t, cx| {
+        t.delegate_mut().select_cell(1, 0, false);
+        cx.notify();
+    });
+    wait_for(cx, "Grace's orders", |cx| {
+        val(cx, &rows, 0, 0) == Some(Some("10".into()))
+            && val(cx, &rows, 1, 0) == Some(Some("12".into()))
+            && val(cx, &rows, 2, 0).is_none()
+    });
+    // Closing the tab closes both sessions.
+    c.ws.update(cx, |ws, cx| {
+        let ix = ws.tabs.iter().position(|t| t.id == tab).unwrap();
+        ws.close_tab(ix, cx)
+    });
+    wait_for(cx, "sessions closed", |cx| sessions(cx) == before - 1);
+    for sql in &fk_sql("phase12_fkdetail")[..2] {
+        run_sql(cx, var, sql);
+    }
+}
+
+#[gpui_kit::test]
+fn the_aggregate_panel_sums_a_table_range_exactly_and_hides_for_one_cell(cx: &mut TestAppContext) {
+    use saveslot_core::aggregate::Stat;
+    let var = "SAVESLOT_TEST_PG_URL";
+    let Some(c) = connect_workspace(cx, var) else {
+        return;
+    };
+    for sql in [
+        "DROP TABLE IF EXISTS phase12_agg_ui",
+        "CREATE TABLE phase12_agg_ui (id INT PRIMARY KEY, x NUMERIC)",
+        "INSERT INTO phase12_agg_ui VALUES (1, 1.25), (2, 2.5), (3, NULL), (4, 10)",
+    ] {
+        run_sql(cx, var, sql);
+    }
+    let (tab, grid) = open_table(cx, &c, "phase12_agg_ui");
+    let panel = tab.read_with(cx, |d, _| d.aggregates_for_test());
+    grid.update(cx, |t, cx| {
+        t.delegate_mut().select_cell(0, 1, false);
+        t.delegate_mut().select_cell(3, 1, true);
+        cx.notify();
+    });
+    wait_for(cx, "figures", |cx| {
+        panel.read_with(cx, |p, _| p.figures_for_test().is_some())
+    });
+    let a = panel.read_with(cx, |p, _| p.figures_for_test().cloned().unwrap());
+    // PostgreSQL: sum(x) = 13.75, avg(x) = 4.5833333333333333.
+    assert_eq!((a.count, a.non_null), (4, 3));
+    assert_eq!(a.sum, Stat::Exact("13.75".into()));
+    assert_eq!(a.avg, Stat::Exact("4.5833333333333333".into()));
+    grid.update(cx, |t, cx| {
+        t.delegate_mut().select_cell(1, 1, false);
+        cx.notify();
+    });
+    wait_for(cx, "hidden", |cx| {
+        panel.read_with(cx, |p, _| !p.is_visible_for_test())
+    });
+    run_sql(cx, var, "DROP TABLE phase12_agg_ui");
+}
+
+#[gpui_kit::test]
+fn the_record_view_shows_the_focused_row_with_column_comments(cx: &mut TestAppContext) {
+    use crate::grid::GridView;
+    let var = "SAVESLOT_TEST_PG_URL";
+    let Some(c) = connect_workspace(cx, var) else {
+        return;
+    };
+    for sql in [
+        "DROP TABLE IF EXISTS phase12_views",
+        "CREATE TABLE phase12_views (id INT PRIMARY KEY, name TEXT)",
+        "COMMENT ON COLUMN phase12_views.name IS 'Display name'",
+        "INSERT INTO phase12_views VALUES (1, 'Ada'), (2, 'Grace'), (3, NULL)",
+    ] {
+        run_sql(cx, var, sql);
+    }
+    let (tab, grid) = open_table(cx, &c, "phase12_views");
+    wait_for(cx, "described", |cx| {
+        grid.read_with(cx, |t, _| t.delegate().description().is_some())
+    });
+    grid.update(cx, |t, cx| {
+        t.delegate_mut().select_cell(1, 0, false);
+        cx.notify();
+    });
+    cx.update_window(c.window, |_, w, cx| {
+        tab.update(cx, |d, cx| d.show_view(GridView::Record, w, cx))
+    })
+    .unwrap();
+    let alt = tab
+        .read_with(cx, |d, _| d.alt_view_for_test())
+        .expect("record view");
+    let (row, fields) = alt.read_with(cx, |a, _| a.record_for_test());
+    assert_eq!(row, 1, "opens on the focused row");
+    assert_eq!(fields[1], ("name".into(), Some("Grace".into())));
+    assert_eq!(
+        alt.read_with(cx, |a, _| a.comments_for_test()),
+        [None, Some("Display name".into())]
+    );
+    alt.update(cx, |a, cx| a.step_record_for_test(1, cx));
+    let (_, fields) = alt.read_with(cx, |a, _| a.record_for_test());
+    assert_eq!(fields[1], ("name".into(), None), "NULL stays NULL");
+    run_sql(cx, var, "DROP TABLE phase12_views");
 }

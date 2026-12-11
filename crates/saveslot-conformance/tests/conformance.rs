@@ -124,13 +124,14 @@ fn pages_honour_sort_filter_limit_and_offset() {
             order: vec![("name".into(), Dir::Desc)],
             default_order: vec!["id".into()],
             filter: Some("qty IS NOT NULL".into()),
+            value_filters: vec![],
             limit: 1,
             offset: 1,
         };
         let (rs, _) = block_on(s.fetch_page(&req, &meta)).unwrap();
         let row: Vec<_> = rs.rows[0].iter().map(|c| c.as_str()).collect();
         assert_eq!(row, [Some("1"), Some("a"), Some("10")], "{}", t.name());
-        let count = block_on(s.count_exact(&req.table, &req.filter)).unwrap();
+        let count = block_on(s.count_exact(&req.table, &req.filter, &req.value_filters)).unwrap();
         assert_eq!(count, 2, "{}", t.name());
         t.drop_table(&s, TABLE);
     }
@@ -339,9 +340,13 @@ fn streaming_sends_columns_then_batches_then_done() {
         t.create_fixture(&s, TABLE);
         // A dedicated session, as the export uses.
         let export = t.connect();
-        let mut rx =
-            block_on(export.stream(&format!("SELECT id FROM {TABLE} ORDER BY id"), 2, false))
-                .unwrap();
+        let mut rx = block_on(export.stream(
+            &format!("SELECT id FROM {TABLE} ORDER BY id"),
+            vec![],
+            2,
+            false,
+        ))
+        .unwrap();
         let mut seen = vec![];
         loop {
             match block_on(rx.next()) {

@@ -12,6 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 saveslot-core.workspace = true
+# `clock`: this computer's time zone for the "local" timestamp display (ADR-043).
+chrono = { workspace = true, features = ["clock"] }
 saveslot-lang.workspace = true
 saveslot-model.workspace = true
 saveslot-pg.workspace = true
@@ -26,6 +28,11 @@ tracing-subscriber.workspace = true
 serde_json.workspace = true
 # The editor kit speaks LSP types (completion items, hovers, text edits); pinned to its version.
 lsp-types = { version = "=0.97.0", features = ["proposed"] }
+# Chart PNG export rasterises the chart's SVG (ADR-036 §4); pinned to the version GPUI already builds.
+resvg = { version = "=0.49.0", default-features = false, features = ["text", "system-fonts"] }
+# Opt-in map tiles (ADR-048): a blocking HTTP client on a dedicated thread, so no async runtime.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+futures-channel = "0.3"
 
 [dev-dependencies]
 gpui-kit = { version = "=0.12.0", features = ["test-support"] }

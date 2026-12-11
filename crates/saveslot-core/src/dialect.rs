@@ -49,6 +49,10 @@ pub trait Dialect: Send + Sync + std::fmt::Debug {
     /// `EXPLAIN` for `stmt` (`analyze` runs it). `None` when the engine has no such form.
     fn explain_sql(&self, stmt: &str, analyze: bool) -> Option<String>;
 
+    /// Where `ORDER BY x ASC` puts NULLs without a `NULLS FIRST/LAST` clause (ADR-035): PostgreSQL
+    /// last, CockroachDB and SQLite first. `DESC` puts them at the other end.
+    fn nulls_first_when_ascending(&self) -> bool;
+
     /// Whether `UPDATE … SET col = DEFAULT` is valid.
     fn update_default(&self) -> bool {
         self.engine()
@@ -119,6 +123,9 @@ impl Dialect for PostgresDialect {
     fn read_only_session_sql(&self) -> Option<&'static str> {
         Some("SET default_transaction_read_only = on")
     }
+    fn nulls_first_when_ascending(&self) -> bool {
+        false
+    }
     fn explain_sql(&self, stmt: &str, analyze: bool) -> Option<String> {
         Some(if analyze {
             format!("EXPLAIN (ANALYZE, BUFFERS) {stmt}")
@@ -149,6 +156,9 @@ impl Dialect for CockroachDialect {
     }
     fn read_only_session_sql(&self) -> Option<&'static str> {
         PostgresDialect.read_only_session_sql()
+    }
+    fn nulls_first_when_ascending(&self) -> bool {
+        true
     }
     fn explain_sql(&self, stmt: &str, analyze: bool) -> Option<String> {
         Some(if analyze {
@@ -226,6 +236,9 @@ impl Dialect for SqliteDialect {
     }
     fn read_only_session_sql(&self) -> Option<&'static str> {
         None
+    }
+    fn nulls_first_when_ascending(&self) -> bool {
+        true
     }
     fn explain_sql(&self, stmt: &str, analyze: bool) -> Option<String> {
         (!analyze).then(|| format!("EXPLAIN QUERY PLAN {stmt}"))

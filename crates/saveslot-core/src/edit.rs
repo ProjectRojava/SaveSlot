@@ -185,6 +185,12 @@ impl ChangeSet {
         Ok(())
     }
 
+    /// Put a new row back under its id (a one-row copy for auto-submit, `bulk::only`).
+    pub fn restore_new_row(&mut self, id: u64, row: InsertChange) {
+        self.next_id = self.next_id.max(id);
+        self.inserts.insert(id, row);
+    }
+
     pub fn remove_new_row(&mut self, id: u64) {
         self.inserts.remove(&id);
     }

@@ -25,6 +25,7 @@ fn job(sql: &str, path: &Path, options: ExportOptions) -> ExportJob {
         title: "test".into(),
         scope: "test scope".into(),
         sql: sql.into(),
+        params: vec![],
         options,
         path: path.to_owned(),
         snapshot: false,
@@ -291,7 +292,8 @@ fn the_data_tab_exports_with_its_filter_and_sort(cx: &mut TestAppContext) {
         let dl = t.delegate();
         (dl.export_columns(), dl.order.clone(), dl.filter.clone())
     });
-    let sql = saveslot_core::build_export_query(
+    let q = saveslot_core::build_export_query(
+        saveslot_core::dialect_for(saveslot_core::EngineKind::Postgres),
         &saveslot_core::RelationRef {
             database: String::new(),
             schema: "public".into(),
@@ -301,8 +303,10 @@ fn the_data_tab_exports_with_its_filter_and_sort(cx: &mut TestAppContext) {
         &columns,
         &order,
         &filter,
+        &[],
     )
     .unwrap();
+    let sql = q.sql;
     let dir = temp_dir();
     let path = dir.join("t.csv");
     let (t, id) = start(

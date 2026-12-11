@@ -79,6 +79,21 @@ impl AppView {
         };
         // Whatever the user answers below, the consoles' text is kept for the next start.
         ws.update(cx, |w, cx| w.save_drafts(cx));
+        // Unapplied edits in query results (Phase 12j): discard them first, then ask again.
+        let n = ws.read(cx).pending_result_changes(cx);
+        if n > 0 {
+            let (me, ws) = (cx.entity(), ws.clone());
+            crate::workspace::guard_result_changes(window, cx, n, move |window, cx| {
+                ws.update(cx, |w, cx| w.discard_all_result_changes(cx));
+                me.update(cx, |a, cx| {
+                    if a.guard_quit(window, cx) {
+                        cx.global::<AppState>().flush();
+                        cx.quit();
+                    }
+                });
+            });
+            return false;
+        }
         let manager = crate::task_manager::TaskManager::global(cx);
         let titles = manager.read(cx).active_titles();
         if !titles.is_empty() {

@@ -11,13 +11,23 @@
 //!
 //! Display strings are built once per cell when a page arrives ([`GridCell`]), never in `render_td`.
 //! Rectangular range selection does not exist in `DataTable` (spike S6), so the delegates track an
-//! anchor + focus cell ([`CellRange`]) and paint the range themselves.
+//! anchor + focus cell ([`CellRange`]; `selection::Selection` for results) and paint the range
+//! themselves. [`AggregatePanel`] summarises the selected range under either grid (Phase 12f).
 
+mod aggregates;
 pub(crate) mod cell;
 mod paged;
+mod quick_filter;
 mod result;
+mod selection;
+mod views;
 
+pub use aggregates::{AggregatePanel, PanelInput};
 #[cfg(test)]
 pub use cell::EditState;
 pub use paged::{PagedTableDelegate, error_text};
-pub use result::ResultSetDelegate;
+#[cfg(test)]
+pub use quick_filter::QuickOp;
+pub use quick_filter::{QuickFilterBar, QuickFilterEvent};
+pub use result::{ResultEditing, ResultSetDelegate};
+pub use views::{AltView, GridView, ViewRows, view_switcher};

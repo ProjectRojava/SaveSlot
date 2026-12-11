@@ -125,6 +125,31 @@ pub fn all_paths(profiles: &[ConnectionProfile], folders: &[FolderMeta]) -> BTre
     out
 }
 
+/// Folder paths for the profile form's folder field, as `query` is typed: paths containing it
+/// (ignoring case), those starting with it first, each group alphabetical ignoring case. An empty query offers
+/// every path; the path already typed in full is left out.
+pub fn matching(paths: &BTreeSet<String>, query: &str) -> Vec<String> {
+    let q = query.trim().to_lowercase();
+    let (mut starts, mut contains) = (Vec::new(), Vec::new());
+    for p in paths {
+        let lower = p.to_lowercase();
+        if lower == q {
+            continue;
+        }
+        if lower.starts_with(&q) {
+            starts.push(p.clone());
+        } else if lower.contains(&q) {
+            contains.push(p.clone());
+        }
+    }
+    // Case-insensitive, like the connection list's folder order.
+    for group in [&mut starts, &mut contains] {
+        group.sort_by_cached_key(|p| p.to_lowercase());
+    }
+    starts.append(&mut contains);
+    starts
+}
+
 /// One line of the connection list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
@@ -287,6 +312,24 @@ pub fn delete_folder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_matches_put_prefixes_first_and_skip_the_typed_path() {
+        let paths: BTreeSet<String> = ["cas", "cas/prod", "Clients", "work/cas-old"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(
+            matching(&paths, ""),
+            ["cas", "cas/prod", "Clients", "work/cas-old"]
+        );
+        assert_eq!(matching(&paths, "CAS"), ["cas/prod", "work/cas-old"]);
+        assert_eq!(
+            matching(&paths, "c"),
+            ["cas", "cas/prod", "Clients", "work/cas-old"]
+        );
+        assert!(matching(&paths, "zzz").is_empty());
+    }
 
     fn p(name: &str, folder: Option<&str>) -> ConnectionProfile {
         let mut p = ConnectionProfile::new(name);

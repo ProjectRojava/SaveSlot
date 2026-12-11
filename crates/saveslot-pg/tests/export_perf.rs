@@ -42,7 +42,7 @@ fn ten_million_rows_stream_to_csv_with_flat_memory() {
         let started = Instant::now();
         let (mut peak, mut written) = (baseline, 0u64);
         common::block_on(async {
-            let mut stream = s.stream(&sql, 5_000, false).await.unwrap();
+            let mut stream = s.stream(&sql, vec![], 5_000, false).await.unwrap();
             let mut w = writer(file, &ExportOptions::default());
             let mut batches = 0u64;
             loop {

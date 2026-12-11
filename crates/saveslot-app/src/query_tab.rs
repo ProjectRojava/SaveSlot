@@ -44,7 +44,11 @@ use saveslot_pg::SessionHandle;
 use saveslot_store::HistoryEntry;
 
 use crate::actions::*;
-use crate::grid::{ResultSetDelegate, error_text};
+use crate::chart::ChartView;
+use crate::geo::GeoView;
+use crate::grid::{
+    AggregatePanel, AltView, GridView, ResultSetDelegate, error_text, view_switcher,
+};
 use crate::i18n::t;
 use crate::inspector::Inspector;
 use crate::keymap::{CTX_DATA_GRID, CTX_SQL_EDITOR};
@@ -53,10 +57,15 @@ use crate::profile_connections::ProfileConnections;
 use crate::state::AppState;
 use crate::ui;
 
+mod compare;
 pub(crate) mod editing;
 mod language;
 mod output;
 mod params;
+mod result_edit;
+
+#[cfg(test)]
+pub use result_edit::EditStatus;
 mod schema;
 pub use params::ParamEntry;
 
@@ -104,10 +113,25 @@ pub enum RunScope {
 pub enum ResultBody {
     Rows {
         table: Entity<TableState<ResultSetDelegate>>,
+        /// Figures for the selected range (Phase 12f), one panel per result.
+        aggregates: Entity<AggregatePanel>,
         rows: usize,
         truncated: bool,
         /// The statement that produced it, so an export can re-run it without a row limit.
         sql: String,
+        /// Whether its rows can be edited (Phase 12j).
+        edit: result_edit::EditStatus,
+        /// Its chart (Phase 12l), made when first shown; kept, with its settings, while the
+        /// result is (a pinned result keeps it across runs).
+        chart: Option<Entity<ChartView>>,
+        /// The chart is shown instead of the grid.
+        show_chart: bool,
+        /// Whether it has a geometry column or numeric columns to map (Phase 12m).
+        mappable: bool,
+        /// Its map, made when first shown; kept like the chart.
+        geo: Option<Entity<GeoView>>,
+        /// The map is shown beside the grid.
+        show_geo: bool,
     },
     Command {
         tag: String,
@@ -116,6 +140,10 @@ pub enum ResultBody {
     Error {
         error: Box<DbError>,
         stmt_start: usize,
+    },
+    /// A comparison of two row results (Phase 12k).
+    Diff {
+        view: Entity<crate::diff_view::DiffView>,
     },
 }
 
@@ -261,10 +289,23 @@ pub struct QueryTab {
     db_select: Entity<SelectState<Vec<String>>>,
     split_state: Entity<ResizableState>,
     selected_cell: Option<(usize, usize, usize)>,
+    /// The open quick filter bar: result tab, bar and its subscription. Its conditions are
+    /// evaluated locally on the fetched rows.
+    quick: Option<(usize, Entity<crate::grid::QuickFilterBar>, Subscription)>,
+    /// Another view of a result (Phase 12f), keyed by the result's grid (indices shift when
+    /// results are closed or run again), with its snapshot.
+    alt: Option<(gpui_kit::EntityId, Entity<AltView>)>,
     /// Rows (first, last) of the statement under the cursor, shared with the editor's decoration.
     current_rows: Rc<Cell<Option<(usize, usize)>>>,
     _band: LineDecorationCollection,
     highlight_task: Option<Task<()>>,
+    /// Checks whether finished results can be edited (Phase 12j).
+    edit_check_task: Option<Task<()>>,
+    /// Applies a result's edits, then runs its query again.
+    edit_apply_task: Option<Task<()>>,
+    review_sub: Option<Subscription>,
+    /// Computes a comparison of two results (Phase 12k).
+    compare_task: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
 
@@ -407,9 +448,15 @@ impl QueryTab {
             db_select,
             split_state,
             selected_cell: None,
+            quick: None,
+            alt: None,
             current_rows,
             _band: band,
             highlight_task: None,
+            edit_check_task: None,
+            edit_apply_task: None,
+            review_sub: None,
+            compare_task: None,
             _subs: subs,
         };
         this.install_language(cx);
@@ -751,8 +798,12 @@ impl QueryTab {
             return;
         }
         self.dry_run = dry_run;
-        // Pinned results stay; the new ones open beside them.
-        self.results.retain(|r| r.pinned);
+        // Pinned results stay, and so do results with unapplied edits; the new ones open beside them.
+        self.results.retain(|r| {
+            r.pinned
+                || matches!(&r.body, ResultBody::Rows { table, .. }
+                    if table.read(cx).delegate().pending_count() > 0)
+        });
         self.active = None;
         self.selected_cell = None;
         self.clear_error_decoration(cx);
@@ -1146,7 +1197,12 @@ impl QueryTab {
                         error: None,
                     }),
                 );
-                let table = self.result_table(rs, window, cx);
+                let edit = self.initial_edit_status(&rs, &sql, cx);
+                let mappable = crate::geo::mappable(
+                    &rs,
+                    saveslot_core::dialect_for(self.conns.read(cx).session.info().engine),
+                );
+                let (table, aggregates) = self.result_table(rs, window, cx);
                 let title = format!(
                     "Result {n} ({count} rows{})",
                     if trunc { ", truncated" } else { "" }
@@ -1156,9 +1212,16 @@ impl QueryTab {
                     title: title.into(),
                     body: ResultBody::Rows {
                         table,
+                        aggregates,
                         rows: count,
                         truncated: trunc,
                         sql: sql.clone(),
+                        edit,
+                        chart: None,
+                        show_chart: false,
+                        mappable,
+                        geo: None,
+                        show_geo: false,
                     },
                     elapsed: res.elapsed,
                 });
@@ -1261,6 +1324,7 @@ impl QueryTab {
             self.tx = s.tx_status();
         }
         self.note_tx_state(window, cx);
+        self.check_editable(window, cx);
         cx.notify();
     }
 
@@ -1269,24 +1333,214 @@ impl QueryTab {
         rs: Arc<ResultSet>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Entity<TableState<ResultSetDelegate>> {
-        let idx = self.results.len();
+    ) -> (
+        Entity<TableState<ResultSetDelegate>>,
+        Entity<AggregatePanel>,
+    ) {
+        let engine = self.conns.read(cx).session.info().engine;
+        let dialect = saveslot_core::dialect_for(engine);
         let table = cx.new(|cx| {
-            TableState::new(ResultSetDelegate::new(rs), window, cx).cell_selectable(true)
+            TableState::new(ResultSetDelegate::new(rs, dialect), window, cx).cell_selectable(true)
         });
+        let aggregates = cx.new(|_| AggregatePanel::new());
+        let panel = aggregates.clone();
+        self._subs.push(cx.observe(&table, move |_, table, cx| {
+            let input = table.read(cx).delegate().selected_cells();
+            panel.update(cx, |p, cx| p.set(engine, input, cx));
+        }));
         self._subs.push(cx.subscribe_in(
             &table,
             window,
-            move |this, _, ev: &TableEvent, window, cx| match ev {
-                TableEvent::SelectCell(r, c) => this.selected_cell = Some((idx, *r, *c)),
-                TableEvent::DoubleClickedCell(r, c) => {
-                    this.selected_cell = Some((idx, *r, *c));
-                    this.inspect_cell(window, cx);
+            move |this, table, ev: &TableEvent, window, cx| {
+                // Looked up now: kept (pinned or edited) results move when a run replaces the rest.
+                let Some(idx) = this.results.iter().position(
+                    |r| matches!(&r.body, ResultBody::Rows { table: t, .. } if t == table),
+                ) else {
+                    return;
+                };
+                match ev {
+                    TableEvent::SelectCell(r, c) => {
+                        this.selected_cell = Some((idx, *r, *c));
+                        // Keyboard navigation (no shift) restarts the range; a click already set it.
+                        table.update(cx, |t, cx| {
+                            let d = t.delegate_mut();
+                            if d.selection().focus() != Some((*r, *c)) {
+                                d.select_cell(*r, *c, false);
+                                cx.notify();
+                            }
+                        });
+                    }
+                    TableEvent::DoubleClickedCell(r, c) => {
+                        this.selected_cell = Some((idx, *r, *c));
+                        this.edit_result_cell(window, cx);
+                    }
+                    _ => {}
                 }
-                _ => {}
             },
         ));
-        table
+        (table, aggregates)
+    }
+
+    /// The view shown for the active result.
+    fn result_view(&self, cx: &gpui_kit::App) -> GridView {
+        self.active_alt()
+            .map_or(GridView::Grid, |alt| alt.read(cx).view())
+    }
+
+    /// The other view of the active result, if it has one.
+    fn active_alt(&self) -> Option<&Entity<AltView>> {
+        let ResultBody::Rows { table, .. } = &self.results.get(self.active?)?.body else {
+            return None;
+        };
+        self.alt
+            .as_ref()
+            .filter(|(id, _)| *id == table.entity_id())
+            .map(|(_, alt)| alt)
+    }
+
+    /// Show the active result as `view`; leaving the grid takes a snapshot of its rows.
+    pub fn show_result_view(
+        &mut self,
+        view: GridView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self.active else { return };
+        if let Some(ResultBody::Rows {
+            show_chart,
+            show_geo,
+            ..
+        }) = self.results.get_mut(ix).map(|r| &mut r.body)
+        {
+            *show_chart = false;
+            *show_geo = false;
+        }
+        let Some(ResultBody::Rows { table, .. }) = self.results.get(ix).map(|r| &r.body) else {
+            return;
+        };
+        if view == GridView::Grid {
+            self.alt = None;
+        } else if let Some(alt) = self.active_alt() {
+            alt.update(cx, |a, cx| a.set_view(view, window, cx));
+        } else {
+            let rows = table.read(cx).delegate().view_rows();
+            let id = table.entity_id();
+            let dialect = saveslot_core::dialect_for(self.conns.read(cx).session.info().engine);
+            let alt = cx.new(|cx| AltView::new(view, rows, dialect, window, cx));
+            self.alt = Some((id, alt));
+        }
+        cx.notify();
+    }
+
+    /// Show result `ix` as a chart, made from its rows the first time.
+    pub fn show_result_chart(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let engine = self.conns.read(cx).session.info().engine;
+        let Some(ResultBody::Rows {
+            table,
+            chart,
+            show_chart,
+            show_geo,
+            ..
+        }) = self.results.get_mut(ix).map(|r| &mut r.body)
+        else {
+            return;
+        };
+        if chart.is_none() {
+            let rs = table.read(cx).delegate().result_set().clone();
+            let dialect = saveslot_core::dialect_for(engine);
+            *chart = Some(cx.new(|cx| ChartView::new(rs, dialect, window, cx)));
+        }
+        *show_chart = true;
+        *show_geo = false;
+        cx.notify();
+    }
+
+    /// Show result `ix` on a map beside its grid, made the first time.
+    pub fn show_result_map(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let engine = self.conns.read(cx).session.info().engine;
+        let Some(ResultBody::Rows {
+            table,
+            show_chart,
+            geo,
+            show_geo,
+            ..
+        }) = self.results.get_mut(ix).map(|r| &mut r.body)
+        else {
+            return;
+        };
+        if geo.is_none() {
+            let (table, dialect) = (table.clone(), saveslot_core::dialect_for(engine));
+            *geo = Some(cx.new(|cx| GeoView::new(table, dialect, window, cx)));
+        }
+        *show_geo = true;
+        *show_chart = false;
+        // The grid beside the map is the grid, not another view of it.
+        self.alt = None;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn geo_for_test(&self, ix: usize) -> Option<(Entity<GeoView>, bool)> {
+        match &self.results.get(ix)?.body {
+            ResultBody::Rows {
+                geo: Some(g),
+                show_geo,
+                ..
+            } => Some((g.clone(), *show_geo)),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn chart_for_test(&self, ix: usize) -> Option<(Entity<ChartView>, bool)> {
+        match &self.results.get(ix)?.body {
+            ResultBody::Rows {
+                chart: Some(c),
+                show_chart,
+                ..
+            } => Some((c.clone(), *show_chart)),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn alt_view_for_test(&self) -> Option<Entity<AltView>> {
+        self.alt.as_ref().map(|(_, a)| a.clone())
+    }
+
+    /// Shift+arrow in the active result: move the range's focus corner.
+    fn extend_result_selection(&mut self, delta: (isize, isize), cx: &mut Context<Self>) {
+        let Some(ResultBody::Rows { table, .. }) = self
+            .active
+            .and_then(|a| self.results.get(a))
+            .map(|r| &r.body)
+        else {
+            return;
+        };
+        table.update(cx, |t, cx| {
+            if let Some((r, c)) = t.delegate_mut().extend_selection(delta) {
+                t.scroll_to_row(r, cx);
+                t.scroll_to_col(c, cx);
+            }
+            cx.notify();
+        });
+    }
+
+    /// The active result's selected range as tab-separated text, when it spans several cells.
+    fn selected_range_text(&self, cx: &gpui_kit::App) -> Option<String> {
+        let ResultBody::Rows { table, .. } = &self.results.get(self.active?)?.body else {
+            return None;
+        };
+        let d = table.read(cx).delegate();
+        let range = d.selection().range().filter(|r| r.cell_count() > 1)?;
+        // Rows past the end (the range was dragged below the grid) are left out.
+        let first_col = *range.col_range().start();
+        let rows: Vec<Vec<Option<String>>> = range
+            .row_range()
+            .filter(|r| d.raw(*r, first_col).is_some())
+            .map(|r| range.col_range().map(|c| d.raw(r, c).flatten()).collect())
+            .collect();
+        Some(saveslot_core::format_tsv(None, &rows))
     }
 
     fn record_history(
@@ -1696,7 +1950,98 @@ impl QueryTab {
         ))
     }
 
+    /// Filter the selected result's rows locally by the selected cell's value (Phase 12d).
+    pub fn filter_result_by_value(&mut self, op: saveslot_core::ValueOp, cx: &mut Context<Self>) {
+        let Some((tab, r, c)) = self.selected_cell else {
+            return;
+        };
+        let Some(ResultBody::Rows { table, .. }) = self.results.get(tab).map(|r| &r.body) else {
+            return;
+        };
+        let added = table.update(cx, |t, cx| {
+            let added = t.delegate_mut().add_value_filter(op, r, c);
+            cx.notify();
+            added
+        });
+        if added {
+            // Display rows moved: the old position no longer names the same cell.
+            self.selected_cell = None;
+        }
+        cx.notify();
+    }
+
+    fn open_result_quick_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((tab, _, col)) = self.selected_cell else {
+            return;
+        };
+        let Some(ResultBody::Rows { table, .. }) = self.results.get(tab).map(|r| &r.body) else {
+            return;
+        };
+        let Some((name, type_name)) = table
+            .read(cx)
+            .delegate()
+            .column_meta(col)
+            .map(|m| (m.name.clone(), m.type_name.clone().unwrap_or_default()))
+        else {
+            return;
+        };
+        let bar = cx.new(|cx| crate::grid::QuickFilterBar::new(name, type_name, window, cx));
+        let sub = cx.subscribe_in(
+            &bar,
+            window,
+            move |this, _, ev: &crate::grid::QuickFilterEvent, _, cx| {
+                if let crate::grid::QuickFilterEvent::Apply(filters) = ev {
+                    let filters = filters.clone();
+                    this.change_result_filters(tab, cx, move |d| d.add_value_filters(col, filters));
+                }
+                this.quick = None;
+                cx.notify();
+            },
+        );
+        self.quick = Some((tab, bar, sub));
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn quick_filter_result_for_test(
+        &mut self,
+        op: crate::grid::QuickOp,
+        value: &str,
+        to: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_result_quick_filter(window, cx);
+        if let Some(bar) = self.quick.as_ref().map(|(_, b, _)| b.clone()) {
+            bar.update(cx, |b, cx| b.fill_for_test(op, value, to, window, cx));
+        }
+    }
+
+    #[cfg(test)]
+    pub fn select_result_cell_for_test(&mut self, tab: usize, row: usize, col: usize) {
+        self.selected_cell = Some((tab, row, col));
+    }
+
+    fn change_result_filters(
+        &mut self,
+        tab: usize,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut ResultSetDelegate),
+    ) {
+        if let Some(ResultBody::Rows { table, .. }) = self.results.get(tab).map(|r| &r.body) {
+            table.update(cx, |t, cx| {
+                change(t.delegate_mut());
+                cx.notify();
+            });
+            self.selected_cell = None;
+            cx.notify();
+        }
+    }
+
     pub fn copy_selected_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.selected_range_text(cx) {
+            return cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
         match self.selected_value(cx) {
             Some((_, _, _, v)) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(v.unwrap_or_default()))
@@ -2051,6 +2396,7 @@ impl Render for QueryTab {
                 ResultBody::Rows { .. } => (IconName::Table, None),
                 ResultBody::Command { .. } => (IconName::Check, Some(cx.theme().success)),
                 ResultBody::Error { .. } => (IconName::CircleX, Some(danger)),
+                ResultBody::Diff { .. } => (IconName::GitCompare, None),
             };
             tabs = tabs.child(
                 ui::strip_tab(
@@ -2132,6 +2478,17 @@ impl Render for QueryTab {
                 strip = strip.child(div().w(px(220.)).child(Input::new(input).small()));
             } else {
                 let pinned = self.results[i].pinned;
+                if matches!(self.results[i].body, ResultBody::Rows { .. }) {
+                    strip = strip.child(
+                        ui::icon_button(
+                            "result-compare",
+                            IconName::GitCompare,
+                            t!("query-compare"),
+                        )
+                        .disabled(self.compare_candidates(i).is_empty())
+                        .on_click(cx.listener(move |this, _, w, cx| this.open_compare(i, w, cx))),
+                    );
+                }
                 strip = strip
                     .child(
                         ui::icon_button(
@@ -2214,12 +2571,47 @@ impl Render for QueryTab {
             Some(r) => match &r.body {
                 ResultBody::Rows {
                     table,
+                    aggregates,
                     truncated,
                     rows,
+                    chart,
+                    show_chart,
+                    mappable,
+                    geo,
+                    show_geo,
                     ..
                 } => {
+                    let chart = chart.as_ref().filter(|_| *show_chart);
+                    let geo = geo.as_ref().filter(|_| *show_geo);
                     let mut body = div().flex_1().relative().child(DataTable::new(table));
-                    if *rows == 0 {
+                    if let Some(chart) = chart {
+                        body = div().flex_1().min_h_0().child(chart.clone());
+                    } else if let Some(geo) = geo {
+                        body = div().flex_1().min_h_0().child(
+                            h_flex()
+                                .size_full()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h_full()
+                                        .border_r_1()
+                                        .border_color(border)
+                                        .child(geo.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h_full()
+                                        .relative()
+                                        .child(DataTable::new(table)),
+                                ),
+                        );
+                    } else if let Some(alt) = self.active_alt() {
+                        body = div().flex_1().min_h_0().child(alt.clone());
+                    }
+                    if *rows == 0 && chart.is_none() && geo.is_none() {
                         body = body.child(
                             div()
                                 .absolute()
@@ -2230,7 +2622,53 @@ impl Render for QueryTab {
                                 .child(ui::caption(t!("query-no-rows"), cx)),
                         );
                     }
-                    let mut v = v_flex().size_full().child(body);
+                    let mut v = v_flex()
+                        .size_full()
+                        .children(self.render_edit_banner(self.active.unwrap_or_default(), cx));
+                    if let Some((_, bar, _)) = self
+                        .quick
+                        .as_ref()
+                        .filter(|(t, ..)| Some(*t) == self.active)
+                    {
+                        v = v.child(bar.clone());
+                    }
+                    let filters: Vec<String> = table
+                        .read(cx)
+                        .delegate()
+                        .value_filters()
+                        .map(saveslot_core::ValueFilter::label)
+                        .collect();
+                    if !filters.is_empty() {
+                        let tab = self.active.unwrap_or_default();
+                        let mut chips = h_flex()
+                            .flex_wrap()
+                            .gap(ui::space::XS)
+                            .px(ui::space::SM)
+                            .py(ui::space::XS)
+                            .child(
+                                div()
+                                    .text_size(ui::text::SM)
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(t!("data-value-filters")),
+                            );
+                        for (i, label) in filters.into_iter().enumerate() {
+                            chips = chips.child(
+                                Button::new(("result-value-filter", i))
+                                    .xsmall()
+                                    .outline()
+                                    .label(label)
+                                    .icon(IconName::Close)
+                                    .tooltip(t!("data-remove-value-filter"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.change_result_filters(tab, cx, |d| {
+                                            d.remove_value_filter(i)
+                                        })
+                                    })),
+                            );
+                        }
+                        v = v.child(chips);
+                    }
+                    v = v.child(body).child(aggregates.clone());
                     let rows_text = t!(
                         "query-rows",
                         count = *rows,
@@ -2238,69 +2676,106 @@ impl Render for QueryTab {
                     );
                     let time = t!("query-millis", ms = r.elapsed.as_millis() as u64);
                     let ix = self.active.unwrap_or(0);
-                    v =
-                        v.child(
-                            h_flex()
-                                .flex_shrink_0()
-                                .gap(ui::space::SM)
-                                .px(ui::space::MD)
-                                .h(ui::FOOTER_HEIGHT)
-                                .border_t_1()
-                                .border_color(border)
-                                .bg(cx.theme().tab_bar)
-                                .text_size(ui::text::SM)
-                                .text_color(muted)
-                                .child(rows_text)
-                                .child(Icon::new(IconName::Clock).size_3())
-                                .child(time)
-                                .children(truncated.then(|| {
-                                    h_flex()
-                                        .gap(ui::space::XS)
-                                        .text_color(cx.theme().warning)
-                                        .child(Icon::new(IconName::TriangleAlert).size_3())
-                                        .child(t!("query-truncated"))
-                                }))
-                                .child(ui::spacer())
-                                .child(
-                                    ui::icon_button(
-                                        "copy-csv",
-                                        IconName::FileSpreadsheet,
-                                        t!("query-copy-csv"),
-                                    )
+                    v = v.child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .gap(ui::space::SM)
+                            .px(ui::space::MD)
+                            .h(ui::FOOTER_HEIGHT)
+                            .border_t_1()
+                            .border_color(border)
+                            .bg(cx.theme().tab_bar)
+                            .text_size(ui::text::SM)
+                            .text_color(muted)
+                            .child(rows_text)
+                            .child(Icon::new(IconName::Clock).size_3())
+                            .child(time)
+                            .children(truncated.then(|| {
+                                h_flex()
+                                    .gap(ui::space::XS)
+                                    .text_color(cx.theme().warning)
+                                    .child(Icon::new(IconName::TriangleAlert).size_3())
+                                    .child(t!("query-truncated"))
+                            }))
+                            .child(ui::spacer())
+                            .child(view_switcher(
+                                // No grid view is current while the chart or map is shown.
+                                (chart.is_none() && geo.is_none()).then(|| self.result_view(cx)),
+                                {
+                                    let this = cx.entity().downgrade();
+                                    move |v, w, cx| {
+                                        let _ =
+                                            this.update(cx, |q, cx| q.show_result_view(v, w, cx));
+                                    }
+                                },
+                            ))
+                            .child(
+                                Button::new("result-chart")
                                     .xsmall()
-                                    .on_click(cx.listener(
-                                        move |this, _, w, cx| {
-                                            this.copy_result_as(ix, ExportFormat::Csv, w, cx)
-                                        },
-                                    )),
+                                    .ghost()
+                                    .icon(IconName::ChartLine)
+                                    .label(t!("view-chart"))
+                                    .selected(chart.is_some())
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.show_result_chart(ix, w, cx)
+                                    })),
+                            )
+                            .when(*mappable, |el| {
+                                el.child(
+                                    Button::new("result-map")
+                                        .xsmall()
+                                        .ghost()
+                                        .icon(IconName::Map)
+                                        .label(t!("view-map"))
+                                        .selected(geo.is_some())
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            this.show_result_map(ix, w, cx)
+                                        })),
                                 )
-                                .child(
-                                    ui::icon_button(
-                                        "copy-json",
-                                        IconName::FileBraces,
-                                        t!("query-copy-json"),
-                                    )
-                                    .xsmall()
-                                    .on_click(cx.listener(
-                                        move |this, _, w, cx| {
-                                            this.copy_result_as(ix, ExportFormat::Json, w, cx)
-                                        },
-                                    )),
+                            })
+                            .child(
+                                ui::icon_button(
+                                    "copy-csv",
+                                    IconName::FileSpreadsheet,
+                                    t!("query-copy-csv"),
                                 )
-                                .child(
-                                    ui::icon_button(
-                                        "export-result",
-                                        IconName::Download,
-                                        t!("query-export"),
-                                    )
-                                    .xsmall()
-                                    .on_click(cx.listener(
-                                        move |this, _, w, cx| this.export_result(ix, w, cx),
-                                    )),
+                                .xsmall()
+                                .on_click(cx.listener(
+                                    move |this, _, w, cx| {
+                                        this.copy_result_as(ix, ExportFormat::Csv, w, cx)
+                                    },
+                                )),
+                            )
+                            .child(
+                                ui::icon_button(
+                                    "copy-json",
+                                    IconName::FileBraces,
+                                    t!("query-copy-json"),
+                                )
+                                .xsmall()
+                                .on_click(cx.listener(
+                                    move |this, _, w, cx| {
+                                        this.copy_result_as(ix, ExportFormat::Json, w, cx)
+                                    },
+                                )),
+                            )
+                            .child(
+                                ui::icon_button(
+                                    "export-result",
+                                    IconName::Download,
+                                    t!("query-export"),
+                                )
+                                .xsmall()
+                                .on_click(
+                                    cx.listener(move |this, _, w, cx| {
+                                        this.export_result(ix, w, cx)
+                                    }),
                                 ),
-                        );
+                            ),
+                    );
                     v.into_any_element()
                 }
+                ResultBody::Diff { view } => view.clone().into_any_element(),
                 ResultBody::Command { tag, rows_affected } => v_flex()
                     .p_4()
                     .gap_1()
@@ -2386,6 +2861,55 @@ impl Render for QueryTab {
             .size_full()
             .on_action(cx.listener(|this, _: &CopySelection, w, cx| this.copy_selected_cell(w, cx)))
             .on_action(cx.listener(|this, _: &InspectCell, w, cx| this.inspect_cell(w, cx)))
+            .on_action(cx.listener(|this, _: &EditCell, w, cx| this.edit_result_cell(w, cx)))
+            .on_action(cx.listener(|this, _: &SetNull, w, cx| this.set_result_null(w, cx)))
+            .on_action(cx.listener(|this, _: &RevertCell, w, cx| this.revert_result_cell(w, cx)))
+            .on_action(cx.listener(|this, _: &DeleteRow, w, cx| this.delete_result_row(w, cx)))
+            .on_action(
+                cx.listener(|this, _: &ExtendUp, _, cx| this.extend_result_selection((-1, 0), cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ExtendDown, _, cx| this.extend_result_selection((1, 0), cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ExtendLeft, _, cx| {
+                    this.extend_result_selection((0, -1), cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &ExtendRight, _, cx| {
+                    this.extend_result_selection((0, 1), cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &FilterEqual, _, cx| {
+                this.filter_result_by_value(saveslot_core::ValueOp::Eq, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FilterNotEqual, _, cx| {
+                this.filter_result_by_value(saveslot_core::ValueOp::NotEq, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FilterLess, _, cx| {
+                this.filter_result_by_value(saveslot_core::ValueOp::Lt, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FilterGreater, _, cx| {
+                this.filter_result_by_value(saveslot_core::ValueOp::Gt, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FilterStartsWith, _, cx| {
+                this.filter_result_by_value(saveslot_core::ValueOp::StartsWith, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FilterIsNull, _, cx| {
+                this.filter_result_by_value(saveslot_core::ValueOp::IsNull, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FilterIsNotNull, _, cx| {
+                this.filter_result_by_value(saveslot_core::ValueOp::IsNotNull, cx)
+            }))
+            .on_action(cx.listener(|this, _: &QuickFilterColumn, w, cx| {
+                this.open_result_quick_filter(w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ClearValueFilters, _, cx| {
+                if let Some((tab, _, _)) = this.selected_cell {
+                    this.change_result_filters(tab, cx, ResultSetDelegate::clear_value_filters);
+                }
+            }))
             .child(strip)
             .child(div().flex_1().child(body));
 

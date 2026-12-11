@@ -64,6 +64,8 @@ enum Command {
     /// Stream a row-returning statement to `out` in batches (see `stream.rs`).
     Stream {
         sql: String,
+        /// Bound as text to `$1`, `$2`, … (filter-by-value conditions, ADR-037).
+        params: Vec<String>,
         batch_rows: usize,
         snapshot: bool,
         out: mpsc::Sender<saveslot_core::StreamEvent>,
@@ -463,6 +465,7 @@ impl SessionHandle {
                     }
                     Command::Stream {
                         sql,
+                        params,
                         batch_rows,
                         snapshot,
                         out,
@@ -471,7 +474,10 @@ impl SessionHandle {
                         crate::stream::run_stream(
                             &client,
                             crdb,
-                            &sql,
+                            crate::stream::Statement {
+                                sql: &sql,
+                                params: &params,
+                            },
                             batch_rows,
                             snapshot,
                             &out,
@@ -715,6 +721,7 @@ impl SessionHandle {
     pub async fn stream(
         &self,
         sql: &str,
+        params: Vec<String>,
         batch_rows: usize,
         snapshot: bool,
     ) -> Result<RowStream, CoreError> {
@@ -722,6 +729,7 @@ impl SessionHandle {
         self.tx
             .send(Command::Stream {
                 sql: sql.to_owned(),
+                params,
                 batch_rows,
                 snapshot,
                 out,

@@ -9,6 +9,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::table::TableState;
 use gpui_kit::component::{Sizable as _, v_flex};
 use gpui_kit::{AppContext as _, Context, ParentElement as _, Styled as _, Window, px};
+use saveslot_core::value_edit::{EditorKind, editor_kind};
 use saveslot_core::{
     ApplyError, ApplyOptions, ApplyOutcome, CellInput, EditPlan, PlanOptions, TypeClass, plan,
 };
@@ -16,10 +17,11 @@ use saveslot_store::HistoryEntry;
 
 use super::DataTab;
 use crate::grid::PagedTableDelegate;
-use crate::inspector::Inspector;
+use crate::i18n::t;
 use crate::notify::{Notice, Severity, notify};
 use crate::review::{ReviewDialog, ReviewEvent};
 use crate::state::AppState;
+use crate::value_editor::{SaveFn, ValueEditor};
 
 /// Run after the user has dealt with pending changes.
 pub type Proceed = Rc<dyn Fn(&mut DataTab, &mut Window, &mut Context<DataTab>)>;
@@ -43,13 +45,13 @@ impl DataTab {
             .and_then(|t| t.read(cx).delegate().read_only_reason())
     }
 
-    fn cursor_cell(&self, cx: &gpui_kit::App) -> Option<(usize, usize)> {
+    pub(super) fn cursor_cell(&self, cx: &gpui_kit::App) -> Option<(usize, usize)> {
         let t = self.table()?.read(cx);
         t.delegate().focus.or_else(|| t.selected_cell())
     }
 
     /// Run an editing operation on the delegate; a refusal becomes a notification.
-    fn edit_op(
+    pub(super) fn edit_op(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -75,8 +77,9 @@ impl DataTab {
 
     // ---- cell edits ---------------------------------------------------------------------------------
 
-    /// `Enter` / `F2` / double click: edit in place, or in the inspector for long, multi-line and JSON
-    /// values. Read-only grids inspect instead (and explain why once).
+    /// `Enter` / `F2` / double click: edit in place, or in the value editor for JSON, XML, binary
+    /// and enum columns and for long or multi-line values. Read-only grids inspect instead (and
+    /// explain why once).
     pub fn edit_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(table), Some((row, col))) = (self.table().cloned(), self.cursor_cell(cx)) else {
             return;
@@ -96,60 +99,98 @@ impl DataTab {
             }
             return self.inspect(window, cx);
         }
-        let (needs_inspector, class, name, ty) = {
+        let (needs_inspector, class) = {
+            let d = table.read(cx).delegate();
+            (d.needs_inspector(row, col), d.column_class(col))
+        };
+        if class == TypeClass::Bool {
+            return self.toggle_bool(window, cx);
+        }
+        let value = table.read(cx).delegate().raw_value(row, col).flatten();
+        let kind = self.editor_kind_at(col, value.as_deref(), cx);
+        // Dates and one-dimensional arrays stay in the cell on Enter, where most edits are small;
+        // Shift+Enter opens their calendar or list.
+        let in_dialog = needs_inspector
+            || matches!(
+                kind,
+                EditorKind::Json | EditorKind::Xml | EditorKind::Binary | EditorKind::Enum(_)
+            );
+        if in_dialog {
+            self.open_full_editor(row, col, kind, value, window, cx);
+            return;
+        }
+        self.begin_inline(row, col, None, window, cx);
+    }
+
+    /// The value editor for column `col` holding `value` (ADR-041).
+    fn editor_kind_at(&self, col: usize, value: Option<&str>, cx: &gpui_kit::App) -> EditorKind {
+        let Some(table) = self.table() else {
+            return EditorKind::Text;
+        };
+        let d = table.read(cx).delegate();
+        let (ty, labels) = d.column_meta(col).map_or((String::new(), &[][..]), |m| {
+            (
+                m.type_name.clone(),
+                self.enum_labels
+                    .get(&m.type_oid)
+                    .map_or(&[][..], Vec::as_slice),
+            )
+        });
+        editor_kind(
+            d.column_class(col),
+            d.column_category(col),
+            &ty,
+            labels,
+            value,
+        )
+    }
+
+    /// Edit a cell in the value editor dialog, starting from `value`; Save puts the result in the
+    /// pending changes.
+    fn open_full_editor(
+        &mut self,
+        row: usize,
+        col: usize,
+        kind: EditorKind,
+        value: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(table) = self.table().cloned() else {
+            return;
+        };
+        let (name, ty) = {
             let d = table.read(cx).delegate();
             (
-                d.needs_inspector(row, col),
-                d.column_class(col),
                 d.column_name(col).unwrap_or("").to_owned(),
                 d.column_meta(col)
                     .map(|m| m.type_name.clone())
                     .unwrap_or_default(),
             )
         };
-        if class == TypeClass::Bool {
-            return self.toggle_bool(window, cx);
-        }
-        if needs_inspector {
-            let value = table.read(cx).delegate().raw_value(row, col).flatten();
-            self.open_full_editor(row, col, name, ty, class, value, window, cx);
-            return;
-        }
-        self.begin_inline(row, col, None, window, cx);
-    }
-
-    /// Edit a cell in the inspector dialog (long, multi-line and JSON values), starting from `value`.
-    #[allow(clippy::too_many_arguments)]
-    fn open_full_editor(
-        &mut self,
-        row: usize,
-        col: usize,
-        name: String,
-        ty: String,
-        class: TypeClass,
-        value: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         let me = cx.entity();
-        #[allow(clippy::type_complexity)]
-        let on_save: Rc<dyn Fn(String, &mut Window, &mut gpui_kit::App)> =
-            Rc::new(move |text, _w, cx| {
-                me.update(cx, |t, cx| {
-                    t.set_cell_value(row, col, CellInput::Value(text), cx)
-                });
-            });
-        let insp = cx
-            .new(|cx| Inspector::new_editable(name.clone(), ty, class, value, on_save, window, cx));
+        let on_save: SaveFn = Rc::new(move |input, w, cx| {
+            me.update(cx, |t, cx| t.save_cell_value(row, col, input, w, cx));
+        });
+        let title = t!("value-edit-title", column = name.clone());
+        let editor = cx.new(|cx| ValueEditor::new(name, ty, kind, value, on_save, window, cx));
+        #[cfg(test)]
+        {
+            self.value_editor = Some(editor.clone());
+        }
         window.open_dialog(cx, move |d, _, _| {
-            d.title(format!("Edit {name}"))
-                .width(px(760.))
-                .child(insp.clone())
+            d.title(title.clone()).width(px(760.)).child(editor.clone())
         });
     }
 
-    /// Shift+Enter or the expand button in the cell editor: carry on in the full editor with what
-    /// was typed so far. Nothing is stored until the full editor saves.
+    #[cfg(test)]
+    pub fn value_editor_for_test(&self) -> Option<gpui_kit::Entity<ValueEditor>> {
+        self.value_editor.clone()
+    }
+
+    /// Shift+Enter or the expand button in the cell editor: carry on in the value editor with what
+    /// was typed so far. Shift+Enter on a cell opens it on the cell's value. Nothing is stored
+    /// until the value editor saves.
     pub fn open_cell_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(table) = self.table().cloned() else {
             return;
@@ -160,20 +201,20 @@ impl DataTab {
             tcx.notify();
             r
         }) else {
+            let Some((row, col)) = self.cursor_cell(cx) else {
+                return;
+            };
+            if self.read_only_reason(cx).is_some() {
+                return self.inspect(window, cx);
+            }
+            let value = table.read(cx).delegate().raw_value(row, col).flatten();
+            let kind = self.editor_kind_at(col, value.as_deref(), cx);
+            self.open_full_editor(row, col, kind, value, window, cx);
             return;
         };
-        let (name, ty, class) = {
-            let d = table.read(cx).delegate();
-            (
-                d.column_name(col).unwrap_or("").to_owned(),
-                d.column_meta(col)
-                    .map(|m| m.type_name.clone())
-                    .unwrap_or_default(),
-                d.column_class(col),
-            )
-        };
         window.focus(&self.focus, cx);
-        self.open_full_editor(row, col, name, ty, class, Some(text), window, cx);
+        let kind = self.editor_kind_at(col, Some(&text), cx);
+        self.open_full_editor(row, col, kind, Some(text), window, cx);
     }
 
     /// Start editing a cell in place; `initial` replaces the value (typing on a selected cell).
@@ -249,6 +290,7 @@ impl DataTab {
         }
         match res {
             Ok(Some((row, col))) => {
+                self.after_edit(window, cx);
                 if let Some(step) = advance {
                     let cols = table.read(cx).delegate().columns_len();
                     let rows = table.read(cx).delegate().display_rows();
@@ -308,28 +350,47 @@ impl DataTab {
         }
     }
 
-    pub fn set_null(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((r, c)) = self.cursor_cell(cx) {
-            self.edit_op(window, cx, |d, _, _| d.set_null(r, c));
+    /// [`Self::set_cell_value`] followed by auto-submit (the value editor's Save).
+    fn save_cell_value(
+        &mut self,
+        row: usize,
+        col: usize,
+        input: CellInput,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_cell_value(row, col, input, cx);
+        if self.last_edit_error.is_none() {
+            self.after_edit(window, cx);
         }
     }
 
+    /// Set NULL in every selected cell.
+    pub fn set_null(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.range_op(window, cx, |d, r| {
+            d.set_range(r, CellInput::Null).map(|_| ())
+        });
+    }
+
+    /// Set DEFAULT in every selected cell (new rows only).
     pub fn set_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((r, c)) = self.cursor_cell(cx) {
-            self.edit_op(window, cx, |d, _, _| d.set_default(r, c));
-        }
+        self.range_op(window, cx, |d, r| {
+            d.set_range(r, CellInput::Default).map(|_| ())
+        });
     }
 
     pub fn toggle_bool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((r, c)) = self.cursor_cell(cx) {
-            self.edit_op(window, cx, |d, _, _| d.toggle_bool(r, c));
+        if let Some((r, c)) = self.cursor_cell(cx)
+            && self.edit_op(window, cx, |d, _, _| d.toggle_bool(r, c))
+        {
+            self.after_edit(window, cx);
         }
     }
 
     pub fn revert_cell(&mut self, cx: &mut Context<Self>) {
-        if let (Some(t), Some((r, c))) = (self.table().cloned(), self.cursor_cell(cx)) {
+        if let (Some(t), Some(range)) = (self.table().cloned(), self.selection(cx)) {
             t.update(cx, |t, tcx| {
-                t.delegate_mut().revert_cell(r, c);
+                t.delegate_mut().revert_range(range);
                 tcx.notify();
             });
             cx.notify();
@@ -337,19 +398,18 @@ impl DataTab {
     }
 
     pub fn revert_row(&mut self, cx: &mut Context<Self>) {
-        if let (Some(t), Some((r, _))) = (self.table().cloned(), self.cursor_cell(cx)) {
+        if let (Some(t), Some(range)) = (self.table().cloned(), self.selection(cx)) {
             t.update(cx, |t, tcx| {
-                t.delegate_mut().revert_row(r);
+                t.delegate_mut().revert_rows(range);
                 tcx.notify();
             });
             cx.notify();
         }
     }
 
+    /// Mark the selected rows for deletion (again: unmark them).
     pub fn delete_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((r, _)) = self.cursor_cell(cx) {
-            self.edit_op(window, cx, |d, _, _| d.delete_row(r));
-        }
+        self.range_op(window, cx, |d, r| d.delete_rows(r).map(|_| ()));
     }
 
     pub fn insert_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -484,8 +544,22 @@ impl DataTab {
                     ),
                 );
             }
-            Err(e) => {
-                let (title, msg, origin) = match &e {
+            Err(e) => self.report_apply_error(e, window, cx),
+        }
+        cx.notify();
+    }
+
+    /// Show an apply failure on the change it belongs to and as a notification.
+    pub(super) fn report_apply_error(
+        &mut self,
+        e: ApplyError,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(table) = self.table().cloned() else {
+            return;
+        };
+        let (title, msg, origin) = match &e {
                     ApplyError::Conflict { origin } => ("Conflict".to_owned(), "This row changed (or was deleted) since it was loaded. Nothing was applied: reload it and edit again.".to_owned(), Some(origin.clone())),
                     ApplyError::Db { origin, error } => ("Change rejected".to_owned(), format!("{} (SQLSTATE {})", error.message, error.sqlstate), origin.clone()),
                     ApplyError::Ambiguous(m) => ("Result unknown".to_owned(), format!("The connection failed around COMMIT: the changes may or may not have been applied ({m}). The table was reloaded; review it before trying again."), None),
@@ -493,38 +567,36 @@ impl DataTab {
                     ApplyError::ReadOnly => ("Read-only".to_owned(), "This connection is read-only.".to_owned(), None),
                     ApplyError::Session(m) => ("Connection problem".to_owned(), m.clone(), None),
                 };
-                table.update(cx, |t, tcx| {
-                    if let Some(o) = &origin {
-                        t.delegate_mut()
-                            .edit
-                            .errors
-                            .insert(o.clone(), msg.clone().into());
-                    }
-                    if matches!(e, ApplyError::Ambiguous(_)) {
-                        t.delegate_mut().refresh(tcx);
-                    }
-                    tcx.notify();
-                });
-                notify(
-                    window,
-                    cx,
-                    Notice::new(
-                        if matches!(e, ApplyError::Ambiguous(_)) {
-                            Severity::Warning
-                        } else {
-                            Severity::Error
-                        },
-                        title,
-                        msg,
-                    ),
-                );
+        table.update(cx, |t, tcx| {
+            if let Some(o) = &origin {
+                t.delegate_mut()
+                    .edit
+                    .errors
+                    .insert(o.clone(), msg.clone().into());
             }
-        }
+            if matches!(e, ApplyError::Ambiguous(_)) {
+                t.delegate_mut().refresh(tcx);
+            }
+            tcx.notify();
+        });
+        notify(
+            window,
+            cx,
+            Notice::new(
+                if matches!(e, ApplyError::Ambiguous(_)) {
+                    Severity::Warning
+                } else {
+                    Severity::Error
+                },
+                title,
+                msg,
+            ),
+        );
         cx.notify();
     }
 
     /// History records the parameterised statements only: never the values.
-    fn record_applied(&self, plan: &EditPlan, cx: &mut Context<Self>) {
+    pub(super) fn record_applied(&self, plan: &EditPlan, cx: &mut Context<Self>) {
         let st = cx.global::<AppState>();
         let profile = self.conns.read(cx).profile.id.to_string();
         let ts = std::time::SystemTime::now()

@@ -65,13 +65,28 @@ pub struct ColumnMeta {
     pub type_oid: u32,
     /// Display name of the type, if known.
     pub type_name: Option<String>,
-    /// Origin table OID and column number, when the server provides them.
-    pub origin: Option<(u32, i16)>,
+    /// The table column the value comes from, when the server says (Phase 12j).
+    pub origin: Option<ColumnOrigin>,
+}
+
+/// Where a result column comes from: PostgreSQL and CockroachDB name the table by OID and the
+/// column by number (the row description); SQLite names both.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ColumnOrigin {
+    Oid {
+        table: u32,
+        column: i16,
+    },
+    Named {
+        schema: String,
+        table: String,
+        column: String,
+    },
 }
 
 /// One cell. Values are transported as server text; `Arc<str>` converts to GPUI's
 /// `SharedString` without copying.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Cell {
     Null,
     Text(Arc<str>),

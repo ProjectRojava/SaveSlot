@@ -18,15 +18,21 @@ fn cv(cx: &mut TestAppContext, t: &Table, row: usize, col: usize) -> Option<(Str
     })
 }
 
-fn sel(cx: &mut TestAppContext, t: &Table, row: usize, col: usize) {
+pub(crate) fn sel(cx: &mut TestAppContext, t: &Table, row: usize, col: usize) {
     t.update(cx, |t, _| t.delegate_mut().select_cell(row, col, false));
 }
 
-fn pending(cx: &mut TestAppContext, t: &Table) -> usize {
+pub(crate) fn pending(cx: &mut TestAppContext, t: &Table) -> usize {
     t.read_with(cx, |t, _| t.delegate().pending_count())
 }
 
-fn setup_table(cx: &mut TestAppContext, var: &'static str, name: &str, ddl_cols: &str, rows: &str) {
+pub(crate) fn setup_table(
+    cx: &mut TestAppContext,
+    var: &'static str,
+    name: &str,
+    ddl_cols: &str,
+    rows: &str,
+) {
     run_sql(
         cx,
         var,
@@ -44,7 +50,7 @@ fn setup_table(cx: &mut TestAppContext, var: &'static str, name: &str, ddl_cols:
     );
 }
 
-fn open_editable(
+pub(crate) fn open_editable(
     cx: &mut TestAppContext,
     var: &'static str,
     name: &str,
@@ -744,7 +750,7 @@ fn the_review_dialog_requires_confirmation_for_production_profiles(cx: &mut Test
 
 /// A SQLite file in `dir` with one table made by `sql` (statements separated by `;`), opened in a
 /// data tab once it is described. SQLite needs no test server, so these tests always run.
-fn open_sqlite_table(
+pub(crate) fn open_sqlite_table(
     cx: &mut TestAppContext,
     dir: &std::path::Path,
     table: &str,
