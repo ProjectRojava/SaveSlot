@@ -13,9 +13,8 @@ use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window,
     div, px,
 };
-use saveslot_core::{
-    ConnectionProfile, ExportFormat, ExportOptions, NullRepr, Secret, export_statement_problem,
-};
+use saveslot_core::{ConnectionProfile, Secret, export_statement_problem};
+use saveslot_transfer::{ExportFormat, ExportOptions, NullRepr};
 
 use crate::export::{ExportJob, ExportTasks, suggested_file_name};
 use crate::notify::{Notice, Severity, notify};

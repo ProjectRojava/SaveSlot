@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 fail=0
 
 for toml in crates/saveslot-core/Cargo.toml crates/saveslot-pg/Cargo.toml crates/saveslot-sqlite/Cargo.toml crates/saveslot-model/Cargo.toml crates/saveslot-store/Cargo.toml crates/saveslot-net/Cargo.toml crates/saveslot-conformance/Cargo.toml crates/saveslot-sql/Cargo.toml crates/saveslot-lang/Cargo.toml crates/saveslot-transfer/Cargo.toml; do
-  [ -f "$toml" ] || continue # saveslot-transfer arrives in Phase 13b
+  [ -f "$toml" ] || continue
   if grep -Eiq '^\s*(gpui|gpui-kit|gpui-component|gpui-pre|gpui_)' "$toml"; then
     echo "ERROR: $toml depends on GPUI (only saveslot-app may)"; fail=1
   fi

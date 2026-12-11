@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
-use saveslot_core::{ExportFormat, ExportOptions};
+use saveslot_transfer::{ExportFormat, ExportOptions};
 
 use crate::data_ui_tests::{open_table, run_sql};
 use crate::export::{ExportJob, ExportStatus, ExportTasks, MAX_CONCURRENT_EXPORTS};
@@ -114,7 +114,7 @@ fn json_and_ndjson_exports_are_valid_and_typed(cx: &mut TestAppContext) {
             let path = dir.join(name);
             let opts = ExportOptions {
                 format,
-                json: saveslot_core::JsonOptions { typed: true },
+                json: saveslot_transfer::JsonOptions { typed: true },
                 ..Default::default()
             };
             let (t, id) = start(cx, var, job(sql, &path, opts)).unwrap();

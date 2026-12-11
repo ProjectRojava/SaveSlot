@@ -1,6 +1,7 @@
 //! Export tasks: each export runs on its own ephemeral session (design §6.4) so browsing stays
-//! responsive, streams rows into a `.partial` file from a background thread, and reports progress
-//! through atomics that a throttled ticker (≤ 10 updates a second) turns into UI notifications.
+//! responsive, streams rows through the transfer pipeline (ADR-049) into a `.partial` file, and
+//! reports progress through atomics that a throttled ticker (≤ 10 updates a second) turns into UI
+//! notifications.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -11,19 +12,18 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 use saveslot_core::tasks::{KEEP_FINISHED, TaskKind, TaskState};
-use saveslot_core::{
-    ConnectionProfile, CoreError, ExportOptions, RowWriter, Secret, StreamEvent, writer,
-};
+use saveslot_core::{ConnectionProfile, CoreError, Secret};
 use saveslot_pg::SessionHandle;
 use saveslot_store::ExportSink;
+use saveslot_transfer::{
+    BATCH_ROWS, Compression, Control, ExportOptions, FileSink, TransferError, export_stream,
+};
 
 use crate::state::AppState;
 use crate::task_manager::{NewTask, TaskManager};
 
 /// Concurrent exports allowed; each holds one extra connection for its whole run.
 pub const MAX_CONCURRENT_EXPORTS: usize = 2;
-/// Rows per batch handed from the driver to the writer.
-const BATCH_ROWS: usize = 5_000;
 /// Progress is published at most this often.
 const TICK: Duration = Duration::from_millis(150);
 
@@ -345,8 +345,8 @@ impl ExportTasks {
     }
 }
 
-/// The streaming loop: read batches from the driver and feed them to the writer. Runs on a
-/// background thread; every blocking call is a file write.
+/// Stream the statement into the file through the transfer pipeline: the session is read here
+/// (a background-executor future), the file is written on the pipeline's own thread.
 async fn run_export(
     session: &SessionHandle,
     job: &ExportJob,
@@ -354,85 +354,41 @@ async fn run_export(
     rows: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
 ) -> Outcome {
+    let control = Control { cancel, rows };
+    let file = match FileSink::spawn(
+        sink,
+        job.options.clone(),
+        Compression::None,
+        control.clone(),
+        ExportSink::commit,
+    ) {
+        Ok(f) => f,
+        Err(e) => return Outcome::Failed(format!("could not start writing the file: {e}")),
+    };
     let mut stream = match session
         .stream(&job.sql, job.params.clone(), BATCH_ROWS, job.snapshot)
         .await
     {
         Ok(s) => s,
-        Err(e) => return Outcome::Failed(e.to_string()),
-    };
-    let mut out: Option<Box<dyn RowWriter + Send + '_>> = None;
-    // The writer owns the sink; keep a way to commit it afterwards.
-    let shared = Arc::new(std::sync::Mutex::new(Some(sink)));
-    loop {
-        if cancel.load(Ordering::SeqCst) {
-            return Outcome::Cancelled;
+        Err(e) => {
+            file.abort().await;
+            return Outcome::Failed(e.to_string());
         }
-        match stream.next().await {
-            StreamEvent::Columns(cols) => {
-                let mut w = writer(SharedSink(shared.clone()), &job.options);
-                if let Err(e) = w.begin(&cols) {
-                    return Outcome::Failed(format!("write failed: {e}"));
-                }
-                out = Some(w);
-            }
-            StreamEvent::Rows(batch) => {
-                let Some(w) = out.as_mut() else {
-                    return Outcome::Failed("the server sent rows before the columns".into());
-                };
-                if let Err(e) = w.write_rows(&batch) {
-                    return Outcome::Failed(format!("write failed: {e}"));
-                }
-                rows.fetch_add(batch.len() as u64, Ordering::Relaxed);
-            }
-            StreamEvent::Done => break,
-            StreamEvent::Failed(e) => {
-                // A cancel surfaces as 57014 from the server; report it as the user's cancel.
-                if cancel.load(Ordering::SeqCst) {
-                    return Outcome::Cancelled;
-                }
-                return Outcome::Failed(describe_failure(&e));
-            }
-        }
-    }
-    let Some(mut w) = out else {
-        return Outcome::Failed("the statement returned no columns".into());
     };
-    if let Err(e) = w.finish() {
-        return Outcome::Failed(format!("write failed: {e}"));
-    }
-    drop(w);
-    // `take` leaves None, so a failure above (which returns early) drops the sink and removes the partial file.
-    let sink = shared.lock().unwrap_or_else(|e| e.into_inner()).take();
-    match sink.map(ExportSink::commit) {
-        Some(Ok(())) => Outcome::Done,
-        Some(Err(e)) => Outcome::Failed(format!("could not finish the file: {e}")),
-        None => Outcome::Failed("the output file was lost".into()),
+    match export_stream(&mut stream, file, &control).await {
+        Ok(_) => Outcome::Done,
+        Err(TransferError::Cancelled) => Outcome::Cancelled,
+        Err(e) => Outcome::Failed(describe_failure(&e)),
     }
 }
 
-/// A shared handle on the sink so the file can be committed after the writer is dropped.
-struct SharedSink(Arc<std::sync::Mutex<Option<ExportSink>>>);
-
-impl std::io::Write for SharedSink {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        match self.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            Some(s) => s.write(buf),
-            None => Err(std::io::ErrorKind::BrokenPipe.into()),
-        }
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        match self.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            Some(s) => s.flush(),
-            None => Ok(()),
-        }
-    }
-}
-
-fn describe_failure(e: &CoreError) -> String {
+fn describe_failure(e: &TransferError) -> String {
     match e {
-        CoreError::Db(d) => format!("{} (SQLSTATE {})", d.message, d.sqlstate),
+        TransferError::Source(CoreError::Db(d)) => {
+            format!("{} (SQLSTATE {})", d.message, d.sqlstate)
+        }
+        TransferError::Source(other) => other.to_string(),
+        TransferError::Write(io) => format!("write failed: {io}"),
         other => other.to_string(),
     }
 }

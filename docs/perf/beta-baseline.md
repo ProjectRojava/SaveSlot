@@ -10,7 +10,7 @@ Hardware: AMD Ryzen 7 5800H, 30 GB RAM, NVMe SSD, Linux 7.0 (Ubuntu), release-ag
 | The same on CockroachDB | 632 MB in 36.2 s (276 k rows/s); RSS 12 MB → 12 MB (**+0 MB**) |
 | Cancel an export of a 2-billion-row statement | stops in well under 10 s on both servers, partial file removed |
 
-Reproduce: `cargo test -p saveslot-pg --test export_perf -- --ignored --nocapture` (`SAVESLOT_PERF_ROWS` changes the row count).
+Reproduce: `cargo test -p saveslot-transfer --test export_perf -- --ignored --nocapture` (`SAVESLOT_PERF_ROWS` changes the row count).
 
 These numbers are for the streaming path only. They say nothing about the grid or the UI thread during an export.
 

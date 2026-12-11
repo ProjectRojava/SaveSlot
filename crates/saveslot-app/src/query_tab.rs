@@ -35,13 +35,13 @@ use saveslot_core::sql::{
     TokenKind, error_offset_in_document, is_ddl_keyword, split, statement_at, tokenize,
 };
 use saveslot_core::{
-    DbError, ExecOptions, ExecResult, ExportFormat, ExportOptions, GuardAction, GuardClass,
-    GuardRules, Isolation, Notice, ResultSet, Savepoints, StatementOutcome, TxMode, TxStatus,
-    TypeClass, format_unix_utc,
+    DbError, ExecOptions, ExecResult, GuardAction, GuardClass, GuardRules, Isolation, Notice,
+    ResultSet, Savepoints, StatementOutcome, TxMode, TxStatus, TypeClass, format_unix_utc,
 };
 use saveslot_lang::BoundStatement;
 use saveslot_pg::SessionHandle;
 use saveslot_store::HistoryEntry;
+use saveslot_transfer::{ExportFormat, ExportOptions};
 
 use crate::actions::*;
 use crate::chart::ChartView;
@@ -1906,10 +1906,10 @@ impl QueryTab {
         let rs = table.read(cx).delegate().result_set().clone();
         let opts = ExportOptions {
             format,
-            json: saveslot_core::JsonOptions { typed: true },
+            json: saveslot_transfer::JsonOptions { typed: true },
             ..Default::default()
         };
-        let text = saveslot_core::render_to_string(&opts, &rs.columns, &rs.rows);
+        let text = saveslot_transfer::render_to_string(&opts, &rs.columns, &rs.rows);
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         notify(
             window,

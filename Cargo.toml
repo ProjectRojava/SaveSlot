@@ -19,6 +19,8 @@ saveslot-sqlite = { path = "crates/saveslot-sqlite" }
 saveslot-model = { path = "crates/saveslot-model" }
 saveslot-sql = { path = "crates/saveslot-sql" }
 saveslot-lang = { path = "crates/saveslot-lang" }
+saveslot-transfer = { path = "crates/saveslot-transfer" }
+saveslot-conformance = { path = "crates/saveslot-conformance" }
 
 async-trait = "0.1"
 # Pinned: the 0.18 line is alpha (ADR-022).
@@ -52,6 +54,10 @@ thiserror = "2"
 tokio = { version = "1", default-features = false }
 tokio-postgres = "0.7"
 futures-util = { version = "0.3", default-features = false }
+futures-channel = "0.3"
+# Compression of exported and imported files (ADR-049 §7).
+flate2 = "1"
+zstd = "0.14"
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

@@ -39,6 +39,7 @@ pub mod session_options;
 pub mod sql;
 pub mod tasks;
 pub mod tx_mode;
+pub mod type_map;
 pub mod url_parts;
 pub mod value;
 pub mod value_edit;

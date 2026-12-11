@@ -1,0 +1,26 @@
+[package]
+name = "saveslot-transfer"
+description = "Data movement for SaveSlot: format readers and writers, compression, and the streaming pipeline (ADR-049)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+saveslot-core.workspace = true
+saveslot-pg.workspace = true
+flate2.workspace = true
+futures-channel.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+saveslot-conformance.workspace = true
+proptest = "1"
+tempfile = "3"
+
+[lints]
+workspace = true
