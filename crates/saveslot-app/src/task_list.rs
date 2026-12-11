@@ -1,6 +1,8 @@
 //! The Background Tasks window (opened from the status bar): queued, running and recently
-//! finished tasks with progress, rate, ETA and Cancel. It only reads the [`TaskManager`].
+//! finished tasks with progress, rate, ETA, Cancel, and the log of tasks that keep one (dump and
+//! restore show their tool's output live). It only reads the [`TaskManager`].
 
+use std::collections::HashSet;
 use std::time::Instant;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -19,13 +21,22 @@ use crate::task_manager::TaskManager;
 
 pub struct TaskList {
     manager: Entity<TaskManager>,
+    /// Tasks whose log is shown.
+    open_logs: HashSet<u64>,
     _sub: Subscription,
 }
+
+/// The newest log lines shown (the task keeps more).
+const SHOWN_LOG_LINES: usize = 300;
 
 impl TaskList {
     pub fn new(manager: Entity<TaskManager>, cx: &mut Context<Self>) -> Self {
         let sub = cx.observe(&manager, |_, _, cx| cx.notify());
-        Self { manager, _sub: sub }
+        Self {
+            manager,
+            open_logs: HashSet::new(),
+            _sub: sub,
+        }
     }
 }
 
@@ -94,6 +105,25 @@ impl Render for TaskList {
                         .child(Label::new(numbers).text_color(muted).text_size(px(12.))),
                 ),
             );
+            let log_open = self.open_logs.contains(&id);
+            if !t.log.is_empty() {
+                row = row.child(
+                    Button::new(("task-log", id))
+                        .small()
+                        .ghost()
+                        .label(if log_open {
+                            t!("tasks-hide-log")
+                        } else {
+                            t!("tasks-show-log")
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.open_logs.remove(&id) {
+                                this.open_logs.insert(id);
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
             if t.state.is_active() {
                 row = row.child(
                     Button::new(("cancel-task", id))
@@ -114,6 +144,21 @@ impl Render for TaskList {
                 );
             }
             list = list.child(row);
+            if log_open && !t.log.is_empty() {
+                let from = t.log.len().saturating_sub(SHOWN_LOG_LINES);
+                list = list.child(
+                    div()
+                        .id(("task-log-text", id))
+                        .max_h(px(220.))
+                        .overflow_y_scroll()
+                        .p_2()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .font_family("monospace")
+                        .text_size(px(11.))
+                        .child(t.log[from..].join("\n")),
+                );
+            }
         }
         v_flex().gap_2().w_full().child(list).child(
             h_flex()

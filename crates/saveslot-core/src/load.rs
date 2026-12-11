@@ -100,8 +100,12 @@ fn value_expr(d: &dyn Dialect, n: usize, c: &LoadColumn) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadSpec {
     pub target: LoadTarget,
-    /// `CREATE TABLE` run first, in the same transaction (a new table).
-    pub create_sql: Option<String>,
+    /// Run first, in the same transaction: the `CREATE TABLE` of a new table (after a `DROP` when
+    /// it replaces one).
+    pub setup_sql: Vec<String>,
+    /// Run after the last row, before the final commit: indexes of a copied table, built once
+    /// rather than maintained row by row.
+    pub finish_sql: Vec<String>,
     /// Empty the table first. The UI confirms this.
     pub truncate: bool,
     /// Turn user triggers off for the load (`Capabilities::DISABLE_TRIGGERS` only).

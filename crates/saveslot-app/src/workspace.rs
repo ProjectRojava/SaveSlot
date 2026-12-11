@@ -202,6 +202,34 @@ impl Workspace {
                     );
                     crate::export_dialog::open_export_dialog(req, window, cx);
                 }
+                SidebarEvent::Copy {
+                    database,
+                    source,
+                    target,
+                } => {
+                    let req = crate::copy_dialog::request_for(
+                        &this.conns,
+                        database,
+                        source.clone(),
+                        target.clone(),
+                        cx,
+                    );
+                    crate::copy_dialog::open_copy_dialog(req, window, cx);
+                }
+                SidebarEvent::Dump {
+                    database,
+                    schema,
+                    restore,
+                } => {
+                    let req = crate::dump_dialog::request_for(
+                        &this.conns,
+                        database,
+                        schema.clone(),
+                        *restore,
+                        cx,
+                    );
+                    crate::dump_dialog::open_dump_dialog(req, window, cx);
+                }
                 SidebarEvent::Import {
                     database,
                     schema,
@@ -286,28 +314,62 @@ impl Workspace {
                     return;
                 };
                 let notice = match &t.status {
-                    ImportStatus::Done(s) => Notice::new(
-                        if s.rejected > 0 {
+                    ImportStatus::Done(o) => Notice::new(
+                        if o.summary.rejected > 0 || !o.notes.is_empty() {
                             Severity::Warning
                         } else {
                             Severity::Success
                         },
-                        "Import finished",
-                        crate::import::summary_text(t, s),
+                        format!("{} finished", t.noun()),
+                        crate::import::summary_text(t, o),
                     ),
                     ImportStatus::Cancelled => Notice::new(
                         Severity::Info,
-                        "Import cancelled",
+                        format!("{} cancelled", t.noun()),
                         "The load was rolled back; rows committed by \"commit every\" stay.",
                     ),
                     ImportStatus::Failed(m) => {
-                        Notice::new(Severity::Error, "Import failed", m.clone())
+                        Notice::new(Severity::Error, format!("{} failed", t.noun()), m.clone())
                     }
                     ImportStatus::Running => return,
                 };
                 // A new table (or new rows) shows in the tree and its counts.
                 let db = t.job.database.clone();
                 this.sidebar.update(cx, |s, cx| s.refresh_database(&db, cx));
+                notify(window, cx, notice);
+            },
+        ));
+        let runs = crate::dump_dialog::ToolRuns::global(cx);
+        subs.push(cx.subscribe_in(
+            &runs,
+            window,
+            |this, _, ev: &crate::dump_dialog::ToolRunEvent, window, cx| {
+                let crate::dump_dialog::ToolRunEvent::Finished {
+                    kind,
+                    database,
+                    outcome,
+                } = ev;
+                let notice = match outcome {
+                    Ok(m) => Notice::new(
+                        Severity::Success,
+                        format!("{} finished", kind.label()),
+                        m.clone(),
+                    ),
+                    Err(m) if m == "Cancelled." => Notice::new(
+                        Severity::Info,
+                        format!("{} cancelled", kind.label()),
+                        "It was stopped; the log is in Background tasks.",
+                    ),
+                    Err(m) => Notice::new(
+                        Severity::Error,
+                        format!("{} failed", kind.label()),
+                        format!("{m} The full log is in Background tasks."),
+                    ),
+                };
+                if *kind == saveslot_core::tasks::TaskKind::Restore {
+                    this.sidebar
+                        .update(cx, |s, cx| s.refresh_database(database, cx));
+                }
                 notify(window, cx, notice);
             },
         ));

@@ -38,7 +38,7 @@ use saveslot_transfer::read::{
 };
 use saveslot_transfer::{ErrorPolicy, RowError};
 
-use crate::import::{ImportJob, ImportTasks};
+use crate::import::{ImportJob, ImportTasks, JobSource};
 use crate::notify::{Notice, Severity, notify};
 
 /// Rows shown in the previews.
@@ -634,7 +634,11 @@ impl ImportDialog {
                 "Triggers can only be turned off when everything loads in one transaction.".into(),
             );
         }
-        let create_sql = (!self.existing).then(|| self.ddl.read(cx).value().to_string());
+        let setup_sql = if self.existing {
+            vec![]
+        } else {
+            vec![self.ddl.read(cx).value().to_string()]
+        };
         let columns = self
             .map
             .iter()
@@ -652,16 +656,19 @@ impl ImportDialog {
         Ok(ImportJob {
             title,
             database: self.req.profile.database.clone(),
-            path,
-            read: self.read.clone(),
-            spec: LoadSpec {
-                target,
-                create_sql,
-                truncate,
-                disable_triggers,
-                commit_every,
+            source: JobSource::File {
+                path,
+                read: self.read.clone(),
+                spec: LoadSpec {
+                    target,
+                    setup_sql,
+                    finish_sql: vec![],
+                    truncate,
+                    disable_triggers,
+                    commit_every,
+                },
+                columns,
             },
-            columns,
             policy: self.policy(cx)?,
         })
     }

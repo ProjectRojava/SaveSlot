@@ -21,7 +21,8 @@ fn spec(table: &str, cols: &[(&str, &str)]) -> LoadSpec {
                 })
                 .collect(),
         },
-        create_sql: None,
+        setup_sql: vec![],
+        finish_sql: vec![],
         truncate: false,
         disable_triggers: false,
         commit_every: None,
@@ -167,7 +168,7 @@ fn a_new_table_is_created_in_the_load_and_bytes_load_as_bytes() {
             "bytea"
         };
         let mut sp = spec(table, &[("id", "integer"), ("b", bytes)]);
-        sp.create_sql = Some(saveslot_core::load::create_table_sql(&sp.target).unwrap());
+        sp.setup_sql = vec![saveslot_core::load::create_table_sql(&sp.target).unwrap()];
         let mut l = block_on(s.load(sp)).expect("create and load");
         let r = block_on(l.batch(
             vec![
@@ -188,7 +189,7 @@ fn a_new_table_is_created_in_the_load_and_bytes_load_as_bytes() {
 
         // A failed start (the table exists now) leaves nothing behind and the session usable.
         let mut dup = spec(table, &[("id", "integer")]);
-        dup.create_sql = Some(format!("CREATE TABLE {table} (id integer)"));
+        dup.setup_sql = vec![format!("CREATE TABLE {table} (id integer)")];
         assert!(block_on(s.load(dup)).is_err());
         let count = format!("SELECT count(*) FROM {table}");
         assert_eq!(scalar(&t, &s, &count).as_deref(), Some("2"), "{}", t.name());

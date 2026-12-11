@@ -64,6 +64,19 @@ pub enum SidebarEvent {
         schema: String,
         tables: Vec<RelationRef>,
     },
+    /// Copy tables or a result to another connection, schema or table; `target` is a
+    /// `(database, schema)` of this connection to preselect (a table dropped on a schema).
+    Copy {
+        database: String,
+        source: crate::copy_dialog::CopySource,
+        target: Option<(String, String)>,
+    },
+    /// Dump (back up) `database`, or only `schema` of it; or restore into it.
+    Dump {
+        database: String,
+        schema: Option<String>,
+        restore: bool,
+    },
     /// Import a file into `table`, or into a new table of `schema` when `None`.
     Import {
         database: String,
@@ -788,8 +801,49 @@ fn badge_text(badges: &[Badge]) -> String {
         .join(" · ")
 }
 
+/// A table being dragged in the tree (onto a schema: copy it there).
+#[derive(Clone)]
+pub struct DraggedRelation(pub RelationRef);
+
+/// What follows the pointer while a table is dragged.
+struct DragLabel(gpui_kit::SharedString);
+
+impl gpui_kit::Render for DragLabel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(cx.theme().popover)
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_size(px(12.))
+            .child(self.0.clone())
+    }
+}
+
+/// Tables (not views): what can be copied with its rows and keys.
+fn is_copyable(t: &RelationRef) -> bool {
+    matches!(
+        t.kind,
+        saveslot_core::RelationKind::Table | saveslot_core::RelationKind::PartitionedTable
+    )
+}
+
+fn copy_event(t: RelationRef, target: Option<(String, String)>) -> SidebarEvent {
+    SidebarEvent::Copy {
+        database: t.database.clone(),
+        source: crate::copy_dialog::CopySource::Tables {
+            schema: t.schema.clone(),
+            tables: vec![t],
+        },
+        target,
+    }
+}
+
 #[derive(Clone, Copy)]
 enum MenuKind {
+    Database,
     Schema,
     Relation,
     Object,
@@ -901,7 +955,12 @@ fn render_row(
     if matches!(row.kind, NodeKind::Error { .. }) {
         el = el.child(Label::new("Retry").text_color(accent).text_size(px(11.)));
     }
+    let caps = view.read(cx).conns.read(cx).session.info().capabilities;
+    // Dump and restore: the PostgreSQL client tools, or a SQLite file's backup (Phase 13g).
+    let pg_tools = caps.contains(Capabilities::PG_CLIENT_TOOLS);
+    let dumpable = pg_tools || caps.contains(Capabilities::LOCAL_FILE);
     let menu_kind = match &row.kind {
+        NodeKind::Database => MenuKind::Database,
         NodeKind::Schema { .. } => MenuKind::Schema,
         NodeKind::Object(k) | NodeKind::Shared(k) if k.is_relation() => MenuKind::Relation,
         NodeKind::Partition => MenuKind::Relation,
@@ -909,6 +968,26 @@ fn render_row(
         NodeKind::Column => MenuKind::Column,
         _ => MenuKind::Other,
     };
+    if matches!(menu_kind, MenuKind::Relation)
+        && let Some(rel) = view.read(cx).relation_of(row)
+        && is_copyable(&rel)
+    {
+        el = el.on_drag(DraggedRelation(rel), |d, _, _, cx| {
+            let label = format!("Copy {}.{}", d.0.schema, d.0.name);
+            cx.new(|_| DragLabel(label.into()))
+        });
+    }
+    if matches!(row.kind, NodeKind::Schema { .. })
+        && let Some(db) = row.database.clone()
+    {
+        let (schema, v3, hover) = (row.label.clone(), view.clone(), accent.opacity(0.3));
+        el = el
+            .drag_over::<DraggedRelation>(move |s, _, _, _| s.bg(hover))
+            .on_drop(move |d: &DraggedRelation, _, cx| {
+                let target = Some((db.clone(), schema.clone()));
+                v3.update(cx, |_, cx| cx.emit(copy_event(d.0.clone(), target)));
+            });
+    }
     let v1 = view.clone();
     let v2 = view.clone();
     let id2 = id.clone();
@@ -925,17 +1004,30 @@ fn render_row(
         });
     })
     .context_menu(move |menu, _, _| match menu_kind {
-        MenuKind::Schema => menu
-            .menu("Read names only", Box::new(ReadSchemaNames))
-            .menu("Read structure", Box::new(ReadSchemaStructure))
-            .menu("Read structure and sources", Box::new(ReadSchemaSources))
-            .menu(
-                "Choose the level by object count",
-                Box::new(ResetSchemaLevel),
-            )
-            .menu("Export tables…", Box::new(ExportSchemaTables))
-            .menu("Import into new table…", Box::new(ImportIntoNewTable))
+        MenuKind::Database if dumpable => menu
+            .menu("Back up (dump)…", Box::new(DumpDatabase))
+            .menu("Restore…", Box::new(RestoreDatabase))
             .menu("Refresh", Box::new(Refresh)),
+        MenuKind::Database => menu.menu("Refresh", Box::new(Refresh)),
+        MenuKind::Schema => {
+            let m = menu
+                .menu("Read names only", Box::new(ReadSchemaNames))
+                .menu("Read structure", Box::new(ReadSchemaStructure))
+                .menu("Read structure and sources", Box::new(ReadSchemaSources))
+                .menu(
+                    "Choose the level by object count",
+                    Box::new(ResetSchemaLevel),
+                )
+                .menu("Export tables…", Box::new(ExportSchemaTables))
+                .menu("Import into new table…", Box::new(ImportIntoNewTable))
+                .menu("Copy tables to…", Box::new(CopySchemaTablesTo));
+            let m = if pg_tools {
+                m.menu("Dump schema…", Box::new(DumpSchema))
+            } else {
+                m
+            };
+            m.menu("Refresh", Box::new(Refresh))
+        }
         MenuKind::Relation => menu
             .menu("Open data", Box::new(OpenData))
             .menu("Open structure", Box::new(OpenStructure))
@@ -951,6 +1043,7 @@ fn render_row(
             .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
             .menu("Export…", Box::new(ExportRelation))
             .menu("Import data…", Box::new(ImportIntoTable))
+            .menu("Copy to…", Box::new(CopyRelationTo))
             .menu("Refresh", Box::new(Refresh)),
         MenuKind::Object => menu
             .menu("View source", Box::new(ShowSource))
@@ -1063,6 +1156,54 @@ impl Render for SchemaSidebar {
                             "Data can only be imported into a table. Use \"Import into new table…\" on the schema to create one.",
                         ),
                     );
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CopyRelationTo, _, cx| {
+                if let Some(t) = this.selected_target()
+                    && is_copyable(&t)
+                {
+                    cx.emit(copy_event(t, None));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CopySchemaTablesTo, _, cx| {
+                if let Some((database, schema, tables)) = this.selected_schema_tables(cx)
+                    && !tables.is_empty()
+                {
+                    cx.emit(SidebarEvent::Copy {
+                        database,
+                        source: crate::copy_dialog::CopySource::Tables { schema, tables },
+                        target: None,
+                    });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DumpDatabase, _, cx| {
+                if let Some(database) = this.selected_row().and_then(|r| r.database) {
+                    cx.emit(SidebarEvent::Dump {
+                        database,
+                        schema: None,
+                        restore: false,
+                    });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RestoreDatabase, _, cx| {
+                if let Some(database) = this.selected_row().and_then(|r| r.database) {
+                    cx.emit(SidebarEvent::Dump {
+                        database,
+                        schema: None,
+                        restore: true,
+                    });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DumpSchema, _, cx| {
+                if let Some(row) = this.selected_row()
+                    && matches!(row.kind, NodeKind::Schema { .. })
+                    && let Some(database) = row.database
+                {
+                    cx.emit(SidebarEvent::Dump {
+                        database,
+                        schema: Some(row.label),
+                        restore: false,
+                    });
                 }
             }))
             .on_action(cx.listener(|this, _: &ImportIntoNewTable, _, cx| {

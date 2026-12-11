@@ -26,7 +26,7 @@ impl Engine {
         }
         let d = dialect_for(EngineKind::Sqlite);
         let mut sql = vec!["BEGIN IMMEDIATE".to_owned()];
-        sql.extend(spec.create_sql.clone());
+        sql.extend(spec.setup_sql.iter().cloned());
         if spec.truncate {
             sql.push(truncate_sql(d, &spec.target)?);
         }
@@ -99,8 +99,14 @@ impl Engine {
             .map_err(|e| db_error(&e, "COMMIT").into())
     }
 
-    pub fn load_finish(&mut self) -> Result<(), CoreError> {
+    pub fn load_finish(&mut self, finish_sql: &[String]) -> Result<(), CoreError> {
         let conn = self.conn();
+        for s in finish_sql {
+            if let Err(e) = conn.execute_batch(s) {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(db_error(&e, s).into());
+            }
+        }
         conn.execute_batch("COMMIT").map_err(|e| {
             let _ = conn.execute_batch("ROLLBACK");
             db_error(&e, "COMMIT").into()

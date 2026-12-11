@@ -8,11 +8,18 @@ use std::time::{Duration, Instant};
 /// How many finished tasks the board keeps.
 pub const KEEP_FINISHED: usize = 50;
 
+/// How many log lines a task keeps; older ones are dropped (a verbose `pg_dump` of a large
+/// database prints one line per object).
+pub const KEEP_LOG_LINES: usize = 5_000;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TaskKind {
     Export,
     Import,
+    Copy,
+    Dump,
+    Restore,
 }
 
 impl TaskKind {
@@ -20,6 +27,9 @@ impl TaskKind {
         match self {
             TaskKind::Export => "Export",
             TaskKind::Import => "Import",
+            TaskKind::Copy => "Copy",
+            TaskKind::Dump => "Dump",
+            TaskKind::Restore => "Restore",
         }
     }
 }
@@ -174,6 +184,9 @@ impl TaskBoard {
 
     pub fn log(&mut self, id: u64, line: impl Into<String>) {
         if let Some(t) = self.get_mut(id) {
+            if t.log.len() >= KEEP_LOG_LINES {
+                t.log.drain(..t.log.len() + 1 - KEEP_LOG_LINES);
+            }
             t.log.push(line.into());
         }
     }
@@ -260,6 +273,18 @@ impl TaskBoard {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_long_log_keeps_its_latest_lines() {
+        let mut b = TaskBoard::default();
+        let id = b.add(TaskKind::Dump, "x", "", "lines", Instant::now());
+        for i in 0..KEEP_LOG_LINES + 10 {
+            b.log(id, i.to_string());
+        }
+        let log = &b.get(id).unwrap().log;
+        assert_eq!(log.len(), KEEP_LOG_LINES);
+        assert_eq!(log[0], "10");
+    }
+
     use super::*;
 
     fn at(s: u64, base: Instant) -> Instant {

@@ -12,7 +12,8 @@ saveslot-net.workspace = true
 saveslot-model.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "net"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "net", "process", "io-util"] }
+tempfile = "3"
 futures-util.workspace = true
 tokio-postgres.workspace = true
 tokio-rustls.workspace = true

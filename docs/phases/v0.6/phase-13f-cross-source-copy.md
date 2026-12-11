@@ -13,14 +13,20 @@ Copy tables or a query result between any two connections, creating the target w
 
 ## Work
 
-- [ ] Drag one or more tables from the explorer onto another connection or schema; "Copy to…" from a result tab.
-- [ ] Dialog: target name, create / append / replace, mapped `CREATE TABLE` preview (columns and key; indexes and FKs optional), type mapping overrides, error policy.
-- [ ] Copy structure only (SC-12): the same mapping and DDL preview, no data.
-- [ ] Streams through the pipeline into the target's fastest load path; guard rails apply to the target.
+- [x] Drag one or more tables from the explorer onto another connection or schema; "Copy to…" from a result tab. *A window shows one connection, so a table is dragged onto a schema of the same tree; the dialog's target picker lists every saved connection instead (ADR-051 §7). "Copy tables to…" on a schema copies all its tables.*
+- [x] Dialog: target name, create / append / replace, mapped `CREATE TABLE` preview (columns and key; indexes and FKs optional), type mapping overrides, error policy.
+- [x] Copy structure only (SC-12): the same mapping and DDL preview, no data.
+- [x] Streams through the pipeline into the target's fastest load path; guard rails apply to the target.
 
 ## Tests
 
 - Integration: the 3×3 matrix (SQLite, PG, CRDB) copies the type fixture and compares with `EXCEPT` where the types map to themselves.
+
+## Notes
+
+- The DDL runs inside the load's transaction (`LoadSpec::setup_sql`/`finish_sql`); indexes are built after the rows; foreign keys are added last and a failure becomes a note (ADR-051).
+- Tests: `saveslot-core::table_copy` units; `saveslot-transfer/tests/copy_matrix.rs` (the type fixture across all nine engine pairs compared column by column with `EXCEPT`, and Replace/Append/bad rows under each policy); `copy_ui_tests` (within a connection on PG and CRDB, into another saved SQLite connection, read-only target refused).
+- Benchmark (`copy_perf.rs`, ignored, WSL2 laptop, 10M rows): PG → SQLite 5.1 s with RSS +13 MB; SQLite → CRDB 39.7 s with RSS +10 MB; reading the PG side 5.7 s against `psql \copy` 3.0 s (1.9×). Criterion 2 met.
 
 ## Acceptance
 

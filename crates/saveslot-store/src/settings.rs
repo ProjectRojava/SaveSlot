@@ -126,6 +126,9 @@ pub struct History {
 pub struct Advanced {
     /// `error`, `warn`, `info`, `debug` or `trace` (read at startup).
     pub log_level: String,
+    /// The folder holding `pg_dump`, `pg_restore` and `psql`; empty searches `PATH` and the usual
+    /// install locations (Phase 13g).
+    pub pg_tools_dir: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,6 +212,7 @@ impl Default for Advanced {
     fn default() -> Self {
         Self {
             log_level: "info".into(),
+            pg_tools_dir: String::new(),
         }
     }
 }
@@ -267,6 +271,13 @@ impl UserSettings {
         }
         self.map.tile_url = self.map.tile_url.trim().chars().take(500).collect();
         self.map.tile_attribution = self.map.tile_attribution.trim().chars().take(200).collect();
+        self.advanced.pg_tools_dir = self
+            .advanced
+            .pg_tools_dir
+            .trim()
+            .chars()
+            .take(1000)
+            .collect();
         self.connections.max_sessions = self.connections.max_sessions.clamp(2, 32);
         self.connections.statement_timeout_secs =
             self.connections.statement_timeout_secs.min(86_400);

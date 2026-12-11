@@ -21,6 +21,7 @@ Open **Settings** from the toolbar, the application menu (macOS), or Ctrl/Cmd+`,
 | Check schemas for outside changes | minutes, 0 = off; re-reads only schemas another client changed | immediately |
 | History size | newest N statements kept | next start |
 | Log level | `error` … `trace` | next start |
+| PostgreSQL client tools folder | the folder holding `pg_dump`, `pg_restore` and `psql`; empty searches `PATH` and the usual install places (see [Dump and restore](dump-restore.md)) | next dialog |
 
 The window has a **category list** on the left and a **search box** on top: typing filters every category by label or by key (`data.page_size`). **Modified only** shows what differs from the default, and **Reset** puts one setting back without touching the others.
 

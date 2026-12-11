@@ -1,7 +1,8 @@
-//! Import tasks (Phase 13e): each import runs on a session of its own, like an export, so the
-//! table being loaded never blocks browsing. The file is read on a thread and loaded through the
-//! transfer pipeline (ADR-049); progress goes to the task board a few times a second, and the
-//! summary (rows loaded and rejected, time, rate) is announced when it ends.
+//! Import and copy tasks (Phases 13e, 13f): each runs on sessions of its own, like an export, so
+//! the table being loaded never blocks browsing. An import reads a file on a thread; a copy
+//! streams a query on a session to the source while another session loads (ADR-049). Progress
+//! goes to the task board a few times a second, and the summary (rows loaded and rejected, time,
+//! rate) is announced when it ends.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -15,33 +16,87 @@ use saveslot_core::load::LoadSpec;
 use saveslot_core::tasks::{KEEP_FINISHED, TaskKind, TaskState};
 use saveslot_core::{ConnectionProfile, Secret};
 use saveslot_pg::SessionHandle;
+use saveslot_transfer::copy::copy_stream;
 use saveslot_transfer::import::{ColumnMap, ImportSummary, import_stream};
 use saveslot_transfer::read::{ReadOptions, open};
-use saveslot_transfer::{Control, ErrorPolicy, TransferError};
+use saveslot_transfer::{BATCH_ROWS, Control, ErrorPolicy, TransferError};
 
 use crate::state::AppState;
 use crate::task_manager::{NewTask, TaskManager};
 
 const TICK: Duration = Duration::from_millis(150);
 
-/// Everything an import needs once the wizard is done.
+/// Everything an import or a copy needs once its dialog is done.
 #[derive(Debug, Clone)]
 pub struct ImportJob {
-    /// The table, for lists and notifications ("public.orders").
+    /// The table(s), for lists and notifications ("public.orders").
     pub title: String,
-    /// The database it loads into (refreshed in the tree when the import ends).
+    /// The database it loads into (refreshed in the tree when the job ends).
     pub database: String,
-    pub path: PathBuf,
-    pub read: ReadOptions,
-    pub spec: LoadSpec,
-    pub columns: Vec<ColumnMap>,
+    pub source: JobSource,
     pub policy: ErrorPolicy,
+}
+
+/// Where the rows come from.
+#[derive(Debug, Clone)]
+pub enum JobSource {
+    File {
+        path: PathBuf,
+        read: ReadOptions,
+        spec: LoadSpec,
+        columns: Vec<ColumnMap>,
+    },
+    /// Another connection (or this one): each step streams a query into a table.
+    Copy {
+        /// Boxed: a profile is large, and files are the common case.
+        profile: Box<ConnectionProfile>,
+        password: Option<Secret>,
+        /// Where the rows come from, for the task list ("from production").
+        label: String,
+        steps: Vec<CopyStep>,
+        /// Added on the target once every step is in; a failure is reported, not fatal.
+        foreign_keys: Vec<String>,
+    },
+}
+
+/// One table of a copy.
+#[derive(Debug, Clone)]
+pub struct CopyStep {
+    /// The source query; its columns are the target's, in order.
+    pub sql: String,
+    pub spec: LoadSpec,
+    /// Copy the structure only: the table is created and no rows are read.
+    pub structure_only: bool,
+}
+
+impl JobSource {
+    fn detail(&self) -> String {
+        match self {
+            JobSource::File { path, .. } => format!("from {}", path.display()),
+            JobSource::Copy { label, .. } => format!("from {label}"),
+        }
+    }
+
+    fn kind(&self) -> TaskKind {
+        match self {
+            JobSource::File { .. } => TaskKind::Import,
+            JobSource::Copy { .. } => TaskKind::Copy,
+        }
+    }
+}
+
+/// What a finished job did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobOutcome {
+    pub summary: ImportSummary,
+    /// Things that went wrong without failing the job (a foreign key that could not be added).
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportStatus {
     Running,
-    Done(ImportSummary),
+    Done(JobOutcome),
     Failed(String),
     Cancelled,
 }
@@ -52,13 +107,22 @@ pub struct ImportTask {
     pub status: ImportStatus,
     pub rows: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
-    session: Option<SessionHandle>,
+    /// The sessions it runs on (target, and the source of a copy), for cancel.
+    sessions: Vec<SessionHandle>,
     _task: Option<Task<()>>,
 }
 
 impl ImportTask {
     pub fn rows(&self) -> u64 {
         self.rows.load(Ordering::Relaxed)
+    }
+
+    /// "Import" or "Copy", for notifications.
+    pub fn noun(&self) -> &'static str {
+        match self.job.source {
+            JobSource::File { .. } => "Import",
+            JobSource::Copy { .. } => "Copy",
+        }
     }
 }
 
@@ -112,9 +176,9 @@ impl ImportTasks {
         let id = TaskManager::global(cx).update(cx, |m, cx| {
             let id = m.register(
                 NewTask {
-                    kind: TaskKind::Import,
+                    kind: job.source.kind(),
                     title: job.title.clone(),
-                    detail: format!("from {}", job.path.display()),
+                    detail: job.source.detail(),
                     unit: "rows",
                     result: None,
                 },
@@ -150,19 +214,41 @@ impl ImportTasks {
                     return;
                 }
             };
+            let source = match &j.source {
+                JobSource::Copy {
+                    profile, password, ..
+                } => match SessionHandle::connect(&runtime, profile, password.clone()).await {
+                    Ok(s) => Some(s),
+                    Err(e) => {
+                        session.close();
+                        this.update(cx, |t, cx| {
+                            let m = format!("The source could not be reached: {e}");
+                            t.finish(id, ImportStatus::Failed(m), cx)
+                        })
+                        .ok();
+                        return;
+                    }
+                },
+                JobSource::File { .. } => None,
+            };
             this.update(cx, |t, _| {
                 if let Some(x) = t.tasks.iter_mut().find(|x| x.id == id) {
-                    x.session = Some(session.clone());
+                    x.sessions = std::iter::once(session.clone())
+                        .chain(source.clone())
+                        .collect();
                 }
             })
             .ok();
-            let s2 = session.clone();
+            let (s2, src2) = (session.clone(), source.clone());
             let result = cx
-                .background_spawn(async move { run_import(&s2, j, &control).await })
+                .background_spawn(async move { run_job(&s2, src2.as_ref(), j, &control).await })
                 .await;
             session.close();
+            if let Some(s) = source {
+                s.close();
+            }
             let status = match result {
-                Ok(summary) => ImportStatus::Done(summary),
+                Ok(outcome) => ImportStatus::Done(outcome),
                 Err(TransferError::Cancelled) => ImportStatus::Cancelled,
                 Err(e) => ImportStatus::Failed(describe_failure(&e)),
             };
@@ -174,7 +260,7 @@ impl ImportTasks {
             status: ImportStatus::Running,
             rows,
             cancel,
-            session: None,
+            sessions: Vec::new(),
             _task: Some(task),
         });
         self.ensure_ticker(cx);
@@ -191,7 +277,7 @@ impl ImportTasks {
             return;
         }
         t.cancel.store(true, Ordering::SeqCst);
-        if let Some(s) = t.session.clone() {
+        for s in t.sessions.clone() {
             let rt = cx.global::<AppState>().runtime.clone();
             cx.background_spawn(async move {
                 let _ = s.cancel_until_idle(&rt, Duration::from_secs(10)).await;
@@ -209,7 +295,7 @@ impl ImportTasks {
         };
         if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
             t.status = status;
-            t.session = None;
+            t.sessions.clear();
             t._task = None;
             let rows = t.rows();
             TaskManager::global(cx).update(cx, |m, cx| {
@@ -268,18 +354,91 @@ impl ImportTasks {
     }
 }
 
-/// Open the file (on this background task's thread: it may sample the file) and load it.
-async fn run_import(
-    session: &SessionHandle,
+/// Run the job on `target` (and `source`, for a copy). A file is opened on this background
+/// task's thread: it may sample the file.
+async fn run_job(
+    target: &SessionHandle,
+    source: Option<&SessionHandle>,
     job: ImportJob,
     control: &Control,
-) -> Result<ImportSummary, TransferError> {
-    let source = open(&job.path, &job.read)?;
-    let loader = session
-        .load(job.spec)
-        .await
-        .map_err(TransferError::Source)?;
-    import_stream(source, loader, job.columns, job.policy, control).await
+) -> Result<JobOutcome, TransferError> {
+    match job.source {
+        JobSource::File {
+            path,
+            read,
+            spec,
+            columns,
+        } => {
+            let file = open(&path, &read)?;
+            let loader = target.load(spec).await.map_err(TransferError::Source)?;
+            let summary = import_stream(file, loader, columns, job.policy, control).await?;
+            Ok(JobOutcome {
+                summary,
+                notes: vec![],
+            })
+        }
+        JobSource::Copy {
+            steps,
+            foreign_keys,
+            ..
+        } => {
+            let source = source.ok_or(TransferError::Cancelled)?;
+            run_copy(target, source, steps, foreign_keys, job.policy, control).await
+        }
+    }
+}
+
+/// Each step in turn, every table in its own transaction; then the foreign keys, which may point
+/// at a table copied by a later step.
+async fn run_copy(
+    target: &SessionHandle,
+    source: &SessionHandle,
+    steps: Vec<CopyStep>,
+    foreign_keys: Vec<String>,
+    policy: ErrorPolicy,
+    control: &Control,
+) -> Result<JobOutcome, TransferError> {
+    let started = std::time::Instant::now();
+    let mut summary = ImportSummary {
+        loaded: 0,
+        rejected: 0,
+        errors: vec![],
+        elapsed: Duration::ZERO,
+    };
+    for step in steps {
+        if control.cancelled() {
+            return Err(TransferError::Cancelled);
+        }
+        let width = step.spec.target.columns.len();
+        let loader = target
+            .load(step.spec)
+            .await
+            .map_err(TransferError::Source)?;
+        if step.structure_only {
+            loader.finish().await.map_err(TransferError::Source)?;
+            continue;
+        }
+        let mut stream = source
+            .stream(&step.sql, vec![], BATCH_ROWS, false)
+            .await
+            .map_err(TransferError::Source)?;
+        let s = copy_stream(&mut stream, loader, width, policy.clone(), control).await?;
+        summary.loaded += s.loaded;
+        summary.rejected += s.rejected;
+        summary.errors.extend(s.errors);
+    }
+    let mut notes = Vec::new();
+    for sql in foreign_keys {
+        let r = target
+            .execute(&sql, saveslot_core::ExecOptions::default())
+            .await
+            .map_err(TransferError::Source)?;
+        if let saveslot_core::StatementOutcome::Error(e) = r.outcome {
+            notes.push(format!("A foreign key could not be added: {e}"));
+        }
+    }
+    summary.elapsed = started.elapsed();
+    Ok(JobOutcome { summary, notes })
 }
 
 /// The reason an import stopped, for the notification.
@@ -289,17 +448,18 @@ fn describe_failure(e: &TransferError) -> String {
             "The database refused the load: {e}. Nothing was loaded (or only what was committed before)."
         ),
         TransferError::Row(r) => format!(
-            "{r}. The import stopped and nothing was loaded; choose \"Skip bad rows\" to load the rest."
+            "{r}. It stopped and nothing was loaded; choose to skip bad rows to load the rest."
         ),
         TransferError::TooManyErrors { .. } => {
-            format!("{e}. The import stopped and nothing was loaded.")
+            format!("{e}. It stopped and nothing was loaded.")
         }
         other => other.to_string(),
     }
 }
 
-/// The summary line for a finished import.
-pub fn summary_text(t: &ImportTask, s: &ImportSummary) -> String {
+/// The summary line for a finished import or copy.
+pub fn summary_text(t: &ImportTask, outcome: &JobOutcome) -> String {
+    let s = &outcome.summary;
     let mut text = format!(
         "{} rows loaded into {} in {} ({}/s)",
         saveslot_core::group_digits(s.loaded as i64),
@@ -318,6 +478,9 @@ pub fn summary_text(t: &ImportTask, s: &ImportSummary) -> String {
         if let ErrorPolicy::WriteRejects { path } = &t.job.policy {
             text.push_str(&format!(" (written to {})", path.display()));
         }
+    }
+    for n in &outcome.notes {
+        text.push_str(&format!(". {n}"));
     }
     text
 }

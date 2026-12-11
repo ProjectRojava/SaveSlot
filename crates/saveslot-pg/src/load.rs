@@ -147,9 +147,7 @@ pub(crate) async fn run_load(
 async fn start(client: &Client, d: &dyn Dialect, spec: &LoadSpec) -> Result<(), CoreError> {
     check_spec(spec)?;
     let mut sql = vec!["BEGIN".to_owned()];
-    if let Some(create) = &spec.create_sql {
-        sql.push(create.clone());
-    }
+    sql.extend(spec.setup_sql.iter().cloned());
     if spec.truncate {
         sql.push(truncate_sql(d, &spec.target)?);
     }
@@ -169,6 +167,9 @@ async fn finish(client: &Client, spec: &LoadSpec) -> Result<(), CoreError> {
                 .batch_execute(&triggers_sql(&spec.target, true)?)
                 .await
                 .map_err(|e| to_core(&e))?;
+        }
+        for s in &spec.finish_sql {
+            client.batch_execute(s).await.map_err(|e| to_core(&e))?;
         }
         client
             .batch_execute("COMMIT")
@@ -364,7 +365,7 @@ pub(crate) fn serve_sqlite_load(
                 }
             },
             LoadMsg::Finish { reply } => {
-                let _ = reply.send(engine.load_finish().map(|()| total));
+                let _ = reply.send(engine.load_finish(&spec.finish_sql).map(|()| total));
                 return;
             }
         }

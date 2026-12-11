@@ -71,6 +71,59 @@ impl SessionHandle {
     }
 }
 
+/// A running SQLite backup: pages done and in all, and a flag that stops it.
+#[derive(Debug, Default)]
+pub struct BackupProgress {
+    pub done: std::sync::atomic::AtomicU64,
+    pub total: std::sync::atomic::AtomicU64,
+    pub cancel: std::sync::atomic::AtomicBool,
+}
+
+impl SessionHandle {
+    /// Write a consistent copy of this SQLite database to the new file `path` (Phase 13g),
+    /// reporting pages through `progress`.
+    pub async fn sqlite_backup(
+        &self,
+        path: std::path::PathBuf,
+        progress: Arc<BackupProgress>,
+    ) -> Result<(), CoreError> {
+        self.require_sqlite()?;
+        self.on_sqlite(move |e| {
+            e.backup_to(&path, |done, all| {
+                progress.done.store(done, Ordering::Relaxed);
+                progress.total.store(all, Ordering::Relaxed);
+                !progress.cancel.load(Ordering::Relaxed)
+            })
+        })
+        .await
+    }
+
+    /// Replace this SQLite database's tables with those of the backup at `path`, in one
+    /// transaction. Refused on a read-only connection.
+    pub async fn sqlite_restore(
+        &self,
+        path: std::path::PathBuf,
+    ) -> Result<saveslot_sqlite::RestoreReport, CoreError> {
+        self.require_sqlite()?;
+        if self.info().read_only {
+            return Err(CoreError::Invalid(
+                "this connection is read-only, so nothing can be restored into it".into(),
+            ));
+        }
+        self.on_sqlite(move |e| e.restore_from(&path)).await
+    }
+
+    fn require_sqlite(&self) -> Result<(), CoreError> {
+        if self.info().engine == saveslot_core::EngineKind::Sqlite {
+            Ok(())
+        } else {
+            Err(CoreError::Invalid(
+                "only a SQLite connection has a file to back up".into(),
+            ))
+        }
+    }
+}
+
 /// The engine thread's loop: one command at a time, until every handle is gone or `Close`.
 fn serve(
     mut engine: Engine,

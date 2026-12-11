@@ -45,6 +45,7 @@ pub struct SettingsView {
     idle_warning: Entity<InputState>,
     schema_refresh: Entity<InputState>,
     tile_url: Entity<InputState>,
+    pg_tools_dir: Entity<InputState>,
     tile_attribution: Entity<InputState>,
     search: Entity<InputState>,
     category: Category,
@@ -148,6 +149,7 @@ impl SettingsView {
             history_days: input(window, cx, draft.history.max_age_days.to_string()),
             pastel_hue: input(window, cx, draft.general.pastel_hue.to_string()),
             tile_url: input(window, cx, draft.map.tile_url.clone()),
+            pg_tools_dir: input(window, cx, draft.advanced.pg_tools_dir.clone()),
             tile_attribution: input(window, cx, draft.map.tile_attribution.clone()),
             draft,
         }
@@ -166,6 +168,7 @@ impl SettingsView {
         s.data.null_text = self.null_text.read(cx).value().to_string();
         s.data.timezone = text(&self.timezone);
         s.map.tile_url = text(&self.tile_url);
+        s.advanced.pg_tools_dir = text(&self.pg_tools_dir);
         s.map.tile_attribution = text(&self.tile_attribution);
         s.connections.max_sessions = num(text(&self.max_sessions), s.connections.max_sessions);
         s.connections.statement_timeout_secs =
@@ -215,6 +218,7 @@ impl SettingsView {
             "idle_warning" => &self.idle_warning,
             "schema_refresh" => &self.schema_refresh,
             "tile_url" => &self.tile_url,
+            "pg_tools_dir" => &self.pg_tools_dir,
             "tile_attribution" => &self.tile_attribution,
             _ => &self.history_max,
         };
@@ -260,6 +264,7 @@ impl SettingsView {
             (&self.null_text, d.data.null_text.clone()),
             (&self.timezone, d.data.timezone.clone()),
             (&self.tile_url, d.map.tile_url.clone()),
+            (&self.pg_tools_dir, d.advanced.pg_tools_dir.clone()),
             (&self.tile_attribution, d.map.tile_attribution.clone()),
             (&self.max_sessions, d.connections.max_sessions.to_string()),
             (
@@ -548,6 +553,7 @@ impl Render for SettingsView {
                     .into_any_element(),
             },
             Field { key: Some("advanced.log_level"), category: Category::Advanced, label: "Log level (next start)", control: levels.into_any_element() },
+            Field { key: Some("advanced.pg_tools_dir"), category: Category::Advanced, label: "PostgreSQL client tools folder (empty = search)", control: field(&self.pg_tools_dir).into_any_element() },
             Field {
                 key: None,
                 category: Category::Advanced,
@@ -744,6 +750,11 @@ pub const SETTING_ENTRIES: &[(&str, &str, &str)] = &[
         "History",
     ),
     ("advanced.log_level", "Log level", "Advanced"),
+    (
+        "advanced.pg_tools_dir",
+        "PostgreSQL client tools folder (pg_dump, pg_restore, psql)",
+        "Advanced",
+    ),
 ];
 
 /// Open the settings dialog with `query` typed into its search box.

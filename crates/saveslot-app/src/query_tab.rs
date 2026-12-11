@@ -1889,6 +1889,31 @@ impl QueryTab {
         crate::export_dialog::open_export_dialog(req, window, cx);
     }
 
+    /// "Copy to…" for a result: its statement runs again, unlimited, into a table elsewhere.
+    pub fn copy_result_to(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ResultBody::Rows { sql, .. }) = self.results.get(ix).map(|r| &r.body) else {
+            return;
+        };
+        if let Some(problem) = saveslot_core::export_statement_problem(sql) {
+            notify(
+                window,
+                cx,
+                crate::notify::Notice::new(
+                    crate::notify::Severity::Info,
+                    "Cannot copy this result",
+                    problem,
+                ),
+            );
+            return;
+        }
+        let source = crate::copy_dialog::CopySource::Query {
+            sql: sql.clone(),
+            label: format!("result {}", ix + 1),
+        };
+        let req = crate::copy_dialog::request_for(&self.conns, &self.database, source, None, cx);
+        crate::copy_dialog::open_copy_dialog(req, window, cx);
+    }
+
     /// The rows the template editor previews when opened from this console: the first result
     /// with rows.
     pub fn template_sample(&self, cx: &gpui_kit::App) -> Option<crate::template_tab::Sample> {
@@ -2712,103 +2737,114 @@ impl Render for QueryTab {
                     );
                     let time = t!("query-millis", ms = r.elapsed.as_millis() as u64);
                     let ix = self.active.unwrap_or(0);
-                    v = v.child(
-                        h_flex()
-                            .flex_shrink_0()
-                            .gap(ui::space::SM)
-                            .px(ui::space::MD)
-                            .h(ui::FOOTER_HEIGHT)
-                            .border_t_1()
-                            .border_color(border)
-                            .bg(cx.theme().tab_bar)
-                            .text_size(ui::text::SM)
-                            .text_color(muted)
-                            .child(rows_text)
-                            .child(Icon::new(IconName::Clock).size_3())
-                            .child(time)
-                            .children(truncated.then(|| {
-                                h_flex()
-                                    .gap(ui::space::XS)
-                                    .text_color(cx.theme().warning)
-                                    .child(Icon::new(IconName::TriangleAlert).size_3())
-                                    .child(t!("query-truncated"))
-                            }))
-                            .child(ui::spacer())
-                            .child(view_switcher(
-                                // No grid view is current while the chart or map is shown.
-                                (chart.is_none() && geo.is_none()).then(|| self.result_view(cx)),
-                                {
-                                    let this = cx.entity().downgrade();
-                                    move |v, w, cx| {
-                                        let _ =
-                                            this.update(cx, |q, cx| q.show_result_view(v, w, cx));
-                                    }
-                                },
-                            ))
-                            .child(
-                                Button::new("result-chart")
-                                    .xsmall()
-                                    .ghost()
-                                    .icon(IconName::ChartLine)
-                                    .label(t!("view-chart"))
-                                    .selected(chart.is_some())
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        this.show_result_chart(ix, w, cx)
-                                    })),
-                            )
-                            .when(*mappable, |el| {
-                                el.child(
-                                    Button::new("result-map")
+                    v =
+                        v.child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .gap(ui::space::SM)
+                                .px(ui::space::MD)
+                                .h(ui::FOOTER_HEIGHT)
+                                .border_t_1()
+                                .border_color(border)
+                                .bg(cx.theme().tab_bar)
+                                .text_size(ui::text::SM)
+                                .text_color(muted)
+                                .child(rows_text)
+                                .child(Icon::new(IconName::Clock).size_3())
+                                .child(time)
+                                .children(truncated.then(|| {
+                                    h_flex()
+                                        .gap(ui::space::XS)
+                                        .text_color(cx.theme().warning)
+                                        .child(Icon::new(IconName::TriangleAlert).size_3())
+                                        .child(t!("query-truncated"))
+                                }))
+                                .child(ui::spacer())
+                                .child(view_switcher(
+                                    // No grid view is current while the chart or map is shown.
+                                    (chart.is_none() && geo.is_none())
+                                        .then(|| self.result_view(cx)),
+                                    {
+                                        let this = cx.entity().downgrade();
+                                        move |v, w, cx| {
+                                            let _ = this
+                                                .update(cx, |q, cx| q.show_result_view(v, w, cx));
+                                        }
+                                    },
+                                ))
+                                .child(
+                                    Button::new("result-chart")
                                         .xsmall()
                                         .ghost()
-                                        .icon(IconName::Map)
-                                        .label(t!("view-map"))
-                                        .selected(geo.is_some())
+                                        .icon(IconName::ChartLine)
+                                        .label(t!("view-chart"))
+                                        .selected(chart.is_some())
                                         .on_click(cx.listener(move |this, _, w, cx| {
-                                            this.show_result_map(ix, w, cx)
+                                            this.show_result_chart(ix, w, cx)
                                         })),
                                 )
-                            })
-                            .child(
-                                ui::icon_button(
-                                    "copy-csv",
-                                    IconName::FileSpreadsheet,
-                                    t!("query-copy-csv"),
+                                .when(*mappable, |el| {
+                                    el.child(
+                                        Button::new("result-map")
+                                            .xsmall()
+                                            .ghost()
+                                            .icon(IconName::Map)
+                                            .label(t!("view-map"))
+                                            .selected(geo.is_some())
+                                            .on_click(cx.listener(move |this, _, w, cx| {
+                                                this.show_result_map(ix, w, cx)
+                                            })),
+                                    )
+                                })
+                                .child(
+                                    ui::icon_button(
+                                        "copy-csv",
+                                        IconName::FileSpreadsheet,
+                                        t!("query-copy-csv"),
+                                    )
+                                    .xsmall()
+                                    .on_click(cx.listener(
+                                        move |this, _, w, cx| {
+                                            this.copy_result_as(ix, ExportFormat::Csv, w, cx)
+                                        },
+                                    )),
                                 )
-                                .xsmall()
-                                .on_click(cx.listener(
-                                    move |this, _, w, cx| {
-                                        this.copy_result_as(ix, ExportFormat::Csv, w, cx)
-                                    },
-                                )),
-                            )
-                            .child(
-                                ui::icon_button(
-                                    "copy-json",
-                                    IconName::FileBraces,
-                                    t!("query-copy-json"),
+                                .child(
+                                    ui::icon_button(
+                                        "copy-json",
+                                        IconName::FileBraces,
+                                        t!("query-copy-json"),
+                                    )
+                                    .xsmall()
+                                    .on_click(cx.listener(
+                                        move |this, _, w, cx| {
+                                            this.copy_result_as(ix, ExportFormat::Json, w, cx)
+                                        },
+                                    )),
                                 )
-                                .xsmall()
-                                .on_click(cx.listener(
-                                    move |this, _, w, cx| {
-                                        this.copy_result_as(ix, ExportFormat::Json, w, cx)
-                                    },
-                                )),
-                            )
-                            .child(
-                                ui::icon_button(
-                                    "export-result",
-                                    IconName::Download,
-                                    t!("query-export"),
+                                .child(
+                                    ui::icon_button(
+                                        "export-result",
+                                        IconName::Download,
+                                        t!("query-export"),
+                                    )
+                                    .xsmall()
+                                    .on_click(cx.listener(
+                                        move |this, _, w, cx| this.export_result(ix, w, cx),
+                                    )),
                                 )
-                                .xsmall()
-                                .on_click(
-                                    cx.listener(move |this, _, w, cx| {
-                                        this.export_result(ix, w, cx)
-                                    }),
+                                .child(
+                                    ui::icon_button(
+                                        "copy-result-to",
+                                        IconName::Copy,
+                                        "Copy to a table…",
+                                    )
+                                    .xsmall()
+                                    .on_click(cx.listener(
+                                        move |this, _, w, cx| this.copy_result_to(ix, w, cx),
+                                    )),
                                 ),
-                            ),
-                    );
+                        );
                     v.into_any_element()
                 }
                 ResultBody::Diff { view } => view.clone().into_any_element(),

@@ -94,7 +94,12 @@ fn import(
         columns,
     };
     let spec = LoadSpec {
-        create_sql: create.then(|| create_table_sql(&target).unwrap()),
+        setup_sql: if create {
+            vec![create_table_sql(&target).unwrap()]
+        } else {
+            vec![]
+        },
+        finish_sql: vec![],
         target: target.clone(),
         truncate: false,
         disable_triggers: false,

@@ -19,11 +19,17 @@ mod compare_ui_tests;
 mod connect;
 mod connection_form;
 mod connection_manager;
+mod copy_dialog;
+#[cfg(test)]
+mod copy_ui_tests;
 mod data_tab;
 #[cfg(test)]
 mod data_ui_tests;
 mod deps_tab;
 mod diff_view;
+mod dump_dialog;
+#[cfg(test)]
+mod dump_ui_tests;
 #[cfg(test)]
 mod edit_ui_tests;
 #[cfg(test)]

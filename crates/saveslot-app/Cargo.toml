@@ -34,10 +34,11 @@ resvg = { version = "=0.49.0", default-features = false, features = ["text", "sy
 # Opt-in map tiles (ADR-048): a blocking HTTP client on a dedicated thread, so no async runtime.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 futures-channel = "0.3"
+# The selected-items list of a restore (pg_restore -L) is a private temporary file (Phase 13g).
+tempfile = "3"
 
 [dev-dependencies]
 gpui-kit = { version = "=0.12.0", features = ["test-support"] }
-tempfile = "3"
 
 [lints]
 workspace = true

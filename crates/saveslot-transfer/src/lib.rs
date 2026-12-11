@@ -7,6 +7,7 @@
 //! mapping between dialects live in `saveslot-core`.
 
 pub mod compress;
+pub mod copy;
 mod error;
 pub mod format;
 pub mod import;

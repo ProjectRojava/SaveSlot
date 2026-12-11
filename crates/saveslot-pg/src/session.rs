@@ -21,6 +21,7 @@ use crate::exec::{NoticeQueue, exec_statement};
 use crate::tls::{RustlsConnector, client_config};
 
 mod sqlite;
+pub use sqlite::BackupProgress;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionState {
@@ -105,7 +106,7 @@ pub(crate) struct ProxyDial {
 }
 
 impl ProxyDial {
-    fn from_profile(p: &ConnectionProfile) -> Option<Self> {
+    pub(crate) fn from_profile(p: &ConnectionProfile) -> Option<Self> {
         use saveslot_core::Transport;
         let (kind, host, port, user) = match &p.transport {
             Transport::Direct => return None,
@@ -130,7 +131,7 @@ impl ProxyDial {
         })
     }
 
-    async fn dial(&self) -> Result<tokio::net::TcpStream, CoreError> {
+    pub(crate) async fn dial(&self) -> Result<tokio::net::TcpStream, CoreError> {
         saveslot_net::connect_via(&self.proxy, &self.host, self.port, self.timeout)
             .await
             .map_err(|e| CoreError::Connect {

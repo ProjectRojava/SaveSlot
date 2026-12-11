@@ -110,6 +110,12 @@ impl TaskManager {
         cx.notify();
     }
 
+    /// A line of the task's log (a tool's output), shown in the Background tasks window.
+    pub fn log(&mut self, id: u64, line: String, cx: &mut Context<Self>) {
+        self.board.log(id, line);
+        cx.notify();
+    }
+
     pub fn finish(&mut self, id: u64, state: TaskState, cx: &mut Context<Self>) {
         self.board.finish(id, state, Instant::now());
         // Hooks of tasks pruned from the board go with them.

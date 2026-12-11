@@ -142,7 +142,8 @@ fn a_semicolon_file_imports_into_a_new_table_with_inferred_types(cx: &mut TestAp
         })
         .unwrap();
         match import(cx, &c, &d) {
-            ImportStatus::Done(s) => {
+            ImportStatus::Done(o) => {
+                let s = o.summary;
                 assert_eq!((s.loaded, s.rejected), (3, 0), "{var}")
             }
             other => panic!("{var}: {other:?}"),
@@ -223,7 +224,8 @@ fn an_existing_table_gets_matched_columns_and_bad_rows_are_skipped(cx: &mut Test
         );
         d.update(cx, |d, _| d.policy = PolicyKind::Skip);
         match import(cx, &c, &d) {
-            ImportStatus::Done(s) => {
+            ImportStatus::Done(o) => {
+                let s = o.summary;
                 assert_eq!((s.loaded, s.rejected), (2, 1), "{var}")
             }
             other => panic!("{var}: {other:?}"),
