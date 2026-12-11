@@ -5,6 +5,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 ## [Unreleased]
 
 ### Internal
+- Contributor docs no longer describe a beta feature freeze: SaveSlot is in beta for the whole 0.x series (ADR-046), so features are accepted alongside fixes. The pull request and feature request templates, `CONTRIBUTING.md` and `.github/labels.yml` drop the `post-0.1` label.
 - `cargo deny` accepts advisory RUSTSEC-2026-0543 (chrono is unmaintained, no fixed release) with a recorded reason: the pinned GPUI depends on chrono, so it cannot be removed yet. `serde` updated from the yanked 1.0.229 to 1.0.230.
 
 ## [0.5.0] - 2026-12-11
