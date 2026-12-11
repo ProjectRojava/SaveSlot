@@ -146,6 +146,15 @@ pub(crate) async fn run_load(
 
 async fn start(client: &Client, d: &dyn Dialect, spec: &LoadSpec) -> Result<(), CoreError> {
     check_spec(spec)?;
+    if d.engine() == saveslot_core::EngineKind::Cockroach && !spec.setup_sql.is_empty() {
+        // CockroachDB (25.1+) commits an open transaction before DDL by default, so a failed
+        // load would keep its CREATE TABLE and a Replace its DROP TABLE. Load sessions are
+        // dedicated, so the session-wide setting is safe; it is set before BEGIN because older
+        // versions refuse it, and a refusal inside the transaction would abort it.
+        let _ = client
+            .batch_execute("SET autocommit_before_ddl = false")
+            .await;
+    }
     let mut sql = vec!["BEGIN".to_owned()];
     sql.extend(spec.setup_sql.iter().cloned());
     if spec.truncate {

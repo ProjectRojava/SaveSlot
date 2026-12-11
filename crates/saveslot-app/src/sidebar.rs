@@ -71,6 +71,15 @@ pub enum SidebarEvent {
         source: crate::copy_dialog::CopySource,
         target: Option<(String, String)>,
     },
+    /// Run a SQL file on `database`.
+    RunScript {
+        database: String,
+    },
+    /// Search the data of `database` (all schemas, or `schema`).
+    SearchData {
+        database: String,
+        schema: Option<String>,
+    },
     /// Dump (back up) `database`, or only `schema` of it; or restore into it.
     Dump {
         database: String,
@@ -1005,12 +1014,18 @@ fn render_row(
     })
     .context_menu(move |menu, _, _| match menu_kind {
         MenuKind::Database if dumpable => menu
+            .menu("Search data…", Box::new(SearchData))
+            .menu("Run SQL script…", Box::new(RunSqlScript))
             .menu("Back up (dump)…", Box::new(DumpDatabase))
             .menu("Restore…", Box::new(RestoreDatabase))
             .menu("Refresh", Box::new(Refresh)),
-        MenuKind::Database => menu.menu("Refresh", Box::new(Refresh)),
+        MenuKind::Database => menu
+            .menu("Search data…", Box::new(SearchData))
+            .menu("Run SQL script…", Box::new(RunSqlScript))
+            .menu("Refresh", Box::new(Refresh)),
         MenuKind::Schema => {
             let m = menu
+                .menu("Search data…", Box::new(SearchData))
                 .menu("Read names only", Box::new(ReadSchemaNames))
                 .menu("Read structure", Box::new(ReadSchemaStructure))
                 .menu("Read structure and sources", Box::new(ReadSchemaSources))
@@ -1174,6 +1189,19 @@ impl Render for SchemaSidebar {
                         source: crate::copy_dialog::CopySource::Tables { schema, tables },
                         target: None,
                     });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SearchData, _, cx| {
+                if let Some(row) = this.selected_row()
+                    && let Some(database) = row.database
+                {
+                    let schema = matches!(row.kind, NodeKind::Schema { .. }).then_some(row.label);
+                    cx.emit(SidebarEvent::SearchData { database, schema });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RunSqlScript, _, cx| {
+                if let Some(database) = this.selected_row().and_then(|r| r.database) {
+                    cx.emit(SidebarEvent::RunScript { database });
                 }
             }))
             .on_action(cx.listener(|this, _: &DumpDatabase, _, cx| {

@@ -144,6 +144,8 @@ pub struct Workspace {
     /// Objects chosen in the palette or opened from the explorer, newest first.
     recent: Vec<ObjectId>,
     last_shift: Option<std::time::Instant>,
+    /// The last data search, kept so its results are still there after opening a hit.
+    data_search: Option<Entity<crate::data_search_view::DataSearchView>>,
     _subs: Vec<Subscription>,
 }
 
@@ -215,6 +217,13 @@ impl Workspace {
                         cx,
                     );
                     crate::copy_dialog::open_copy_dialog(req, window, cx);
+                }
+                SidebarEvent::SearchData { database, schema } => {
+                    this.open_data_search(database, schema.clone(), window, cx);
+                }
+                SidebarEvent::RunScript { database } => {
+                    let req = crate::script_dialog::request_for(&this.conns, database, cx);
+                    crate::script_dialog::open_script_dialog(req, window, cx);
                 }
                 SidebarEvent::Dump {
                     database,
@@ -366,7 +375,11 @@ impl Workspace {
                         format!("{m} The full log is in Background tasks."),
                     ),
                 };
-                if *kind == saveslot_core::tasks::TaskKind::Restore {
+                if matches!(
+                    kind,
+                    saveslot_core::tasks::TaskKind::Restore
+                        | saveslot_core::tasks::TaskKind::Script
+                ) {
                     this.sidebar
                         .update(cx, |s, cx| s.refresh_database(database, cx));
                 }
@@ -403,6 +416,7 @@ impl Workspace {
             tabs: Vec::new(),
             active: None,
             next_tab_id: 1,
+            data_search: None,
             query_counter: 0,
             db_select,
             db_names: vec![primary],
@@ -728,6 +742,47 @@ impl Workspace {
 
     /// Foreign-key navigation: show `target` filtered to `filters` in the table's open tab, or in
     /// a new tab when there is none or the setting asks for one each time.
+    /// Open "Search data…" on `database`, keeping the last search's results when it was on the
+    /// same database.
+    fn open_data_search(
+        &mut self,
+        database: &str,
+        schema: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::data_search_view::{DataSearchEvent, DataSearchView, open_data_search};
+        let view = match &self.data_search {
+            Some(v) if v.read(cx).database() == database => {
+                v.update(cx, |v, cx| v.choose_schema(schema, cx));
+                v.clone()
+            }
+            _ => {
+                let conns = self.conns.clone();
+                let v = cx.new(|cx| DataSearchView::new(&conns, database, schema, window, cx));
+                self._subs.push(cx.subscribe_in(
+                    &v,
+                    window,
+                    |this, _, ev: &DataSearchEvent, window, cx| match ev {
+                        DataSearchEvent::Open { target, filters } => {
+                            window.close_dialog(cx);
+                            // Tab ids start at 1: 0 is "no tab to go back to".
+                            this.navigate_fk(target.clone(), filters.clone(), 0, window, cx);
+                        }
+                    },
+                ));
+                self.data_search = Some(v.clone());
+                v
+            }
+        };
+        open_data_search(view, window, cx);
+    }
+
+    #[cfg(test)]
+    pub fn data_search_for_test(&self) -> Option<Entity<crate::data_search_view::DataSearchView>> {
+        self.data_search.clone()
+    }
+
     fn navigate_fk(
         &mut self,
         target: RelationRef,

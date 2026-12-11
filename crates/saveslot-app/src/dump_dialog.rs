@@ -31,6 +31,7 @@ use saveslot_core::tasks::{TaskKind, TaskState};
 use saveslot_core::{Capabilities, ConnectionProfile, EnvTag, Secret};
 use saveslot_pg::tools::{ToolCommand, ToolEvent, ToolKiller, find_tools, run_tool};
 use saveslot_pg::{BackupProgress, DriverRuntime, SessionHandle};
+use saveslot_transfer::script::{ScriptControl, ScriptOptions, run_script};
 
 use crate::notify::{Notice, Severity};
 use crate::profile_connections::ProfileConnections;
@@ -950,6 +951,13 @@ pub enum RunJob {
         password: Option<Secret>,
         path: PathBuf,
     },
+    /// A SQL file run statement by statement (Phase 13h).
+    Script {
+        profile: ConnectionProfile,
+        password: Option<Secret>,
+        path: PathBuf,
+        options: ScriptOptions,
+    },
 }
 
 pub enum ToolRunEvent {
@@ -975,6 +983,8 @@ impl Global for GlobalRuns {}
 #[derive(Default)]
 struct Stop {
     cancelled: AtomicBool,
+    /// A running script's own flag (it checks it between statements).
+    script_cancel: Arc<AtomicBool>,
     killer: Mutex<Option<ToolKiller>>,
     session: Mutex<Option<(SessionHandle, Arc<DriverRuntime>)>>,
     backup: Mutex<Option<Arc<BackupProgress>>>,
@@ -983,6 +993,7 @@ struct Stop {
 impl Stop {
     fn stop(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
+        self.script_cancel.store(true, Ordering::SeqCst);
         if let Some(k) = self.killer.lock().ok().and_then(|k| k.clone()) {
             k.kill();
         }
@@ -1019,11 +1030,13 @@ impl ToolRuns {
             RunJob::Tool { command, .. } => file_name(&command.program),
             RunJob::SqliteBackup { .. } => "SQLite online backup".into(),
             RunJob::SqliteRestore { .. } => "SQLite restore".into(),
+            RunJob::Script { path, .. } => file_name(path),
         };
         let unit = match &job.run {
             RunJob::Tool { .. } => "lines",
             RunJob::SqliteBackup { .. } => "pages",
             RunJob::SqliteRestore { .. } => "tables",
+            RunJob::Script { .. } => "bytes",
         };
         let id = manager.update(cx, |m, cx| {
             let id = m.register(
@@ -1100,6 +1113,12 @@ impl ToolRuns {
                         .map_err(|e| e.to_string())
                     }
                 },
+                RunJob::Script {
+                    profile,
+                    password,
+                    path,
+                    options,
+                } => run_script_job(&runtime, profile, password, path, options, &stop, id, &manager, cx).await,
             };
             let cancelled = stop.cancelled.load(Ordering::Relaxed);
             let state = match (&outcome, cancelled) {
@@ -1121,6 +1140,86 @@ impl ToolRuns {
         });
         self.tasks.insert(id, task);
         id
+    }
+}
+
+/// Run a SQL file on a session of its own, with the file's bytes as progress and its failures
+/// in the log.
+#[allow(clippy::too_many_arguments)]
+async fn run_script_job(
+    runtime: &Arc<DriverRuntime>,
+    mut profile: ConnectionProfile,
+    password: Option<Secret>,
+    path: PathBuf,
+    options: ScriptOptions,
+    stop: &Stop,
+    id: u64,
+    manager: &Entity<TaskManager>,
+    cx: &mut gpui_kit::AsyncApp,
+) -> Result<String, String> {
+    // Like exports, a script is not cut off by the statement timeout: it may build indexes.
+    profile
+        .options
+        .remove(saveslot_core::OPT_STATEMENT_TIMEOUT_MS);
+    let total = std::fs::metadata(&path).map(|m| m.len()).ok();
+    let session = SessionHandle::connect(runtime, &profile, password)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Ok(mut g) = stop.session.lock() {
+        *g = Some((session.clone(), runtime.clone()));
+    }
+    let mut control = ScriptControl::default();
+    control.cancel = stop.script_cancel.clone();
+    let (s2, c2, p2) = (session.clone(), control.clone(), path.clone());
+    let job = cx.background_spawn(async move { run_script(&s2, &p2, options, &c2).await });
+    let (ticker, m2) = (control.clone(), manager.clone());
+    let result = with_ticks(job, cx, move |cx| {
+        let lines = ticker.take_log();
+        let done = ticker.bytes.load(Ordering::Relaxed);
+        m2.update(cx, |m, cx| {
+            for l in lines {
+                m.log(id, l, cx);
+            }
+            m.set_progress(id, done, total, cx);
+        });
+    })
+    .await;
+    // The last lines and progress, written after the final tick (a short script has none).
+    let lines = control.take_log();
+    let done = control.bytes.load(Ordering::Relaxed);
+    cx.update(|cx| {
+        manager.update(cx, |m, cx| {
+            for l in lines {
+                m.log(id, l, cx);
+            }
+            m.set_progress(id, done, total, cx);
+        })
+    });
+    session.close();
+    match result {
+        Err(e) => Err(e.to_string()),
+        Ok(s) => {
+            let ran = s.succeeded + s.failed;
+            let mut text = format!(
+                "{} of {} statements ran without error",
+                saveslot_core::group_digits(s.succeeded as i64),
+                saveslot_core::group_digits(ran as i64)
+            );
+            if s.skipped > 0 {
+                text.push_str(&format!("; {} psql commands were skipped", s.skipped));
+            }
+            match s.stopped_at {
+                Some(f) if s.rolled_back => Err(format!(
+                    "It stopped at {f}. The transaction was rolled back, so nothing was kept."
+                )),
+                Some(f) => Err(format!(
+                    "It stopped at {f}. The {} statements before it were kept.",
+                    s.succeeded
+                )),
+                None if s.failed > 0 => Ok(format!("{text}; {} failed (see the log).", s.failed)),
+                None => Ok(format!("{text}.")),
+            }
+        }
     }
 }
 

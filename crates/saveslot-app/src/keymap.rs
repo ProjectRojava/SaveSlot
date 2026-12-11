@@ -622,6 +622,8 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("DumpDatabase", "tree context menu (database)"),
     ("DumpSchema", "tree context menu (schema)"),
     ("RestoreDatabase", "tree context menu (database)"),
+    ("RunSqlScript", "tree context menu (database)"),
+    ("SearchData", "tree context menu (database, schema)"),
     ("EditTemplates", "grid context menu and Export dialog"),
     ("ShowSource", "tree context menu"),
     ("CopyDdl", "tree context menu"),

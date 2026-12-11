@@ -142,6 +142,8 @@ actions!(
         DumpDatabase,
         DumpSchema,
         RestoreDatabase,
+        RunSqlScript,
+        SearchData,
         EditTemplates,
         ShowSource,
         CopyDdl,

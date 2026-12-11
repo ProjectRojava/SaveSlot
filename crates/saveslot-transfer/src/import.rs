@@ -213,8 +213,8 @@ fn map_row(row: &SourceRow, columns: &[ColumnMap]) -> Result<Vec<Cell>, RowError
         .collect()
 }
 
-/// Drive a future on the reader thread (its channel sends).
-fn block_on<F: std::future::Future>(f: F) -> F::Output {
+/// Drive a future on a reader thread (its channel sends).
+pub(crate) fn block_on<F: std::future::Future>(f: F) -> F::Output {
     use std::sync::Arc as A;
     use std::task::{Context, Poll, Wake, Waker};
     struct Unpark(std::thread::Thread);

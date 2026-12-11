@@ -768,7 +768,7 @@ fn quick_filters_on_a_table_run_on_the_server_and_show_as_chips(cx: &mut TestApp
 }
 
 /// The active tab's data view, once its grid is ready.
-fn active_data(cx: &mut TestAppContext, c: &Connected) -> (Entity<DataTab>, Table) {
+pub(crate) fn active_data(cx: &mut TestAppContext, c: &Connected) -> (Entity<DataTab>, Table) {
     let data = c.ws.read_with(cx, |w, cx| {
         w.active
             .and_then(|a| w.tabs.get(a))

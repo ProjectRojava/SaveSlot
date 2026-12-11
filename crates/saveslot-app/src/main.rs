@@ -22,6 +22,9 @@ mod connection_manager;
 mod copy_dialog;
 #[cfg(test)]
 mod copy_ui_tests;
+#[cfg(test)]
+mod data_search_ui_tests;
+mod data_search_view;
 mod data_tab;
 #[cfg(test)]
 mod data_ui_tests;
@@ -79,6 +82,9 @@ mod restore_ui_tests;
 #[cfg(test)]
 mod result_edit_ui_tests;
 mod review;
+mod script_dialog;
+#[cfg(test)]
+mod script_ui_tests;
 mod services;
 #[cfg(test)]
 mod settings_ui_tests;

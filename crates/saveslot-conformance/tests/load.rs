@@ -209,3 +209,47 @@ fn read_only_sessions_refuse_to_load() {
         t.drop_table(&s, table);
     }
 }
+
+/// A failed load leaves no trace of its setup DDL: the new table and a dropped table both come
+/// back as they were (CockroachDB would otherwise commit the DDL on its own, ADR-051).
+#[test]
+fn a_rolled_back_load_undoes_its_create_and_drop() {
+    for t in targets() {
+        let s = t.connect();
+        let (new, old) = ("phase13h_load_new", "phase13h_load_old");
+        for sql in [
+            format!("DROP TABLE IF EXISTS {new}"),
+            format!("DROP TABLE IF EXISTS {old}"),
+            format!("CREATE TABLE {old} (id int PRIMARY KEY)"),
+            format!("INSERT INTO {old} VALUES (1)"),
+        ] {
+            ok(&t, &exec(&s, &sql), &sql);
+        }
+        let mut sp = spec(new, &[("id", "int")]);
+        sp.setup_sql = vec![
+            format!("DROP TABLE {old}"),
+            format!("CREATE TABLE {new} (id int PRIMARY KEY)"),
+        ];
+        let loader = block_on(s.load(sp)).unwrap();
+        drop(loader);
+        let after = exec(&s, &format!("SELECT count(*) FROM {old}"));
+        match after.outcome {
+            StatementOutcome::Rows(rs) => {
+                assert_eq!(rs.rows[0][0].as_str(), Some("1"), "{}", t.name())
+            }
+            other => panic!(
+                "{}: the dropped table did not come back: {other:?}",
+                t.name()
+            ),
+        }
+        assert!(
+            matches!(
+                exec(&s, &format!("SELECT 1 FROM {new}")).outcome,
+                StatementOutcome::Error(_)
+            ),
+            "{}: the new table stayed",
+            t.name()
+        );
+        ok(&t, &exec(&s, &format!("DROP TABLE {old}")), "drop");
+    }
+}

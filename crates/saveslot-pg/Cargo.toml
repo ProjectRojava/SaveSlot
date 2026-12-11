@@ -14,7 +14,7 @@ rustls.workspace = true
 rustls-native-certs.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "net", "process", "io-util"] }
 tempfile = "3"
-futures-util.workspace = true
+futures-util = { workspace = true, features = ["alloc"] }
 tokio-postgres.workspace = true
 tokio-rustls.workspace = true
 saveslot-sqlite.workspace = true

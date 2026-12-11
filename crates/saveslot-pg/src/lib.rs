@@ -11,6 +11,7 @@ mod load;
 mod model;
 mod pipeline;
 mod runtime;
+pub mod search;
 mod session;
 mod stream;
 mod tls;

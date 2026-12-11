@@ -14,6 +14,7 @@ pub mod import;
 pub mod pipeline;
 pub mod policy;
 pub mod read;
+pub mod script;
 pub mod template;
 
 pub use compress::Compression;
