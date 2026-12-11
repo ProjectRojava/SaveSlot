@@ -65,6 +65,12 @@ all = { level = "warn", priority = -1 }
 [profile.dev]
 debug = "line-tables-only"
 
+# Dependencies (GPUI, its layout and text engines) are built optimised even in dev builds:
+# unoptimised, a grid redraw takes ~38 ms (a row hover lags the pointer) against ~5 ms optimised.
+# SaveSlot's own crates stay unoptimised, so incremental builds stay fast.
+[profile.dev.package."*"]
+opt-level = 2
+
 # Local fork of the pinned gpui-component with no Linux shadow margin (ADR-013). Drop this once
 # upstream makes the margin configurable.
 [patch.crates-io]
