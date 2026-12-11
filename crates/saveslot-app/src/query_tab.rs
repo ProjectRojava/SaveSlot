@@ -1889,6 +1889,32 @@ impl QueryTab {
         crate::export_dialog::open_export_dialog(req, window, cx);
     }
 
+    /// The rows the template editor previews when opened from this console: the first result
+    /// with rows.
+    pub fn template_sample(&self, cx: &gpui_kit::App) -> Option<crate::template_tab::Sample> {
+        let (ix, table) = self
+            .results
+            .iter()
+            .enumerate()
+            .find_map(|(i, r)| match &r.body {
+                ResultBody::Rows { table, .. } => Some((i, table)),
+                _ => None,
+            })?;
+        let rs = table.read(cx).delegate().result_set().clone();
+        Some(crate::template_tab::Sample {
+            label: format!("result {}", ix + 1),
+            kind: "query",
+            columns: rs.columns.clone(),
+            rows: rs
+                .rows
+                .iter()
+                .take(crate::template_tab::SAMPLE_ROWS)
+                .cloned()
+                .collect(),
+            engine: self.conns.read(cx).session.info().engine,
+        })
+    }
+
     /// "Copy loaded rows as…": only the rows already in the grid, no new query.
     pub fn copy_result_as(
         &mut self,

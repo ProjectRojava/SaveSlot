@@ -28,6 +28,18 @@ IO-2 lets users write their own export formats (a PHP array, a Python list of di
    - **Output** goes through a capped writer. A single macro call may write at most 16 MB, and Copy as stops at the clipboard limit.
 5. **Errors** name the template file and line. MiniJinja reports both for syntax and runtime errors, and the editor tab marks the line.
 
+### Amendment (Phase 13d)
+
+Implementation details that differ from or add to the decision above:
+
+- **One environment per batch.** A captured state borrows its environment, so each batch of 5,000 rows compiles the template into a fresh environment instead of sharing one for the whole export. Compiling is cheap next to rendering 5,000 rows.
+- **`row_index` is a macro argument,** not a context variable: the context is fixed when the state is captured, so it cannot change per row. A template asks for it by declaring `row(row, row_index)`; `row(row)` still works.
+- **Booleans print as `true`/`false`** and `none` as nothing (MiniJinja prints `True` and `none`), through a custom formatter, because the formats templates write (SQL, JSON, wiki tables) spell them that way.
+- **Exact decimals stay text** in `row`, so no digit is lost; `format_number` works on the text.
+- **The 16 MB cap per macro call** is enforced by the formatter as it writes (so `{{ 'x' * 1000000 }}` in a loop stops early) and checked again on the call's result. Literal template text between tags is not counted while it is written; a flood of literal text is bounded only by fuel and then by the check after the call.
+- **`{% set extension = "…" %}`** at the top level names the export file's extension (`txt` by default).
+- **Files** are `extractors/<name>.jinja` in the config folder, at most 256 KB, read again whenever a list is shown (no file watcher). Five examples are built in; a file with an example's name replaces it.
+
 ## Consequences
 
 - Templates are text-only output. Binary formats (Excel, Parquet) stay built in.

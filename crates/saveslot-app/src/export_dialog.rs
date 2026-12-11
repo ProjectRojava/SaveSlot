@@ -16,6 +16,7 @@ use gpui_kit::{
     div, px,
 };
 use saveslot_core::{ConnectionProfile, EngineKind, RelationRef, Secret, export_statement_problem};
+use saveslot_transfer::template::Template;
 use saveslot_transfer::{Compression, ExportFormat, ExportOptions, NullRepr, SQL_TARGETS, SqlKind};
 
 use crate::export::{ExportJob, ExportTarget, ExportTasks, suggested_file_name, target_table};
@@ -86,6 +87,8 @@ pub struct ExportDialog {
     pub chosen: Vec<bool>,
     pub reveal: bool,
     snapshot: bool,
+    /// The user extractors that compile, read when the dialog opens.
+    templates: Vec<Template>,
     path: Entity<InputState>,
     null_text: Entity<InputState>,
     xml_root: Entity<InputState>,
@@ -103,10 +106,14 @@ const DELIMITERS: [(char, &str); 4] = [
     ('|', "Pipe"),
 ];
 
-/// `orders.csv.gz`: the format's extension and the compression's suffix.
-fn full_extension(f: ExportFormat, c: Compression) -> String {
-    let c = if f.is_text() { c } else { Compression::None };
-    format!("{}{}", f.extension(), c.suffix())
+/// `orders.csv.gz`: the format's (or template's) extension and the compression's suffix.
+fn full_extension(o: &ExportOptions, c: Compression) -> String {
+    let c = if o.format.is_text() {
+        c
+    } else {
+        Compression::None
+    };
+    format!("{}{}", o.extension(), c.suffix())
 }
 
 /// Comma-separated names, trimmed, empty ones dropped.
@@ -136,7 +143,7 @@ impl ExportDialog {
         let initial = match destination {
             Destination::File => dir.join(suggested_file_name(
                 &req.title,
-                &full_extension(options.format, Compression::None),
+                &full_extension(&options, Compression::None),
             )),
             _ => dir,
         };
@@ -183,6 +190,7 @@ impl ExportDialog {
             chosen,
             reveal: false,
             snapshot: false,
+            templates: crate::extractors::Extractors::usable(cx),
             path,
             null_text,
             xml_root,
@@ -200,7 +208,7 @@ impl ExportDialog {
         if self.destination != Destination::File {
             return;
         }
-        let new = full_extension(self.options.format, self.compression);
+        let new = full_extension(&self.options, self.compression);
         let text = self.path.read(cx).value().to_string();
         if let Some(stem) = text.strip_suffix(&format!(".{old}"))
             && old != new
@@ -211,8 +219,11 @@ impl ExportDialog {
     }
 
     pub fn set_format(&mut self, f: ExportFormat, window: &mut Window, cx: &mut Context<Self>) {
-        let old = full_extension(self.options.format, self.compression);
+        let old = full_extension(&self.options, self.compression);
         self.options.format = f;
+        if f != ExportFormat::Template {
+            self.options.template = None;
+        }
         if !f.is_text() && self.destination == Destination::Clipboard {
             self.set_destination(Destination::File, window, cx);
         }
@@ -220,8 +231,17 @@ impl ExportDialog {
         cx.notify();
     }
 
+    /// Export with user extractor `t`.
+    pub fn set_template(&mut self, t: Template, window: &mut Window, cx: &mut Context<Self>) {
+        let old = full_extension(&self.options, self.compression);
+        self.options.format = ExportFormat::Template;
+        self.options.template = Some(t);
+        self.retarget(old, window, cx);
+        cx.notify();
+    }
+
     pub fn set_compression(&mut self, c: Compression, window: &mut Window, cx: &mut Context<Self>) {
-        let old = full_extension(self.options.format, self.compression);
+        let old = full_extension(&self.options, self.compression);
         self.compression = c;
         self.retarget(old, window, cx);
         cx.notify();
@@ -237,7 +257,7 @@ impl ExportDialog {
             (Destination::File, _) => p.parent().map(Path::to_path_buf),
             (_, Destination::File) => Some(p.join(suggested_file_name(
                 &self.req.title,
-                &full_extension(self.options.format, self.compression),
+                &full_extension(&self.options, self.compression),
             ))),
             _ => None,
         };
@@ -390,7 +410,7 @@ impl ExportDialog {
                 if !path.is_dir() {
                     return Err("Choose an existing folder.".into());
                 }
-                let ext = full_extension(options.format, compression);
+                let ext = full_extension(&options, compression);
                 sources
                     .iter()
                     .map(|s| ExportTarget::File(path.join(suggested_file_name(&s.title, &ext))))
@@ -402,6 +422,11 @@ impl ExportDialog {
         for (s, target) in sources.into_iter().zip(targets) {
             let mut options = options.clone();
             options.title = s.title.clone();
+            options.source_kind = if s.relation.is_some() {
+                "table"
+            } else {
+                "query"
+            };
             let scope = if self.req.single() {
                 self.req.scope.clone()
             } else {
@@ -580,6 +605,32 @@ impl Render for ExportDialog {
                 let b = b.ghost().selected(f == fmt);
                 b.on_click(cx.listener(move |this, _, window, cx| this.set_format(f, window, cx)))
             }));
+        let chosen = self.options.template.as_ref().map(|t| t.name().to_owned());
+        let templates = h_flex()
+            .gap_1()
+            .flex_wrap()
+            .children(self.templates.iter().enumerate().map(|(i, t)| {
+                let t = t.clone();
+                let on = fmt == ExportFormat::Template && chosen.as_deref() == Some(t.name());
+                Button::new(("tpl", i))
+                    .small()
+                    .ghost()
+                    .label(t.name().to_owned())
+                    .selected(on)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_template(t.clone(), window, cx)
+                    }))
+            }))
+            .child(
+                Button::new("tpl-edit")
+                    .small()
+                    .ghost()
+                    .label("Edit templates…")
+                    .on_click(|_, window, cx| {
+                        window.close_dialog(cx);
+                        window.dispatch_action(Box::new(crate::actions::EditTemplates), cx);
+                    }),
+            );
 
         let mut body = v_flex().gap_3().w_full().child(
             v_flex()
@@ -611,7 +662,9 @@ impl Render for ExportDialog {
                     }));
             body = body.child(v_flex().gap_1().child(Label::new("Tables")).child(tables));
         }
-        body = body.child(row("Format").child(formats));
+        body = body
+            .child(row("Format").child(formats))
+            .child(row("Templates").child(templates));
 
         body = match fmt {
             ExportFormat::Csv | ExportFormat::Tsv => body.child(self.csv_options(cx)),
@@ -890,14 +943,24 @@ mod tests {
 
     #[test]
     fn extensions_follow_format_and_compression() {
+        let o = |format| ExportOptions {
+            format,
+            ..ExportOptions::default()
+        };
         assert_eq!(
-            full_extension(ExportFormat::Csv, Compression::Gzip),
+            full_extension(&o(ExportFormat::Csv), Compression::Gzip),
             "csv.gz"
         );
         assert_eq!(
-            full_extension(ExportFormat::Excel, Compression::Zstd),
+            full_extension(&o(ExportFormat::Excel), Compression::Zstd),
             "xlsx"
         );
+        let (name, source) = saveslot_transfer::template::EXAMPLES[2];
+        let py = ExportOptions {
+            template: Some(Template::compile(name, source).unwrap()),
+            ..o(ExportFormat::Template)
+        };
+        assert_eq!(full_extension(&py, Compression::Gzip), "py.gz");
         assert_eq!(names(" id, , tenant ,"), ["id", "tenant"]);
     }
 }

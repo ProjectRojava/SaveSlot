@@ -1,6 +1,7 @@
-//! Phase 7 and 13b acceptance measurement: a 10M-row export through the transfer pipeline keeps
-//! memory flat. Ignored by default (it takes about a minute and writes a few hundred MB); run it
-//! with `cargo test -p saveslot-transfer --test export_perf -- --ignored --nocapture`.
+//! Phase 7, 13b and 13d acceptance measurements: a 10M-row CSV export and a 1M-row export through
+//! the Python list-of-dicts template keep memory flat. Ignored by default (they take about a
+//! minute and write a few hundred MB); run them with
+//! `cargo test -p saveslot-transfer --test export_perf -- --ignored --nocapture`.
 
 use std::io::Write;
 use std::sync::atomic::Ordering;
@@ -29,6 +30,27 @@ fn ten_million_rows_stream_to_csv_with_flat_memory() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(10_000_000);
+    measure(rows, "csv", ExportOptions::default());
+}
+
+#[test]
+#[ignore = "measurement, run by hand"]
+fn a_million_rows_stream_through_a_python_template_with_flat_memory() {
+    use saveslot_transfer::ExportFormat;
+    use saveslot_transfer::template::{EXAMPLES, Template};
+    let (name, source) = EXAMPLES
+        .iter()
+        .find(|(n, _)| *n == "Python list of dicts")
+        .unwrap();
+    let opts = ExportOptions {
+        format: ExportFormat::Template,
+        template: Some(Template::compile(name, source).unwrap()),
+        ..ExportOptions::default()
+    };
+    measure(1_000_000, "py", opts);
+}
+
+fn measure(rows: u64, ext: &str, options: ExportOptions) {
     for t in targets()
         .into_iter()
         .filter(|t| t.engine != EngineKind::Sqlite)
@@ -36,7 +58,7 @@ fn ten_million_rows_stream_to_csv_with_flat_memory() {
         let name = t.name();
         let s = t.connect();
         let path =
-            std::env::temp_dir().join(format!("saveslot-perf-{}.csv", t.engine.display_name()));
+            std::env::temp_dir().join(format!("saveslot-perf-{}.{ext}", t.engine.display_name()));
         let file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
         let baseline = rss_mb();
         let sql = format!(
@@ -60,7 +82,7 @@ fn ten_million_rows_stream_to_csv_with_flat_memory() {
             let mut stream = s.stream(&sql, vec![], BATCH_ROWS, false).await.unwrap();
             let sink = FileSink::spawn(
                 file,
-                ExportOptions::default(),
+                options.clone(),
                 Compression::None,
                 control.clone(),
                 |mut f| f.flush(),
@@ -75,7 +97,7 @@ fn ten_million_rows_stream_to_csv_with_flat_memory() {
         let size = std::fs::metadata(&path).unwrap().len();
         let _ = std::io::stdout().flush();
         println!(
-            "PERF {name}: {written} rows, {:.0} MB file, {secs:.1}s ({:.0} rows/s), RSS baseline {baseline:.0} MB, peak {peak:.0} MB (+{:.0} MB)",
+            "PERF {name} {ext}: {written} rows, {:.0} MB file, {secs:.1}s ({:.0} rows/s), RSS baseline {baseline:.0} MB, peak {peak:.0} MB (+{:.0} MB)",
             size as f64 / 1e6,
             written as f64 / secs,
             peak - baseline

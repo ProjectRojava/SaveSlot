@@ -34,6 +34,7 @@ mod export;
 mod export_dialog;
 #[cfg(test)]
 mod export_ui_tests;
+mod extractors;
 mod form_model;
 mod geo;
 #[cfg(test)]
@@ -81,6 +82,7 @@ mod structure_ui_tests;
 mod tabs;
 mod task_list;
 mod task_manager;
+mod template_tab;
 mod theme;
 #[cfg(test)]
 mod tx_ui_tests;

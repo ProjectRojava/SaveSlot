@@ -1045,6 +1045,9 @@ impl Render for DataTab {
             .on_action(
                 cx.listener(|this, _: &CopyAsSqlUpsert, w, cx| this.copy(CopyAs::SqlUpsert, w, cx)),
             )
+            .on_action(cx.listener(|this, a: &CopyAsTemplate, w, cx| {
+                this.copy_with_template(&a.name, w, cx)
+            }))
             .on_action(cx.listener(|this, _: &ChooseColumns, w, cx| this.choose_columns(w, cx)))
             .on_action(cx.listener(|this, _: &FormatColumn, w, cx| this.format_column(w, cx)))
             .on_action(cx.listener(|this, _: &FreezeColumns, w, cx| this.freeze_columns(w, cx)))

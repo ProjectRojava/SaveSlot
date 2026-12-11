@@ -25,6 +25,8 @@ Export a table, several tables, a query result, or the rows already on screen, t
 | SQL UPDATE | One statement per row, matched on the table's primary key (or a unique key of NOT NULL columns). |
 | SQL upsert | Insert or update, matched on the key: `INSERT … ON CONFLICT … DO UPDATE` for PostgreSQL, `UPSERT` for CockroachDB, `INSERT OR REPLACE` for SQLite. SQLite's form deletes the old row and inserts the new one, so columns you did not export get their defaults and delete triggers run; the dialog and the file say so. |
 
+**Your own formats:** the Export dialog also lists your templates (extractors). Pick one to write the rows in any text format; see [Extractors](extractors.md).
+
 SQL exports are written for the **dialect** you choose (PostgreSQL, CockroachDB or SQLite; the source's by default), so you can export from one and run the file on another. The **table** name is filled in for you (without the default schema, so the SQL runs elsewhere too) and can be changed. For a query, name the table and, for UPDATE and upsert, the key columns. SaveSlot never runs the file; it is yours to review and run.
 
 ## Destination

@@ -11,6 +11,7 @@ mod error;
 pub mod format;
 pub mod pipeline;
 pub mod policy;
+pub mod template;
 
 pub use compress::Compression;
 pub use error::TransferError;

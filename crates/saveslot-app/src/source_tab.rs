@@ -48,7 +48,7 @@ pub fn fetch_source(
 }
 
 /// Byte offset where the 1-based `line` starts (the end of the text if there are fewer lines).
-fn line_start(text: &str, line: usize) -> usize {
+pub(crate) fn line_start(text: &str, line: usize) -> usize {
     text.match_indices('\n')
         .nth(line.saturating_sub(2))
         .filter(|_| line > 1)

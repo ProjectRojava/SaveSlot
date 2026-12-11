@@ -1,0 +1,9 @@
+{#- A Markdown table: numbers right-aligned, pipes and line breaks escaped, NULL empty. -#}
+{%- set extension = "md" -%}
+{%- macro header() -%}
+| {% for c in columns %}{{ c.name | md_escape }} | {% endfor %}
+|{% for c in columns %} {{ "---:" if c.category in ["integer", "numeric", "float"] else "---" }} |{% endfor %}
+{% endmacro -%}
+{%- macro row(row) -%}
+| {% for v in row %}{{ v | md_escape }} | {% endfor %}
+{% endmacro -%}

@@ -403,7 +403,7 @@ impl PagedTableDelegate {
             .collect()
     }
 
-    pub(super) fn shown_len(&self) -> usize {
+    pub fn shown_len(&self) -> usize {
         self.shown.len()
     }
 
@@ -813,7 +813,8 @@ impl PagedTableDelegate {
         }
     }
 
-    fn loaded_end(&self) -> usize {
+    /// One past the last loaded row.
+    pub fn loaded_end(&self) -> usize {
         self.pages
             .iter()
             .map(|(p, pg)| p * self.page_size + pg.cells.len())
@@ -1260,7 +1261,7 @@ impl TableDelegate for PagedTableDelegate {
         _row: usize,
         menu: PopupMenu,
         _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
         let mut m = menu
             .menu("Copy", Box::new(CopySelection))
@@ -1275,7 +1276,18 @@ impl TableDelegate for PagedTableDelegate {
             .menu("Copy as SQL INSERT", Box::new(CopyAsSqlInsert))
             .menu("Copy as SQL UPDATE", Box::new(CopyAsSqlUpdate))
             .menu("Copy as SQL upsert", Box::new(CopyAsSqlUpsert))
-            .menu("Copy as SQL WHERE", Box::new(CopyAsSqlWhere))
+            .menu("Copy as SQL WHERE", Box::new(CopyAsSqlWhere));
+        for t in crate::extractors::Extractors::usable(cx) {
+            let label = format!("Copy with template: {}", t.name());
+            m = m.menu(
+                label,
+                Box::new(CopyAsTemplate {
+                    name: t.name().to_owned(),
+                }),
+            );
+        }
+        let mut m = m
+            .menu("Edit templates…", Box::new(EditTemplates))
             .menu("Inspect cell", Box::new(InspectCell))
             .separator()
             .menu("Filter: equal to this value", Box::new(FilterEqual))

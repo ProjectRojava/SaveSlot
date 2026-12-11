@@ -37,6 +37,7 @@ fn every_default_binding_is_a_real_action_and_every_action_is_bound_or_explained
         let missing: Vec<&&str> = mine
             .iter()
             .filter(|a| !bound.contains(**a) && !exempt.contains(**a))
+            .filter(|a| !crate::keymap::DATA_ACTIONS.contains(*a))
             .collect();
         assert!(
             missing.is_empty(),

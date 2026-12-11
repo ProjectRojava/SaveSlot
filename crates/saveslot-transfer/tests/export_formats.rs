@@ -151,6 +151,7 @@ fn every_format_exports_the_type_fixture_on_every_engine() {
                         assert_eq!(count(&t, &s, &q), "0", "{what}: {a} EXCEPT {b}");
                     }
                 }
+                ExportFormat::Template => unreachable!("not in ExportFormat::ALL"),
                 ExportFormat::SqlUpdate | ExportFormat::SqlUpsert => {
                     // Runs against the copy made by the INSERT check (ALL lists INSERT first).
                     run_script(&t, &s, &text());
@@ -163,6 +164,46 @@ fn every_format_exports_the_type_fixture_on_every_engine() {
         }
         t.drop_table(&s, COPY);
         t.drop_table(&s, TABLE);
+        s.close();
+    }
+}
+
+#[test]
+fn every_shipped_template_exports_the_type_fixture_on_every_engine() {
+    use saveslot_transfer::template::{EXAMPLES, Template};
+    const T: &str = "phase13d_types";
+    for t in targets() {
+        let s = t.connect();
+        t.create_type_fixture(&s, T);
+        let dir = tempfile::tempdir().unwrap();
+        for (name, source) in EXAMPLES {
+            let template = Template::compile(name, source).unwrap();
+            let path = dir.path().join(format!("out.{}", template.extension()));
+            let control = Control::default();
+            let opts = ExportOptions {
+                format: ExportFormat::Template,
+                template: Some(template),
+                source: t.engine,
+                source_kind: "table",
+                title: T.into(),
+                ..ExportOptions::default()
+            };
+            let file = std::fs::File::create(&path).unwrap();
+            let sink = FileSink::spawn(file, opts, Compression::None, control.clone(), |f| {
+                f.sync_all()
+            })
+            .unwrap();
+            let sql = format!("SELECT * FROM {T} ORDER BY id");
+            let n = block_on(async {
+                let mut stream = s.stream(&sql, vec![], BATCH_ROWS, false).await.unwrap();
+                export_stream(&mut stream, sink, &control).await
+            })
+            .unwrap_or_else(|e| panic!("{} {name}: {e}", t.name()));
+            assert_eq!(n, ROWS as u64, "{} {name}", t.name());
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.contains("caf\u{e9}"), "{} {name}: {text}", t.name());
+        }
+        t.drop_table(&s, T);
         s.close();
     }
 }

@@ -61,6 +61,7 @@ pub enum TabView {
     Source(Entity<SourceTab>),
     Deps(Entity<DepsTab>),
     Jobs(Entity<JobsTab>),
+    Template(Entity<crate::template_tab::TemplateTab>),
 }
 
 /// A tab as the Services window sees it.
@@ -85,21 +86,33 @@ impl WorkspaceTab {
     pub fn object(&self) -> Option<&RelationRef> {
         match &self.view {
             TabView::Table(o, _) => Some(o),
-            TabView::Query(_) | TabView::Source(_) | TabView::Deps(_) | TabView::Jobs(_) => None,
+            TabView::Query(_)
+            | TabView::Source(_)
+            | TabView::Deps(_)
+            | TabView::Jobs(_)
+            | TabView::Template(_) => None,
         }
     }
 
     pub fn table_view(&self) -> Option<&Entity<TableTab>> {
         match &self.view {
             TabView::Table(_, v) => Some(v),
-            TabView::Query(_) | TabView::Source(_) | TabView::Deps(_) | TabView::Jobs(_) => None,
+            TabView::Query(_)
+            | TabView::Source(_)
+            | TabView::Deps(_)
+            | TabView::Jobs(_)
+            | TabView::Template(_) => None,
         }
     }
 
     pub fn query_view(&self) -> Option<&Entity<QueryTab>> {
         match &self.view {
             TabView::Query(v) => Some(v),
-            TabView::Table(..) | TabView::Source(_) | TabView::Deps(_) | TabView::Jobs(_) => None,
+            TabView::Table(..)
+            | TabView::Source(_)
+            | TabView::Deps(_)
+            | TabView::Jobs(_)
+            | TabView::Template(_) => None,
         }
     }
 }
@@ -708,6 +721,33 @@ impl Workspace {
         self.push_tab(title, TabView::Deps(view), cx);
     }
 
+    /// Open (or focus) the template editor, previewing on the active grid's rows when there is one.
+    pub fn open_templates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self
+            .tabs
+            .iter()
+            .position(|t| matches!(t.view, TabView::Template(_)))
+        {
+            self.set_active(ix);
+            cx.notify();
+            return;
+        }
+        let sample = self
+            .active
+            .and_then(|a| self.tabs.get(a))
+            .and_then(|t| match &t.view {
+                TabView::Table(_, v) => {
+                    let data = v.read(cx).data.clone();
+                    data.read(cx).template_sample(cx)
+                }
+                TabView::Query(q) => q.read(cx).template_sample(cx),
+                _ => None,
+            })
+            .unwrap_or_else(crate::template_tab::Sample::builtin);
+        let view = cx.new(|cx| crate::template_tab::TemplateTab::new(sample, window, cx));
+        self.push_tab("Templates".into(), TabView::Template(view), cx);
+    }
+
     /// Open (or focus) the job list of a database.
     fn open_jobs(&mut self, database: String, cx: &mut Context<Self>) {
         let existing = self
@@ -765,7 +805,11 @@ impl Workspace {
     fn active_console(&self) -> Option<Entity<QueryTab>> {
         match &self.tabs.get(self.active?)?.view {
             TabView::Query(q) => Some(q.clone()),
-            TabView::Table(..) | TabView::Source(_) | TabView::Deps(_) | TabView::Jobs(_) => None,
+            TabView::Table(..)
+            | TabView::Source(_)
+            | TabView::Deps(_)
+            | TabView::Jobs(_)
+            | TabView::Template(_) => None,
         }
     }
 
@@ -1202,6 +1246,7 @@ impl Workspace {
             TabView::Source(_) => IconName::FileCode,
             TabView::Deps(_) => IconName::Network,
             TabView::Jobs(_) => IconName::Clock,
+            TabView::Template(_) => IconName::FileCode,
         }
     }
 
@@ -1468,6 +1513,7 @@ impl Render for Workspace {
                 TabView::Source(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Deps(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Jobs(v) => AnyView::from(v.clone()).into_any_element(),
+                TabView::Template(v) => AnyView::from(v.clone()).into_any_element(),
             },
             None => self.render_no_tab(window, cx),
         };
@@ -1585,6 +1631,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.request_close_active_tab(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &EditTemplates, window, cx| this.open_templates(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &NewQueryTab, window, cx| {
                 this.new_default_query_tab(window, cx)
             }))

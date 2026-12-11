@@ -24,6 +24,8 @@ pub use parquet::ParquetWriter;
 pub use sql::{SQL_TARGETS, SqlKind, SqlOptions, SqlWriter};
 pub use text::{HtmlWriter, MarkdownWriter, XmlOptions, XmlWriter};
 
+use crate::template::{Template, TemplateSource, TemplateWriter};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ExportFormat {
     #[default]
@@ -45,6 +47,9 @@ pub enum ExportFormat {
     SqlUpsert,
     #[cfg(feature = "parquet")]
     Parquet,
+    /// A user extractor ([`ExportOptions::template`]). Not in [`ExportFormat::ALL`]: templates are
+    /// listed by name.
+    Template,
 }
 
 impl ExportFormat {
@@ -79,6 +84,7 @@ impl ExportFormat {
             ExportFormat::SqlUpsert => "SQL upsert",
             #[cfg(feature = "parquet")]
             ExportFormat::Parquet => "Parquet",
+            ExportFormat::Template => "Template",
         }
     }
 
@@ -98,6 +104,7 @@ impl ExportFormat {
             ExportFormat::SqlUpsert => "sql-upsert",
             #[cfg(feature = "parquet")]
             ExportFormat::Parquet => "parquet",
+            ExportFormat::Template => "template",
         }
     }
 
@@ -114,6 +121,8 @@ impl ExportFormat {
             ExportFormat::SqlInsert | ExportFormat::SqlUpdate | ExportFormat::SqlUpsert => "sql",
             #[cfg(feature = "parquet")]
             ExportFormat::Parquet => "parquet",
+            // The template names its own; see `ExportOptions::extension`.
+            ExportFormat::Template => "txt",
         }
     }
 
@@ -154,8 +163,22 @@ pub struct ExportOptions {
     pub sql: SqlOptions,
     /// The engine the rows come from: typed formats (Excel, Parquet) read the text by it.
     pub source: EngineKind,
-    /// Shown as the HTML page title.
+    /// Shown as the HTML page title; `source.name` for templates.
     pub title: String,
+    /// The user extractor, for [`ExportFormat::Template`].
+    pub template: Option<Template>,
+    /// `table`, `query` or `selection`: `source.kind` for templates.
+    pub source_kind: &'static str,
+}
+
+impl ExportOptions {
+    /// The file extension: the format's, or the one the template asks for.
+    pub fn extension(&self) -> &str {
+        match (&self.template, self.format) {
+            (Some(t), ExportFormat::Template) => t.extension(),
+            _ => self.format.extension(),
+        }
+    }
 }
 
 /// Incremental writer for one export.
@@ -191,6 +214,37 @@ pub fn writer<'a, W: Write + Send + 'a>(
         }
         #[cfg(feature = "parquet")]
         ExportFormat::Parquet => Box::new(ParquetWriter::new(w, opts.source)),
+        ExportFormat::Template => match &opts.template {
+            Some(t) => Box::new(TemplateWriter::new(
+                w,
+                t.clone(),
+                TemplateSource {
+                    kind: if opts.source_kind.is_empty() {
+                        "query"
+                    } else {
+                        opts.source_kind
+                    },
+                    name: opts.title.clone(),
+                    dialect: opts.source,
+                },
+            )),
+            None => Box::new(Refuse("choose a template to export with")),
+        },
+    }
+}
+
+/// A writer that refuses to start, for options that cannot produce output.
+struct Refuse(&'static str);
+
+impl RowWriter for Refuse {
+    fn begin(&mut self, _: &[ColumnMeta]) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::InvalidInput, self.0))
+    }
+    fn write_rows(&mut self, _: &[Vec<Cell>]) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::InvalidInput, self.0))
+    }
+    fn finish(&mut self) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::InvalidInput, self.0))
     }
 }
 

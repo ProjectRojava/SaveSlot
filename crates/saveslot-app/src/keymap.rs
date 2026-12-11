@@ -539,6 +539,11 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
 ];
 
 /// Actions that are deliberately reachable only from a menu, a button or a dialog.
+/// Actions that carry data (a template name), so they come only from menus that fill it in; they
+/// are neither bound nor listed in Find action, where they would have nothing to act on.
+#[cfg(test)]
+pub const DATA_ACTIONS: &[&str] = &["CopyAsTemplate"];
+
 pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     (
         "NewFolder",
@@ -607,6 +612,7 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("SelectStarQuery", "tree context menu"),
     ("ExportRelation", "tree context menu"),
     ("ExportSchemaTables", "tree context menu (schema)"),
+    ("EditTemplates", "grid context menu and Export dialog"),
     ("ShowSource", "tree context menu"),
     ("CopyDdl", "tree context menu"),
     ("ToggleFavorite", "tree context menu"),

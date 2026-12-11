@@ -626,3 +626,105 @@ fn a_table_exports_as_upsert_to_the_clipboard_with_its_key(cx: &mut TestAppConte
             .unwrap();
     }
 }
+
+#[gpui_kit::test]
+fn a_selection_copies_through_a_template_and_the_editor_previews_it(cx: &mut TestAppContext) {
+    for var in servers().into_iter().filter(|v| has_server(v)) {
+        let Some(c) = connect_workspace(cx, var) else {
+            continue;
+        };
+        run_sql(cx, var, "drop table if exists phase13d_copy");
+        run_sql(
+            cx,
+            var,
+            "create table phase13d_copy (id int primary key, ok bool, t text)",
+        );
+        run_sql(
+            cx,
+            var,
+            "insert into phase13d_copy values (1, true, 'it''s'), (2, null, null)",
+        );
+        let (data, table) = crate::data_ui_tests::open_table(cx, &c, "phase13d_copy");
+        wait_for(cx, "rows", |cx| {
+            table.read_with(cx, |t, _| t.delegate().raw_value(1, 0).is_some())
+        });
+        table.update(cx, |t, cx| {
+            t.delegate_mut().select_cell(0, 0, false);
+            t.delegate_mut().select_cell(1, 2, true);
+            cx.notify();
+        });
+        cx.update_window(c.window, |_, w, cx| {
+            data.update(cx, |d, cx| {
+                d.copy_with_template("Python list of dicts", w, cx)
+            })
+        })
+        .unwrap();
+        let clip = cx
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .unwrap_or_default();
+        assert_eq!(
+            clip,
+            "rows = [\n    {\"id\": 1, \"ok\": True, \"t\": \"it's\"},\n    \
+             {\"id\": 2, \"ok\": None, \"t\": None},\n]\n",
+            "{var}"
+        );
+
+        // The editor previews the table's rows; an error names its line; saving lists the file.
+        cx.update_window(c.window, |_, w, cx| {
+            c.ws.update(cx, |ws, cx| ws.open_templates(w, cx))
+        })
+        .unwrap();
+        let tab = c.ws.read_with(cx, |ws, _| {
+            ws.tabs.iter().find_map(|t| match &t.view {
+                crate::workspace::TabView::Template(v) => Some(v.clone()),
+                _ => None,
+            })
+        });
+        let tab = tab.expect("the template tab opened");
+        cx.update_window(c.window, |_, w, cx| {
+            tab.update(cx, |t, cx| {
+                t.set_name_for_test("phase13d mine", w, cx);
+                t.set_source_for_test(
+                    "{% macro row(row) %}{{ row[0] }}|{{ row[2] | quote_literal }}\n{% endmacro %}",
+                    w,
+                    cx,
+                );
+            })
+        })
+        .unwrap();
+        assert_eq!(
+            tab.read_with(cx, |t, cx| t.preview_for_test(cx)),
+            "1|'it''s'\n2|NULL\n",
+            "{var}"
+        );
+        cx.update_window(c.window, |_, w, cx| {
+            tab.update(cx, |t, cx| {
+                t.set_source_for_test(
+                    "{% macro row(row) %}\n{{ row.nope.deeper }}\n{% endmacro %}",
+                    w,
+                    cx,
+                );
+            })
+        })
+        .unwrap();
+        let line = tab.read_with(cx, |t, _| t.error_for_test().and_then(|e| e.line));
+        assert_eq!(line, Some(2), "{var}");
+        cx.update_window(c.window, |_, w, cx| {
+            tab.update(cx, |t, cx| {
+                t.set_source_for_test("{% macro row(row) %}x\n{% endmacro %}", w, cx);
+                t.save(w, cx);
+            })
+        })
+        .unwrap();
+        let listed = cx.update(|cx| crate::extractors::Extractors::find(cx, "phase13d mine"));
+        assert!(listed.is_some(), "{var}");
+        cx.update(|cx| {
+            cx.global::<crate::state::AppState>()
+                .store
+                .delete_extractor("phase13d mine")
+                .unwrap()
+        });
+        run_sql(cx, var, "drop table phase13d_copy");
+    }
+}
