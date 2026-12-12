@@ -2,6 +2,14 @@
 
 use gpui_kit::actions;
 
+/// Copy the selection with the user extractor `name` (Phase 13d). Carries data, so it is declared
+/// by hand rather than with `actions!`.
+#[derive(Clone, PartialEq, Debug, gpui_kit::Action)]
+#[action(namespace = saveslot, no_json)]
+pub struct CopyAsTemplate {
+    pub name: String,
+}
+
 actions!(
     saveslot,
     [
@@ -83,6 +91,10 @@ actions!(
         CopyAsSqlInsert,
         CopyAsSqlUpdate,
         CopyAsSqlWhere,
+        CopyAsJsonLines,
+        CopyAsXml,
+        CopyAsHtml,
+        CopyAsSqlUpsert,
         ChooseColumns,
         FormatColumn,
         FreezeColumns,
@@ -122,6 +134,18 @@ actions!(
         CopyQualifiedName,
         SelectStarQuery,
         ExportRelation,
+        ExportSchemaTables,
+        ImportIntoTable,
+        ImportIntoNewTable,
+        CopyRelationTo,
+        CopySchemaTablesTo,
+        DumpDatabase,
+        DumpSchema,
+        RestoreDatabase,
+        RunSqlScript,
+        SearchData,
+        GenerateTestData,
+        EditTemplates,
         ShowSource,
         CopyDdl,
         ToggleFavorite,

@@ -15,7 +15,7 @@ bodies of views and routines is needed too, and every command should be reachabl
   the S12 choice (blobs per schema) keeps one copy of the text in memory, so a second index would only
   duplicate it. Objects without stored source are counted and reported, never silently skipped.
 - **Actions and settings use the same fuzzy matcher** over the keymap table (`keymap::action_entries`) and
-  `SETTING_ENTRIES`. Choosing an action dispatches it by name, so the palette cannot offer anything that
+  the settings dialog's row table (`settings_view::SETTINGS`, stored settings only). Choosing an action dispatches it by name, so the palette cannot offer anything that
   has no shortcut-list entry. Developer demos and the palette's own keys are not offered.
 - **Back / forward is a history of tab ids** (`saveslot_core::History`, bounded to 100): closed tabs are
   skipped and removed, visiting after going back truncates the forward part. Every tab activation goes

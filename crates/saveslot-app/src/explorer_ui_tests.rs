@@ -583,3 +583,81 @@ fn the_search_shortcuts_open_the_palette_from_the_keyboard(cx: &mut TestAppConte
         .unwrap();
     }
 }
+
+#[gpui_kit::test]
+fn a_type_of_a_schema_read_without_sources_still_shows_its_source(cx: &mut TestAppContext) {
+    let Some(c) = connect_with_tables(cx) else {
+        return;
+    };
+    let session = c.conns.read_with(cx, |p, _| p.session.clone());
+    let run = |cx: &mut TestAppContext, sqls: &'static [&'static str], what: &str| {
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (flag, s) = (done.clone(), session.clone());
+        cx.background_executor
+            .spawn(async move {
+                for sql in sqls {
+                    s.execute(sql, saveslot_core::ExecOptions::default())
+                        .await
+                        .unwrap();
+                }
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+            .detach();
+        wait_for(cx, what, |_| done.load(std::sync::atomic::Ordering::SeqCst));
+    };
+    run(
+        cx,
+        &[
+            "drop type if exists public.test_objsrc_ui_mood",
+            "create type public.test_objsrc_ui_mood as enum ('sad', 'happy')",
+        ],
+        "type created",
+    );
+    // Read `public` at Structure, as a large schema is by default: the model has no type sources.
+    let db = c.conns.read_with(cx, |p, _| p.primary_database());
+    c.conns.update(cx, |p, cx| {
+        p.set_schema_level(&db, "public", Some(Level::Structure), cx)
+    });
+    let find = |cx: &mut TestAppContext| {
+        c.conns.read_with(cx, |p, _| {
+            let s = p.models.get(&db)?.model.as_ref()?.schema("public")?;
+            (s.level == Level::Structure).then_some(())?;
+            s.objects
+                .iter()
+                .find(|o| o.meta.name == "test_objsrc_ui_mood")
+                .map(|o| (o.meta.id.clone(), o.source().is_none()))
+        })
+    };
+    wait_for(cx, "type in a Structure model", |cx| find(cx).is_some());
+    let (id, no_source) = find(cx).unwrap();
+    assert!(no_source, "the model read at Structure has no type source");
+
+    let object = ObjectRef {
+        database: db.clone(),
+        schema: "public".into(),
+        name: "test_objsrc_ui_mood".into(),
+        kind: ObjectKind::Type,
+        id,
+    };
+    let out = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let slot = out.clone();
+    cx.update(|cx| {
+        let fetch = crate::source_tab::fetch_source(&c.conns, &object, cx);
+        cx.spawn(async move |_| *slot.borrow_mut() = Some(fetch.await))
+            .detach();
+    });
+    wait_for(cx, "source fetched", |_| out.borrow().is_some());
+    let text = out.borrow_mut().take().unwrap().expect("the source loads");
+    assert!(
+        text.contains("CREATE TYPE") && text.contains("AS ENUM ('sad', 'happy')"),
+        "{text}"
+    );
+
+    c.conns
+        .update(cx, |p, cx| p.set_schema_level(&db, "public", None, cx));
+    run(
+        cx,
+        &["drop type if exists public.test_objsrc_ui_mood"],
+        "type dropped",
+    );
+}

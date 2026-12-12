@@ -24,6 +24,7 @@ const CLASS_TRIGGER: u32 = 2620;
 const CLASS_RULE: u32 = 2618;
 const CLASS_POLICY: u32 = 3256;
 const CLASS_TYPE: u32 = 1247;
+const CLASS_PROC: u32 = 1255;
 
 /// Separates the elements of an aggregated list inside one text cell (never part of a name).
 const LIST_SEPARATOR: char = '\u{1f}';
@@ -305,6 +306,53 @@ impl SessionHandle {
             saveslot_core::StatementOutcome::Error(e) => Err(e.into()),
             _ => Ok(()),
         }
+    }
+
+    /// The source text of one object of `schema`, read now. For an object whose schema was read
+    /// below [`Level::Sources`] (large schemas are, by default), so the cached model has no text.
+    /// Runs the one source query of the object's family for the schema and keeps its row: the
+    /// same text a `Sources` read would store. `None` when the object has no source (collations,
+    /// operators, extensions, aggregates) or no longer exists.
+    pub async fn object_source(
+        &self,
+        schema: &str,
+        id: &ObjectId,
+    ) -> Result<Option<String>, CoreError> {
+        if self.is_sqlite() {
+            let (schema, id) = (schema.to_owned(), id.clone());
+            return self
+                .on_sqlite(move |e| {
+                    Ok(e.introspect_schema(&schema, Level::Sources, 0)?
+                        .objects
+                        .iter()
+                        .find(|o| o.meta.id == id)
+                        .and_then(|o| o.source().map(str::to_owned)))
+                })
+                .await;
+        }
+        let &ObjectId::Oid { class, oid } = id else {
+            return Ok(None);
+        };
+        let ns = self.namespace_oid(schema).await?;
+        let oid = oid.to_string();
+        if class == CLASS_PROC {
+            let rs = self
+                .run_query_id(QueryId::ModelRoutines, &[&ns, "true"])
+                .await?;
+            return Ok(rs
+                .rows
+                .iter()
+                .find(|r| text(r, 0) == Some(oid.as_str()))
+                .and_then(|r| string(r, 4)));
+        }
+        let rs = self.run_query_id(QueryId::ModelSources, &[&ns]).await?;
+        Ok(rs
+            .rows
+            .iter()
+            .find(|r| {
+                text(r, 1) == Some(oid.as_str()) && text(r, 0).map(source_class) == Some(class)
+            })
+            .and_then(|r| string(r, 2)))
     }
 
     async fn namespace_oid(&self, schema: &str) -> Result<String, CoreError> {
@@ -659,7 +707,7 @@ impl Builder {
             language: string(r, 3),
             source: string(r, 4),
         };
-        if let Some(o) = self.get((1255, oid)) {
+        if let Some(o) = self.get((CLASS_PROC, oid)) {
             o.body = Body::Routine(body);
         }
     }
@@ -669,14 +717,7 @@ impl Builder {
         let (Some(kind), Some(oid), Some(def)) = (text(r, 0), number(r, 1), string(r, 2)) else {
             return;
         };
-        let class = match kind {
-            "view" => CLASS_RELATION,
-            "trigger" => CLASS_TRIGGER,
-            "rule" => CLASS_RULE,
-            "policy" => CLASS_POLICY,
-            _ => CLASS_TYPE,
-        };
-        match self.get((class, oid)).map(|o| &mut o.body) {
+        match self.get((source_class(kind), oid)).map(|o| &mut o.body) {
             Some(Body::View(v)) => v.definition = Some(def),
             Some(Body::Trigger(t)) => t.definition = Some(def),
             Some(Body::Generic(g)) => g.source = Some(def),
@@ -753,6 +794,17 @@ impl Builder {
                 seen.insert(d.clone()).then_some(d)
             })
             .collect()
+    }
+}
+
+/// The catalog of a `model_sources` row, from its kind column.
+fn source_class(kind: &str) -> u32 {
+    match kind {
+        "view" => CLASS_RELATION,
+        "trigger" => CLASS_TRIGGER,
+        "rule" => CLASS_RULE,
+        "policy" => CLASS_POLICY,
+        _ => CLASS_TYPE,
     }
 }
 

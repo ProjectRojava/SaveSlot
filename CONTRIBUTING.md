@@ -73,7 +73,7 @@ A decision that is not obvious from the code (protocols, SQL strategy, safety tr
 3. Tag `vX.Y.Z[-pre]` and push the tag. The `Release` workflow builds every platform and creates a **draft** GitHub release with `SHA256SUMS`; read it, then publish. To rehearse, run the workflow manually (dry run builds artifacts only).
 4. `scripts/package.sh` builds the archive for the current platform by hand.
 
-Labels are listed in `.github/labels.yml` (`scripts/create-labels.sh` applies them). During the beta freeze only bug fixes, docs and release tooling are accepted; features go to `post-0.1`.
+Labels are listed in `.github/labels.yml` (`scripts/create-labels.sh` applies them). SaveSlot is in beta for the whole 0.x series (ADR-046), so new features are as welcome as fixes, docs and tooling.
 
 ## Rules
 

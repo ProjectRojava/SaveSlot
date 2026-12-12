@@ -21,7 +21,7 @@ use saveslot_model::{Boosts, ObjectId, SearchIndex, fuzzy_match};
 use crate::actions::*;
 use crate::keymap::{ActionEntry, CTX_PALETTE, action_entries};
 use crate::profile_connections::ProfileConnections;
-use crate::settings_view::SETTING_ENTRIES;
+use crate::settings_view::{SETTINGS, Setting};
 use crate::sidebar::ObjectRef;
 use crate::state::AppState;
 
@@ -84,11 +84,7 @@ pub enum PaletteEvent {
 impl EventEmitter<PaletteEvent> for SearchPalette {}
 
 /// A setting entry with its match score and highlighted ranges.
-type ScoredSetting = (
-    i32,
-    &'static (&'static str, &'static str, &'static str),
-    Vec<Range<usize>>,
-);
+type ScoredSetting = (i32, &'static Setting, Vec<Range<usize>>);
 
 #[derive(Debug, Clone)]
 struct ResultRow {
@@ -237,20 +233,22 @@ impl SearchPalette {
     }
 
     fn setting_rows(&self, q: &str, limit: usize) -> Vec<ResultRow> {
-        let mut scored: Vec<ScoredSetting> = SETTING_ENTRIES
+        // Only stored settings: the action rows (open a folder, clear history) are not settings.
+        let mut scored: Vec<ScoredSetting> = SETTINGS
             .iter()
-            .filter_map(|e| fuzzy_match(e.1, q).map(|(s, h)| (s, e, h)))
+            .filter(|e| e.key.is_some())
+            .filter_map(|e| fuzzy_match(e.label, q).map(|(s, h)| (s, e, h)))
             .collect();
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.1.cmp(b.1.1)));
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.label.cmp(b.1.label)));
         scored
             .into_iter()
             .take(limit)
             .map(|(_, e, h)| ResultRow {
-                title: e.1.to_owned(),
-                detail: format!("Settings · {}", e.2),
+                title: e.label.to_owned(),
+                detail: format!("Settings · {}", e.page.label()),
                 tag: "Setting",
                 highlight: h,
-                target: Target::Setting(e.1),
+                target: Target::Setting(e.label),
             })
             .collect()
     }

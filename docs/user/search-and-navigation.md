@@ -14,6 +14,8 @@ One search window finds objects, actions, settings and text inside sources. Open
 
 In the window, Up and Down move through the results, Enter opens the selected one, Tab and Shift+Tab switch between the tabs *All*, *Objects*, *Actions*, *Settings* and *Sources*, and Esc closes it.
 
+This window searches names and source text. To find a value inside the rows of your tables, see [Search data](data-search.md).
+
 ## Objects
 
 Type part of a name. The best match is the one that is exactly your text, then names that start with it, then names where a word starts with it, then names that contain it, then names that contain your letters in order (`ordit` finds `order_items`). Favorites and objects you opened recently come first among equally good matches. Matching letters are highlighted.

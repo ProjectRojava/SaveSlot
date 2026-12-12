@@ -1,0 +1,11 @@
+# Throwaway check for ADR-050: MiniJinja streaming header/row/footer blocks, fuel, sandbox. Run: cargo run --release
+[package]
+name = "saveslot-spike-template"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+minijinja = { version = "=3.1.0", default-features = false, features = ["builtins", "macros", "multi_template", "fuel", "serde", "std_collections", "speedups", "json"] }

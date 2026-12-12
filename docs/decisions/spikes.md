@@ -139,3 +139,63 @@ and `spikes/chart` (`tests/s16.rs`, canvas painting).
 - **Tiles:** not spiked (off by default; an HTTP fetch and image cache are 12m work).
 
 Decisions: [ADR-036](ADR-036-charts-and-maps.md).
+
+## S17 COPY on CockroachDB (Phase 13a, go for PostgreSQL; batched INSERT on CockroachDB)
+
+Harness: `spikes/copy` (release build; `tokio-postgres` 0.7.19 plus a minimal simple-query-protocol client in `src/raw.rs`), local
+Docker servers on one machine (Ryzen 9 7950X, WSL2): PostgreSQL 18.7, CockroachDB v26.4.2 and v26.3.7 single node, insecure.
+Table: `id INT8 PRIMARY KEY, name TEXT, amount NUMERIC(12,2), at TIMESTAMPTZ, tags TEXT[], doc JSONB`, 500k rows,
+5,000 rows per CopyData message, best of two runs. INSERT binds every value as `$n::text::<type>`, as SaveSlot does.
+
+| Path | PostgreSQL 18.7 | CockroachDB 26.4.2 | CockroachDB 26.3.7 |
+|---|---|---|---|
+| `COPY` text, `tokio-postgres` `copy_in` | 635k rows/s | **refused** | **refused** |
+| `COPY` csv, `tokio-postgres` `copy_in` | 626k rows/s | **refused** | **refused** |
+| `COPY` text, simple protocol | (not run) | 210k rows/s | 201k rows/s |
+| `COPY` csv, simple protocol | (not run) | 201k rows/s | 188k rows/s |
+| `INSERT`, 100 rows per statement | 112k rows/s | 72k rows/s | 43k rows/s |
+| `INSERT`, 1,000 rows per statement | 271k rows/s | 160k rows/s | 117k rows/s |
+
+| Requirement | Result | Evidence and plan |
+|---|---|---|
+| COPY through `tokio-postgres` | **Works on PG, refused on CRDB** | `copy_in` prepares the statement (extended protocol). CockroachDB answers `XXUUU CopyFrom not supported in extended protocol mode` on both majors, and no session or cluster setting changes that. `tokio-postgres` 0.7.19 has no simple-protocol COPY. |
+| COPY through the simple protocol on CRDB | **Works** | 1.3–1.7× the 1,000-row INSERT. Getting it needs a second protocol client (TLS, SCRAM, proxies, SSH tunnel) or a `tokio-postgres` fork. Plan: CockroachDB loads with multi-row INSERT; revisit if `tokio-postgres` gains a simple-protocol `copy_in`. |
+| A bad row mid-COPY | **Stops with 22P02** | PG: nothing left. CRDB with `copy_from_atomic_enabled = on` (default): nothing left; `off`: the batches before the bad row stay committed (196,544 of 200,000). Plan: loaders keep the atomic default; row-level error policies (`SkipAndLog`, `WriteRejects`) validate before sending, not by parsing server errors. |
+| COPY in an explicit transaction | **Works on both** | `BEGIN; COPY …; ROLLBACK` leaves nothing; two COPYs in one transaction commit together. Plan: "single transaction" and "commit every N rows" are both possible on every path. |
+| Cancel mid-COPY | **Works on both** | Cancel request → `57014` within ~0.4–0.6 s of sending (PG 0.6 s, CRDB 0.4 s); the connection is reusable and nothing is left. Plan: `cancel_until_idle` applies unchanged. |
+| Large atomic COPY on CRDB | **Works** | 1M rows in 5.0 s, 3M rows (~0.4 GB of CSV) in 14.6 s (26.4) and 16.4 s (26.3) as one atomic COPY; non-atomic 3M took 13.9 s. No transaction size error at this size. |
+| Parameter limit for INSERT | **Constraint** | 65,535 bind parameters per statement: rows per statement = min(1,000, 65,535 / columns). |
+
+Decisions: [ADR-049](ADR-049-transfer-pipeline.md). Not measured: TLS, a multi-node cluster, wide rows, `IMPORT INTO`.
+
+## S18 Excel and Parquet (Phase 13a, go; Parquet behind a default-on feature)
+
+Harness: `spikes/formats` (release build, one mode per process; peak RSS is `VmHWM`), same machine as S17. 1M rows of
+`id, name, amount, at, flag, note` (a quoted, multi-line, non-ASCII name every 1,000 rows; NULLs every 7th row), plus a merged
+group header over the first two columns in Excel. Crates: `rust_xlsxwriter` 0.105.0, `calamine` 0.40.0 (`chrono` feature),
+`parquet` / `arrow-array` 60.2.0 (`arrow`, `zstd`, `snap`; no default features).
+
+| Operation | Time | Peak RSS | File |
+|---|---|---|---|
+| xlsx write, constant-memory worksheet | 3.2 s | 6 MB | 33.7 MB |
+| xlsx write, normal worksheet | 4.8 s | 1,138 MB | 35.3 MB |
+| xlsx read, `worksheet_range` (whole sheet) | 1.6 s | 469 MB | |
+| xlsx read, `worksheet_cells_reader` (streaming) | 1.3 s | 5 MB | |
+| Parquet write, 5k-row batches, dictionary + zstd | 0.13 s (10M: 1.2 s) | 26 MB (10M: 31 MB) | 6.4 MB (10M: 64 MB) |
+| Parquet read, 5k-row batches | 0.03 s (10M: 0.26 s) | 13 MB (10M: 16 MB) | |
+
+Release binary size added, stripped (baseline binary 0.33 MB): `rust_xlsxwriter` +1.6 MB, `calamine` +0.7 MB,
+`parquet` + `arrow` +8.8 MB, all three +10.9 MB.
+
+| Requirement | Result | Evidence and plan |
+|---|---|---|
+| Excel write, constant memory | **Works** | `add_worksheet_with_constant_memory` (feature `constant_memory`) writes rows in order with flat memory; the normal worksheet holds every cell (1.1 GB at 1M rows). Plan: always the constant-memory worksheet, rows written in order. Excel's limit is 1,048,576 rows per sheet: the export stops there with an error naming the limit (or continues on a new sheet, decided in 13c). |
+| Excel typed cells and dates | **Works** | Numbers, booleans, strings and dates (serial number with a date format) round-trip; calamine returns `Data::DateTime` for formatted serials and `as_datetime()` gives the wall-clock time. |
+| Excel read, streaming | **Works** | `worksheet_range` loads the whole sheet (469 MB at 1M rows); `worksheet_cells_reader` streams cells with flat memory. Plan: import reads through the cells reader; the preview takes the first rows only. |
+| Merged headers | **Works** | `merge_cells_by_sheet_name` reports merged regions; the merged value sits in the first cell, the others are `Empty`. Plan: the wizard's "header row" and "skip rows" options handle group headers; merged regions are shown in the preview. |
+| xls and ods | **Not measured** | No sample files on the machine; calamine reads both through the same `Reader` API. 13e tests them with small committed fixtures. |
+| Parquet write and read | **Works** | Dictionary encoding and zstd; typed columns (`Int64`, `Utf8`, `Decimal128(12,2)`, `Timestamp(µs, UTC)`, `Boolean`); one row group per 1M rows by default; batch reads with flat memory. |
+| Binary size | **Parquet is heavy** | +8.8 MB for Parquet against ~2.3 MB for both Excel crates. Plan: Parquet behind a `parquet` feature of the app, on by default; Excel always built in. |
+| Licences | **Allowed** | MIT / Apache-2.0, plus `zstd` / `zstd-sys` and `snap` (BSD-3-Clause, BSD-2-Clause) and `zlib-rs` (Zlib), all in `deny.toml`'s allow list. `zstd-sys` builds the C zstd library with `cc` on every platform; the compression wrappers of 13b need it anyway. |
+
+Decisions: [ADR-049](ADR-049-transfer-pipeline.md). Not measured: macOS/Windows binary sizes, xls/ods, very wide sheets.

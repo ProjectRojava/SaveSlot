@@ -34,7 +34,7 @@ Data moves in and out of SaveSlot in every common format, between any two suppor
 
 ### 13.1 Decisions and spikes
 
-- [ ] **ADR: template engine for extractors.** MiniJinja in sandboxed mode (no file/network access, fuel/instruction limit, output size limit). Define the template context (stable API from v0.10): `columns[] {name, type, category, nullable}`, `rows` (streamed iterator), `row.values[]`, helpers `quote_ident`, `quote_literal(dialect)`, `json`, `csv_escape`, `xml_escape`, `md_escape`, `format_number`, `format_date`, plus `header`/`row`/`footer` blocks so templates stream instead of buffering.
+- [ ] **ADR: template engine for extractors.** MiniJinja in sandboxed mode (no file/network access, fuel/instruction limit, output size limit). Define the template context (stable API from v0.10): `columns[] {name, type, category, nullable}`, `rows` (streamed iterator), `row.values[]`, helpers `quote_ident`, `quote_literal(dialect)`, `json`, `csv_escape`, `xml_escape`, `md_escape`, `format_number`, `format_date`, plus `header`/`row`/`footer` so templates stream instead of buffering (macros, not blocks: ADR-050).
 - [ ] **Spike S17: COPY on CockroachDB.** `tokio-postgres` `copy_in` with text and CSV formats against both CRDB majors; measure throughput vs batched `INSERT`. Record limits (CRDB COPY transaction size, atomic vs non-atomic COPY setting).
 - [ ] **Spike S18: Excel and Parquet.** `calamine` read (xlsx/xls/ods, dates, merged headers), `rust_xlsxwriter` streaming write (constant-memory mode), `parquet`/`arrow` write and read with dictionary encoding. Measure binary size; put Parquet behind a default-on feature.
 
@@ -59,7 +59,7 @@ Data moves in and out of SaveSlot in every common format, between any two suppor
 - [ ] Step 3, mapping: source column → target column (auto-match by normalized name), type inference over the first N rows (configurable) with per-column override, transforms (trim, empty → NULL, date format pattern, boolean words).
 - [ ] Step 4, options: error policy, batch size, commit every N rows or single transaction, truncate target first (confirmation, guard rails apply), disable triggers (PG, requires privileges; warning).
 - [ ] Preview of the first 100 mapped rows with validation errors highlighted.
-- [ ] Load paths: PG/CRDB `COPY FROM STDIN (FORMAT csv)` with SaveSlot-produced CSV; SQLite prepared `INSERT` in transactions; generic multi-row `INSERT` fallback.
+- [ ] ~~Load paths: PG/CRDB `COPY FROM STDIN (FORMAT csv)` with SaveSlot-produced CSV~~ Amended in 13a (S17, ADR-049): PostgreSQL loads with `COPY FROM STDIN (FORMAT csv)`; CockroachDB refuses COPY through the extended protocol and loads with multi-row `INSERT`; SQLite prepared `INSERT` in transactions.
 - [ ] Runs as a background task; result summary (rows loaded, rejected, duration, throughput).
 
 ### 13.5 Cross-source copy (IO-6, SC-12)
@@ -109,6 +109,25 @@ Data moves in and out of SaveSlot in every common format, between any two suppor
 - Integration: per-engine load paths, COPY on CRDB versions, cross-engine copy matrix (3×3 with SQLite/PG/CRDB), dump/restore with installed PG client tools in CI.
 - Property: CSV write→read identity for arbitrary strings including control characters.
 - Fuzz: CSV and JSON readers.
+
+## Subphases
+
+This phase is too large for one change. It is implemented as the subphases below; each has its own checklist, tests and acceptance. The criteria above are met when all of them are done.
+
+| Subphase | Scope | Depends on | Size |
+|---|---|---|---|
+| [13a](phase-13a-spikes-and-adrs.md) | Spikes S17 (COPY on CockroachDB), S18 (Excel, Parquet); ADRs for the transfer crate and the template engine | Phase 12 | M |
+| [13b](phase-13b-pipeline-core.md) | `saveslot-transfer`: pipeline, error policy, compression, type mapping; today's export moved onto it | 13a | L |
+| [13c](phase-13c-export-formats.md) | Export formats and dialog (IO-1, IO-3) | 13b | L |
+| [13d](phase-13d-template-extractors.md) | Template extractors (IO-2) | 13a, 13c | M |
+| [13e](phase-13e-import.md) | Import wizard and fast load paths (IO-4, IO-5) | 13b | L |
+| [13f](phase-13f-cross-source-copy.md) | Cross-source copy, copy structure (IO-6, SC-12) | 13b, 13e | M |
+| [13g](phase-13g-dump-restore.md) | Dump and restore through native tools (IO-7) | Phase 9 | L |
+| [13h](phase-13h-run-sql-file.md) | Run SQL file (RUN-7) | Phase 9 | M |
+| [13i](phase-13i-data-search.md) | Full-text data search (NAV-4) | Phase 12 | M |
+| [13j](phase-13j-test-data.md) | Test data generator (GR-16) | 13e | M |
+
+Suggested order: 13a → 13b, then 13c → 13d and 13e → 13f → 13j; 13g, 13h and 13i are independent and fit anywhere. The criteria that need large fixtures (10M rows, 2 GB files, 500 tables) are measured by benchmark or by hand and reported with the machine, not run in CI.
 
 ## Risks
 

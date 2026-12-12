@@ -48,7 +48,7 @@ jobs:
         env:
           SAVESLOT_TEST_PG_URL: postgresql://saveslot:saveslot@localhost:54320/saveslot
           SAVESLOT_TEST_CRDB_URL: postgresql://root@localhost:26258/defaultdb?sslmode=disable
-        run: cargo test --locked -p saveslot-pg --test export_perf -- --ignored --nocapture
+        run: cargo test --locked -p saveslot-transfer --test export_perf -- --ignored --nocapture
 
   fuzz:
     name: fuzz smoke (SQL lexer, parser, formatter)

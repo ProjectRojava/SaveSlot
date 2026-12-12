@@ -1,0 +1,17 @@
+{#- A Python module with `rows`, a list of dicts (one per row). -#}
+{%- set extension = "py" -%}
+{%- macro py(v) -%}
+{%- if v is none %}None
+{%- elif v is boolean %}{{ "True" if v else "False" }}
+{%- elif v is number %}{{ v }}
+{%- else %}{{ v | json }}
+{%- endif -%}
+{%- endmacro -%}
+{%- macro header() -%}
+rows = [
+{% endmacro -%}
+{%- macro row(row) %}    { {%- for c in columns %}{{ c.name | json }}: {{ py(row[loop.index0]) }}{% if not loop.last %}, {% endif %}{% endfor -%} },
+{% endmacro -%}
+{%- macro footer() -%}
+]
+{% endmacro -%}

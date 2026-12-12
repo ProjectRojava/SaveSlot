@@ -7,4 +7,4 @@
 - [ ] User-visible change: `docs/user/` and `CHANGELOG.md` updated
 - [ ] Non-obvious decision: ADR added under `docs/decisions/`
 
-Beta freeze: only bug fixes, docs and release tooling are accepted. New features go to the `post-0.1` label.
+SaveSlot is in beta for the whole 0.x series (ADR-046): new features, fixes, docs and tooling are all welcome.

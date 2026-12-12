@@ -18,6 +18,7 @@ saveslot-lang.workspace = true
 saveslot-model.workspace = true
 saveslot-pg.workspace = true
 saveslot-store.workspace = true
+saveslot-transfer.workspace = true
 fluent-bundle.workspace = true
 unic-langid.workspace = true
 gpui-kit = { version = "=0.12.0", features = ["tree-sitter-sql"] }
@@ -33,10 +34,15 @@ resvg = { version = "=0.49.0", default-features = false, features = ["text", "sy
 # Opt-in map tiles (ADR-048): a blocking HTTP client on a dedicated thread, so no async runtime.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 futures-channel = "0.3"
+# SaveSlot's own memory and CPU in the status bar (ADR-056): only the process reader, no thread
+# pool, disks or network. 0.32+ computes one process's CPU without refreshing every process (0.31,
+# which another dependency builds on some platforms, does not); pinned, its API changes often.
+sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
+# The selected-items list of a restore (pg_restore -L) is a private temporary file (Phase 13g).
+tempfile = "3"
 
 [dev-dependencies]
 gpui-kit = { version = "=0.12.0", features = ["test-support"] }
-tempfile = "3"
 
 [lints]
 workspace = true

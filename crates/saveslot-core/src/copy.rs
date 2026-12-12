@@ -101,36 +101,49 @@ fn json_string(s: &str) -> String {
 pub fn format_json(headers: &[String], classes: &[TypeClass], rows: &[Vec<CopyValue>]) -> String {
     let objs: Vec<String> = rows
         .iter()
-        .map(|r| {
-            let fields: Vec<String> = headers
-                .iter()
-                .enumerate()
-                .map(|(i, h)| {
-                    let v = match r.get(i).and_then(|v| v.as_deref()) {
-                        None => "null".to_owned(),
-                        Some(s) => match classes.get(i).copied().unwrap_or(TypeClass::Text) {
-                            TypeClass::Number if is_json_number(s) => s.to_owned(),
-                            TypeClass::Bool if matches!(s, "t" | "true") => "true".to_owned(),
-                            TypeClass::Bool if matches!(s, "f" | "false") => "false".to_owned(),
-                            TypeClass::Json
-                                if serde_json::from_str::<serde::de::IgnoredAny>(s).is_ok() =>
-                            {
-                                s.to_owned()
-                            }
-                            _ => json_string(s),
-                        },
-                    };
-                    format!("{}: {v}", json_string(h))
-                })
-                .collect();
-            format!("  {{{}}}", fields.join(", "))
-        })
+        .map(|r| format!("  {}", json_object(headers, classes, r)))
         .collect();
     if objs.is_empty() {
         "[]".to_owned()
     } else {
         format!("[\n{}\n]", objs.join(",\n"))
     }
+}
+
+/// One object per line (JSON lines), typed as in [`format_json`].
+pub fn format_json_lines(
+    headers: &[String],
+    classes: &[TypeClass],
+    rows: &[Vec<CopyValue>],
+) -> String {
+    rows.iter()
+        .map(|r| json_object(headers, classes, r))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `{"a": 1, "b": null}` on one line.
+fn json_object(headers: &[String], classes: &[TypeClass], r: &[CopyValue]) -> String {
+    let fields: Vec<String> = headers
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            let v = match r.get(i).and_then(|v| v.as_deref()) {
+                None => "null".to_owned(),
+                Some(s) => match classes.get(i).copied().unwrap_or(TypeClass::Text) {
+                    TypeClass::Number if is_json_number(s) => s.to_owned(),
+                    TypeClass::Bool if matches!(s, "t" | "true") => "true".to_owned(),
+                    TypeClass::Bool if matches!(s, "f" | "false") => "false".to_owned(),
+                    TypeClass::Json if serde_json::from_str::<serde::de::IgnoredAny>(s).is_ok() => {
+                        s.to_owned()
+                    }
+                    _ => json_string(s),
+                },
+            };
+            format!("{}: {v}", json_string(h))
+        })
+        .collect();
+    format!("{{{}}}", fields.join(", "))
 }
 
 fn is_json_number(s: &str) -> bool {

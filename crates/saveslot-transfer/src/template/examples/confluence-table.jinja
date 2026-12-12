@@ -1,0 +1,11 @@
+{#- A Confluence wiki markup table. -#}
+{%- set extension = "txt" -%}
+{%- macro cell(v) -%}
+{%- if v is none %} {% elif v is string %}{{ v | replace("|", "\\|") | replace("\n", " \\\\ ") }}{% else %}{{ v }}{% endif -%}
+{%- endmacro -%}
+{%- macro header() -%}
+||{% for c in columns %}{{ cell(c.name) }}||{% endfor %}
+{% endmacro -%}
+{%- macro row(row) -%}
+|{% for v in row %}{{ cell(v) }}|{% endfor %}
+{% endmacro -%}

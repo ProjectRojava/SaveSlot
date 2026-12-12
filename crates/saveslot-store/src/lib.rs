@@ -56,6 +56,8 @@ pub enum StoreError {
     Serialize(String),
     #[error("local database: {0}")]
     Db(#[from] rusqlite::Error),
+    #[error("{0}")]
+    Invalid(String),
 }
 
 /// Window geometry remembered between launches.
@@ -204,6 +206,68 @@ impl Store {
             .collect()
     }
 
+    /// Where user extractor templates (`*.jinja`, Phase 13d) live.
+    pub fn extractors_dir(&self) -> PathBuf {
+        self.config_dir.join("extractors")
+    }
+
+    /// The `*.jinja` files in [`Store::extractors_dir`] as `(name, contents or why not)`, sorted by
+    /// name; the name is the file stem. A missing folder is none; files over 256 KiB are refused.
+    pub fn read_extractor_files(&self) -> Vec<(String, std::io::Result<String>)> {
+        const MAX_EXTRACTOR_FILE: u64 = 256 * 1024;
+        let Ok(entries) = std::fs::read_dir(self.extractors_dir()) else {
+            return Vec::new();
+        };
+        let mut out: Vec<(String, std::io::Result<String>)> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "jinja"))
+            .filter_map(|p| {
+                let name = p.file_stem()?.to_str()?.to_owned();
+                let read = std::fs::metadata(&p).and_then(|m| {
+                    if m.len() > MAX_EXTRACTOR_FILE {
+                        Err(std::io::Error::other("larger than 256 KiB"))
+                    } else {
+                        std::fs::read_to_string(&p)
+                    }
+                });
+                Some((name, read))
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// The file of extractor `name`, if the name can be a file name on every platform.
+    fn extractor_path(&self, name: &str) -> Result<PathBuf, StoreError> {
+        let ok = !name.trim().is_empty()
+            && name.trim() == name
+            && name.len() <= 100
+            && name
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '(' | ')' | '.'))
+            && !name.starts_with('.');
+        if !ok {
+            return Err(StoreError::Invalid(format!(
+                "{name:?} cannot be a template name: use letters, digits, spaces, - _ ( ) and ."
+            )));
+        }
+        Ok(self.extractors_dir().join(format!("{name}.jinja")))
+    }
+
+    /// Write extractor `name` (atomically, creating the folder).
+    pub fn save_extractor(&self, name: &str, source: &str) -> Result<(), StoreError> {
+        atomic_write(&self.extractor_path(name)?, source.as_bytes(), false)?;
+        Ok(())
+    }
+
+    /// Remove extractor `name`; a missing file is not an error.
+    pub fn delete_extractor(&self, name: &str) -> Result<(), StoreError> {
+        match fs::remove_file(self.extractor_path(name)?) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
     fn state_path(&self) -> PathBuf {
         self.config_dir.join("state.json")
     }
@@ -284,6 +348,31 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn extractors_are_saved_listed_and_deleted_by_name() {
+        let (_d, s) = store();
+        assert!(
+            s.read_extractor_files().is_empty(),
+            "no folder, no extractors"
+        );
+        s.save_extractor("Python dicts", "{% macro row(row) %}{% endmacro %}")
+            .unwrap();
+        s.save_extractor("a-first", "x").unwrap();
+        std::fs::write(s.extractors_dir().join("notes.txt"), "x").unwrap();
+        let names: Vec<_> = s
+            .read_extractor_files()
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        assert_eq!(names, ["Python dicts", "a-first"]);
+        for bad in ["", " x", "../x", "a/b", ".hidden", "a\\b"] {
+            assert!(s.save_extractor(bad, "x").is_err(), "{bad:?}");
+        }
+        s.delete_extractor("a-first").unwrap();
+        s.delete_extractor("a-first").unwrap();
+        assert_eq!(s.read_extractor_files().len(), 1);
+    }
 
     fn store() -> (tempfile::TempDir, Store) {
         let d = tempfile::tempdir().unwrap();

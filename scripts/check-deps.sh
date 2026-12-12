@@ -7,8 +7,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 fail=0
 
-for toml in crates/saveslot-core/Cargo.toml crates/saveslot-pg/Cargo.toml crates/saveslot-sqlite/Cargo.toml crates/saveslot-model/Cargo.toml crates/saveslot-store/Cargo.toml crates/saveslot-net/Cargo.toml crates/saveslot-conformance/Cargo.toml crates/saveslot-sql/Cargo.toml crates/saveslot-lang/Cargo.toml; do
-  [ -f "$toml" ] || continue # saveslot-sql / saveslot-lang arrive in Phase 11b / 11e
+for toml in crates/saveslot-core/Cargo.toml crates/saveslot-pg/Cargo.toml crates/saveslot-sqlite/Cargo.toml crates/saveslot-model/Cargo.toml crates/saveslot-store/Cargo.toml crates/saveslot-net/Cargo.toml crates/saveslot-conformance/Cargo.toml crates/saveslot-sql/Cargo.toml crates/saveslot-lang/Cargo.toml crates/saveslot-transfer/Cargo.toml; do
+  [ -f "$toml" ] || continue
   if grep -Eiq '^\s*(gpui|gpui-kit|gpui-component|gpui-pre|gpui_)' "$toml"; then
     echo "ERROR: $toml depends on GPUI (only saveslot-app may)"; fail=1
   fi
@@ -21,6 +21,12 @@ if grep -Eq '^\s*tokio(-postgres)?\s*(=|\.)' crates/saveslot-app/Cargo.toml; the
   echo "ERROR: saveslot-app must not depend on tokio runtime crates directly"; fail=1
 fi
 
+# saveslot-transfer awaits SessionHandle futures and runs file I/O on its own threads (ADR-049): it
+# must not depend on tokio or tokio-postgres directly, so it can never start or need a runtime.
+if [ -f crates/saveslot-transfer/Cargo.toml ] && grep -Eq '^\s*tokio(-postgres)?\s*(=|\.)' crates/saveslot-transfer/Cargo.toml; then
+  echo "ERROR: saveslot-transfer must not depend on tokio runtime crates directly (ADR-049)"; fail=1
+fi
+
 # Engine kinds are profile data in the connection form (and its error hints) and in tests; any
 # other UI code asks `Capabilities` (or the dialect), so a new engine needs no UI branches.
 allowed='crates/saveslot-app/src/((form_model|connection_form|connect)|[a-z_]*_tests)\.rs'
@@ -29,7 +35,7 @@ if grep -rEn 'EngineKind::|ServerFlavor::' crates/saveslot-app/src | grep -Ev "^
 fi
 
 # Dependency tree check (authoritative): no gpui crate reachable from the non-UI crates.
-for c in saveslot-core saveslot-model saveslot-pg saveslot-sqlite saveslot-store saveslot-sql saveslot-lang; do
+for c in saveslot-core saveslot-model saveslot-pg saveslot-sqlite saveslot-store saveslot-sql saveslot-lang saveslot-transfer; do
   [ -d "crates/$c" ] || continue
   if cargo tree -p "$c" --prefix none -e normal 2>/dev/null | grep -Eiq '^(gpui|gpui-)'; then
     echo "ERROR: $c transitively depends on GPUI"; fail=1

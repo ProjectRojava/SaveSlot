@@ -121,6 +121,13 @@ fn bulk_edits_cover_the_selection(cx: &mut TestAppContext) {
     assert_eq!(pending(cx, &t), 0);
     wait_for(cx, "reloaded", |cx| val(cx, &t, 4, 0).is_some());
     assert_eq!(text(cx, &t, 4, 1).as_deref(), Some("one"), "the clone");
+    // The toolbar confirms the apply while the saved animation plays, then lets it go.
+    assert!(d.read_with(cx, |d, _| d.saved_for_test()));
+    cx.executor().advance_clock(
+        crate::anim::Art::Saved.intro_duration() + std::time::Duration::from_secs(2),
+    );
+    cx.run_until_parked();
+    assert!(!d.read_with(cx, |d, _| d.saved_for_test()));
 }
 
 /// Acceptance (criterion 5): 1,000 pasted TSV rows become 1,000 pending inserts, applied in one

@@ -1,15 +1,12 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="packaging/icons/saveslot-pixel-logo-dark.svg">
-    <img src="packaging/icons/saveslot-pixel-logo.svg" alt="SaveSlot" width="270">
-  </picture>
+  <img src="packaging/icons/saveslot-anim-splash-auto.svg" alt="SaveSlot" width="280">
 </p>
 
 # SaveSlot
 
 A fast, native database client for **PostgreSQL**, **CockroachDB** and **SQLite**, built with Rust, [GPUI](https://www.gpui.rs) and GPUI Kit.
 
-> **Beta (v0.5.0).** Expect rough edges; please [report them](https://github.com/ProjectRojava/SaveSlot/issues/new?template=bug_report.yml). Builds are unsigned (see [Install](docs/user/install.md)).
+> **Beta (v0.6.0).** Expect rough edges; please [report them](https://github.com/ProjectRojava/SaveSlot/issues/new?template=bug_report.yml). Builds are unsigned (see [Install](docs/user/install.md)).
 
 ## What it does
 
@@ -46,7 +43,7 @@ Download from the [Releases](https://github.com/ProjectRojava/SaveSlot/releases)
 3. Press **Ctrl/Cmd+T** for a query tab, **Ctrl/Cmd+Enter** to run the statement under the cursor.
 4. Press **F1** to see every keyboard shortcut.
 
-More: [the window](docs/user/interface.md) · [connections](docs/user/connections.md) · [schema browser](docs/user/schema-browser.md) · [search & navigation](docs/user/search-and-navigation.md) · [data viewer](docs/user/data-viewer.md) · [SQL editor](docs/user/sql-editor.md) · [table structure](docs/user/table-structure.md) · [editing data](docs/user/editing-data.md) · [exporting](docs/user/exporting.md) · [settings & shortcuts](docs/user/settings.md) · [troubleshooting](docs/user/troubleshooting.md)
+More: [the window](docs/user/interface.md) · [connections](docs/user/connections.md) · [schema browser](docs/user/schema-browser.md) · [search & navigation](docs/user/search-and-navigation.md) · [data viewer](docs/user/data-viewer.md) · [SQL editor](docs/user/sql-editor.md) · [table structure](docs/user/table-structure.md) · [editing data](docs/user/editing-data.md) · [exporting](docs/user/exporting.md) · [importing](docs/user/importing.md) · [copying tables](docs/user/copying.md) · [dump & restore](docs/user/dump-restore.md) · [run a SQL file](docs/user/run-sql-file.md) · [search data](docs/user/data-search.md) · [test data](docs/user/test-data.md) · [extractors](docs/user/extractors.md) · [settings & shortcuts](docs/user/settings.md) · [troubleshooting](docs/user/troubleshooting.md)
 
 ## Known limitations (beta)
 
