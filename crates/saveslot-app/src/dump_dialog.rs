@@ -25,11 +25,15 @@ use gpui_kit::{
 };
 use saveslot_core::pg_tools::{
     ArchiveKind, Chosen, Content, DumpFormat, DumpOptions, RestoreOptions, TocItem, Tool, Version,
-    archive_kind, choose, dump_args, list_args, parse_toc, psql_args, restore_args, toc_list,
+    archive_kind, choose, dump_args, list_args, needs_script_filter, needs_script_restore,
+    parse_toc, toc_list,
 };
 use saveslot_core::tasks::{TaskKind, TaskState};
 use saveslot_core::{Capabilities, ConnectionProfile, EnvTag, Secret};
-use saveslot_pg::tools::{ToolCommand, ToolEvent, ToolKiller, find_tools, run_tool};
+use saveslot_pg::tools::{
+    ToolCommand, ToolEvent, ToolKiller, find_tools, plain_restore_command, restore_command,
+    run_tool,
+};
 use saveslot_pg::{BackupProgress, DriverRuntime, SessionHandle};
 use saveslot_transfer::Control;
 use saveslot_transfer::generate::{GenerateJob, generate, with_referenced_tables};
@@ -306,6 +310,7 @@ impl DumpDialog {
                             args: list_args(&path),
                             connection: None,
                             capture_stdout: true,
+                            script: None,
                         },
                     )
                     .await
@@ -374,6 +379,13 @@ impl DumpDialog {
         Ok(c.found.path.clone())
     }
 
+    /// Whether the server is too old for what the chosen `pg_restore` sends it, so its SQL goes
+    /// through `psql`.
+    fn restores_through_psql(&self) -> bool {
+        self.tool(Tool::PgRestore)
+            .is_some_and(|c| needs_script_restore(self.req.server, c.found.version))
+    }
+
     /// The job the dialog describes, or why it cannot run yet.
     pub fn job(&self, cx: &App) -> Result<ToolJob, String> {
         let path = self.file(cx);
@@ -433,6 +445,7 @@ impl DumpDialog {
                         args,
                         connection: Some((profile, password)),
                         capture_stdout: false,
+                        script: None,
                     },
                     list: None,
                 },
@@ -470,7 +483,8 @@ impl DumpDialog {
             );
         }
         let title = format!("{} into {db}", file_name(&path));
-        let (program, args, list) = match &self.contents {
+        let connection = (profile, password);
+        let (command, list) = match &self.contents {
             Contents::Loading => return Err("Still reading the file…".into()),
             Contents::None => {
                 // Without pg_restore the file is never read: say which is missing.
@@ -482,12 +496,15 @@ impl DumpDialog {
                 if self.clean {
                     return Err("\"Clean\" needs an archive; a SQL file runs as it is.".into());
                 }
-                let program = self.checked_tool(Tool::Psql)?;
-                (
-                    program,
-                    psql_args(&path, &db, self.single_transaction),
-                    None,
-                )
+                let command = plain_restore_command(
+                    self.checked_tool(Tool::Psql)?,
+                    &path,
+                    needs_script_filter(self.req.server),
+                    self.single_transaction,
+                    &db,
+                    connection,
+                );
+                (command, None)
             }
             Contents::Archive(items) => {
                 if self.selected.is_empty() {
@@ -509,8 +526,14 @@ impl DumpDialog {
                 o.extra = self.extra.read(cx).value().to_string();
                 // The list file's path is filled in when the run starts.
                 o.list_file = list.as_ref().map(|_| PathBuf::from(LIST_PLACEHOLDER));
-                let args = restore_args(&o, &db).map_err(|e| e.to_string())?;
-                (self.checked_tool(Tool::PgRestore)?, args, list)
+                let pg_restore = self.checked_tool(Tool::PgRestore)?;
+                let through_psql = self
+                    .restores_through_psql()
+                    .then(|| self.checked_tool(Tool::Psql))
+                    .transpose()?;
+                let command = restore_command(pg_restore, through_psql, &o, &db, connection)
+                    .map_err(|e| e.to_string())?;
+                (command, list)
             }
         };
         Ok(ToolJob {
@@ -518,15 +541,7 @@ impl DumpDialog {
             title,
             database: db,
             result: None,
-            run: RunJob::Tool {
-                command: ToolCommand {
-                    program,
-                    args,
-                    connection: Some((profile, password)),
-                    capture_stdout: false,
-                },
-                list,
-            },
+            run: RunJob::Tool { command, list },
         })
     }
 
@@ -644,9 +659,11 @@ impl Render for DumpDialog {
         );
         if tools {
             // Which tool runs, and its version check (criterion 4: warn before running).
+            let through_psql = restore && self.restores_through_psql();
             let needed: &[Tool] = match (&self.contents, restore) {
                 (_, false) => &[Tool::PgDump],
                 (Contents::Plain, true) => &[Tool::Psql],
+                _ if through_psql => &[Tool::PgRestore, Tool::Psql],
                 _ => &[Tool::PgRestore],
             };
             for t in needed {
@@ -678,6 +695,15 @@ impl Render for DumpDialog {
                         |d, v| d.old_tool_confirmed = v,
                     ));
                 }
+            }
+            if through_psql && !matches!(self.contents, Contents::Plain) {
+                body = body.child(
+                    Label::new(
+                        "This server is older than pg_restore, so psql runs the SQL it writes. \
+                         Parallel jobs are not available.",
+                    )
+                    .text_color(muted),
+                );
             }
             if restore {
                 body = body.child(row("Into database").child(field(&self.database, 240.)));
@@ -1375,12 +1401,7 @@ async fn run_command(
                 .map_err(|e| format!("the restore list could not be written: {e}"))?;
             std::io::Write::write_all(&mut f, text.as_bytes())
                 .map_err(|e| format!("the restore list could not be written: {e}"))?;
-            let p = f.path().to_string_lossy().into_owned();
-            for a in &mut command.args {
-                if a == LIST_PLACEHOLDER {
-                    *a = p.clone();
-                }
-            }
+            command.replace_arg(LIST_PLACEHOLDER, &f.path().to_string_lossy());
             Some(f)
         }
     };

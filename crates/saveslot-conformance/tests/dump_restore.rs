@@ -12,11 +12,13 @@ use std::sync::Arc;
 
 use saveslot_conformance::{Target, block_on, exec, ok, targets};
 use saveslot_core::pg_tools::{
-    DumpFormat, DumpOptions, RestoreOptions, Tool, choose, dump_args, list_args, parse_toc,
-    parse_version, restore_args, toc_list,
+    DumpFormat, DumpOptions, Found, RestoreOptions, Tool, Version, choose, dump_args, list_args,
+    needs_script_filter, needs_script_restore, parse_toc, parse_version, toc_list,
 };
 use saveslot_core::{EngineKind, Secret, StatementOutcome};
-use saveslot_pg::tools::{ToolCommand, ToolEvent, find_tools, run_tool};
+use saveslot_pg::tools::{
+    ToolCommand, ToolEvent, find_tools, plain_restore_command, restore_command, run_tool,
+};
 
 fn postgres() -> Option<Target> {
     targets()
@@ -24,19 +26,36 @@ fn postgres() -> Option<Target> {
         .find(|t| t.engine == EngineKind::Postgres)
 }
 
-fn tool(t: &Target, which: Tool) -> Option<std::path::PathBuf> {
+fn server_version(t: &Target) -> Option<Version> {
+    parse_version(&t.connect().info().server_version)
+}
+
+fn tool(t: &Target, which: Tool) -> Option<Found> {
     let configured = std::env::var_os("SAVESLOT_TEST_PG_BIN").map(Into::into);
     let found = block_on(find_tools(&t.rt, which, configured));
-    let server = {
-        let s = t.connect();
-        parse_version(&s.info().server_version)
-    };
-    let chosen = choose(which, &found, server)?;
+    let chosen = choose(which, &found, server_version(t))?;
     if let Some(w) = chosen.warning {
         eprintln!("skipped: {w}");
         return None;
     }
-    Some(chosen.found.path)
+    Some(chosen.found)
+}
+
+/// Read `/proc/<pid>/<name>`. Right after a spawn it can still be empty (the kernel fills it in a
+/// moment after the parent resumes), so wait for it.
+fn proc_file(pid: u32, name: &str) -> Vec<u8> {
+    for _ in 0..200 {
+        let bytes = std::fs::read(format!("/proc/{pid}/{name}")).unwrap_or_default();
+        if !bytes.is_empty() {
+            return bytes;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    Vec::new()
+}
+
+fn run(t: &Target, command: ToolCommand) -> saveslot_pg::tools::ToolExit {
+    block_on(async { run_tool(&t.rt, command).await.wait().await })
 }
 
 fn scalar(t: &Target, s: &saveslot_pg::SessionHandle, sql: &str) -> String {
@@ -51,11 +70,15 @@ fn scalar(t: &Target, s: &saveslot_pg::SessionHandle, sql: &str) -> String {
 #[test]
 fn a_dump_keeps_the_password_out_of_sight_and_restores_selected_items() {
     let Some(t) = postgres() else { return };
-    let (Some(pg_dump), Some(pg_restore)) = (tool(&t, Tool::PgDump), tool(&t, Tool::PgRestore))
-    else {
-        eprintln!("no pg_dump/pg_restore found: skipped");
+    let (Some(pg_dump), Some(pg_restore), Some(psql)) = (
+        tool(&t, Tool::PgDump),
+        tool(&t, Tool::PgRestore),
+        tool(&t, Tool::Psql),
+    ) else {
+        eprintln!("no pg_dump/pg_restore/psql found: skipped");
         return;
     };
+    let server = server_version(&t);
     let s = t.connect();
     // A role of its own, so its password cannot be mistaken for the user name in the arguments.
     let password = format!("pw-{}", std::process::id()) + "-phase13g-secret";
@@ -84,16 +107,17 @@ fn a_dump_keeps_the_password_out_of_sight_and_restores_selected_items() {
     let mut proc = block_on(run_tool(
         &t.rt,
         ToolCommand {
-            program: pg_dump,
+            program: pg_dump.path.clone(),
             args,
             connection: Some((dumper, Some(Secret::new(password.clone())))),
             capture_stdout: false,
+            script: None,
         },
     ));
     // Criterion 7: look at the running process.
     let pid = proc.pid().expect("pg_dump started");
-    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-    let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+    let cmdline = proc_file(pid, "cmdline");
+    let environ = proc_file(pid, "environ");
     assert!(
         !cmdline.is_empty(),
         "pg_dump was still running when it was looked at"
@@ -133,10 +157,11 @@ fn a_dump_keeps_the_password_out_of_sight_and_restores_selected_items() {
         run_tool(
             &t.rt,
             ToolCommand {
-                program: pg_restore.clone(),
+                program: pg_restore.path.clone(),
                 args: list_args(&out),
                 connection: None,
                 capture_stdout: true,
+                script: None,
             },
         )
         .await
@@ -159,20 +184,18 @@ fn a_dump_keeps_the_password_out_of_sight_and_restores_selected_items() {
     r.single_transaction = true;
     r.no_owner = true;
     r.list_file = Some(list);
-    let exit = block_on(async {
-        run_tool(
-            &t.rt,
-            ToolCommand {
-                program: pg_restore,
-                args: restore_args(&r, &t.profile.database).unwrap(),
-                connection: Some((t.profile.clone(), t.password.clone())),
-                capture_stdout: false,
-            },
-        )
-        .await
-        .wait()
-        .await
-    });
+    // A server older than pg_restore is restored through psql (PostgreSQL 15 and 16).
+    let through_psql = needs_script_restore(server, pg_restore.version).then(|| psql.path.clone());
+    let connection = (t.profile.clone(), t.password.clone());
+    let restore = restore_command(
+        pg_restore.path.clone(),
+        through_psql,
+        &r,
+        &t.profile.database,
+        connection.clone(),
+    )
+    .unwrap();
+    let exit = run(&t, restore);
     assert!(exit.success(), "pg_restore: {exit:?}");
     assert_eq!(scalar(&t, &s, "SELECT count(*) FROM phase13g_a"), "300000");
     assert_eq!(
@@ -184,6 +207,35 @@ fn a_dump_keeps_the_password_out_of_sight_and_restores_selected_items() {
         "0",
         "an item that was not selected is not restored"
     );
+    // A plain SQL dump restores into the same server.
+    let sql_file = dir.path().join("x.sql");
+    let mut plain = DumpOptions::new(sql_file.clone(), DumpFormat::Plain);
+    plain.tables = vec!["public.phase13g_a".into()];
+    plain.no_owner = true;
+    plain.no_privileges = true;
+    let exit = run(
+        &t,
+        ToolCommand {
+            program: pg_dump.path,
+            args: dump_args(&plain, &t.profile.database).unwrap(),
+            connection: Some(connection.clone()),
+            capture_stdout: false,
+            script: None,
+        },
+    );
+    assert!(exit.success(), "pg_dump: {exit:?}");
+    ok(&t, &exec(&s, "DROP TABLE phase13g_a"), "drop");
+    let restore = plain_restore_command(
+        psql.path,
+        &sql_file,
+        needs_script_filter(server),
+        true,
+        &t.profile.database,
+        connection,
+    );
+    let exit = run(&t, restore);
+    assert!(exit.success(), "psql: {exit:?}");
+    assert_eq!(scalar(&t, &s, "SELECT count(*) FROM phase13g_a"), "300000");
     for sql in [
         "DROP TABLE IF EXISTS phase13g_a, phase13g_b",
         "DROP ROLE IF EXISTS phase13g_dumper",

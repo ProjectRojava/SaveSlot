@@ -67,6 +67,20 @@ IO-6 copies tables and query results between any two connections, creating the t
 
       Any error rolls everything back. A restore needs a confirmation, and a read-only connection refuses it.
 
+## Amendment (2026-12-12): restoring into servers older than 17
+
+`pg_dump` and `pg_restore` 17 and newer put `SET transaction_timeout = 0;` at the start of everything they send. PostgreSQL 16 and older reject it, so with `--exit-on-error` or `--single-transaction` nothing restores. No option turns it off, and the newest tool is the one decision 9 picks.
+
+For a server older than 17:
+
+- **Archives:** `pg_restore -f -` writes the SQL (same options and `-L` list) and SaveSlot streams it into `psql -f -` with `ON_ERROR_STOP`. A `pg_restore` older than 17, and servers of 17 and newer, keep connecting directly.
+- **Plain SQL files:** SaveSlot reads the file and streams it into `psql` the same way. `\ir` in such a file resolves against SaveSlot's working directory; dumps do not use it.
+- **The filter** drops that exact line, and only in the preamble of the script (and of each `\connect`), never from data or function bodies.
+- **Atomicity:** with a single transaction SaveSlot writes `BEGIN`, and `COMMIT` only after the whole script arrived and `pg_restore` exited successfully. A failed source kills `psql` before its input closes, so a partial script is never committed.
+- **Cost:** no parallel jobs on these servers, and `psql` is required.
+
+Rejected: running without a transaction and ignoring the one error (a failed restore would leave partial data), and requiring the client tools of the server's own major (a user with only the current tools could not restore).
+
 ## Consequences
 
 - Copy results match an import's guarantees (one transaction, the same error policy and the same fastest load path), and the preview shows exactly what will run.

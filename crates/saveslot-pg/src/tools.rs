@@ -13,11 +13,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use saveslot_core::pg_tools::{
-    CLEARED_ENV, Found, Os, Tool, ToolConn, known_locations, parse_version, pgpass_line,
-    search_dirs,
+    CLEARED_ENV, Found, Os, RestoreOptions, ScriptFilter, Tool, ToolConn, known_locations,
+    parse_version, pgpass_line, psql_args, restore_args, restore_script_args, search_dirs,
 };
 use saveslot_core::{ConnectionProfile, CoreError, Secret};
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::runtime::DriverRuntime;
@@ -119,6 +120,110 @@ pub struct ToolCommand {
     pub connection: Option<(ConnectionProfile, Option<Secret>)>,
     /// Keep standard output for the caller instead of streaming it as lines.
     pub capture_stdout: bool,
+    /// SQL to send to the program's standard input (`psql -f -`); `None` gives it no input.
+    pub script: Option<Script>,
+}
+
+/// SQL streamed into `psql`, without the statements an older server rejects ([`ScriptFilter`]).
+#[derive(Debug, Clone)]
+pub struct Script {
+    pub source: ScriptSource,
+    /// Send `BEGIN` first and `COMMIT` only once the whole script arrived. A script cut short
+    /// (the source failed, the tool was stopped, SaveSlot quit) then never commits.
+    pub single_transaction: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum ScriptSource {
+    File(PathBuf),
+    /// A tool that writes the script on standard output (`pg_restore -f -`).
+    Tool {
+        program: PathBuf,
+        args: Vec<String>,
+    },
+}
+
+impl ToolCommand {
+    /// Replace an argument (a placeholder for a file written when the run starts), wherever it
+    /// is: the program's own arguments or those of the tool writing its script.
+    pub fn replace_arg(&mut self, from: &str, to: &str) {
+        let source = match &mut self.script {
+            Some(Script {
+                source: ScriptSource::Tool { args, .. },
+                ..
+            }) => Some(args),
+            _ => None,
+        };
+        for a in self.args.iter_mut().chain(source.into_iter().flatten()) {
+            if a == from {
+                to.clone_into(a);
+            }
+        }
+    }
+}
+
+type Connection = (ConnectionProfile, Option<Secret>);
+
+/// Restore an archive: `pg_restore` connects and does it, or, with `through_psql` (see
+/// [`saveslot_core::pg_tools::needs_script_restore`]), it writes SQL that `psql` runs.
+pub fn restore_command(
+    pg_restore: PathBuf,
+    through_psql: Option<PathBuf>,
+    options: &RestoreOptions,
+    database: &str,
+    connection: Connection,
+) -> Result<ToolCommand, CoreError> {
+    let Some(psql) = through_psql else {
+        return Ok(ToolCommand {
+            program: pg_restore,
+            args: restore_args(options, database)?,
+            connection: Some(connection),
+            capture_stdout: false,
+            script: None,
+        });
+    };
+    Ok(ToolCommand {
+        program: psql,
+        args: psql_args(Path::new("-"), database, false),
+        connection: Some(connection),
+        capture_stdout: false,
+        script: Some(Script {
+            source: ScriptSource::Tool {
+                program: pg_restore,
+                args: restore_script_args(options)?,
+            },
+            single_transaction: options.single_transaction,
+        }),
+    })
+}
+
+/// Run a plain SQL file with `psql`. With `filter` (see
+/// [`saveslot_core::pg_tools::needs_script_filter`]) SaveSlot reads the file and sends it, without
+/// what the server would reject.
+pub fn plain_restore_command(
+    psql: PathBuf,
+    input: &Path,
+    filter: bool,
+    single_transaction: bool,
+    database: &str,
+    connection: Connection,
+) -> ToolCommand {
+    let script = filter.then(|| Script {
+        source: ScriptSource::File(input.to_path_buf()),
+        single_transaction,
+    });
+    let args = if filter {
+        psql_args(Path::new("-"), database, false)
+    } else {
+        psql_args(input, database, single_transaction)
+    };
+    ToolCommand {
+        program: psql,
+        args,
+        connection: Some(connection),
+        capture_stdout: false,
+        script,
+    }
 }
 
 /// What a running tool reports.
@@ -232,9 +337,14 @@ async fn supervise(
         }
     };
     let mut command = tokio::process::Command::new(&cmd.program);
+    let stdin = if cmd.script.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
     command
         .args(&prepared.args)
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -267,13 +377,53 @@ async fn supervise(
             })
         }
     });
-    let status = tokio::select! {
-        s = child.wait() => s.ok(),
-        _ = kill => {
-            let _ = child.kill().await;
-            None
+    let feeding = cmd
+        .script
+        .clone()
+        .zip(child.stdin.take())
+        .map(|(script, stdin)| tokio::spawn(feed(script, stdin, events.clone())));
+    let mut kill = kill;
+    let mut stopped = false;
+    let mut failure = None;
+    let mut unsent = false;
+    if let Some(mut feeding) = feeding {
+        tokio::select! {
+            fed = &mut feeding => match fed {
+                Ok(Fed::Complete) => {}
+                // The program stopped reading: its exit code says why.
+                Ok(Fed::Closed) => unsent = true,
+                // Kill it before its input closes, so it never sees the end of a partial script.
+                Ok(Fed::Failed(message, stdin)) => {
+                    let _ = child.kill().await;
+                    drop(stdin);
+                    failure = Some(message);
+                }
+                Err(e) => {
+                    let _ = child.kill().await;
+                    failure = Some(format!("the script could not be sent: {e}"));
+                }
+            },
+            _ = &mut kill => {
+                let _ = child.kill().await;
+                feeding.abort();
+                stopped = true;
+            }
+        }
+    }
+    let status = if stopped || failure.is_some() {
+        None
+    } else {
+        tokio::select! {
+            s = child.wait() => s.ok(),
+            _ = &mut kill => {
+                let _ = child.kill().await;
+                None
+            }
         }
     };
+    if unsent && status.is_some_and(|s| s.success()) {
+        failure = Some("the program ended before the whole script was sent".into());
+    }
     if let Some(h) = stderr {
         let _ = h.await;
     }
@@ -287,9 +437,100 @@ async fn supervise(
         .send(ToolEvent::Exit(ToolExit {
             code: status.and_then(|s| s.code()),
             stdout: out,
-            error: None,
+            error: failure,
         }))
         .await;
+}
+
+/// How sending a script ended.
+enum Fed {
+    Complete,
+    /// The receiving program closed its input.
+    Closed,
+    /// The script is incomplete; the input is still open so the receiver can be stopped first.
+    Failed(String, ChildStdin),
+}
+
+async fn feed(script: Script, mut stdin: ChildStdin, events: mpsc::Sender<ToolEvent>) -> Fed {
+    let mut source: Option<(String, Child)> = None;
+    let mut reader: Box<dyn AsyncRead + Unpin + Send> = match &script.source {
+        ScriptSource::File(path) => match tokio::fs::File::open(path).await {
+            Ok(f) => Box::new(f),
+            Err(e) => {
+                let message = format!("{} could not be read: {e}", path.display());
+                return Fed::Failed(message, stdin);
+            }
+        },
+        ScriptSource::Tool { program, args } => {
+            let mut command = tokio::process::Command::new(program);
+            command
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            for k in CLEARED_ENV {
+                command.env_remove(k);
+            }
+            let name = program.file_name().map_or_else(
+                || program.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            let mut child = match command.spawn() {
+                Ok(c) => c,
+                Err(e) => return Fed::Failed(format!("{name} could not be started: {e}"), stdin),
+            };
+            if let Some(err) = child.stderr.take() {
+                tokio::spawn(lines(err, events));
+            }
+            let Some(out) = child.stdout.take() else {
+                return Fed::Failed(format!("{name} has no output"), stdin);
+            };
+            source = Some((name, child));
+            Box::new(out)
+        }
+    };
+    let mut reader = BufReader::with_capacity(64 * 1024, &mut reader);
+    if script.single_transaction && stdin.write_all(b"BEGIN;\n").await.is_err() {
+        return Fed::Closed;
+    }
+    let mut filter = ScriptFilter::default();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line).await {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) => return Fed::Failed(format!("the script could not be read: {e}"), stdin),
+        }
+        if filter.keep(&line) && stdin.write_all(&line).await.is_err() {
+            return Fed::Closed;
+        }
+    }
+    if let Some((name, mut child)) = source {
+        match child.wait().await {
+            Ok(s) if s.success() => {}
+            Ok(s) => {
+                let code = s
+                    .code()
+                    .map_or_else(String::new, |c| format!(" (exit code {c})"));
+                return Fed::Failed(
+                    format!("{name} failed while writing the script{code}"),
+                    stdin,
+                );
+            }
+            Err(e) => return Fed::Failed(format!("{name} could not be waited for: {e}"), stdin),
+        }
+    }
+    let end: &[u8] = if script.single_transaction {
+        b"\nCOMMIT;\n"
+    } else {
+        b""
+    };
+    if stdin.write_all(end).await.is_err() || stdin.shutdown().await.is_err() {
+        return Fed::Closed;
+    }
+    Fed::Complete
 }
 
 async fn lines<R: AsyncRead + Unpin>(r: R, tx: mpsc::Sender<ToolEvent>) {
@@ -468,6 +709,7 @@ mod tests {
                     args: vec!["--schema-only".into()],
                     connection: Some((p.clone(), Some(Secret::new("s3cret")))),
                     capture_stdout: false,
+                    script: None,
                 },
             )
             .await
@@ -482,6 +724,7 @@ mod tests {
                 args: vec![],
                 connection: Some((p, Some(Secret::new("s3cret")))),
                 capture_stdout: false,
+                script: None,
             },
         ));
         let mut lines = Vec::new();
@@ -518,6 +761,7 @@ mod tests {
                     args: vec![],
                     connection: None,
                     capture_stdout: true,
+                    script: None,
                 },
             )
             .await
@@ -530,7 +774,69 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_script_is_committed_only_when_all_of_it_arrived() {
+        use std::os::unix::fs::PermissionsExt;
+        let rt = DriverRuntime::new(1).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let script = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let received = dir.path().join("received");
+        let psql = script("psql", &format!("cat > {}", received.display()));
+        let run = |source: PathBuf| {
+            block_on(async {
+                run_tool(
+                    &rt,
+                    ToolCommand {
+                        program: psql.clone(),
+                        args: vec![],
+                        connection: None,
+                        capture_stdout: false,
+                        script: Some(Script {
+                            source: ScriptSource::Tool {
+                                program: source,
+                                args: vec![],
+                            },
+                            single_transaction: true,
+                        }),
+                    },
+                )
+                .await
+                .wait()
+                .await
+            })
+        };
+        let good = script(
+            "good",
+            "echo 'SET transaction_timeout = 0;'; echo 'CREATE TABLE t();'",
+        );
+        let exit = run(good);
+        assert!(exit.success(), "{exit:?}");
+        assert_eq!(
+            std::fs::read_to_string(&received).unwrap(),
+            "BEGIN;\nCREATE TABLE t();\n\nCOMMIT;\n"
+        );
+        std::fs::remove_file(&received).unwrap();
+        let cut = script("cut", "echo 'CREATE TABLE half();'; sleep 0.3; exit 1");
+        let exit = run(cut);
+        assert!(!exit.success(), "{exit:?}");
+        assert!(
+            exit.error
+                .as_deref()
+                .is_some_and(|e| e.contains("cut failed")),
+            "{exit:?}"
+        );
+        let got = std::fs::read_to_string(&received).unwrap_or_default();
+        assert!(!got.contains("COMMIT"), "{got}");
+    }
+
     /// The tests' executor: the futures above only wait on the driver runtime's channels.
+    #[cfg(unix)]
     fn block_on<F: std::future::Future>(f: F) -> F::Output {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()

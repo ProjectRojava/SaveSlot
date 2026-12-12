@@ -460,8 +460,95 @@ impl RestoreOptions {
     }
 }
 
+/// The server's major version from which `SET transaction_timeout` is known. `pg_dump` and
+/// `pg_restore` of this major and later write it into every script, and older servers reject it.
+const TRANSACTION_TIMEOUT_MAJOR: u32 = 17;
+
+/// The first server version that accepts what `restore_tool` writes. `false` means the tool can
+/// connect and restore by itself; `true` means its SQL has to be filtered and run through `psql`
+/// ([`ScriptFilter`]). An unknown server version is left to the tool.
+pub fn needs_script_restore(server: Option<Version>, restore_tool: Version) -> bool {
+    server.is_some_and(|s| s.major < TRANSACTION_TIMEOUT_MAJOR)
+        && restore_tool.major >= TRANSACTION_TIMEOUT_MAJOR
+}
+
+/// Whether a plain SQL script (which may have been written by a newer `pg_dump`) must be filtered
+/// for `server`.
+pub fn needs_script_filter(server: Option<Version>) -> bool {
+    server.is_some_and(|s| s.major < TRANSACTION_TIMEOUT_MAJOR)
+}
+
+/// Drops the statement old servers reject from a `pg_dump`/`pg_restore` script, line by line.
+///
+/// Only the settings preamble is touched: the run of comments, blank lines, `SET`s and the like
+/// that starts a script (and starts again after `\connect`). Everything after it, including data
+/// that happens to contain the same text, is passed through untouched.
+#[derive(Debug)]
+pub struct ScriptFilter {
+    preamble: bool,
+}
+
+impl Default for ScriptFilter {
+    fn default() -> Self {
+        Self { preamble: true }
+    }
+}
+
+impl ScriptFilter {
+    /// Whether `line` (with or without its line ending) goes to the server.
+    pub fn keep(&mut self, line: &[u8]) -> bool {
+        let line = line.trim_ascii_end();
+        if line.starts_with(b"\\connect ") {
+            self.preamble = true;
+            return true;
+        }
+        if !self.preamble {
+            return true;
+        }
+        if line == b"SET transaction_timeout = 0;" {
+            return false;
+        }
+        self.preamble = line.is_empty()
+            || [&b"--"[..], b"SET ", b"\\", b"SELECT pg_catalog.set_config("]
+                .iter()
+                .any(|start| line.starts_with(start));
+        true
+    }
+}
+
 /// `pg_restore`'s arguments after the connection's.
 pub fn restore_args(o: &RestoreOptions, database: &str) -> Result<Vec<String>, CoreError> {
+    let mut a = restore_options(o)?;
+    if o.single_transaction {
+        a.push("--single-transaction".into());
+    }
+    if let Some(j) = o.jobs {
+        a.push(format!("--jobs={}", j.max(1)));
+    }
+    a.push("--dbname".into());
+    a.push(database.to_owned());
+    a.push(o.input.to_string_lossy().into_owned());
+    Ok(a)
+}
+
+/// `pg_restore`'s arguments to write the restore as SQL on standard output, for `psql` to run.
+/// The transaction is the caller's (see [`ScriptFilter`]), and parallel jobs need a connection.
+pub fn restore_script_args(o: &RestoreOptions) -> Result<Vec<String>, CoreError> {
+    if o.jobs.is_some_and(|j| j > 1) {
+        return Err(CoreError::Invalid(
+            "parallel jobs need a server of PostgreSQL 17 or newer with this pg_restore: clear the \
+             Jobs box"
+                .into(),
+        ));
+    }
+    let mut a = restore_options(o)?;
+    a.extend(["--file".into(), "-".into()]);
+    a.push(o.input.to_string_lossy().into_owned());
+    Ok(a)
+}
+
+/// The options both forms of `pg_restore` take, with their combinations checked.
+fn restore_options(o: &RestoreOptions) -> Result<Vec<String>, CoreError> {
     if o.single_transaction && o.jobs.is_some_and(|j| j > 1) {
         return Err(CoreError::Invalid(
             "a single transaction cannot use parallel jobs".into(),
@@ -479,12 +566,6 @@ pub fn restore_args(o: &RestoreOptions, database: &str) -> Result<Vec<String>, C
     if o.if_exists {
         a.push("--if-exists".into());
     }
-    if o.single_transaction {
-        a.push("--single-transaction".into());
-    }
-    if let Some(j) = o.jobs {
-        a.push(format!("--jobs={}", j.max(1)));
-    }
     push_content(&mut a, o.content);
     if o.no_owner {
         a.push("--no-owner".into());
@@ -497,9 +578,6 @@ pub fn restore_args(o: &RestoreOptions, database: &str) -> Result<Vec<String>, C
         a.push(l.to_string_lossy().into_owned());
     }
     a.extend(split_extra(&o.extra)?);
-    a.push("--dbname".into());
-    a.push(database.to_owned());
-    a.push(o.input.to_string_lossy().into_owned());
     Ok(a)
 }
 
@@ -844,9 +922,9 @@ mod tests {
                 "--exit-on-error",
                 "--clean",
                 "--if-exists",
-                "--single-transaction",
                 "--use-list",
                 "/tmp/list",
+                "--single-transaction",
                 "--dbname",
                 "shop",
                 "/tmp/x.dump"
@@ -860,6 +938,55 @@ mod tests {
         let p = psql_args(Path::new("/tmp/x.sql"), "shop", true);
         assert!(p.contains(&"ON_ERROR_STOP=1".to_owned()));
         assert!(p.contains(&"--single-transaction".to_owned()));
+    }
+
+    #[test]
+    fn a_newer_pg_restore_writes_sql_for_an_older_server() {
+        let v = |major| Some(Version { major, minor: 0 });
+        let tool = |major| Version { major, minor: 0 };
+        assert!(needs_script_restore(v(15), tool(17)));
+        assert!(needs_script_restore(v(16), tool(18)));
+        assert!(!needs_script_restore(v(17), tool(18)));
+        assert!(!needs_script_restore(v(15), tool(16)));
+        assert!(!needs_script_restore(None, tool(18)));
+        assert!(needs_script_filter(v(16)));
+        assert!(!needs_script_filter(v(17)));
+        let mut o = RestoreOptions::new("/tmp/x.dump".into());
+        o.single_transaction = true;
+        o.clean = true;
+        let a = restore_script_args(&o).unwrap();
+        assert_eq!(
+            a,
+            [
+                "--verbose",
+                "--exit-on-error",
+                "--clean",
+                "--file",
+                "-",
+                "/tmp/x.dump"
+            ]
+        );
+        o.jobs = Some(2);
+        o.single_transaction = false;
+        assert!(restore_script_args(&o).is_err());
+    }
+
+    #[test]
+    fn only_the_preamble_loses_the_setting_old_servers_reject() {
+        let script = "--\n-- PostgreSQL database dump\n--\n\n\\restrict abc\n\
+                      SET lock_timeout = 0;\nSET transaction_timeout = 0;\r\n\
+                      SELECT pg_catalog.set_config('search_path', '', false);\n\
+                      CREATE TABLE t (v text);\nCOPY t FROM stdin;\nSET transaction_timeout = 0;\n\\.\n";
+        let mut f = ScriptFilter::default();
+        let kept: String = script
+            .split_inclusive('\n')
+            .filter(|l| f.keep(l.as_bytes()))
+            .collect();
+        assert_eq!(kept.matches("SET transaction_timeout = 0;").count(), 1);
+        assert!(kept.contains("COPY t FROM stdin;\nSET transaction_timeout = 0;\n"));
+        // A new connection starts a new preamble.
+        assert!(f.keep(b"\\connect other"));
+        assert!(!f.keep(b"SET transaction_timeout = 0;"));
     }
 
     #[test]

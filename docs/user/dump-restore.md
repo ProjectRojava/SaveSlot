@@ -37,6 +37,10 @@ It asks each copy found for its version and uses the newest one whose major vers
 
 Choose the file or folder. SaveSlot recognises a `pg_dump` archive (custom, directory or tar) and lists its contents: tables, their data, indexes, constraints, functions and so on. Untick what you don't want; **All** and **None** select or clear everything. A plain SQL file runs with `psql`, which stops at the first error.
 
+### Restoring into PostgreSQL 15 or 16 with newer tools
+
+`pg_restore` and `pg_dump` 17 and newer write a setting (`transaction_timeout`) that older servers reject. For a server older than 17, SaveSlot has `pg_restore` write the restore as SQL and runs it with `psql`, leaving that setting out. The dialog says so and shows both tools. **Single transaction** still restores everything or nothing. **Jobs** (parallel restore) is not available: clear the box. You need `psql` installed, which comes with the PostgreSQL client tools.
+
 - **Into database:** the database to restore into, on this connection's server.
 - **Clean** drops each object before creating it again, and must be confirmed. **If exists** avoids errors for objects that are not there yet.
 - **Single transaction** (on by default) restores everything or nothing. It cannot be combined with **Jobs**.
