@@ -1,6 +1,9 @@
 //! SaveSlot desktop application entry point (ADR-001: binary `saveslot`).
 // A panic on a path the user can reach is a bug: handle the error or state the invariant with `expect`.
 #![warn(clippy::unwrap_used)]
+// Release builds are desktop apps on Windows: no console window opens with them (and closing one
+// cannot take the app down). Debug builds keep the console for log output.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
 mod anim;

@@ -233,6 +233,13 @@ impl ConnectionForm {
         cx.notify();
     }
 
+    /// Start a new connection inside `path`. It is where the form starts, not an unsaved edit.
+    pub fn preset_folder(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.initial.folder = path.clone();
+        self.folder
+            .update(cx, |i, cx| i.set_value(path, window, cx));
+    }
+
     /// The folder field: suggestions while typing (Down lists them all) and, when folders
     /// exist, a menu of them for the mouse.
     fn folder_field(&self, cx: &mut Context<Self>) -> AnyElement {

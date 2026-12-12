@@ -112,6 +112,29 @@ Users change schemas through forms that show exactly the SQL they will run, gene
 - UI: dialog → preview consistency (preview text equals executed text, asserted by a fake session).
 - Layout: deterministic layout snapshots (positions rounded) for small graphs.
 
+## Subphases
+
+This phase is too large for one change. It is implemented as the subphases below; each has its own checklist, tests and acceptance. The criteria above are met when all of them are done.
+
+| Subphase | Scope | Depends on | Size |
+|---|---|---|---|
+| [14a](phase-14a-spikes-and-adrs.md) | Spikes S19 (canvas), S20 (layout); ADR for diff semantics | Phases 10, 11, 13 | M |
+| [14b](phase-14b-diff-engine.md) | Diff engine: changes, ordering, destructive classification | 14a | L |
+| [14c](phase-14c-ddl-postgres.md) | DDL generator for PostgreSQL and CockroachDB; live diff property test | 14b | XL |
+| [14d](phase-14d-ddl-sqlite.md) | DDL generator for SQLite, table rebuild | 14c | M |
+| [14e](phase-14e-table-dialog.md) | Table dialog and the dialog pattern (SC-1, SC-4) | 14d | L |
+| [14f](phase-14f-drop-preview.md) | Drop with dependency preview (SC-3) | 14d | S |
+| [14g](phase-14g-routine-editor.md) | Routine and trigger editing (DBG-2, DBG-3) | Phase 11 | L |
+| [14h](phase-14h-object-dialogs.md) | Other object dialogs (SC-2, SC-4) | 14e, 14f, 14g | L |
+| [14i](phase-14i-sql-generator.md) | SQL generator, DDL with data (SC-5, IO-9) | 14d | M |
+| [14j](phase-14j-diffview-text.md) | `DiffView` text mode (WS-6) | Phase 12 | M |
+| [14k](phase-14k-schema-compare.md) | Schema compare, snapshots, migration script (SC-7, SC-8) | 14d, 14j | L |
+| [14l](phase-14l-virtual-keys.md) | Virtual foreign keys and columns (SC-6) | Phases 11, 12 | M |
+| [14m](phase-14m-diagram-engine.md) | `saveslot-diagram`: scene, layout, export (SC-9, SC-10) | 14a, 14l | L |
+| [14n](phase-14n-diagram-canvas.md) | Diagram view (SC-9) | 14m | L |
+
+Suggested order: 14a → 14b → 14c → 14d, then 14e, 14f, 14g → 14h, with 14i, 14j → 14k. 14l → 14m → 14n can run alongside once 14a is done. Each user-visible subphase adds its own section to `docs/user/schema-tools.md` (routines: `docs/user/routines.md`).
+
 ## Risks
 
 - **Diff correctness** is safety-critical (roadmap V5): never auto-run, destructive opt-in, property tests against real databases.

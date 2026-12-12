@@ -113,7 +113,11 @@ fn from_pgpass(
 /// Run `program args…` without a shell; the trimmed single-line stdout is the password.
 /// stderr is discarded and the output never appears in an error.
 pub fn run_command(program: &str, args: &[String], timeout: Duration) -> Result<Secret, AuthError> {
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    // A desktop app has no console, so Windows would open one for the command.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
+    let mut child = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

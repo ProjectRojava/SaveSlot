@@ -4,12 +4,21 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Changed
+- The splash screen stays for about 5 seconds (it was 2.5) and shows the author's name and email.
+- Folders on the connections screen stand out: each has its own colour, a header with its name and number of connections, and lines that show what is inside it, including sub-folders. Buttons on the header add a connection or a sub-folder there, and you can drag connections and folders into a folder, or below the list to take them out.
+- The connections screen is easier to read: the panel on the right grows on wide windows, groups the selected connection's details under Server, Access and Activity, wraps long names instead of cutting them, and has a larger Connect button. Production and read-only connections say what that means before you connect. Each row shows which server it reached last time, folders stand out, and a line under the list says how to connect.
+
 ### Fixed
+- Windows: SaveSlot no longer opens a console window alongside it, so closing that window can no longer close the app. The programs it runs for you (`pg_dump`, `pg_restore`, `psql`, password commands) don't open console windows either.
 - Restoring a backup into PostgreSQL 15 or 16 works when your client tools are version 17 or newer. It used to stop at once with "unrecognized configuration parameter transaction_timeout". SaveSlot now runs the restore through `psql`, leaving out that one setting. Parallel jobs are not available for these restores.
 
 ### Internal
 - `saveslot-pg::tools::restore_command` and `plain_restore_command` choose how a restore runs: `pg_restore` itself, or, for servers older than 17, SQL from `pg_restore -f -` (or a plain file) streamed into `psql` without `SET transaction_timeout` (`saveslot-core::pg_tools::ScriptFilter`, preamble only). With a single transaction SaveSlot sends `BEGIN`, and `COMMIT` only after the whole script arrived (ADR-051 amendment). Unit tests cover the filter and the cut-off script; the conformance test restores an archive and a plain dump through the shared commands.
 - CI: a Windows clippy error (a Unix-only test helper) is fixed, and the dump test now waits for `/proc/<pid>/cmdline` to be filled in instead of failing now and then.
+- Docs: Phase 14 (schema tooling) is split into subphases 14a to 14n (`docs/phases/v0.7/`).
+- Tree lines are computed in `saveslot-core::folders::tree_guides`; moving a folder now also checks that its sub-folders stay within the nesting limit. Tests cover both and moving in and out of folders.
+- Unit tests for the connection details panel's width and its grouping of facts.
 
 ## [0.6.0] - 2026-12-12
 

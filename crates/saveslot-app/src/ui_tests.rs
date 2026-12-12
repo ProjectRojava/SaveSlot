@@ -221,6 +221,36 @@ fn folders_group_connections_and_survive_a_restart(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn moving_into_and_out_of_folders_keeps_the_folders(cx: &mut TestAppContext) {
+    let store = setup(cx);
+    let (_, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    conns.update(cx, |m, cx| {
+        let mut p = ConnectionProfile::new("pg");
+        p.folder = Some("team/eu".into());
+        let id = p.id;
+        m.save_profile(p, None, false, cx);
+        m.create_folder(None, "archive", cx).unwrap();
+        // The last connection leaves: the folder it was in stays.
+        m.move_profile(id, Some("archive".into()), cx);
+        // The only sub-folder leaves: its parent stays.
+        m.move_folder_into("team/eu", Some("archive"), cx).unwrap();
+        m.move_folder_into("archive", Some("archive"), cx).unwrap();
+        assert!(
+            m.move_folder_into("archive", Some("archive/eu"), cx)
+                .is_err()
+        );
+    });
+    let saved = store.load_connections();
+    assert_eq!(saved.profiles[0].folder.as_deref(), Some("archive"));
+    let paths = saveslot_core::folders::all_paths(&saved.profiles, &saved.folders);
+    assert_eq!(
+        paths.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["archive", "archive/eu", "team"]
+    );
+}
+
+#[gpui_kit::test]
 fn arrow_keys_move_through_the_visible_connections_and_skip_folders(cx: &mut TestAppContext) {
     setup(cx);
     let (window, view) = open(cx);
@@ -1527,12 +1557,11 @@ fn the_splash_plays_then_gives_way_to_the_connections(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     assert!(view.read_with(cx, |v, _| v.on_splash_for_test()));
-    // Still there just before its intro has played.
-    cx.executor()
-        .advance_clock(crate::anim::Art::Splash.intro_duration() - Duration::from_millis(100));
+    // Still there just before five seconds are up, gone just after.
+    cx.executor().advance_clock(Duration::from_millis(4900));
     cx.run_until_parked();
     assert!(view.read_with(cx, |v, _| v.on_splash_for_test()));
-    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.executor().advance_clock(Duration::from_millis(200));
     cx.run_until_parked();
     assert!(!view.read_with(cx, |v, _| v.on_splash_for_test()));
 }

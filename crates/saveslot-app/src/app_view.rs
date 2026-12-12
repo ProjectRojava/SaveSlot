@@ -30,10 +30,12 @@ pub enum Screen {
     Workspace,
 }
 
-/// How long the splash stays: its intro (the name spelled out), then "PRESS START" blinks once.
-fn splash_duration() -> std::time::Duration {
-    crate::anim::Art::Splash.intro_duration() + std::time::Duration::from_millis(600)
-}
+/// How long the splash stays: its intro (the name spelled out, 1.9 s), then "PRESS START" blinks.
+/// The clock starts before the window is on screen, so a slow first frame eats into it.
+const SPLASH_DURATION: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Who made SaveSlot, shown on the splash.
+const AUTHOR_LINE: &str = "Uditt Lamba · uditt.lamba@pm.me";
 
 pub struct AppView {
     pub screen: Screen,
@@ -256,7 +258,7 @@ impl AppView {
         self.screen = Screen::Splash;
         window.focus(&self.focus, cx);
         self.splash_timer = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(splash_duration()).await;
+            cx.background_executor().timer(SPLASH_DURATION).await;
             this.update_in(cx, |v, window, cx| v.end_splash(window, cx))
                 .ok();
         }));
@@ -291,7 +293,12 @@ impl AppView {
                 crate::anim::Art::Splash,
                 6,
             ))
-            .child(ui::caption(crate::help::version_line(), cx))
+            .child(
+                v_flex()
+                    .items_center()
+                    .child(ui::caption(AUTHOR_LINE, cx))
+                    .child(ui::caption(crate::help::version_line(), cx)),
+            )
             .into_any_element()
     }
 

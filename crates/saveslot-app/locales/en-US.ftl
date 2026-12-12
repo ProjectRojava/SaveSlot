@@ -95,6 +95,11 @@ connections-title = Connections
 connections-search = Search connections
 connections-new = New connection
 connections-new-folder = New folder
+connections-new-in-folder = New connection in this folder
+connections-folder-count = { $n ->
+    [one] 1 connection
+   *[other] { $n } connections
+}
 connections-connect = Connect
 connections-connect-tip = Connect to the selected connection
 connections-connecting = Connecting to { $name }…
@@ -149,6 +154,13 @@ connections-field-route = Route
 connections-field-folder = Folder
 connections-field-file = File
 connections-field-last-connected = Last connected
+connections-section-server = Server
+connections-section-access = Access
+connections-section-file = File
+connections-section-activity = Activity
+connections-prod-notice = Production connection. SaveSlot asks you to confirm before it applies edits, runs scripts, restores or copies data here.
+connections-read-only-notice = Read-only connection. SaveSlot refuses statements that write or change the schema here; reading works as usual.
+connections-list-hint = Double-click a connection or press Enter to connect. Drag a connection or folder onto a folder to move it there, or below the list to take it out.
 connections-sign-in-password = Password
 connections-sign-in-cert = Client certificate
 connections-sign-in-none = No password

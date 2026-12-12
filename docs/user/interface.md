@@ -2,7 +2,7 @@
 
 ## Splash screen
 
-When SaveSlot starts, it plays its splash: the stack of slots lights up, the name spells out and *PRESS START* blinks. After about 2.5 seconds the connections appear by themselves; press any key or click to skip it. Turn it off with **Settings → Appearance → Splash screen**.
+When SaveSlot starts, it plays its splash: the stack of slots lights up, the name spells out and *PRESS START* blinks, with the author's name and email and the version underneath. After about 5 seconds the connections appear by themselves; press any key or click to skip it. Turn it off with **Settings → Appearance → Splash screen**.
 
 ## Animations
 
@@ -10,9 +10,11 @@ Small pixel-art animations show what SaveSlot is doing: the cursor stepping thro
 
 ## Connections
 
-The first screen lists your saved connections, grouped in folders. Type in **Search connections** to filter by name, address, file or folder; Up and Down move through the list. Each row shows how long ago you last connected.
+The first screen lists your saved connections, grouped in folders. Type in **Search connections** to filter by name, address, file or folder; Up and Down move through the list. Each row shows which server it reached last time (*CockroachDB v26.2.11*) and how long ago you last connected. A line under the list reminds you how to connect: double-click a row or press Enter.
 
-The panel on the right shows the selected connection: host, port, database, user, how it signs in, TLS mode, route (direct or a proxy), folder, when you last connected and which server it reached that time (*CockroachDB v25.4.1*). Its buttons are **Connect** (or double-click the row, or press Enter), **Edit**, **Duplicate** and **Delete**, with their shortcuts listed underneath. Right-click a row for the same actions plus Move to folder. **New connection** and **Edit** open the form in a dialog over the list (see [Connections](connections.md#creating-a-connection)); the folder-plus button creates a folder.
+The panel on the right shows the selected connection, wider on large windows. Under its name and server version, a production connection notes that SaveSlot asks you to confirm before it writes there, and a read-only one that writes are refused. Its buttons are **Connect** (or double-click the row, or press Enter) and **Edit**, then icons for **Duplicate**, **Copy connection string** and **Delete**. The details below are grouped: **Server** (host, port, database), **Access** (user, how it signs in, TLS mode, route: direct or a proxy) and **Activity** (when you last connected, folder); a SQLite connection shows its **File** instead. The shortcuts are listed at the bottom. Right-click a row for the same actions plus Move to folder. **New connection** and **Edit** open the form in a dialog over the list (see [Connections](connections.md#creating-a-connection)); the folder-plus button creates a folder.
+
+Each folder has its own colour (or its environment colour, if you set one), and lines run from it down to everything inside, sub-folders included. The **+** and folder buttons on a folder add a connection or sub-folder there. To move a connection or folder, drag it onto a folder (or onto a connection that is in it); drag it to the empty space below the list to take it out of all folders.
 
 A coloured stripe and badge mark the environment (dev, staging, prod); a lock marks read-only connections.
 
