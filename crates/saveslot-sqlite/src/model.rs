@@ -1,10 +1,11 @@
 //! Fill the object model from a SQLite schema (phase 10.5/10.6). One call per schema: the
 //! pipeline above steps through schemas one at a time.
 
+use saveslot_core::definitions::{parse_index_definition, parse_sqlite_table, unquote};
 use saveslot_core::{CoreError, RelationKind};
 use saveslot_model::{
-    Body, GenericBody, Level, Object, ObjectId, ObjectKind, RelationStats, SchemaModel,
-    TriggerBody, ViewBody, body_from_description, kind_of,
+    Body, Constraint, ConstraintKind, GeneratedColumn, GenericBody, Level, Object, ObjectId,
+    ObjectKind, RelationStats, SchemaModel, TriggerBody, ViewBody, body_from_description, kind_of,
 };
 
 use crate::Engine;
@@ -70,6 +71,9 @@ impl Engine {
                     Err(_) if rel.kind == RelationKind::View => Body::View(ViewBody::default()),
                     Err(e) => return Err(e),
                 };
+                if rel.kind != RelationKind::VirtualTable {
+                    self.add_create_details(schema, &rel.name, level, &mut o.body)?;
+                }
                 if let Body::Table(t) = &mut o.body
                     && rel.kind == RelationKind::VirtualTable
                 {
@@ -107,6 +111,105 @@ impl Engine {
             }
         }
         Ok(out)
+    }
+
+    /// What the pragmas do not report, read from the stored `CREATE` statements.
+    fn add_create_details(
+        &self,
+        schema: &str,
+        name: &str,
+        level: Level,
+        body: &mut Body,
+    ) -> Result<(), CoreError> {
+        let Body::Table(t) = body else {
+            return Ok(());
+        };
+        let quoted = self.check_schema(schema)?;
+        let stored = |kind: &str, name: &str| -> Result<Option<String>, CoreError> {
+            let rows = self.rows(
+                &format!("SELECT sql FROM {quoted}.sqlite_schema WHERE type = $1 AND name = $2"),
+                &[kind, name],
+            )?;
+            Ok(rows
+                .into_iter()
+                .next()
+                .and_then(|r| r.into_iter().next().flatten()))
+        };
+        for index in &mut t.indexes {
+            // Automatic indexes of constraints have no statement.
+            if let Some(sql) = stored("index", &index.name)? {
+                let parsed = parse_index_definition(&sql);
+                if !parsed.keys.is_empty() {
+                    index.keys = parsed.keys;
+                    for key in &mut index.keys {
+                        key.expr = unquote(&key.expr);
+                    }
+                }
+                index.predicate = parsed.predicate;
+            }
+        }
+        let Some(sql) = stored("table", name)? else {
+            return Ok(());
+        };
+        let parsed = parse_sqlite_table(&sql);
+        t.strict = parsed.strict;
+        t.without_rowid = parsed.without_rowid;
+        t.autoincrement = parsed.autoincrement;
+        for column in &mut t.columns {
+            let Some(found) = parsed
+                .columns
+                .iter()
+                .find(|c| c.name.eq_ignore_ascii_case(&column.name))
+            else {
+                continue;
+            };
+            column.collation = found.collation.clone();
+            if let Some((expr, stored)) = &found.generated {
+                column.generated = Some(GeneratedColumn {
+                    expr: expr.clone(),
+                    stored: *stored,
+                });
+            }
+        }
+        for c in &mut t.constraints {
+            if c.kind == ConstraintKind::ForeignKey
+                && let Some(f) = parsed.foreign_keys.iter().find(|f| {
+                    f.columns.len() == c.columns.len()
+                        && f.columns
+                            .iter()
+                            .zip(&c.columns)
+                            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+                })
+            {
+                if let Some(written) = &f.name {
+                    c.name = written.clone();
+                }
+                c.deferrable = f.deferrable;
+                c.initially_deferred = f.initially_deferred;
+                if let Some(foreign) = &mut c.foreign {
+                    foreign.match_full = f.match_full;
+                }
+            }
+        }
+        // Checks come only from the statement.
+        t.constraints.retain(|c| c.kind != ConstraintKind::Check);
+        for (i, (constraint, expr)) in parsed.checks.into_iter().enumerate() {
+            t.constraints.push(Constraint {
+                name: constraint.unwrap_or_else(|| format!("{name}_check{}", i + 1)),
+                kind: ConstraintKind::Check,
+                columns: vec![],
+                definition: format!("CHECK ({expr})"),
+                foreign: None,
+                deferrable: false,
+                initially_deferred: false,
+                validated: true,
+                check_expr: Some(expr),
+            });
+        }
+        if level >= Level::Sources {
+            t.create_sql = Some(sql);
+        }
+        Ok(())
     }
 
     /// `(name, table, create statement)` of the schema's triggers.

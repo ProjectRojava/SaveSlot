@@ -17,6 +17,23 @@ with src(cls, oid) as (
       join pg_catalog.pg_class c on c.oid = r.ev_class
       join pg_catalog.pg_depend d on d.classid = 2618 and d.objid = r.oid
      where c.relnamespace = $1::text::oid and r.rulename = '_RETURN'
+    union all
+    -- Column defaults and constraints: reported on their table, so that dropping a sequence,
+    -- function or type lists the tables CASCADE would change.
+    select 1259, a.adrelid, d.refclassid::int8, d.refobjid, 'n'
+      from pg_catalog.pg_attrdef a
+      join pg_catalog.pg_class c on c.oid = a.adrelid
+      join pg_catalog.pg_depend d on d.classid = 2604 and d.objid = a.oid
+     where c.relnamespace = $1::text::oid
+    union all
+    select 1259, k.conrelid, d.refclassid::int8, d.refobjid, 'n'
+      from pg_catalog.pg_constraint k
+      join pg_catalog.pg_class c on c.oid = k.conrelid
+      join pg_catalog.pg_depend d on d.classid = 2606 and d.objid = k.oid
+     where c.relnamespace = $1::text::oid and d.deptype = 'n'
+       -- A foreign key also points at the referenced unique index, which is not a model object.
+       and not exists (select 1 from pg_catalog.pg_class i
+                        where d.refclassid = 1259 and i.oid = d.refobjid and i.relkind in ('i', 'I'))
 )
 select distinct e.cls::text, e.oid::text, e.rcls::text, e.roid::text, e.deptype::text
   from edges e

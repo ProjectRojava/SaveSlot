@@ -34,7 +34,7 @@ One phase per milestone in the [roadmap](roadmap.md#12-milestones). Feature IDs 
 | 11 | [Language engine](phases/v0.4/phase-11-language-engine.md) | v0.4 | XL | 10 | Error-tolerant parser, schema-aware completion, formatter, diagnostics, production guard rails |
 | 12 | [Grid Pro](phases/v0.5/phase-12-grid-pro.md) | v0.5 | L | 10, 11 | Typed values, keyset paging, FK navigation, aggregates, value editors, charts, maps |
 | 13 | [Data movement](phases/v0.6/phase-13-data-movement.md) | v0.6 | L | 12 | Export formats and templates, import wizard, cross-source copy, dump/restore, data search |
-| 14 | [Schema tooling](phases/v0.7/phase-14-schema-tooling.md) | v0.7 | XL | 11, 13 | Diff engine, modify dialogs, SQL generator, schema compare and migrations, ER diagrams |
+| 14 | [Schema tooling](phases/v0.7/phase-14-schema-tooling.md) | v0.7 | XL | 10–13 | Diff engine, modify dialogs, SQL generator, schema compare and migrations, ER diagrams |
 | 15 | [Insight](phases/v0.8/phase-15-insight.md) | v0.8 | L | 14 | Inspections, quick fixes, refactorings, visual explain, roles, activity, locks |
 | 16 | [MySQL and MariaDB](phases/v0.9/phase-16-mysql-mariadb.md) | v0.9 | L | 11 | Tier 2 support across every feature area |
 | 17 | [Workspace and AI](phases/v0.9/phase-17-workspace-ai.md) | v0.9 | XL | 15 | Workspaces, local history, Git status, keymaps, themes, opt-in AI assistant, debugger (stretch) |

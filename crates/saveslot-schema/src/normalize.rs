@@ -1,0 +1,226 @@
+//! One spelling per expression (ADR-058 §4), so that two servers' renderings of the same default,
+//! check or view compare equal. It errs towards "different": anything it does not equate shows as
+//! a change rather than being hidden.
+
+use saveslot_core::sql::tokenize;
+
+/// Words a type name can continue with (`timestamp with time zone`, `character varying`).
+const TYPE_WORDS: [&str; 6] = ["varying", "precision", "with", "without", "time", "zone"];
+
+fn is_literal(token: &str) -> bool {
+    token.starts_with('\'')
+        || token.starts_with(|c: char| c.is_ascii_digit())
+        || matches!(token, "null" | "true" | "false")
+}
+
+/// Whether the parenthesis at `open` closes at `close`.
+fn matching(tokens: &[String], open: usize, close: usize) -> bool {
+    let mut depth = 0usize;
+    for (i, t) in tokens.iter().enumerate().take(close + 1).skip(open) {
+        match t.as_str() {
+            "(" => depth += 1,
+            ")" => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return i == close;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Removes `( … )` that only separates one operand of `AND`/`OR` from the next: every other
+/// operator binds tighter, so a group without `AND`/`OR` of its own means the same without them.
+fn without_operand_parentheses(tokens: &mut Vec<String>) {
+    let starts = |t: Option<&String>| {
+        t.is_none_or(|t| matches!(t.as_str(), "where" | "and" | "or" | "on" | "having"))
+    };
+    let ends = |t: Option<&String>| {
+        t.is_none_or(|t| {
+            matches!(
+                t.as_str(),
+                "and" | "or" | ";" | "group" | "order" | "having" | "limit" | "window" | "union"
+            )
+        })
+    };
+    let mut open = 0;
+    while open < tokens.len() {
+        if tokens[open] == "("
+            && starts(open.checked_sub(1).and_then(|i| tokens.get(i)))
+            && let Some(close) = (open + 1..tokens.len()).find(|&c| matching(tokens, open, c))
+            && ends(tokens.get(close + 1))
+            && !tokens[open + 1..close]
+                .iter()
+                .any(|t| matches!(t.as_str(), "and" | "or" | "select" | ","))
+        {
+            tokens.remove(close);
+            tokens.remove(open);
+            continue;
+        }
+        open += 1;
+    }
+}
+
+/// Comments, spacing, the case of unquoted words, casts on literals and redundant parentheses
+/// removed; `!=` written as `<>`.
+pub fn normalize_expression(expression: &str) -> String {
+    normalize(expression, &[])
+}
+
+/// [`normalize_expression`] for a view's text, without the names of its own database and schema
+/// in front of what it reads: servers differ in whether they write them.
+pub(crate) fn normalize_view(definition: &str, database: &str, schema: &str) -> String {
+    normalize(definition, &[database, schema])
+}
+
+fn normalize(expression: &str, qualifiers: &[&str]) -> String {
+    let mut tokens: Vec<String> = Vec::new();
+    for t in tokenize(expression) {
+        let text = &expression[t.range];
+        if text.trim().is_empty() || text.starts_with("--") || text.starts_with("/*") {
+            continue;
+        }
+        if text.starts_with(['\'', '"', '`', '$']) {
+            tokens.push(text.to_owned());
+        } else if text.chars().all(|c| "()[],;.".contains(c)) {
+            tokens.extend(text.chars().map(String::from));
+        } else if text == "!=" {
+            tokens.push("<>".to_owned());
+        } else {
+            tokens.push(text.to_ascii_lowercase());
+        }
+    }
+    let own = |t: &str| {
+        qualifiers.iter().any(|q| {
+            t.strip_prefix('"')
+                .and_then(|t| t.strip_suffix('"'))
+                .map_or_else(|| t == q.to_ascii_lowercase(), |quoted| quoted == *q)
+        })
+    };
+    let mut i = 0;
+    while i + 1 < tokens.len() {
+        if tokens[i + 1] == "." && own(&tokens[i]) {
+            tokens.drain(i..i + 2);
+        } else {
+            i += 1;
+        }
+    }
+    // `'x'::text`, CockroachDB's `'x':::STRING`.
+    let mut out: Vec<String> = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while let Some(token) = tokens.get(i) {
+        // A lone `:` is an array slice, not a cast.
+        let cast = token.starts_with("::");
+        if cast && out.last().is_some_and(|l| is_literal(l)) {
+            while tokens.get(i).is_some_and(|t| t.starts_with(':')) {
+                i += 1;
+            }
+            i += 1; // the type's first word
+            while tokens
+                .get(i)
+                .is_some_and(|t| TYPE_WORDS.contains(&t.as_str()) || t == "[" || t == "]")
+            {
+                i += 1;
+            }
+            if tokens.get(i).is_some_and(|t| t == "(") {
+                while tokens.get(i).is_some_and(|t| t != ")") {
+                    i += 1;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        out.push(token.clone());
+        i += 1;
+    }
+    while out.last().is_some_and(|t| t == ";") {
+        out.pop();
+    }
+    let mut start = 0;
+    let mut end = out.len();
+    while end - start >= 2 && out[start] == "(" && matching(&out, start, end - 1) {
+        start += 1;
+        end -= 1;
+    }
+    // `(x) > 0` and `x > 0`: parentheses around a lone name or literal say nothing.
+    let mut flat: Vec<&str> = Vec::with_capacity(end - start);
+    for t in &out[start..end] {
+        let n = flat.len();
+        let call = n >= 3
+            && flat[n - 3]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '"');
+        if t == ")" && n >= 2 && flat[n - 2] == "(" && !call {
+            let inner = flat[n - 1];
+            flat.truncate(n - 2);
+            flat.push(inner);
+        } else {
+            flat.push(t);
+        }
+    }
+    let mut flat: Vec<String> = flat.into_iter().map(str::to_owned).collect();
+    without_operand_parentheses(&mut flat);
+    flat.join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_servers_spellings_of_one_expression_are_equal() {
+        for (a, b) in [
+            ("'n/a'::text", "'n/a':::STRING"),
+            ("((qty > 0))", "qty>0"),
+            ("((qty)::integer > 0)", "((qty)::INTEGER > 0)"),
+            ("0:::INT8", "0"),
+            ("NOW() -- when", "now ()"),
+            ("'x'::character varying(10)", "'x'"),
+        ] {
+            assert_eq!(
+                normalize_expression(a),
+                normalize_expression(b),
+                "{a} vs {b}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_views_text_from_two_servers_is_equal() {
+        let pg = "CREATE VIEW s.v AS\n SELECT t.id\n   FROM t\n     JOIN p ON p.a = t.p\n  \
+                  WHERE t.qty > 0 AND t.name <> 'x'::text;";
+        let crdb = "CREATE VIEW s.v AS SELECT t.id FROM db.s.t JOIN db.s.p ON p.a = t.p \
+                    WHERE (t.qty > 0) AND (t.name != 'x');";
+        assert_eq!(
+            normalize_view(pg, "other", "s"),
+            normalize_view(crdb, "db", "s")
+        );
+        assert_ne!(
+            normalize_view("SELECT a FROM elsewhere.t", "db", "s"),
+            normalize_view("SELECT a FROM t", "db", "s")
+        );
+    }
+
+    #[test]
+    fn real_differences_survive() {
+        for (a, b) in [
+            ("'A'", "'a'"),
+            ("\"Col\"", "col"),
+            ("(a + b) * c", "a + b * c"),
+            ("f(x)", "f x"),
+            ("a[1:2]", "a[1]"),
+            ("x AND (a OR b)", "x AND a OR b"),
+            ("NOT (a = b)", "NOT a = b"),
+            ("a::text", "a"),
+        ] {
+            assert_ne!(
+                normalize_expression(a),
+                normalize_expression(b),
+                "{a} vs {b}"
+            );
+        }
+    }
+}

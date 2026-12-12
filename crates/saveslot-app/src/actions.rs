@@ -162,6 +162,7 @@ actions!(
         PalettePreviousTab,
         ShowDependencies,
         EditComment,
+        DropObject,
         OpenInfo,
         ReadSchemaNames,
         ReadSchemaStructure,

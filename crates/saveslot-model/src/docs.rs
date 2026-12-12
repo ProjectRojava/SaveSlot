@@ -39,6 +39,20 @@ pub fn quick_doc(db: &DatabaseModel, index: &ModelIndex, id: &ObjectId) -> Optio
     let mut subtitle = m.kind.label().to_owned();
     let mut lines: Vec<(String, String)> = Vec::new();
     match &o.body {
+        Body::Sequence(q) => {
+            let o = &q.options;
+            lines.push(("Type".into(), o.data_type.clone()));
+            lines.push(("Start".into(), o.start.to_string()));
+            lines.push(("Increment".into(), o.increment.to_string()));
+            lines.push(("Range".into(), format!("{} to {}", o.min, o.max)));
+            lines.push(("Cache".into(), o.cache.to_string()));
+            if o.cycle {
+                lines.push(("Cycles".into(), "yes".into()));
+            }
+            if let Some((s, t, c)) = &q.owned_by {
+                lines.push(("Owned by".into(), format!("{s}.{t}.{c}")));
+            }
+        }
         Body::Table(t) => {
             lines.push(("Columns".into(), t.columns.len().to_string()));
             let pk: Vec<&str> = t

@@ -1,0 +1,10 @@
+DROP SCHEMA IF EXISTS phase14_s26 CASCADE;
+CREATE SCHEMA phase14_s26;
+SET search_path TO phase14_s26;
+CREATE TYPE mood AS ENUM ('a');
+CREATE SEQUENCE seq;
+CREATE TABLE t (id INT PRIMARY KEY, m mood, n INT DEFAULT nextval('phase14_s26.seq'));
+DROP TYPE mood CASCADE;
+DROP SEQUENCE seq CASCADE;
+SELECT column_name, column_default FROM information_schema.columns WHERE table_schema = 'phase14_s26' ORDER BY 1;
+DROP SCHEMA phase14_s26 CASCADE;

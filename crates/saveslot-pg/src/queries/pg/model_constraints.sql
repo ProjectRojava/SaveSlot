@@ -10,7 +10,8 @@ select con.conrelid::text, con.conname::text, con.contype::text,
        (select string_agg(a.attname::text, chr(31) order by k.ord)
           from unnest(con.confkey) with ordinality as k(attnum, ord)
           join pg_catalog.pg_attribute a on a.attrelid = con.confrelid and a.attnum = k.attnum),
-       con.condeferrable::text, con.convalidated::text
+       con.condeferrable::text, con.convalidated::text, con.condeferred::text, con.confmatchtype::text,
+       case when con.contype = 'c' then pg_get_expr(con.conbin, con.conrelid)::text end
   from pg_catalog.pg_constraint con
   join pg_catalog.pg_class rc on rc.oid = con.conrelid
   left join pg_catalog.pg_class fc on fc.oid = con.confrelid

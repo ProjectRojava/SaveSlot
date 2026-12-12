@@ -44,6 +44,8 @@ export SAVESLOT_TEST_CRDB_URL='postgresql://root@localhost:26258/defaultdb?sslmo
 cargo test -p saveslot-pg
 ```
 
+A seeded PostgreSQL image with realistic data, for manual and automated testing, is described in [dev/seed](dev/seed/README.md).
+
 Integration tests skip with a message when the URLs are unset. Secure CockroachDB: `dev/certs/README.md`.
 
 ## Architecture in one minute

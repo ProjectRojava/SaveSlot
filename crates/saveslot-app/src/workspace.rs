@@ -277,6 +277,7 @@ impl Workspace {
                     window,
                     cx,
                 ),
+                SidebarEvent::Drop(o) => this.drop_object(o.clone(), window, cx),
                 SidebarEvent::OpenJobs { database } => this.open_jobs(database.clone(), cx),
             },
         ));
@@ -1228,6 +1229,23 @@ impl Workspace {
             self.set_active(ix);
             cx.notify();
         }
+    }
+
+    /// Open the drop dialog, unless edits are waiting to be applied (a drop could make them
+    /// impossible to apply).
+    pub fn drop_object(&mut self, target: ObjectRef, window: &mut Window, cx: &mut Context<Self>) {
+        if self.first_pending(cx).is_some() || self.pending_result_changes(cx) > 0 {
+            return crate::notify::notify(
+                window,
+                cx,
+                crate::notify::Notice::new(
+                    crate::notify::Severity::Warning,
+                    "Pending changes",
+                    "Apply or discard your pending changes before dropping anything.",
+                ),
+            );
+        }
+        crate::drop_dialog::open_drop_dialog(self.conns.clone(), target, window, cx);
     }
 
     // ---- disconnect --------------------------------------------------------------------------

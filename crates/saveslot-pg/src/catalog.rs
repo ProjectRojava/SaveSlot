@@ -31,6 +31,7 @@ pub enum QueryId {
     ModelPartitions,
     ModelTableFlags,
     ModelRoutines,
+    ModelSequences,
     ModelSources,
     ModelComments,
     ModelGrants,
@@ -46,7 +47,7 @@ pub enum QueryId {
 }
 
 impl QueryId {
-    pub const ALL: [QueryId; 28] = [
+    pub const ALL: [QueryId; 29] = [
         QueryId::ListDatabases,
         QueryId::ListSchemas,
         QueryId::ListRelations,
@@ -66,6 +67,7 @@ impl QueryId {
         QueryId::ModelPartitions,
         QueryId::ModelTableFlags,
         QueryId::ModelRoutines,
+        QueryId::ModelSequences,
         QueryId::ModelSources,
         QueryId::ModelComments,
         QueryId::ModelGrants,
@@ -90,6 +92,7 @@ impl QueryId {
             | QueryId::ModelPartitions
             | QueryId::ModelTableFlags
             | QueryId::ModelSources
+            | QueryId::ModelSequences
             | QueryId::ModelComments
             | QueryId::ModelGrants
             | QueryId::ModelDependencies
@@ -148,6 +151,7 @@ pub fn pg_sql(id: QueryId) -> &'static str {
         QueryId::ModelTableFlags => include_str!("queries/pg/model_table_flags.sql"),
         QueryId::ModelRoutines => include_str!("queries/pg/model_routines.sql"),
         QueryId::ModelSources => include_str!("queries/pg/model_sources.sql"),
+        QueryId::ModelSequences => include_str!("queries/pg/model_sequences.sql"),
         QueryId::ModelComments => include_str!("queries/pg/model_comments.sql"),
         QueryId::ModelGrants => include_str!("queries/pg/model_grants.sql"),
         QueryId::ModelDependencies => include_str!("queries/pg/model_dependencies.sql"),
@@ -184,6 +188,7 @@ pub fn crdb_sql(id: QueryId) -> Option<&'static str> {
         | QueryId::ModelPartitions
         | QueryId::ModelTableFlags
         | QueryId::ModelRoutines
+        | QueryId::ModelSequences
         | QueryId::ModelRelationStats
         | QueryId::ModelGrants
         | QueryId::EnumLabels

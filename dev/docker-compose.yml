@@ -29,6 +29,14 @@ services:
       timeout: 3s
       retries: 30
 
+  # PostgreSQL with realistic, deterministic data baked into the image (dev/seed, see
+  # dev/seed/README.md). Bound to localhost; no volume, so recreating it resets it.
+  postgres-seeded:
+    profiles: ["seeded"]
+    build: ./seed
+    image: saveslot-seeded-postgres
+    ports: ["127.0.0.1:54323:5432"]
+
   cockroach:
     image: cockroachdb/cockroach:latest
     command: start-single-node --insecure --accept-sql-without-tls

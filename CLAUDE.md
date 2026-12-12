@@ -1,7 +1,7 @@
 # SaveSlot
 
 Native Rust database client for PostgreSQL, CockroachDB and SQLite, built on GPUI + GPUI Kit (`gpui-kit =0.12.0`). Work is planned phase by phase in `docs/phases/vX.Y/phase-N-*.md` (one folder per release; v0.1 is phases 0–8);
-design lives in `docs/design.md`; decisions in `docs/decisions/ADR-NNN-*.md` (next free number: ADR-058). User docs in `docs/user/`.
+design lives in `docs/design.md`; decisions in `docs/decisions/ADR-NNN-*.md` (next free number: ADR-060). User docs in `docs/user/`.
 
 ## Commands
 
@@ -12,7 +12,7 @@ cargo test --workspace            # needs the test servers (env vars below)
 ./scripts/check-deps.sh           # enforces the dependency rules
 ```
 
-Integration and UI tests read `SAVESLOT_TEST_PG_URL`, `SAVESLOT_TEST_PG_TLS_URL`, `SAVESLOT_TEST_CRDB_URL`, `SAVESLOT_TEST_CRDB_TLS_URL` and `SAVESLOT_TEST_POSTGIS_URL` (PostGIS, for the geo viewer). A test whose variable is unset skips itself.
+Integration and UI tests read `SAVESLOT_TEST_PG_URL`, `SAVESLOT_TEST_PG_TLS_URL`, `SAVESLOT_TEST_CRDB_URL`, `SAVESLOT_TEST_CRDB_TLS_URL`, `SAVESLOT_TEST_POSTGIS_URL` (PostGIS, for the geo viewer) and `SAVESLOT_TEST_SEED_URL` (the seeded PostgreSQL image, `dev/seed/README.md`). A test whose variable is unset skips itself.
 Everything that touches the database must pass on **both** PostgreSQL and CockroachDB, and on SQLite where the feature applies (the conformance suite runs on all three).
 
 ## 1. Coding standards
@@ -44,10 +44,11 @@ Everything that touches the database must pass on **both** PostgreSQL and Cockro
 
 Crates and their direction of dependency (arrows = "may depend on"):
 
-`saveslot-app` → `saveslot-pg`, `saveslot-store`, `saveslot-model`, `saveslot-core`, `saveslot-transfer`; `saveslot-transfer` (ADR-049) → `saveslot-pg`, `saveslot-core`, `saveslot-model`; `saveslot-pg` → `saveslot-core`, `saveslot-model`, `saveslot-net`, `saveslot-sqlite`; `saveslot-sqlite` → `saveslot-core`, `saveslot-model`; `saveslot-model` → `saveslot-core`; `saveslot-store` → `saveslot-core`, `saveslot-model`; `saveslot-net` has no workspace dependencies. `saveslot-sql` (lexer, parser, rowan CST, statement framing; no workspace dependencies, ADR-022) is used by `saveslot-core`, which re-exports `split`/`tokenize`. `saveslot-lang` (semantic analysis, ADR-025; later completion and formatter) → `saveslot-sql`, `saveslot-model`, `saveslot-core`; `saveslot-app` may depend on both (not yet wired). `saveslot-conformance` (tests only) → `saveslot-pg`, `saveslot-model`, `saveslot-core`.
+`saveslot-app` → `saveslot-pg`, `saveslot-store`, `saveslot-model`, `saveslot-core`, `saveslot-transfer`; `saveslot-transfer` (ADR-049) → `saveslot-pg`, `saveslot-core`, `saveslot-model`; `saveslot-pg` → `saveslot-core`, `saveslot-model`, `saveslot-net`, `saveslot-sqlite`; `saveslot-sqlite` → `saveslot-core`, `saveslot-model`; `saveslot-model` → `saveslot-core`; `saveslot-store` → `saveslot-core`, `saveslot-model`; `saveslot-net` has no workspace dependencies. `saveslot-sql` (lexer, parser, rowan CST, statement framing; no workspace dependencies, ADR-022) is used by `saveslot-core`, which re-exports `split`/`tokenize`. `saveslot-lang` (semantic analysis, ADR-025; later completion and formatter) → `saveslot-sql`, `saveslot-model`, `saveslot-core`; `saveslot-app` may depend on both (not yet wired). `saveslot-schema` (ADR-059: schema diff, later DDL generation) → `saveslot-model`, `saveslot-core`, later `saveslot-lang`, `saveslot-sql`; `saveslot-app` may depend on it. `saveslot-conformance` (tests only) → `saveslot-pg`, `saveslot-model`, `saveslot-core`, `saveslot-schema`.
 
 - **`saveslot-core`**: pure model, SQL generation, planning (`edit`, `describe`, lexer). No I/O, no UI, no async runtime. Anything decidable without a connection lives here and is unit/property tested.
 - **`saveslot-pg`**: driver. `DriverRuntime` (tokio) owns all I/O; `SessionHandle` is an actor with commands. Values travel as text protocol (ADR-003). SQLite sessions are the same handle served by a `saveslot-sqlite::Engine` on a dedicated OS thread (ADR-018).
+- **`saveslot-schema`** (ADR-059): pure schema diff and DDL code over the object model; no I/O, no UI.
 - **`saveslot-model`**: the typed object model (databases, schemas, every object kind, dependency edges), its lookup index, versioned per-schema codec, level choice and refresh decisions (ADR-019). Pure data and logic: drivers fill it, the store keeps it, the UI reads it.
 - **`saveslot-sqlite`**: synchronous SQLite engine (rusqlite): open modes, introspection, apply, streaming, interrupt. No runtime, no UI.
 - **`saveslot-conformance`**: the engine-generic driver suite; every engine passes the same tests through `SessionHandle`. SQLite always runs; PG/CRDB need the env vars.

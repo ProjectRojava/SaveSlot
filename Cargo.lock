@@ -7145,6 +7145,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "saveslot-schema"
+version = "0.6.0"
+dependencies = [
+ "proptest",
+ "saveslot-core",
+ "saveslot-model",
+]
+
+[[package]]
 name = "saveslot-sql"
 version = "0.6.0"
 dependencies = [

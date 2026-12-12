@@ -4,6 +4,10 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- **Drop…** on objects in the explorer: see everything that depends on the object and the exact SQL before it runs, with `CASCADE` where the server has it. See [schema tools](docs/user/schema-tools.md).
+
 ### Changed
 - The splash screen stays for about 5 seconds (it was 2.5) and shows the author's name and email.
 - Folders on the connections screen stand out: each has its own colour, a header with its name and number of connections, and lines that show what is inside it, including sub-folders. Buttons on the header add a connection or a sub-folder there, and you can drag connections and folders into a folder, or below the list to take them out.
@@ -14,9 +18,14 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Restoring a backup into PostgreSQL 15 or 16 works when your client tools are version 17 or newer. It used to stop at once with "unrecognized configuration parameter transaction_timeout". SaveSlot now runs the restore through `psql`, leaving out that one setting. Parallel jobs are not available for these restores.
 
 ### Internal
+- Testing: a PostgreSQL image with realistic, repeatable data baked in (`dev/seed`, Compose profile `seeded`, port 54323) for manual testing, and tests against it (`SAVESLOT_TEST_SEED_URL`).
+- Phase 14a: ADR-058 (schema diff semantics), ADR-059 (schema code and runner), spikes S19, S20 and S26.
+- Phase 14b: one schema change runner (`SessionHandle::run_schema`), capabilities for transactional DDL and `DROP … CASCADE`.
+- Phase 14c: the object model now holds sequences, identity and generated columns, index keys, constraint details and engine-specific table options; cached models are read again once (model version 2).
+- Phase 14d: new `saveslot-schema` crate with the schema diff engine for schemas, tables, sequences and views, and a random schema generator for tests. Not used by the app yet.
 - `saveslot-pg::tools::restore_command` and `plain_restore_command` choose how a restore runs: `pg_restore` itself, or, for servers older than 17, SQL from `pg_restore -f -` (or a plain file) streamed into `psql` without `SET transaction_timeout` (`saveslot-core::pg_tools::ScriptFilter`, preamble only). With a single transaction SaveSlot sends `BEGIN`, and `COMMIT` only after the whole script arrived (ADR-051 amendment). Unit tests cover the filter and the cut-off script; the conformance test restores an archive and a plain dump through the shared commands.
 - CI: a Windows clippy error (a Unix-only test helper) is fixed, and the dump test now waits for `/proc/<pid>/cmdline` to be filled in instead of failing now and then.
-- Docs: Phase 14 (schema tooling) is split into subphases 14a to 14n (`docs/phases/v0.7/`).
+- Docs: Phase 14 (schema tooling) is split into subphases 14a to 14r (`docs/phases/v0.7/`). Tables go end to end on all three engines first, then the other object kinds. The plan now covers an object model complete enough to diff, a shared runner for schema changes (drop preview ships first), reading DDL files into a model, ADR-059 on where the schema code lives, and spike S26 on CockroachDB DDL.
 - Tree lines are computed in `saveslot-core::folders::tree_guides`; moving a folder now also checks that its sub-folders stay within the nesting limit. Tests cover both and moving in and out of folders.
 - Unit tests for the connection details panel's width and its grouping of facts.
 

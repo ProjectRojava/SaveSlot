@@ -125,6 +125,7 @@ schema model_kinds (Sources)
  dependencies:
   model_kinds.account -> model_kinds.mood (Normal)
   model_kinds.account -> model_kinds.posint (Normal)
+  model_kinds.account -> model_other.region (Normal)
   model_kinds.account_counts -> model_kinds.account (Normal)
   model_kinds.account_id_seq -> model_kinds.account (Internal)
   model_kinds.account_touch -> model_kinds.account (Auto)

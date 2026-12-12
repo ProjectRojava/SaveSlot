@@ -1,0 +1,16 @@
+# Throwaway spikes S19 (diagram canvas) and S20 (layout, SVG/PNG). Run:
+#   cargo run --release --bin layout
+#   cargo run --release --bin live      (opens a window for about 12 seconds)
+[package]
+name = "saveslot-spike-diagram"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+gpui-kit = { version = "=0.12.0" }
+layout-rs = "=0.1.3"
+rust-sugiyama = "=0.4.0"
+resvg = "0.45"

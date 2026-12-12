@@ -1,0 +1,490 @@
+sequence s1
+Sequence(
+    SequenceBody {
+        options: SequenceOptions {
+            data_type: "integer",
+            start: 5,
+            increment: 2,
+            min: 1,
+            max: 1000,
+            cache: 3,
+            cycle: true,
+        },
+        owned_by: Some(
+            (
+                "phase14_core",
+                "t",
+                "c",
+            ),
+        ),
+    },
+)
+sequence t_id_seq
+Sequence(
+    SequenceBody {
+        options: SequenceOptions {
+            data_type: "bigint",
+            start: 10,
+            increment: 5,
+            min: 1,
+            max: 9223372036854775807,
+            cache: 1,
+            cycle: false,
+        },
+        owned_by: Some(
+            (
+                "phase14_core",
+                "t",
+                "id",
+            ),
+        ),
+    },
+)
+table parent
+Table(
+    TableBody {
+        columns: [
+            Column {
+                ordinal: 1,
+                name: "a",
+                type_name: "integer",
+                nullable: false,
+                default: None,
+                identity: None,
+                generated: None,
+                hidden: false,
+                collation: None,
+                comment: None,
+            },
+            Column {
+                ordinal: 2,
+                name: "b",
+                type_name: "integer",
+                nullable: false,
+                default: None,
+                identity: None,
+                generated: None,
+                hidden: false,
+                collation: None,
+                comment: None,
+            },
+        ],
+        constraints: [
+            Constraint {
+                name: "parent_pkey",
+                kind: PrimaryKey,
+                columns: [
+                    "a",
+                    "b",
+                ],
+                definition: "PRIMARY KEY (a, b)",
+                foreign: None,
+                deferrable: false,
+                initially_deferred: false,
+                validated: true,
+                check_expr: None,
+            },
+        ],
+        indexes: [
+            Index {
+                name: "parent_pkey",
+                keys: [
+                    IndexKey {
+                        expr: "a",
+                        collation: None,
+                        opclass: None,
+                        descending: false,
+                        nulls_first: None,
+                    },
+                    IndexKey {
+                        expr: "b",
+                        collation: None,
+                        opclass: None,
+                        descending: false,
+                        nulls_first: None,
+                    },
+                ],
+                include: [],
+                unique: true,
+                primary: true,
+                method: "btree",
+                predicate: None,
+                nulls_not_distinct: false,
+                hash_buckets: None,
+                definition: "CREATE UNIQUE INDEX parent_pkey ON phase14_core.parent USING btree (a, b)",
+            },
+        ],
+        partition: None,
+        grants: [],
+        row_security: false,
+        unlogged: false,
+        hidden_row_id: None,
+        families: [],
+        strict: false,
+        without_rowid: false,
+        autoincrement: false,
+        create_sql: None,
+    },
+)
+table t
+Table(
+    TableBody {
+        columns: [
+            Column {
+                ordinal: 1,
+                name: "id",
+                type_name: "bigint",
+                nullable: false,
+                default: None,
+                identity: Some(
+                    Identity {
+                        always: false,
+                        sequence: Some(
+                            SequenceOptions {
+                                data_type: "bigint",
+                                start: 10,
+                                increment: 5,
+                                min: 1,
+                                max: 9223372036854775807,
+                                cache: 1,
+                                cycle: false,
+                            },
+                        ),
+                    },
+                ),
+                generated: None,
+                hidden: false,
+                collation: None,
+                comment: None,
+            },
+            Column {
+                ordinal: 2,
+                name: "a",
+                type_name: "integer",
+                nullable: true,
+                default: Some(
+                    "1",
+                ),
+                identity: None,
+                generated: None,
+                hidden: false,
+                collation: None,
+                comment: None,
+            },
+            Column {
+                ordinal: 3,
+                name: "b",
+                type_name: "integer",
+                nullable: false,
+                default: None,
+                identity: None,
+                generated: None,
+                hidden: false,
+                collation: None,
+                comment: None,
+            },
+            Column {
+                ordinal: 4,
+                name: "name",
+                type_name: "text",
+                nullable: true,
+                default: None,
+                identity: None,
+                generated: None,
+                hidden: false,
+                collation: Some(
+                    "C",
+                ),
+                comment: None,
+            },
+            Column {
+                ordinal: 5,
+                name: "g",
+                type_name: "integer",
+                nullable: true,
+                default: None,
+                identity: None,
+                generated: Some(
+                    GeneratedColumn {
+                        expr: "(a * 2)",
+                        stored: true,
+                    },
+                ),
+                hidden: false,
+                collation: None,
+                comment: None,
+            },
+            Column {
+                ordinal: 6,
+                name: "c",
+                type_name: "integer",
+                nullable: true,
+                default: None,
+                identity: None,
+                generated: None,
+                hidden: false,
+                collation: None,
+                comment: None,
+            },
+        ],
+        constraints: [
+            Constraint {
+                name: "c_pos",
+                kind: Check,
+                columns: [
+                    "c",
+                ],
+                definition: "CHECK ((c > 0))",
+                foreign: None,
+                deferrable: false,
+                initially_deferred: false,
+                validated: true,
+                check_expr: Some(
+                    "(c > 0)",
+                ),
+            },
+            Constraint {
+                name: "fk",
+                kind: ForeignKey,
+                columns: [
+                    "a",
+                    "b",
+                ],
+                definition: "FOREIGN KEY (a, b) REFERENCES parent(a, b) MATCH FULL ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED",
+                foreign: Some(
+                    ForeignRef {
+                        schema: "phase14_core",
+                        table: "parent",
+                        columns: [
+                            "a",
+                            "b",
+                        ],
+                        on_update: "NO ACTION",
+                        on_delete: "CASCADE",
+                        match_full: true,
+                    },
+                ),
+                deferrable: true,
+                initially_deferred: true,
+                validated: true,
+                check_expr: None,
+            },
+            Constraint {
+                name: "later",
+                kind: Check,
+                columns: [
+                    "a",
+                ],
+                definition: "CHECK ((a > 0)) NOT VALID",
+                foreign: None,
+                deferrable: false,
+                initially_deferred: false,
+                validated: false,
+                check_expr: Some(
+                    "(a > 0)",
+                ),
+            },
+            Constraint {
+                name: "t_pkey",
+                kind: PrimaryKey,
+                columns: [
+                    "id",
+                ],
+                definition: "PRIMARY KEY (id)",
+                foreign: None,
+                deferrable: false,
+                initially_deferred: false,
+                validated: true,
+                check_expr: None,
+            },
+            Constraint {
+                name: "u",
+                kind: Unique,
+                columns: [
+                    "b",
+                ],
+                definition: "UNIQUE (b)",
+                foreign: None,
+                deferrable: false,
+                initially_deferred: false,
+                validated: true,
+                check_expr: None,
+            },
+        ],
+        indexes: [
+            Index {
+                name: "i1",
+                keys: [
+                    IndexKey {
+                        expr: "lower(name)",
+                        collation: None,
+                        opclass: None,
+                        descending: true,
+                        nulls_first: Some(
+                            false,
+                        ),
+                    },
+                    IndexKey {
+                        expr: "a",
+                        collation: None,
+                        opclass: None,
+                        descending: false,
+                        nulls_first: Some(
+                            true,
+                        ),
+                    },
+                ],
+                include: [
+                    "b",
+                ],
+                unique: true,
+                primary: false,
+                method: "btree",
+                predicate: Some(
+                    "a > 0",
+                ),
+                nulls_not_distinct: true,
+                hash_buckets: None,
+                definition: "CREATE UNIQUE INDEX i1 ON phase14_core.t USING btree (lower(name) DESC NULLS LAST, a NULLS FIRST) INCLUDE (b) NULLS NOT DISTINCT WHERE (a > 0)",
+            },
+            Index {
+                name: "i2",
+                keys: [
+                    IndexKey {
+                        expr: "name",
+                        collation: None,
+                        opclass: Some(
+                            "text_pattern_ops",
+                        ),
+                        descending: false,
+                        nulls_first: None,
+                    },
+                ],
+                include: [],
+                unique: false,
+                primary: false,
+                method: "btree",
+                predicate: None,
+                nulls_not_distinct: false,
+                hash_buckets: None,
+                definition: "CREATE INDEX i2 ON phase14_core.t USING btree (name text_pattern_ops)",
+            },
+            Index {
+                name: "t_pkey",
+                keys: [
+                    IndexKey {
+                        expr: "id",
+                        collation: None,
+                        opclass: None,
+                        descending: false,
+                        nulls_first: None,
+                    },
+                ],
+                include: [],
+                unique: true,
+                primary: true,
+                method: "btree",
+                predicate: None,
+                nulls_not_distinct: false,
+                hash_buckets: None,
+                definition: "CREATE UNIQUE INDEX t_pkey ON phase14_core.t USING btree (id)",
+            },
+            Index {
+                name: "u",
+                keys: [
+                    IndexKey {
+                        expr: "b",
+                        collation: None,
+                        opclass: None,
+                        descending: false,
+                        nulls_first: None,
+                    },
+                ],
+                include: [],
+                unique: true,
+                primary: false,
+                method: "btree",
+                predicate: None,
+                nulls_not_distinct: false,
+                hash_buckets: None,
+                definition: "CREATE UNIQUE INDEX u ON phase14_core.t USING btree (b)",
+            },
+        ],
+        partition: None,
+        grants: [],
+        row_security: false,
+        unlogged: false,
+        hidden_row_id: None,
+        families: [],
+        strict: false,
+        without_rowid: false,
+        autoincrement: false,
+        create_sql: None,
+    },
+)
+view v_barrier
+View(
+    ViewBody {
+        columns: [
+            Column {
+                ordinal: 1,
+                name: "id",
+                type_name: "bigint",
+                nullable: true,
+                default: None,
+                identity: None,
+                generated: None,
+                hidden: false,
+                collation: None,
+                comment: None,
+            },
+        ],
+        indexes: [],
+        definition: Some(
+            "CREATE VIEW phase14_core.v_barrier AS\n SELECT id\n   FROM t;",
+        ),
+        grants: [],
+        check_option: None,
+        security_barrier: true,
+    },
+)
+view v_check
+View(
+    ViewBody {
+        columns: [
+            Column {
+                ordinal: 1,
+                name: "id",
+                type_name: "bigint",
+                nullable: true,
+                default: None,
+                identity: None,
+                generated: None,
+                hidden: false,
+                collation: None,
+                comment: None,
+            },
+            Column {
+                ordinal: 2,
+                name: "a",
+                type_name: "integer",
+                nullable: true,
+                default: None,
+                identity: None,
+                generated: None,
+                hidden: false,
+                collation: None,
+                comment: None,
+            },
+        ],
+        indexes: [],
+        definition: Some(
+            "CREATE VIEW phase14_core.v_check AS\n SELECT id,\n    a\n   FROM t\n  WHERE a > 0;",
+        ),
+        grants: [],
+        check_option: Some(
+            "cascaded",
+        ),
+        security_barrier: false,
+    },
+)

@@ -34,6 +34,9 @@ mod data_tab;
 mod data_ui_tests;
 mod deps_tab;
 mod diff_view;
+mod drop_dialog;
+#[cfg(test)]
+mod drop_ui_tests;
 mod dump_dialog;
 #[cfg(test)]
 mod dump_ui_tests;

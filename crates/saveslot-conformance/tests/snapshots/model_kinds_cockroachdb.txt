@@ -8,11 +8,10 @@ schema model_kinds (Sources)
     column qty bigint not null default 1
     column total bigint GENERATED ALWAYS AS (qty * 2) STORED
     column note text
-    column crdb_internal_note_shard_16 bigint not null default mod(fnv32(md5(crdb_internal.datums_to_bytes(note))), 16) hidden
+    column crdb_internal_note_shard_16 bigint not null GENERATED ALWAYS AS (mod(fnv32(md5(crdb_internal.datums_to_bytes(note))), 16)) VIRTUAL hidden
     constraint account_email_key Unique: UNIQUE (email ASC)
     constraint account_pkey PrimaryKey: PRIMARY KEY (id ASC)
     constraint account_region_id_fkey ForeignKey: FOREIGN KEY (region_id) REFERENCES model_other.region(id) ON DELETE SET NULL
-    constraint check_crdb_internal_note_shard_16 Check: CHECK ((crdb_internal_note_shard_16 IN (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)))
     constraint check_qty Check: CHECK ((qty > 0))
     index account_email_key (email) unique
     index account_hash (note)

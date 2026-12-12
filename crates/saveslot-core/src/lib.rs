@@ -6,6 +6,7 @@ pub mod chart;
 pub mod column_format;
 pub mod copy;
 pub mod data_search;
+pub mod definitions;
 pub mod describe;
 pub mod dialect;
 pub mod display;
@@ -37,6 +38,7 @@ pub mod report;
 pub mod result_edit;
 pub mod row_diff;
 pub mod schema;
+pub mod schema_change;
 pub mod script;
 pub mod secret;
 pub mod session_options;
@@ -54,6 +56,7 @@ pub mod visibility;
 
 pub use column_format::{BinaryDisplay, BoolDisplay, ColumnFormat, ZoneDisplay};
 pub use copy::*;
+pub use definitions::IndexKey;
 pub use describe::*;
 pub use dialect::{Affinity, Dialect, dialect_for};
 pub use display::*;
@@ -76,6 +79,9 @@ pub use pgpass::{PgPassEntry, find_password, parse_pgpass};
 pub use profile::*;
 pub use report::{ISSUES_URL, bug_report_url};
 pub use schema::*;
+pub use schema_change::{
+    Placement, SchemaError, SchemaOutcome, SchemaStatement, runs_in_one_transaction,
+};
 pub use secret::Secret;
 pub use session_options::{SessionOptions, SetOption, format_extra_sets, parse_extra_sets};
 pub use tx_mode::{

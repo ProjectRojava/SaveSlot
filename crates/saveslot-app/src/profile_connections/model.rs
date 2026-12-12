@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{AppContext as _, AsyncApp, Context, Task, WeakEntity};
-use saveslot_core::{CoreError, dialect_for};
+use saveslot_core::{Capabilities, CoreError, dialect_for, is_system_schema};
 use saveslot_model::{DatabaseModel, JobAction, JobInfo, Level, ModelIndex, RelationStats};
-use saveslot_pg::{PipelineOptions, Progress};
+use saveslot_pg::{PipelineOptions, Progress, SessionHandle};
 use saveslot_store::ModelStore;
 
 use super::{ProfileConnections, ProfileEvent};
@@ -104,6 +104,37 @@ impl ProfileConnections {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Every non-system schema of `db`, read now with its dependencies, for the drop preview
+    /// (ADR-059 §5: the cached model may hold only some schemas). Also returns the session the
+    /// change will run on.
+    pub async fn read_for_drop(
+        this: &WeakEntity<Self>,
+        cx: &mut AsyncApp,
+        db: &str,
+    ) -> Result<(SessionHandle, DatabaseModel), CoreError> {
+        let s = Self::session_for(this, cx, db).await?;
+        // Without recorded dependencies the views' text is what is searched.
+        let level = if s.info().capabilities.contains(Capabilities::DROP_CASCADE) {
+            Level::Structure
+        } else {
+            Level::Sources
+        };
+        let now = unix_now();
+        let mut model = DatabaseModel {
+            name: db.to_owned(),
+            schemas: Vec::new(),
+            shared: Vec::new(),
+        };
+        for schema in s.list_schemas().await? {
+            if !is_system_schema(&schema.name) {
+                model
+                    .schemas
+                    .push(s.introspect_schema(&schema.name, level, now).await?);
+            }
+        }
+        Ok((s, model))
     }
 
     fn overrides_key(&self) -> String {

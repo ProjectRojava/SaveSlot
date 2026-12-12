@@ -631,6 +631,7 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("ToggleFavorite", "tree context menu"),
     ("ShowDependencies", "tree context menu"),
     ("EditComment", "tree context menu"),
+    ("DropObject", "tree context menu"),
     ("OpenInfo", "tree context menu"),
     ("ReadSchemaNames", "schema context menu"),
     ("ReadSchemaStructure", "schema context menu"),

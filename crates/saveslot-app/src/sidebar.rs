@@ -109,6 +109,8 @@ pub enum SidebarEvent {
         column: Option<String>,
         current: String,
     },
+    /// Drop the object, after showing what depends on it.
+    Drop(ObjectRef),
     /// Open the server's job list of a database.
     OpenJobs {
         database: String,
@@ -1319,6 +1321,7 @@ fn render_row(
             .menu("Import data…", Box::new(ImportIntoTable))
             .menu("Generate test data…", Box::new(GenerateTestData))
             .menu("Copy to…", Box::new(CopyRelationTo))
+            .menu("Drop…", Box::new(DropObject))
             .menu("Refresh", Box::new(Refresh)),
         MenuKind::Object => menu
             .menu("View source", Box::new(ShowSource))
@@ -1328,6 +1331,7 @@ fn render_row(
             .menu("Edit comment…", Box::new(EditComment))
             .menu("Copy name", Box::new(CopyName))
             .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
+            .menu("Drop…", Box::new(DropObject))
             .menu("Refresh", Box::new(Refresh)),
         MenuKind::Column => menu.menu("Edit comment…", Box::new(EditComment)),
         MenuKind::Other => menu.menu("Refresh", Box::new(Refresh)),
@@ -1566,6 +1570,11 @@ impl Render for SchemaSidebar {
                 }
             }))
             .on_action(cx.listener(|this, _: &EditComment, _, cx| this.edit_comment(cx)))
+            .on_action(cx.listener(|this, _: &DropObject, _, cx| {
+                if let Some(o) = this.selected_object() {
+                    cx.emit(SidebarEvent::Drop(o));
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &OpenInfo, _, cx| this.open_selected(SubView::Info, cx)),
             )

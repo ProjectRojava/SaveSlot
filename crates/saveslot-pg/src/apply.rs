@@ -48,7 +48,7 @@ pub async fn apply_plan(
 }
 
 /// 10 ms doubling to 500 ms, plus up to 50% jitter.
-fn backoff(attempt: u32) -> Duration {
+pub(crate) fn backoff(attempt: u32) -> Duration {
     let base = (10u64 << (attempt - 1).min(6)).min(500);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -56,11 +56,11 @@ fn backoff(attempt: u32) -> Duration {
     Duration::from_millis(base + nanos % (base / 2 + 1))
 }
 
-async fn rollback(client: &Client) {
+pub(crate) async fn rollback(client: &Client) {
     let _ = client.simple_query("ROLLBACK").await;
 }
 
-fn is_retryable(e: &tokio_postgres::Error) -> bool {
+pub(crate) fn is_retryable(e: &tokio_postgres::Error) -> bool {
     e.as_db_error().is_some_and(|d| d.code().code() == "40001")
 }
 

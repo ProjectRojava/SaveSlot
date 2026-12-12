@@ -11,6 +11,7 @@ mod load;
 mod model;
 mod pipeline;
 mod runtime;
+mod schema_run;
 pub mod search;
 mod session;
 mod stream;

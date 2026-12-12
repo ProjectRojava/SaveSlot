@@ -38,6 +38,8 @@ fn render_object(out: &mut String, o: &Object) {
         let _ = writeln!(out, "    comment: {c}");
     }
     match &o.body {
+        // Every sequence field is checked in `model_core`.
+        Body::Sequence(_) => {}
         Body::None => {}
         Body::Table(t) => {
             for c in &t.columns {
@@ -48,7 +50,7 @@ fn render_object(out: &mut String, o: &Object) {
                 if let Some(d) = &c.default {
                     let _ = write!(line, " default {d}");
                 }
-                if let Some(g) = &c.generated {
+                if let Some(g) = c.generation_text() {
                     let _ = write!(line, " {g}");
                 }
                 if c.hidden {
@@ -74,7 +76,11 @@ fn render_object(out: &mut String, o: &Object) {
                     out,
                     "    index {} ({}){}{}{}",
                     i.name,
-                    i.columns.join(", "),
+                    i.keys
+                        .iter()
+                        .map(|k| k.expr.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
                     if i.unique { " unique" } else { "" },
                     if i.primary { " primary" } else { "" },
                     i.predicate
@@ -119,7 +125,16 @@ fn render_object(out: &mut String, o: &Object) {
                 let _ = writeln!(out, "    column {} {}", c.name, c.type_name);
             }
             for i in &v.indexes {
-                let _ = writeln!(out, "    index {} ({})", i.name, i.columns.join(", "));
+                let _ = writeln!(
+                    out,
+                    "    index {} ({})",
+                    i.name,
+                    i.keys
+                        .iter()
+                        .map(|k| k.expr.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
             }
             if let Some(d) = &v.definition {
                 for l in d.lines() {

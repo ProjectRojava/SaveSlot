@@ -1,0 +1,512 @@
+################ pg
+DROP SCHEMA IF EXISTS phase14_s26 CASCADE;
+NOTICE:  00000: schema "phase14_s26" does not exist, skipping
+LOCATION:  does_not_exist_skipping, dropcmds.c:521
+DROP SCHEMA
+CREATE SCHEMA phase14_s26;
+CREATE SCHEMA
+SET search_path = phase14_s26;
+SET
+-- 1. failure reported at or after COMMIT: unique index over duplicates, column added in a txn
+CREATE TABLE t (id INT PRIMARY KEY, a INT, s TEXT);
+CREATE TABLE
+INSERT INTO t VALUES (1,1,'10'),(2,1,'x');
+INSERT 0 2
+BEGIN;
+BEGIN
+ALTER TABLE t ADD COLUMN b INT;
+ALTER TABLE
+CREATE UNIQUE INDEX t_a ON t (a);
+ERROR:  23505: could not create unique index "t_a"
+DETAIL:  Key (a)=(1) is duplicated.
+SCHEMA NAME:  phase14_s26
+TABLE NAME:  t
+CONSTRAINT NAME:  t_a
+LOCATION:  comparetup_index_btree_tiebreak, tuplesortvariants.c:1706
+COMMIT;
+ROLLBACK
+SELECT column_name FROM information_schema.columns WHERE table_schema='phase14_s26' AND table_name='t' ORDER BY 1;
+ column_name 
+-------------
+ a
+ id
+ s
+(3 rows)
+
+ROLLBACK;
+ROLLBACK
+BEGIN;
+WARNING:  25P01: there is no transaction in progress
+LOCATION:  UserAbortTransactionBlock, xact.c:4294
+BEGIN
+ALTER TABLE t ADD COLUMN c INT;
+ALTER TABLE
+ALTER TABLE t ADD CONSTRAINT t_a_uq UNIQUE (a);
+ERROR:  23505: could not create unique index "t_a_uq"
+DETAIL:  Key (a)=(1) is duplicated.
+SCHEMA NAME:  phase14_s26
+TABLE NAME:  t
+CONSTRAINT NAME:  t_a_uq
+LOCATION:  comparetup_index_btree_tiebreak, tuplesortvariants.c:1706
+COMMIT;
+ROLLBACK
+SELECT column_name FROM information_schema.columns WHERE table_schema='phase14_s26' AND table_name='t' ORDER BY 1;
+ column_name 
+-------------
+ a
+ id
+ s
+(3 rows)
+
+ROLLBACK;
+ROLLBACK
+BEGIN;
+WARNING:  25P01: there is no transaction in progress
+LOCATION:  UserAbortTransactionBlock, xact.c:4294
+BEGIN
+ALTER TABLE t ADD CONSTRAINT t_chk CHECK (a > 5);
+COMMIT;
+ERROR:  23514: check constraint "t_chk" of relation "t" is violated by some row
+SCHEMA NAME:  phase14_s26
+TABLE NAME:  t
+CONSTRAINT NAME:  t_chk
+LOCATION:  ATRewriteTable, tablecmds.c:6529
+ROLLBACK
+ROLLBACK;
+ROLLBACK
+-- 2. column type changes
+ALTER TABLE t ALTER COLUMN a TYPE BIGINT;
+WARNING:  25P01: there is no transaction in progress
+LOCATION:  UserAbortTransactionBlock, xact.c:4294
+ALTER TABLE
+ALTER TABLE t ALTER COLUMN a TYPE TEXT;
+ALTER TABLE
+ALTER TABLE t ALTER COLUMN a TYPE INT USING a::INT;
+ALTER TABLE
+ALTER TABLE t ALTER COLUMN s TYPE VARCHAR(10);
+ALTER TABLE
+BEGIN; ALTER TABLE t ALTER COLUMN s TYPE VARCHAR(20); COMMIT;
+BEGIN
+ALTER TABLE
+COMMIT
+BEGIN; ALTER TABLE t ALTER COLUMN a TYPE TEXT; ROLLBACK;
+BEGIN
+ALTER TABLE
+ROLLBACK
+-- 3. enum values
+CREATE TYPE mood AS ENUM ('a','b');
+CREATE TYPE
+CREATE TABLE m (v mood);
+CREATE TABLE
+BEGIN; ALTER TYPE mood ADD VALUE 'c'; INSERT INTO m VALUES ('c'); COMMIT;
+BEGIN
+ALTER TYPE
+ERROR:  55P04: unsafe use of new value "c" of enum type mood
+LINE 1: INSERT INTO m VALUES ('c');
+                              ^
+HINT:  New enum values must be committed before they can be used.
+LOCATION:  check_safe_enum_use, enum.c:97
+ROLLBACK
+ROLLBACK;
+WARNING:  25P01: there is no transaction in progress
+LOCATION:  UserAbortTransactionBlock, xact.c:4294
+ROLLBACK
+BEGIN; ALTER TYPE mood ADD VALUE 'd'; COMMIT;
+BEGIN
+ALTER TYPE
+COMMIT
+INSERT INTO m VALUES ('d');
+INSERT 0 1
+-- 4. concurrent index
+BEGIN; CREATE INDEX CONCURRENTLY t_s_c ON t (s); COMMIT;
+BEGIN
+ERROR:  25001: CREATE INDEX CONCURRENTLY cannot run inside a transaction block
+LOCATION:  PreventInTransactionBlock, xact.c:3673
+ROLLBACK
+ROLLBACK;
+ROLLBACK
+CREATE INDEX CONCURRENTLY t_s_c2 ON t (s);
+WARNING:  25P01: there is no transaction in progress
+LOCATION:  UserAbortTransactionBlock, xact.c:4294
+CREATE INDEX
+-- 5. partitioning, hash sharding
+CREATE TABLE p (id INT, d INT, PRIMARY KEY (id, d)) PARTITION BY RANGE (d);
+CREATE TABLE
+CREATE TABLE p2 (id INT PRIMARY KEY) PARTITION BY RANGE (id) (PARTITION low VALUES FROM (MINVALUE) TO (10));
+CREATE TABLE h (id INT PRIMARY KEY USING HASH);
+ERROR:  42601: syntax error at or near "("
+LINE 1: ...E p2 (id INT PRIMARY KEY) PARTITION BY RANGE (id) (PARTITION...
+                                                             ^
+LOCATION:  scanner_yyerror, scan.l:1236
+ERROR:  42601: syntax error at or near "HASH"
+LINE 1: CREATE TABLE h (id INT PRIMARY KEY USING HASH);
+                                                 ^
+LOCATION:  scanner_yyerror, scan.l:1236
+SELECT column_name, is_hidden FROM crdb_internal.table_columns c, LATERAL (SELECT c.hidden AS is_hidden) x WHERE descriptor_name='h';
+SHOW CREATE TABLE h;
+ERROR:  42P01: relation "crdb_internal.table_columns" does not exist
+LINE 1: SELECT column_name, is_hidden FROM crdb_internal.table_colum...
+                                           ^
+LOCATION:  parserOpenTable, parse_relation.c:1477
+-- 6. routine error positions
+CREATE FUNCTION f1() RETURNS INT LANGUAGE SQL AS $$
+  SELECT nope FROM t
+$$;
+ERROR:  42601: syntax error at or near "CREATE"
+LINE 1: SHOW CREATE TABLE h;
+             ^
+LOCATION:  scanner_yyerror, scan.l:1236
+CREATE FUNCTION f2() RETURNS INT LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN 1 +;
+END
+$$;
+ERROR:  42703: column "nope" does not exist
+LINE 2:   SELECT nope FROM t
+                 ^
+LOCATION:  errorMissingColumn, parse_relation.c:3854
+CREATE FUNCTION f3() RETURNS INT LANGUAGE SQL AS $$ SELEC 1 $$;
+ERROR:  42601: syntax error at end of input
+LINE 3:   RETURN 1 +;
+                    ^
+LOCATION:  scanner_yyerror, scan.l:1228
+-- 7. drop behaviour
+CREATE TABLE base (id INT PRIMARY KEY);
+ERROR:  42601: syntax error at or near "SELEC"
+LINE 1: ...EATE FUNCTION f3() RETURNS INT LANGUAGE SQL AS $$ SELEC 1 $$...
+                                                             ^
+LOCATION:  scanner_yyerror, scan.l:1236
+CREATE TABLE
+CREATE VIEW v1 AS SELECT id FROM base;
+CREATE VIEW
+CREATE VIEW v2 AS SELECT id FROM v1;
+CREATE VIEW
+DROP TABLE base;
+DROP TABLE base RESTRICT;
+ERROR:  2BP01: cannot drop table base because other objects depend on it
+DETAIL:  view v1 depends on table base
+view v2 depends on view v1
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+LOCATION:  reportDependentObjects, dependency.c:1148
+ERROR:  2BP01: cannot drop table base because other objects depend on it
+DETAIL:  view v1 depends on table base
+view v2 depends on view v1
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+LOCATION:  reportDependentObjects, dependency.c:1148
+BEGIN; DROP TABLE base CASCADE; ROLLBACK;
+BEGIN
+NOTICE:  00000: drop cascades to 2 other objects
+DETAIL:  drop cascades to view v1
+drop cascades to view v2
+LOCATION:  reportDependentObjects, dependency.c:1165
+DROP TABLE
+ROLLBACK
+SELECT count(*) FROM v2;
+ count 
+-------
+     0
+(1 row)
+
+DROP SCHEMA phase14_s26 CASCADE;
+NOTICE:  00000: drop cascades to 7 other objects
+DETAIL:  drop cascades to table t
+drop cascades to type mood
+drop cascades to table m
+drop cascades to table p
+drop cascades to table base
+drop cascades to view v1
+drop cascades to view v2
+LOCATION:  reportDependentObjects, dependency.c:1165
+DROP SCHEMA
+################ crdb
+DROP SCHEMA IF EXISTS phase14_s26 CASCADE;
+DROP SCHEMA
+CREATE SCHEMA phase14_s26;
+CREATE SCHEMA
+SET search_path = phase14_s26;
+SET
+-- 1. failure reported at or after COMMIT: unique index over duplicates, column added in a txn
+CREATE TABLE t (id INT PRIMARY KEY, a INT, s TEXT);
+CREATE TABLE
+INSERT INTO t VALUES (1,1,'10'),(2,1,'x');
+INSERT 0 2
+BEGIN;
+BEGIN
+ALTER TABLE t ADD COLUMN b INT;
+NOTICE:  00000: auto-committing transaction before processing DDL due to autocommit_before_ddl setting
+LOCATION:  maybeAutoCommitBeforeDDL, conn_executor_ddl.go:104
+NOTICE:  00000: waiting for job(s) to complete: 1235438651795439617
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+ALTER TABLE
+CREATE UNIQUE INDEX t_a ON t (a);
+NOTICE:  00000: waiting for job(s) to complete: 1235438652360556545
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+ERROR:  23505: failed to ingest index entries during backfill: duplicate key value violates unique constraint "t_a"
+DETAIL:  Key (a)=(1) already exists.
+CONSTRAINT NAME:  t_a
+LOCATION:  NewUniquenessConstraintViolationError, errors.go:136
+COMMIT;
+WARNING:  25P01: there is no transaction in progress
+LOCATION:  init, exec_util.go:842
+COMMIT
+SELECT column_name FROM information_schema.columns WHERE table_schema='phase14_s26' AND table_name='t' ORDER BY 1;
+ column_name 
+-------------
+ a
+ b
+ id
+ s
+(4 rows)
+
+ROLLBACK;
+ROLLBACK
+BEGIN;
+WARNING:  25P01: there is no transaction in progress
+LOCATION:  init, exec_util.go:842
+BEGIN
+ALTER TABLE t ADD COLUMN c INT;
+NOTICE:  00000: auto-committing transaction before processing DDL due to autocommit_before_ddl setting
+LOCATION:  maybeAutoCommitBeforeDDL, conn_executor_ddl.go:104
+NOTICE:  00000: waiting for job(s) to complete: 1235438653299785729
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+ALTER TABLE
+ALTER TABLE t ADD CONSTRAINT t_a_uq UNIQUE (a);
+NOTICE:  00000: waiting for job(s) to complete: 1235438653854449665
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+ERROR:  23505: failed to ingest index entries during backfill: duplicate key value violates unique constraint "t_a_uq"
+DETAIL:  Key (a)=(1) already exists.
+CONSTRAINT NAME:  t_a_uq
+LOCATION:  NewUniquenessConstraintViolationError, errors.go:136
+COMMIT;
+COMMIT
+SELECT column_name FROM information_schema.columns WHERE table_schema='phase14_s26' AND table_name='t' ORDER BY 1;
+WARNING:  25P01: there is no transaction in progress
+LOCATION:  init, exec_util.go:842
+ column_name 
+-------------
+ a
+ b
+ c
+ id
+ s
+(5 rows)
+
+ROLLBACK;
+ROLLBACK
+BEGIN;
+WARNING:  25P01: there is no transaction in progress
+LOCATION:  init, exec_util.go:842
+BEGIN
+ALTER TABLE t ADD CONSTRAINT t_chk CHECK (a > 5);
+NOTICE:  00000: auto-committing transaction before processing DDL due to autocommit_before_ddl setting
+LOCATION:  maybeAutoCommitBeforeDDL, conn_executor_ddl.go:104
+NOTICE:  00000: waiting for job(s) to complete: 1235438654750130177
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+COMMIT;
+ERROR:  23514: validation of CHECK "a > 5:::INT8" failed on row: id=1, a=1, s='10', b=NULL, c=NULL
+LOCATION:  newCheckViolationErr, check.go:1144
+WARNING:  25P01: there is no transaction in progress
+LOCATION:  init, exec_util.go:842
+COMMIT
+ROLLBACK;
+ROLLBACK
+-- 2. column type changes
+ALTER TABLE t ALTER COLUMN a TYPE BIGINT;
+WARNING:  25P01: there is no transaction in progress
+LOCATION:  init, exec_util.go:842
+ALTER TABLE
+ALTER TABLE t ALTER COLUMN a TYPE TEXT;
+NOTICE:  00000: waiting for job(s) to complete: 1235438655312953345
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+ALTER TABLE
+ALTER TABLE t ALTER COLUMN a TYPE INT USING a::INT;
+NOTICE:  00000: waiting for job(s) to complete: 1235438657400733697
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+ALTER TABLE
+ALTER TABLE t ALTER COLUMN s TYPE VARCHAR(10);
+NOTICE:  00000: waiting for job(s) to complete: 1235438659511975937
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+ALTER TABLE
+BEGIN; ALTER TABLE t ALTER COLUMN s TYPE VARCHAR(20); COMMIT;
+BEGIN
+NOTICE:  00000: auto-committing transaction before processing DDL due to autocommit_before_ddl setting
+LOCATION:  maybeAutoCommitBeforeDDL, conn_executor_ddl.go:104
+NOTICE:  00000: waiting for job(s) to complete: 1235438660217929729
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+ALTER TABLE
+WARNING:  25P01: there is no transaction in progress
+LOCATION:  init, exec_util.go:842
+COMMIT
+BEGIN; ALTER TABLE t ALTER COLUMN a TYPE TEXT; ROLLBACK;
+BEGIN
+NOTICE:  00000: auto-committing transaction before processing DDL due to autocommit_before_ddl setting
+LOCATION:  maybeAutoCommitBeforeDDL, conn_executor_ddl.go:104
+NOTICE:  00000: waiting for job(s) to complete: 1235438660705386497
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+ALTER TABLE
+ROLLBACK
+-- 3. enum values
+CREATE TYPE mood AS ENUM ('a','b');
+WARNING:  25P01: there is no transaction in progress
+LOCATION:  init, exec_util.go:842
+CREATE TYPE
+CREATE TABLE m (v mood);
+CREATE TABLE
+BEGIN; ALTER TYPE mood ADD VALUE 'c'; INSERT INTO m VALUES ('c'); COMMIT;
+BEGIN
+NOTICE:  00000: auto-committing transaction before processing DDL due to autocommit_before_ddl setting
+LOCATION:  maybeAutoCommitBeforeDDL, conn_executor_ddl.go:104
+NOTICE:  00000: waiting for job(s) to complete: 1235438663591133185
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+ALTER TYPE
+INSERT 0 1
+WARNING:  25P01: there is no transaction in progress
+LOCATION:  init, exec_util.go:842
+COMMIT
+ROLLBACK;
+ROLLBACK
+BEGIN; ALTER TYPE mood ADD VALUE 'd'; COMMIT;
+WARNING:  25P01: there is no transaction in progress
+LOCATION:  init, exec_util.go:842
+BEGIN
+NOTICE:  00000: auto-committing transaction before processing DDL due to autocommit_before_ddl setting
+LOCATION:  maybeAutoCommitBeforeDDL, conn_executor_ddl.go:104
+NOTICE:  00000: waiting for job(s) to complete: 1235438664048574465
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+ALTER TYPE
+WARNING:  25P01: there is no transaction in progress
+LOCATION:  init, exec_util.go:842
+COMMIT
+INSERT INTO m VALUES ('d');
+INSERT 0 1
+-- 4. concurrent index
+BEGIN; CREATE INDEX CONCURRENTLY t_s_c ON t (s); COMMIT;
+BEGIN
+NOTICE:  00000: auto-committing transaction before processing DDL due to autocommit_before_ddl setting
+LOCATION:  maybeAutoCommitBeforeDDL, conn_executor_ddl.go:104
+NOTICE:  00000: waiting for job(s) to complete: 1235438664501198849
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+NOTICE:  00000: CONCURRENTLY is not required as all indexes are created concurrently
+LOCATION:  CreateIndex, create_index.go:270
+CREATE INDEX
+WARNING:  25P01: there is no transaction in progress
+LOCATION:  init, exec_util.go:842
+COMMIT
+ROLLBACK;
+WARNING:  25P01: there is no transaction in progress
+LOCATION:  init, exec_util.go:842
+ROLLBACK
+CREATE INDEX CONCURRENTLY t_s_c2 ON t (s);
+NOTICE:  00000: waiting for job(s) to complete: 1235438665761849345
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+NOTICE:  00000: CONCURRENTLY is not required as all indexes are created concurrently
+LOCATION:  CreateIndex, create_index.go:270
+CREATE INDEX
+-- 5. partitioning, hash sharding
+CREATE TABLE p (id INT, d INT, PRIMARY KEY (id, d)) PARTITION BY RANGE (d);
+CREATE TABLE p2 (id INT PRIMARY KEY) PARTITION BY RANGE (id) (PARTITION low VALUES FROM (MINVALUE) TO (10));
+ERROR:  42601: at or near "EOF": syntax error
+DETAIL:  source SQL:
+CREATE TABLE p (id INT, d INT, PRIMARY KEY (id, d)) PARTITION BY RANGE (d)
+                                                                          ^
+HINT:  try \h CREATE TABLE
+LOCATION:  Error, lexer.go:450
+CREATE TABLE
+CREATE TABLE h (id INT PRIMARY KEY USING HASH);
+CREATE TABLE
+SELECT column_name, is_hidden FROM crdb_internal.table_columns c, LATERAL (SELECT c.hidden AS is_hidden) x WHERE descriptor_name='h';
+ERROR:  42501: Access to crdb_internal and system is restricted.
+HINT:  These interfaces are unsupported in production. To proceed, set the session variable allow_unsafe_internals = true (not recommended), or contact Cockroach Labs for a supported alternative.
+LOCATION:  init, errors.go:735
+SHOW CREATE TABLE h;
+ table_name |                                                            create_statement                                                             
+------------+-----------------------------------------------------------------------------------------------------------------------------------------
+ h          | CREATE TABLE phase14_s26.h (                                                                                                           +
+            |         crdb_internal_id_shard_16 INT8 NOT VISIBLE NOT NULL AS (mod(fnv32(md5(crdb_internal.datums_to_bytes(id))), 16:::INT8)) VIRTUAL,+
+            |         id INT8 NOT NULL,                                                                                                              +
+            |         CONSTRAINT h_pkey PRIMARY KEY (id ASC) USING HASH WITH (bucket_count=16)                                                       +
+            | ) WITH (schema_locked = true);
+(1 row)
+
+-- 6. routine error positions
+CREATE FUNCTION f1() RETURNS INT LANGUAGE SQL AS $$
+  SELECT nope FROM t
+$$;
+CREATE FUNCTION f2() RETURNS INT LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN 1 +;
+END
+$$;
+ERROR:  42703: column "nope" does not exist
+LOCATION:  NewUndefinedColumnError, column_resolver.go:191
+CREATE FUNCTION f3() RETURNS INT LANGUAGE SQL AS $$ SELEC 1 $$;
+ERROR:  42601: at or near "+": at or near ")": syntax error
+DETAIL:  source SQL:
+SET ROW (1 +)
+            ^
+--
+source SQL:
+BEGIN
+  RETURN 1 +;
+           ^
+HINT:  try \h SET SESSION
+LOCATION:  Error, lexer.go:450
+ERROR:  42601: at or near "selec": syntax error
+DETAIL:  source SQL:
+SELEC 1 
+^
+LOCATION:  Error, lexer.go:450
+-- 7. drop behaviour
+CREATE TABLE base (id INT PRIMARY KEY);
+CREATE TABLE
+CREATE VIEW v1 AS SELECT id FROM base;
+NOTICE:  00000: waiting for job(s) to complete: 1235438667399036929
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+CREATE VIEW
+CREATE VIEW v2 AS SELECT id FROM v1;
+NOTICE:  00000: waiting for job(s) to complete: 1235438667696996353
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+CREATE VIEW
+DROP TABLE base;
+ERROR:  2BP01: cannot drop relation "base" because view "v1" depends on it
+HINT:  consider dropping "v1" first.
+LOCATION:  NewDependentObjectErrorf, errors.go:341
+DROP TABLE base RESTRICT;
+ERROR:  2BP01: cannot drop relation "base" because view "v1" depends on it
+HINT:  consider dropping "v1" first.
+LOCATION:  NewDependentObjectErrorf, errors.go:341
+BEGIN; DROP TABLE base CASCADE; ROLLBACK;
+BEGIN
+NOTICE:  00000: auto-committing transaction before processing DDL due to autocommit_before_ddl setting
+LOCATION:  maybeAutoCommitBeforeDDL, conn_executor_ddl.go:104
+NOTICE:  00000: waiting for job(s) to complete: 1235438668023365633
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+DROP TABLE
+WARNING:  25P01: there is no transaction in progress
+LOCATION:  init, exec_util.go:842
+ROLLBACK
+SELECT count(*) FROM v2;
+DROP SCHEMA phase14_s26 CASCADE;
+ERROR:  42P01: relation "v2" does not exist
+LOCATION:  NewUndefinedRelationError, errors.go:242
+NOTICE:  00000: waiting for job(s) to complete: 1235438668544901121
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+DROP SCHEMA

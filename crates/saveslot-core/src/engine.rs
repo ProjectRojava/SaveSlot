@@ -59,8 +59,10 @@ impl EngineKind {
                     | C::COPY_FROM_STDIN
                     | C::DISABLE_TRIGGERS
                     | C::PG_CLIENT_TOOLS
+                    | C::TRANSACTIONAL_DDL
+                    | C::DROP_CASCADE
             }
-            EngineKind::Cockroach => pg_wire | C::SNAPSHOT_READS | C::JOBS,
+            EngineKind::Cockroach => pg_wire | C::SNAPSHOT_READS | C::JOBS | C::DROP_CASCADE,
             // Attached databases appear as schemas; cancel is `sqlite3_interrupt`, which is local.
             EngineKind::Sqlite => {
                 C::TRANSACTIONS
@@ -70,6 +72,7 @@ impl EngineKind {
                     | C::STATEMENT_TIMEOUT
                     | C::RETURNING
                     | C::LOCAL_FILE
+                    | C::TRANSACTIONAL_DDL
             }
             EngineKind::MySql | EngineKind::MariaDb => C::NONE,
         }
@@ -119,6 +122,11 @@ impl Capabilities {
     /// `pg_dump`, `pg_restore` and `psql` can dump and restore it (PostgreSQL; CockroachDB has
     /// its own `BACKUP`, and `pg_dump` cannot read its catalogs).
     pub const PG_CLIENT_TOOLS: Self = Self(1 << 21);
+    /// DDL rolls back with its transaction. Not CockroachDB: it commits before DDL by default and
+    /// can report a schema change failing after `COMMIT` (spike S26, ADR-059).
+    pub const TRANSACTIONAL_DDL: Self = Self(1 << 22);
+    /// `DROP … CASCADE` exists.
+    pub const DROP_CASCADE: Self = Self(1 << 23);
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0

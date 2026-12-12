@@ -16,6 +16,9 @@ Throwaway code lives in `spikes/` (excluded from the workspace). Environment: Ub
 | S9 | Platforms | **Partial**: Linux/Wayland only. See [ADR-004](ADR-004-msrv-edition-platforms.md) |
 | S15 | Charts | **Go**: GPUI Kit charts over downsampled series, SaveSlot scatter/time axis/export. See [ADR-036](ADR-036-charts-and-maps.md) |
 | S16 | Maps and geometry | **Go**: `wkb` + `geo-types`, SaveSlot canvas, tiles opt-in. See [ADR-036](ADR-036-charts-and-maps.md) |
+| S19 | Diagram canvas | **Go with a limit**: our paint work is about 1 ms; 60 fps not shown, the machine rendered in software |
+| S20 | Diagram layout and image export | **Go**: `rust-sugiyama` for positions, SaveSlot edge routing; SVG written by hand, PNG via `resvg` |
+| S26 | DDL on PostgreSQL and CockroachDB | **Go**: CockroachDB runs schema changes one statement at a time. See [ADR-059](ADR-059-schema-code-and-runner.md) |
 
 ## S6 `DataTable` fitness (go)
 
@@ -199,3 +202,64 @@ Release binary size added, stripped (baseline binary 0.33 MB): `rust_xlsxwriter`
 | Licences | **Allowed** | MIT / Apache-2.0, plus `zstd` / `zstd-sys` and `snap` (BSD-3-Clause, BSD-2-Clause) and `zlib-rs` (Zlib), all in `deny.toml`'s allow list. `zstd-sys` builds the C zstd library with `cc` on every platform; the compression wrappers of 13b need it anyway. |
 
 Decisions: [ADR-049](ADR-049-transfer-pipeline.md). Not measured: macOS/Windows binary sizes, xls/ods, very wide sheets.
+
+## S26 DDL on PostgreSQL and CockroachDB (Phase 14a, go; CockroachDB runs schema changes one at a time)
+
+Harness `spikes/ddl` (`psql` against both dev containers), PostgreSQL 18.7 and CockroachDB v26.4.2, Ryzen 9 7950X, WSL2, local Docker. S21–S25 are reserved by Phases 15–17.
+
+**Transactions**
+
+- PostgreSQL: `ADD COLUMN`, type changes, unique and check constraints, indexes and views all roll back together; an error at any statement or at `COMMIT` leaves nothing behind.
+- PostgreSQL refuses `CREATE INDEX CONCURRENTLY` in a transaction (`25001`). `ALTER TYPE … ADD VALUE` is accepted in one, but using the new value before `COMMIT` fails (`55P04`).
+- CockroachDB v26.4 defaults to `autocommit_before_ddl = on`: a DDL statement inside `BEGIN` commits the transaction first. `BEGIN; DROP TABLE t CASCADE; ROLLBACK` **dropped the table**.
+- With `autocommit_before_ddl = off`: new tables are created `schema_locked` (the default), and `ALTER` on them inside a transaction fails with `57000`. `schema_locked` can only be changed in a statement of its own, outside a transaction.
+- With the lock off, a schema change that fails after `COMMIT` returns `XXA00` ("transaction committed but schema change aborted"). Reproduced with a unique index and a unique constraint over duplicates. A row inserted in the same transaction **stayed committed**.
+- Outside a transaction each CockroachDB statement unlocks and relocks the table itself, and a failing one (`23505`) left nothing behind.
+
+**Other findings**
+
+- Column types: `INT` → `BIGINT`, `INT` → `TEXT`, `TEXT` → `INT USING …` and `VARCHAR` changes all worked as single statements on both.
+- A new enum value is not usable before `COMMIT` on CockroachDB either (`22023`).
+- CockroachDB ignores `CONCURRENTLY` (every index is built online).
+- `PARTITION BY RANGE (col) (PARTITION … VALUES FROM … TO …)` is CockroachDB's form; PostgreSQL rejects it. `PRIMARY KEY … USING HASH` adds a hidden virtual shard column.
+- Dependents: PostgreSQL lists all of them on a refused `DROP`; CockroachDB names only the first. `DROP … CASCADE` removes chained views on both.
+- Routine errors: PostgreSQL reports the line in the body; CockroachDB gives no position for SQL functions, and for PL/pgSQL a source excerpt with a caret in `DETAIL`.
+- CockroachDB's catalog differs where compare and drop preview read it: `pg_depend` records view → table and sequence ownership, but not column defaults that use a sequence, column types or foreign keys; its catalog class ids are its own; `pg_sequence` reports `int8` and cache 1 for every sequence; column families appear only in `SHOW CREATE`. `SHOW CREATE ALL TABLES` took 7.3 s with 520 tables, so introspection does not use it.
+- Time per statement on CockroachDB: 14 ms (create table) to 340 ms (drop column); on PostgreSQL 1–2 ms. A schema pair of about 20 changes takes about 3 s on CockroachDB, so 1,000 pairs a night is about 50 minutes: affordable, parent criterion 1 stays.
+
+**Decision**
+
+PostgreSQL and SQLite get `Capabilities::TRANSACTIONAL_DDL`. CockroachDB does not: SaveSlot runs its schema changes one statement at a time, says so before running, and treats `XXA00`, `40003` and a lost connection as ambiguous (ADR-059).
+
+## S19 diagram canvas (Phase 14a, go with a limit)
+
+Harness `spikes/diagram` (`src/bin/live.rs`): a real window, release build, 200 table boxes and 400 orthogonal edges on a GPUI
+`canvas` element, moving every frame. Ryzen 9 7950X, WSL2 (WSLg), viewport 1536 × 1095.
+
+| Pass | Drawn per frame | Paint callback p50 / p95 | Frame interval p50 / p95 |
+|---|---|---|---|
+| Everything visible | 200 boxes, 1,200 line segments | 0.5 / 0.9 ms | 18.1 / 48.8 ms |
+| Panning at 100 % | 11 boxes, 94 texts, 191 segments | 0.3 / 1.0 ms | 47.5 / 49.0 ms |
+| Zoom sweep | 58 boxes, 29 texts, 545 segments | 0.7 / 1.1 ms | 48.0 / 48.8 ms |
+
+- **60 fps was not shown.** The GPU driver failed to load (`ZINK: failed to choose pdev`), so frames were rasterised in software.
+  The S6 grid benchmark, which measured 12 ms per frame on this machine in Phase 0, measured 34 ms in the same session.
+- Building the frame costs about 1 ms, and hit testing by a linear scan about 1 µs, so culling and a spatial index are not
+  the problem to solve.
+- **Limit:** 14r re-measures on hardware rendering before it promises a frame rate. **Fallback:** hide column text while
+  panning.
+
+## S20 diagram layout and image export (Phase 14a, go)
+
+Harness `spikes/diagram` (`src/bin/layout.rs`), the same 200 tables and 400 references, release build.
+
+| Candidate | Time | Result |
+|---|---|---|
+| `rust-sugiyama` 0.4.0 | 29 ms | 200 placed, no overlapping boxes, 10 separate components, no edge routing; MIT |
+| `layout-rs` 0.1.3 | 2.7 s | over the 2 s target |
+
+- **Layout:** `rust-sugiyama` for positions; SaveSlot packs the components and routes the edges. It adds `petgraph` to the
+  build. **Fallback:** an own layered layout.
+- **Export:** SVG is plain text SaveSlot can write itself. `resvg` (0.45 here; GPUI already builds 0.49, which SaveSlot would use) rasterised a
+  4775 × 25933 SVG to a 1508 × 8192 PNG in 556 ms, system fonts loaded; no new rasteriser is needed. Large diagrams need a
+  size cap and a message that the image was scaled down.

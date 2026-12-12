@@ -104,7 +104,7 @@ fn every_engine_describes_tables_keys_indexes_and_views() {
             table
                 .indexes
                 .iter()
-                .any(|i| i.columns == ["qty"] && !i.unique),
+                .any(|i| i.keys.len() == 1 && i.keys[0].expr == "qty" && !i.unique),
             "{n}: the qty index in {:?}",
             table.indexes
         );
