@@ -14,6 +14,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - The connections screen is easier to read: the panel on the right grows on wide windows, groups the selected connection's details under Server, Access and Activity, wraps long names instead of cutting them, and has a larger Connect button. Production and read-only connections say what that means before you connect. Each row shows which server it reached last time, folders stand out, and a line under the list says how to connect.
 
 ### Fixed
+- After **Drop…**, tabs showing the dropped object (and anything dropped with it) close instead of going on showing its old rows.
 - Windows: SaveSlot no longer opens a console window alongside it, so closing that window can no longer close the app. The programs it runs for you (`pg_dump`, `pg_restore`, `psql`, password commands) don't open console windows either.
 - Restoring a backup into PostgreSQL 15 or 16 works when your client tools are version 17 or newer. It used to stop at once with "unrecognized configuration parameter transaction_timeout". SaveSlot now runs the restore through `psql`, leaving out that one setting. Parallel jobs are not available for these restores.
 

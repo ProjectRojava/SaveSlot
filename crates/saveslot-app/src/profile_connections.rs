@@ -8,6 +8,7 @@ use gpui_kit::{AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
 use saveslot_core::{
     Capabilities, ConnectionProfile, CoreError, Load, PoolEntry, SchemaCache, Secret, pick_eviction,
 };
+use saveslot_model::{ObjectId, ObjectKind};
 use saveslot_pg::{SessionHandle, SessionState};
 
 use crate::connect::describe_failure;
@@ -22,6 +23,21 @@ pub enum ProfileEvent {
     Reconnected,
     /// A notice for the user (e.g. the session cap was reached).
     Notice(SharedString),
+    /// These objects no longer exist, so whatever shows them should close.
+    Dropped {
+        database: String,
+        objects: Vec<Gone>,
+    },
+}
+
+/// An object a drop removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gone {
+    pub schema: String,
+    pub name: String,
+    pub kind: ObjectKind,
+    /// Known for the object that was dropped, not for those that went with it.
+    pub id: Option<ObjectId>,
 }
 
 impl EventEmitter<ProfileEvent> for ProfileConnections {}

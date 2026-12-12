@@ -119,9 +119,26 @@ fn dialog(cx: &mut TestAppContext, c: &Connected) -> Entity<DropDialog> {
 
 const PROBE: &str = "SELECT * FROM phase14_t LIMIT 0";
 
+fn open_tab(cx: &mut TestAppContext, c: &Connected, name: &str, kind: RelationKind) {
+    let relation = RelationRef {
+        database: c.conns.read_with(cx, |p, _| p.primary_database()),
+        schema: "main".into(),
+        name: name.into(),
+        kind,
+    };
+    cx.update_window(c.window, |_, w, cx| {
+        c.ws.update(cx, |ws, cx| {
+            ws.open_relation(relation, SubView::Data, w, cx)
+        })
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn a_production_drop_asks_first_then_runs_the_previewed_statement(cx: &mut TestAppContext) {
     let f = connect(cx, EnvTag::Prod, false);
+    open_tab(cx, &f.c, "phase14_t", RelationKind::Table);
+    open_tab(cx, &f.c, "phase14_v", RelationKind::View);
     let d = dialog(cx, &f.c);
     let (sql, dependents) = d.read_with(cx, |d, _| d.preview_for_test()).expect("ready");
     assert_eq!(sql, r#"DROP TABLE "main"."phase14_t""#);
@@ -137,6 +154,12 @@ fn a_production_drop_asks_first_then_runs_the_previewed_statement(cx: &mut TestA
         !has_label(&rows(cx, &f.c), "phase14_t")
     });
     assert!(!run_sql(cx, &f.session, PROBE));
+    // The dropped table's tab goes; the view still exists on SQLite, so its tab stays.
+    wait_for(cx, "the table's tab to close", |cx| {
+        f.c.ws.read_with(cx, |w, _| {
+            w.tabs.iter().map(|t| t.title.as_str()).collect::<Vec<_>>() == ["phase14_v"]
+        })
+    });
     let history = cx.read(|cx| {
         cx.global::<crate::state::AppState>()
             .history

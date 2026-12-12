@@ -183,10 +183,18 @@ Some things to try:
 - **Editing:** `shop.order_item` has a two-column key and can be edited; `legacy.import_rows` has no key and can't be.
 - **Permissions:** connect as `seed_readonly` / `readonly`, then try opening anything in `hr`.
 
-To get the original data back after changing or dropping something:
+To reseed (get the original data back after changing or dropping something), recreate the container. There is no separate seed step, because the data is built into the image:
 
 ```bash
 docker compose -f dev/docker-compose.yml --profile seeded up -d --wait --force-recreate postgres-seeded
+```
+
+This takes a few seconds and discards every change made to that database. SaveSlot loses its connection while the server restarts, so click **Reconnect** afterwards.
+
+If you have edited the seed scripts in `dev/seed/sql/`, add `--build` so the image is rebuilt too:
+
+```bash
+docker compose -f dev/docker-compose.yml --profile seeded up -d --wait --build --force-recreate postgres-seeded
 ```
 
 The passwords are public, so keep this container on localhost and never put real data in it. What is in the data, and the automated tests that use it, are described in [dev/seed](dev/seed/README.md).

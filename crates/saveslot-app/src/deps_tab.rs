@@ -28,6 +28,10 @@ pub struct DepsTab {
 }
 
 impl DepsTab {
+    pub fn object(&self) -> &ObjectRef {
+        &self.object
+    }
+
     pub fn new(
         conns: Entity<ProfileConnections>,
         object: ObjectRef,

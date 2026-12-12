@@ -22,7 +22,7 @@ use saveslot_pg::SessionHandle;
 use saveslot_store::HistoryEntry;
 
 use crate::notify::{Notice, Severity, notify};
-use crate::profile_connections::ProfileConnections;
+use crate::profile_connections::{Gone, ProfileConnections, ProfileEvent};
 use crate::sidebar::ObjectRef;
 use crate::state::AppState;
 
@@ -38,6 +38,28 @@ enum State {
     Loading,
     Ready(Box<Preview>),
     Failed(String),
+}
+
+/// What no longer exists once `target` was dropped: itself, what goes with it, and with CASCADE
+/// what was dropped along.
+fn removed(target: &ObjectRef, dependents: &[Dependent], cascade: bool) -> Vec<Gone> {
+    let itself = Gone {
+        schema: target.schema.clone(),
+        name: target.name.clone(),
+        kind: target.kind,
+        id: Some(target.id.clone()),
+    };
+    let others = dependents
+        .iter()
+        .filter(|d| d.effect == Effect::GoesWithIt || (cascade && d.effect == Effect::Dropped));
+    std::iter::once(itself)
+        .chain(others.map(|d| Gone {
+            schema: d.schema.clone(),
+            name: d.name.clone(),
+            kind: d.kind,
+            id: None,
+        }))
+        .collect()
 }
 
 pub struct DropDialog {
@@ -210,6 +232,7 @@ impl DropDialog {
             .collect();
         schemas.sort();
         schemas.dedup();
+        let gone = removed(&self.target, &preview.dependents, self.cascade);
         self.running = true;
         self.error = None;
         let conns = self.conns.clone();
@@ -251,6 +274,13 @@ impl DropDialog {
                 }
                 if changed {
                     c.ddl_executed(&db, Some(&schemas), cx);
+                }
+                // Only a confirmed drop: after an unknown outcome the object may still be there.
+                if outcome == "ok" {
+                    cx.emit(ProfileEvent::Dropped {
+                        database: db.clone(),
+                        objects: gone,
+                    });
                 }
             });
             match res {
@@ -460,4 +490,42 @@ pub fn open_drop_dialog(
     window.open_dialog(cx, move |d, _, _| {
         d.title("Drop object").width(px(620.)).child(dialog.clone())
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use saveslot_model::{ObjectId, ObjectKind};
+
+    use super::*;
+
+    #[test]
+    fn what_a_drop_removes_depends_on_cascade() {
+        let target = ObjectRef {
+            database: "d".into(),
+            schema: "s".into(),
+            name: "t".into(),
+            kind: ObjectKind::Table,
+            id: ObjectId::path(["s", "t"]),
+        };
+        let dependent = |name: &str, effect| Dependent {
+            schema: "s".into(),
+            name: name.into(),
+            kind: ObjectKind::View,
+            effect,
+        };
+        let dependents = [
+            dependent("trigger", Effect::GoesWithIt),
+            dependent("view", Effect::Dropped),
+            dependent("referencing", Effect::TableChanged),
+            dependent("maybe", Effect::MayBreak),
+        ];
+        let names = |cascade| {
+            removed(&target, &dependents, cascade)
+                .into_iter()
+                .map(|g| g.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(false), ["t", "trigger"]);
+        assert_eq!(names(true), ["t", "trigger", "view"]);
+    }
 }

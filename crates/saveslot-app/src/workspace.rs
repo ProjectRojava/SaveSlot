@@ -38,7 +38,7 @@ use crate::notify::{Notice, Severity, notify};
 use crate::palette::{
     PaletteEvent, PaletteTab, SearchPalette, Target, close_palette, open_palette,
 };
-use crate::profile_connections::ProfileConnections;
+use crate::profile_connections::{Gone, ProfileConnections, ProfileEvent};
 use crate::query_tab::{QueryEvent, QueryTab};
 use crate::settings_view::open_settings_for;
 use crate::sidebar::{ObjectRef, SchemaSidebar, SidebarEvent};
@@ -167,6 +167,11 @@ impl Workspace {
         subs.push(cx.observe_in(&conns, window, |this, _, window, cx| {
             this.sync_database_list(window, cx);
             cx.notify();
+        }));
+        subs.push(cx.subscribe(&conns, |this, _, ev: &ProfileEvent, cx| {
+            if let ProfileEvent::Dropped { database, objects } = ev {
+                this.close_dropped(database, objects, cx);
+            }
         }));
         subs.push(cx.subscribe_in(
             &sidebar,
@@ -1174,6 +1179,37 @@ impl Workspace {
     fn close_tab_by_id(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(ix) = self.tabs.iter().position(|t| t.id == id) {
             self.close_tab(ix, cx);
+        }
+    }
+
+    /// Close the tabs of objects a drop removed: what they show is no longer there.
+    fn close_dropped(&mut self, database: &str, gone: &[Gone], cx: &mut Context<Self>) {
+        // A dropped routine may share its name with a table that stays.
+        let same_object = |o: &ObjectRef| {
+            o.database == database
+                && gone.iter().any(|g| match &g.id {
+                    Some(id) => *id == o.id,
+                    None => g.schema == o.schema && g.name == o.name && g.kind == o.kind,
+                })
+        };
+        let stale: Vec<u64> = self
+            .tabs
+            .iter()
+            .filter(|t| match &t.view {
+                TabView::Table(r, _) => {
+                    r.database == database
+                        && gone.iter().any(|g| {
+                            g.kind.is_relation() && g.schema == r.schema && g.name == r.name
+                        })
+                }
+                TabView::Source(v) => same_object(v.read(cx).object()),
+                TabView::Deps(v) => same_object(v.read(cx).object()),
+                TabView::Query(_) | TabView::Jobs(_) | TabView::Template(_) => false,
+            })
+            .map(|t| t.id)
+            .collect();
+        for id in stale {
+            self.close_tab_by_id(id, cx);
         }
     }
 
