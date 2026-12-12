@@ -1,0 +1,23 @@
+# Throwaway spike S18: Excel (calamine read, rust_xlsxwriter write) and Parquet (arrow/parquet) for Phase 13.
+# Each format sits behind a feature so the release binary size of each can be measured alone:
+#   cargo build --release --no-default-features --features xlsx-write   (etc.)
+[package]
+name = "saveslot-spike-formats"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[features]
+default = ["xlsx-write", "xlsx-read", "parquet"]
+xlsx-write = ["dep:rust_xlsxwriter"]
+xlsx-read = ["dep:calamine"]
+parquet = ["dep:parquet", "dep:arrow-array", "dep:arrow-schema"]
+
+[dependencies]
+rust_xlsxwriter = { version = "=0.105.0", optional = true, features = ["constant_memory"] }
+calamine = { version = "=0.40.0", optional = true, features = ["chrono"] }
+parquet = { version = "=60.2.0", optional = true, default-features = false, features = ["arrow", "zstd", "snap"] }
+arrow-array = { version = "=60.2.0", optional = true }
+arrow-schema = { version = "=60.2.0", optional = true }

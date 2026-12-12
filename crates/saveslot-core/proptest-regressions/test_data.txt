@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 4688e6680f2e259d0de044bca0b00ac55732a4753f01b2581d729fd4236d02cb # shrinks to g = Fake(Uuid), ratio = 0.0, unique = false, max_len = Some(8), seed = 0
+cc 64cc729f7ea3a40269d314e86beca28ab4b09382cbef3fab4debfcb156203dde # shrinks to g = Pattern("?#*-\\#"), ratio = 0.0, unique = true, max_len = None, seed = 0

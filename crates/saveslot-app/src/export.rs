@@ -1,31 +1,43 @@
 //! Export tasks: each export runs on its own ephemeral session (design §6.4) so browsing stays
-//! responsive, streams rows into a `.partial` file from a background thread, and reports progress
-//! through atomics that a throttled ticker (≤ 10 updates a second) turns into UI notifications.
+//! responsive, streams rows through the transfer pipeline (ADR-049) into a `.partial` file (or a
+//! bounded buffer for the clipboard), and reports progress through atomics that a throttled ticker
+//! (≤ 10 updates a second) turns into UI notifications.
 
 use std::cell::Cell;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
+use gpui_kit::{App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Global, Task};
 use saveslot_core::tasks::{KEEP_FINISHED, TaskKind, TaskState};
-use saveslot_core::{
-    ConnectionProfile, CoreError, ExportOptions, RowWriter, Secret, StreamEvent, writer,
-};
+use saveslot_core::{ConnectionProfile, CoreError, RelationRef, Secret, dialect_for};
 use saveslot_pg::SessionHandle;
 use saveslot_store::ExportSink;
+use saveslot_transfer::{
+    BATCH_ROWS, Compression, Control, ExportOptions, FileSink, SqlKind, TransferError,
+    export_stream,
+};
 
 use crate::state::AppState;
 use crate::task_manager::{NewTask, TaskManager};
 
 /// Concurrent exports allowed; each holds one extra connection for its whole run.
 pub const MAX_CONCURRENT_EXPORTS: usize = 2;
-/// Rows per batch handed from the driver to the writer.
-const BATCH_ROWS: usize = 5_000;
 /// Progress is published at most this often.
 const TICK: Duration = Duration::from_millis(150);
+/// The most an export to the clipboard may produce; larger results belong in a file.
+pub const CLIPBOARD_LIMIT: usize = 8 * 1024 * 1024;
+
+/// Where an export's output goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExportTarget {
+    File(PathBuf),
+    /// Text formats only, up to [`CLIPBOARD_LIMIT`] bytes.
+    Clipboard,
+}
 
 #[derive(Debug, Clone)]
 pub struct ExportJob {
@@ -37,9 +49,25 @@ pub struct ExportJob {
     /// Text values bound to `$1`, `$2`, … in `sql`.
     pub params: Vec<String>,
     pub options: ExportOptions,
-    pub path: PathBuf,
+    pub compression: Compression,
+    pub target: ExportTarget,
+    /// The table exported, when it is one: SQL formats take their table name and key from it
+    /// unless the options already name them.
+    pub relation: Option<RelationRef>,
+    /// Open the folder in the file manager when this export (and the others started with it)
+    /// is done.
+    pub reveal: bool,
     /// CockroachDB only: read a slightly stale, contention-free snapshot.
     pub snapshot: bool,
+}
+
+impl ExportJob {
+    pub fn path(&self) -> Option<&PathBuf> {
+        match &self.target {
+            ExportTarget::File(p) => Some(p),
+            ExportTarget::Clipboard => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +100,8 @@ pub struct ExportTask {
     pub started: Instant,
     cancel: Arc<AtomicBool>,
     session: Option<SessionHandle>,
+    /// The finished text of a clipboard export.
+    clip: Arc<Mutex<Option<Vec<u8>>>>,
     /// What a queued export needs once it gets a slot.
     pending: Option<(ConnectionProfile, Option<Secret>)>,
     _task: Option<Task<()>>,
@@ -150,7 +180,7 @@ impl ExportTasks {
                     title: job.title.clone(),
                     detail: job.scope.clone(),
                     unit: "rows",
-                    result: Some(job.path.clone()),
+                    result: job.path().cloned(),
                 },
                 move |cx| {
                     if let Some(tasks) = weak.upgrade() {
@@ -170,6 +200,7 @@ impl ExportTasks {
             started: Instant::now(),
             cancel,
             session: None,
+            clip: Arc::new(Mutex::new(None)),
             pending: Some((profile, password)),
             _task: None,
         });
@@ -197,8 +228,17 @@ impl ExportTasks {
             return Ok(());
         };
         // Create the file first: a bad destination fails here, before any connection is made.
-        let sink = ExportSink::create(&t.job.path, t.bytes.clone())
-            .map_err(|e| format!("Cannot write {}: {e}", t.job.path.display()))?;
+        let sink = match &t.job.target {
+            ExportTarget::File(path) => Sink::File(
+                ExportSink::create(path, t.bytes.clone())
+                    .map_err(|e| format!("Cannot write {}: {e}", path.display()))?,
+            ),
+            ExportTarget::Clipboard => Sink::Clipboard(ClipBuffer {
+                buf: Vec::new(),
+                bytes: t.bytes.clone(),
+                slot: t.clip.clone(),
+            }),
+        };
         t.status = ExportStatus::Running;
         t.started = Instant::now();
         let (j, r2, c2) = (t.job.clone(), t.rows.clone(), t.cancel.clone());
@@ -266,9 +306,16 @@ impl ExportTasks {
             Outcome::Cancelled => TaskState::Cancelled,
             Outcome::Failed(m) => TaskState::Failed(m.clone()),
         };
+        let done = matches!(outcome, Outcome::Done);
         if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
             if t.status == ExportStatus::Running {
                 crate::perf::since("export", t.started);
+            }
+            let clip = t.clip.lock().ok().and_then(|mut c| c.take());
+            if done && let Some(bytes) = clip {
+                cx.write_to_clipboard(ClipboardItem::new_string(
+                    String::from_utf8_lossy(&bytes).into_owned(),
+                ));
             }
             t.status = match outcome {
                 Outcome::Done => ExportStatus::Done,
@@ -290,8 +337,33 @@ impl ExportTasks {
                 self.tasks.remove(i);
             }
         }
+        if done {
+            self.reveal_when_all_done(id, cx);
+        }
         cx.emit(ExportEvent::Finished { id });
         cx.notify();
+    }
+
+    /// Open the folder of a finished export that asked for it, once no other export writing to
+    /// the same folder is still going (a multi-table export opens it once, at the end).
+    fn reveal_when_all_done(&self, id: u64, cx: &mut Context<Self>) {
+        let Some(path) = self
+            .get(id)
+            .filter(|t| t.job.reveal)
+            .and_then(|t| t.job.path())
+        else {
+            return;
+        };
+        let folder = path.parent().map(PathBuf::from).unwrap_or_default();
+        let others = self.tasks.iter().any(|t| {
+            t.id != id
+                && t.status.is_active()
+                && t.job.reveal
+                && t.job.path().and_then(|p| p.parent()) == Some(folder.as_path())
+        });
+        if !others {
+            cx.reveal_path(path);
+        }
     }
 
     fn finish(&mut self, id: u64, outcome: Outcome, cx: &mut Context<Self>) {
@@ -345,94 +417,155 @@ impl ExportTasks {
     }
 }
 
-/// The streaming loop: read batches from the driver and feed them to the writer. Runs on a
-/// background thread; every blocking call is a file write.
+/// Where the pipeline writes: the export file, or a bounded buffer for the clipboard.
+enum Sink {
+    File(ExportSink),
+    Clipboard(ClipBuffer),
+}
+
+impl Write for Sink {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        match self {
+            Sink::File(f) => f.write(b),
+            Sink::Clipboard(c) => c.write(b),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Sink::File(f) => f.flush(),
+            Sink::Clipboard(_) => Ok(()),
+        }
+    }
+}
+
+impl Sink {
+    fn commit(self) -> io::Result<()> {
+        match self {
+            Sink::File(f) => f.commit(),
+            Sink::Clipboard(c) => {
+                if let Ok(mut slot) = c.slot.lock() {
+                    *slot = Some(c.buf);
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+struct ClipBuffer {
+    buf: Vec<u8>,
+    bytes: Arc<AtomicU64>,
+    slot: Arc<Mutex<Option<Vec<u8>>>>,
+}
+
+impl Write for ClipBuffer {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        if self.buf.len() + b.len() > CLIPBOARD_LIMIT {
+            return Err(io::Error::other(format!(
+                "the result is larger than {}, too much for the clipboard; export it to a file \
+                 instead",
+                human_bytes(CLIPBOARD_LIMIT as u64)
+            )));
+        }
+        self.buf.extend_from_slice(b);
+        self.bytes.fetch_add(b.len() as u64, Ordering::Relaxed);
+        Ok(b.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `["public", "orders"]` for a table, without the schema when it is the engine's default one,
+/// so the SQL also runs on another engine.
+pub fn target_table(rel: &RelationRef, source: saveslot_core::EngineKind) -> Vec<String> {
+    if rel.schema == dialect_for(source).default_schema() {
+        vec![rel.name.clone()]
+    } else {
+        vec![rel.schema.clone(), rel.name.clone()]
+    }
+}
+
+/// Fill what a SQL export of a table needs and the dialog left to us: the table name and, for
+/// `UPDATE` and upsert, the key (the table's row identity, read on the export's own session).
+async fn complete_sql_options(
+    session: &SessionHandle,
+    job: &ExportJob,
+) -> Result<ExportOptions, String> {
+    let mut o = job.options.clone();
+    let Some(kind) = o.format.sql_kind() else {
+        return Ok(o);
+    };
+    let Some(rel) = &job.relation else {
+        return Ok(o);
+    };
+    if o.sql.table.is_empty() {
+        o.sql.table = target_table(rel, o.source);
+    }
+    if kind != SqlKind::Insert && o.sql.key.is_empty() {
+        let d = session
+            .describe_table(&rel.database, &rel.schema, &rel.name)
+            .await
+            .map_err(|e| format!("could not read the key of {}: {e}", rel.qualified()))?;
+        o.sql.key = d
+            .row_identity
+            .columns()
+            .map(<[String]>::to_vec)
+            .unwrap_or_default();
+    }
+    Ok(o)
+}
+
+/// Stream the statement into the file through the transfer pipeline: the session is read here
+/// (a background-executor future), the file is written on the pipeline's own thread.
 async fn run_export(
     session: &SessionHandle,
     job: &ExportJob,
-    sink: ExportSink,
+    sink: Sink,
     rows: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
 ) -> Outcome {
+    let control = Control { cancel, rows };
+    let options = match complete_sql_options(session, job).await {
+        Ok(o) => o,
+        Err(e) => return Outcome::Failed(e),
+    };
+    let file = match FileSink::spawn(
+        sink,
+        options,
+        job.compression,
+        control.clone(),
+        Sink::commit,
+    ) {
+        Ok(f) => f,
+        Err(e) => return Outcome::Failed(format!("could not start writing the file: {e}")),
+    };
     let mut stream = match session
         .stream(&job.sql, job.params.clone(), BATCH_ROWS, job.snapshot)
         .await
     {
         Ok(s) => s,
-        Err(e) => return Outcome::Failed(e.to_string()),
-    };
-    let mut out: Option<Box<dyn RowWriter + Send + '_>> = None;
-    // The writer owns the sink; keep a way to commit it afterwards.
-    let shared = Arc::new(std::sync::Mutex::new(Some(sink)));
-    loop {
-        if cancel.load(Ordering::SeqCst) {
-            return Outcome::Cancelled;
+        Err(e) => {
+            file.abort().await;
+            return Outcome::Failed(e.to_string());
         }
-        match stream.next().await {
-            StreamEvent::Columns(cols) => {
-                let mut w = writer(SharedSink(shared.clone()), &job.options);
-                if let Err(e) = w.begin(&cols) {
-                    return Outcome::Failed(format!("write failed: {e}"));
-                }
-                out = Some(w);
-            }
-            StreamEvent::Rows(batch) => {
-                let Some(w) = out.as_mut() else {
-                    return Outcome::Failed("the server sent rows before the columns".into());
-                };
-                if let Err(e) = w.write_rows(&batch) {
-                    return Outcome::Failed(format!("write failed: {e}"));
-                }
-                rows.fetch_add(batch.len() as u64, Ordering::Relaxed);
-            }
-            StreamEvent::Done => break,
-            StreamEvent::Failed(e) => {
-                // A cancel surfaces as 57014 from the server; report it as the user's cancel.
-                if cancel.load(Ordering::SeqCst) {
-                    return Outcome::Cancelled;
-                }
-                return Outcome::Failed(describe_failure(&e));
-            }
-        }
-    }
-    let Some(mut w) = out else {
-        return Outcome::Failed("the statement returned no columns".into());
     };
-    if let Err(e) = w.finish() {
-        return Outcome::Failed(format!("write failed: {e}"));
-    }
-    drop(w);
-    // `take` leaves None, so a failure above (which returns early) drops the sink and removes the partial file.
-    let sink = shared.lock().unwrap_or_else(|e| e.into_inner()).take();
-    match sink.map(ExportSink::commit) {
-        Some(Ok(())) => Outcome::Done,
-        Some(Err(e)) => Outcome::Failed(format!("could not finish the file: {e}")),
-        None => Outcome::Failed("the output file was lost".into()),
+    match export_stream(&mut stream, file, &control).await {
+        Ok(_) => Outcome::Done,
+        Err(TransferError::Cancelled) => Outcome::Cancelled,
+        Err(e) => Outcome::Failed(describe_failure(&e)),
     }
 }
 
-/// A shared handle on the sink so the file can be committed after the writer is dropped.
-struct SharedSink(Arc<std::sync::Mutex<Option<ExportSink>>>);
-
-impl std::io::Write for SharedSink {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        match self.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            Some(s) => s.write(buf),
-            None => Err(std::io::ErrorKind::BrokenPipe.into()),
-        }
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        match self.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            Some(s) => s.flush(),
-            None => Ok(()),
-        }
-    }
-}
-
-fn describe_failure(e: &CoreError) -> String {
+fn describe_failure(e: &TransferError) -> String {
     match e {
-        CoreError::Db(d) => format!("{} (SQLSTATE {})", d.message, d.sqlstate),
+        TransferError::Source(CoreError::Db(d)) => {
+            format!("{} (SQLSTATE {})", d.message, d.sqlstate)
+        }
+        TransferError::Source(other) => other.to_string(),
+        TransferError::Write(io) => format!("write failed: {io}"),
         other => other.to_string(),
     }
 }

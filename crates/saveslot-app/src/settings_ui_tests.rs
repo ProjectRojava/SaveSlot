@@ -37,6 +37,7 @@ fn every_default_binding_is_a_real_action_and_every_action_is_bound_or_explained
         let missing: Vec<&&str> = mine
             .iter()
             .filter(|a| !bound.contains(**a) && !exempt.contains(**a))
+            .filter(|a| !crate::keymap::DATA_ACTIONS.contains(*a))
             .collect();
         assert!(
             missing.is_empty(),
@@ -111,6 +112,7 @@ fn saving_settings_persists_applies_and_clamps(cx: &mut TestAppContext) {
         v.set_for_test(|s| {
             s.general.theme = ThemeChoice::Dark;
             s.general.ui_font_percent = 150;
+            s.general.reduce_motion = true;
         })
     });
     cx.update_window(window, |_, w, cx| {
@@ -131,6 +133,11 @@ fn saving_settings_persists_applies_and_clamps(cx: &mut TestAppContext) {
 
     let saved = store.load_settings().settings;
     assert_eq!(saved.general.theme, ThemeChoice::Dark);
+    assert!(saved.general.reduce_motion);
+    assert!(
+        cx.update(|cx| cx.reduce_motion()),
+        "applies at once: animations stand still"
+    );
     assert_eq!(saved.data.page_size, 50, "clamped into range");
     assert_eq!(saved.data.max_result_rows, 2500);
     assert_eq!(saved.data.null_text, "∅");
@@ -346,4 +353,61 @@ fn a_setting_can_be_reset_on_its_own_and_the_editor_font_is_saved(cx: &mut TestA
     assert_eq!(saved.editor.font_size, 18);
     assert_eq!(saved.editor.font_family, "Fira Code");
     assert_eq!(saved.data.page_size, UserSettings::default().data.page_size);
+}
+
+/// The dialog's wiring: pages, search across pages, the Modified filter, the unsaved count and
+/// Reset page.
+#[gpui_kit::test]
+fn settings_pages_search_and_the_modified_filter_show_the_right_rows(cx: &mut TestAppContext) {
+    use crate::settings_view::Page;
+    setup(cx);
+    let (window, _view) = open(cx);
+    let view = cx
+        .update_window(window, |_, w, cx| cx.new(|cx| SettingsView::new(w, cx)))
+        .unwrap();
+    let shown = |cx: &mut TestAppContext| view.read_with(cx, |v, cx| v.shown_for_test(cx));
+    assert!(shown(cx).contains(&"Light theme"), "opens on Appearance");
+    view.update(cx, |v, cx| v.show_page_for_test(Page::Data, cx));
+    let data = shown(cx);
+    assert!(data.contains(&"Rows per page") && !data.contains(&"Light theme"));
+    assert!(
+        view.read_with(cx, |v, cx| v.unsaved_for_test(cx))
+            .is_empty()
+    );
+
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| {
+            v.set_text_for_test("page_size", "900", w, cx);
+            v.set_text_for_test("timeout", "30", w, cx);
+        })
+    })
+    .unwrap();
+    assert_eq!(
+        view.read_with(cx, |v, cx| v.unsaved_for_test(cx)),
+        ["connections.statement_timeout_secs", "data.page_size"]
+    );
+
+    // A search looks across every page.
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| v.search_for_test("timeout", w, cx))
+    })
+    .unwrap();
+    assert_eq!(shown(cx), ["Statement timeout"]);
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| v.search_for_test("", w, cx))
+    })
+    .unwrap();
+    view.update(cx, |v, _| v.modified_only_for_test(true));
+    assert_eq!(shown(cx), ["Rows per page", "Statement timeout"]);
+    view.update(cx, |v, _| v.modified_only_for_test(false));
+
+    // Reset page undoes the Data page only.
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| v.reset_page_for_test(w, cx))
+    })
+    .unwrap();
+    assert_eq!(
+        view.read_with(cx, |v, cx| v.unsaved_for_test(cx)),
+        ["connections.statement_timeout_secs"]
+    );
 }

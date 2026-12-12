@@ -1,0 +1,16 @@
+{#- PostgreSQL COPY text format, ready for psql: tab-separated, NULL as \N, ends with \. -#}
+{%- set extension = "sql" -%}
+{%- macro header() -%}
+COPY {{ source.name if source.kind == "table" else "my_table" }} ({% for c in columns %}{{ c.name | quote_ident }}{% if not loop.last %}, {% endif %}{% endfor %}) FROM stdin;
+{% endmacro -%}
+{%- macro row(row) -%}
+{%- for v in row -%}
+{%- if v is none %}\N
+{%- elif v is string %}{{ v | replace("\\", "\\\\") | replace("\t", "\\t") | replace("\n", "\\n") | replace("\r", "\\r") }}
+{%- else %}{{ v }}
+{%- endif %}{% if not loop.last %}{{ "\t" }}{% endif %}
+{%- endfor %}
+{% endmacro -%}
+{%- macro footer() -%}
+\.
+{% endmacro -%}

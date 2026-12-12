@@ -8,8 +8,10 @@
 //! the rest of SaveSlot (cancel, conflicts, hints) treats them alike.
 
 mod apply;
+mod backup;
 mod error;
 mod introspect;
+mod load;
 mod model;
 mod values;
 
@@ -22,6 +24,7 @@ use saveslot_core::{
     StreamEvent, TlsState, TxStatus,
 };
 
+pub use backup::RestoreReport;
 pub use error::db_error;
 pub use rusqlite::InterruptHandle;
 pub use values::{real_text, value_text};

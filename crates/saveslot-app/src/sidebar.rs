@@ -14,10 +14,12 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::ContextMenuExt as _;
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
@@ -26,9 +28,9 @@ use gpui_kit::{
 };
 use saveslot_core::{Capabilities, RelationRef, dialect_for, format_size, group_digits};
 use saveslot_model::{
-    Badge, DbState, ExplorerOptions, ExplorerRow, Group, Level, NodeKind, ObjectId, ObjectKind,
-    QuickDoc, SortBy, build_data_source, database_id, group_node_id, object_node_id,
-    relation_kind_of, schema_node_id,
+    Badge, ConstraintKind, DbState, ExplorerOptions, ExplorerRow, Group, Level, NodeKind, ObjectId,
+    ObjectKind, QuickDoc, Section, SortBy, build_data_source, database_id, group_node_id,
+    object_node_id, relation_kind_of, schema_node_id,
 };
 
 use crate::actions::*;
@@ -58,6 +60,42 @@ pub enum SidebarEvent {
     SelectStar(RelationRef),
     /// Export the whole table or view.
     Export(RelationRef),
+    /// Export the tables of a schema, each to its own file.
+    ExportTables {
+        database: String,
+        schema: String,
+        tables: Vec<RelationRef>,
+    },
+    /// Copy tables or a result to another connection, schema or table; `target` is a
+    /// `(database, schema)` of this connection to preselect (a table dropped on a schema).
+    Copy {
+        database: String,
+        source: crate::copy_dialog::CopySource,
+        target: Option<(String, String)>,
+    },
+    /// Run a SQL file on `database`.
+    RunScript {
+        database: String,
+    },
+    /// Fill a table with generated test rows.
+    GenerateTestData(RelationRef),
+    /// Search the data of `database` (all schemas, or `schema`).
+    SearchData {
+        database: String,
+        schema: Option<String>,
+    },
+    /// Dump (back up) `database`, or only `schema` of it; or restore into it.
+    Dump {
+        database: String,
+        schema: Option<String>,
+        restore: bool,
+    },
+    /// Import a file into `table`, or into a new table of `schema` when `None`.
+    Import {
+        database: String,
+        schema: String,
+        table: Option<RelationRef>,
+    },
     /// Open the object's source (DDL) in a read-only tab.
     ShowSource(ObjectRef),
     /// Put the object's DDL on the clipboard.
@@ -107,7 +145,8 @@ impl SchemaSidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter (Ctrl+F)"));
+        let filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t!("sidebar-filter-placeholder")));
         let s1 = cx.subscribe(&filter, |this: &mut Self, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.rebuild(cx);
@@ -484,6 +523,37 @@ impl SchemaSidebar {
         })
     }
 
+    /// The tables of the selected schema node, from the object model.
+    fn selected_schema_tables(&self, cx: &App) -> Option<(String, String, Vec<RelationRef>)> {
+        let row = self.selected_row()?;
+        if !matches!(row.kind, NodeKind::Schema { .. }) {
+            return None;
+        }
+        let db = row.database?;
+        let c = self.conns.read(cx);
+        let model = c.models.get(&db)?.model.as_deref()?;
+        let schema = model.schemas.iter().find(|s| s.name == row.label)?;
+        let tables = schema
+            .objects
+            .iter()
+            .filter(|o| {
+                matches!(
+                    o.meta.kind,
+                    ObjectKind::Table | ObjectKind::PartitionedTable
+                )
+            })
+            .filter_map(|o| {
+                Some(RelationRef {
+                    database: db.clone(),
+                    schema: schema.name.clone(),
+                    name: o.meta.name.clone(),
+                    kind: relation_kind_of(o.meta.kind)?,
+                })
+            })
+            .collect();
+        Some((db, schema.name.clone(), tables))
+    }
+
     fn selected_target(&self) -> Option<RelationRef> {
         self.selected_row().and_then(|r| self.relation_of(&r))
     }
@@ -701,52 +771,259 @@ impl Focusable for SchemaSidebar {
     }
 }
 
-fn row_icon(kind: &NodeKind, expanded: Option<bool>) -> IconName {
+/// Horizontal step of one tree level.
+const INDENT: f32 = 14.;
+/// Left padding of the top level.
+const ROW_PAD: f32 = 6.;
+/// Width of the chevron column; the indent guides run through its centre.
+const CHEVRON_W: f32 = 12.;
+const ROW_HEIGHT: f32 = 26.;
+
+/// The colour family of a row's icon. Containers (schemas, groups, sections) stay neutral so the
+/// objects stand out, and each object kind keeps one colour everywhere in the tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    Neutral,
+    Primary,
+    Blue,
+    Magenta,
+    Cyan,
+    Green,
+    Yellow,
+    Danger,
+}
+
+impl Tone {
+    fn color(self, theme: &gpui_kit::component::theme::Theme, dark: bool) -> gpui_kit::Hsla {
+        let base = match self {
+            Tone::Neutral => return theme.muted_foreground,
+            Tone::Danger => return theme.danger,
+            Tone::Primary => theme.primary,
+            Tone::Blue => theme.blue,
+            Tone::Magenta => theme.magenta,
+            Tone::Cyan => theme.cyan,
+            Tone::Green => theme.green,
+            Tone::Yellow => theme.yellow,
+        };
+        icon_tint(base, dark)
+    }
+}
+
+/// The theme's colour with its hue kept, made strong enough to tell apart on a thin 14 px icon.
+/// The pastel themes use very light status colours (lightness 0.79 on dark), which read as white
+/// on an icon's strokes, so the kinds looked all the same.
+fn icon_tint(c: gpui_kit::Hsla, dark: bool) -> gpui_kit::Hsla {
+    // A grey (a monochrome theme's primary) has no hue to strengthen: saturating it would turn
+    // it red.
+    if c.s < 0.05 {
+        return c;
+    }
+    let (min_s, l) = if dark {
+        (0.65, c.l.clamp(0.58, 0.68))
+    } else {
+        (0.55, c.l.clamp(0.36, 0.46))
+    };
+    gpui_kit::hsla(c.h, c.s.max(min_s), l, c.a)
+}
+
+fn group_icon(group: Group) -> IconName {
+    match group {
+        Group::Tables => IconName::Table,
+        Group::Views => IconName::Eye,
+        Group::MaterializedViews => IconName::Layers,
+        Group::ForeignTables => IconName::Server,
+        Group::Sequences => IconName::ListOrdered,
+        Group::Functions | Group::Procedures => IconName::SquareFunction,
+        Group::Aggregates => IconName::Sigma,
+        Group::Types => IconName::Shapes,
+        Group::Collations => IconName::CaseSensitive,
+        Group::Operators => IconName::Equal,
+        Group::Extensions => IconName::Puzzle,
+    }
+}
+
+fn object_icon(kind: ObjectKind) -> IconName {
     match kind {
-        NodeKind::SystemFolder | NodeKind::Group(_) | NodeKind::Section(_) => IconName::Folder,
-        NodeKind::SharedGroup => IconName::Server,
-        NodeKind::Favorites => IconName::Star,
-        NodeKind::Database => IconName::Database,
-        NodeKind::Schema { .. } => {
+        ObjectKind::Table | ObjectKind::VirtualTable => IconName::Table,
+        ObjectKind::PartitionedTable => IconName::Table2,
+        ObjectKind::View => IconName::Eye,
+        ObjectKind::MaterializedView => IconName::Layers,
+        ObjectKind::ForeignTable | ObjectKind::ForeignServer => IconName::Server,
+        ObjectKind::Sequence => IconName::ListOrdered,
+        ObjectKind::Function | ObjectKind::Procedure => IconName::SquareFunction,
+        ObjectKind::Aggregate => IconName::Sigma,
+        ObjectKind::Type | ObjectKind::Domain => IconName::Shapes,
+        ObjectKind::Collation => IconName::CaseSensitive,
+        ObjectKind::Operator => IconName::Equal,
+        ObjectKind::Trigger | ObjectKind::EventTrigger => IconName::Workflow,
+        ObjectKind::Rule => IconName::ScrollText,
+        ObjectKind::Policy => IconName::ShieldCheck,
+        ObjectKind::Extension => IconName::Puzzle,
+        ObjectKind::ForeignDataWrapper => IconName::Plug,
+        ObjectKind::Publication => IconName::Rss,
+        ObjectKind::Subscription => IconName::Radio,
+        ObjectKind::Region => IconName::Globe,
+        ObjectKind::Job => IconName::Clock,
+        ObjectKind::Changefeed => IconName::Activity,
+    }
+}
+
+fn object_tone(kind: ObjectKind) -> Tone {
+    match kind {
+        ObjectKind::Table | ObjectKind::PartitionedTable | ObjectKind::VirtualTable => Tone::Blue,
+        ObjectKind::View => Tone::Magenta,
+        ObjectKind::MaterializedView | ObjectKind::ForeignTable => Tone::Cyan,
+        ObjectKind::Sequence => Tone::Yellow,
+        ObjectKind::Function | ObjectKind::Procedure | ObjectKind::Aggregate => Tone::Green,
+        _ => Tone::Neutral,
+    }
+}
+
+/// The icon of a row and its colour.
+fn row_icon(kind: &NodeKind, expanded: Option<bool>, badges: &[Badge]) -> (IconName, Tone) {
+    match kind {
+        NodeKind::SystemFolder => (IconName::Folder, Tone::Neutral),
+        NodeKind::Group(g) => (group_icon(*g), Tone::Neutral),
+        NodeKind::Section(s) => (
+            match s {
+                Section::Columns => IconName::Columns3,
+                Section::Indexes => IconName::Zap,
+                Section::Constraints => IconName::KeyRound,
+                Section::Triggers => IconName::Workflow,
+                Section::Partitions => IconName::Table2,
+            },
+            Tone::Neutral,
+        ),
+        NodeKind::SharedGroup => (IconName::Server, Tone::Neutral),
+        NodeKind::Favorites => (IconName::Star, Tone::Yellow),
+        NodeKind::Database => (IconName::Database, Tone::Primary),
+        NodeKind::Schema { .. } => (
             if expanded == Some(true) {
                 IconName::FolderOpen
             } else {
                 IconName::Folder
-            }
+            },
+            Tone::Neutral,
+        ),
+        NodeKind::Object(k) | NodeKind::Shared(k) => (object_icon(*k), object_tone(*k)),
+        NodeKind::Partition => (IconName::Table2, Tone::Blue),
+        NodeKind::Column if badges.contains(&Badge::PrimaryKey) => {
+            (IconName::KeyRound, Tone::Yellow)
         }
-        NodeKind::Object(k) | NodeKind::Shared(k) => match k {
-            ObjectKind::Table | ObjectKind::VirtualTable => IconName::Table,
-            ObjectKind::PartitionedTable => IconName::Table2,
-            ObjectKind::View => IconName::Eye,
-            ObjectKind::MaterializedView => IconName::Layers,
-            ObjectKind::ForeignTable => IconName::Server,
-            ObjectKind::Sequence => IconName::Link,
-            _ => IconName::Info,
+        NodeKind::Column if badges.contains(&Badge::ForeignKey) => (IconName::Link, Tone::Blue),
+        NodeKind::Column => (IconName::RectangleVertical, Tone::Neutral),
+        NodeKind::Index => (IconName::Zap, Tone::Neutral),
+        NodeKind::Constraint(k) => match k {
+            ConstraintKind::PrimaryKey => (IconName::KeyRound, Tone::Yellow),
+            ConstraintKind::ForeignKey => (IconName::Link, Tone::Blue),
+            ConstraintKind::Unique => (IconName::FingerprintPattern, Tone::Neutral),
+            ConstraintKind::Check => (IconName::CircleCheck, Tone::Green),
+            ConstraintKind::Exclusion => (IconName::CircleSlash, Tone::Neutral),
         },
-        NodeKind::Partition => IconName::Table,
-        NodeKind::Column | NodeKind::Index | NodeKind::Constraint(_) | NodeKind::Trigger => {
-            IconName::Info
-        }
-        NodeKind::Spinner => IconName::Loader,
-        NodeKind::Error { .. } => IconName::TriangleAlert,
-        NodeKind::Hint => IconName::Info,
-        NodeKind::Jobs => IconName::Clock,
+        NodeKind::Trigger => (IconName::Workflow, Tone::Neutral),
+        NodeKind::Spinner => (IconName::Loader, Tone::Neutral),
+        NodeKind::Error { .. } => (IconName::TriangleAlert, Tone::Danger),
+        NodeKind::Hint => (IconName::Info, Tone::Neutral),
+        NodeKind::Jobs => (IconName::Activity, Tone::Neutral),
     }
 }
 
-/// The badges shown as words; row-level security is an icon instead (it is on for most tables of
-/// some schemas, and the same words on every row drowned the names).
-fn badge_text(badges: &[Badge]) -> String {
+/// The badges shown as tags. Row-level security is an icon instead (it is on for most tables of
+/// some schemas, and the same words on every row drowned the names), and a column's key icon
+/// already says PK or FK.
+fn badge_tags<'a>(kind: &NodeKind, badges: &'a [Badge]) -> impl Iterator<Item = &'static str> + 'a {
+    let column = *kind == NodeKind::Column;
     badges
         .iter()
-        .filter(|b| **b != Badge::RowSecurity)
+        .filter(move |b| match b {
+            Badge::RowSecurity => false,
+            Badge::PrimaryKey | Badge::ForeignKey => !column,
+            _ => true,
+        })
         .map(|b| b.label())
-        .collect::<Vec<_>>()
-        .join(" · ")
+}
+
+/// A row's detail split into a count, shown as a pill at the end of the row, and a note, shown
+/// muted after the label. The model puts a container's count first ("385", or "466 · sources"
+/// once a schema has a read level); anything else (a column's type, a routine's arguments, the
+/// progress of a refresh) is a note.
+fn split_detail(detail: &str) -> (Option<u64>, Option<&str>) {
+    let (head, rest) = match detail.split_once(" · ") {
+        Some((head, rest)) => (head, Some(rest)),
+        None => (detail, None),
+    };
+    match head.parse::<u64>() {
+        Ok(n) if head.bytes().all(|b| b.is_ascii_digit()) => (Some(n), rest),
+        _ => (None, Some(detail)),
+    }
+}
+
+/// The filter matches of `label` that can be highlighted: in bounds, on character boundaries,
+/// sorted and not overlapping (what `StyledText` needs).
+fn match_ranges(label: &str, ranges: &[std::ops::Range<usize>]) -> Vec<std::ops::Range<usize>> {
+    let mut valid: Vec<_> = ranges
+        .iter()
+        .filter(|r| {
+            r.start < r.end
+                && r.end <= label.len()
+                && label.is_char_boundary(r.start)
+                && label.is_char_boundary(r.end)
+        })
+        .cloned()
+        .collect();
+    valid.sort_by_key(|r| r.start);
+    let mut out: Vec<std::ops::Range<usize>> = Vec::with_capacity(valid.len());
+    for r in valid {
+        if out.last().is_none_or(|last| r.start >= last.end) {
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// A table being dragged in the tree (onto a schema: copy it there).
+#[derive(Clone)]
+pub struct DraggedRelation(pub RelationRef);
+
+/// What follows the pointer while a table is dragged.
+struct DragLabel(gpui_kit::SharedString);
+
+impl gpui_kit::Render for DragLabel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(cx.theme().popover)
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_size(px(12.))
+            .child(self.0.clone())
+    }
+}
+
+/// Tables (not views): what can be copied with its rows and keys.
+fn is_copyable(t: &RelationRef) -> bool {
+    matches!(
+        t.kind,
+        saveslot_core::RelationKind::Table | saveslot_core::RelationKind::PartitionedTable
+    )
+}
+
+fn copy_event(t: RelationRef, target: Option<(String, String)>) -> SidebarEvent {
+    SidebarEvent::Copy {
+        database: t.database.clone(),
+        source: crate::copy_dialog::CopySource::Tables {
+            schema: t.schema.clone(),
+            tables: vec![t],
+        },
+        target,
+    }
 }
 
 #[derive(Clone, Copy)]
 enum MenuKind {
+    Database,
     Schema,
     Relation,
     Object,
@@ -761,81 +1038,138 @@ fn render_row(
     cx: &App,
 ) -> gpui_kit::AnyElement {
     let theme = cx.theme();
-    let (muted, danger, accent, fg) = (
-        theme.muted_foreground,
-        theme.danger,
-        theme.accent,
-        theme.foreground,
-    );
+    let muted = theme.muted_foreground;
     let id = row.id.clone();
-    let mut base = h_flex()
+    let indent = ROW_PAD + row.depth as f32 * INDENT;
+    // The selection is tinted with the accent colour and marked with a bar at its left edge: a
+    // theme's list colours can make it look the same as a hovered row.
+    let (hover_bg, active_bg) = (theme.list_hover, theme.primary.opacity(0.2));
+    let dark = crate::theme::is_dark(cx);
+    let mut el = h_flex()
         .id(gpui_kit::SharedString::from(row.id.clone()))
-        .h(px(26.))
+        .relative()
+        .h(px(ROW_HEIGHT))
         .w_full()
-        .gap_1()
-        .pl(px(6. + row.depth as f32 * 14.))
-        .pr_2()
-        .cursor_pointer();
-    if selected {
-        base = base.bg(accent);
-    }
-    // Chevron column keeps labels aligned for leaves.
-    let chevron: gpui_kit::AnyElement = match row.expanded {
-        Some(true) => Icon::new(IconName::ChevronDown)
-            .size_3()
-            .text_color(muted)
-            .into_any_element(),
-        Some(false) => Icon::new(IconName::ChevronRight)
-            .size_3()
-            .text_color(muted)
-            .into_any_element(),
-        None => div().w(px(12.)).into_any_element(),
-    };
-    let icon: gpui_kit::AnyElement = if matches!(row.kind, NodeKind::Spinner) {
-        Spinner::new().into_any_element()
-    } else {
-        let mut i = Icon::new(row_icon(&row.kind, row.expanded)).size_4();
-        if matches!(row.kind, NodeKind::Error { .. }) {
-            i = i.text_color(danger);
-        }
-        i.into_any_element()
-    };
-    // Label with the filter match highlighted.
-    let label: gpui_kit::AnyElement = match row.highlight.first() {
-        Some(r)
-            if r.end <= row.label.len()
-                && r.start < r.end
-                && row.label.is_char_boundary(r.start)
-                && row.label.is_char_boundary(r.end) =>
-        {
-            h_flex()
-                .child(Label::new(row.label[..r.start].to_owned()))
-                .child(
+        .gap(px(6.))
+        .pl(px(indent))
+        .pr(px(6.))
+        .rounded(ui::RADIUS)
+        .cursor_pointer()
+        .map(|el| {
+            if selected {
+                el.bg(active_bg).child(
                     div()
-                        .bg(theme.warning.opacity(0.35))
-                        .child(Label::new(row.label[r.clone()].to_owned())),
+                        .absolute()
+                        .left_0()
+                        .top(px(5.))
+                        .bottom(px(5.))
+                        .w(px(2.))
+                        .rounded_full()
+                        .bg(theme.primary),
                 )
-                .child(Label::new(row.label[r.end..].to_owned()))
-                .into_any_element()
-        }
-        _ => {
-            let l = Label::new(row.label.clone());
-            match &row.kind {
-                NodeKind::Error { .. } => l.text_color(danger).into_any_element(),
-                NodeKind::Hint | NodeKind::Spinner => l.text_color(muted).into_any_element(),
-                NodeKind::Schema { system: true } => l.text_color(muted).into_any_element(),
-                _ => l.text_color(fg).into_any_element(),
+            } else {
+                el.hover(move |s| s.bg(hover_bg))
             }
-        }
-    };
-    let mut el = base.child(chevron).child(icon).child(label);
-    if let Some(d) = &row.detail {
-        el = el.child(Label::new(d.clone()).text_color(muted).text_size(px(11.)));
+        });
+    // Indent guides: one hairline per ancestor level, through the centre of its chevron, so the
+    // eye can follow a long list back to its group and schema.
+    let guide = theme.border.opacity(0.7);
+    for level in 0..row.depth {
+        el = el.child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(ROW_PAD + level as f32 * INDENT + CHEVRON_W / 2.))
+                .w(px(1.))
+                .bg(guide),
+        );
     }
-    el = el.child(div().flex_1());
-    let words = badge_text(&row.badges);
-    if !words.is_empty() {
-        el = el.child(Label::new(words).text_color(muted).text_size(px(11.)));
+    // The chevron column is kept for leaves too, so labels line up.
+    el = el.child(
+        div()
+            .flex_shrink_0()
+            .w(px(CHEVRON_W))
+            .flex()
+            .justify_center()
+            .children(row.expanded.map(|open| {
+                Icon::new(if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .size_3()
+                .text_color(muted)
+            })),
+    );
+    let (icon, tone) = row_icon(&row.kind, row.expanded, &row.badges);
+    el = el.child(if matches!(row.kind, NodeKind::Spinner) {
+        Spinner::new().xsmall().into_any_element()
+    } else {
+        Icon::new(icon)
+            .size(px(14.))
+            .flex_shrink_0()
+            .text_color(tone.color(theme, dark))
+            .into_any_element()
+    });
+
+    // The label, then its note in the muted colour, as one text so a long name and its type are
+    // cut off together with an ellipsis. Filter matches are highlighted.
+    let (count, note) = row
+        .detail
+        .as_deref()
+        .map(split_detail)
+        .unwrap_or((None, None));
+    let mut text = row.label.clone();
+    let mut highlights: Vec<(std::ops::Range<usize>, gpui_kit::HighlightStyle)> =
+        match_ranges(&row.label, &row.highlight)
+            .into_iter()
+            .map(|r| {
+                (
+                    r,
+                    gpui_kit::HighlightStyle {
+                        background_color: Some(theme.warning.opacity(0.35)),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+    if let Some(note) = note {
+        text.push_str("  ");
+        let start = text.len();
+        text.push_str(note);
+        highlights.push((
+            start..text.len(),
+            gpui_kit::HighlightStyle {
+                color: Some(muted),
+                ..Default::default()
+            },
+        ));
+    }
+    let label_color = match &row.kind {
+        NodeKind::Error { .. } => theme.danger,
+        NodeKind::Hint | NodeKind::Spinner | NodeKind::Schema { system: true } => muted,
+        _ => theme.foreground,
+    };
+    let weight = match &row.kind {
+        NodeKind::Database => gpui_kit::FontWeight::SEMIBOLD,
+        NodeKind::Schema { .. } => gpui_kit::FontWeight::MEDIUM,
+        _ => gpui_kit::FontWeight::NORMAL,
+    };
+    el = el.child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_size(ui::text::MD)
+            .font_weight(weight)
+            .text_color(label_color)
+            .child(gpui_kit::StyledText::new(text).with_highlights(highlights)),
+    );
+
+    // Trailing markers: tags, row-level security, lock, favorite, then the count.
+    for tag in badge_tags(&row.kind, &row.badges) {
+        el = el.child(ui::badge(tag, muted));
     }
     if row.badges.contains(&Badge::RowSecurity) {
         el = el.child(
@@ -849,16 +1183,52 @@ fn render_row(
                 }),
         );
     }
-    if row.favorite {
-        el = el.child(Icon::new(IconName::Star).size_3().text_color(accent));
-    }
     if row.lock {
-        el = el.child(Icon::new(IconName::Lock).size_3().text_color(muted));
+        el = el.child(
+            div()
+                .id(gpui_kit::SharedString::from(format!("{}#lock", row.id)))
+                .flex_shrink_0()
+                .child(Icon::new(IconName::Lock).size_3().text_color(muted))
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(t!("sidebar-lock-tip"))
+                        .build(window, cx)
+                }),
+        );
+    }
+    if row.favorite {
+        el = el.child(Icon::new(IconName::Star).size_3().text_color(theme.yellow));
+    }
+    if let Some(n) = count {
+        el = el.child(
+            div()
+                .flex_shrink_0()
+                .min_w(px(20.))
+                .px(px(5.))
+                .rounded_full()
+                .bg(if selected {
+                    theme.background.opacity(0.6)
+                } else {
+                    theme.muted
+                })
+                .text_center()
+                .text_size(ui::text::XS)
+                .text_color(muted)
+                .child(group_digits(i64::try_from(n).unwrap_or(i64::MAX))),
+        );
     }
     if matches!(row.kind, NodeKind::Error { .. }) {
-        el = el.child(Label::new("Retry").text_color(accent).text_size(px(11.)));
+        el = el.child(
+            Label::new(t!("sidebar-retry"))
+                .text_color(theme.link)
+                .text_size(ui::text::SM),
+        );
     }
+    let caps = view.read(cx).conns.read(cx).session.info().capabilities;
+    // Dump and restore: the PostgreSQL client tools, or a SQLite file's backup (Phase 13g).
+    let pg_tools = caps.contains(Capabilities::PG_CLIENT_TOOLS);
+    let dumpable = pg_tools || caps.contains(Capabilities::LOCAL_FILE);
     let menu_kind = match &row.kind {
+        NodeKind::Database => MenuKind::Database,
         NodeKind::Schema { .. } => MenuKind::Schema,
         NodeKind::Object(k) | NodeKind::Shared(k) if k.is_relation() => MenuKind::Relation,
         NodeKind::Partition => MenuKind::Relation,
@@ -866,6 +1236,26 @@ fn render_row(
         NodeKind::Column => MenuKind::Column,
         _ => MenuKind::Other,
     };
+    if matches!(menu_kind, MenuKind::Relation)
+        && let Some(rel) = view.read(cx).relation_of(row)
+        && is_copyable(&rel)
+    {
+        el = el.on_drag(DraggedRelation(rel), |d, _, _, cx| {
+            let label = format!("Copy {}.{}", d.0.schema, d.0.name);
+            cx.new(|_| DragLabel(label.into()))
+        });
+    }
+    if matches!(row.kind, NodeKind::Schema { .. })
+        && let Some(db) = row.database.clone()
+    {
+        let (schema, v3, hover) = (row.label.clone(), view.clone(), theme.drop_target);
+        el = el
+            .drag_over::<DraggedRelation>(move |s, _, _, _| s.bg(hover))
+            .on_drop(move |d: &DraggedRelation, _, cx| {
+                let target = Some((db.clone(), schema.clone()));
+                v3.update(cx, |_, cx| cx.emit(copy_event(d.0.clone(), target)));
+            });
+    }
     let v1 = view.clone();
     let v2 = view.clone();
     let id2 = id.clone();
@@ -882,15 +1272,36 @@ fn render_row(
         });
     })
     .context_menu(move |menu, _, _| match menu_kind {
-        MenuKind::Schema => menu
-            .menu("Read names only", Box::new(ReadSchemaNames))
-            .menu("Read structure", Box::new(ReadSchemaStructure))
-            .menu("Read structure and sources", Box::new(ReadSchemaSources))
-            .menu(
-                "Choose the level by object count",
-                Box::new(ResetSchemaLevel),
-            )
+        MenuKind::Database if dumpable => menu
+            .menu("Search data…", Box::new(SearchData))
+            .menu("Run SQL script…", Box::new(RunSqlScript))
+            .menu("Back up (dump)…", Box::new(DumpDatabase))
+            .menu("Restore…", Box::new(RestoreDatabase))
             .menu("Refresh", Box::new(Refresh)),
+        MenuKind::Database => menu
+            .menu("Search data…", Box::new(SearchData))
+            .menu("Run SQL script…", Box::new(RunSqlScript))
+            .menu("Refresh", Box::new(Refresh)),
+        MenuKind::Schema => {
+            let m = menu
+                .menu("Search data…", Box::new(SearchData))
+                .menu("Read names only", Box::new(ReadSchemaNames))
+                .menu("Read structure", Box::new(ReadSchemaStructure))
+                .menu("Read structure and sources", Box::new(ReadSchemaSources))
+                .menu(
+                    "Choose the level by object count",
+                    Box::new(ResetSchemaLevel),
+                )
+                .menu("Export tables…", Box::new(ExportSchemaTables))
+                .menu("Import into new table…", Box::new(ImportIntoNewTable))
+                .menu("Copy tables to…", Box::new(CopySchemaTablesTo));
+            let m = if pg_tools {
+                m.menu("Dump schema…", Box::new(DumpSchema))
+            } else {
+                m
+            };
+            m.menu("Refresh", Box::new(Refresh))
+        }
         MenuKind::Relation => menu
             .menu("Open data", Box::new(OpenData))
             .menu("Open structure", Box::new(OpenStructure))
@@ -905,6 +1316,9 @@ fn render_row(
             .menu("SELECT * in new query tab", Box::new(SelectStarQuery))
             .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
             .menu("Export…", Box::new(ExportRelation))
+            .menu("Import data…", Box::new(ImportIntoTable))
+            .menu("Generate test data…", Box::new(GenerateTestData))
+            .menu("Copy to…", Box::new(CopyRelationTo))
             .menu("Refresh", Box::new(Refresh)),
         MenuKind::Object => menu
             .menu("View source", Box::new(ShowSource))
@@ -938,7 +1352,21 @@ impl Render for SchemaSidebar {
                 .collect::<Vec<_>>()
         })
         .track_scroll(&self.scroll)
-        .flex_1();
+        .size_full()
+        .px(ui::space::XS)
+        .py(ui::space::XS);
+        let filter = self.filter_text(cx);
+        let body = if self.no_matches(&filter) {
+            no_matches(&filter, cx).into_any_element()
+        } else {
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(list)
+                .child(Scrollbar::vertical(&self.scroll))
+                .into_any_element()
+        };
 
         v_flex()
             .id("schema-sidebar")
@@ -983,6 +1411,134 @@ impl Render for SchemaSidebar {
             .on_action(cx.listener(|this, _: &ExportRelation, _, cx| {
                 if let Some(t) = this.selected_target() {
                     cx.emit(SidebarEvent::Export(t));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ExportSchemaTables, _, cx| {
+                if let Some((database, schema, tables)) = this.selected_schema_tables(cx) {
+                    cx.emit(SidebarEvent::ExportTables {
+                        database,
+                        schema,
+                        tables,
+                    });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &GenerateTestData, window, cx| {
+                let Some(t) = this.selected_target() else {
+                    return;
+                };
+                if matches!(
+                    t.kind,
+                    saveslot_core::RelationKind::Table | saveslot_core::RelationKind::PartitionedTable
+                ) {
+                    cx.emit(SidebarEvent::GenerateTestData(t));
+                } else {
+                    crate::notify::notify(
+                        window,
+                        cx,
+                        crate::notify::Notice::new(
+                            crate::notify::Severity::Info,
+                            "Cannot generate test data",
+                            "Test data can only be generated for a table.",
+                        ),
+                    );
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ImportIntoTable, window, cx| {
+                let Some(t) = this.selected_target() else {
+                    return;
+                };
+                if matches!(
+                    t.kind,
+                    saveslot_core::RelationKind::Table | saveslot_core::RelationKind::PartitionedTable
+                ) {
+                    cx.emit(SidebarEvent::Import {
+                        database: t.database.clone(),
+                        schema: t.schema.clone(),
+                        table: Some(t),
+                    });
+                } else {
+                    crate::notify::notify(
+                        window,
+                        cx,
+                        crate::notify::Notice::new(
+                            crate::notify::Severity::Info,
+                            "Cannot import",
+                            "Data can only be imported into a table. Use \"Import into new table…\" on the schema to create one.",
+                        ),
+                    );
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CopyRelationTo, _, cx| {
+                if let Some(t) = this.selected_target()
+                    && is_copyable(&t)
+                {
+                    cx.emit(copy_event(t, None));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CopySchemaTablesTo, _, cx| {
+                if let Some((database, schema, tables)) = this.selected_schema_tables(cx)
+                    && !tables.is_empty()
+                {
+                    cx.emit(SidebarEvent::Copy {
+                        database,
+                        source: crate::copy_dialog::CopySource::Tables { schema, tables },
+                        target: None,
+                    });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SearchData, _, cx| {
+                if let Some(row) = this.selected_row()
+                    && let Some(database) = row.database
+                {
+                    let schema = matches!(row.kind, NodeKind::Schema { .. }).then_some(row.label);
+                    cx.emit(SidebarEvent::SearchData { database, schema });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RunSqlScript, _, cx| {
+                if let Some(database) = this.selected_row().and_then(|r| r.database) {
+                    cx.emit(SidebarEvent::RunScript { database });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DumpDatabase, _, cx| {
+                if let Some(database) = this.selected_row().and_then(|r| r.database) {
+                    cx.emit(SidebarEvent::Dump {
+                        database,
+                        schema: None,
+                        restore: false,
+                    });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RestoreDatabase, _, cx| {
+                if let Some(database) = this.selected_row().and_then(|r| r.database) {
+                    cx.emit(SidebarEvent::Dump {
+                        database,
+                        schema: None,
+                        restore: true,
+                    });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DumpSchema, _, cx| {
+                if let Some(row) = this.selected_row()
+                    && matches!(row.kind, NodeKind::Schema { .. })
+                    && let Some(database) = row.database
+                {
+                    cx.emit(SidebarEvent::Dump {
+                        database,
+                        schema: Some(row.label),
+                        restore: false,
+                    });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ImportIntoNewTable, _, cx| {
+                if let Some(row) = this.selected_row()
+                    && matches!(row.kind, NodeKind::Schema { .. })
+                    && let Some(database) = row.database
+                {
+                    cx.emit(SidebarEvent::Import {
+                        database,
+                        schema: row.label,
+                        table: None,
+                    });
                 }
             }))
             .on_action(cx.listener(|this, _: &SelectStarQuery, _, cx| {
@@ -1034,60 +1590,19 @@ impl Render for SchemaSidebar {
                         div().flex_1().min_w_0().mr(ui::space::XS).child(
                             Input::new(&self.filter)
                                 .small()
+                                .cleanable(true)
                                 .prefix(Icon::new(IconName::Search).size_3().text_color(muted)),
                         ),
                     )
-                    .children(
-                        self.conns
-                            .read(cx)
-                            .session
-                            .info()
-                            .capabilities
-                            .contains(Capabilities::MULTIPLE_DATABASES)
-                            .then(|| {
-                                self.view_toggle(
-                                    "sidebar-all-dbs",
-                                    IconName::Database,
-                                    "Show all databases of the server",
-                                    self.all_databases,
-                                    |this, cx| this.set_all_databases(!this.all_databases, cx),
-                                    cx,
-                                )
-                            }),
+                    .child(self.view_menu(cx))
+                    .child(
+                        ui::icon_button(
+                            "sidebar-collapse",
+                            IconName::ListCollapse,
+                            t!("sidebar-collapse-all"),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx))),
                     )
-                    .child(self.view_toggle(
-                        "sidebar-system",
-                        IconName::Eye,
-                        "Show system objects",
-                        self.show_system,
-                        |this, cx| this.set_show_system(!this.show_system, cx),
-                        cx,
-                    ))
-                    .child(self.view_toggle(
-                        "sidebar-empty",
-                        IconName::FolderOpen,
-                        "Show empty groups",
-                        !self.hide_empty_groups,
-                        |this, cx| {
-                            this.hide_empty_groups = !this.hide_empty_groups;
-                            this.rebuild(cx);
-                        },
-                        cx,
-                    ))
-                    .child(self.view_toggle(
-                        "sidebar-sort",
-                        IconName::Layers,
-                        "Sort by kind instead of by name",
-                        self.sort == SortBy::Kind,
-                        |this, cx| {
-                            this.sort = match this.sort {
-                                SortBy::Name => SortBy::Kind,
-                                SortBy::Kind => SortBy::Name,
-                            };
-                            this.rebuild(cx);
-                        },
-                        cx,
-                    ))
                     .child(
                         ui::icon_button(
                             "sidebar-refresh",
@@ -1097,31 +1612,149 @@ impl Render for SchemaSidebar {
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
             )
-            .child(list)
+            .child(body)
             .children(self.quick.as_ref().map(|q| quick_panel(q, cx)))
     }
 }
 
 impl SchemaSidebar {
-    /// An icon button that is highlighted while its view option is on.
-    fn view_toggle(
-        &self,
-        id: &'static str,
-        icon: IconName,
-        tip: &'static str,
-        on: bool,
-        action: fn(&mut Self, &mut Context<Self>),
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        ui::icon_button(id, icon, tip)
-            .selected(on)
-            .on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
+    /// "View options": what the tree lists and in which order. The button is highlighted while
+    /// any option differs from the default, so a tree that looks incomplete explains itself.
+    fn view_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let me = cx.entity().downgrade();
+        let multiple = self
+            .conns
+            .read(cx)
+            .session
+            .info()
+            .capabilities
+            .contains(Capabilities::MULTIPLE_DATABASES);
+        let (all, system, empty, sort) = (
+            self.all_databases,
+            self.show_system,
+            !self.hide_empty_groups,
+            self.sort,
+        );
+        let changed = all || system || empty || sort != SortBy::Name;
+        ui::icon_button(
+            "sidebar-view",
+            IconName::SlidersHorizontal,
+            t!("sidebar-view-options"),
+        )
+        .selected(changed)
+        .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
+            let item = |label: String, checked: bool, f: fn(&mut Self, &mut Context<Self>)| {
+                let me = me.clone();
+                PopupMenuItem::new(label)
+                    .checked(checked)
+                    .on_click(move |_, _, cx| {
+                        me.update(cx, f).ok();
+                    })
+            };
+            let mut menu = menu.label(t!("sidebar-show"));
+            if multiple {
+                menu = menu.item(item(t!("sidebar-show-all-databases"), all, |this, cx| {
+                    this.set_all_databases(!this.all_databases, cx)
+                }));
+            }
+            menu.item(item(t!("sidebar-show-system"), system, |this, cx| {
+                this.set_show_system(!this.show_system, cx)
+            }))
+            .item(item(t!("sidebar-show-empty-groups"), empty, |this, cx| {
+                this.hide_empty_groups = !this.hide_empty_groups;
+                this.rebuild(cx);
+            }))
+            .separator()
+            .label(t!("sidebar-sort"))
+            .item(item(
+                t!("sidebar-sort-name"),
+                sort == SortBy::Name,
+                |this, cx| this.set_sort(SortBy::Name, cx),
+            ))
+            .item(item(
+                t!("sidebar-sort-kind"),
+                sort == SortBy::Kind,
+                |this, cx| this.set_sort(SortBy::Kind, cx),
+            ))
+        })
+    }
+
+    fn set_sort(&mut self, sort: SortBy, cx: &mut Context<Self>) {
+        self.sort = sort;
+        self.rebuild(cx);
+    }
+
+    /// Close everything but the databases, so the tree is back to an overview.
+    pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        let databases: HashSet<&str> = self
+            .rows
+            .iter()
+            .filter(|r| r.kind == NodeKind::Database)
+            .map(|r| r.id.as_str())
+            .collect();
+        self.expanded.retain(|id| databases.contains(id.as_str()));
+        self.rebuild(cx);
+        if let Some(id) = &self.selected
+            && self.row_index(id).is_none()
+        {
+            self.selected = None;
+        }
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+    }
+
+    /// The filter matches nothing that is loaded: rows are being read or a hint explains why
+    /// otherwise, so only a settled, hint-free tree counts.
+    fn no_matches(&self, filter: &str) -> bool {
+        !filter.trim().is_empty()
+            && self.rows.iter().all(|r| {
+                r.highlight.is_empty() && !matches!(r.kind, NodeKind::Spinner | NodeKind::Hint)
+            })
+    }
+
+    fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter
+            .update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        self.rebuild(cx);
     }
 
     pub fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let h = self.filter.read(cx).focus_handle(cx);
         window.focus(&h, cx);
     }
+}
+
+/// Shown in place of the tree when the filter matches nothing.
+fn no_matches(filter: &str, cx: &mut Context<SchemaSidebar>) -> impl IntoElement + use<> {
+    let muted = cx.theme().muted_foreground;
+    v_flex()
+        .flex_1()
+        .items_center()
+        .gap(ui::space::SM)
+        .px(ui::space::LG)
+        .pt(ui::space::XL)
+        .child(crate::anim::art(
+            "sidebar-no-matches-art",
+            crate::anim::Art::Empty,
+            2,
+        ))
+        .child(Label::new(t!("sidebar-no-matches")).text_size(ui::text::MD))
+        .child(
+            div()
+                .text_center()
+                .text_size(ui::text::SM)
+                .text_color(muted)
+                .child(t!(
+                    "sidebar-no-matches-body",
+                    filter = filter.trim().to_owned()
+                )),
+        )
+        .child(
+            Button::new("sidebar-clear-filter")
+                .small()
+                .ghost()
+                .label(t!("sidebar-clear-filter"))
+                .on_click(cx.listener(|this, _, window, cx| this.clear_filter(window, cx))),
+        )
 }
 
 fn quick_panel(q: &QuickPanel, cx: &mut Context<SchemaSidebar>) -> impl IntoElement + use<> {
@@ -1176,4 +1809,84 @@ fn parent_of(rows: &[ExplorerRow], id: &str) -> Option<String> {
         .rev()
         .find(|r| r.depth < depth)
         .map(|r| r.id.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_leading_count_becomes_the_pill_and_the_rest_a_note() {
+        assert_eq!(split_detail("385"), (Some(385), None));
+        assert_eq!(split_detail("466 · sources"), (Some(466), Some("sources")));
+        assert_eq!(split_detail("integer"), (None, Some("integer")));
+        assert_eq!(
+            split_detail("Reading schema 3/9: sales"),
+            (None, Some("Reading schema 3/9: sales"))
+        );
+        // A sign is not a count, nor is a number too large to hold.
+        assert_eq!(split_detail("+3"), (None, Some("+3")));
+        assert_eq!(
+            split_detail("99999999999999999999999"),
+            (None, Some("99999999999999999999999"))
+        );
+    }
+
+    #[test]
+    fn match_ranges_keep_only_sorted_disjoint_ranges_on_char_boundaries() {
+        let label = "çaé_table";
+        // "ç" is two bytes: 1..3 starts inside it.
+        assert_eq!(
+            match_ranges(label, &[5..7, 1..3, 0..2, 0..2, 6..20, 3..3]),
+            vec![0..2, 5..7]
+        );
+        assert!(match_ranges("", &[0..1, 0..0]).is_empty());
+    }
+
+    #[test]
+    fn a_column_drops_the_key_tags_its_icon_already_shows() {
+        let badges = [Badge::ForeignKey, Badge::Unique, Badge::RowSecurity];
+        assert_eq!(
+            badge_tags(&NodeKind::Column, &badges).collect::<Vec<_>>(),
+            ["unique"]
+        );
+        assert_eq!(
+            badge_tags(&NodeKind::Index, &[Badge::PrimaryKey]).collect::<Vec<_>>(),
+            ["PK"]
+        );
+    }
+
+    #[test]
+    fn icon_tints_keep_the_hue_and_are_strong_enough_on_either_background() {
+        // The dark pastel blue: hue 205, saturation 0.70, lightness 0.79.
+        let pastel = gpui_kit::hsla(205. / 360., 0.70, 0.79, 1.);
+        let dark = icon_tint(pastel, true);
+        assert_eq!(dark.h, pastel.h);
+        assert!(dark.l <= 0.68 && dark.s >= 0.65, "{dark:?}");
+        let light = icon_tint(pastel, false);
+        assert!(light.l <= 0.46, "{light:?}");
+        // A grey stays grey rather than turning red.
+        let grey = gpui_kit::hsla(0., 0., 0.6, 1.);
+        assert_eq!(icon_tint(grey, true), grey);
+    }
+
+    #[test]
+    fn primary_and_foreign_key_columns_get_their_own_icons() {
+        assert_eq!(
+            row_icon(&NodeKind::Column, None, &[Badge::PrimaryKey]),
+            (IconName::KeyRound, Tone::Yellow)
+        );
+        assert_eq!(
+            row_icon(&NodeKind::Column, None, &[Badge::ForeignKey]),
+            (IconName::Link, Tone::Blue)
+        );
+        assert_eq!(
+            row_icon(&NodeKind::Group(Group::Tables), Some(true), &[]).1,
+            Tone::Neutral
+        );
+        assert_eq!(
+            row_icon(&NodeKind::Object(ObjectKind::Table), None, &[]),
+            (IconName::Table, Tone::Blue)
+        );
+    }
 }

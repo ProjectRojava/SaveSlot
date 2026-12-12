@@ -2,10 +2,11 @@
 //! lazily, capped and LRU-evicted) and the shared [`SchemaCache`].
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use gpui_kit::{AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
 use saveslot_core::{
-    ConnectionProfile, CoreError, Load, PoolEntry, SchemaCache, Secret, pick_eviction,
+    Capabilities, ConnectionProfile, CoreError, Load, PoolEntry, SchemaCache, Secret, pick_eviction,
 };
 use saveslot_pg::{SessionHandle, SessionState};
 
@@ -75,6 +76,11 @@ pub struct ProfileConnections {
     refresh_task: Option<Task<()>>,
     reconnect_task: Option<Task<()>>,
     load_tasks: Vec<Task<()>>,
+    /// Last round trip to the server on the primary session (the status bar shows it); `None`
+    /// before the first check, after a failed one, and for local files. Measured on connect,
+    /// reconnect and request only, never on a timer (ADR-055).
+    pub latency: Option<Duration>,
+    latency_probe: Option<Task<()>>,
 }
 
 impl ProfileConnections {
@@ -118,10 +124,13 @@ impl ProfileConnections {
             refresh_task: None,
             reconnect_task: None,
             load_tasks: Vec::new(),
+            latency: None,
+            latency_probe: None,
         };
         this.load_level_overrides(cx);
         this.watch(cx);
         this.start_refresh_timer(cx);
+        this.check_latency(cx);
         this
     }
 
@@ -270,7 +279,35 @@ impl ProfileConnections {
             }
             this.update(cx, |this, cx| {
                 this.lost = true;
+                this.latency = None;
                 cx.emit(ProfileEvent::ConnectionLost);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Send an empty statement on the primary session and keep how long it took. Skipped while
+    /// the session is busy (the reply would measure the queue, not the network), the connection
+    /// is down, or there is no network (a local file). The empty statement touches no data and
+    /// opens no transaction. Not repeated on a timer: an idle connection stays quiet (ADR-055).
+    pub fn check_latency(&mut self, cx: &mut Context<Self>) {
+        if self.lost
+            || self.reconnecting
+            || self.session.state() != SessionState::Idle
+            || !self
+                .session
+                .info()
+                .capabilities
+                .contains(Capabilities::NETWORK)
+        {
+            return;
+        }
+        let session = self.session.clone();
+        self.latency_probe = Some(cx.spawn(async move |this, cx| {
+            let measured = session.ping().await.ok();
+            this.update(cx, |t, cx| {
+                t.latency = measured;
                 cx.notify();
             })
             .ok();
@@ -311,6 +348,7 @@ impl ProfileConnections {
                             this.load_model(&db, true, cx);
                         }
                         this.watch(cx);
+                        this.check_latency(cx);
                         cx.emit(ProfileEvent::Reconnected);
                     }
                     Err(e) => {

@@ -27,3 +27,6 @@ dev/certs/*
 spikes/*/target/
 spikes/*/Cargo.lock
 dist/
+
+# Windows adds a ":Zone.Identifier" stream to downloaded files; copied into WSL it becomes a file.
+*:Zone.Identifier

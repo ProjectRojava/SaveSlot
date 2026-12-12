@@ -25,6 +25,12 @@ use saveslot_core::{
 use saveslot_store::ColumnLayouts;
 
 use super::DataTab;
+
+/// Columns and rows handed to a template.
+type TemplateRows = (
+    Vec<saveslot_core::ColumnMeta>,
+    Vec<Vec<saveslot_core::Cell>>,
+);
 use crate::actions::{CloseFind, FindNext, FindPrevious};
 use crate::i18n::t;
 use crate::keymap::CTX_FIND_BAR;
@@ -204,6 +210,105 @@ impl DataTab {
                 dialect: dialect_for(d.engine()),
             })
             .map_err(|e| t!("copy-not-available", reason = e.to_string()))
+    }
+
+    /// The selection (or, for a single cell, the first loaded rows) as columns and cells, for
+    /// templates; the flag says whether it was a selection.
+    fn template_input(&self, cx: &App) -> Result<(TemplateRows, bool), String> {
+        let t = self.table().ok_or(t!("copy-loading"))?.read(cx);
+        let d = t.delegate();
+        let selected = self.selection(cx).filter(|r| r.cell_count() > 1);
+        let range = match selected {
+            Some(r) => r,
+            None => {
+                let rows = d.loaded_end().min(crate::template_tab::SAMPLE_ROWS);
+                if rows == 0 || d.shown_len() == 0 {
+                    return Err(t!("copy-select-first"));
+                }
+                saveslot_core::CellRange {
+                    rows: (0, rows - 1),
+                    cols: (0, d.shown_len() - 1),
+                }
+            }
+        };
+        let values = match d.values(range) {
+            Ok(v) => v,
+            // A sample stops at the first row not loaded; a selection must be complete.
+            Err(r) if selected.is_none() && r > range.rows.0 => d
+                .values(saveslot_core::CellRange {
+                    rows: (range.rows.0, r - 1),
+                    ..range
+                })
+                .map_err(|r| t!("copy-row-not-loaded", row = r + 1))?,
+            Err(r) => return Err(t!("copy-row-not-loaded", row = r + 1)),
+        };
+        let columns = range
+            .col_range()
+            .filter_map(|c| d.column_meta(c))
+            .map(|m| saveslot_core::ColumnMeta {
+                name: m.name.clone(),
+                type_oid: m.type_oid,
+                type_name: Some(m.type_name.clone()),
+                origin: None,
+            })
+            .collect();
+        let rows = values
+            .into_iter()
+            .map(|r| {
+                r.into_iter()
+                    .map(|v| v.map_or(saveslot_core::Cell::Null, saveslot_core::Cell::text))
+                    .collect()
+            })
+            .collect();
+        Ok(((columns, rows), selected.is_some()))
+    }
+
+    /// The rows the template editor previews when opened from this tab.
+    pub fn template_sample(&self, cx: &App) -> Option<crate::template_tab::Sample> {
+        let ((columns, mut rows), _) = self.template_input(cx).ok()?;
+        rows.truncate(crate::template_tab::SAMPLE_ROWS);
+        let engine = self.table()?.read(cx).delegate().engine();
+        Some(crate::template_tab::Sample {
+            label: format!("{}.{}", self.object.schema, self.object.name),
+            kind: "table",
+            columns,
+            rows,
+            engine,
+        })
+    }
+
+    /// Copy the selection rendered by user extractor `name`.
+    pub fn copy_with_template(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let res = crate::extractors::Extractors::find(cx, name)
+            .ok_or_else(|| format!("The template {name} is gone or has an error."))
+            .and_then(|tpl| {
+                let ((columns, rows), selected) = self.template_input(cx)?;
+                if !selected {
+                    return Err(t!("copy-select-first"));
+                }
+                let engine = self
+                    .table()
+                    .ok_or(t!("copy-loading"))?
+                    .read(cx)
+                    .delegate()
+                    .engine();
+                let source = saveslot_transfer::template::TemplateSource {
+                    kind: "selection",
+                    name: format!("{}.{}", self.object.schema, self.object.name),
+                    dialect: engine,
+                };
+                crate::extractors::render(
+                    &tpl,
+                    source,
+                    &columns,
+                    &rows,
+                    crate::export::CLIPBOARD_LIMIT,
+                )
+            });
+        match res {
+            Ok(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Err(m) => notify(window, cx, Notice::new(Severity::Info, t!("copy-title"), m)),
+        }
     }
 
     pub fn copy(&mut self, format: CopyAs, window: &mut Window, cx: &mut Context<Self>) {

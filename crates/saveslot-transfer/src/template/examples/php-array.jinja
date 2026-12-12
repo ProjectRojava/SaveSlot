@@ -1,0 +1,18 @@
+{#- A PHP file returning an array of associative arrays (one per row). -#}
+{%- set extension = "php" -%}
+{%- macro php(v) -%}
+{%- if v is none %}null
+{%- elif v is boolean %}{{ "true" if v else "false" }}
+{%- elif v is number %}{{ v }}
+{%- else %}'{{ v | replace("\\", "\\\\") | replace("'", "\\'") }}'
+{%- endif -%}
+{%- endmacro -%}
+{%- macro header() -%}
+<?php
+return [
+{% endmacro -%}
+{%- macro row(row) %}    [{% for c in columns %}{{ php(c.name) }} => {{ php(row[loop.index0]) }}{% if not loop.last %}, {% endif %}{% endfor %}],
+{% endmacro -%}
+{%- macro footer() -%}
+];
+{% endmacro -%}

@@ -331,6 +331,7 @@ impl DataTab {
             Ok(out) => {
                 self.record_applied(&plan, cx);
                 self.last_apply = Some(out);
+                self.show_saved(cx);
                 table.update(cx, |t, tcx| {
                     t.delegate_mut().forget_applied(&r, &one);
                     t.delegate_mut().refresh(tcx);

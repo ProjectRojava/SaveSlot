@@ -1,0 +1,17 @@
+# Throwaway spike S17: COPY FROM STDIN on PostgreSQL and CockroachDB vs batched INSERT. Run:
+#   S17_PG_URL=... S17_CRDB_URLS="url1 url2" cargo run --release
+[package]
+name = "saveslot-spike-copy"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tokio-postgres = "=0.7.19"
+futures-util = { version = "0.3", features = ["sink"] }
+bytes = "1"
+postgres-protocol = "=0.6.13"
+fallible-iterator = "0.2"
