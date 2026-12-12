@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
-use saveslot_core::{ExportFormat, ExportOptions};
+use saveslot_transfer::{ExportFormat, ExportOptions};
 
 use crate::data_ui_tests::{open_table, run_sql};
-use crate::export::{ExportJob, ExportStatus, ExportTasks, MAX_CONCURRENT_EXPORTS};
+use crate::export::{ExportJob, ExportStatus, ExportTarget, ExportTasks, MAX_CONCURRENT_EXPORTS};
 use crate::query_tab::RunScope;
 use crate::query_ui_tests::{finished, new_query, run, set_text};
 use crate::ui_tests::{connect_workspace, profile_from, setup, wait_for};
@@ -27,7 +27,10 @@ fn job(sql: &str, path: &Path, options: ExportOptions) -> ExportJob {
         sql: sql.into(),
         params: vec![],
         options,
-        path: path.to_owned(),
+        compression: saveslot_transfer::Compression::None,
+        target: ExportTarget::File(path.to_owned()),
+        relation: None,
+        reveal: false,
         snapshot: false,
     }
 }
@@ -114,7 +117,7 @@ fn json_and_ndjson_exports_are_valid_and_typed(cx: &mut TestAppContext) {
             let path = dir.join(name);
             let opts = ExportOptions {
                 format,
-                json: saveslot_core::JsonOptions { typed: true },
+                json: saveslot_transfer::JsonOptions { typed: true },
                 ..Default::default()
             };
             let (t, id) = start(cx, var, job(sql, &path, opts)).unwrap();
@@ -445,4 +448,283 @@ fn quitting_during_an_export_asks_first(cx: &mut TestAppContext) {
     t.update(cx, |t, cx| t.cancel(id, cx));
     finish(cx, &t, id);
     std::fs::remove_dir_all(dir).ok();
+}
+
+#[gpui_kit::test]
+fn three_tables_export_to_a_folder_compressed(cx: &mut TestAppContext) {
+    use std::io::Read as _;
+    for var in servers().into_iter().filter(|v| has_server(v)) {
+        let Some(c) = connect_workspace(cx, var) else {
+            continue;
+        };
+        let names = ["phase13c_ui_a", "phase13c_ui_b", "phase13c_ui_c"];
+        for (i, n) in names.iter().enumerate() {
+            run_sql(cx, var, &format!("drop table if exists {n}"));
+            run_sql(
+                cx,
+                var,
+                &format!("create table {n} (id int primary key, v text)"),
+            );
+            run_sql(
+                cx,
+                var,
+                &format!(
+                    "insert into {n} select g, 'x' || g from generate_series(1, {}) g",
+                    10 * (i + 1)
+                ),
+            );
+        }
+        let db = c.conns.read_with(cx, |c, _| c.profile.database.clone());
+        let tables: Vec<saveslot_core::RelationRef> = names
+            .iter()
+            .map(|n| saveslot_core::RelationRef {
+                database: db.clone(),
+                schema: "public".into(),
+                name: (*n).into(),
+                kind: saveslot_core::RelationKind::Table,
+            })
+            .collect();
+        let req = cx.read(|cx| {
+            crate::export_dialog::request_for_tables(&c.conns, &db, "public", tables, cx)
+        });
+        let dialog = cx
+            .update_window(c.window, |_, w, cx| {
+                crate::export_dialog::open_export_dialog(req, w, cx)
+            })
+            .unwrap()
+            .expect("the dialog opens");
+        let dir = temp_dir();
+        let path = dir.to_string_lossy().into_owned();
+        let t = tasks(cx);
+        let before: Vec<u64> = t.read_with(cx, |t, _| t.tasks.iter().map(|x| x.id).collect());
+        cx.update_window(c.window, |_, w, cx| {
+            dialog.update(cx, |d, cx| {
+                assert_eq!(d.destination, crate::export_dialog::Destination::Folder);
+                d.set_compression(saveslot_transfer::Compression::Gzip, w, cx);
+                d.set_path_for_test(&path, w, cx);
+                d.start(cx)
+            })
+        })
+        .unwrap()
+        .unwrap();
+        let ids: Vec<u64> = t.read_with(cx, |t, _| {
+            t.tasks
+                .iter()
+                .map(|x| x.id)
+                .filter(|id| !before.contains(id))
+                .collect()
+        });
+        assert_eq!(ids.len(), 3, "{var}: one export per table");
+        // Two run at a time; the third waits its turn, so wait for all to leave the queue too.
+        wait_for(cx, "three exports finished", |cx| {
+            t.read_with(cx, |t, _| {
+                ids.iter().all(|id| !t.get(*id).unwrap().status.is_active())
+            })
+        });
+        for id in ids {
+            let status = t.read_with(cx, |t, _| t.get(id).unwrap().status.clone());
+            assert_eq!(status, ExportStatus::Done, "{var}");
+        }
+        for (i, n) in names.iter().enumerate() {
+            let file = dir.join(format!("public.{n}.csv.gz"));
+            let mut text = String::new();
+            saveslot_transfer::compress::decompress(
+                std::fs::File::open(&file).unwrap(),
+                saveslot_transfer::Compression::Gzip,
+            )
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+            assert_eq!(text.lines().count(), 10 * (i + 1) + 1, "{var} {n}");
+            run_sql(cx, var, &format!("drop table {n}"));
+        }
+        cx.update_window(c.window, |_, w, cx| w.close_all_dialogs(cx))
+            .unwrap();
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[gpui_kit::test]
+fn a_table_exports_as_upsert_to_the_clipboard_with_its_key(cx: &mut TestAppContext) {
+    for var in servers().into_iter().filter(|v| has_server(v)) {
+        let Some(c) = connect_workspace(cx, var) else {
+            continue;
+        };
+        run_sql(cx, var, "drop table if exists phase13c_clip");
+        run_sql(
+            cx,
+            var,
+            "create table phase13c_clip (k text, n int, v text, primary key (k, n))",
+        );
+        run_sql(
+            cx,
+            var,
+            "insert into phase13c_clip values ('a', 1, 'it''s')",
+        );
+        let db = c.conns.read_with(cx, |c, _| c.profile.database.clone());
+        let rel = saveslot_core::RelationRef {
+            database: db.clone(),
+            schema: "public".into(),
+            name: "phase13c_clip".into(),
+            kind: saveslot_core::RelationKind::Table,
+        };
+        let req = cx.read(|cx| {
+            crate::export_dialog::request_for(
+                &c.conns,
+                &db,
+                "public.phase13c_clip".into(),
+                "Table public.phase13c_clip".into(),
+                rel.export_all_sql(),
+                cx,
+            )
+            .with_relation(rel.clone())
+        });
+        let dialog = cx
+            .update_window(c.window, |_, w, cx| {
+                crate::export_dialog::open_export_dialog(req, w, cx)
+            })
+            .unwrap()
+            .expect("the dialog opens");
+        let t = tasks(cx);
+        let before: Vec<u64> = t.read_with(cx, |t, _| t.tasks.iter().map(|x| x.id).collect());
+        cx.update_window(c.window, |_, w, cx| {
+            dialog.update(cx, |d, cx| {
+                d.set_format(saveslot_transfer::ExportFormat::SqlUpsert, w, cx);
+                d.set_destination(crate::export_dialog::Destination::Clipboard, w, cx);
+                d.start(cx)
+            })
+        })
+        .unwrap()
+        .unwrap();
+        let id = t
+            .read_with(cx, |t, _| {
+                t.tasks.iter().map(|x| x.id).find(|id| !before.contains(id))
+            })
+            .unwrap();
+        wait_for(cx, "clipboard export finished", |cx| {
+            t.read_with(cx, |t, _| !t.get(id).unwrap().status.is_active())
+        });
+        assert_eq!(
+            t.read_with(cx, |t, _| t.get(id).unwrap().status.clone()),
+            ExportStatus::Done,
+            "{var}"
+        );
+        let text = cx
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .unwrap_or_default();
+        // The default schema is left out so the SQL also runs elsewhere; the key is the table's.
+        let want = if var.contains("CRDB") {
+            "UPSERT INTO \"phase13c_clip\" (\"k\", \"n\", \"v\") VALUES\n  ('a', 1, 'it''s');"
+        } else {
+            "INSERT INTO \"phase13c_clip\" (\"k\", \"n\", \"v\") VALUES\n  ('a', 1, 'it''s')\n\
+             ON CONFLICT (\"k\", \"n\") DO UPDATE SET \"v\" = EXCLUDED.\"v\";"
+        };
+        assert_eq!(text.trim_end(), want, "{var}");
+        run_sql(cx, var, "drop table phase13c_clip");
+        cx.update_window(c.window, |_, w, cx| w.close_all_dialogs(cx))
+            .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn a_selection_copies_through_a_template_and_the_editor_previews_it(cx: &mut TestAppContext) {
+    for var in servers().into_iter().filter(|v| has_server(v)) {
+        let Some(c) = connect_workspace(cx, var) else {
+            continue;
+        };
+        run_sql(cx, var, "drop table if exists phase13d_copy");
+        run_sql(
+            cx,
+            var,
+            "create table phase13d_copy (id int primary key, ok bool, t text)",
+        );
+        run_sql(
+            cx,
+            var,
+            "insert into phase13d_copy values (1, true, 'it''s'), (2, null, null)",
+        );
+        let (data, table) = crate::data_ui_tests::open_table(cx, &c, "phase13d_copy");
+        wait_for(cx, "rows", |cx| {
+            table.read_with(cx, |t, _| t.delegate().raw_value(1, 0).is_some())
+        });
+        table.update(cx, |t, cx| {
+            t.delegate_mut().select_cell(0, 0, false);
+            t.delegate_mut().select_cell(1, 2, true);
+            cx.notify();
+        });
+        cx.update_window(c.window, |_, w, cx| {
+            data.update(cx, |d, cx| {
+                d.copy_with_template("Python list of dicts", w, cx)
+            })
+        })
+        .unwrap();
+        let clip = cx
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .unwrap_or_default();
+        assert_eq!(
+            clip,
+            "rows = [\n    {\"id\": 1, \"ok\": True, \"t\": \"it's\"},\n    \
+             {\"id\": 2, \"ok\": None, \"t\": None},\n]\n",
+            "{var}"
+        );
+
+        // The editor previews the table's rows; an error names its line; saving lists the file.
+        cx.update_window(c.window, |_, w, cx| {
+            c.ws.update(cx, |ws, cx| ws.open_templates(w, cx))
+        })
+        .unwrap();
+        let tab = c.ws.read_with(cx, |ws, _| {
+            ws.tabs.iter().find_map(|t| match &t.view {
+                crate::workspace::TabView::Template(v) => Some(v.clone()),
+                _ => None,
+            })
+        });
+        let tab = tab.expect("the template tab opened");
+        cx.update_window(c.window, |_, w, cx| {
+            tab.update(cx, |t, cx| {
+                t.set_name_for_test("phase13d mine", w, cx);
+                t.set_source_for_test(
+                    "{% macro row(row) %}{{ row[0] }}|{{ row[2] | quote_literal }}\n{% endmacro %}",
+                    w,
+                    cx,
+                );
+            })
+        })
+        .unwrap();
+        assert_eq!(
+            tab.read_with(cx, |t, cx| t.preview_for_test(cx)),
+            "1|'it''s'\n2|NULL\n",
+            "{var}"
+        );
+        cx.update_window(c.window, |_, w, cx| {
+            tab.update(cx, |t, cx| {
+                t.set_source_for_test(
+                    "{% macro row(row) %}\n{{ row.nope.deeper }}\n{% endmacro %}",
+                    w,
+                    cx,
+                );
+            })
+        })
+        .unwrap();
+        let line = tab.read_with(cx, |t, _| t.error_for_test().and_then(|e| e.line));
+        assert_eq!(line, Some(2), "{var}");
+        cx.update_window(c.window, |_, w, cx| {
+            tab.update(cx, |t, cx| {
+                t.set_source_for_test("{% macro row(row) %}x\n{% endmacro %}", w, cx);
+                t.save(w, cx);
+            })
+        })
+        .unwrap();
+        let listed = cx.update(|cx| crate::extractors::Extractors::find(cx, "phase13d mine"));
+        assert!(listed.is_some(), "{var}");
+        cx.update(|cx| {
+            cx.global::<crate::state::AppState>()
+                .store
+                .delete_extractor("phase13d mine")
+                .unwrap()
+        });
+        run_sql(cx, var, "drop table phase13d_copy");
+    }
 }

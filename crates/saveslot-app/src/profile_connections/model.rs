@@ -54,6 +54,19 @@ impl ProfileConnections {
         index.get(model, id)?.source().map(str::to_owned)
     }
 
+    /// The source text of one object, read now from the server: for an object whose schema was
+    /// read below `Sources`, so the model holds no text. `None` when the object has none.
+    pub async fn read_object_source(
+        this: &WeakEntity<Self>,
+        cx: &mut AsyncApp,
+        db: &str,
+        schema: &str,
+        id: &saveslot_model::ObjectId,
+    ) -> Result<Option<String>, CoreError> {
+        let s = Self::session_for(this, cx, db).await?;
+        s.object_source(schema, id).await
+    }
+
     /// Sizes and the row estimate of a relation, read now (they change with every write, so they
     /// are never cached). A part the engine cannot tell is `None`.
     pub async fn relation_info(

@@ -176,9 +176,12 @@ impl Render for JobsTab {
                     .min_h_0()
                     .child(ui::loading(t!("loading-jobs"), cx)),
             ),
-            Phase::Failed(e) => {
-                col.child(Label::new(format!("Could not list the jobs: {e}")).text_color(danger))
-            }
+            Phase::Failed(e) => col.child(div().flex_1().min_h_0().child(ui::error_state(
+                t!("jobs-load-failed"),
+                e.clone(),
+                Vec::new(),
+                cx,
+            ))),
             Phase::Ready(jobs) => {
                 let mut list = v_flex().id("jobs-list").flex_1().overflow_y_scroll();
                 for j in jobs {

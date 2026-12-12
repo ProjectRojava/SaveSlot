@@ -1,7 +1,6 @@
 # Applied with scripts/create-labels.sh (needs the gh CLI and permission on the repository).
 - { name: beta-blocker, color: b60205, description: "Data loss, unintended write, common-path crash, supported connection fails, wrong values, or a security issue" }
 - { name: beta-nice-to-have, color: fbca04, description: "Worth fixing in a later beta" }
-- { name: post-0.1, color: 0e8a16, description: "Not for the 0.1 line" }
 - { name: "db:postgres", color: 1d76db, description: "PostgreSQL specific" }
 - { name: "db:cockroach", color: 5319e7, description: "CockroachDB specific" }
 - { name: "area:connections", color: c5def5, description: "" }

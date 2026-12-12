@@ -1,0 +1,500 @@
+//! The workspace status bar: where you are connected and how that connection is doing on the
+//! left, then what needs your attention (open transactions, unapplied changes, read-only),
+//! SaveSlot's own memory and CPU, and the background work on the right.
+//!
+//! Only the environment and the things that need attention are coloured; everything else is
+//! muted text, so the bar is calm until something matters. Every item has a tooltip saying what
+//! it means, and the attention items take you to the tab they are about.
+
+use std::time::Duration;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::theme::ActiveTheme as _;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, Sizable as _, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Window, div, hsla, px,
+};
+use saveslot_core::{Capabilities, EnvTag, TlsState};
+
+use super::Workspace;
+use crate::actions::Reconnect;
+use crate::anim::Art;
+use crate::i18n::t;
+use crate::resources::ResourceMonitor;
+use crate::task_manager::TaskManager;
+use crate::theme::{env_color, is_dark};
+use crate::ui;
+
+/// How a round trip to the server feels: drives the colour of the connection dot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Speed {
+    Fast,
+    Fair,
+    Slow,
+}
+
+fn speed(latency: Duration) -> Speed {
+    match latency.as_millis() {
+        0..150 => Speed::Fast,
+        150..500 => Speed::Fair,
+        _ => Speed::Slow,
+    }
+}
+
+/// `38 ms`, `<1 ms`, `1.2 s`.
+fn latency_label(latency: Duration) -> String {
+    let ms = latency.as_millis();
+    match ms {
+        0 => "<1 ms".into(),
+        1..1000 => format!("{ms} ms"),
+        _ => format!("{:.1} s", latency.as_secs_f64()),
+    }
+}
+
+/// The environment's name as the bar shows it; a custom colour has none and shows the
+/// connection's name instead.
+fn env_title(tag: EnvTag) -> Option<&'static str> {
+    match tag {
+        EnvTag::None | EnvTag::Custom(_) => None,
+        EnvTag::Dev => Some("DEVELOPMENT"),
+        EnvTag::Staging => Some("STAGING"),
+        EnvTag::Prod => Some("PRODUCTION"),
+    }
+}
+
+/// Dark text on an environment colour: the colours are pastel (light) in both themes.
+fn ink_on(color: Hsla) -> Hsla {
+    hsla(color.h, 0.35, 0.12, 1.)
+}
+
+/// A muted status item: icon and text.
+fn item(id: impl Into<ElementId>, icon: IconName, text: impl Into<SharedString>) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .flex_shrink_0()
+        .h_full()
+        .px(px(6.))
+        .gap(px(5.))
+        .child(Icon::new(icon).size_3())
+        .child(text.into())
+}
+
+/// Hover style and pointer for an item that does something when clicked.
+fn clickable(el: Stateful<Div>, cx: &App) -> Stateful<Div> {
+    let hover = cx.theme().list_hover;
+    el.cursor_pointer().hover(move |s| s.bg(hover))
+}
+
+/// A tinted pill for something that needs attention.
+fn pill(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    text: impl Into<SharedString>,
+    color: Hsla,
+) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .flex_shrink_0()
+        .h(px(18.))
+        .px(px(7.))
+        .gap(px(5.))
+        .rounded_full()
+        .bg(color.opacity(0.16))
+        .border_1()
+        .border_color(color.opacity(0.35))
+        .text_color(color)
+        .font_weight(FontWeight::MEDIUM)
+        .child(Icon::new(icon).size_3())
+        .child(text.into())
+}
+
+fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui_kit::AnyView {
+    let text = text.into();
+    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+}
+
+fn dot(color: Hsla) -> Div {
+    div().flex_shrink_0().size(px(7.)).rounded_full().bg(color)
+}
+
+fn rule(cx: &App) -> Div {
+    div()
+        .flex_shrink_0()
+        .w(px(1.))
+        .h(px(12.))
+        .mx(px(2.))
+        .bg(cx.theme().border)
+}
+
+impl Workspace {
+    pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, fg, border) = (theme.muted_foreground, theme.foreground, theme.border);
+        let (green, yellow, danger) = (theme.green, theme.yellow, theme.danger);
+        let bar_bg = theme.status_bar;
+        let dark = is_dark(cx);
+        let c = self.conns.read(cx);
+        let info = c.session.info().clone();
+        let profile = c.profile.clone();
+        let (lost, reconnecting, latency, sessions) =
+            (c.lost, c.reconnecting, c.latency, c.session_count());
+        let network = info.capabilities.contains(Capabilities::NETWORK);
+        let env = env_color(profile.color, dark);
+
+        let mut left: Vec<AnyElement> = Vec::new();
+
+        // Environment: a solid block at the very start, the one thing meant to be seen at a
+        // glance (above all on production).
+        if let Some(color) = env {
+            let title = env_title(profile.color)
+                .map(str::to_owned)
+                .unwrap_or_else(|| profile.name.clone());
+            let icon = match profile.color {
+                EnvTag::Prod => IconName::ShieldAlert,
+                EnvTag::Staging => IconName::FlaskConical,
+                _ => IconName::Tag,
+            };
+            let tooltip = if profile.color == EnvTag::Prod {
+                t!("status-env-prod-tip")
+            } else {
+                t!("status-env-tip", name = profile.name.clone())
+            };
+            left.push(
+                h_flex()
+                    .id("status-env")
+                    .flex_shrink_0()
+                    .h_full()
+                    .px(px(10.))
+                    .gap(px(6.))
+                    .bg(color)
+                    .text_color(ink_on(color))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(Icon::new(icon).size_3())
+                    .child(title)
+                    .tooltip(tip(tooltip))
+                    .into_any_element(),
+            );
+        }
+
+        // Connection health: a coloured dot with the round trip, or what went wrong.
+        let health = if reconnecting {
+            item(
+                "status-health",
+                IconName::RefreshCw,
+                t!("services-reconnecting"),
+            )
+            .text_color(yellow)
+            .child(Spinner::new().xsmall())
+            .tooltip(tip(t!("status-reconnecting-tip")))
+        } else if lost {
+            clickable(
+                h_flex()
+                    .id("status-health")
+                    .flex_shrink_0()
+                    .h_full()
+                    .px(px(6.))
+                    .gap(px(6.))
+                    .text_color(danger)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(dot(danger))
+                    .child(t!("status-disconnected")),
+                cx,
+            )
+            .tooltip(tip(t!("status-disconnected-tip")))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(Reconnect), cx))
+        } else if network {
+            let (color, text) = match latency {
+                Some(l) => (
+                    match speed(l) {
+                        Speed::Fast => green,
+                        Speed::Fair => yellow,
+                        Speed::Slow => danger,
+                    },
+                    latency_label(l),
+                ),
+                None => (green, t!("status-connected")),
+            };
+            let tooltip = match latency {
+                Some(l) => t!("status-latency-tip", latency = latency_label(l)),
+                None => t!("status-connected-tip"),
+            };
+            let conns = self.conns.clone();
+            clickable(
+                h_flex()
+                    .id("status-health")
+                    .flex_shrink_0()
+                    .h_full()
+                    .px(px(6.))
+                    .gap(px(6.))
+                    .child(dot(color))
+                    .child(text),
+                cx,
+            )
+            .tooltip(tip(tooltip))
+            .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.check_latency(cx)))
+        } else {
+            h_flex()
+                .id("status-health")
+                .flex_shrink_0()
+                .h_full()
+                .px(px(6.))
+                .gap(px(6.))
+                .child(dot(green))
+                .child(t!("status-local-file"))
+        };
+        left.push(health.into_any_element());
+        left.push(rule(cx).into_any_element());
+
+        // Server, then who and where, then how the connection is protected.
+        left.push(
+            item(
+                "status-server",
+                if network {
+                    IconName::Server
+                } else {
+                    IconName::FileBox
+                },
+                format!("{} {}", info.engine.display_name(), info.server_version),
+            )
+            .tooltip(tip(info.version_string.clone()))
+            .into_any_element(),
+        );
+        if network {
+            left.push(
+                item(
+                    "status-user",
+                    IconName::User,
+                    format!("{}@{}", info.current_user, info.current_database),
+                )
+                .tooltip(tip(t!(
+                    "status-user-tip",
+                    user = info.current_user.clone(),
+                    database = info.current_database.clone()
+                )))
+                .into_any_element(),
+            );
+            let (icon, color, text, tooltip) = match info.tls {
+                TlsState::Verified => (
+                    IconName::ShieldCheck,
+                    green,
+                    t!("status-tls-verified"),
+                    t!("status-tls-verified-tip"),
+                ),
+                TlsState::Unverified => (
+                    IconName::ShieldAlert,
+                    yellow,
+                    t!("status-tls-unverified"),
+                    t!("status-tls-unverified-tip"),
+                ),
+                TlsState::Off => (
+                    IconName::ShieldOff,
+                    danger,
+                    t!("status-tls-off"),
+                    t!("status-tls-off-tip"),
+                ),
+            };
+            left.push(
+                h_flex()
+                    .id("status-tls")
+                    .flex_shrink_0()
+                    .h_full()
+                    .px(px(6.))
+                    .gap(px(5.))
+                    .child(Icon::new(icon).size_3().text_color(color))
+                    .child(text)
+                    .tooltip(tip(tooltip))
+                    .into_any_element(),
+            );
+        } else {
+            left.push(
+                item("status-file", IconName::Database, profile.summary()).into_any_element(),
+            );
+        }
+
+        let mut right: Vec<AnyElement> = Vec::new();
+
+        // Attention: open transactions and unapplied edits anywhere in the window. Clicking
+        // goes to the first tab concerned.
+        let open_tx: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.query_view().is_some_and(|q| q.read(cx).tx_open()))
+            .map(|(ix, _)| ix)
+            .collect();
+        if let Some(&first) = open_tx.first() {
+            right.push(
+                pill(
+                    "status-tx",
+                    IconName::ArrowRightLeft,
+                    t!("status-transactions", count = open_tx.len()),
+                    yellow,
+                )
+                .cursor_pointer()
+                .tooltip(tip(t!("status-transactions-tip")))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_active(first);
+                    cx.notify();
+                }))
+                .into_any_element(),
+            );
+        }
+        let pending: Vec<(usize, usize)> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(ix, t)| {
+                let n = t
+                    .table_view()
+                    .map_or(0, |v| v.read(cx).data.read(cx).pending_count(cx))
+                    + t.query_view()
+                        .map_or(0, |q| q.read(cx).pending_result_changes(cx));
+                (ix, n)
+            })
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        if let Some(&(first, _)) = pending.first() {
+            let total: usize = pending.iter().map(|(_, n)| n).sum();
+            right.push(
+                pill(
+                    "status-pending",
+                    IconName::PencilLine,
+                    t!("status-pending", count = total),
+                    yellow,
+                )
+                .cursor_pointer()
+                .tooltip(tip(t!("status-pending-tip")))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_active(first);
+                    cx.notify();
+                }))
+                .into_any_element(),
+            );
+        }
+        if info.read_only {
+            right.push(
+                pill(
+                    "status-read-only",
+                    IconName::Lock,
+                    t!("workspace-read-only"),
+                    muted,
+                )
+                .tooltip(tip(t!("status-read-only-tip")))
+                .into_any_element(),
+            );
+        }
+        if !right.is_empty() {
+            right.push(rule(cx).into_any_element());
+        }
+
+        // SaveSlot's own memory and CPU (its own view, notified when a sample changes).
+        right.push(ResourceMonitor::global(cx).into_any_element());
+
+        // Background work and sessions.
+        let (active, total_tasks, fraction) = {
+            let t = TaskManager::global(cx).read(cx);
+            (t.active(), t.tasks().len(), t.aggregate_fraction())
+        };
+        if active > 0 {
+            // Data on the move: the syncing animation beside the count (ADR-057).
+            right.push(crate::anim::art("tasks-syncing", Art::Syncing, 1).into_any_element());
+        }
+        if total_tasks > 0 {
+            right.push(
+                Button::new("tasks")
+                    .ghost()
+                    .xsmall()
+                    .when(active == 0, |b| b.icon(IconName::ListTodo))
+                    .label(if active > 0 {
+                        let pct = fraction
+                            .map(|f| format!(", {:.0}%", f * 100.0))
+                            .unwrap_or_default();
+                        format!("{}{pct}", t!("tasks-status-bar", count = active))
+                    } else {
+                        t!("tasks-status-bar-idle")
+                    })
+                    .tooltip(t!("status-tasks-tip"))
+                    .on_click(|_, window, cx| crate::task_list::open_task_list(window, cx))
+                    .into_any_element(),
+            );
+        }
+        right.push({
+            let (conns, ws) = (self.conns.clone(), cx.entity().downgrade());
+            Button::new("services")
+                .ghost()
+                .xsmall()
+                .icon(IconName::Cable)
+                .label(t!("services-sessions", count = sessions))
+                .tooltip(t!("services-title"))
+                .on_click(move |_, window, cx| {
+                    crate::services::open_services(conns.clone(), ws.clone(), window, cx)
+                })
+                .into_any_element()
+        });
+
+        h_flex()
+            .id("status-bar")
+            .w_full()
+            .flex_shrink_0()
+            .h(ui::FOOTER_HEIGHT)
+            .pr(px(4.))
+            .gap(px(2.))
+            .bg(bar_bg)
+            .text_size(ui::text::XS)
+            .text_color(muted)
+            // The environment colour frames the bottom of the window, like the tab marker.
+            .map(|el| match env {
+                Some(tint) => el.border_t_2().border_color(tint),
+                None => el.border_t_1().border_color(border),
+            })
+            .when(env.is_none(), |el| el.pl(px(4.)))
+            .children(left)
+            .child(ui::spacer())
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .h_full()
+                    .gap(px(6.))
+                    .text_color(fg)
+                    .children(right),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn latency_reads_in_milliseconds_then_seconds() {
+        assert_eq!(latency_label(Duration::from_micros(300)), "<1 ms");
+        assert_eq!(latency_label(Duration::from_millis(38)), "38 ms");
+        assert_eq!(latency_label(Duration::from_millis(999)), "999 ms");
+        assert_eq!(latency_label(Duration::from_millis(1240)), "1.2 s");
+    }
+
+    #[test]
+    fn latency_speed_has_fast_fair_and_slow_bands() {
+        assert_eq!(speed(Duration::from_millis(0)), Speed::Fast);
+        assert_eq!(speed(Duration::from_millis(149)), Speed::Fast);
+        assert_eq!(speed(Duration::from_millis(150)), Speed::Fair);
+        assert_eq!(speed(Duration::from_millis(499)), Speed::Fair);
+        assert_eq!(speed(Duration::from_millis(500)), Speed::Slow);
+    }
+
+    #[test]
+    fn only_the_named_environments_have_a_title() {
+        assert_eq!(env_title(EnvTag::Prod), Some("PRODUCTION"));
+        assert_eq!(env_title(EnvTag::Staging), Some("STAGING"));
+        assert_eq!(env_title(EnvTag::Dev), Some("DEVELOPMENT"));
+        assert_eq!(env_title(EnvTag::None), None);
+        assert_eq!(env_title(EnvTag::Custom([1, 2, 3])), None);
+    }
+}

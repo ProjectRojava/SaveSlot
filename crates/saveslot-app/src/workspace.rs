@@ -1,10 +1,11 @@
 //! Workspace: sidebar (schema tree) + tab strip + tab content + status bar.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{
+    Button, ButtonCustomVariant, ButtonVariant, ButtonVariants as _,
+};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{
     Disableable as _, Icon, IndexPath, ResizablePanelEvent, ResizableState, Sizable as _,
@@ -22,15 +23,15 @@ use gpui_kit::{
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, Window, div, px,
 };
-use saveslot_core::{Capabilities, History, RelationRef};
+use saveslot_core::{History, RelationRef};
 use saveslot_model::{ObjectId, relation_kind_of};
 use saveslot_store::DraftStore;
 
 use crate::actions::*;
-use crate::connect::tls_label;
 use crate::deps_tab::DepsTab;
 use crate::export::{ExportEvent, ExportStatus, ExportTasks, human_bytes};
 use crate::i18n::t;
+use crate::import::{ImportEvent, ImportStatus, ImportTasks};
 use crate::jobs_tab::JobsTab;
 use crate::keymap::CTX_WORKSPACE;
 use crate::notify::{Notice, Severity, notify};
@@ -48,6 +49,8 @@ use crate::task_manager::TaskManager;
 use crate::theme::{env_color, env_label, is_dark};
 use crate::ui;
 
+mod status_bar;
+
 pub enum WorkspaceEvent {
     /// The user disconnected; return to the connection manager.
     Closed,
@@ -61,6 +64,7 @@ pub enum TabView {
     Source(Entity<SourceTab>),
     Deps(Entity<DepsTab>),
     Jobs(Entity<JobsTab>),
+    Template(Entity<crate::template_tab::TemplateTab>),
 }
 
 /// A tab as the Services window sees it.
@@ -85,21 +89,33 @@ impl WorkspaceTab {
     pub fn object(&self) -> Option<&RelationRef> {
         match &self.view {
             TabView::Table(o, _) => Some(o),
-            TabView::Query(_) | TabView::Source(_) | TabView::Deps(_) | TabView::Jobs(_) => None,
+            TabView::Query(_)
+            | TabView::Source(_)
+            | TabView::Deps(_)
+            | TabView::Jobs(_)
+            | TabView::Template(_) => None,
         }
     }
 
     pub fn table_view(&self) -> Option<&Entity<TableTab>> {
         match &self.view {
             TabView::Table(_, v) => Some(v),
-            TabView::Query(_) | TabView::Source(_) | TabView::Deps(_) | TabView::Jobs(_) => None,
+            TabView::Query(_)
+            | TabView::Source(_)
+            | TabView::Deps(_)
+            | TabView::Jobs(_)
+            | TabView::Template(_) => None,
         }
     }
 
     pub fn query_view(&self) -> Option<&Entity<QueryTab>> {
         match &self.view {
             TabView::Query(v) => Some(v),
-            TabView::Table(..) | TabView::Source(_) | TabView::Deps(_) | TabView::Jobs(_) => None,
+            TabView::Table(..)
+            | TabView::Source(_)
+            | TabView::Deps(_)
+            | TabView::Jobs(_)
+            | TabView::Template(_) => None,
         }
     }
 }
@@ -130,6 +146,8 @@ pub struct Workspace {
     /// Objects chosen in the palette or opened from the explorer, newest first.
     recent: Vec<ObjectId>,
     last_shift: Option<std::time::Instant>,
+    /// The last data search, kept so its results are still there after opening a hit.
+    data_search: Option<Entity<crate::data_search_view::DataSearchView>>,
     _subs: Vec<Subscription>,
 }
 
@@ -170,8 +188,76 @@ impl Workspace {
                         format!("{} {name}, all rows", relation_noun(t)),
                         t.export_all_sql(),
                         cx,
+                    )
+                    .with_relation(t.clone());
+                    crate::export_dialog::open_export_dialog(req, window, cx);
+                }
+                SidebarEvent::ExportTables {
+                    database,
+                    schema,
+                    tables,
+                } => {
+                    let req = crate::export_dialog::request_for_tables(
+                        &this.conns,
+                        database,
+                        schema,
+                        tables.clone(),
+                        cx,
                     );
                     crate::export_dialog::open_export_dialog(req, window, cx);
+                }
+                SidebarEvent::Copy {
+                    database,
+                    source,
+                    target,
+                } => {
+                    let req = crate::copy_dialog::request_for(
+                        &this.conns,
+                        database,
+                        source.clone(),
+                        target.clone(),
+                        cx,
+                    );
+                    crate::copy_dialog::open_copy_dialog(req, window, cx);
+                }
+                SidebarEvent::GenerateTestData(table) => {
+                    let req = crate::test_data_dialog::request_for(&this.conns, table.clone(), cx);
+                    crate::test_data_dialog::open_test_data_dialog(req, window, cx);
+                }
+                SidebarEvent::SearchData { database, schema } => {
+                    this.open_data_search(database, schema.clone(), window, cx);
+                }
+                SidebarEvent::RunScript { database } => {
+                    let req = crate::script_dialog::request_for(&this.conns, database, cx);
+                    crate::script_dialog::open_script_dialog(req, window, cx);
+                }
+                SidebarEvent::Dump {
+                    database,
+                    schema,
+                    restore,
+                } => {
+                    let req = crate::dump_dialog::request_for(
+                        &this.conns,
+                        database,
+                        schema.clone(),
+                        *restore,
+                        cx,
+                    );
+                    crate::dump_dialog::open_dump_dialog(req, window, cx);
+                }
+                SidebarEvent::Import {
+                    database,
+                    schema,
+                    table,
+                } => {
+                    let req = crate::import_dialog::request_for(
+                        &this.conns,
+                        database,
+                        schema,
+                        table.clone(),
+                        cx,
+                    );
+                    crate::import_dialog::open_import_dialog(req, window, cx);
                 }
                 SidebarEvent::ShowSource(o) => {
                     this.remember_object(&o.id);
@@ -205,12 +291,19 @@ impl Workspace {
                     ExportStatus::Done => Notice::new(
                         Severity::Success,
                         "Export finished",
-                        format!(
-                            "{} rows, {} written to {}",
-                            saveslot_core::group_digits(t.rows() as i64),
-                            human_bytes(t.bytes()),
-                            t.job.path.display()
-                        ),
+                        match t.job.path() {
+                            Some(p) => format!(
+                                "{} rows, {} written to {}",
+                                saveslot_core::group_digits(t.rows() as i64),
+                                human_bytes(t.bytes()),
+                                p.display()
+                            ),
+                            None => format!(
+                                "{} rows, {} copied to the clipboard",
+                                saveslot_core::group_digits(t.rows() as i64),
+                                human_bytes(t.bytes()),
+                            ),
+                        },
                     ),
                     ExportStatus::Cancelled => Notice::new(
                         Severity::Info,
@@ -226,6 +319,79 @@ impl Workspace {
             }),
         );
         subs.push(cx.observe(&tasks, |_, _, cx| cx.notify()));
+        let imports = ImportTasks::global(cx);
+        subs.push(cx.subscribe_in(
+            &imports,
+            window,
+            |this, imports, ev: &ImportEvent, window, cx| {
+                let ImportEvent::Finished { id } = ev;
+                let Some(t) = imports.read(cx).get(*id) else {
+                    return;
+                };
+                let notice = match &t.status {
+                    ImportStatus::Done(o) => Notice::new(
+                        if o.summary.rejected > 0 || !o.notes.is_empty() {
+                            Severity::Warning
+                        } else {
+                            Severity::Success
+                        },
+                        format!("{} finished", t.noun()),
+                        crate::import::summary_text(t, o),
+                    ),
+                    ImportStatus::Cancelled => Notice::new(
+                        Severity::Info,
+                        format!("{} cancelled", t.noun()),
+                        "The load was rolled back; rows committed by \"commit every\" stay.",
+                    ),
+                    ImportStatus::Failed(m) => {
+                        Notice::new(Severity::Error, format!("{} failed", t.noun()), m.clone())
+                    }
+                    ImportStatus::Running => return,
+                };
+                // A new table (or new rows) shows in the tree and its counts.
+                let db = t.job.database.clone();
+                this.sidebar.update(cx, |s, cx| s.refresh_database(&db, cx));
+                notify(window, cx, notice);
+            },
+        ));
+        let runs = crate::dump_dialog::ToolRuns::global(cx);
+        subs.push(cx.subscribe_in(
+            &runs,
+            window,
+            |this, _, ev: &crate::dump_dialog::ToolRunEvent, window, cx| {
+                let crate::dump_dialog::ToolRunEvent::Finished {
+                    kind,
+                    database,
+                    outcome,
+                } = ev;
+                let notice = match outcome {
+                    Ok(m) => Notice::new(
+                        Severity::Success,
+                        format!("{} finished", kind.label()),
+                        m.clone(),
+                    ),
+                    Err(m) if m == "Cancelled." => Notice::new(
+                        Severity::Info,
+                        format!("{} cancelled", kind.label()),
+                        "It was stopped; the log is in Background tasks.",
+                    ),
+                    Err(m) => Notice::new(
+                        Severity::Error,
+                        format!("{} failed", kind.label()),
+                        format!("{m} The full log is in Background tasks."),
+                    ),
+                };
+                if matches!(
+                    kind,
+                    saveslot_core::tasks::TaskKind::Restore
+                        | saveslot_core::tasks::TaskKind::Script
+                ) {
+                    this.sidebar
+                        .update(cx, |s, cx| s.refresh_database(database, cx));
+                }
+                notify(window, cx, notice);
+            },
+        ));
         let manager = TaskManager::global(cx);
         subs.push(cx.observe(&manager, |_, _, cx| cx.notify()));
         subs.push(cx.subscribe_in(
@@ -256,6 +422,7 @@ impl Workspace {
             tabs: Vec::new(),
             active: None,
             next_tab_id: 1,
+            data_search: None,
             query_counter: 0,
             db_select,
             db_names: vec![primary],
@@ -581,6 +748,47 @@ impl Workspace {
 
     /// Foreign-key navigation: show `target` filtered to `filters` in the table's open tab, or in
     /// a new tab when there is none or the setting asks for one each time.
+    /// Open "Search data…" on `database`, keeping the last search's results when it was on the
+    /// same database.
+    fn open_data_search(
+        &mut self,
+        database: &str,
+        schema: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::data_search_view::{DataSearchEvent, DataSearchView, open_data_search};
+        let view = match &self.data_search {
+            Some(v) if v.read(cx).database() == database => {
+                v.update(cx, |v, cx| v.choose_schema(schema, cx));
+                v.clone()
+            }
+            _ => {
+                let conns = self.conns.clone();
+                let v = cx.new(|cx| DataSearchView::new(&conns, database, schema, window, cx));
+                self._subs.push(cx.subscribe_in(
+                    &v,
+                    window,
+                    |this, _, ev: &DataSearchEvent, window, cx| match ev {
+                        DataSearchEvent::Open { target, filters } => {
+                            window.close_dialog(cx);
+                            // Tab ids start at 1: 0 is "no tab to go back to".
+                            this.navigate_fk(target.clone(), filters.clone(), 0, window, cx);
+                        }
+                    },
+                ));
+                self.data_search = Some(v.clone());
+                v
+            }
+        };
+        open_data_search(view, window, cx);
+    }
+
+    #[cfg(test)]
+    pub fn data_search_for_test(&self) -> Option<Entity<crate::data_search_view::DataSearchView>> {
+        self.data_search.clone()
+    }
+
     fn navigate_fk(
         &mut self,
         target: RelationRef,
@@ -686,6 +894,33 @@ impl Workspace {
         self.push_tab(title, TabView::Deps(view), cx);
     }
 
+    /// Open (or focus) the template editor, previewing on the active grid's rows when there is one.
+    pub fn open_templates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self
+            .tabs
+            .iter()
+            .position(|t| matches!(t.view, TabView::Template(_)))
+        {
+            self.set_active(ix);
+            cx.notify();
+            return;
+        }
+        let sample = self
+            .active
+            .and_then(|a| self.tabs.get(a))
+            .and_then(|t| match &t.view {
+                TabView::Table(_, v) => {
+                    let data = v.read(cx).data.clone();
+                    data.read(cx).template_sample(cx)
+                }
+                TabView::Query(q) => q.read(cx).template_sample(cx),
+                _ => None,
+            })
+            .unwrap_or_else(crate::template_tab::Sample::builtin);
+        let view = cx.new(|cx| crate::template_tab::TemplateTab::new(sample, window, cx));
+        self.push_tab("Templates".into(), TabView::Template(view), cx);
+    }
+
     /// Open (or focus) the job list of a database.
     fn open_jobs(&mut self, database: String, cx: &mut Context<Self>) {
         let existing = self
@@ -743,7 +978,11 @@ impl Workspace {
     fn active_console(&self) -> Option<Entity<QueryTab>> {
         match &self.tabs.get(self.active?)?.view {
             TabView::Query(q) => Some(q.clone()),
-            TabView::Table(..) | TabView::Source(_) | TabView::Deps(_) | TabView::Jobs(_) => None,
+            TabView::Table(..)
+            | TabView::Source(_)
+            | TabView::Deps(_)
+            | TabView::Jobs(_)
+            | TabView::Template(_) => None,
         }
     }
 
@@ -1055,23 +1294,28 @@ impl Workspace {
             .tabs
             .iter()
             .any(|t| t.query_view().is_some_and(|q| q.read(cx).tx_open()));
-        if self.conns.read(cx).busy() || tx_open {
-            let me = cx.entity();
-            window.open_alert_dialog(cx, move |alert, _, _| {
-                let me = me.clone();
-                alert
-                    .title("Disconnect?")
-                    .description("A query is running or a transaction is open. Disconnecting will stop and roll it back.")
-                    .ok_text("Disconnect")
-                    .show_cancel(true)
-                    .on_ok(move |_, _, cx| {
-                        me.update(cx, |w, cx| w.do_disconnect(cx));
-                        true
-                    })
-            });
+        // Always asked: the button sits next to harmless view buttons and closes every tab.
+        let conns = self.conns.read(cx);
+        let title = format!("Disconnect from {}?", conns.profile.name);
+        let description = if conns.busy() || tx_open {
+            "A query is running or a transaction is open. Disconnecting will stop and roll it back."
         } else {
-            self.do_disconnect(cx);
-        }
+            "All tabs of this connection close. Query consoles are saved and reopen when you connect again."
+        };
+        let me = cx.entity();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let me = me.clone();
+            alert
+                .title(title.clone())
+                .description(description)
+                .ok_text("Disconnect")
+                .ok_variant(ButtonVariant::Danger)
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    me.update(cx, |w, cx| w.do_disconnect(cx));
+                    true
+                })
+        });
     }
 
     /// Disconnect without confirmation.
@@ -1098,6 +1342,7 @@ impl Workspace {
     /// environment colour, the database picker, then the workspace and app commands as icon buttons.
     pub fn title_bar_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
+        let danger = cx.theme().danger;
         let c = self.conns.read(cx);
         let (profile, info) = (c.profile.clone(), c.session.info().clone());
         let dark = is_dark(cx);
@@ -1164,6 +1409,13 @@ impl Workspace {
                     t!("workspace-disconnect"),
                     &Disconnect,
                 )
+                // Red so it does not read as one of the harmless view buttons beside it.
+                .with_variant(ButtonVariant::Custom(
+                    ButtonCustomVariant::new(cx)
+                        .foreground(danger)
+                        .hover(danger.opacity(0.15))
+                        .active(danger.opacity(0.25)),
+                ))
                 .on_click(cx.listener(|this, _, window, cx| this.disconnect(window, cx))),
             )
             .into_any_element()
@@ -1180,6 +1432,7 @@ impl Workspace {
             TabView::Source(_) => IconName::FileCode,
             TabView::Deps(_) => IconName::Network,
             TabView::Jobs(_) => IconName::Clock,
+            TabView::Template(_) => IconName::FileCode,
         }
     }
 
@@ -1309,7 +1562,6 @@ impl Workspace {
 
     fn render_no_tab(&self, window: &Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         ui::empty_state(
-            IconName::SquareTerminal,
             t!("workspace-empty-title"),
             t!("workspace-empty-body"),
             vec![
@@ -1392,15 +1644,12 @@ pub fn app_buttons(cx: &App) -> impl IntoElement + use<> {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
         let c = self.conns.read(cx);
         let info = c.session.info().clone();
         let profile = c.profile.clone();
         let lost = c.lost;
         let reconnecting = c.reconnecting;
         let reconnect_error = c.reconnect_error.clone();
-        let sessions = c.session_count();
-        let dark = is_dark(cx);
         let sidebar_w = cx.global::<AppState>().sidebar_width();
 
         let mut main = v_flex().size_full().child(self.render_tab_strip(cx));
@@ -1414,7 +1663,14 @@ impl Render for Workspace {
                     .bg(danger.opacity(0.12))
                     .border_b_1()
                     .border_color(danger.opacity(0.4))
-                    .child(Icon::new(IconName::TriangleAlert).text_color(danger))
+                    .child(if reconnecting {
+                        crate::anim::art("reconnecting-art", crate::anim::Art::Connecting, 1)
+                            .into_any_element()
+                    } else {
+                        Icon::new(IconName::TriangleAlert)
+                            .text_color(danger)
+                            .into_any_element()
+                    })
                     .child(Label::new(t!("workspace-connection-lost")).font_semibold())
                     .child(ui::spacer())
                     .children(
@@ -1426,7 +1682,6 @@ impl Render for Workspace {
                             .primary()
                             .small()
                             .icon(IconName::RefreshCw)
-                            .loading(reconnecting)
                             .label(if reconnecting {
                                 t!("services-reconnecting")
                             } else {
@@ -1446,92 +1701,13 @@ impl Render for Workspace {
                 TabView::Source(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Deps(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Jobs(v) => AnyView::from(v.clone()).into_any_element(),
+                TabView::Template(v) => AnyView::from(v.clone()).into_any_element(),
             },
             None => self.render_no_tab(window, cx),
         };
         main = main.child(div().flex_1().min_h_0().child(content));
 
-        // Status bar: environment, engine + version, user@database (or the file), TLS, then
-        // sessions, background tasks and the read-only state.
-        let item = |icon: IconName, text: String| {
-            h_flex()
-                .gap(ui::space::XS)
-                .text_size(ui::text::XS)
-                .text_color(muted)
-                .child(Icon::new(icon).size_3())
-                .child(text)
-        };
-        let mut status = StatusBar::new();
-        if let Some(color) = env_color(profile.color, dark) {
-            status = status.left(ui::badge(env_label(profile.color), color));
-        }
-        status = status.left(item(
-            if info.capabilities.contains(Capabilities::LOCAL_FILE) {
-                IconName::FileBox
-            } else {
-                IconName::Server
-            },
-            format!("{} {}", info.engine.display_name(), info.server_version),
-        ));
-        status = if info.capabilities.contains(Capabilities::LOCAL_FILE) {
-            status.left(item(IconName::Database, profile.summary()))
-        } else {
-            status
-                .left(item(
-                    IconName::User,
-                    format!("{}@{}", info.current_user, info.current_database),
-                ))
-                .left(item(
-                    match info.tls {
-                        saveslot_core::TlsState::Verified => IconName::ShieldCheck,
-                        saveslot_core::TlsState::Unverified => IconName::ShieldAlert,
-                        saveslot_core::TlsState::Off => IconName::ShieldOff,
-                    },
-                    tls_label(info.tls).to_owned(),
-                ))
-        };
-        status = status.right({
-            let (conns, ws) = (self.conns.clone(), cx.entity().downgrade());
-            Button::new("services")
-                .ghost()
-                .xsmall()
-                .icon(IconName::Cable)
-                .label(t!("services-sessions", count = sessions))
-                .tooltip(t!("services-title"))
-                .on_click(move |_, window, cx| {
-                    crate::services::open_services(conns.clone(), ws.clone(), window, cx)
-                })
-        });
-        let (active, total_tasks, fraction) = {
-            let t = TaskManager::global(cx).read(cx);
-            (t.active(), t.tasks().len(), t.aggregate_fraction())
-        };
-        if total_tasks > 0 {
-            status = status.right(
-                Button::new("tasks")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Download)
-                    .loading(active > 0)
-                    .label(if active > 0 {
-                        let pct = fraction
-                            .map(|f| format!(", {:.0}%", f * 100.0))
-                            .unwrap_or_default();
-                        format!("{}{pct}", t!("tasks-status-bar", count = active))
-                    } else {
-                        t!("tasks-status-bar-idle")
-                    })
-                    .on_click(|_, window, cx| crate::task_list::open_task_list(window, cx)),
-            );
-        }
-        if info.read_only {
-            status = status.right(item(IconName::Lock, t!("workspace-read-only")));
-        }
-        let mut status_wrap = div().w_full().child(status);
-        if let Some(tint) = env_color(profile.color, dark) {
-            // The environment colour frames the bottom of the window, like the tab marker.
-            status_wrap = status_wrap.border_t_2().border_color(tint);
-        }
+        let status_bar = self.render_status_bar(cx);
         // Window title: active tab, connection, database.
         let title = format!(
             "{} — {} · {} — SaveSlot",
@@ -1563,6 +1739,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.request_close_active_tab(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &EditTemplates, window, cx| this.open_templates(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &NewQueryTab, window, cx| {
                 this.new_default_query_tab(window, cx)
             }))
@@ -1600,7 +1779,7 @@ impl Render for Workspace {
                         .child(resizable_panel().child(main)),
                 ),
             )
-            .child(status_wrap)
+            .child(status_bar)
     }
 }
 

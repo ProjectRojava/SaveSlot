@@ -13,7 +13,6 @@ use gpui_kit::{
 
 use crate::keymap::{Binding, DEFAULT_BINDINGS, context_title, display_keys};
 use crate::state::AppState;
-use crate::ui;
 
 /// Default bindings grouped by context, in table order. The overlay is built from the same table
 /// that registers the keys, so it cannot drift from what actually works.
@@ -117,7 +116,11 @@ pub fn open_about(window: &mut Window, cx: &mut gpui_kit::App) {
         d.title("About SaveSlot").width(px(460.)).child(
             v_flex()
                 .gap_2()
-                .child(ui::logo(px(162.), cx))
+                .child(crate::anim::art(
+                    "about-splash",
+                    crate::anim::Art::Splash,
+                    4,
+                ))
                 .child(Label::new(format!("SaveSlot {}", version_line())))
                 .child(
                     Label::new("A native database client for PostgreSQL and CockroachDB.")

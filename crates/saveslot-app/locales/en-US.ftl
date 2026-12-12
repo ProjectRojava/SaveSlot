@@ -10,6 +10,8 @@ tasks-cancelled = Cancelled
 tasks-failed = Failed: { $message }
 tasks-cancel = Cancel
 tasks-show-in-folder = Show in folder
+tasks-show-log = Log
+tasks-hide-log = Hide log
 tasks-clear-finished = Clear finished
 tasks-close = Close
 tasks-about-left = about { $time } left
@@ -44,14 +46,45 @@ services-sessions = { $count ->
 }
 console-shared-session = Shared session
 
+source-none = { $name } has no source text: a { $kind } has no definition to show.
+status-env-prod-tip = Production connection: changes ask for confirmation before they are applied.
+status-env-tip = Environment of { $name }
+status-connected = Connected
+status-connected-tip = Connected. Click to measure the round trip to the server.
+status-latency-tip = Round trip to the server: { $latency }, measured when you connected or last clicked here. Click to measure it again. SaveSlot sends nothing to an idle server on its own.
+status-local-file = Local file
+status-disconnected = Disconnected
+status-disconnected-tip = The connection to the server was lost. Click to reconnect.
+status-reconnecting-tip = Connecting to the server again.
+status-user-tip = Signed in as { $user } to the database { $database }.
+status-tls-verified = TLS
+status-tls-verified-tip = Encrypted, and the server's certificate was verified.
+status-tls-unverified = TLS not verified
+status-tls-unverified-tip = Encrypted, but the server's certificate was not checked, so the server's identity is not confirmed.
+status-tls-off = Not encrypted
+status-tls-off-tip = The connection is not encrypted: anyone on the network path can read it.
+status-transactions = { $count ->
+    [one] Transaction open
+   *[other] { $count } transactions open
+}
+status-transactions-tip = A console has an open transaction: its changes are not visible to others, and it may hold locks, until you commit or roll back. Click to go to it.
+status-pending = { $count ->
+    [one] 1 unapplied change
+   *[other] { $count } unapplied changes
+}
+status-pending-tip = Edits that are not written to the database yet. Click to go to them.
+status-read-only-tip = This connection is read-only: SaveSlot will not write to the database.
+status-resources-tip = SaveSlot itself is using { $memory } of memory and { $cpu } of the processor ({ $cores } cores). The database server is not included. Updated every 2 seconds.
+status-tasks-tip = Imports, exports, copies and other work running in the background
+
 settings-title = Settings
 settings-search = Search settings
 settings-modified-only = Modified only
-settings-reset = Reset
+settings-reset = Reset to default
 settings-save = Save
 settings-cancel = Cancel
 settings-nothing-found = No setting matches.
-settings-cat-general = General
+settings-cat-appearance = Appearance
 settings-cat-editor = Editor
 settings-cat-data = Data
 settings-cat-connections = Connections
@@ -89,6 +122,12 @@ loading-structure = Reading the table definition…
 loading-source = Reading the source…
 loading-jobs = Reading the jobs…
 loading-sizes = Reading the sizes…
+source-load-failed = Could not load the source
+data-open-failed = Could not open the table
+data-applying = Applying changes…
+data-applied = Changes applied
+structure-load-failed = Could not read the table definition
+jobs-load-failed = Could not list the jobs
 connections-edit-button = Edit
 connections-delete-button = Delete
 connections-next = Next connection
@@ -344,16 +383,44 @@ data-pending = { $count ->
 data-discard = Discard
 data-review-apply = Review & apply
 data-apply-failed = Last apply failed: { $message }
-data-showing = showing { $range }
 data-value-filters = Filtered by value:
 data-remove-value-filter = Remove this condition
-data-showing-approx = showing about { $range }
 data-showing-approx-tip = You jumped here with the scrollbar, so row numbers are counted from where you landed. Rows added or removed above since then can shift them. Rows are never skipped or repeated.
 data-cancel-load = Cancel
+data-total = Total
+data-total-unknown = unknown
+data-total-unknown-tip = This database keeps no row statistics, so the total is known once you reach the last row. Count rows exactly (Σ) to find it now.
+data-total-estimate-tip = Estimated from the table statistics, which can be out of date. Count rows exactly (Σ) for the real number.
+data-counting = counting…
+data-loaded = Loaded
+data-of-total = of { $total }
+data-loaded-tip = Rows held in memory now. Pages far from where you are looking are dropped and fetched again when you scroll back, so on a big table this stays a window of the table.
+data-fetching = Fetching
+data-fetching-rows = { $count ->
+    [one] 1 row
+   *[other] { $rows } rows
+}
+data-viewing = Viewing
+data-last-fetch-tip = How long the last page took to fetch
 data-hide-hidden = Hide hidden columns
 data-show-hidden = Show hidden columns
 data-count-exact = Count rows exactly
 sidebar-rls-tip = Row-level security is on: queries see only the rows its policies allow.
+sidebar-lock-tip = Rows cannot be edited here: no primary key or non-null unique constraint, or it is a view.
+sidebar-retry = Retry
+sidebar-filter-placeholder = Filter objects (Ctrl+F)
+sidebar-view-options = View options
+sidebar-show = Show
+sidebar-show-all-databases = All databases of the server
+sidebar-show-system = System objects
+sidebar-show-empty-groups = Empty groups
+sidebar-sort = Sort
+sidebar-sort-name = By name
+sidebar-sort-kind = By kind
+sidebar-collapse-all = Collapse all
+sidebar-no-matches = No matches
+sidebar-no-matches-body = Nothing in the open databases is named like “{ $filter }”.
+sidebar-clear-filter = Clear filter
 data-empty-title = No rows yet
 data-empty-body = This table is empty.
 data-empty-body-editable = This table is empty. Add a row here; nothing is written until you review and apply.

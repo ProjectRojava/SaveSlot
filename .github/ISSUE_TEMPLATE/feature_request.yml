@@ -1,6 +1,6 @@
 name: Feature request
-description: Suggest something new (planned for after 0.1 unless it fixes a gap in an existing workflow)
-labels: ["post-0.1", "enhancement"]
+description: Suggest something new
+labels: ["enhancement"]
 body:
   - type: textarea
     id: problem

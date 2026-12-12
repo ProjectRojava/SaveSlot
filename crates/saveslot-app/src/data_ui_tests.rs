@@ -114,14 +114,37 @@ fn opening_a_big_table_shows_the_first_page_and_an_estimate(cx: &mut TestAppCont
         assert!(val(cx, &table, 900_000, 0).is_none());
         let st = table.read_with(cx, |t, _| t.delegate().status());
         assert!(
-            st.rows_label.starts_with('≈') || st.rows_label.ends_with("rows"),
+            st.rows_label_for_test().starts_with('≈') || st.rows_label_for_test().ends_with("rows"),
             "{}",
-            st.rows_label
+            st.rows_label_for_test()
         );
         assert!(st.elapsed.is_some());
+        assert!(
+            matches!(
+                st.total,
+                crate::grid::TotalRows::Estimate(_) | crate::grid::TotalRows::Exact(_)
+            ),
+            "{:?}",
+            st.total
+        );
+        assert!(st.loaded >= 500, "the first page is held: {}", st.loaded);
+        // The prefetched second page may still be on its way; then nothing is in flight.
+        wait_for(cx, "prefetch", |cx| {
+            table.read_with(cx, |t, _| t.delegate().status().fetching == 0)
+        });
         // NULL vs empty string stay distinct in the raw/display data.
         let d = table.read_with(cx, |t, _| t.delegate().raw_value(9, 1));
         assert_eq!(d, Some(None), "row 10 has a NULL email");
+        // A new sort asks for a first page: the status line counts it until it arrives.
+        table.update(cx, |t, cx| {
+            t.delegate_mut()
+                .reload(None, vec![("id".into(), saveslot_core::Dir::Desc)], cx)
+        });
+        let st = table.read_with(cx, |t, _| t.delegate().status());
+        assert_eq!(st.fetching, 500, "one page of rows is being fetched");
+        wait_for(cx, "sorted", |cx| {
+            table.read_with(cx, |t, _| t.delegate().status().fetching == 0)
+        });
     }
 }
 
@@ -348,7 +371,10 @@ fn sort_filter_and_stale_responses(cx: &mut TestAppContext) {
     data.update(cx, |d, cx| d.set_filter("id < 5".into(), cx));
     wait_for(cx, "short result", |cx| {
         table.read_with(cx, |t, _| {
-            t.delegate().status().rows_label.starts_with("4 rows")
+            t.delegate()
+                .status()
+                .rows_label_for_test()
+                .starts_with("4 rows")
         })
     });
 
@@ -415,7 +441,7 @@ fn exact_count_honours_the_filter(cx: &mut TestAppContext) {
         table.read_with(cx, |t, _| t.delegate().exact_count.is_some())
     });
     assert_eq!(
-        table.read_with(cx, |t, _| t.delegate().status().rows_label),
+        table.read_with(cx, |t, _| t.delegate().status().rows_label_for_test()),
         "100,000 rows"
     );
 }
@@ -768,7 +794,7 @@ fn quick_filters_on_a_table_run_on_the_server_and_show_as_chips(cx: &mut TestApp
 }
 
 /// The active tab's data view, once its grid is ready.
-fn active_data(cx: &mut TestAppContext, c: &Connected) -> (Entity<DataTab>, Table) {
+pub(crate) fn active_data(cx: &mut TestAppContext, c: &Connected) -> (Entity<DataTab>, Table) {
     let data = c.ws.read_with(cx, |w, cx| {
         w.active
             .and_then(|a| w.tabs.get(a))

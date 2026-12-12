@@ -3,6 +3,7 @@
 #![warn(clippy::unwrap_used)]
 
 mod actions;
+mod anim;
 mod app_view;
 #[cfg(test)]
 mod auth_ui_tests;
@@ -19,11 +20,20 @@ mod compare_ui_tests;
 mod connect;
 mod connection_form;
 mod connection_manager;
+mod copy_dialog;
+#[cfg(test)]
+mod copy_ui_tests;
+#[cfg(test)]
+mod data_search_ui_tests;
+mod data_search_view;
 mod data_tab;
 #[cfg(test)]
 mod data_ui_tests;
 mod deps_tab;
 mod diff_view;
+mod dump_dialog;
+#[cfg(test)]
+mod dump_ui_tests;
 #[cfg(test)]
 mod edit_ui_tests;
 #[cfg(test)]
@@ -34,6 +44,7 @@ mod export;
 mod export_dialog;
 #[cfg(test)]
 mod export_ui_tests;
+mod extractors;
 mod form_model;
 mod geo;
 #[cfg(test)]
@@ -44,6 +55,10 @@ mod guard_dialog;
 mod guard_ui_tests;
 mod help;
 mod i18n;
+mod import;
+mod import_dialog;
+#[cfg(test)]
+mod import_ui_tests;
 mod info_tab;
 mod inspector;
 mod jobs_tab;
@@ -63,11 +78,15 @@ mod profile_connections;
 mod query_tab;
 #[cfg(test)]
 mod query_ui_tests;
+mod resources;
 #[cfg(test)]
 mod restore_ui_tests;
 #[cfg(test)]
 mod result_edit_ui_tests;
 mod review;
+mod script_dialog;
+#[cfg(test)]
+mod script_ui_tests;
 mod services;
 #[cfg(test)]
 mod settings_ui_tests;
@@ -81,6 +100,10 @@ mod structure_ui_tests;
 mod tabs;
 mod task_list;
 mod task_manager;
+mod template_tab;
+mod test_data_dialog;
+#[cfg(test)]
+mod test_data_ui_tests;
 mod theme;
 #[cfg(test)]
 mod tx_ui_tests;
@@ -149,6 +172,7 @@ fn main() {
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     app.run(move |cx| {
         gpui_kit::init(cx);
+        cx.set_reduce_motion(user_settings.general.reduce_motion);
         cx.set_global(AppState {
             store: store.clone(),
             settings: Settings {
@@ -191,6 +215,10 @@ fn main() {
             );
             theme::apply_ui_scale(cx, user_settings.general.ui_font_percent);
             let view = cx.new(|cx| AppView::new(window, cx));
+            // The splash is an animation: with reduce motion on it is not played at all.
+            if user_settings.general.splash_screen && !user_settings.general.reduce_motion {
+                view.update(cx, |v, cx| v.show_splash(window, cx));
+            }
             if let Some(why) = loaded_settings.notice.clone().or(db_notice.clone()) {
                 let view = view.clone();
                 window.defer(cx, move |window, cx| {

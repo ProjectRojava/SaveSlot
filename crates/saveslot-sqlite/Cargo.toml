@@ -9,7 +9,7 @@ license.workspace = true
 [dependencies]
 saveslot-core.workspace = true
 saveslot-model.workspace = true
-rusqlite = { workspace = true, features = ["column_decltype", "column_metadata", "hooks"] }
+rusqlite = { workspace = true, features = ["backup", "column_decltype", "column_metadata", "hooks"] }
 
 [dev-dependencies]
 tempfile = "3"

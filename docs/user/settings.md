@@ -1,6 +1,6 @@
 # Settings and shortcuts
 
-Open **Settings** from the toolbar, the application menu (macOS), or Ctrl/Cmd+`,`. Values are saved to `settings.toml` in the config folder (the dialog has a button to open it). Out-of-range values are corrected when you save.
+Open **Settings** from the toolbar, the application menu (macOS), or Ctrl/Cmd+`,`. Values are saved to `settings.toml` in the config folder (**Advanced → Configuration folder** opens it). Nothing changes until you click **Save**; **Cancel** or Escape discards your edits. Out-of-range values are corrected when you save.
 
 | Setting | What it does | Applies |
 |---|---|---|
@@ -8,6 +8,8 @@ Open **Settings** from the toolbar, the application menu (macOS), or Ctrl/Cmd+`,
 | Light theme / Dark theme | which theme is used in each mode | immediately |
 | SaveSlot Pastel hue | colour of the SaveSlot Pastel themes (preset swatches, or 0–359°) | immediately |
 | Interface size | 100–200 % | immediately (fixed-size labels don't scale) |
+| Reduce motion | Off (default). On: the loading, saving and other animations show as still pictures, and the splash screen is not played | immediately |
+| Splash screen | On (default): SaveSlot plays its splash for about 2.5 seconds when it starts; any key or click skips it | next start |
 | Editor font, size, line height, ligatures | the SQL editor's text (size scales with the interface size; empty font = default monospace) | immediately |
 | Rows per page | table viewer page size (50–5,000) | tabs opened afterwards |
 | Max rows in query results | default row cap (100–100,000) | query tabs opened afterwards |
@@ -21,12 +23,18 @@ Open **Settings** from the toolbar, the application menu (macOS), or Ctrl/Cmd+`,
 | Check schemas for outside changes | minutes, 0 = off; re-reads only schemas another client changed | immediately |
 | History size | newest N statements kept | next start |
 | Log level | `error` … `trace` | next start |
+| PostgreSQL client tools folder | the folder holding `pg_dump`, `pg_restore` and `psql`; empty searches `PATH` and the usual install places (see [Dump and restore](dump-restore.md)) | next dialog |
 
-The window has a **category list** on the left and a **search box** on top: typing filters every category by label or by key (`data.page_size`). **Modified only** shows what differs from the default, and **Reset** puts one setting back without touching the others.
+The dialog has six pages, listed on the left: **Appearance**, **Editor**, **Data**, **Connections**, **History** and **Advanced**. Each setting has a short description under its name, and numbers show their unit with − and + buttons to step them.
+
+- **Search** (top left) looks across every page, by name, description or key (`data.page_size`), and shows the matches grouped by page.
+- A dot next to a setting's name means it differs from the default. The ↶ button beside it puts that one setting back; **Reset page** puts back every setting on the page. The sidebar counts the changed settings on each page.
+- **Modified only** (bottom left) lists every setting that differs from the default.
+- The footer counts your **unsaved changes**; **Save** is available once there is one.
 
 Saving keeps your comments, key order and formatting in `settings.toml`; only changed values are rewritten.
 
-**Clear history…** deletes every saved statement after a confirmation.
+**History → Clear history…** deletes every saved statement after a confirmation. **Advanced** also has buttons for the configuration and log folders, the list of shortcuts and About.
 
 ## Themes
 
@@ -43,9 +51,9 @@ Built-in themes:
 Ctrl/Cmd+Alt+T switches between light and dark. When Theme is set to Light or Dark, switching also changes that setting, so the app starts in the same mode next time.
 
 ### Your own themes
-1. In Settings, click **Open themes folder** (`themes/` in the config folder).
+1. In Settings → Appearance, click **Open themes folder** (`themes/` in the config folder).
 2. Add a theme file (`.json`). The format is the gpui-component theme format: a set with a `name` and a `themes` list. Each theme has a `name`, a `mode` (`light` or `dark`) and `colors`. The default theme in the [gpui-kit repository](https://github.com/longbridge/gpui-kit) (`default-theme.json`) is a good starting point. Keys a file leaves out keep the library defaults.
-3. Reopen Settings and pick the theme under **Light theme** or **Dark theme**.
+3. Reopen Settings and pick the theme under **Light theme** or **Dark theme**. Each theme is shown as a small preview of its background, text and accent colours.
 
 Corners are always square, whatever a theme file says. A file that cannot be read or parsed is listed in Settings, and so is a theme that reuses an existing name; the rest still load. If the theme named in `settings.toml` is missing, the built-in theme for that mode is used.
 

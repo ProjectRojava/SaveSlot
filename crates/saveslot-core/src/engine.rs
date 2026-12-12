@@ -52,7 +52,13 @@ impl EngineKind {
             | C::NOTICES;
         match self {
             EngineKind::Postgres => {
-                pg_wire | C::MATERIALIZED_VIEWS | C::PARTITIONS | C::REPEATABLE_READ
+                pg_wire
+                    | C::MATERIALIZED_VIEWS
+                    | C::PARTITIONS
+                    | C::REPEATABLE_READ
+                    | C::COPY_FROM_STDIN
+                    | C::DISABLE_TRIGGERS
+                    | C::PG_CLIENT_TOOLS
             }
             EngineKind::Cockroach => pg_wire | C::SNAPSHOT_READS | C::JOBS,
             // Attached databases appear as schemas; cancel is `sqlite3_interrupt`, which is local.
@@ -105,6 +111,14 @@ impl Capabilities {
     pub const SNAPSHOT_READS: Self = Self(1 << 17);
     /// Background jobs that can be listed, paused, resumed and cancelled (CockroachDB).
     pub const JOBS: Self = Self(1 << 18);
+    /// `COPY … FROM STDIN` through the extended protocol, the fastest load path (ADR-049 §4).
+    /// CockroachDB refuses it there (spike S17).
+    pub const COPY_FROM_STDIN: Self = Self(1 << 19);
+    /// `ALTER TABLE … DISABLE TRIGGER USER` inside a transaction, for imports.
+    pub const DISABLE_TRIGGERS: Self = Self(1 << 20);
+    /// `pg_dump`, `pg_restore` and `psql` can dump and restore it (PostgreSQL; CockroachDB has
+    /// its own `BACKUP`, and `pg_dump` cannot read its catalogs).
+    pub const PG_CLIENT_TOOLS: Self = Self(1 << 21);
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -130,6 +144,11 @@ mod tests {
         assert!(pg.contains(Capabilities::NETWORK | Capabilities::REPEATABLE_READ));
         assert!(!crdb.contains(Capabilities::REPEATABLE_READ));
         assert!(crdb.contains(Capabilities::SNAPSHOT_READS));
+        assert!(pg.contains(Capabilities::COPY_FROM_STDIN));
+        assert!(!crdb.contains(Capabilities::COPY_FROM_STDIN));
+        assert!(pg.contains(Capabilities::PG_CLIENT_TOOLS));
+        assert!(!crdb.contains(Capabilities::PG_CLIENT_TOOLS));
+        assert!(!lite.contains(Capabilities::PG_CLIENT_TOOLS));
         assert!(lite.contains(Capabilities::LOCAL_FILE | Capabilities::RETURNING));
         assert!(!lite.contains(Capabilities::NETWORK));
         assert!(!lite.contains(Capabilities::UPDATE_DEFAULT));

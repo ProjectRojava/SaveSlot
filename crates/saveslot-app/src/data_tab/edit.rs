@@ -534,6 +534,7 @@ impl DataTab {
                     )
                 };
                 self.last_apply = Some(out);
+                self.show_saved(cx);
                 notify(
                     window,
                     cx,
@@ -546,6 +547,31 @@ impl DataTab {
             }
             Err(e) => self.report_apply_error(e, window, cx),
         }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn saved_for_test(&self) -> bool {
+        self.saved.is_some()
+    }
+
+    /// Show "Changes applied" in the toolbar while the saved animation plays, and a moment after.
+    pub(super) fn show_saved(&mut self, cx: &mut Context<Self>) {
+        self.saved_count += 1;
+        let n = self.saved_count;
+        self.saved = Some(n);
+        let shown =
+            crate::anim::Art::Saved.intro_duration() + std::time::Duration::from_millis(1200);
+        self.saved_clear = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(shown).await;
+            this.update(cx, |t, cx| {
+                if t.saved == Some(n) {
+                    t.saved = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
         cx.notify();
     }
 

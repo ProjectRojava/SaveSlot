@@ -5,7 +5,7 @@ members = ["crates/*"]
 exclude = ["spikes", "vendor", "fuzz"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-only"
@@ -19,6 +19,8 @@ saveslot-sqlite = { path = "crates/saveslot-sqlite" }
 saveslot-model = { path = "crates/saveslot-model" }
 saveslot-sql = { path = "crates/saveslot-sql" }
 saveslot-lang = { path = "crates/saveslot-lang" }
+saveslot-transfer = { path = "crates/saveslot-transfer" }
+saveslot-conformance = { path = "crates/saveslot-conformance" }
 
 async-trait = "0.1"
 # Pinned: the 0.18 line is alpha (ADR-022).
@@ -27,6 +29,17 @@ percent-encoding = "2"
 url = "2"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+# Excel export (S18): constant-memory worksheets keep a million-row export at a few MB.
+rust_xlsxwriter = { version = "=0.105.0", features = ["constant_memory", "chrono"] }
+# Parquet export (S18), behind saveslot-transfer's default-on `parquet` feature (+8.8 MB).
+parquet = { version = "=60.2.0", default-features = false, features = ["arrow", "zstd"] }
+arrow-array = "=60.2.0"
+arrow-schema = "=60.2.0"
+calamine = { version = "=0.40.0", features = ["dates"] }
+chardetng = "=0.1.17"
+encoding_rs = "=0.8.44"
+# User extractor templates (ADR-050): only the sandbox-safe features.
+minijinja = { version = "=3.1.0", default-features = false, features = ["builtins", "macros", "multi_template", "fuel", "json", "serde", "std_collections", "speedups"] }
 # Typed `numeric` values (ADR-034); same 1.x line as gpui-base's optional `decimal` feature.
 rust_decimal = { version = "1.43", default-features = false, features = ["std"] }
 zeroize = "1"
@@ -52,6 +65,10 @@ thiserror = "2"
 tokio = { version = "1", default-features = false }
 tokio-postgres = "0.7"
 futures-util = { version = "0.3", default-features = false }
+futures-channel = "0.3"
+# Compression of exported and imported files (ADR-049 §7).
+flate2 = "1"
+zstd = "0.14"
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

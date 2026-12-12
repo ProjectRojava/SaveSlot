@@ -128,6 +128,63 @@ impl Target {
         }
     }
 
+    /// The type fixture (Phase 13): one column per common type, `id` the primary key, and four
+    /// rows: ordinary values, values that need escaping in every format (quotes, line breaks,
+    /// `<`, `&`, `|`, non-ASCII), edge values (negative, zero, very long numeric), and all NULL.
+    /// Column types are each engine's own spelling of the same logical type.
+    pub fn create_type_fixture(&self, s: &SessionHandle, table: &str) {
+        let (bytes, json, uuid, tstz) = match self.engine {
+            EngineKind::Sqlite => ("BLOB", "TEXT", "TEXT", "TEXT"),
+            _ => ("BYTEA", "JSONB", "UUID", "TIMESTAMPTZ"),
+        };
+        let blob = |hex: &str| match self.engine {
+            EngineKind::Sqlite => format!("X'{hex}'"),
+            _ => format!("'\\x{hex}'"),
+        };
+        let (true_, false_) = match self.engine {
+            EngineKind::Sqlite => ("1", "0"),
+            _ => ("TRUE", "FALSE"),
+        };
+        let rows = [
+            format!(
+                "(1, {true_}, 42, 12.50, 1.5, 'plain', DATE '2026-01-31', \
+                 TIMESTAMP '2026-01-31 12:34:56', '2026-01-31 12:34:56+00', {}, \
+                 '{{\"a\": 1}}', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11')",
+                blob("00ff10")
+            ),
+            format!(
+                "(2, {false_}, -7, -0.001, -2.25, 'it''s \"quoted\" <b>&amp; | x\nline2 caf\u{e9}', \
+                 DATE '1999-12-31', TIMESTAMP '1999-12-31 23:59:59', '1999-12-31 23:59:59+00', {}, \
+                 '[1, \"two\", null]', '00000000-0000-0000-0000-000000000000')",
+                blob("")
+            ),
+            "(3, NULL, 0, 123456789012345678901234567890.123, 0, '', NULL, NULL, NULL, NULL, \
+             NULL, NULL)"
+                .to_owned(),
+            "(4, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)".to_owned(),
+        ];
+        let (date, ts) = match self.engine {
+            EngineKind::Sqlite => ("TEXT", "TEXT"),
+            _ => ("DATE", "TIMESTAMP"),
+        };
+        let mut insert = format!("INSERT INTO {table} VALUES {}", rows.join(", "));
+        if self.engine == EngineKind::Sqlite {
+            // SQLite has no DATE/TIMESTAMP literals: the strings stay text, as SQLite stores them.
+            insert = insert.replace("DATE '", "'").replace("TIMESTAMP '", "'");
+        }
+        for sql in [
+            format!("DROP TABLE IF EXISTS {table}"),
+            format!(
+                "CREATE TABLE {table} (id INTEGER PRIMARY KEY, b BOOLEAN, i BIGINT, \
+                 n NUMERIC, f DOUBLE PRECISION, t TEXT, d {date}, ts {ts}, tstz {tstz}, \
+                 by {bytes}, j {json}, u {uuid})"
+            ),
+            insert,
+        ] {
+            ok(self, &exec(s, &sql), &sql);
+        }
+    }
+
     pub fn drop_table(&self, s: &SessionHandle, table: &str) {
         let sql = format!("DROP TABLE IF EXISTS {table}");
         ok(self, &exec(s, &sql), &sql);

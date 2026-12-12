@@ -1086,7 +1086,7 @@ impl Render for ConnectionManager {
         let empty_list = rows.is_empty();
         let list: AnyElement = if self.profiles.is_empty() && self.folders.is_empty() {
             ui::empty_state_with_art(
-                ui::welcome_logo(px(216.), cx),
+                crate::anim::art("welcome-splash", crate::anim::Art::Splash, 4),
                 t!("connections-empty-title"),
                 t!("connections-empty-body"),
                 vec![
@@ -1109,7 +1109,6 @@ impl Render for ConnectionManager {
             .into_any_element()
         } else if empty_list {
             ui::empty_state(
-                IconName::SearchX,
                 t!("connections-no-match-title"),
                 t!("connections-no-match-body", query = query.trim().to_owned()),
                 Vec::new(),
@@ -1174,7 +1173,11 @@ impl Render for ConnectionManager {
         if let Some(name) = &self.connecting {
             body = body.child(
                 strip(cx.theme().info, cx)
-                    .child(ui::busy_logo(px(24.), cx))
+                    .child(crate::anim::art(
+                        "connecting-art",
+                        crate::anim::Art::Connecting,
+                        1,
+                    ))
                     .child(Label::new(t!(
                         "connections-connecting",
                         name = name.clone()
@@ -1203,8 +1206,13 @@ impl Render for ConnectionManager {
                 b = b.child(ui::caption(f.details.clone(), cx));
             }
             body = body.child(
-                banner(IconName::CircleX, cx.theme().danger, cx)
+                strip(cx.theme().danger, cx)
                     .items_start()
+                    .child(crate::anim::art(
+                        "connect-failed-art",
+                        crate::anim::Art::Error,
+                        1,
+                    ))
                     .child(b.flex_1())
                     .child(
                         Button::new("toggle-details")

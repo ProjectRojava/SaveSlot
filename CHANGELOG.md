@@ -4,7 +4,110 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-12
+
+Phase 13 ("Data movement"): get data into and out of your databases, copy it between them, back it up and search it. Also a fresh look for the sidebar, the status bar, table structure and Settings, and a splash screen and animations that show what SaveSlot is doing.
+
+### Added
+
+**Get data out**
+- **Export to many more formats:** besides CSV and JSON, save rows as TSV, JSON lines, XML, an HTML table, Markdown, an Excel spreadsheet (with real numbers and dates), Parquet, or SQL statements that recreate them. The SQL can be written for a different kind of database than the one you export from. See Exporting data (`docs/user/exporting.md`).
+- **Export several tables at once:** right-click a schema and choose **Export tables…** to save each table as its own file in a folder.
+- **Smaller files, more places to send them:** exports can be compressed (gzip or zstd) or copied straight to the clipboard (up to 8 MB). The folder can also open by itself when the export is done.
+- **More Copy as choices:** copy selected rows as JSON lines, XML, an HTML table or an SQL upsert.
+- **Make your own export formats:** write a small template that turns rows into any text you need, such as a PHP array, a Python list or a wiki table, and use it from Export and Copy as. A live preview shows the result on your own rows and points to the line of any mistake. Five examples are included, and templates can't touch your files or the network. See Extractors (`docs/user/extractors.md`).
+
+**Get data in**
+- **Import files:** load CSV, TSV, JSON, JSON lines, Excel and Parquet files into a table (right-click it and choose **Import data…**) or into a new one (right-click a schema and choose **Import into new table…**). SaveSlot does most of the setup for you:
+  - it works out how the file is laid out and matches its columns to the table's;
+  - it suggests column types for a new table;
+  - it shows the first 100 rows as they will be loaded, with problems in red.
+
+  You choose what happens to rows that don't fit: stop, skip them, or save them to a separate file. Imports run in the background and end with a summary. See Importing data (`docs/user/importing.md`).
+- **Fill a table with test data:** right-click a table and choose **Generate test data…** to add realistic rows. Each column gets suitable values from its name and type: names, emails, addresses, dates, numbers in a range and more. Keys never repeat, and links to other tables point at rows that exist. A preview shows the first 20 rows. See Generate test data (`docs/user/test-data.md`).
+- **Run a SQL file:** right-click a database and choose **Run SQL script…** to run a `.sql` file of any size without loading it all into memory. Choose whether to stop or carry on when a statement fails, or run the whole file as one transaction so that a failure changes nothing. Read-only connections refuse scripts, and production connections ask first. See Run a SQL file (`docs/user/run-sql-file.md`).
+
+**Move and protect data**
+- **Copy tables between connections:** copy a table, every table of a schema, or a query result into another schema, database or connection, even between PostgreSQL, CockroachDB and SQLite. You can also drag a table onto a schema in the sidebar. Before anything is copied, you see each column's type in the destination and can change it. A copy either finishes completely or changes nothing. See Copying tables (`docs/user/copying.md`).
+- **Back up and restore:** right-click a database and choose **Back up (dump)…** or **Restore…**.
+  - On PostgreSQL, SaveSlot runs the standard `pg_dump`, `pg_restore` and `psql` tools for you with your connection's settings. It finds the installed tools by itself, lets you restore only part of a backup, and shows the tools' output live. Your password never appears on their command line.
+  - On SQLite, it backs up the database file and restores tables from a backup.
+
+  See Dump and restore (`docs/user/dump-restore.md`).
+- **Follow background work:** Background tasks can show a task's log (**Log**).
+
+**Find data**
+- **Search every table:** right-click a database or schema and choose **Search data…** to find a value, such as an email address, wherever it is stored. Results arrive table by table, with a preview of each matching row. Clicking one opens its table filtered to that row, and **Cancel search** stops at once. See Search data (`docs/user/data-search.md`).
+
+**A livelier SaveSlot**
+- **Splash screen:** SaveSlot starts with a short animated splash: the slots light up, the name spells out and *PRESS START* blinks. The connections appear by themselves after about 2.5 seconds, or at once when you press a key or click. You can turn it off in Settings → Appearance → **Splash screen**. See The SaveSlot window (`docs/user/interface.md`).
+- **Animations that show what SaveSlot is doing:** small pixel-art animations appear wherever something is happening:
+  - while a view loads or a query runs;
+  - while connecting or reconnecting;
+  - while your changes are saved, followed by a check and *Changes applied*;
+  - while background tasks move data;
+  - where there is nothing to show;
+  - when something fails.
+
+  If you prefer things still, the new **Reduce motion** setting (Settings → Appearance) shows them as still pictures and skips the splash.
+
+### Changed
+- **A clearer sidebar:**
+  - Every kind of object has its own icon and colour, and key columns show a key or a link.
+  - Faint guide lines show where each row belongs, and long names end with "…".
+  - The selected row is clearly marked.
+  - The view buttons are now one **View options** menu, next to a new **Collapse all** button.
+  - When your filter matches nothing, the sidebar says so and offers to clear it.
+
+  See Schema browser (`docs/user/schema-browser.md`).
+- **A more useful status bar:** the bottom bar has new and clearer items.
+  - The environment is a coloured block, so *PRODUCTION* stands out.
+  - A coloured dot and the time a round trip to the server takes show the connection's health. It is measured only when you connect or click it, so an idle connection stays idle. A lost connection shows **Disconnected**; click it to reconnect.
+  - A shield shows whether the connection is encrypted.
+  - Warnings show when a console has a transaction open or there are changes you haven't applied.
+  - SaveSlot's own CPU and memory use is shown.
+
+  Hover any part for what it means. See The SaveSlot window (`docs/user/interface.md`).
+- **Clearer table structure:** a summary at the top says whether the table can be edited and what it contains. Each part is a card you can fold away, columns are sized to fit, and risky foreign key actions such as **ON DELETE CASCADE** stand out in red. See Table structure (`docs/user/table-structure.md`).
+- **Clearer row counts under a table:** the bar shows the total rows (exact, or **≈** an estimate you can count exactly with **Σ**), how many are loaded, how many are being fetched (with **Cancel**), and which ones you are looking at. See Viewing table data (`docs/user/data-viewer.md`).
+- **Redesigned Settings:**
+  - Six pages with a search box, and a plain description under every setting.
+  - Theme previews and on/off switches.
+  - A dot marks anything you changed from the default, with a reset button beside it.
+  - **Save** is only offered when there is something to save.
+
+  See Settings and shortcuts (`docs/user/settings.md`).
+- **Safer disconnect:** the **Disconnect** button is red and always asks first, naming the connection. Your query consoles come back when you connect again.
+- **Friendlier errors:** a view that fails to load (a table, its structure, a source or the jobs list) now shows a clear message in the middle, with what failed and the server's error, instead of a red line at the top.
+
+### Fixed
+- **View source** and **Copy DDL** now work for every type, function, procedure, trigger and policy, including in schemas with many objects, where they used to say "has no source text".
+- On CockroachDB 25.1 and later, a failed or cancelled import or copy no longer leaves a half-made table behind, and **Replace** no longer leaves the old table deleted.
+- SQL copied or exported from SQLite now keeps binary values (blobs) exactly as they are, and binary columns use the grid's binary display formats.
+
 ### Internal
+- Pixel-art animations (ADR-057): `scripts/make-animations.py` bakes `packaging/icons/saveslot-anim-*-{light,dark}-bg.svg` into frame sheets (`crates/saveslot-app/assets/anim/`, about 85 KB) and timelines (`src/anim/frames.rs`, generated). `anim::art` plays them with a per-element player (`use_keyed_state`) that wakes only when the picture changes, and shows the still frame under `App::reduce_motion`. It replaces `ui::busy_logo`, `ui::welcome_logo` and `ui::logo`, and their twelve PNGs (`make-icons.sh` no longer renders them). `ui::empty_state` no longer takes an icon; new `ui::error_state`. New settings `general.reduce_motion` and `general.splash_screen`; `Screen::Splash` in `AppView`. The README shows the animated splash. `.gitignore` skips Windows `:Zone.Identifier` files. Tests cover every timeline and sheet, the player stepping and stopping, the splash ending by itself and on a key, the setting applying, and *Changes applied* after an apply.
+- ADR-056 and `resources.rs` now say what a CPU/memory sample costs: GPUI redraws the views containing the status bar item, so a changed sample redraws the window, at most once every 2 seconds.
+- New dependency `sysinfo` `=0.40.5` (`system` feature only) in `saveslot-app`, for SaveSlot's own memory and CPU in the status bar (ADR-056). Only the current process is read, every 2 seconds, on the background executor (`resources.rs`). It adds `objc2-io-kit` on macOS; `THIRD-PARTY-NOTICES.md` is regenerated. Unit tests cover the CPU share and the labels, and check that a real sample sees memory and follows CPU work. A UI test checks that the status bar's monitor samples once connected.
+- `SessionHandle::object_source` reads one object's source on demand (the `model_sources` or `model_routines` query of its schema, matched by catalog id; SQLite reads the schema at `Sources`). `source_tab::fetch_source` uses it when the cached model has no text. A conformance test covers PostgreSQL, CockroachDB and SQLite, and a UI test covers an enum in a schema read at `Structure`.
+- Status bar rework: the bar moved out of `workspace.rs` into the child module `workspace/status_bar.rs`. `ProfileConnections` keeps the last round trip (`latency`, `check_latency`), measured on connect, reconnect and click, never on a timer (ADR-055). Unit tests cover the latency label, the speed bands and the environment titles. UI tests check that a server connection measures latency and that a local file never does.
+- Sidebar rework (`sidebar.rs`): per-kind icons and colour tones, theme colours strengthened for icons (`icon_tint`), detail split into count and note, filter highlights checked for character boundaries, and View options moved into one dropdown menu. Unit tests cover these helpers.
+- Structure view rework (`structure.rs`): one card-style section renderer with fitted column widths, typed cells (code, type, badges, links, column markers) and the summary header. Unit tests cover the width fitting and short table names. Checked in a real window in light and dark themes on a SQLite table with 61 references.
+- Table status bar: `StatusInfo` reports a typed `TotalRows` (exact, estimate, unknown) and the rows held and in flight instead of a preformatted label. The UI test for big tables also checks the loaded and fetching counts, and the layout was checked in a real window on a 250,000-row SQLite table.
+- Settings dialog rework: every row is described once in `settings_view::SETTINGS` (page, group, label, description), which drives the sidebar counts, the search, the Modified filter and the "Search everywhere" settings results (replacing `SETTING_ENTRIES`). The locale key `settings-cat-general` became `settings-cat-appearance`. Tests: unit tests for the table and search, and a UI test for pages, search, the Modified filter, the unsaved count and Reset page. The layout was checked in a real window in dark and light mode.
+- Phase 13j: test data (ADR-054). `saveslot-core::test_data` has built-in generators with a SplitMix64 seed, suggestions from column type and name, a row generator that keeps every key unique within a run and samples foreign keys, and `fk_order`. `saveslot-transfer::generate` prepares sequences and key pools, follows referenced tables, and loads through `copy_stream`. There is a new task kind Test data and a `GenerateTestData` action; the background runner's cancel flag is shared by scripts and test data. Tests: units and a proptest, integration on all three engines, UI tests, and an ignored 100k-row benchmark.
+- Phase 13i: data search (ADR-053). `saveslot-core::data_search` builds one parameterised, bounded query per table and dialect (column choice by type, `LIKE` pattern escaping, scope and previews). `saveslot-pg::search` runs the tables over a pool of sessions with cancel through `cancel_until_idle`. The app has a search view kept by the workspace, and a `SearchData` action. Tests: query snapshots per dialect and mode, conformance tests on all three engines (including a cancel during a never-ending query), UI tests, and an ignored 500-table benchmark (`data_search_perf.rs`). `futures-util` gains the `alloc` feature in `saveslot-pg`.
+- Phase 13h: run SQL file (ADR-052). `saveslot-core::script::ScriptSplitter` splits a file in chunks with the whole-text splitter. A property test checks it against whole-text splitting. `saveslot-transfer::script::run_script` runs the statements on their own session with the error policy, savepoints and cancel. There is a new task kind Script and a `RunSqlScript` action. Tests: integration on all three engines, UI tests, a conformance test for the CockroachDB load fix, and an ignored 2 GB benchmark (`script_perf.rs`: 27.2 s, RSS +28 MB).
+- Phase 13g: dump and restore (ADR-051). `saveslot-core::pg_tools` holds the pure decisions: tool search order, version parsing, choosing the newest tool at least the server's major (with an older-tool warning), `pg_dump`/`pg_restore`/`psql` arguments, connection environment, pgpass line, `pg_restore --list` parsing, the `-L` file and archive detection. `saveslot-pg::tools` finds and runs the tools on the driver runtime (`tokio::process`) with streamed output, kill, a temporary `0600` `PGPASSFILE`, cleared inherited `PG*` variables, and a local forwarder for proxied connections. `saveslot-sqlite` gains backup (online backup API, cancellable) and restore (attach and copy in one transaction); `SessionHandle::sqlite_backup`/`sqlite_restore` expose them. Other changes: new capability `PG_CLIENT_TOOLS` (PostgreSQL); task kinds Dump and Restore; task logs capped at 5,000 lines; settings key `advanced.pg_tools_dir`. Tests: units, a conformance test that checks `/proc/<pid>/cmdline` and `environ` of a running `pg_dump` and restores selected items, and UI tests. The integration workflow installs the PGDG client 18 to run them. New dependency: `tempfile` (now a runtime dependency of `saveslot-pg` and `saveslot-app`); `tokio` gains the `process` and `io-util` features and `rusqlite` the `backup` feature.
+- Phase 13f: cross-source copy (ADR-051). `saveslot-core::table_copy` maps columns and builds the target DDL (CREATE with key and NOT NULL, indexes after the load, foreign keys last; skipped indexes are listed). `saveslot-transfer::copy::copy_stream` streams a session's rows into a loader. `LoadSpec`'s `create_sql` becomes `setup_sql`/`finish_sql`, so DDL runs inside the load's transaction. The import task runner is generalised to run copies on two sessions. Tests: the type fixture across all nine engine pairs compared with `EXCEPT`, modes and error policies, and UI tests; an ignored 10M-row benchmark (`copy_perf.rs`: PG → SQLite 5.1 s, +13 MB; SQLite → CRDB 39.7 s, +10 MB; the PG read is within 2× of `psql \copy`).
+- Phase 13e: import. Readers in `saveslot-transfer::read` (CSV/TSV with encoding detection through `chardetng`/`encoding_rs` and delimiter, quote and header sniffing; JSON lines and streamed JSON arrays keeping numbers exact through `serde_json`'s `raw_value`; Excel through `calamine` on a thread; Parquet) and `import_stream`, the reverse of the export pipeline. `SessionHandle::load` runs a whole load on the session (COPY on PostgreSQL, multi-row `INSERT` on CockroachDB, a cached prepared `INSERT` on SQLite) with savepoint-per-batch and row-by-row retry; `saveslot-core::load` holds the SQL, name matching, type inference, transforms and preview checks. New capabilities `COPY_FROM_STDIN` and `DISABLE_TRIGGERS`. ADR-049 gains the load details. Tests: reader units and proptests (no panic on any bytes), conformance tests for every load path and policy on all three engines, a round trip of the type fixture through every readable format on all three engines, and UI tests for the wizard. New dependencies: `chardetng`, `encoding_rs`; `calamine` moves from a test to a runtime dependency.
+- The shipped extractor templates are checked out with LF line endings on every platform (`.gitattributes`), so the built-in examples write the same output on Windows and their snapshot test holds there.
+- Phase 13d: template extractors in `saveslot-transfer::template` on MiniJinja (ADR-050, with an amendment for what the implementation settled: one environment per batch, `row_index` as an optional macro argument, lowercase booleans, the output counter and the `extension` setting). `saveslot-store` reads and writes `extractors/*.jinja`; the app has a template editor tab, template entries in the Export dialog and a `CopyAsTemplate` action that carries the template name (the first action with data). Tests: snapshots of the shipped examples, the sandbox (files, loops, floods, recursion), every example over the type fixture on all three engines, and a UI test for Copy as and the editor preview; an ignored benchmark streams 1M rows through the Python example (PostgreSQL: 116 MB in 4.5 s, memory +25 MB). New dependency: `minijinja`.
+- Phase 13c: export writers for every format in `saveslot-transfer` (Markdown, XML, HTML and SQL share their row rendering with Copy as in `saveslot-core::extract`; Excel through `rust_xlsxwriter`, Parquet through `parquet`/`arrow` behind the default-on `parquet` feature). The export dialog takes several sources, a folder or the clipboard as destination, and compression; SQL exports of a table read its key on the export's session. ADR-049 gains the format details. New dependencies: `rust_xlsxwriter`, `parquet`, `arrow-array`, `arrow-schema` (and `calamine`, `bytes` for tests). The conformance crate has a type fixture table used by the new cross-engine export test (every format on SQLite, PostgreSQL and CockroachDB; SQL output is run back and compared with `EXCEPT`).
+- Phase 13b: new crate `saveslot-transfer` (ADR-049) with the export pipeline: the format writer runs on its own thread behind a bounded queue of four batches, with cancel, abort and progress. The CSV, JSON and NDJSON writers moved there from `saveslot-core`, joined by a streaming CSV reader, gzip/zstd wrappers and the error policy for bad rows (stop, skip and log, write a rejects file). Exports run on the pipeline with no visible change. `saveslot-core::type_map` maps column types between engines; its table is `docs/type-mapping.md`, checked by a test. New dependencies: `zstd`, `flate2` and `futures-channel` (workspace). The 10M-row export benchmark moved to `saveslot-transfer`.
+- Phase 13 (v0.6, data movement) is split into subphases 13a–13j, each with its own checklist and acceptance (`docs/phases/v0.6/`).
+- Phase 13a: spikes S17 (COPY on CockroachDB: refused through the extended protocol, so CockroachDB will load with batched `INSERT`) and S18 (Excel and Parquet: constant-memory paths, Parquet +8.8 MB behind a feature); ADR-049 (`saveslot-transfer` crate and pipeline) and ADR-050 (MiniJinja extractor templates); `scripts/check-deps.sh` rules for the new crate. Spike harnesses in `spikes/copy`, `spikes/formats` and `spikes/template`.
+- Contributor docs no longer describe a beta feature freeze: SaveSlot is in beta for the whole 0.x series (ADR-046), so features are accepted alongside fixes. The pull request and feature request templates, `CONTRIBUTING.md` and `.github/labels.yml` drop the `post-0.1` label.
 - `cargo deny` accepts advisory RUSTSEC-2026-0543 (chrono is unmaintained, no fixed release) with a recorded reason: the pinned GPUI depends on chrono, so it cannot be removed yet. `serde` updated from the yanked 1.0.229 to 1.0.230.
 
 ## [0.5.0] - 2026-12-11
@@ -171,6 +274,7 @@ First public beta. SaveSlot is a native desktop client for PostgreSQL and Cockro
 - Screen reader support has **not** been verified on any platform.
 - Several design §14 performance targets have not been measured yet (see `docs/perf/beta-baseline.md`).
 
+[0.6.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.6.0
 [0.5.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.5.0
 [0.4.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.4.0
 [0.3.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.3.0

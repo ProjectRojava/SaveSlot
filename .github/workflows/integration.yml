@@ -62,3 +62,13 @@ jobs:
           SAVESLOT_TEST_PG_TLS_URL: postgresql://saveslot:saveslot@localhost:54321/saveslot
           SAVESLOT_TEST_CRDB_TLS_URL: postgresql://root@localhost:26259/defaultdb
         run: cargo test --locked -p saveslot-pg -- --nocapture
+      - name: Dump and restore with the client tools (Phase 13g)
+        # The newest client reads every older server; Ubuntu's own is too old for PG 17 and 18.
+        run: |
+          sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-client-18
+          cargo test --locked -p saveslot-conformance --test dump_restore -- --nocapture
+        env:
+          SAVESLOT_TEST_PG_URL: postgresql://saveslot:saveslot@localhost:54320/saveslot
+          SAVESLOT_TEST_PG_BIN: /usr/lib/postgresql/18/bin
