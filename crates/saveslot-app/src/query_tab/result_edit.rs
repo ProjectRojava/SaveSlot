@@ -360,6 +360,24 @@ impl QueryTab {
         });
     }
 
+    /// Show "Changes applied" on the edit line while the saved animation plays, and a moment after.
+    fn show_result_saved(&mut self, cx: &mut Context<Self>) {
+        self.edit_saved_count += 1;
+        let n = self.edit_saved_count;
+        self.edit_saved = Some(n);
+        let shown = crate::anim::Art::Saved.intro_duration() + Duration::from_millis(1200);
+        self.edit_saved_clear = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(shown).await;
+            this.update(cx, |q, cx| {
+                if q.edit_saved == Some(n) {
+                    q.edit_saved = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
     /// Apply in one transaction on the console's session, then run the query again.
     pub(super) fn apply_result_changes(
         &mut self,
@@ -439,6 +457,7 @@ impl QueryTab {
         match res {
             Ok(out) => {
                 self.record_result_apply(&plan, cx);
+                self.show_result_saved(cx);
                 table.update(cx, |t, cx| {
                     t.delegate_mut().discard_changes();
                     cx.notify();
@@ -609,6 +628,25 @@ impl QueryTab {
                 row.child(Icon::new(IconName::Pencil).size_3())
                     .child(t!("result-edit-editable", table = name, key = key))
                     .child(ui::spacer())
+                    .when(self.edit_apply_task.is_some(), |r| {
+                        r.child(crate::anim::art(
+                            ("result-saving-art", tab),
+                            crate::anim::Art::Saving,
+                            1,
+                        ))
+                        .child(t!("data-applying"))
+                    })
+                    .when_some(
+                        self.edit_saved.filter(|_| self.edit_apply_task.is_none()),
+                        |r, n| {
+                            r.child(crate::anim::art(
+                                ("result-saved-art", n),
+                                crate::anim::Art::Saved,
+                                1,
+                            ))
+                            .child(t!("data-applied"))
+                        },
+                    )
                     .when(pending > 0, |r| {
                         r.child(
                             div()

@@ -112,6 +112,7 @@ fn saving_settings_persists_applies_and_clamps(cx: &mut TestAppContext) {
         v.set_for_test(|s| {
             s.general.theme = ThemeChoice::Dark;
             s.general.ui_font_percent = 150;
+            s.general.reduce_motion = true;
         })
     });
     cx.update_window(window, |_, w, cx| {
@@ -132,6 +133,11 @@ fn saving_settings_persists_applies_and_clamps(cx: &mut TestAppContext) {
 
     let saved = store.load_settings().settings;
     assert_eq!(saved.general.theme, ThemeChoice::Dark);
+    assert!(saved.general.reduce_motion);
+    assert!(
+        cx.update(|cx| cx.reduce_motion()),
+        "applies at once: animations stand still"
+    );
     assert_eq!(saved.data.page_size, 50, "clamped into range");
     assert_eq!(saved.data.max_result_rows, 2500);
     assert_eq!(saved.data.null_text, "∅");

@@ -6,7 +6,6 @@ use gpui_kit::component::button::{
 };
 use gpui_kit::component::label::Label;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{
     Disableable as _, Icon, IndexPath, ResizablePanelEvent, ResizableState, Sizable as _,
@@ -24,12 +23,11 @@ use gpui_kit::{
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, Window, div, px,
 };
-use saveslot_core::{Capabilities, History, RelationRef};
+use saveslot_core::{History, RelationRef};
 use saveslot_model::{ObjectId, relation_kind_of};
 use saveslot_store::DraftStore;
 
 use crate::actions::*;
-use crate::connect::tls_label;
 use crate::deps_tab::DepsTab;
 use crate::export::{ExportEvent, ExportStatus, ExportTasks, human_bytes};
 use crate::i18n::t;
@@ -50,6 +48,8 @@ use crate::tabs::{SubView, TableTab, TableTabEvent};
 use crate::task_manager::TaskManager;
 use crate::theme::{env_color, env_label, is_dark};
 use crate::ui;
+
+mod status_bar;
 
 pub enum WorkspaceEvent {
     /// The user disconnected; return to the connection manager.
@@ -1562,7 +1562,6 @@ impl Workspace {
 
     fn render_no_tab(&self, window: &Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         ui::empty_state(
-            IconName::SquareTerminal,
             t!("workspace-empty-title"),
             t!("workspace-empty-body"),
             vec![
@@ -1645,15 +1644,12 @@ pub fn app_buttons(cx: &App) -> impl IntoElement + use<> {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
         let c = self.conns.read(cx);
         let info = c.session.info().clone();
         let profile = c.profile.clone();
         let lost = c.lost;
         let reconnecting = c.reconnecting;
         let reconnect_error = c.reconnect_error.clone();
-        let sessions = c.session_count();
-        let dark = is_dark(cx);
         let sidebar_w = cx.global::<AppState>().sidebar_width();
 
         let mut main = v_flex().size_full().child(self.render_tab_strip(cx));
@@ -1667,7 +1663,14 @@ impl Render for Workspace {
                     .bg(danger.opacity(0.12))
                     .border_b_1()
                     .border_color(danger.opacity(0.4))
-                    .child(Icon::new(IconName::TriangleAlert).text_color(danger))
+                    .child(if reconnecting {
+                        crate::anim::art("reconnecting-art", crate::anim::Art::Connecting, 1)
+                            .into_any_element()
+                    } else {
+                        Icon::new(IconName::TriangleAlert)
+                            .text_color(danger)
+                            .into_any_element()
+                    })
                     .child(Label::new(t!("workspace-connection-lost")).font_semibold())
                     .child(ui::spacer())
                     .children(
@@ -1679,7 +1682,6 @@ impl Render for Workspace {
                             .primary()
                             .small()
                             .icon(IconName::RefreshCw)
-                            .loading(reconnecting)
                             .label(if reconnecting {
                                 t!("services-reconnecting")
                             } else {
@@ -1705,87 +1707,7 @@ impl Render for Workspace {
         };
         main = main.child(div().flex_1().min_h_0().child(content));
 
-        // Status bar: environment, engine + version, user@database (or the file), TLS, then
-        // sessions, background tasks and the read-only state.
-        let item = |icon: IconName, text: String| {
-            h_flex()
-                .gap(ui::space::XS)
-                .text_size(ui::text::XS)
-                .text_color(muted)
-                .child(Icon::new(icon).size_3())
-                .child(text)
-        };
-        let mut status = StatusBar::new();
-        if let Some(color) = env_color(profile.color, dark) {
-            status = status.left(ui::badge(env_label(profile.color), color));
-        }
-        status = status.left(item(
-            if info.capabilities.contains(Capabilities::LOCAL_FILE) {
-                IconName::FileBox
-            } else {
-                IconName::Server
-            },
-            format!("{} {}", info.engine.display_name(), info.server_version),
-        ));
-        status = if info.capabilities.contains(Capabilities::LOCAL_FILE) {
-            status.left(item(IconName::Database, profile.summary()))
-        } else {
-            status
-                .left(item(
-                    IconName::User,
-                    format!("{}@{}", info.current_user, info.current_database),
-                ))
-                .left(item(
-                    match info.tls {
-                        saveslot_core::TlsState::Verified => IconName::ShieldCheck,
-                        saveslot_core::TlsState::Unverified => IconName::ShieldAlert,
-                        saveslot_core::TlsState::Off => IconName::ShieldOff,
-                    },
-                    tls_label(info.tls).to_owned(),
-                ))
-        };
-        status = status.right({
-            let (conns, ws) = (self.conns.clone(), cx.entity().downgrade());
-            Button::new("services")
-                .ghost()
-                .xsmall()
-                .icon(IconName::Cable)
-                .label(t!("services-sessions", count = sessions))
-                .tooltip(t!("services-title"))
-                .on_click(move |_, window, cx| {
-                    crate::services::open_services(conns.clone(), ws.clone(), window, cx)
-                })
-        });
-        let (active, total_tasks, fraction) = {
-            let t = TaskManager::global(cx).read(cx);
-            (t.active(), t.tasks().len(), t.aggregate_fraction())
-        };
-        if total_tasks > 0 {
-            status = status.right(
-                Button::new("tasks")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Download)
-                    .loading(active > 0)
-                    .label(if active > 0 {
-                        let pct = fraction
-                            .map(|f| format!(", {:.0}%", f * 100.0))
-                            .unwrap_or_default();
-                        format!("{}{pct}", t!("tasks-status-bar", count = active))
-                    } else {
-                        t!("tasks-status-bar-idle")
-                    })
-                    .on_click(|_, window, cx| crate::task_list::open_task_list(window, cx)),
-            );
-        }
-        if info.read_only {
-            status = status.right(item(IconName::Lock, t!("workspace-read-only")));
-        }
-        let mut status_wrap = div().w_full().child(status);
-        if let Some(tint) = env_color(profile.color, dark) {
-            // The environment colour frames the bottom of the window, like the tab marker.
-            status_wrap = status_wrap.border_t_2().border_color(tint);
-        }
+        let status_bar = self.render_status_bar(cx);
         // Window title: active tab, connection, database.
         let title = format!(
             "{} — {} · {} — SaveSlot",
@@ -1857,7 +1779,7 @@ impl Render for Workspace {
                         .child(resizable_panel().child(main)),
                 ),
             )
-            .child(status_wrap)
+            .child(status_bar)
     }
 }
 

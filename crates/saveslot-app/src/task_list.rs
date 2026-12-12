@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 use saveslot_core::tasks::TaskState;
 
+use crate::anim::Art;
 use crate::export::human_duration;
 use crate::i18n::t;
 use crate::task_manager::TaskManager;
@@ -57,6 +58,15 @@ impl Render for TaskList {
             .overflow_y_scroll();
         if manager.tasks().is_empty() {
             list = list.child(Label::new(t!("tasks-empty")).text_color(muted));
+        }
+        let active = manager.active();
+        if active > 0 {
+            list = list.child(
+                h_flex()
+                    .gap_2()
+                    .child(crate::anim::art("task-list-syncing", Art::Syncing, 1))
+                    .child(Label::new(t!("tasks-status-bar", count = active)).text_color(muted)),
+            );
         }
         for t in manager.tasks().iter().rev() {
             let id = t.id;

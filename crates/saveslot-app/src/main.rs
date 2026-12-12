@@ -3,6 +3,7 @@
 #![warn(clippy::unwrap_used)]
 
 mod actions;
+mod anim;
 mod app_view;
 #[cfg(test)]
 mod auth_ui_tests;
@@ -77,6 +78,7 @@ mod profile_connections;
 mod query_tab;
 #[cfg(test)]
 mod query_ui_tests;
+mod resources;
 #[cfg(test)]
 mod restore_ui_tests;
 #[cfg(test)]
@@ -170,6 +172,7 @@ fn main() {
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     app.run(move |cx| {
         gpui_kit::init(cx);
+        cx.set_reduce_motion(user_settings.general.reduce_motion);
         cx.set_global(AppState {
             store: store.clone(),
             settings: Settings {
@@ -212,6 +215,10 @@ fn main() {
             );
             theme::apply_ui_scale(cx, user_settings.general.ui_font_percent);
             let view = cx.new(|cx| AppView::new(window, cx));
+            // The splash is an animation: with reduce motion on it is not played at all.
+            if user_settings.general.splash_screen && !user_settings.general.reduce_motion {
+                view.update(cx, |v, cx| v.show_splash(window, cx));
+            }
             if let Some(why) = loaded_settings.notice.clone().or(db_notice.clone()) {
                 let view = view.clone();
                 window.defer(cx, move |window, cx| {

@@ -1,5 +1,13 @@
 # The SaveSlot window
 
+## Splash screen
+
+When SaveSlot starts, it plays its splash: the stack of slots lights up, the name spells out and *PRESS START* blinks. After about 2.5 seconds the connections appear by themselves; press any key or click to skip it. Turn it off with **Settings → Appearance → Splash screen**.
+
+## Animations
+
+Small pixel-art animations show what SaveSlot is doing: the cursor stepping through the slots while something loads, signal bars while connecting, a block dropping into the slot while changes are applied and a check when they are saved, a block moving between two stacks while background tasks run, an empty slot where there is nothing to show, and a shake when something failed. They change only a few times a second. **Settings → Appearance → Reduce motion** shows them as still pictures.
+
 ## Connections
 
 The first screen lists your saved connections, grouped in folders. Type in **Search connections** to filter by name, address, file or folder; Up and Down move through the list. Each row shows how long ago you last connected.
@@ -11,9 +19,15 @@ A coloured stripe and badge mark the environment (dev, staging, prod); a lock ma
 ## While connected
 
 - **Title bar:** the connection (with its environment colour and a *Read-only* badge when it is one), the database picker, then buttons for **Search everywhere**, **New query console**, **Keyboard shortcuts**, **Light / dark mode**, **Settings** and **Disconnect** (in red; it asks before closing the connection). Hover any button to see what it does and its shortcut.
-- **Explorer** (left): the databases, schemas and objects. The filter box narrows the tree; the buttons next to it show all databases, system objects and empty groups, sort by kind, and reload.
+- **Explorer** (left): the databases, schemas and objects. The filter box narrows the tree; next to it, **View options** shows all databases, system objects and empty groups and sorts by name or kind, **Collapse all** closes everything but the databases, and the last button reloads. See [Schema browser](schema-browser.md).
 - **Tabs:** tables open with a grid icon, consoles with a terminal icon. A dot on a tab means unapplied edits or an open transaction. The **+** at the end of the strip opens a new console. With no tab open, the middle shows the main shortcuts.
-- **Status bar** (bottom): environment, engine and version, user and database (or the file), the TLS state, the number of sessions, background tasks and the read-only state. Its top edge carries the environment colour.
+- **Status bar** (bottom): hover any part for what it means. From the left:
+  - **Environment:** a coloured block (*PRODUCTION*, *STAGING*, *DEVELOPMENT*, or the connection's name for a custom colour). The bar's top edge carries the same colour.
+  - **Connection:** a dot and the round trip to the server (*38 ms*), measured with an empty statement that touches no data when you connect or reconnect. Click it to measure again. Nothing is sent on a timer, so an idle connection stays idle (a serverless cluster can scale down). The dot is green under 150 ms, yellow under 500 ms and red above. When the connection is lost it reads **Disconnected** in red; click it to reconnect. A SQLite file shows *Local file*.
+  - **Server:** engine and version (hover for the full version text), then user and database (or the file), then the TLS state: a green shield when the certificate was verified, yellow when encrypted without verification, red when not encrypted.
+  - On the right, things that need attention: **Transaction open** when a console has an uncommitted transaction, **N unapplied changes** for edits not yet written to the database (click either to go to the tab), and **Read-only**.
+  - **CPU and memory:** how much of the processor (as a share of the whole machine) and memory SaveSlot itself is using, updated every 2 seconds. The database server's use is not included. Hover for the number of cores.
+  - Then **Background tasks** (with progress, and the moving-data animation, while something runs) and the number of **sessions** (click for Services).
 
 ## Query consoles
 

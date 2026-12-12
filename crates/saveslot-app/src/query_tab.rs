@@ -303,6 +303,11 @@ pub struct QueryTab {
     edit_check_task: Option<Task<()>>,
     /// Applies a result's edits, then runs its query again.
     edit_apply_task: Option<Task<()>>,
+    /// "Changes applied" beside the result's edit line: its number, so each apply replays the
+    /// animation, and the timer that takes it away.
+    edit_saved: Option<usize>,
+    edit_saved_count: usize,
+    edit_saved_clear: Option<Task<()>>,
     review_sub: Option<Subscription>,
     /// Computes a comparison of two results (Phase 12k).
     compare_task: Option<Task<()>>,
@@ -455,6 +460,9 @@ impl QueryTab {
             highlight_task: None,
             edit_check_task: None,
             edit_apply_task: None,
+            edit_saved: None,
+            edit_saved_count: 0,
+            edit_saved_clear: None,
             review_sub: None,
             compare_task: None,
             _subs: subs,
@@ -2360,19 +2368,25 @@ impl Render for QueryTab {
         }
         toolbar = toolbar.child(ui::spacer());
         if let Some((cur, total, elapsed, cancelling)) = running {
-            toolbar = toolbar.child(ui::busy_logo(px(24.), cx)).child(ui::caption(
-                if cancelling {
-                    t!("query-cancelling")
-                } else {
-                    t!(
-                        "query-progress",
-                        current = cur,
-                        total = total,
-                        seconds = format!("{:.1}", elapsed.as_secs_f32())
-                    )
-                },
-                cx,
-            ));
+            toolbar = toolbar
+                .child(crate::anim::art(
+                    "query-running-art",
+                    crate::anim::Art::Loading,
+                    1,
+                ))
+                .child(ui::caption(
+                    if cancelling {
+                        t!("query-cancelling")
+                    } else {
+                        t!(
+                            "query-progress",
+                            current = cur,
+                            total = total,
+                            seconds = format!("{:.1}", elapsed.as_secs_f32())
+                        )
+                    },
+                    cx,
+                ));
         }
         let (max_rows, stop_on_error, hints) = (self.max_rows, self.stop_on_error, self.hints_on());
         toolbar = toolbar

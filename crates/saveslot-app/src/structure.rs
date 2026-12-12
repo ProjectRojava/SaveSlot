@@ -1000,20 +1000,18 @@ impl StructureTab {
 
 impl Render for StructureTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let danger = cx.theme().danger;
         let root = div().id("structure").size_full().overflow_y_scroll();
         match &self.phase {
             Phase::Idle | Phase::Loading => root
                 .child(ui::loading(t!("loading-structure"), cx))
                 .into_any_element(),
             Phase::Failed(e) => root
-                .child(
-                    v_flex()
-                        .p_4()
-                        .gap_1()
-                        .child(Label::new("Could not read the table definition").text_color(danger))
-                        .child(Label::new(e.clone())),
-                )
+                .child(ui::error_state(
+                    t!("structure-load-failed"),
+                    e.clone(),
+                    Vec::new(),
+                    cx,
+                ))
                 .into_any_element(),
             Phase::Ready { desc, ddl } => {
                 let (desc, ddl) = (desc.clone(), ddl.clone());

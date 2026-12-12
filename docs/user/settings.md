@@ -8,6 +8,8 @@ Open **Settings** from the toolbar, the application menu (macOS), or Ctrl/Cmd+`,
 | Light theme / Dark theme | which theme is used in each mode | immediately |
 | SaveSlot Pastel hue | colour of the SaveSlot Pastel themes (preset swatches, or 0–359°) | immediately |
 | Interface size | 100–200 % | immediately (fixed-size labels don't scale) |
+| Reduce motion | Off (default). On: the loading, saving and other animations show as still pictures, and the splash screen is not played | immediately |
+| Splash screen | On (default): SaveSlot plays its splash for about 2.5 seconds when it starts; any key or click skips it | next start |
 | Editor font, size, line height, ligatures | the SQL editor's text (size scales with the interface size; empty font = default monospace) | immediately |
 | Rows per page | table viewer page size (50–5,000) | tabs opened afterwards |
 | Max rows in query results | default row cap (100–100,000) | query tabs opened afterwards |

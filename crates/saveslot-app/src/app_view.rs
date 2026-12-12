@@ -4,8 +4,8 @@
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::{
     AnyElement, AnyView, AppContext as _, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
-    Window, div,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
+    Styled as _, Subscription, Task, Window, div,
 };
 use saveslot_core::{ConnectionProfile, Secret};
 use saveslot_pg::SessionHandle;
@@ -24,8 +24,15 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::{StyledExt as _, TitleBar, WindowExt as _, h_flex, v_flex};
 
 pub enum Screen {
+    /// The splash played at start (a setting); any key or click skips it.
+    Splash,
     Connections,
     Workspace,
+}
+
+/// How long the splash stays: its intro (the name spelled out), then "PRESS START" blinks once.
+fn splash_duration() -> std::time::Duration {
+    crate::anim::Art::Splash.intro_duration() + std::time::Duration::from_millis(600)
 }
 
 pub struct AppView {
@@ -33,6 +40,8 @@ pub struct AppView {
     pub connections: Entity<ConnectionManager>,
     pub workspace: Option<Entity<Workspace>>,
     focus: FocusHandle,
+    /// Ends the splash screen when it has played.
+    splash_timer: Option<Task<()>>,
     _subs: Vec<Subscription>,
     workspace_subs: Vec<Subscription>,
 }
@@ -66,6 +75,7 @@ impl AppView {
             connections,
             workspace: None,
             focus,
+            splash_timer: None,
             _subs: vec![sub],
             workspace_subs: Vec::new(),
         }
@@ -241,6 +251,55 @@ impl AppView {
         cx.notify();
     }
 
+    /// Play the splash, then go on to the connections by itself (or at the first key or click).
+    pub fn show_splash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.screen = Screen::Splash;
+        window.focus(&self.focus, cx);
+        self.splash_timer = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(splash_duration()).await;
+            this.update_in(cx, |v, window, cx| v.end_splash(window, cx))
+                .ok();
+        }));
+        cx.notify();
+    }
+
+    fn end_splash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.splash_timer = None;
+        if !matches!(self.screen, Screen::Splash) {
+            return;
+        }
+        self.screen = Screen::Connections;
+        let f = self.connections.read(cx).focus_handle(cx);
+        window.focus(&f, cx);
+        cx.notify();
+    }
+
+    fn render_splash(&self, cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
+            .id("splash")
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap(ui::space::XL)
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|v, _, window, cx| v.end_splash(window, cx)),
+            )
+            .child(crate::anim::art(
+                "splash-screen",
+                crate::anim::Art::Splash,
+                6,
+            ))
+            .child(ui::caption(crate::help::version_line(), cx))
+            .into_any_element()
+    }
+
+    #[cfg(test)]
+    pub fn on_splash_for_test(&self) -> bool {
+        matches!(self.screen, Screen::Splash)
+    }
+
     pub fn close_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace = None;
         self.workspace_subs.clear();
@@ -291,12 +350,20 @@ impl Render for AppView {
                     .pr(ui::space::XS)
                     .child(div().size_full().pr(ui::space::SM).child(bar)),
             )
-            .child(div().flex_1().min_h_0().child(self.current_view()));
+            .child(div().flex_1().min_h_0().child(match self.screen {
+                Screen::Splash => self.render_splash(cx),
+                _ => self.current_view().into_any_element(),
+            }));
         div()
             .id("app")
             .track_focus(&self.focus)
             .size_full()
             .bg(cx.theme().background)
+            .on_key_down(cx.listener(|v, _: &KeyDownEvent, window, cx| {
+                if matches!(v.screen, Screen::Splash) {
+                    v.end_splash(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
                 if this.guard_quit(window, cx) {
                     cx.global::<AppState>().flush();

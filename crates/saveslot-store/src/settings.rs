@@ -43,6 +43,10 @@ pub struct General {
     pub pastel_hue: u16,
     /// Interface scale in percent (100–200).
     pub ui_font_percent: u32,
+    /// Show animations as still pictures (ADR-057).
+    pub reduce_motion: bool,
+    /// Play the splash screen when SaveSlot starts.
+    pub splash_screen: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,6 +165,8 @@ impl Default for General {
             dark_theme: DEFAULT_DARK_THEME.into(),
             pastel_hue: DEFAULT_PASTEL_HUE,
             ui_font_percent: 100,
+            reduce_motion: false,
+            splash_screen: true,
         }
     }
 }

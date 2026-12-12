@@ -183,6 +183,20 @@ pub(crate) const SETTINGS: &[Setting] = &[
         "Scales all text and controls.",
     ),
     row(
+        "general.reduce_motion",
+        Page::Appearance,
+        "Interface",
+        "Reduce motion",
+        "Show the loading, saving and other animations as still pictures.",
+    ),
+    row(
+        "general.splash_screen",
+        Page::Appearance,
+        "Interface",
+        "Splash screen",
+        "Play the SaveSlot splash when the app starts. Any key or click skips it.",
+    ),
+    row(
         "editor.font_family",
         Page::Editor,
         "Font",
@@ -853,6 +867,7 @@ impl SettingsView {
 
 /// Apply the settings that take effect without a restart.
 fn apply(s: &UserSettings, window: &mut Window, cx: &mut gpui_kit::App) {
+    cx.set_reduce_motion(s.general.reduce_motion);
     match s.general.theme {
         ThemeChoice::Light | ThemeChoice::Dark => {
             let dark = s.general.theme == ThemeChoice::Dark;
@@ -1159,6 +1174,18 @@ impl SettingsView {
             (Some("editor.line_height_percent"), _) => {
                 line(Self::number_field(&self.line_height, "%", cx))
             }
+            (Some("general.reduce_motion"), _) => line(Self::switch(
+                "reduce-motion",
+                d.general.reduce_motion,
+                cx,
+                |d, v| d.general.reduce_motion = v,
+            )),
+            (Some("general.splash_screen"), _) => line(Self::switch(
+                "splash-screen",
+                d.general.splash_screen,
+                cx,
+                |d, v| d.general.splash_screen = v,
+            )),
             (Some("editor.ligatures"), _) => {
                 line(Self::switch("ligatures", d.editor.ligatures, cx, |d, v| {
                     d.editor.ligatures = v

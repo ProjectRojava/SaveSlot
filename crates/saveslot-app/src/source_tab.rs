@@ -1,10 +1,9 @@
-//! Read-only source view of one model object: view, routine and trigger bodies come from the
-//! object model, tables are described on the server and shown as `CREATE` statements.
+//! Read-only source view of one model object: view, routine, trigger and type bodies come from
+//! the object model, or from the server when the schema was read without sources; tables are
+//! described on the server and shown as `CREATE` statements.
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Editor, EditorState, RopeExt as _};
-use gpui_kit::component::label::Label;
-use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AppContext as _, ClipboardItem, Context, Entity, EventEmitter, IntoElement, ParentElement as _,
@@ -33,17 +32,20 @@ pub fn fetch_source(
     if let Some(text) = conns.read(cx).object_source(&o.database, &o.id) {
         return Task::ready(Ok(text));
     }
-    if relation_kind_of(o.kind).is_none() {
-        let msg = format!("{} has no source text.", o.name);
-        return Task::ready(Err(msg));
-    }
     let weak = conns.downgrade();
     let o = o.clone();
     cx.spawn(async move |cx| {
-        let (_, ddl) = ProfileConnections::describe(&weak, cx, &o.database, &o.schema, &o.name)
+        if relation_kind_of(o.kind).is_some() {
+            let (_, ddl) = ProfileConnections::describe(&weak, cx, &o.database, &o.schema, &o.name)
+                .await
+                .map_err(|e| crate::grid::error_text(&e))?;
+            return ddl.map_err(|e| crate::grid::error_text(&e));
+        }
+        // Large schemas are read without sources (ADR-019 levels): read this object's now.
+        ProfileConnections::read_object_source(&weak, cx, &o.database, &o.schema, &o.id)
             .await
-            .map_err(|e| crate::grid::error_text(&e))?;
-        ddl.map_err(|e| crate::grid::error_text(&e))
+            .map_err(|e| crate::grid::error_text(&e))?
+            .ok_or_else(|| t!("source-none", name = o.name.clone(), kind = o.kind.label()))
     })
 }
 
@@ -123,12 +125,7 @@ impl Render for SourceTab {
                 return ui::loading(t!("loading-source"), cx).into_any_element();
             }
             Phase::Failed(e) => {
-                return div()
-                    .p_4()
-                    .child(
-                        Label::new(format!("Could not load the source: {e}"))
-                            .text_color(cx.theme().danger),
-                    )
+                return ui::error_state(t!("source-load-failed"), e.to_string(), Vec::new(), cx)
                     .into_any_element();
             }
             Phase::Ready(t) => t.clone(),

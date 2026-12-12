@@ -5,7 +5,6 @@ use std::time::Duration;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::label::Label;
 use gpui_kit::component::list::ListState;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
@@ -115,6 +114,11 @@ pub struct DataTab {
     applying: bool,
     apply_task: Option<Task<()>>,
     last_apply: Option<saveslot_core::ApplyOutcome>,
+    /// The "Changes applied" confirmation on display: its number, so each apply replays the
+    /// animation, and the timer that takes it away.
+    saved: Option<usize>,
+    saved_count: usize,
+    saved_clear: Option<Task<()>>,
     last_edit_error: Option<String>,
     _subs: Vec<Subscription>,
 }
@@ -195,6 +199,9 @@ impl DataTab {
             applying: false,
             apply_task: None,
             last_apply: None,
+            saved: None,
+            saved_count: 0,
+            saved_clear: None,
             last_edit_error: None,
             _subs: vec![sub, order_sub],
         };
@@ -1339,13 +1346,12 @@ impl Render for DataTab {
                 return root.child(ui::loading(t!("loading-table"), cx));
             }
             Phase::Failed(msg) => {
-                return root.child(
-                    v_flex()
-                        .gap_1()
-                        .p_4()
-                        .child(Label::new("Could not open the table").text_color(danger))
-                        .child(Label::new(msg.clone())),
-                );
+                return root.child(ui::error_state(
+                    t!("data-open-failed"),
+                    msg.clone(),
+                    Vec::new(),
+                    cx,
+                ));
             }
             Phase::Ready(t) => t.clone(),
         };
@@ -1658,6 +1664,19 @@ impl Render for DataTab {
                             .on_click(cx.listener(|this, _, w, cx| this.toggle_auto_submit(w, cx))),
                     )
                     .child(ui::spacer());
+                if self.applying {
+                    edit_row = edit_row
+                        .child(crate::anim::art("saving-art", crate::anim::Art::Saving, 1))
+                        .child(ui::caption(t!("data-applying"), cx));
+                } else if let Some(n) = self.saved {
+                    edit_row = edit_row
+                        .child(crate::anim::art(
+                            ("saved-art", n),
+                            crate::anim::Art::Saved,
+                            1,
+                        ))
+                        .child(ui::caption(t!("data-applied"), cx));
+                }
                 if pending > 0 {
                     edit_row = edit_row
                         .child(ui::badge(t!("data-pending", count = pending), warning))
@@ -1678,7 +1697,6 @@ impl Render for DataTab {
                                 .icon(IconName::Check)
                                 .label(t!("data-review-apply"))
                                 .tooltip_with_action(t!("data-review-apply"), &ApplyChanges, None)
-                                .loading(self.applying)
                                 .disabled(self.applying)
                                 .on_click(cx.listener(|this, _, w, cx| this.review(w, cx))),
                         );
@@ -1756,7 +1774,6 @@ impl Render for DataTab {
                     .into_iter()
                     .collect();
                 ui::empty_state(
-                    IconName::Inbox,
                     t!("data-empty-title"),
                     if editable {
                         t!("data-empty-body-editable")
@@ -1768,7 +1785,6 @@ impl Render for DataTab {
                 )
             } else {
                 ui::empty_state(
-                    IconName::SearchX,
                     t!("data-no-match-title"),
                     t!("data-no-match-body", filter = filter),
                     vec![

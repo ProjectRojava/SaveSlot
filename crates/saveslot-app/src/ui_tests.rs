@@ -1463,3 +1463,91 @@ fn the_folder_field_offers_existing_folders(cx: &mut TestAppContext) {
     .unwrap();
     assert_eq!(form.read_with(cx, |f, cx| f.folder_for_test(cx)), "Prod/EU");
 }
+
+#[gpui_kit::test]
+fn the_round_trip_to_the_server_is_measured_after_connecting(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    wait_for(cx, "latency measured", |cx| {
+        c.conns.read_with(cx, |p, _| p.latency.is_some())
+    });
+}
+
+#[gpui_kit::test]
+fn a_local_file_has_no_round_trip_to_measure(cx: &mut TestAppContext) {
+    use saveslot_core::{SqliteOpenMode, SqliteSettings};
+    let dir = tempfile::tempdir().unwrap();
+    let profile = ConnectionProfile::sqlite(
+        "status bar",
+        SqliteSettings {
+            path: dir.path().join("status.sqlite"),
+            open_mode: SqliteOpenMode::Create,
+            journal_mode: Default::default(),
+            foreign_keys: true,
+        },
+    );
+    let c = connect_profile(cx, profile, None, |_| {});
+    c.conns.update(cx, |p, cx| p.check_latency(cx));
+    cx.run_until_parked();
+    assert_eq!(c.conns.read_with(cx, |p, _| p.latency), None);
+}
+
+#[gpui_kit::test]
+fn the_status_bar_samples_saveslots_own_memory_once_connected(cx: &mut TestAppContext) {
+    use saveslot_core::{SqliteOpenMode, SqliteSettings};
+    let dir = tempfile::tempdir().unwrap();
+    let profile = ConnectionProfile::sqlite(
+        "resources",
+        SqliteSettings {
+            path: dir.path().join("resources.sqlite"),
+            open_mode: SqliteOpenMode::Create,
+            journal_mode: Default::default(),
+            foreign_keys: true,
+        },
+    );
+    let _c = connect_profile(cx, profile, None, |_| {});
+    wait_for(cx, "a resource sample", |cx| {
+        cx.update(|cx| {
+            crate::resources::ResourceMonitor::global(cx)
+                .read(cx)
+                .usage_for_test()
+                .is_some_and(|u| u.memory > 0)
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn the_splash_plays_then_gives_way_to_the_connections(cx: &mut TestAppContext) {
+    setup(cx);
+    let (window, view) = open(cx);
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| v.show_splash(w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.on_splash_for_test()));
+    // Still there just before its intro has played.
+    cx.executor()
+        .advance_clock(crate::anim::Art::Splash.intro_duration() - Duration::from_millis(100));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.on_splash_for_test()));
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |v, _| v.on_splash_for_test()));
+}
+
+#[gpui_kit::test]
+fn any_key_skips_the_splash(cx: &mut TestAppContext) {
+    setup(cx);
+    let (window, view) = open(cx);
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| v.show_splash(w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.on_splash_for_test()));
+    cx.simulate_keystrokes(window, "space");
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |v, _| v.on_splash_for_test()));
+}

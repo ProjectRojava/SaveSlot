@@ -5434,6 +5434,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-io-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33fafba39597d6dc1fb709123dfa8289d39406734be322956a69f0931c73bb15"
+dependencies = [
+ "libc",
+ "objc2-core-foundation",
+]
+
+[[package]]
 name = "objc2-io-surface"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7024,7 +7034,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-app"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "chrono",
  "fluent-bundle",
@@ -7039,6 +7049,7 @@ dependencies = [
  "saveslot-store",
  "saveslot-transfer",
  "serde_json",
+ "sysinfo 0.40.5",
  "tempfile",
  "tracing",
  "tracing-appender",
@@ -7050,7 +7061,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-conformance"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "saveslot-core",
  "saveslot-model",
@@ -7060,7 +7071,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -7081,7 +7092,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-lang"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "criterion",
  "proptest",
@@ -7095,7 +7106,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-model"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "postcard",
  "proptest",
@@ -7106,7 +7117,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-net"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
  "thiserror 2.0.21",
@@ -7115,7 +7126,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-pg"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "futures-util",
  "rustls",
@@ -7135,7 +7146,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-sql"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "proptest",
  "rowan",
@@ -7143,7 +7154,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-sqlite"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "rusqlite",
  "saveslot-core",
@@ -7153,7 +7164,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-store"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "directories",
  "keyring",
@@ -7172,7 +7183,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-transfer"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -7875,6 +7886,20 @@ dependencies = [
  "ntapi",
  "rayon",
  "windows 0.57.0",
+]
+
+[[package]]
+name = "sysinfo"
+version = "0.40.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ebe31c61260d7bc4bfc204a2d096c428a4c9ef59ca48bfa693d17fec4f129ad"
+dependencies = [
+ "libc",
+ "memchr",
+ "ntapi",
+ "objc2-core-foundation",
+ "objc2-io-kit",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -10232,7 +10257,7 @@ dependencies = [
  "rand 0.8.8",
  "screencapturekit",
  "screencapturekit-sys",
- "sysinfo",
+ "sysinfo 0.31.4",
  "tao-core-video-sys",
  "windows 0.61.3",
  "windows-capture",
