@@ -22,6 +22,7 @@ fn select(
 ) -> Vec<String> {
     let meta = block_on(s.table_columns(t.schema(), &table.name)).expect("columns");
     let req = PageRequest {
+        computed: Vec::new(),
         table: table.clone(),
         columns: vec![column.into()],
         order: vec![],
@@ -80,7 +81,7 @@ fn foreign_keys_lead_to_the_referenced_and_referencing_rows() {
 
         // Child → parent: the referenced row.
         let child = describe(&t, &s, CHILD);
-        let links = fk_links(&child);
+        let links = fk_links(&child, &[]);
         let out = links
             .iter()
             .find(|l| l.direction == Direction::Outgoing)
@@ -105,7 +106,7 @@ fn foreign_keys_lead_to_the_referenced_and_referencing_rows() {
 
         // Parent → children: the referencing rows.
         let parent = describe(&t, &s, PARENT);
-        let links = fk_links(&parent);
+        let links = fk_links(&parent, &[]);
         let inc = links
             .iter()
             .find(|l| l.direction == Direction::Incoming && l.other.name == CHILD)

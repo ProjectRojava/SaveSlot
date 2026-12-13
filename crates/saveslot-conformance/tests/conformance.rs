@@ -124,6 +124,7 @@ fn pages_honour_sort_filter_limit_and_offset() {
         let meta = block_on(s.table_columns(t.schema(), TABLE)).unwrap();
         // Sorting on a column without NULLs: engines order NULLs differently.
         let req = PageRequest {
+            computed: Vec::new(),
             table: relation(&t, TABLE),
             columns: vec!["id".into(), "name".into(), "qty".into()],
             order: vec![("name".into(), Dir::Desc)],

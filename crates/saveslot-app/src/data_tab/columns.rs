@@ -108,7 +108,7 @@ impl DataTab {
     pub fn hide_column(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shown = self
             .table()
-            .map_or(0, |t| t.read(cx).delegate().export_columns().len());
+            .map_or(0, |t| t.read(cx).delegate().shown_len());
         if let Some((_, name)) = self.focused_column(cx)
             && shown > 1
         {
@@ -188,12 +188,30 @@ impl DataTab {
         let t = self.table().ok_or(t!("copy-loading"))?.read(cx);
         let d = t.delegate();
         let range = self.selection(cx).ok_or(t!("copy-select-first"))?;
-        let rows = d
+        let mut rows = d
             .values(range)
             .map_err(|r| t!("copy-row-not-loaded", row = r + 1))?;
+        // SQL about the table must not name a column the table does not have.
+        let writes_sql = matches!(
+            format,
+            CopyAs::SqlInsert | CopyAs::SqlUpdate | CopyAs::SqlUpsert | CopyAs::SqlWhere
+        );
+        let kept: Vec<bool> = range
+            .col_range()
+            .map(|c| !(writes_sql && d.is_virtual_col(c)))
+            .collect();
+        if !kept.contains(&true) {
+            return Err(t!("copy-only-virtual"));
+        }
+        for row in &mut rows {
+            let mut at = kept.iter();
+            row.retain(|_| at.next() == Some(&true));
+        }
         let columns: Vec<ExtractColumn> = range
             .col_range()
-            .map(|c| ExtractColumn {
+            .zip(&kept)
+            .filter(|(_, keep)| **keep)
+            .map(|(c, _)| ExtractColumn {
                 name: d.column_name(c).unwrap_or_default().to_owned(),
                 class: d.column_class(c),
             })
@@ -242,8 +260,23 @@ impl DataTab {
                 .map_err(|r| t!("copy-row-not-loaded", row = r + 1))?,
             Err(r) => return Err(t!("copy-row-not-loaded", row = r + 1)),
         };
+        // A template may write SQL about the table, so virtual columns are left out.
+        let kept: Vec<bool> = range.col_range().map(|c| !d.is_virtual_col(c)).collect();
+        if !kept.contains(&true) {
+            return Err(t!("copy-only-virtual"));
+        }
+        let values: Vec<Vec<_>> = values
+            .into_iter()
+            .map(|r| {
+                r.into_iter()
+                    .zip(&kept)
+                    .filter_map(|(v, keep)| keep.then_some(v))
+                    .collect()
+            })
+            .collect();
         let columns = range
             .col_range()
+            .filter(|c| !d.is_virtual_col(*c))
             .filter_map(|c| d.column_meta(c))
             .map(|m| saveslot_core::ColumnMeta {
                 name: m.name.clone(),

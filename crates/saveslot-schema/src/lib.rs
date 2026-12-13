@@ -9,8 +9,10 @@
 mod ddl;
 mod diff;
 mod draft;
+mod migration;
 mod normalize;
 mod object_draft;
+mod read_sql;
 pub mod routine;
 mod script_gen;
 
@@ -23,10 +25,12 @@ pub use diff::{
     renames,
 };
 pub use draft::{DraftColumn, DraftError, NewPartition, TableDraft, new_constraint, new_index};
+pub use migration::{Migration, describe as describe_change, migration_text};
 pub use normalize::normalize_expression;
 pub use object_draft::{
     DraftContext, DraftKind, FieldValue, FormField, ObjectDraft, Role, RoleDraft, columns_probe,
 };
+pub use read_sql::{DdlFile, ReadModel, Report, ReportKind, read_ddl};
 pub use script_gen::{
     DataStyle, DataTable, GenerateOptions, GeneratedScript, Selection, generate as generate_script,
 };

@@ -173,6 +173,7 @@ pub fn pg_sql(id: QueryId) -> &'static str {
 pub fn crdb_sql(id: QueryId) -> Option<&'static str> {
     Some(match id {
         QueryId::ListDatabases => include_str!("queries/crdb/list_databases.sql"),
+        QueryId::ViewDefinition => include_str!("queries/crdb/view_definition.sql"),
         QueryId::ListRelations => include_str!("queries/crdb/list_relations.sql"),
         QueryId::EstimateRows => include_str!("queries/crdb/estimate_rows.sql"),
         QueryId::TableColumns => include_str!("queries/crdb/table_columns.sql"),
@@ -188,7 +189,6 @@ pub fn crdb_sql(id: QueryId) -> Option<&'static str> {
         QueryId::ModelFingerprint => include_str!("queries/crdb/model_fingerprint.sql"),
         QueryId::ModelShared => include_str!("queries/crdb/model_shared.sql"),
         QueryId::DescribeConstraints
-        | QueryId::ViewDefinition
         | QueryId::ListSchemas
         | QueryId::NamespaceOid
         | QueryId::ModelObjects

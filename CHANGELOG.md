@@ -6,6 +6,9 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Added
 
+- **Virtual foreign keys and columns**: declare relationships and computed columns the database does not have. Virtual keys work for foreign-key navigation and join completion; virtual columns appear, read-only, in the table's data tab.
+- **Compare schemas**: compare a schema with another one, a saved snapshot or a folder of `.sql` files, see each object side by side, and build a migration script from the changes you tick. The script is never run for you.
+- **Save model snapshot** keeps a schema's definition to compare with later.
 - **Generate SQL**: write the SQL for a schema or a selection of its objects, in an order that runs, with options to drop first, add `IF NOT EXISTS`, include owners, grants and comments, and save the tables' rows to the file as `INSERT` or `COPY`.
 - Dialogs to create and change views, materialized views, indexes (with `CONCURRENTLY` on PostgreSQL), sequences, schemas, extensions, enum, composite and domain types and roles, each showing the SQL that will run. See [schema tools](docs/user/schema-tools.md).
 - **New table…** and **Modify table…** have **Partitioning** (PostgreSQL) and **Options** tabs: storage parameters, tablespace, unlogged and row-level security.
@@ -22,6 +25,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - The connections screen is easier to read: the panel on the right grows on wide windows, groups the selected connection's details under Server, Access and Activity, wraps long names instead of cutting them, and has a larger Connect button. Production and read-only connections say what that means before you connect. Each row shows which server it reached last time, folders stand out, and a line under the list says how to connect.
 
 ### Fixed
+- CockroachDB: a view's definition could be that of a same-named view in another schema, in the DDL view, comparisons and generated scripts.
 - The explorer no longer fails to load a database when a schema is dropped while it is being read.
 - CockroachDB: reading a schema no longer fails with "materialized view … is being added" while a materialized view is being built anywhere in the database.
 - After **Drop…**, tabs showing the dropped object (and anything dropped with it) close instead of going on showing its old rows.
@@ -29,6 +33,10 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Restoring a backup into PostgreSQL 15 or 16 works when your client tools are version 17 or newer. It used to stop at once with "unrecognized configuration parameter transaction_timeout". SaveSlot now runs the restore through `psql`, leaving out that one setting. Parallel jobs are not available for these restores.
 
 ### Internal
+- Phase 14p: `saveslot-core::virtual_schema`, `virtual.toml` storage and ADR-069.
+- Phase 14o: the compare tab, `saveslot-schema::Migration`, snapshot storage (local database migration 7) and ADR-068.
+- Phase 14n: `saveslot-schema::read_ddl` builds a model from `.sql` files and reports what it cannot read; property tests round-trip the generator's own scripts (ADR-067).
+- Phase 14m: `saveslot-core::text_diff` and a text mode for `DiffView`, side by side or unified (ADR-066; `similar` pinned as a direct dependency).
 - Phase 14l: `saveslot-schema::generate_script`, a `saveslot-transfer::sql_script` writer for statements with streamed rows, and `SqlOptions::overriding` for `GENERATED ALWAYS` identity columns (ADR-065).
 - Phase 14k: `saveslot-schema::ObjectDraft` and `RoleDraft`, `SessionHandle::roles` and `available_extensions`, and new capability flags; `Capabilities` is now 64 bits (ADR-064).
 - Phase 14j: `saveslot-core::routine` (error positions), `saveslot-schema::routine` (compile and call statements), a `routine_versions` table in `saveslot.db`, the `ROUTINES`, `TRIGGERS` and `RULES` capabilities and ADR-063.

@@ -326,6 +326,9 @@ impl PagedTableDelegate {
     }
 
     fn writable_col(&self, col: usize) -> Result<&ColumnDef, String> {
+        if let Some(name) = self.column_name(col).filter(|n| self.is_virtual(n)) {
+            return Err(format!("\"{name}\" is a virtual column."));
+        }
         let def = self.col_def(col).ok_or("unknown column")?;
         match def.generated {
             Generated::Stored(_) | Generated::Virtual(_) => {
@@ -436,7 +439,9 @@ impl PagedTableDelegate {
                 // The optimistic check compares every visible column of the loaded row.
                 let mut originals = BTreeMap::new();
                 for c in 0..self.headers().len() {
-                    if let (Some(n), Some(v)) = (self.column_name(c), self.original(prow, c)) {
+                    if let (Some(n), Some(v)) = (self.column_name(c), self.original(prow, c))
+                        && !self.is_virtual(n)
+                    {
                         originals.insert(n.to_owned(), v);
                     }
                 }
@@ -595,6 +600,7 @@ impl PagedTableDelegate {
             .clone()
             .ok_or("The table is not described yet.")?;
         let values: Vec<(String, Option<String>)> = (0..self.shown_len())
+            .filter(|col| !self.is_virtual_col(*col))
             .map(|col| {
                 let name = self.column_name(col).unwrap_or_default().to_owned();
                 self.effective_value(row, col)

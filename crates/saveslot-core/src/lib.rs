@@ -47,12 +47,14 @@ pub mod sql;
 pub mod table_copy;
 pub mod tasks;
 pub mod test_data;
+pub mod text_diff;
 pub mod tx_mode;
 pub mod type_map;
 pub mod url_parts;
 pub mod value;
 pub mod value_edit;
 pub mod views;
+pub mod virtual_schema;
 pub mod visibility;
 
 pub use column_format::{BinaryDisplay, BoolDisplay, ColumnFormat, ZoneDisplay};
@@ -89,4 +91,5 @@ pub use tx_mode::{
     Isolation, Savepoints, StatementClass, TxMode, begin_before, classify_statement,
 };
 pub use url_parts::{UrlPart, UrlSegment, url_segments};
+pub use virtual_schema::{VirtualColumn, VirtualForeignKey, VirtualSchema, validate_expression};
 pub use visibility::{PatternList, Visibility, glob_match};

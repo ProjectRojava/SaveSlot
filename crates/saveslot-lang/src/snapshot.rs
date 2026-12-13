@@ -1,9 +1,13 @@
 //! The model as the analysis sees it: one database, its lookup index and the engine's rules.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use saveslot_core::{Dialect as CoreDialect, EngineKind, dialect_for};
-use saveslot_model::{Body, DatabaseModel, ModelIndex, Object, ObjectKind};
+use saveslot_core::{Dialect as CoreDialect, EngineKind, VirtualForeignKey, dialect_for};
+use saveslot_model::{
+    Body, Constraint, ConstraintKind, DatabaseModel, ForeignRef, ModelIndex, Object, ObjectId,
+    ObjectKind,
+};
 
 use crate::names::{Folding, Name};
 use crate::ty::Ty;
@@ -34,6 +38,9 @@ pub struct ModelSnapshot {
     dialect: &'static dyn CoreDialect,
     db: Arc<DatabaseModel>,
     index: ModelIndex,
+    /// The virtual foreign keys, as constraints of the table that has them. Kept beside the
+    /// model, which is shared with features that must not see them.
+    virtual_keys: HashMap<ObjectId, Vec<Constraint>>,
 }
 
 impl std::fmt::Debug for ModelSnapshot {
@@ -55,7 +62,45 @@ impl ModelSnapshot {
             dialect,
             db,
             index,
+            virtual_keys: HashMap::new(),
         }
+    }
+
+    /// Completion offers joins along these too. Keys of a table the model has not are dropped.
+    #[must_use]
+    pub fn with_virtual_keys(mut self, keys: &[VirtualForeignKey]) -> Self {
+        for key in keys.iter().filter(|k| k.database == self.db.name) {
+            let found = self
+                .index
+                .find(&self.db, self.dialect, &key.schema, &key.table);
+            let Some(table) = found.first() else {
+                continue;
+            };
+            let id = table.meta.id.clone();
+            self.virtual_keys.entry(id).or_default().push(Constraint {
+                name: key.name(),
+                kind: ConstraintKind::ForeignKey,
+                columns: key.columns.clone(),
+                definition: String::new(),
+                foreign: Some(ForeignRef {
+                    schema: key.ref_schema.clone(),
+                    table: key.ref_table.clone(),
+                    columns: key.ref_columns.clone(),
+                    on_update: String::new(),
+                    on_delete: String::new(),
+                    match_full: false,
+                }),
+                deferrable: false,
+                initially_deferred: false,
+                validated: true,
+                check_expr: None,
+            });
+        }
+        self
+    }
+
+    pub(crate) fn virtual_keys(&self, id: &ObjectId) -> &[Constraint] {
+        self.virtual_keys.get(id).map_or(&[], Vec::as_slice)
     }
 
     /// A snapshot with nothing in it: every name resolves to "unknown", never to "not found".

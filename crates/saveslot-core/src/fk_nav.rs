@@ -7,6 +7,7 @@
 use crate::describe::{ForeignKeyDef, TableDescription};
 use crate::filter::{ValueFilter, ValueOp};
 use crate::schema::{RelationKind, RelationRef};
+use crate::virtual_schema::VirtualForeignKey;
 
 /// Which way a link points from the table it was looked up for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,12 +29,14 @@ pub struct FkLink {
     pub other: RelationRef,
     /// The other table's columns that are filtered on.
     pub other_columns: Vec<String>,
+    /// Declared in SaveSlot, not in the database.
+    pub is_virtual: bool,
 }
 
 impl FkLink {
     /// A menu label: `customers (customer_id)` going out, `orders.customer_id` coming in.
     pub fn label(&self) -> String {
-        match self.direction {
+        let label = match self.direction {
             Direction::Outgoing => {
                 format!("{} ({})", self.other.name, self.columns.join(", "))
             }
@@ -45,6 +48,11 @@ impl FkLink {
                     many => format!("({})", many.join(", ")),
                 }
             ),
+        };
+        if self.is_virtual {
+            format!("{label} (virtual)")
+        } else {
+            label
         }
     }
 }
@@ -61,8 +69,9 @@ pub enum NavError {
     MissingValue(String),
 }
 
-/// Every foreign key of `desc` in both directions, outgoing first, each in the server's order.
-pub fn fk_links(desc: &TableDescription) -> Vec<FkLink> {
+/// Every foreign key of `desc` in both directions, outgoing first, each in the server's order,
+/// then the virtual keys.
+pub fn fk_links(desc: &TableDescription, declared: &[VirtualForeignKey]) -> Vec<FkLink> {
     let database = &desc.object.database;
     let relation = |schema: &str, name: &str| RelationRef {
         database: database.clone(),
@@ -76,6 +85,7 @@ pub fn fk_links(desc: &TableDescription) -> Vec<FkLink> {
         columns: f.columns.clone(),
         other: relation(&f.ref_schema, &f.ref_table),
         other_columns: f.ref_columns.clone(),
+        is_virtual: false,
     });
     let incoming = desc.referenced_by.iter().map(|f| FkLink {
         name: f.name.clone(),
@@ -83,8 +93,36 @@ pub fn fk_links(desc: &TableDescription) -> Vec<FkLink> {
         columns: f.ref_columns.clone(),
         other: relation(&f.schema, &f.table),
         other_columns: f.columns.clone(),
+        is_virtual: false,
     });
-    outgoing.chain(incoming).collect()
+    let mine =
+        |schema: &str, table: &str| schema == desc.object.schema && table == desc.object.name;
+    let in_database = || declared.iter().filter(|k| k.database == *database);
+    let virtual_out = in_database()
+        .filter(|k| mine(&k.schema, &k.table))
+        .map(|k| FkLink {
+            name: k.name(),
+            direction: Direction::Outgoing,
+            columns: k.columns.clone(),
+            other: relation(&k.ref_schema, &k.ref_table),
+            other_columns: k.ref_columns.clone(),
+            is_virtual: true,
+        });
+    let virtual_in = in_database()
+        .filter(|k| mine(&k.ref_schema, &k.ref_table))
+        .map(|k| FkLink {
+            name: k.name(),
+            direction: Direction::Incoming,
+            columns: k.ref_columns.clone(),
+            other: relation(&k.schema, &k.table),
+            other_columns: k.columns.clone(),
+            is_virtual: true,
+        });
+    outgoing
+        .chain(incoming)
+        .chain(virtual_out)
+        .chain(virtual_in)
+        .collect()
 }
 
 /// The links whose columns include `column`, for "go to referenced row" on that cell.
@@ -215,7 +253,7 @@ mod tests {
 
     #[test]
     fn links_come_in_both_directions_with_this_tables_columns_first() {
-        let links = fk_links(&orders());
+        let links = fk_links(&orders(), &[]);
         assert_eq!(links.len(), 3);
         assert_eq!(links[0].label(), "customers (customer_id)");
         assert_eq!(links[2].direction, Direction::Incoming);
@@ -229,7 +267,7 @@ mod tests {
     #[test]
     fn a_row_becomes_typed_equality_filters_on_the_other_table() {
         let d = orders();
-        let links = fk_links(&d);
+        let links = fk_links(&d, &[]);
         let r = row(&[
             ("id", Some("7")),
             ("customer_id", Some("42")),
@@ -260,7 +298,7 @@ mod tests {
     #[test]
     fn a_null_or_unknown_key_value_navigates_nowhere() {
         let d = orders();
-        let links = fk_links(&d);
+        let links = fk_links(&d, &[]);
         let half_null = row(&[("region", Some("eu")), ("code", None)]);
         assert_eq!(
             row_filters(&d, &links[1], &half_null),

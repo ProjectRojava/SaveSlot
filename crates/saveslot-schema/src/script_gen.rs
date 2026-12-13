@@ -320,6 +320,8 @@ pub fn generate(
         let mut empty = wanted.clone();
         empty.objects.clear();
         empty.dependencies.clear();
+        // Privileges granted on it are not on a new one.
+        empty.grants.clear();
         empty
     });
     let ddl = DdlOptions {

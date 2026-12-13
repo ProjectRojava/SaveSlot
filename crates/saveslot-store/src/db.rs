@@ -110,6 +110,19 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX routine_versions_object ON routine_versions (object_key, id);
     ",
+    // 7: saved model snapshots (Phase 14o).
+    "
+    CREATE TABLE model_snapshots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        profile TEXT NOT NULL,
+        database TEXT NOT NULL,
+        schema TEXT NOT NULL,
+        engine TEXT NOT NULL,
+        taken INTEGER NOT NULL,
+        model_version INTEGER NOT NULL,
+        model BLOB NOT NULL
+    );
+    ",
 ];
 
 pub struct LocalDb {

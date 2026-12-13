@@ -59,9 +59,10 @@ pub(super) struct CameFrom {
 
 impl DataTab {
     fn links(&self, cx: &gpui_kit::App) -> Vec<FkLink> {
+        let declared = self.conns.read(cx).virtual_schema.clone();
         self.table()
             .and_then(|t| t.read(cx).delegate().description().cloned())
-            .map(|d| fk_links(&d))
+            .map(|d| fk_links(&d, &declared.foreign_keys))
             .unwrap_or_default()
     }
 

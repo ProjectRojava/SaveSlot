@@ -105,3 +105,42 @@ fn comparing_two_results_counts_and_steps_through_the_differences(cx: &mut TestA
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn a_text_comparison_steps_through_hunks_in_both_layouts(cx: &mut TestAppContext) {
+    crate::ui_tests::setup(cx);
+    let left = "CREATE TABLE t (\n  id int,\n  a text,\n  b text,\n  z text\n);";
+    let right = "CREATE TABLE t (\n  id bigint,\n  a text,\n  b text,\n  c date,\n  z text\n);";
+    let window = cx.add_window(|_, cx| {
+        crate::diff_view::DiffView::text(
+            "old".into(),
+            "new".into(),
+            saveslot_core::text_diff::diff_text(left, right),
+            cx,
+        )
+    });
+    let view = window.root(cx).unwrap();
+    let step = |cx: &mut TestAppContext, forward: bool| {
+        view.update(cx, |v, cx| {
+            v.step(forward);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| v.current_for_test())
+    };
+    cx.run_until_parked();
+    // Side by side: the changed line 2 and the added line 5.
+    assert_eq!(view.read_with(cx, |v, _| v.current_for_test()), Some(1));
+    assert_eq!(step(cx, true), Some(4));
+    assert_eq!(step(cx, true), Some(4), "stays on the last difference");
+    // Unified shows both forms of the changed line, so the addition sits one further down.
+    view.update(cx, |v, cx| {
+        v.set_one_column(true);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.current_for_test()), Some(5));
+    assert_eq!(step(cx, false), Some(1));
+    view.update(cx, |v, _| v.set_one_column(false));
+    assert_eq!(view.read_with(cx, |v, _| v.current_for_test()), Some(1));
+}

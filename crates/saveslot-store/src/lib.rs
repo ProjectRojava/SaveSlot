@@ -16,6 +16,8 @@ mod params;
 mod routines;
 mod secrets;
 mod settings;
+mod snapshots;
+mod virtual_keys;
 
 pub use auth_source::{
     AuthError, COMMAND_TIMEOUT, pgpass_path, resolve_external, resolve_with, run_command,
@@ -38,6 +40,7 @@ pub use settings::{
     Advanced, Connections, DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, DEFAULT_PASTEL_HUE, Data,
     General, History, LoadedSettings, Map, SETTINGS_VERSION, ThemeChoice, UserSettings,
 };
+pub use snapshots::{ModelSnapshots, SnapshotInfo};
 use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;

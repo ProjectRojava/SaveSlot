@@ -7086,6 +7086,7 @@ dependencies = [
  "saveslot-sql",
  "serde",
  "serde_json",
+ "similar",
  "thiserror 2.0.21",
  "url",
  "uuid",

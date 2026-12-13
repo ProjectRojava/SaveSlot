@@ -346,6 +346,7 @@ impl DataTab {
         if let Some(filters) = self.pending_value_filters.take() {
             delegate.value_filters = filters;
         }
+        delegate.set_virtual_columns(self.virtual_columns(cx));
         let state = cx.new(|cx| TableState::new(delegate, window, cx).cell_selectable(true));
         self._subs
             .push(cx.subscribe_in(&state, window, Self::on_table_event));
@@ -356,6 +357,8 @@ impl DataTab {
                 this.update_aggregates(cx);
                 // A new row is submitted once the selection leaves it.
                 this.submit_next(window, cx);
+                // Columns held back by pending changes come once those are gone.
+                this.follow_virtual_columns(cx);
                 let order = table.read(cx).delegate().order.clone();
                 if order != this.shown_order {
                     let text = saveslot_core::format_order(&order);
@@ -366,6 +369,10 @@ impl DataTab {
                 }
             }));
         self._subs.push(cx.observe(&state, |_, _, cx| cx.notify()));
+        // Virtual columns are declared elsewhere, and can change while the table is open.
+        let conns = self.conns.clone();
+        self._subs
+            .push(cx.observe(&conns, |this, _, cx| this.follow_virtual_columns(cx)));
         state.update(cx, |t, cx| t.delegate_mut().ensure_pages(cx));
         self.phase = Phase::Ready(state);
         cx.notify();
@@ -572,7 +579,7 @@ impl DataTab {
         let text = self.order_input.read(cx).value().to_string();
         let parsed = {
             let d = table.read(cx).delegate();
-            saveslot_core::parse_order(&text, d.meta.iter().map(|c| c.name.as_str()))
+            saveslot_core::parse_order(&text, d.stored_column_names())
         };
         let order = match parsed {
             Ok(order) => order,
@@ -652,6 +659,37 @@ impl DataTab {
         self.update_value_filters(window, cx, |v| v.clear());
     }
 
+    /// The virtual columns declared for this table, as `(name, expression)`.
+    fn virtual_columns(&self, cx: &gpui_kit::App) -> Vec<(String, String)> {
+        let o = &self.object;
+        self.conns
+            .read(cx)
+            .virtual_schema
+            .columns_of(&o.database, &o.schema, &o.name)
+            .into_iter()
+            .map(|c| (c.name.clone(), c.expression.clone()))
+            .collect()
+    }
+
+    /// Reload with the columns as now declared. Pending changes come first: until they are
+    /// applied or discarded the grid stays as it is.
+    fn follow_virtual_columns(&mut self, cx: &mut Context<Self>) {
+        let Some(table) = self.table().cloned() else {
+            return;
+        };
+        let declared = self.virtual_columns(cx);
+        table.update(cx, |t, cx| {
+            let d = t.delegate_mut();
+            if d.pending_count() > 0 || d.editing_cell().is_some() {
+                return;
+            }
+            if d.set_virtual_columns(declared) {
+                d.refresh(cx);
+                t.refresh(cx);
+            }
+        });
+    }
+
     /// Open the quick filter bar for the selected cell's column. Its conditions join the value
     /// filters, so they run on the server as bound parameters (ADR-037).
     fn open_quick_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -662,6 +700,7 @@ impl DataTab {
             let d = table.read(cx).delegate();
             d.focus
                 .or(d.anchor)
+                .filter(|(_, c)| !d.is_virtual_col(*c))
                 .and_then(|(_, c)| d.column_meta(c))
                 .map(|m| (m.name.clone(), m.type_name.clone()))
         };

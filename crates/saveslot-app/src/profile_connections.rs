@@ -5,11 +5,13 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui_kit::{AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
+use saveslot_core::VirtualSchema;
 use saveslot_core::{
     Capabilities, ConnectionProfile, CoreError, Load, PoolEntry, SchemaCache, Secret, pick_eviction,
 };
 use saveslot_model::{ObjectId, ObjectKind};
 use saveslot_pg::{SessionHandle, SessionState};
+use std::sync::Arc;
 
 use crate::connect::describe_failure;
 use crate::state::AppState;
@@ -72,6 +74,10 @@ struct PooledSession {
 
 pub struct ProfileConnections {
     pub profile: ConnectionProfile,
+    /// Virtual foreign keys and columns (Phase 14p); only SaveSlot knows them.
+    pub virtual_schema: Arc<VirtualSchema>,
+    /// Why `virtual.toml` could not be used.
+    pub virtual_notice: Option<String>,
     password: Option<Secret>,
     /// The session opened at connect time (the profile's default database).
     pub session: SessionHandle,
@@ -120,7 +126,11 @@ impl ProfileConnections {
                 last_used: 0,
             },
         );
+        let (virtual_schema, virtual_notice) =
+            cx.global::<AppState>().store.load_virtual(profile.id);
         let mut this = Self {
+            virtual_schema: Arc::new(virtual_schema),
+            virtual_notice,
             profile,
             password,
             session,
@@ -437,6 +447,20 @@ impl ProfileConnections {
                 self.max_sessions
             )),
         }
+    }
+
+    pub fn set_virtual_schema(
+        &mut self,
+        schema: VirtualSchema,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        cx.global::<AppState>()
+            .store
+            .save_virtual(self.profile.id, &schema)
+            .map_err(|e| format!("Cannot save virtual.toml: {e}"))?;
+        self.virtual_schema = Arc::new(schema);
+        cx.notify();
+        Ok(())
     }
 
     /// Open (or reuse) the metadata session for `db`.

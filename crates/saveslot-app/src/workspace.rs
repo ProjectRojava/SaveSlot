@@ -44,6 +44,7 @@ use crate::profile_connections::{Gone, ProfileConnections, ProfileEvent};
 use crate::query_tab::RunScope;
 use crate::query_tab::{QueryEvent, QueryTab};
 use crate::routine_tab::{RoutineTab, RoutineTabEvent, RoutineTarget};
+use crate::schema_compare_tab::{SchemaCompareEvent, SchemaCompareTab};
 use crate::settings_view::open_settings_for;
 use crate::sidebar::{ObjectRef, SchemaSidebar, SidebarEvent};
 use crate::source_tab::{SourceTab, SourceTabEvent, fetch_source};
@@ -52,6 +53,9 @@ use crate::tabs::{SubView, TableTab, TableTabEvent};
 use crate::task_manager::TaskManager;
 use crate::theme::{env_color, env_label, is_dark};
 use crate::ui;
+#[cfg(test)]
+use crate::virtual_dialog::VirtualDialog;
+use gpui_kit::component::notification::Notification;
 use saveslot_model::ObjectKind;
 
 mod status_bar;
@@ -72,6 +76,7 @@ pub enum TabView {
     Template(Entity<crate::template_tab::TemplateTab>),
     Routine(Entity<RoutineTab>),
     Generate(Entity<GenerateTab>),
+    Compare(Entity<SchemaCompareTab>),
 }
 
 /// A tab as the Services window sees it.
@@ -102,7 +107,8 @@ impl WorkspaceTab {
             | TabView::Jobs(_)
             | TabView::Template(_)
             | TabView::Routine(_)
-            | TabView::Generate(_) => None,
+            | TabView::Generate(_)
+            | TabView::Compare(_) => None,
         }
     }
 
@@ -115,7 +121,8 @@ impl WorkspaceTab {
             | TabView::Jobs(_)
             | TabView::Template(_)
             | TabView::Routine(_)
-            | TabView::Generate(_) => None,
+            | TabView::Generate(_)
+            | TabView::Compare(_) => None,
         }
     }
 
@@ -128,7 +135,8 @@ impl WorkspaceTab {
             | TabView::Jobs(_)
             | TabView::Template(_)
             | TabView::Routine(_)
-            | TabView::Generate(_) => None,
+            | TabView::Generate(_)
+            | TabView::Compare(_) => None,
         }
     }
 }
@@ -139,6 +147,9 @@ pub struct Workspace {
     pub tabs: Vec<WorkspaceTab>,
     pub active: Option<usize>,
     next_tab_id: u64,
+    /// The last virtual keys dialog opened.
+    #[cfg(test)]
+    virtual_dialog: Option<Entity<VirtualDialog>>,
     query_counter: usize,
     /// Database switcher: expands + scrolls to the database in the tree.
     db_select: Entity<SelectState<Vec<String>>>,
@@ -283,6 +294,13 @@ impl Workspace {
                         cx,
                     );
                     crate::import_dialog::open_import_dialog(req, window, cx);
+                }
+                SidebarEvent::CompareSchema { database, schema } => {
+                    this.open_compare(database.clone(), schema.clone(), window, cx)
+                }
+                SidebarEvent::VirtualKeys(o) => this.open_virtual_keys(o.clone(), window, cx),
+                SidebarEvent::SaveSnapshot { database, schema } => {
+                    this.save_snapshot(database.clone(), schema.clone(), window, cx)
                 }
                 SidebarEvent::GenerateSql {
                     database,
@@ -467,6 +485,8 @@ impl Workspace {
             tabs: Vec::new(),
             active: None,
             next_tab_id: 1,
+            #[cfg(test)]
+            virtual_dialog: None,
             data_search: None,
             query_counter: 0,
             db_select,
@@ -882,6 +902,92 @@ impl Workspace {
         cx.notify();
     }
 
+    fn open_compare(
+        &mut self,
+        database: String,
+        schema: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let conns = self.conns.clone();
+        let title = format!("Compare {schema}");
+        let view = cx.new(|cx| SchemaCompareTab::new(conns, database, schema, window, cx));
+        self._subs.push(cx.subscribe_in(
+            &view,
+            window,
+            |this, _, ev: &SchemaCompareEvent, window, cx| match ev {
+                SchemaCompareEvent::OpenQuery { database, sql } => {
+                    this.new_query_tab(database.clone(), Some(sql.clone()), window, cx)
+                }
+            },
+        ));
+        self.tabs.push(WorkspaceTab {
+            id,
+            title,
+            view: TabView::Compare(view),
+            dirty: false,
+            draft_slot: None,
+        });
+        self.set_active(self.tabs.len() - 1);
+        cx.notify();
+    }
+
+    fn open_virtual_keys(&mut self, o: ObjectRef, window: &mut Window, cx: &mut Context<Self>) {
+        let conns = self.conns.clone();
+        let _dialog = crate::virtual_dialog::open_virtual_dialog(
+            conns, o.database, o.schema, o.name, window, cx,
+        );
+        #[cfg(test)]
+        {
+            self.virtual_dialog = Some(_dialog);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn virtual_dialog_for_test(&self) -> Entity<VirtualDialog> {
+        self.virtual_dialog.clone().expect("an open dialog")
+    }
+
+    /// Read `schema` and keep its model in `saveslot.db`.
+    fn save_snapshot(
+        &mut self,
+        database: String,
+        schema: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let conns = self.conns.downgrade();
+        let profile = self.conns.read(cx).profile.name.clone();
+        let store = saveslot_store::ModelSnapshots::new(cx.global::<AppState>().db.clone());
+        cx.spawn_in(window, async move |_, cx| {
+            let read = ProfileConnections::read_table_schema(&conns, cx, &database, &schema).await;
+            let done = read
+                .map_err(|e| crate::grid::error_text(&e))
+                .and_then(|(session, read)| {
+                    store
+                        .save(
+                            &profile,
+                            &database,
+                            session.info().engine,
+                            &read,
+                            chrono::Utc::now().timestamp(),
+                        )
+                        .map_err(|e| e.to_string())
+                });
+            cx.update(|window, cx| {
+                let note = match done {
+                    Ok(_) => Notification::success(format!("Saved a snapshot of {schema}.")),
+                    Err(e) => Notification::error(format!("No snapshot was saved: {e}")),
+                };
+                window.push_notification(note, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Open a SQL generator tool window.
     fn open_generator(
         &mut self,
@@ -1192,7 +1298,8 @@ impl Workspace {
             | TabView::Jobs(_)
             | TabView::Template(_)
             | TabView::Routine(_)
-            | TabView::Generate(_) => None,
+            | TabView::Generate(_)
+            | TabView::Compare(_) => None,
         }
     }
 
@@ -1435,7 +1542,8 @@ impl Workspace {
                 TabView::Query(_)
                 | TabView::Jobs(_)
                 | TabView::Template(_)
-                | TabView::Generate(_) => false,
+                | TabView::Generate(_)
+                | TabView::Compare(_) => false,
             })
             .map(|t| t.id)
             .collect();
@@ -1776,6 +1884,7 @@ impl Workspace {
             TabView::Template(_) => IconName::FileCode,
             TabView::Routine(_) => IconName::FileCode,
             TabView::Generate(_) => IconName::FileCode,
+            TabView::Compare(_) => IconName::GitCompare,
         }
     }
 
@@ -2047,6 +2156,7 @@ impl Render for Workspace {
                 TabView::Template(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Routine(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Generate(v) => AnyView::from(v.clone()).into_any_element(),
+                TabView::Compare(v) => AnyView::from(v.clone()).into_any_element(),
             },
             None => self.render_no_tab(window, cx),
         };

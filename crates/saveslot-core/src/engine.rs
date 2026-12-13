@@ -30,6 +30,19 @@ impl EngineKind {
         }
     }
 
+    /// The engine a saved [`Self::display_name`] stands for.
+    pub fn from_display_name(name: &str) -> Option<Self> {
+        [
+            EngineKind::Postgres,
+            EngineKind::Cockroach,
+            EngineKind::Sqlite,
+            EngineKind::MySql,
+            EngineKind::MariaDb,
+        ]
+        .into_iter()
+        .find(|e| e.display_name() == name)
+    }
+
     /// Engines reached over the network (host, port, TLS, proxies, passwords).
     pub fn is_networked(self) -> bool {
         self.capabilities().contains(Capabilities::NETWORK)

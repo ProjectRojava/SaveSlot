@@ -196,6 +196,7 @@ fn pages_are_read_as_text_with_sort_filter_and_limit() {
     let (_d, path) = file_with(SHOP);
     let mut e = open(&path, SqliteOpenMode::ReadWrite).unwrap();
     let req = PageRequest {
+        computed: Vec::new(),
         table: RelationRef {
             database: "main".into(),
             schema: "main".into(),
@@ -215,6 +216,32 @@ fn pages_are_read_as_text_with_sort_filter_and_limit() {
     assert_eq!(rs.rows.len(), 1);
     assert_eq!(rs.rows[0][0].as_str(), Some("1"));
     assert_eq!(rs.rows[0][2].as_str(), Some("\\x00ff"));
+}
+
+#[test]
+fn a_page_computes_its_virtual_columns() {
+    let (_d, path) = file_with(SHOP);
+    let mut e = open(&path, SqliteOpenMode::ReadOnly).unwrap();
+    let req = PageRequest {
+        table: RelationRef {
+            database: "main".into(),
+            schema: "main".into(),
+            name: "orders".into(),
+            kind: RelationKind::Table,
+        },
+        columns: vec!["id".into(), "twice".into()],
+        computed: vec![("twice".into(), "id * 2".into())],
+        order: vec![],
+        default_order: vec!["id".into()],
+        filter: None,
+        value_filters: vec![],
+        limit: 1,
+        offset: 0,
+    };
+    let q = build_page_query(dialect_for(EngineKind::Sqlite), &req).unwrap();
+    let rs = e.query_params(&q.sql, &q.params).unwrap();
+    let id: i64 = rs.rows[0][0].as_str().unwrap().parse().unwrap();
+    assert_eq!(rs.rows[0][1].as_str(), Some((id * 2).to_string().as_str()));
 }
 
 #[test]

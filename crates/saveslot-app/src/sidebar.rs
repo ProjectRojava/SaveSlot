@@ -54,6 +54,17 @@ pub struct ObjectRef {
 }
 
 pub enum SidebarEvent {
+    CompareSchema {
+        database: String,
+        schema: String,
+    },
+    /// The virtual keys and columns of a table or view.
+    VirtualKeys(ObjectRef),
+    /// Keep the schema's model as it is now.
+    SaveSnapshot {
+        database: String,
+        schema: String,
+    },
     /// Open the SQL generator for a schema, with one object or all of them chosen.
     GenerateSql {
         database: String,
@@ -669,6 +680,14 @@ impl SchemaSidebar {
                 schema,
                 kind,
             }));
+        }
+    }
+
+    fn selected_schema(&self) -> Option<(String, String)> {
+        let row = self.selected_row()?;
+        match &row.kind {
+            NodeKind::Schema { .. } => Some((row.database.clone()?, row.label.clone())),
+            _ => None,
         }
     }
 
@@ -1448,6 +1467,8 @@ fn render_row(
                 m
             };
             let mut m = m
+                .menu("Compare schema…", Box::new(CompareSchema))
+                .menu("Save model snapshot", Box::new(SaveSnapshot))
                 .menu("Generate SQL…", Box::new(GenerateSql))
                 .menu("New view…", Box::new(NewView));
             if caps.contains(Capabilities::MATERIALIZED_VIEWS) {
@@ -1504,6 +1525,7 @@ fn render_row(
                 .menu("Generate SQL…", Box::new(GenerateSql))
                 .menu("Copy DDL", Box::new(CopyDdl))
                 .menu("Dependencies", Box::new(ShowDependencies))
+                .menu("Virtual keys and columns…", Box::new(VirtualKeys))
                 .menu("Quick documentation", Box::new(QuickDocumentation))
                 .menu("Edit comment…", Box::new(EditComment))
                 .menu("Copy name", Box::new(CopyName))
@@ -1830,6 +1852,16 @@ impl Render for SchemaSidebar {
                 }
             }))
             .on_action(cx.listener(|this, _: &ModifyObject, _, cx| this.modify_object(cx)))
+            .on_action(cx.listener(|this, _: &CompareSchema, _, cx| {
+                if let Some((database, schema)) = this.selected_schema() {
+                    cx.emit(SidebarEvent::CompareSchema { database, schema });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SaveSnapshot, _, cx| {
+                if let Some((database, schema)) = this.selected_schema() {
+                    cx.emit(SidebarEvent::SaveSnapshot { database, schema });
+                }
+            }))
             .on_action(cx.listener(|this, _: &GenerateSql, _, cx| {
                 let Some(row) = this.selected_row() else {
                     return;
@@ -1877,6 +1909,11 @@ impl Render for SchemaSidebar {
             .on_action(cx.listener(|this, _: &ShowDependencies, _, cx| {
                 if let Some(o) = this.selected_object() {
                     cx.emit(SidebarEvent::ShowDependencies(o));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &VirtualKeys, _, cx| {
+                if let Some(o) = this.selected_object() {
+                    cx.emit(SidebarEvent::VirtualKeys(o));
                 }
             }))
             .on_action(cx.listener(|this, _: &EditComment, _, cx| this.edit_comment(cx)))

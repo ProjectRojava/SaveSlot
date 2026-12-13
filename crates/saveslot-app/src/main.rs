@@ -99,6 +99,9 @@ mod review;
 mod routine_tab;
 #[cfg(test)]
 mod routine_ui_tests;
+mod schema_compare_tab;
+#[cfg(test)]
+mod schema_compare_ui_tests;
 mod schema_run_ui;
 mod script_dialog;
 #[cfg(test)]
@@ -132,6 +135,9 @@ mod ui_tests;
 mod value_editor;
 #[cfg(test)]
 mod value_editor_ui_tests;
+mod virtual_dialog;
+#[cfg(test)]
+mod virtual_ui_tests;
 mod workspace;
 
 use std::sync::Arc;

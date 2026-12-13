@@ -333,6 +333,12 @@ diff-position = Difference { $at } of { $total }
 diff-no-differences = No differences
 diff-previous = Previous difference (Shift+F7)
 diff-next = Next difference (F7)
+diff-side-by-side = Side by side
+diff-unified = Unified
+diff-text-summary = { $count ->
+    [one] 1 place differs
+   *[other] { $count } places differ
+}
 result-edit-checking = Checking whether these rows can be edited…
 result-edit-read-only = Read-only result: { $reason }
 result-edit-editable = Editable: changes go to { $table } by its key ({ $key }). Double-click a cell to edit it.
@@ -638,6 +644,7 @@ format-cancel = Cancel
 format-apply = Apply
 copy-title = Copy
 copy-loading = The table is still loading.
+copy-only-virtual = Only virtual columns are selected, and this format writes SQL or uses a template. Select a column of the table too.
 copy-select-first = Select a cell first.
 copy-row-not-loaded = Row { $row } is not loaded yet; scroll to it first.
 copy-not-available = Not available: { $reason }.

@@ -150,3 +150,54 @@ Things to know:
   inside a transaction, so run the file without "single transaction".
 - A selection does not pull in what it needs: a table that uses a type or refers to a table you left out fails to
   load into an empty database.
+
+## Comparing schemas
+
+Right-click a schema and choose **Compare schema…**. Each side is one of:
+
+- **Database**: a schema of this connection.
+- **Snapshot**: a schema as it was when you chose **Save model snapshot** on it. To compare two connections,
+  save a snapshot in one and pick it in the other.
+- **DDL files**: a folder of `.sql` files, read in name order, subfolders included.
+
+Schemas are compared by name. Press **Compare**. The list shows what is only on the left, only on the right and
+different; click a line to see the object's definition on both sides. **Show equal objects** lists the rest.
+**Owners** and **Grants** take effect the next time you press **Compare**.
+
+Files are not run. SaveSlot reads the `CREATE`, `ALTER`, `DROP`, `COMMENT` and `GRANT` statements in them.
+What it cannot read is listed above the result with its file and line; check those before trusting the
+differences. A definition written differently by hand from how the database spells it can show as a difference.
+
+### The migration script
+
+Tick the changes to make. Ticking one also ticks what it needs. Changes that lose data start unticked and say
+why. **Left becomes right** and **Right becomes left** choose which side the script changes.
+
+The script is never run for you: **Copy SQL**, **Open in console** (when the changed side is a database) or
+**Save to file…**. Read it first, and run it against the database you meant. A rename is only suggested: the
+script drops and creates unless you edit it.
+
+Snapshots stay until you delete them (choose one and press **Delete snapshot**). One saved by a version of
+SaveSlot with a different model format is shown as unreadable.
+
+## Virtual foreign keys and columns
+
+When a database has no foreign key where there is really a relationship, you can declare one that only
+SaveSlot knows about. Right-click a table or view and choose **Virtual keys and columns…**, give the columns,
+the table they point at (`table` or `schema.table`) and its columns, and press **Add key**. Use columns of
+matching types, or the server refuses the navigation. Nothing is changed
+in the database.
+
+A virtual key works like a real one for **Go to referenced row**, **Show referencing rows** and join
+completion, and is marked **virtual** there and on the Dependencies tab.
+
+A **virtual column** is a name and one SQL expression over the table's columns, such as `price * quantity`,
+giving one value per row. It appears in the table's data tab after the real columns, marked **virtual**; its
+header tooltip shows the expression. It is read-only: you cannot edit, sort or filter on it, and export,
+**Copy as SQL** and copy templates leave it out. CSV, JSON and the other plain copy formats include it.
+
+If the server rejects the expression, the table shows the error; remove the column to get the rows back.
+While a table has pending changes, a change to its virtual columns waits until you apply or discard them.
+
+Keys and columns are saved per connection in `virtual.toml` in SaveSlot's configuration folder. If a table or
+column they name no longer exists, the dialog says so.

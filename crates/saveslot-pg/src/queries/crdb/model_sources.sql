@@ -1,8 +1,12 @@
+-- View texts come from pg_views and pg_matviews: CockroachDB's pg_get_viewdef(oid) can return the
+-- text of a same-named view of another schema.
 -- Object model, level 3 (CockroachDB: no rules). $1 = schema oid. Definitions: kind, oid, definition.
 select 'view', c.oid::text,
        'CREATE ' || case when c.relkind = 'm' then 'MATERIALIZED ' else '' end || 'VIEW '
-       || quote_ident(n.nspname) || '.' || quote_ident(c.relname) || E' AS\n' || pg_get_viewdef(c.oid, true)
+       || quote_ident(n.nspname) || '.' || quote_ident(c.relname) || E' AS\n' || coalesce(v.definition, m.definition)
   from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+  left join pg_catalog.pg_views v on v.schemaname = n.nspname and v.viewname = c.relname
+  left join pg_catalog.pg_matviews m on m.schemaname = n.nspname and m.matviewname = c.relname
  where c.relnamespace = $1::text::oid and c.relkind in ('v', 'm')
 union all
 select 'trigger', g.oid::text, pg_get_triggerdef(g.oid)

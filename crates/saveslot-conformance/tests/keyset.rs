@@ -22,6 +22,7 @@ fn relation(t: &Target, table: &str) -> RelationRef {
 
 fn request(t: &Target, table: &str, columns: &[&str], limit: u32) -> PageRequest {
     PageRequest {
+        computed: Vec::new(),
         table: relation(t, table),
         columns: columns.iter().map(|c| (*c).to_owned()).collect(),
         order: vec![],
@@ -184,6 +185,29 @@ fn keyset_walks_reproduce_the_full_order_in_both_directions() {
                 );
             }
         }
+        t.drop_table(&s, TABLE);
+    }
+}
+
+#[test]
+fn keyset_pages_compute_virtual_columns() {
+    const TABLE: &str = "phase14_keyset_virtual";
+    for t in targets() {
+        let s = t.connect();
+        t.drop_table(&s, TABLE);
+        let create = format!("CREATE TABLE {TABLE} (id int PRIMARY KEY)");
+        ok(&t, &exec(&s, &create), &create);
+        let insert = format!("INSERT INTO {TABLE} VALUES (1), (2), (3), (4), (5)");
+        ok(&t, &exec(&s, &insert), &insert);
+        let meta = block_on(s.table_columns(t.schema(), TABLE)).expect("columns");
+        let keys = key_order(dialect_for(t.engine), &[], &meta).expect("the table has a key");
+        let mut req = request(&t, TABLE, &["id", "tenfold"], 2);
+        req.computed = vec![("tenfold".into(), "id * 10".into())];
+        let first = request_page_zero(&s, &req, &keys);
+        let after = Seek::After(first.last.expect("a full page"));
+        let (rs, _) = block_on(s.fetch_keyset_page(&req, &keys, &after, &meta)).expect("page two");
+        let cells: Vec<_> = rs.rows.iter().map(|r| r[1].as_str()).collect();
+        assert_eq!(cells, [Some("30"), Some("40")], "{}", t.name());
         t.drop_table(&s, TABLE);
     }
 }
