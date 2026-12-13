@@ -173,6 +173,13 @@ impl Workspace {
                 this.close_dropped(database, objects, cx);
             }
         }));
+        subs.push(
+            cx.subscribe_in(&conns, window, |this, _, ev: &ProfileEvent, window, cx| {
+                if let ProfileEvent::OpenSql { database, sql } = ev {
+                    this.new_query_tab(database.clone(), Some(sql.clone()), window, cx);
+                }
+            }),
+        );
         subs.push(cx.subscribe_in(
             &sidebar,
             window,
@@ -283,6 +290,7 @@ impl Workspace {
                     cx,
                 ),
                 SidebarEvent::Drop(o) => this.drop_object(o.clone(), window, cx),
+                SidebarEvent::Table(target) => this.table_dialog(target.clone(), window, cx),
                 SidebarEvent::OpenJobs { database } => this.open_jobs(database.clone(), cx),
             },
         ));
@@ -725,6 +733,14 @@ impl Workspace {
             window,
             |this, _, ev: &TableTabEvent, window, cx| match ev {
                 TableTabEvent::Open(r) => this.open_relation(r.clone(), SubView::Data, window, cx),
+                TableTabEvent::Modify(r) => {
+                    let target = crate::table_dialog::TableTarget {
+                        database: r.database.clone(),
+                        schema: r.schema.clone(),
+                        table: Some(r.name.clone()),
+                    };
+                    this.table_dialog(target, window, cx);
+                }
                 TableTabEvent::OpenQuery { database, sql } => {
                     this.new_query_tab(database.clone(), Some(sql.clone()), window, cx)
                 }
@@ -1282,6 +1298,29 @@ impl Workspace {
             );
         }
         crate::drop_dialog::open_drop_dialog(self.conns.clone(), target, window, cx);
+    }
+
+    /// Open the table dialog. Changing a table waits until pending edits are applied: they
+    /// could stop fitting it.
+    pub fn table_dialog(
+        &mut self,
+        target: crate::table_dialog::TableTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pending = self.first_pending(cx).is_some() || self.pending_result_changes(cx) > 0;
+        if target.table.is_some() && pending {
+            return crate::notify::notify(
+                window,
+                cx,
+                crate::notify::Notice::new(
+                    crate::notify::Severity::Warning,
+                    "Pending changes",
+                    "Apply or discard your pending changes before changing a table.",
+                ),
+            );
+        }
+        crate::table_dialog::open_table_dialog(self.conns.clone(), target, window, cx);
     }
 
     // ---- disconnect --------------------------------------------------------------------------

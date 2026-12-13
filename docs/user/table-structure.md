@@ -16,6 +16,6 @@ Below it, each part is a card. Click a card's header to fold it away or open it 
 
 Names, types and definitions too long for their column are cut short; hover them to read them in full. The **DDL** tab shows the statement that creates the relation.
 
-Use the **Copy DDL** button to copy the generated DDL. The DDL is reconstructed from the catalog; constructs SaveSlot cannot reproduce (for example exclusion constraints or storage parameters) are listed in a header comment rather than silently dropped.
+Use the **Copy DDL** button to copy the generated DDL. On PostgreSQL the DDL is written from the catalog, with storage parameters, tablespace and a partition's own indexes. Its first line names the server it was written from and what it leaves out: triggers, rules, policies, grants and ownership. CockroachDB and SQLite show the server's own `CREATE` text.
 
 The structure also decides whether rows can be edited: see [Editing data](editing-data.md).

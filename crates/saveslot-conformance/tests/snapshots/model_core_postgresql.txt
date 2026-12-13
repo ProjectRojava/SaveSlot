@@ -118,6 +118,9 @@ Table(
         grants: [],
         row_security: false,
         unlogged: false,
+        storage: [],
+        tablespace: None,
+        inherited: [],
         hidden_row_id: None,
         families: [],
         strict: false,
@@ -414,6 +417,9 @@ Table(
         grants: [],
         row_security: false,
         unlogged: false,
+        storage: [],
+        tablespace: None,
+        inherited: [],
         hidden_row_id: None,
         families: [],
         strict: false,
@@ -446,6 +452,8 @@ View(
         grants: [],
         check_option: None,
         security_barrier: true,
+        storage: [],
+        tablespace: None,
     },
 )
 view v_check
@@ -486,5 +494,7 @@ View(
             "cascaded",
         ),
         security_barrier: false,
+        storage: [],
+        tablespace: None,
     },
 )

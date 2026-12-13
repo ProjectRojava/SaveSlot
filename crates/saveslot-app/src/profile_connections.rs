@@ -28,6 +28,11 @@ pub enum ProfileEvent {
         database: String,
         objects: Vec<Gone>,
     },
+    /// A dialog's statements, to look at or run in a new query tab.
+    OpenSql {
+        database: String,
+        sql: String,
+    },
 }
 
 /// An object a drop removed.
@@ -491,7 +496,19 @@ impl ProfileConnections {
     ) -> Result<(saveslot_core::TableDescription, Result<String, CoreError>), CoreError> {
         let s = Self::session_for(this, cx, db).await?;
         let d = s.describe_table(db, schema, table).await?;
-        let ddl = s.table_ddl(&d).await;
+        let engine = s.info().engine;
+        let ddl = s.table_ddl(&d).await.and_then(|ddl| match ddl {
+            saveslot_pg::TableDdl::Text(text) => Ok(text),
+            saveslot_pg::TableDdl::Model(read) => {
+                let model = saveslot_model::DatabaseModel {
+                    name: db.to_owned(),
+                    schemas: vec![*read],
+                    shared: Vec::new(),
+                };
+                saveslot_schema::ddl_text(&model, engine, schema, table)
+                    .map_err(|e| CoreError::Invalid(e.to_string()))
+            }
+        });
         Ok((d, ddl))
     }
 

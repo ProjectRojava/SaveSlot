@@ -30,6 +30,8 @@ pub enum QueryId {
     ModelIndexes,
     ModelPartitions,
     ModelTableFlags,
+    ModelTypes,
+    ModelInherited,
     ModelRoutines,
     ModelSequences,
     ModelSources,
@@ -47,7 +49,7 @@ pub enum QueryId {
 }
 
 impl QueryId {
-    pub const ALL: [QueryId; 29] = [
+    pub const ALL: [QueryId; 31] = [
         QueryId::ListDatabases,
         QueryId::ListSchemas,
         QueryId::ListRelations,
@@ -66,6 +68,8 @@ impl QueryId {
         QueryId::ModelIndexes,
         QueryId::ModelPartitions,
         QueryId::ModelTableFlags,
+        QueryId::ModelTypes,
+        QueryId::ModelInherited,
         QueryId::ModelRoutines,
         QueryId::ModelSequences,
         QueryId::ModelSources,
@@ -91,6 +95,8 @@ impl QueryId {
             | QueryId::ModelIndexes
             | QueryId::ModelPartitions
             | QueryId::ModelTableFlags
+            | QueryId::ModelTypes
+            | QueryId::ModelInherited
             | QueryId::ModelSources
             | QueryId::ModelSequences
             | QueryId::ModelComments
@@ -149,6 +155,8 @@ pub fn pg_sql(id: QueryId) -> &'static str {
         QueryId::ModelIndexes => include_str!("queries/pg/model_indexes.sql"),
         QueryId::ModelPartitions => include_str!("queries/pg/model_partitions.sql"),
         QueryId::ModelTableFlags => include_str!("queries/pg/model_table_flags.sql"),
+        QueryId::ModelTypes => include_str!("queries/pg/model_types.sql"),
+        QueryId::ModelInherited => include_str!("queries/pg/model_inherited.sql"),
         QueryId::ModelRoutines => include_str!("queries/pg/model_routines.sql"),
         QueryId::ModelSources => include_str!("queries/pg/model_sources.sql"),
         QueryId::ModelSequences => include_str!("queries/pg/model_sequences.sql"),
@@ -187,6 +195,8 @@ pub fn crdb_sql(id: QueryId) -> Option<&'static str> {
         | QueryId::ModelIndexes
         | QueryId::ModelPartitions
         | QueryId::ModelTableFlags
+        | QueryId::ModelTypes
+        | QueryId::ModelInherited
         | QueryId::ModelRoutines
         | QueryId::ModelSequences
         | QueryId::ModelRelationStats

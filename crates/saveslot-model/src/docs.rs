@@ -7,7 +7,7 @@ use saveslot_core::{CoreError, Dialect};
 
 use crate::index::ModelIndex;
 use crate::types::{
-    Body, ConstraintKind, DatabaseModel, DependencyKind, Object, ObjectId, ObjectKind,
+    Body, ConstraintKind, DatabaseModel, DependencyKind, Object, ObjectId, ObjectKind, TypeShape,
 };
 
 /// What `Ctrl+Q` shows for an object.
@@ -118,6 +118,28 @@ pub fn quick_doc(db: &DatabaseModel, index: &ModelIndex, id: &ObjectId) -> Optio
             ));
         }
         Body::Generic(g) => lines.extend(g.attrs.iter().cloned()),
+        Body::Type(t) => {
+            lines.push(("Type".into(), t.shape.label().into()));
+            match &t.shape {
+                TypeShape::Enum(labels) => lines.push(("Values".into(), labels.join(", "))),
+                TypeShape::Composite(attributes) => lines.extend(
+                    attributes
+                        .iter()
+                        .map(|a| (a.name.clone(), a.type_name.clone())),
+                ),
+                TypeShape::Range { subtype } => lines.push(("Subtype".into(), subtype.clone())),
+            }
+        }
+        Body::Domain(d) => {
+            lines.push(("Base type".into(), d.base_type.clone()));
+            if let Some(default) = &d.default {
+                lines.push(("Default".into(), default.clone()));
+            }
+            if d.not_null {
+                lines.push(("Not null".into(), "yes".into()));
+            }
+            lines.extend(d.checks.iter().cloned());
+        }
         Body::None => {}
     }
     if let Some(owner) = &m.owner {

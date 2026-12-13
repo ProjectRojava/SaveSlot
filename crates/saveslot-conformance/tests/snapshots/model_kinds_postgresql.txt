@@ -85,16 +85,16 @@ schema model_kinds (Sources)
   aggregate total_of
     (integer) returns Some("integer") language Some("internal")
   type mood
-    type: enum
+    Enum(["sad", "ok", "happy"])
     | CREATE TYPE model_kinds.mood AS ENUM ('sad', 'ok', 'happy')
   type pair
-    type: composite
+    Composite([Attribute { name: "a", type_name: "integer" }, Attribute { name: "b", type_name: "text" }])
     | CREATE TYPE model_kinds.pair AS (a integer, b text)
   type span
-    type: range
+    Range { subtype: "integer" }
     | CREATE TYPE model_kinds.span AS RANGE (SUBTYPE = integer)
   domain posint
-    type: domain
+    integer default None not null false checks [("posint_check", "CHECK ((VALUE > 0))")]
     | CREATE DOMAIN model_kinds.posint AS integer CHECK ((VALUE > 0))
   collation nocase
   operator %(text,text)

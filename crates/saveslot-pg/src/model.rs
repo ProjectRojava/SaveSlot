@@ -11,10 +11,11 @@ use std::collections::HashMap;
 use saveslot_core::definitions::{CrdbCreate, parse_crdb_create, parse_index_definition};
 use saveslot_core::{CoreError, EngineKind, dialect_for, parse_fk_actions};
 use saveslot_model::{
-    Body, Column, ColumnFamily, Constraint, ConstraintKind, Dependency, DependencyKind, ForeignRef,
-    GeneratedColumn, GenericBody, Grant, Identity, Index, JobAction, JobInfo, Level, Object,
-    ObjectId, ObjectKind, Partition, RelationStats, RoutineBody, SchemaModel, SequenceBody,
-    SequenceOptions, TableBody, TriggerBody, ViewBody,
+    Attribute, Body, Column, ColumnFamily, Constraint, ConstraintKind, Dependency, DependencyKind,
+    DomainBody, ForeignRef, GeneratedColumn, GenericBody, Grant, Identity, Index, JobAction,
+    JobInfo, Level, Object, ObjectId, ObjectKind, Partition, RelationStats, RoutineBody,
+    SchemaModel, SequenceBody, SequenceOptions, TableBody, TriggerBody, TypeBody, TypeShape,
+    ViewBody,
 };
 
 use crate::catalog::QueryId;
@@ -199,6 +200,19 @@ impl SessionHandle {
                 .rows
             {
                 b.table_flags(r);
+            }
+            for r in &self.run_query_id(QueryId::ModelTypes, &[&ns]).await?.rows {
+                b.type_part(r);
+            }
+            // CockroachDB's partitions do not show in its catalog, so nothing is inherited.
+            if self.info().engine != EngineKind::Cockroach {
+                for r in &self
+                    .run_query_id(QueryId::ModelInherited, &[&ns])
+                    .await?
+                    .rows
+                {
+                    b.inherited(r);
+                }
             }
             let sources = if level >= Level::Sources {
                 "true"
@@ -534,7 +548,7 @@ impl Builder {
                 } else {
                     ObjectKind::Type
                 };
-                (kind, self.attrs_body([("type", type_label(extra1))]))
+                (kind, self.type_body(extra1))
             }
             "collation" => (ObjectKind::Collation, self.attrs_body::<0>([])),
             "operator" => (ObjectKind::Operator, self.attrs_body::<0>([])),
@@ -589,6 +603,24 @@ impl Builder {
             ObjectKind::Sequence => Body::Sequence(SequenceBody::default()),
             _ => Body::Generic(GenericBody::default()),
         }
+    }
+
+    /// An empty shape for [`Self::type_part`] to fill; base and multirange types have none.
+    fn type_body(&self, typtype: &str) -> Body {
+        let shape = match typtype {
+            _ if self.level < Level::Structure => return Body::None,
+            "d" => return Body::Domain(DomainBody::default()),
+            "e" => TypeShape::Enum(Vec::new()),
+            "c" => TypeShape::Composite(Vec::new()),
+            "r" => TypeShape::Range {
+                subtype: String::new(),
+            },
+            other => return self.attrs_body([("type", type_label(other))]),
+        };
+        Body::Type(TypeBody {
+            shape,
+            source: None,
+        })
     }
 
     fn attrs_body<const N: usize>(&self, attrs: [(&str, &str); N]) -> Body {
@@ -785,16 +817,80 @@ impl Builder {
                 .split(',')
                 .find_map(|o| o.strip_prefix(name)?.strip_prefix('='))
         };
+        // `schema_locked` is CockroachDB's own lock on its schema, not a choice; the view
+        // options have fields of their own.
+        let storage: Vec<String> = options
+            .split(',')
+            .filter(|o| {
+                let name = o.split('=').next().unwrap_or_default();
+                !matches!(
+                    name,
+                    "" | "schema_locked" | "check_option" | "security_barrier"
+                )
+            })
+            .map(str::to_owned)
+            .collect();
+        let tablespace = string(r, 4);
         match self.relation(rel).map(|o| &mut o.body) {
             Some(Body::Table(t)) => {
                 t.row_security = security;
                 t.unlogged = unlogged;
+                t.storage = storage;
+                t.tablespace = tablespace;
             }
             Some(Body::View(v)) => {
                 v.check_option = option("check_option").map(str::to_owned);
                 v.security_barrier = option("security_barrier") == Some("true");
+                v.storage = storage;
+                v.tablespace = tablespace;
             }
             _ => {}
+        }
+    }
+
+    /// `kind, type oid, position, text 1, text 2, flag`, ordered by type and position.
+    fn type_part(&mut self, r: &Row) {
+        let (Some(kind), Some(oid), Some(first)) = (text(r, 0), number(r, 1), string(r, 3)) else {
+            return;
+        };
+        let second = string(r, 4);
+        let Some(o) = self.get((CLASS_TYPE, oid)) else {
+            return;
+        };
+        match (kind, &mut o.body) {
+            ("e", Body::Type(t)) => {
+                if let TypeShape::Enum(labels) = &mut t.shape {
+                    labels.push(first);
+                }
+            }
+            ("c", Body::Type(t)) => {
+                if let TypeShape::Composite(attributes) = &mut t.shape {
+                    attributes.push(Attribute {
+                        name: first,
+                        type_name: second.unwrap_or_default(),
+                    });
+                }
+            }
+            ("r", Body::Type(t)) => t.shape = TypeShape::Range { subtype: first },
+            ("d", Body::Domain(d)) => {
+                d.base_type = first;
+                d.default = second;
+                d.not_null = flag(r, 5);
+            }
+            ("k", Body::Domain(d)) => d
+                .checks
+                .extend(second.map(|definition| (first, definition))),
+            _ => {}
+        }
+    }
+
+    /// `relation, name of a constraint or index it has from its parent`.
+    fn inherited(&mut self, r: &Row) {
+        let (Some(rel), Some(name)) = (number(r, 0), string(r, 1)) else {
+            return;
+        };
+        if let Some(Body::Table(t)) = self.relation(rel).map(|o| &mut o.body) {
+            t.inherited.push(name);
         }
     }
 
@@ -846,6 +942,8 @@ impl Builder {
             Some(Body::View(v)) => v.definition = Some(def),
             Some(Body::Trigger(t)) => t.definition = Some(def),
             Some(Body::Generic(g)) => g.source = Some(def),
+            Some(Body::Type(t)) => t.source = Some(def),
+            Some(Body::Domain(d)) => d.source = Some(def),
             _ => {}
         }
     }

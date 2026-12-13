@@ -28,6 +28,9 @@ pub struct SchemaStatement {
     pub placement: Placement,
     /// What is lost, when the statement destroys something.
     pub destructive: Option<String>,
+    /// A check written as a query (`PRAGMA foreign_key_check`): any row it returns fails the
+    /// change, before `COMMIT`. Only the SQLite runner supports it (ADR-060).
+    pub must_return_nothing: bool,
 }
 
 impl SchemaStatement {
@@ -38,6 +41,7 @@ impl SchemaStatement {
             object: object.into(),
             placement: Placement::Transaction,
             destructive: None,
+            must_return_nothing: false,
         }
     }
 }

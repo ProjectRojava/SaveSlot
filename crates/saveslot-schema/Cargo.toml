@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 saveslot-core.workspace = true
+saveslot-lang.workspace = true
 saveslot-model.workspace = true
 proptest = { version = "1", optional = true }
 

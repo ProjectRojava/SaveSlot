@@ -17,6 +17,7 @@ chrono = { workspace = true, features = ["clock"] }
 saveslot-lang.workspace = true
 saveslot-model.workspace = true
 saveslot-pg.workspace = true
+saveslot-schema.workspace = true
 saveslot-store.workspace = true
 saveslot-transfer.workspace = true
 fluent-bundle.workspace = true

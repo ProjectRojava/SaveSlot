@@ -5,7 +5,7 @@ use saveslot_core::{EngineKind, IndexKey};
 use serde::{Deserialize, Serialize};
 
 /// Bump on every change to a serialized type; stored models of another version are discarded.
-pub const MODEL_VERSION: u32 = 2;
+pub const MODEL_VERSION: u32 = 3;
 
 /// Stable identity of an object: the catalog and OID where the engine has them (a `pg_class` and
 /// a `pg_proc` row may share an OID number, so the catalog is part of the id), else the qualified
@@ -207,6 +207,9 @@ pub struct Object {
 
 /// Per-kind details. Kinds without structured fields yet carry `Generic`: attributes and source
 /// text are enough to browse them (a later phase adds fields when it needs them).
+// Most objects of a schema are tables, so boxing them would cost an allocation each and save
+// nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Body {
     /// Level `Names`: nothing beyond the metadata.
@@ -217,6 +220,56 @@ pub enum Body {
     Trigger(TriggerBody),
     Generic(GenericBody),
     Sequence(SequenceBody),
+    /// Enum, composite and range types.
+    Type(TypeBody),
+    Domain(DomainBody),
+}
+
+/// A user-defined type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeBody {
+    pub shape: TypeShape,
+    /// At `Sources`: its `CREATE TYPE` text.
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TypeShape {
+    /// Labels in their sort order.
+    Enum(Vec<String>),
+    Composite(Vec<Attribute>),
+    /// Only the subtype: operator classes and support functions are not read.
+    Range {
+        subtype: String,
+    },
+}
+
+impl TypeShape {
+    pub fn label(&self) -> &'static str {
+        match self {
+            TypeShape::Enum(_) => "enum",
+            TypeShape::Composite(_) => "composite",
+            TypeShape::Range { .. } => "range",
+        }
+    }
+}
+
+/// An attribute of a composite type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attribute {
+    pub name: String,
+    pub type_name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DomainBody {
+    pub base_type: String,
+    pub default: Option<String>,
+    pub not_null: bool,
+    /// `(name, CHECK (…))`.
+    pub checks: Vec<(String, String)>,
+    /// At `Sources`: its `CREATE DOMAIN` text.
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,6 +322,12 @@ pub struct TableBody {
     /// Badges: row-level security on, unlogged.
     pub row_security: bool,
     pub unlogged: bool,
+    /// Storage parameters as `name=value`.
+    pub storage: Vec<String>,
+    /// `None` = the database's default.
+    pub tablespace: Option<String>,
+    /// Names of the constraints and indexes a partition has from its parent.
+    pub inherited: Vec<String>,
     /// The row identity SaveSlot edits by when there is no primary key (SQLite/CockroachDB `rowid`).
     pub hidden_row_id: Option<String>,
     /// CockroachDB, at `Sources`: families, when there is more than the default one.
@@ -292,6 +351,9 @@ pub struct ViewBody {
     /// `local` or `cascaded`.
     pub check_option: Option<String>,
     pub security_barrier: bool,
+    /// Materialized views: storage parameters as `name=value`, and the tablespace.
+    pub storage: Vec<String>,
+    pub tablespace: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -562,6 +624,8 @@ impl Object {
             Body::Routine(r) => r.source.as_deref(),
             Body::Trigger(t) => t.definition.as_deref(),
             Body::Generic(g) => g.source.as_deref(),
+            Body::Type(t) => t.source.as_deref(),
+            Body::Domain(d) => d.source.as_deref(),
             Body::None | Body::Table(_) | Body::Sequence(_) => None,
         }
     }

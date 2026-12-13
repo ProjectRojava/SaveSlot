@@ -229,8 +229,8 @@ impl AppView {
                     cx,
                     Notice::new(Severity::Success, "Reconnected", "The connection is back."),
                 ),
-                // The workspace closes the tabs.
-                ProfileEvent::Dropped { .. } => {}
+                // The workspace closes and opens the tabs.
+                ProfileEvent::Dropped { .. } | ProfileEvent::OpenSql { .. } => {}
             },
         );
         self.workspace_subs = vec![s1, s2];

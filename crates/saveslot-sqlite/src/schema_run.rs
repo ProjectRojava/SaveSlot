@@ -54,8 +54,19 @@ impl Engine {
             conn.execute_batch("BEGIN IMMEDIATE")
                 .map_err(|e| failure(e, "BEGIN IMMEDIATE", 0, 0))?;
             for (n, st) in placed(Placement::Transaction) {
-                conn.execute_batch(&st.sql)
-                    .map_err(|e| failure(e, &st.sql, n, 0))?;
+                if st.must_return_nothing {
+                    let found =
+                        returns_rows(conn, &st.sql).map_err(|e| failure(e, &st.sql, n, 0))?;
+                    if found {
+                        return Err(SchemaError::Session(format!(
+                            "{} was left unchanged: rows would break a foreign key",
+                            st.object
+                        )));
+                    }
+                } else {
+                    conn.execute_batch(&st.sql)
+                        .map_err(|e| failure(e, &st.sql, n, 0))?;
+                }
             }
             conn.execute_batch("COMMIT")
                 .map_err(|e| failure(e, "COMMIT", statements.len(), 0))
@@ -81,6 +92,11 @@ impl Engine {
         }
         body.map(|()| done)
     }
+}
+
+fn returns_rows(conn: &rusqlite::Connection, sql: &str) -> rusqlite::Result<bool> {
+    let mut statement = conn.prepare(sql)?;
+    Ok(statement.query([])?.next()?.is_some())
 }
 
 #[cfg(test)]

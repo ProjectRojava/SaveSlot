@@ -9,11 +9,15 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use saveslot_core::type_map::{canonical_type, widens};
 use saveslot_core::{EngineKind, dialect_for};
 use saveslot_model::{
-    Body, Column, Constraint, ConstraintKind, DatabaseModel, Index, Level, ModelIndex, Object,
-    ObjectKey, ObjectKind, SchemaModel, TableBody, ViewBody, mentions,
+    Body, Column, Constraint, ConstraintKind, DatabaseModel, DependencyKind, Index, Level,
+    ModelIndex, Object, ObjectKey, ObjectKind, SchemaModel, TableBody, ViewBody, mentions,
 };
 
 use crate::normalize::{normalize_expression as norm, normalize_view};
+
+mod types;
+
+pub(crate) use types::{columns_using, made_of, uses_type};
 
 /// One of the two databases being compared.
 #[derive(Debug, Clone, Copy)]
@@ -95,6 +99,22 @@ pub enum AlterOp {
     /// Unlogged, row security, partitioning, families, `STRICT`, `WITHOUT ROWID`, …
     TableOptions,
     SequenceOptions,
+    /// A new enum value, before an existing one or at the end.
+    AddValue {
+        label: String,
+        before: Option<String>,
+    },
+    /// A composite type's attributes, altered in place.
+    Attributes,
+    /// A domain's default, not-null and checks.
+    Domain,
+    /// The type is renamed out of the way, created again and its columns converted.
+    ReplaceType,
+    /// The renamed type goes once nothing uses it.
+    DropReplaced,
+    ExtensionVersion,
+    AttachPartition,
+    DetachPartition,
     Comment,
     Owner,
     Grants,
@@ -137,6 +157,8 @@ enum Phase {
     DropConstraint,
     DropTable,
     CreateSchema,
+    CreateExtension,
+    CreateType,
     CreateSequence,
     CreateTable,
     AlterTable,
@@ -145,6 +167,8 @@ enum Phase {
     CreateView,
     AlterOther,
     DropSequence,
+    DropType,
+    DropExtension,
     DropSchema,
 }
 
@@ -269,13 +293,23 @@ fn objects(schema: Option<&SchemaModel>) -> BTreeMap<ObjectKey, &Object> {
     let Some(schema) = schema else {
         return BTreeMap::new();
     };
+    // What an extension brought comes and goes with it.
+    let member: HashSet<_> = schema
+        .dependencies
+        .iter()
+        .filter(|d| d.kind == DependencyKind::Extension)
+        .map(|d| &d.from)
+        .collect();
     schema
         .objects
         .iter()
+        .filter(|o| !member.contains(&o.meta.id))
         .filter(|o| {
             is_table(o)
                 || is_view(o)
                 || (o.meta.kind == ObjectKind::Sequence && !identity_sequence(schema, o))
+                || matches!(o.body, Body::Type(_) | Body::Domain(_))
+                || o.meta.kind == ObjectKind::Extension
         })
         .map(|o| (ObjectKey::of(&schema.name, o), o))
         .collect()
@@ -378,15 +412,28 @@ fn index_shape(i: &Index) -> IndexShape {
     )
 }
 
+/// The constraints a schema really declares. CockroachDB's key over its hidden `rowid` column is
+/// not one. With `fold_unique` (a CockroachDB side), unique constraints count as the unique
+/// indexes they are there.
+pub(crate) fn constraints(t: &TableBody, fold_unique: bool) -> Vec<&Constraint> {
+    let hidden = |name: &String| t.columns.iter().any(|c| c.hidden && c.name == *name);
+    t.constraints
+        .iter()
+        .filter(|c| !(fold_unique && c.kind == ConstraintKind::Unique))
+        .filter(|c| c.columns.is_empty() || !c.columns.iter().all(hidden))
+        .collect()
+}
+
 /// Indexes that exist without a constraint of the same name.
-fn plain_indexes(t: &TableBody) -> Vec<&Index> {
+pub(crate) fn plain_indexes(t: &TableBody, fold_unique: bool) -> Vec<&Index> {
+    let declared = constraints(t, fold_unique);
     t.indexes
         .iter()
         .filter(|i| {
             // SQLite's automatic indexes belong to a constraint but never share its name.
             !i.primary
                 && !i.name.starts_with("sqlite_autoindex_")
-                && !t.constraints.iter().any(|c| c.name == i.name)
+                && !declared.iter().any(|c| c.name == i.name)
         })
         .collect()
 }
@@ -431,20 +478,28 @@ struct Compare<'a> {
 }
 
 impl<'a> Compare<'a> {
+    fn fold_unique(&self) -> bool {
+        self.left.engine == EngineKind::Cockroach || self.right.engine == EngineKind::Cockroach
+    }
+
     fn same_type(&self, a: &str, b: &str) -> bool {
         canonical_type(self.left.engine, a) == canonical_type(self.right.engine, b)
     }
 
-    fn column_changes(&self, a: &Column, b: &Column) -> Vec<ColumnChange> {
+    fn column_changes(&self, schema: &str, a: &Column, b: &Column) -> Vec<ColumnChange> {
         let mut out = Vec::new();
-        if !self.same_type(&a.type_name, &b.type_name) {
+        let local = |text: &str| types::unqualified(text, schema);
+        if !self.same_type(&local(&a.type_name), &local(&b.type_name)) {
             out.push(ColumnChange::Type);
         }
         if a.nullable != b.nullable {
             out.push(ColumnChange::Nullability);
         }
         let identity = a.identity.is_some() || b.identity.is_some();
-        if !identity && a.default.as_deref().map(norm) != b.default.as_deref().map(norm) {
+        if !identity
+            && a.default.as_deref().map(|d| norm(&local(d)))
+                != b.default.as_deref().map(|d| norm(&local(d)))
+        {
             out.push(ColumnChange::Default);
         }
         let options = |c: &Column| {
@@ -569,8 +624,8 @@ impl<'a> Compare<'a> {
             ChangeKind::Create,
             None,
         );
-        for c in &t.constraints {
-            if c.kind == ConstraintKind::ForeignKey {
+        for c in constraints(t, self.fold_unique()) {
+            if c.kind == ConstraintKind::ForeignKey && !t.inherited.contains(&c.name) {
                 self.add_constraint(key, c, false);
             }
         }
@@ -578,7 +633,7 @@ impl<'a> Compare<'a> {
 
     fn drop_table(&mut self, key: &ObjectKey, t: &TableBody) {
         for c in &t.constraints {
-            if c.kind == ConstraintKind::ForeignKey {
+            if c.kind == ConstraintKind::ForeignKey && !t.inherited.contains(&c.name) {
                 self.drop_constraint(key, c);
             }
         }
@@ -590,9 +645,27 @@ impl<'a> Compare<'a> {
         );
     }
 
-    fn tables(&mut self, key: &ObjectKey, a: &TableBody, b: &TableBody) {
+    fn tables<'b>(&mut self, key: &ObjectKey, a: &'b TableBody, b: &'b TableBody) {
         let relation = (key.schema.clone(), key.name.clone());
-        for c in visible(&a.columns) {
+        let place = |t: &TableBody| {
+            t.partition
+                .as_ref()
+                .and_then(|p| Some((p.parent.clone()?, p.bound.clone())))
+        };
+        let (from, to) = (place(a), place(b));
+        // A partition that stays where it is has its columns, and much else, from its parent:
+        // only what is its own is compared.
+        let stays = matches!((&from, &to), (Some((p, _)), Some((q, _))) if p == q);
+        if from != to {
+            if from.is_some() {
+                self.alter(Phase::DropForeignKey, key, AlterOp::DetachPartition, None);
+            }
+            if to.is_some() {
+                let risk = Some("attaching fails if rows do not fit the bound".into());
+                self.alter(Phase::AddConstraint, key, AlterOp::AttachPartition, risk);
+            }
+        }
+        for c in visible(&a.columns).filter(|_| !stays) {
             if !visible(&b.columns).any(|d| d.name == c.name) {
                 self.reshaped.insert(relation.clone());
                 self.alter(
@@ -603,7 +676,7 @@ impl<'a> Compare<'a> {
                 );
             }
         }
-        for d in visible(&b.columns) {
+        for d in visible(&b.columns).filter(|_| !stays) {
             match visible(&a.columns).find(|c| c.name == d.name) {
                 None => {
                     let required = !d.nullable
@@ -623,11 +696,14 @@ impl<'a> Compare<'a> {
                     );
                 }
                 Some(c) => {
-                    let changes = self.column_changes(c, d);
+                    let changes = self.column_changes(&key.schema, c, d);
                     if changes.is_empty() {
                         continue;
                     }
-                    if changes.contains(&ColumnChange::Type) {
+                    // A generated column is replaced, so what reads it is rebuilt too.
+                    if changes.contains(&ColumnChange::Type)
+                        || changes.contains(&ColumnChange::Generated)
+                    {
                         self.reshaped.insert(relation.clone());
                     }
                     let risk = self.column_risk(c, d, &changes);
@@ -654,9 +730,25 @@ impl<'a> Compare<'a> {
                 self.alter(Phase::AlterTable, key, AlterOp::ReorderColumns, None);
             }
         }
+        let fold = self.fold_unique();
+        // What the parent gives is not compared where the partition stays. Attaching one brings
+        // it too, so the new side never asks for it; detaching leaves it behind, to be kept.
+        let own = |t: &TableBody, name: &str, filter: bool| {
+            !filter || !t.inherited.iter().any(|n| n == name)
+        };
+        let own_constraints = |t: &'b TableBody, filter: bool| {
+            let mut list = constraints(t, fold);
+            list.retain(|c| own(t, &c.name, filter));
+            list
+        };
+        let own_indexes = |t: &'b TableBody, filter: bool| {
+            let mut list = plain_indexes(t, fold);
+            list.retain(|i| own(t, &i.name, filter));
+            list
+        };
         let (gone, new) = unmatched(
-            &a.constraints.iter().collect::<Vec<_>>(),
-            &b.constraints.iter().collect::<Vec<_>>(),
+            &own_constraints(a, stays),
+            &own_constraints(b, true),
             |c: &Constraint| &c.name,
             constraint_shape,
         );
@@ -667,8 +759,8 @@ impl<'a> Compare<'a> {
             self.add_constraint(key, c, true);
         }
         let (gone, new) = unmatched(
-            &plain_indexes(a),
-            &plain_indexes(b),
+            &own_indexes(a, stays),
+            &own_indexes(b, true),
             |i: &Index| &i.name,
             index_shape,
         );
@@ -695,14 +787,11 @@ impl<'a> Compare<'a> {
             (
                 t.unlogged,
                 t.row_security,
-                t.partition.as_ref().map(|p| {
-                    (
-                        p.strategy.clone(),
-                        p.key.clone(),
-                        p.parent.clone(),
-                        p.bound.clone(),
-                    )
-                }),
+                t.partition
+                    .as_ref()
+                    .and_then(|p| Some((p.strategy.clone()?, p.key.clone()))),
+                t.storage.clone(),
+                t.tablespace.clone(),
                 t.families.clone(),
                 t.strict,
                 t.without_rowid,
@@ -792,9 +881,21 @@ impl<'a> Compare<'a> {
                 .map(|d| normalize_view(d, &side.model.name, schema))
         };
         let indexes = |v: &ViewBody| v.indexes.iter().map(index_shape).collect::<Vec<_>>();
+        // The query is compared without its `CREATE VIEW` head, so the column names it may
+        // have declared are compared as columns.
+        // A CockroachDB materialized view has a hidden row id of its own.
+        let columns = |v: &ViewBody| {
+            visible(&v.columns)
+                .map(|c| c.name.clone())
+                .collect::<Vec<_>>()
+        };
+        let renamed = !a.columns.is_empty() && !b.columns.is_empty() && columns(a) != columns(b);
         text(a, &self.left) != text(b, &self.right)
+            || renamed
             || a.check_option != b.check_option
             || a.security_barrier != b.security_barrier
+            || a.storage != b.storage
+            || a.tablespace != b.tablespace
             || indexes(a) != indexes(b)
     }
 }
@@ -930,6 +1031,9 @@ pub fn diff(
             if new.contains_key(key) || dropped_with_owner(o, b) {
                 continue;
             }
+            if c.drop_other(key) {
+                continue;
+            }
             match &o.body {
                 Body::Table(t) => c.drop_table(key, t),
                 _ if is_view(o) => c.plan.push(
@@ -948,6 +1052,9 @@ pub fn diff(
         }
         for (key, n) in &new {
             let Some(o) = old.get(key) else {
+                if c.create_other(key) {
+                    continue;
+                }
                 match &n.body {
                     Body::Table(t) => c.create_table(key, t),
                     _ => c.plan.push(
@@ -980,7 +1087,7 @@ pub fn diff(
                         c.alter(Phase::AlterOther, key, AlterOp::SequenceOptions, None);
                     }
                 }
-                _ => {}
+                _ => c.types(key, o, n),
             }
             if !is_view(n) {
                 c.meta_changes(key, o, n);
@@ -1079,6 +1186,29 @@ fn edges(
     }
     let object =
         |side: (&DatabaseModel, &ModelIndex), key: &ObjectKey| side.1.by_key(side.0, key).cloned();
+    // A type exists before what is made of it, and outlives it.
+    for (i, p) in plan.changes.iter().enumerate() {
+        let (side, names) = match (&p.change.kind, p.phase) {
+            (ChangeKind::Create, Phase::CreateType) => (right, &creates),
+            (ChangeKind::Drop, Phase::DropType) => (left, &drops),
+            _ => continue,
+        };
+        let Subject::Object(k) = &p.change.object else {
+            continue;
+        };
+        let Some(o) = object(side, k) else { continue };
+        for part in made_of(&o) {
+            for ((schema, name), &other) in names {
+                if other != i && uses_type(part, schema, name) {
+                    out.insert(if p.phase == Phase::CreateType {
+                        (other, i)
+                    } else {
+                        (i, other)
+                    });
+                }
+            }
+        }
+    }
     for (i, p) in plan.changes.iter().enumerate() {
         let Subject::Object(k) = &p.change.object else {
             continue;

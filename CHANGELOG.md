@@ -7,18 +7,26 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 ### Added
 
 - **Drop…** on objects in the explorer: see everything that depends on the object and the exact SQL before it runs, with `CASCADE` where the server has it. See [schema tools](docs/user/schema-tools.md).
+- **New table…** and **Modify table…**: edit a table's name, columns, keys, foreign keys, checks, indexes and comments in a form, and see the exact SQL before it runs. If the table changed on the server while the form was open, nothing runs: your edits move onto the new version for you to check. See [schema tools](docs/user/schema-tools.md).
 
 ### Changed
+- The DDL tab on PostgreSQL now includes storage parameters and tablespace, and a partition's own indexes and constraints. Its first line says which server it was written from and what it leaves out.
+- Quick documentation for a type shows its values, attributes or subtype, and for a domain its base type, default and checks. The explorer's cached structure is read once more after this update.
 - The splash screen stays for about 5 seconds (it was 2.5) and shows the author's name and email.
 - Folders on the connections screen stand out: each has its own colour, a header with its name and number of connections, and lines that show what is inside it, including sub-folders. Buttons on the header add a connection or a sub-folder there, and you can drag connections and folders into a folder, or below the list to take them out.
 - The connections screen is easier to read: the panel on the right grows on wide windows, groups the selected connection's details under Server, Access and Activity, wraps long names instead of cutting them, and has a larger Connect button. Production and read-only connections say what that means before you connect. Each row shows which server it reached last time, folders stand out, and a line under the list says how to connect.
 
 ### Fixed
+- CockroachDB: reading a schema no longer fails with "materialized view … is being added" while a materialized view is being built anywhere in the database.
 - After **Drop…**, tabs showing the dropped object (and anything dropped with it) close instead of going on showing its old rows.
 - Windows: SaveSlot no longer opens a console window alongside it, so closing that window can no longer close the app. The programs it runs for you (`pg_dump`, `pg_restore`, `psql`, password commands) don't open console windows either.
 - Restoring a backup into PostgreSQL 15 or 16 works when your client tools are version 17 or newer. It used to stop at once with "unrecognized configuration parameter transaction_timeout". SaveSlot now runs the restore through `psql`, leaving out that one setting. Parallel jobs are not available for these restores.
 
 ### Internal
+- Phase 14e: `saveslot-schema` writes DDL for PostgreSQL and CockroachDB (`script`), and a live property test applies the difference of random schema pairs (8 per engine per run, 1,000 nightly). The diff now ignores CockroachDB's hidden primary key and compares its unique constraints as unique indexes. The PostgreSQL DDL tab is written by the generator; `saveslot-core::format_pg_ddl` is removed. `table_copy::copy_ddl` stays (ADR-059 amendment).
+- Phase 14f: DDL for SQLite, with the table rebuild where `ALTER TABLE` cannot make a change. A statement can require that it returns no rows, so a rebuild that would break a foreign key rolls back (ADR-060).
+- Phase 14g: `saveslot-schema::TableDraft` holds the table dialog's edits, renames and stale-table rebase; `Capabilities::TABLE_REBUILD` and `IDENTITY_COLUMNS`. UI tests run on SQLite.
+- Phase 14h: the object model holds enum, composite and range types, domains, storage parameters, tablespaces and what a partition has from its parent (model version 3). The diff and the DDL generator cover types, domains, extensions, partition attach and detach, and materialized views (also `WITH NO DATA`); the random schema generator and the live property test include them, and new tests change them with rows in place (ADR-061).
 - Testing: a PostgreSQL image with realistic, repeatable data baked in (`dev/seed`, Compose profile `seeded`, port 54323) for manual testing, and tests against it (`SAVESLOT_TEST_SEED_URL`).
 - Phase 14a: ADR-058 (schema diff semantics), ADR-059 (schema code and runner), spikes S19, S20 and S26.
 - Phase 14b: one schema change runner (`SessionHandle::run_schema`), capabilities for transactional DDL and `DROP … CASCADE`.

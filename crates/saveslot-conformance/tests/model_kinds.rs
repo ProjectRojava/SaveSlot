@@ -168,6 +168,22 @@ fn render_object(out: &mut String, o: &Object) {
                 let _ = writeln!(out, "    | {}", d.replace('\n', " "));
             }
         }
+        Body::Type(t) => {
+            let _ = writeln!(out, "    {:?}", t.shape);
+            for l in t.source.iter().flat_map(|s| s.lines()) {
+                let _ = writeln!(out, "    | {}", l.trim_end());
+            }
+        }
+        Body::Domain(d) => {
+            let _ = writeln!(
+                out,
+                "    {} default {:?} not null {} checks {:?}",
+                d.base_type, d.default, d.not_null, d.checks
+            );
+            for l in d.source.iter().flat_map(|s| s.lines()) {
+                let _ = writeln!(out, "    | {}", l.trim_end());
+            }
+        }
         Body::Generic(g) => {
             for (k, v) in &g.attrs {
                 let _ = writeln!(out, "    {k}: {v}");

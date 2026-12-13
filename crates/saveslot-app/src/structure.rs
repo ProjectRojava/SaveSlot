@@ -31,6 +31,8 @@ pub enum StructureEvent {
     Open(RelationRef),
     /// "Open in new query tab".
     OpenQuery { database: String, sql: String },
+    /// "Modify table…".
+    Modify(RelationRef),
 }
 
 impl EventEmitter<StructureEvent> for StructureTab {}
@@ -547,6 +549,19 @@ impl StructureTab {
                     .child(ui::caption(d.object.schema.clone(), cx))
                     .child(ui::badge(kind, theme.muted_foreground))
                     .child(div().flex_1())
+                    .when(
+                        matches!(d.kind, RelationKind::Table | RelationKind::PartitionedTable),
+                        |row| {
+                            row.child(
+                                Button::new("modify-table")
+                                    .small()
+                                    .label("Modify table…")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.emit(StructureEvent::Modify(this.object.clone()));
+                                    })),
+                            )
+                        },
+                    )
                     .child(
                         h_flex()
                             .gap(ui::space::XS)

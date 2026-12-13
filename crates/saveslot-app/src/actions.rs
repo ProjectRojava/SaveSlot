@@ -163,6 +163,8 @@ actions!(
         ShowDependencies,
         EditComment,
         DropObject,
+        NewTable,
+        ModifyTable,
         OpenInfo,
         ReadSchemaNames,
         ReadSchemaStructure,

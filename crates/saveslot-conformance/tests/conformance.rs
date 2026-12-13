@@ -104,8 +104,13 @@ fn introspection_describes_the_fixture_table() {
         let cols = block_on(s.table_columns(t.schema(), TABLE)).unwrap();
         let id = cols.iter().find(|c| c.name == "id").expect(n);
         assert_eq!(id.pk_position, Some(1), "{n}");
-        let ddl = block_on(s.table_ddl(&d)).unwrap();
-        assert!(ddl.contains(TABLE), "{n}: {ddl}");
+        match block_on(s.table_ddl(&d)).unwrap() {
+            saveslot_pg::TableDdl::Text(ddl) => assert!(ddl.contains(TABLE), "{n}: {ddl}"),
+            saveslot_pg::TableDdl::Model(model) => assert!(
+                model.objects.iter().any(|o| o.meta.name == TABLE),
+                "{n}: the table is in the schema read"
+            ),
+        }
         t.drop_table(&s, TABLE);
     }
 }

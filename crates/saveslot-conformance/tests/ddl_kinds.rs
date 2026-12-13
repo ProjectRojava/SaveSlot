@@ -1,0 +1,231 @@
+//! Changes to types, domains, partitions, extensions and materialized views against live servers
+//! (Phase 14h), with rows in place: the statements run, the values survive, and nothing is left to
+//! change. The random pairs of `ddl_property` have no rows.
+
+use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_core::{EngineKind, SchemaStatement};
+use saveslot_model::{DatabaseModel, Level};
+use saveslot_pg::SessionHandle;
+use saveslot_schema::{DdlOptions, DiffOptions, Side, migration};
+
+fn run_all(t: &Target, s: &SessionHandle, statements: &[&str]) {
+    for sql in statements {
+        ok(t, &exec(s, sql), sql);
+    }
+}
+
+fn read(t: &Target, s: &SessionHandle, schema: &str) -> DatabaseModel {
+    let mut read = block_on(s.introspect_schema(schema, Level::Sources, 1))
+        .unwrap_or_else(|e| panic!("{}: {e}", t.name()));
+    block_on(s.read_create_details(&mut read)).unwrap_or_else(|e| panic!("{}: {e}", t.name()));
+    DatabaseModel {
+        name: t.database().to_owned(),
+        schemas: vec![read],
+        shared: Vec::new(),
+    }
+}
+
+fn statements(t: &Target, from: &DatabaseModel, to: &DatabaseModel) -> Vec<SchemaStatement> {
+    let side = |model| Side {
+        model,
+        engine: t.engine,
+    };
+    let compare = DiffOptions {
+        ignore_owners: true,
+        ..DiffOptions::default()
+    };
+    migration(side(from), side(to), &compare, &DdlOptions::default())
+        .unwrap_or_else(|e| panic!("{}: {e}", t.name()))
+}
+
+/// Turn what `before` makes into what `after` makes, then run `check`. Both are SQL for an empty
+/// schema on the search path; `rows` go in between.
+fn change(t: &Target, label: &str, before: &[&str], rows: &[&str], after: &[&str], check: &[&str]) {
+    let s = t.connect();
+    let schema = format!("phase14_kind_{}_{label}", std::process::id());
+    let drop = format!("DROP SCHEMA IF EXISTS {schema} CASCADE");
+    let create = [
+        format!("CREATE SCHEMA {schema}"),
+        format!("SET search_path TO {schema}"),
+    ];
+    let fresh = || {
+        ok(t, &exec(&s, &drop), &drop);
+        run_all(t, &s, &[&create[0], &create[1]]);
+    };
+    fresh();
+    run_all(t, &s, after);
+    let wanted = read(t, &s, &schema);
+    fresh();
+    run_all(t, &s, before);
+    run_all(t, &s, rows);
+    let script = statements(t, &read(t, &s, &schema), &wanted);
+    let text: Vec<&str> = script.iter().map(|s| s.sql.as_str()).collect();
+    let text = text.join(";\n");
+    let ran = block_on(s.run_schema(script));
+    let left_over: Vec<String> = match &ran {
+        Ok(_) => statements(t, &read(t, &s, &schema), &wanted)
+            .into_iter()
+            .map(|s| s.sql)
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    let checked: Vec<_> = check.iter().map(|sql| (sql, exec(&s, sql))).collect();
+    ok(t, &exec(&s, &drop), &drop);
+    ran.unwrap_or_else(|e| panic!("{}: {e}\nrunning:\n{text}", t.name()));
+    assert!(
+        left_over.is_empty(),
+        "{}: after\n{text}\nwould still need {left_over:#?}",
+        t.name()
+    );
+    for (sql, result) in checked {
+        ok(t, &result, sql);
+    }
+}
+
+fn servers() -> impl Iterator<Item = Target> {
+    targets()
+        .into_iter()
+        .filter(|t| t.engine != EngineKind::Sqlite)
+}
+
+fn postgres() -> impl Iterator<Item = Target> {
+    targets()
+        .into_iter()
+        .filter(|t| t.engine == EngineKind::Postgres)
+}
+
+#[test]
+fn a_new_enum_value_can_be_the_new_default_in_the_same_change() {
+    for t in servers() {
+        change(
+            &t,
+            "add",
+            &[
+                "CREATE TYPE mood AS ENUM ('sad')",
+                "CREATE TABLE d (id int PRIMARY KEY, m mood DEFAULT 'sad')",
+            ],
+            &["INSERT INTO d VALUES (1)"],
+            &[
+                "CREATE TYPE mood AS ENUM ('sad', 'happy')",
+                "CREATE TABLE d (id int PRIMARY KEY, m mood DEFAULT 'happy')",
+            ],
+            &[],
+        );
+    }
+}
+
+#[test]
+fn an_enum_can_lose_a_value_no_row_uses() {
+    for t in servers() {
+        change(
+            &t,
+            "remove",
+            &[
+                "CREATE TYPE mood AS ENUM ('sad', 'calm', 'happy')",
+                "CREATE TABLE d (id int PRIMARY KEY, m mood DEFAULT 'sad')",
+            ],
+            &["INSERT INTO d VALUES (1, 'happy')"],
+            &[
+                "CREATE TYPE mood AS ENUM ('happy', 'sad')",
+                "CREATE TABLE d (id int PRIMARY KEY, m mood DEFAULT 'sad')",
+            ],
+            &["SELECT 1 / count(*) FROM d WHERE m = 'happy'"],
+        );
+    }
+}
+
+#[test]
+fn a_domains_default_and_rules_change_in_place() {
+    for t in servers() {
+        change(
+            &t,
+            "domain",
+            &[
+                "CREATE DOMAIN amount AS int DEFAULT 1 CONSTRAINT low CHECK (VALUE > 0)",
+                "CREATE TABLE d (id int PRIMARY KEY, a amount)",
+            ],
+            &["INSERT INTO d VALUES (1, 5)"],
+            &[
+                "CREATE DOMAIN amount AS int DEFAULT 2 NOT NULL CONSTRAINT high CHECK (VALUE < 100)",
+                "CREATE TABLE d (id int PRIMARY KEY, a amount)",
+            ],
+            &["SELECT 1 / count(*) FROM d WHERE a = 5"],
+        );
+    }
+}
+
+#[test]
+fn a_partition_is_detached_and_another_attached() {
+    for t in postgres() {
+        let parent = "CREATE TABLE log (id int, k int, PRIMARY KEY (id, k)) PARTITION BY LIST (k)";
+        change(
+            &t,
+            "partition",
+            &[
+                parent,
+                "CREATE TABLE old PARTITION OF log FOR VALUES IN (1)",
+                "CREATE TABLE new (id int NOT NULL, k int NOT NULL)",
+            ],
+            &[
+                "INSERT INTO log VALUES (1, 1)",
+                "INSERT INTO new VALUES (2, 2)",
+            ],
+            &[
+                parent,
+                "CREATE TABLE old (id int NOT NULL, k int NOT NULL, CONSTRAINT old_pkey PRIMARY KEY (id, k))",
+                "CREATE TABLE new PARTITION OF log FOR VALUES IN (2)",
+            ],
+            &[
+                "SELECT 1 / count(*) FROM old",
+                "SELECT 1 / count(*) FROM log WHERE k = 2",
+            ],
+        );
+    }
+}
+
+#[test]
+fn storage_and_materialized_views_change() {
+    for t in postgres() {
+        change(
+            &t,
+            "storage",
+            &[
+                "CREATE UNLOGGED TABLE d (id int PRIMARY KEY) WITH (fillfactor = 70)",
+                "CREATE MATERIALIZED VIEW m AS SELECT id FROM d",
+            ],
+            &["INSERT INTO d VALUES (1)"],
+            &[
+                "CREATE TABLE d (id int PRIMARY KEY) WITH (autovacuum_enabled = false)",
+                "CREATE MATERIALIZED VIEW m WITH (fillfactor = 80) AS SELECT id FROM d",
+                "CREATE INDEX m_id ON m (id)",
+            ],
+            // The view is filled again when it is recreated.
+            &["SELECT 1 / count(*) FROM m"],
+        );
+    }
+}
+
+/// Extensions belong to the database, not the schema: this is skipped where someone already has
+/// `citext`.
+#[test]
+fn an_extension_is_updated() {
+    for t in postgres() {
+        let s = t.connect();
+        let taken = "SELECT 1 / (1 - count(*)) FROM pg_extension WHERE extname = 'citext'";
+        if !matches!(
+            exec(&s, taken).outcome,
+            saveslot_core::StatementOutcome::Rows(_)
+        ) {
+            eprintln!("skipped: citext is already installed");
+            continue;
+        }
+        change(
+            &t,
+            "extension",
+            &["CREATE EXTENSION citext VERSION '1.6'"],
+            &[],
+            &["CREATE EXTENSION citext VERSION '1.8'"],
+            &[],
+        );
+    }
+}

@@ -103,6 +103,9 @@ mod state;
 mod structure;
 #[cfg(test)]
 mod structure_ui_tests;
+mod table_dialog;
+#[cfg(test)]
+mod table_dialog_ui_tests;
 mod tabs;
 mod task_list;
 mod task_manager;

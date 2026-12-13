@@ -28,3 +28,8 @@ The diff engine and DDL generators need the object model and the SQL parser and 
 ## Note (14c)
 
 Details CockroachDB only gives through `SHOW CREATE` are a separate, explicit read (`SessionHandle::read_create_details`), because it is too slow for browsing. DDL generation and compare call it.
+
+## Note (14e)
+
+- `describe::format_pg_ddl` is gone: the PostgreSQL DDL tab reads the schema and `saveslot-schema::ddl_text` writes it. CockroachDB still shows `SHOW CREATE` and SQLite its stored statements, which are the engines' own text.
+- `table_copy::copy_ddl` stays in `saveslot-core`, against decision 6. It is load SQL for a copy between engines, with its own mapping of types and its own list of what was left out; the generator works on one engine's model and refuses most engine pairs.

@@ -7046,6 +7046,7 @@ dependencies = [
  "saveslot-lang",
  "saveslot-model",
  "saveslot-pg",
+ "saveslot-schema",
  "saveslot-store",
  "saveslot-transfer",
  "serde_json",
@@ -7063,9 +7064,11 @@ dependencies = [
 name = "saveslot-conformance"
 version = "0.6.0"
 dependencies = [
+ "proptest",
  "saveslot-core",
  "saveslot-model",
  "saveslot-pg",
+ "saveslot-schema",
  "tempfile",
 ]
 
@@ -7150,6 +7153,7 @@ version = "0.6.0"
 dependencies = [
  "proptest",
  "saveslot-core",
+ "saveslot-lang",
  "saveslot-model",
 ]
 

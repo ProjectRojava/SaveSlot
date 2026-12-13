@@ -137,6 +137,22 @@ impl ProfileConnections {
         Ok((s, model))
     }
 
+    /// One schema of `db` as it is now, down to view and trigger text: what the table dialog
+    /// fills its form from and checks before running.
+    pub async fn read_table_schema(
+        this: &WeakEntity<Self>,
+        cx: &mut AsyncApp,
+        db: &str,
+        schema: &str,
+    ) -> Result<(SessionHandle, saveslot_model::SchemaModel), CoreError> {
+        let s = Self::session_for(this, cx, db).await?;
+        let mut read = s
+            .introspect_schema(schema, Level::Sources, unix_now())
+            .await?;
+        s.read_create_details(&mut read).await?;
+        Ok((s, read))
+    }
+
     fn overrides_key(&self) -> String {
         format!("levels:{}", self.profile.id)
     }

@@ -100,6 +100,8 @@ pub enum SidebarEvent {
     ShowSource(ObjectRef),
     /// Put the object's DDL on the clipboard.
     CopyDdl(ObjectRef),
+    /// "New table…" or "Modify table…".
+    Table(crate::table_dialog::TableTarget),
     /// Open the "Depends on" / "Used by" view of the object.
     ShowDependencies(ObjectRef),
     /// Edit the object's comment (`current` is the text it has now).
@@ -1238,6 +1240,11 @@ fn render_row(
         NodeKind::Column => MenuKind::Column,
         _ => MenuKind::Other,
     };
+    // Views and foreign tables are relations too, but the table dialog is for tables.
+    let is_table = view
+        .read(cx)
+        .relation_of(row)
+        .is_some_and(|rel| is_copyable(&rel));
     if matches!(menu_kind, MenuKind::Relation)
         && let Some(rel) = view.read(cx).relation_of(row)
         && is_copyable(&rel)
@@ -1295,6 +1302,7 @@ fn render_row(
                     Box::new(ResetSchemaLevel),
                 )
                 .menu("Export tables…", Box::new(ExportSchemaTables))
+                .menu("New table…", Box::new(NewTable))
                 .menu("Import into new table…", Box::new(ImportIntoNewTable))
                 .menu("Copy tables to…", Box::new(CopySchemaTablesTo));
             let m = if pg_tools {
@@ -1304,25 +1312,32 @@ fn render_row(
             };
             m.menu("Refresh", Box::new(Refresh))
         }
-        MenuKind::Relation => menu
-            .menu("Open data", Box::new(OpenData))
-            .menu("Open structure", Box::new(OpenStructure))
-            .menu("Info and sizes", Box::new(OpenInfo))
-            .menu("View source", Box::new(ShowSource))
-            .menu("Copy DDL", Box::new(CopyDdl))
-            .menu("Dependencies", Box::new(ShowDependencies))
-            .menu("Quick documentation", Box::new(QuickDocumentation))
-            .menu("Edit comment…", Box::new(EditComment))
-            .menu("Copy name", Box::new(CopyName))
-            .menu("Copy qualified name", Box::new(CopyQualifiedName))
-            .menu("SELECT * in new query tab", Box::new(SelectStarQuery))
-            .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
-            .menu("Export…", Box::new(ExportRelation))
-            .menu("Import data…", Box::new(ImportIntoTable))
-            .menu("Generate test data…", Box::new(GenerateTestData))
-            .menu("Copy to…", Box::new(CopyRelationTo))
-            .menu("Drop…", Box::new(DropObject))
-            .menu("Refresh", Box::new(Refresh)),
+        MenuKind::Relation => {
+            let m = menu
+                .menu("Open data", Box::new(OpenData))
+                .menu("Open structure", Box::new(OpenStructure));
+            let m = if is_table {
+                m.menu("Modify table…", Box::new(ModifyTable))
+            } else {
+                m
+            };
+            m.menu("Info and sizes", Box::new(OpenInfo))
+                .menu("View source", Box::new(ShowSource))
+                .menu("Copy DDL", Box::new(CopyDdl))
+                .menu("Dependencies", Box::new(ShowDependencies))
+                .menu("Quick documentation", Box::new(QuickDocumentation))
+                .menu("Edit comment…", Box::new(EditComment))
+                .menu("Copy name", Box::new(CopyName))
+                .menu("Copy qualified name", Box::new(CopyQualifiedName))
+                .menu("SELECT * in new query tab", Box::new(SelectStarQuery))
+                .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
+                .menu("Export…", Box::new(ExportRelation))
+                .menu("Import data…", Box::new(ImportIntoTable))
+                .menu("Generate test data…", Box::new(GenerateTestData))
+                .menu("Copy to…", Box::new(CopyRelationTo))
+                .menu("Drop…", Box::new(DropObject))
+                .menu("Refresh", Box::new(Refresh))
+        }
         MenuKind::Object => menu
             .menu("View source", Box::new(ShowSource))
             .menu("Copy DDL", Box::new(CopyDdl))
@@ -1531,6 +1546,27 @@ impl Render for SchemaSidebar {
                         schema: Some(row.label),
                         restore: false,
                     });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NewTable, _, cx| {
+                if let Some(row) = this.selected_row()
+                    && matches!(row.kind, NodeKind::Schema { .. })
+                    && let Some(database) = row.database
+                {
+                    cx.emit(SidebarEvent::Table(crate::table_dialog::TableTarget {
+                        database,
+                        schema: row.label,
+                        table: None,
+                    }));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ModifyTable, _, cx| {
+                if let Some(o) = this.selected_object() {
+                    cx.emit(SidebarEvent::Table(crate::table_dialog::TableTarget {
+                        database: o.database,
+                        schema: o.schema,
+                        table: Some(o.name),
+                    }));
                 }
             }))
             .on_action(cx.listener(|this, _: &ImportIntoNewTable, _, cx| {

@@ -161,6 +161,8 @@ fn partition(d: &TableDescription) -> Option<Partition> {
 pub fn body_from_description(d: &TableDescription, with_sources: bool) -> Body {
     match d.kind {
         RelationKind::View | RelationKind::MaterializedView => Body::View(ViewBody {
+            storage: Default::default(),
+            tablespace: Default::default(),
             columns: columns(d),
             indexes: indexes(d),
             definition: with_sources.then(|| d.view_definition.clone()).flatten(),
@@ -169,6 +171,9 @@ pub fn body_from_description(d: &TableDescription, with_sources: bool) -> Body {
             security_barrier: false,
         }),
         _ => Body::Table(TableBody {
+            inherited: Default::default(),
+            storage: Default::default(),
+            tablespace: Default::default(),
             columns: columns(d),
             constraints: constraints(d),
             indexes: indexes(d),

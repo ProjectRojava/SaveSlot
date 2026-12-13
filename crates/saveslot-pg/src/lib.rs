@@ -5,6 +5,7 @@ mod apply;
 pub mod catalog;
 mod classify;
 mod describe;
+pub use describe::TableDdl;
 mod exec;
 mod introspect;
 mod load;

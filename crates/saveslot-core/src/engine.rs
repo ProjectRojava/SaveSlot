@@ -61,8 +61,11 @@ impl EngineKind {
                     | C::PG_CLIENT_TOOLS
                     | C::TRANSACTIONAL_DDL
                     | C::DROP_CASCADE
+                    | C::IDENTITY_COLUMNS
             }
-            EngineKind::Cockroach => pg_wire | C::SNAPSHOT_READS | C::JOBS | C::DROP_CASCADE,
+            EngineKind::Cockroach => {
+                pg_wire | C::SNAPSHOT_READS | C::JOBS | C::DROP_CASCADE | C::IDENTITY_COLUMNS
+            }
             // Attached databases appear as schemas; cancel is `sqlite3_interrupt`, which is local.
             EngineKind::Sqlite => {
                 C::TRANSACTIONS
@@ -73,6 +76,7 @@ impl EngineKind {
                     | C::RETURNING
                     | C::LOCAL_FILE
                     | C::TRANSACTIONAL_DDL
+                    | C::TABLE_REBUILD
             }
             EngineKind::MySql | EngineKind::MariaDb => C::NONE,
         }
@@ -127,6 +131,11 @@ impl Capabilities {
     pub const TRANSACTIONAL_DDL: Self = Self(1 << 22);
     /// `DROP … CASCADE` exists.
     pub const DROP_CASCADE: Self = Self(1 << 23);
+    /// Changing a table may mean rebuilding it, which can also put its columns in another order
+    /// (SQLite).
+    pub const TABLE_REBUILD: Self = Self(1 << 24);
+    /// `GENERATED … AS IDENTITY` columns.
+    pub const IDENTITY_COLUMNS: Self = Self(1 << 25);
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0

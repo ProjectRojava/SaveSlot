@@ -69,10 +69,36 @@ pub fn normalize_expression(expression: &str) -> String {
     normalize(expression, &[])
 }
 
+/// The query of a view's definition, without the `CREATE VIEW … AS` some sources put before it
+/// or the `;` after it.
+pub(crate) fn view_query(definition: &str) -> &str {
+    let text = definition.trim().trim_end_matches(';').trim_end();
+    let tokens = tokenize(text);
+    let word = |range: &std::ops::Range<usize>| text.get(range.clone()).unwrap_or_default();
+    let create = tokens
+        .first()
+        .is_some_and(|t| word(&t.range).eq_ignore_ascii_case("create"));
+    if !create {
+        return text;
+    }
+    let mut depth = 0i32;
+    for t in &tokens {
+        match word(&t.range) {
+            "(" => depth += 1,
+            ")" => depth -= 1,
+            w if depth == 0 && w.eq_ignore_ascii_case("as") => {
+                return text.get(t.range.end..).unwrap_or(text).trim_start();
+            }
+            _ => {}
+        }
+    }
+    text
+}
+
 /// [`normalize_expression`] for a view's text, without the names of its own database and schema
 /// in front of what it reads: servers differ in whether they write them.
 pub(crate) fn normalize_view(definition: &str, database: &str, schema: &str) -> String {
-    normalize(definition, &[database, schema])
+    normalize(view_query(definition), &[database, schema])
 }
 
 fn normalize(expression: &str, qualifiers: &[&str]) -> String {

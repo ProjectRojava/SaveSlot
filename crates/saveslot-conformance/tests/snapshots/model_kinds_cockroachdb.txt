@@ -59,7 +59,7 @@ schema model_kinds (Sources)
     | 		SELECT 1;
     | 	$$
   type mood
-    type: enum
+    Enum(["sad", "ok", "happy"])
     | CREATE TYPE model_kinds.mood AS ENUM ('sad', 'ok', 'happy')
  dependencies:
   model_kinds.account_counts -> model_kinds.account (Normal)

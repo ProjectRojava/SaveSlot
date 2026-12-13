@@ -48,6 +48,12 @@ pub(crate) async fn run_schema(
     statements: &[SchemaStatement],
     atomic: bool,
 ) -> Result<SchemaOutcome, SchemaError> {
+    // No server generator emits one; running it as a plain statement would ignore its rows.
+    if statements.iter().any(|s| s.must_return_nothing) {
+        return Err(SchemaError::Session(
+            "row checks are not supported on this server".into(),
+        ));
+    }
     if atomic {
         run_atomic(client, statements).await?;
     } else {
