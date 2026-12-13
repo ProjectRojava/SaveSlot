@@ -49,6 +49,12 @@ enum Command {
         opts: saveslot_core::ApplyOptions,
         reply: oneshot::Sender<Result<saveslot_core::ApplyOutcome, saveslot_core::ApplyError>>,
     },
+    /// Run a previewed schema change (see `schema_run.rs`).
+    RunSchema {
+        statements: Vec<saveslot_core::SchemaStatement>,
+        atomic: bool,
+        reply: oneshot::Sender<Result<saveslot_core::SchemaOutcome, saveslot_core::SchemaError>>,
+    },
     /// Run one editor statement (bounded fetch, notices, transaction tracking).
     Exec {
         sql: String,
@@ -441,6 +447,18 @@ impl SessionHandle {
                         }
                         let _ = reply.send(res);
                     }
+                    Command::RunSchema {
+                        statements,
+                        atomic,
+                        reply,
+                    } => {
+                        let _ = state_tx.send(SessionState::Busy);
+                        let res = crate::schema_run::run_schema(&client, &statements, atomic).await;
+                        if *state_tx.borrow() == SessionState::Busy {
+                            let _ = state_tx.send(SessionState::Idle);
+                        }
+                        let _ = reply.send(res);
+                    }
                     Command::Ping { reply } => {
                         let t = Instant::now();
                         let r = client
@@ -660,6 +678,13 @@ impl SessionHandle {
                     Command::Load { ready, .. } => {
                         let _ = ready.send(Err(CoreError::Invalid("not a real session".into())));
                     }
+                    Command::RunSchema {
+                        statements, reply, ..
+                    } => {
+                        let _ = reply.send(Ok(saveslot_core::SchemaOutcome {
+                            statements: statements.len(),
+                        }));
+                    }
                     Command::Sqlite(_) => {}
                     Command::Close => break,
                 }
@@ -805,6 +830,37 @@ impl SessionHandle {
             .map_err(|_| saveslot_core::ApplyError::Session("the session is closed".into()))?;
         rx.await
             .map_err(|_| saveslot_core::ApplyError::Session("the session is closed".into()))?
+    }
+
+    /// Run a previewed schema change: exactly these statements (ADR-059). All or nothing where
+    /// [`saveslot_core::runs_in_one_transaction`] says so, one by one otherwise. Refuses
+    /// read-only sessions and sessions with a transaction open before anything is sent.
+    #[allow(clippy::result_large_err)]
+    pub async fn run_schema(
+        &self,
+        statements: Vec<saveslot_core::SchemaStatement>,
+    ) -> Result<saveslot_core::SchemaOutcome, saveslot_core::SchemaError> {
+        use saveslot_core::SchemaError;
+        if self.info().read_only {
+            return Err(SchemaError::ReadOnly);
+        }
+        if self.tx_status() != TxStatus::Idle {
+            return Err(SchemaError::Session(
+                "a transaction is open on this session: commit or roll it back first".into(),
+            ));
+        }
+        let atomic = saveslot_core::runs_in_one_transaction(&statements, self.info().capabilities);
+        let closed = || SchemaError::Session("the session is closed".into());
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Command::RunSchema {
+                statements,
+                atomic,
+                reply,
+            })
+            .await
+            .map_err(|_| closed())?;
+        rx.await.map_err(|_| closed())?
     }
 
     /// Start loading rows into `spec.target` (Phase 13e). The session is busy until the returned

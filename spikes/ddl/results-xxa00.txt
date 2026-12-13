@@ -1,0 +1,89 @@
+################ crdb
+DROP SCHEMA IF EXISTS phase14_s26 CASCADE;
+DROP SCHEMA
+CREATE SCHEMA phase14_s26;
+CREATE SCHEMA
+SET search_path = phase14_s26;
+SET
+SET autocommit_before_ddl = off;
+SET
+CREATE TABLE t (id INT PRIMARY KEY, a INT) WITH (schema_locked = false);
+CREATE TABLE
+INSERT INTO t VALUES (1,1),(2,1);
+INSERT 0 2
+\echo --- unlocked: unique index over duplicates in a txn with another statement
+--- unlocked: unique index over duplicates in a txn with another statement
+BEGIN;
+BEGIN
+ALTER TABLE t ADD COLUMN b INT;
+ALTER TABLE
+CREATE UNIQUE INDEX t_a ON t (a);
+CREATE INDEX
+COMMIT;
+ROLLBACK;
+ERROR:  XXA00: transaction committed but schema change aborted with error: (23505): failed to ingest index entries during backfill: duplicate key value violates unique constraint "t_a"
+DETAIL:  Key (a)=(1) already exists.
+HINT:  Some of the non-DDL statements may have committed successfully, but some of the DDL statement(s) failed.
+Manual inspection may be required to determine the actual state of the database.
+--
+See: https://go.crdb.dev/issue-v/42061/v26.4
+CONSTRAINT NAME:  t_a
+ERROR:  25P01: there is no transaction in progress
+SELECT column_name FROM information_schema.columns WHERE table_schema='phase14_s26' AND table_name='t' ORDER BY 1;
+ column_name 
+-------------
+ a
+ id
+(2 rows)
+
+SELECT index_name FROM information_schema.statistics WHERE table_schema='phase14_s26' AND table_name='t' GROUP BY 1 ORDER BY 1;
+ index_name 
+------------
+ t_pkey
+(1 row)
+
+\echo --- unlocked: DML then DDL, failing constraint validated at commit
+--- unlocked: DML then DDL, failing constraint validated at commit
+BEGIN;
+BEGIN
+INSERT INTO t VALUES (3,2);
+INSERT 0 1
+ALTER TABLE t ADD CONSTRAINT t_a_uq UNIQUE (a);
+ALTER TABLE
+COMMIT;
+ERROR:  XXA00: transaction committed but schema change aborted with error: (23505): failed to ingest index entries during backfill: duplicate key value violates unique constraint "t_a_uq"
+DETAIL:  Key (a)=(1) already exists.
+HINT:  Some of the non-DDL statements may have committed successfully, but some of the DDL statement(s) failed.
+Manual inspection may be required to determine the actual state of the database.
+--
+See: https://go.crdb.dev/issue-v/42061/v26.4
+CONSTRAINT NAME:  t_a_uq
+ROLLBACK;
+ERROR:  25P01: there is no transaction in progress
+SELECT count(*) FROM t;
+ count 
+-------
+     3
+(1 row)
+
+\echo --- schema_locked can be switched per table inside a txn?
+--- schema_locked can be switched per table inside a txn?
+CREATE TABLE u (id INT PRIMARY KEY);
+CREATE TABLE
+BEGIN; ALTER TABLE u SET (schema_locked = false); ALTER TABLE u ADD COLUMN x INT; COMMIT;
+BEGIN
+ERROR:  22023: "schema_locked" can only be set/reset on its own without other parameters in a single-statement implicit transaction.
+ERROR:  25P02: current transaction is aborted, commands ignored until end of transaction block
+ROLLBACK
+ROLLBACK;
+ERROR:  25P01: there is no transaction in progress
+\echo --- primary default for new tables
+--- primary default for new tables
+SHOW create_table_with_schema_locked;
+ create_table_with_schema_locked 
+---------------------------------
+ on
+(1 row)
+
+DROP SCHEMA phase14_s26 CASCADE;
+DROP SCHEMA

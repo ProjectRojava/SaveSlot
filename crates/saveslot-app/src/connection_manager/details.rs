@@ -5,12 +5,12 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Icon, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use saveslot_core::{AuthMethod, ConnectionProfile, folders};
+use saveslot_core::{AuthMethod, ConnectionProfile, EnvTag, folders};
 
 use super::{ConnectionManager, engine_icon, env_badge};
 use crate::actions::*;
@@ -20,8 +20,15 @@ use crate::state::AppState;
 use crate::theme::{env_color, is_dark};
 use crate::ui;
 
-/// Width of the details panel.
-const PANEL_WIDTH: f32 = 420.;
+/// The details panel takes this share of the window, within the bounds below, so on a wide
+/// screen the facts get room instead of the list stretching across the whole window.
+const PANEL_SHARE: f32 = 0.3;
+const PANEL_MIN: f32 = 380.;
+const PANEL_MAX: f32 = 520.;
+
+pub(super) fn panel_width(window_width: f32) -> f32 {
+    (window_width * PANEL_SHARE).clamp(PANEL_MIN, PANEL_MAX)
+}
 
 /// How long ago a connection was last used, in the buckets the list shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,14 +87,23 @@ impl Field {
     }
 }
 
-fn fields(p: &ConnectionProfile, last_used: Age) -> Vec<Field> {
+/// A titled group of facts in the panel.
+struct Section {
+    title: String,
+    fields: Vec<Field>,
+}
+
+fn sections(p: &ConnectionProfile, last_used: Age) -> Vec<Section> {
     let mut out = Vec::new();
     if let Some(s) = p.sqlite.as_ref().filter(|_| !p.engine.is_networked()) {
-        out.push(Field::new(
-            t!("connections-field-file"),
-            s.path.display().to_string(),
-            true,
-        ));
+        out.push(Section {
+            title: t!("connections-section-file"),
+            fields: vec![Field::new(
+                t!("connections-field-file"),
+                s.path.display().to_string(),
+                true,
+            )],
+        });
     } else {
         let sign_in = match p.auth {
             AuthMethod::Password => format!(
@@ -98,24 +114,36 @@ fn fields(p: &ConnectionProfile, last_used: Age) -> Vec<Field> {
             AuthMethod::Cert => t!("connections-sign-in-cert"),
             AuthMethod::None => t!("connections-sign-in-none"),
         };
-        out.extend([
-            Field::new(t!("connections-field-host"), p.host.clone(), true),
-            Field::new(t!("connections-field-port"), p.port.to_string(), false),
-            Field::new(t!("connections-field-database"), p.database.clone(), false),
-            Field::new(t!("connections-field-user"), p.user.clone(), false),
-            Field::new(t!("connections-field-sign-in"), sign_in, false),
-            Field::new(t!("connections-field-tls"), p.tls.mode.as_str(), false),
-            Field::new(t!("connections-field-route"), p.transport.label(), false),
-        ]);
+        out.push(Section {
+            title: t!("connections-section-server"),
+            fields: vec![
+                Field::new(t!("connections-field-host"), p.host.clone(), true),
+                Field::new(t!("connections-field-port"), p.port.to_string(), false),
+                Field::new(t!("connections-field-database"), p.database.clone(), false),
+            ],
+        });
+        out.push(Section {
+            title: t!("connections-section-access"),
+            fields: vec![
+                Field::new(t!("connections-field-user"), p.user.clone(), false),
+                Field::new(t!("connections-field-sign-in"), sign_in, false),
+                Field::new(t!("connections-field-tls"), p.tls.mode.as_str(), false),
+                Field::new(t!("connections-field-route"), p.transport.label(), false),
+            ],
+        });
     }
-    if let Some(f) = &p.folder {
-        out.push(Field::new(t!("connections-field-folder"), f.clone(), false));
-    }
-    out.push(Field::new(
+    let mut activity = vec![Field::new(
         t!("connections-field-last-connected"),
         age_text(last_used),
         false,
-    ));
+    )];
+    if let Some(f) = &p.folder {
+        activity.push(Field::new(t!("connections-field-folder"), f.clone(), false));
+    }
+    out.push(Section {
+        title: t!("connections-section-activity"),
+        fields: activity,
+    });
     out
 }
 
@@ -149,27 +177,33 @@ impl ConnectionManager {
         let last_used = age(now_secs(), st.last_used(p.id));
         let connecting = self.connecting.is_some();
 
+        let accent = env_color(shown, dark);
         let header = h_flex()
             .gap(ui::space::MD)
+            .items_start()
             .child(
                 div()
                     .flex_shrink_0()
-                    .size(px(40.))
+                    .size(px(44.))
                     .rounded(ui::RADIUS)
-                    .bg(tile_bg)
+                    .bg(accent.map_or(tile_bg, |c| c.opacity(0.16)))
+                    .border_1()
+                    .border_color(accent.map_or(border, |c| c.opacity(0.5)))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_color(env_color(shown, dark).unwrap_or(muted))
+                    .text_color(accent.unwrap_or(muted))
                     .child(Icon::new(engine_icon(p)).size_5()),
             )
             .child(
                 v_flex()
+                    .flex_1()
                     .min_w_0()
-                    .gap(px(2.))
+                    .gap(ui::space::XS)
                     .child(
+                        // Names are often host names: two lines keep them readable in full.
                         div()
-                            .truncate()
+                            .line_clamp(2)
                             .text_size(ui::text::LG)
                             .font_semibold()
                             .text_color(fg)
@@ -177,6 +211,7 @@ impl ConnectionManager {
                     )
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .gap(ui::space::SM)
                             .child(ui::caption(server, cx))
                             .children(env_badge(shown, dark))
@@ -187,60 +222,111 @@ impl ConnectionManager {
                     ),
             );
 
-        let actions = h_flex()
-            .gap(ui::space::SM)
-            .child(
-                Button::new("details-connect")
-                    .small()
-                    .primary()
-                    .icon(IconName::Play)
-                    .label(t!("connections-connect"))
-                    .loading(connecting)
-                    .disabled(connecting)
-                    .tooltip_with_action(t!("connections-connect-tip"), &Connect, None)
-                    .on_click(cx.listener(|this, _, window, cx| this.connect_selected(window, cx))),
-            )
-            .child(
-                Button::new("details-edit")
-                    .small()
-                    .outline()
-                    .icon(IconName::Pencil)
-                    .label(t!("connections-edit-button"))
-                    .tooltip_with_action(t!("connections-edit-button"), &EditConnection, None)
-                    .on_click(cx.listener(|this, _, window, cx| this.edit_selected(window, cx))),
-            )
-            .child(ui::spacer())
-            .child(
-                ui::action_button(
-                    "details-duplicate",
-                    IconName::Copy,
-                    t!("connections-duplicate"),
-                    &DuplicateConnection,
+        // Say what the tag means before the user connects. Confirmation follows the profile's own
+        // tag (as the dialogs check it), not one inherited from its folder.
+        let notice = if p.color == EnvTag::Prod {
+            Some((
+                IconName::TriangleAlert,
+                cx.theme().danger,
+                t!("connections-prod-notice"),
+            ))
+        } else if p.read_only {
+            Some((IconName::Lock, muted, t!("connections-read-only-notice")))
+        } else {
+            None
+        };
+        let notice = notice.map(|(icon, color, text)| {
+            h_flex()
+                .items_start()
+                .gap(ui::space::SM)
+                .px(ui::space::MD)
+                .py(ui::space::SM)
+                .rounded(ui::RADIUS)
+                .bg(color.opacity(0.08))
+                .border_1()
+                .border_color(color.opacity(0.3))
+                .child(
+                    Icon::new(icon)
+                        .size_4()
+                        .flex_shrink_0()
+                        .mt(px(1.))
+                        .text_color(color),
                 )
-                .on_click(cx.listener(|this, _, window, cx| this.duplicate_selected(window, cx))),
-            )
-            .children(p.engine.is_networked().then(|| {
-                ui::action_button(
-                    "details-copy-string",
-                    IconName::Link,
-                    t!("connections-copy-string"),
-                    &CopyConnectionString,
+                .child(div().flex_1().min_w_0().text_size(ui::text::SM).child(text))
+        });
+
+        let actions =
+            v_flex()
+                .gap(ui::space::SM)
+                .child(
+                    h_flex()
+                        .gap(ui::space::SM)
+                        .child(
+                            Button::new("details-connect")
+                                .flex_1()
+                                .primary()
+                                .icon(IconName::Play)
+                                .label(t!("connections-connect"))
+                                .loading(connecting)
+                                .disabled(connecting)
+                                .tooltip_with_action(t!("connections-connect-tip"), &Connect, None)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.connect_selected(window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("details-edit")
+                                .outline()
+                                .icon(IconName::Pencil)
+                                .label(t!("connections-edit-button"))
+                                .tooltip_with_action(
+                                    t!("connections-edit-button"),
+                                    &EditConnection,
+                                    None,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.edit_selected(window, cx)
+                                })),
+                        ),
                 )
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.copy_connection_string(window, cx)),
-                )
-            }))
-            .child(
-                ui::action_button(
-                    "details-delete",
-                    IconName::Trash,
-                    t!("connections-delete-button"),
-                    &DeleteConnection,
-                )
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.confirm_delete_selected(window, cx)),
-                ),
-            );
+                .child(
+                    h_flex()
+                        .gap(ui::space::XS)
+                        .child(
+                            ui::action_button(
+                                "details-duplicate",
+                                IconName::Copy,
+                                t!("connections-duplicate"),
+                                &DuplicateConnection,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| this.duplicate_selected(window, cx),
+                            )),
+                        )
+                        .children(p.engine.is_networked().then(|| {
+                            ui::action_button(
+                                "details-copy-string",
+                                IconName::Link,
+                                t!("connections-copy-string"),
+                                &CopyConnectionString,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| this.copy_connection_string(window, cx),
+                            ))
+                        }))
+                        .child(ui::spacer())
+                        .child(
+                            ui::action_button(
+                                "details-delete",
+                                IconName::Trash,
+                                t!("connections-delete-button"),
+                                &DeleteConnection,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| this.confirm_delete_selected(window, cx),
+                            )),
+                        ),
+                );
 
         let field = |f: Field| {
             v_flex()
@@ -263,36 +349,56 @@ impl ConnectionManager {
                         .child(f.value),
                 )
         };
-        let mut rows = v_flex().gap(ui::space::MD);
-        let mut pending: Option<Field> = None;
-        for f in fields(p, last_used) {
-            if f.wide {
-                if let Some(left) = pending.take() {
-                    rows = rows.child(
-                        h_flex()
-                            .gap(ui::space::LG)
-                            .child(field(left))
-                            .child(div().flex_1()),
-                    );
+        let pair = |left: AnyElement, right: AnyElement| {
+            h_flex()
+                .gap(ui::space::LG)
+                .child(left)
+                .child(right)
+                .into_any_element()
+        };
+        let blank = || div().flex_1().into_any_element();
+        let mut groups = v_flex().gap(ui::space::LG);
+        for section in sections(p, last_used) {
+            let mut rows: Vec<AnyElement> = Vec::new();
+            let mut pending: Option<Field> = None;
+            for f in section.fields {
+                if f.wide {
+                    if let Some(left) = pending.take() {
+                        rows.push(pair(field(left).into_any_element(), blank()));
+                    }
+                    rows.push(field(f).into_any_element());
+                } else if let Some(left) = pending.take() {
+                    rows.push(pair(
+                        field(left).into_any_element(),
+                        field(f).into_any_element(),
+                    ));
+                } else {
+                    pending = Some(f);
                 }
-                rows = rows.child(field(f));
-            } else if let Some(left) = pending.take() {
-                rows = rows.child(
-                    h_flex()
-                        .gap(ui::space::LG)
-                        .child(field(left))
-                        .child(field(f)),
-                );
-            } else {
-                pending = Some(f);
             }
-        }
-        if let Some(left) = pending {
-            rows = rows.child(
-                h_flex()
-                    .gap(ui::space::LG)
-                    .child(field(left))
-                    .child(div().flex_1()),
+            if let Some(left) = pending {
+                rows.push(pair(field(left).into_any_element(), blank()));
+            }
+            groups = groups.child(
+                v_flex()
+                    .gap(ui::space::SM)
+                    .child(
+                        div()
+                            .text_size(ui::text::XS)
+                            .font_semibold()
+                            .text_color(muted)
+                            .child(section.title.to_uppercase()),
+                    )
+                    .child(
+                        v_flex()
+                            .gap(ui::space::MD)
+                            .p(ui::space::MD)
+                            .rounded(ui::RADIUS)
+                            .bg(tile_bg.opacity(0.4))
+                            .border_1()
+                            .border_color(border)
+                            .children(rows),
+                    ),
             );
         }
 
@@ -301,6 +407,9 @@ impl ConnectionManager {
         };
         let hints = v_flex()
             .gap(ui::space::XS)
+            .pt(ui::space::MD)
+            .border_t_1()
+            .border_color(border)
             .child(hint(t!("connections-connect"), &Connect))
             .child(hint(t!("connections-edit-button"), &EditConnection))
             .child(hint(t!("connections-duplicate"), &DuplicateConnection))
@@ -310,17 +419,18 @@ impl ConnectionManager {
         v_flex()
             .id("connection-details")
             .flex_shrink_0()
-            .w(px(PANEL_WIDTH))
+            .w(px(panel_width(f32::from(window.viewport_size().width))))
             .h_full()
             .overflow_y_scroll()
             .border_l_1()
             .border_color(border)
+            .bg(cx.theme().sidebar)
             .p(ui::space::XL)
             .gap(ui::space::LG)
             .child(header)
+            .children(notice)
             .child(actions)
-            .child(div().h(px(1.)).bg(border))
-            .child(rows)
+            .child(groups)
             .child(ui::spacer())
             .child(hints)
             .into_any_element()
@@ -329,7 +439,35 @@ impl ConnectionManager {
 
 #[cfg(test)]
 mod tests {
-    use super::{Age, age};
+    use saveslot_core::{ConnectionProfile, SqliteSettings};
+
+    use super::{Age, age, panel_width, sections};
+
+    #[test]
+    fn the_panel_grows_with_the_window_within_its_bounds() {
+        assert_eq!(panel_width(800.), 380.);
+        assert!((panel_width(1600.) - 480.).abs() < 0.01);
+        assert_eq!(panel_width(4000.), 520.);
+    }
+
+    #[test]
+    fn a_server_profile_groups_its_facts_and_a_file_profile_shows_only_the_file() {
+        let mut server = ConnectionProfile::new("db");
+        server.folder = Some("team".into());
+        let shape = |p: &ConnectionProfile| {
+            sections(p, Age::Never)
+                .iter()
+                .map(|s| s.fields.len())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shape(&server),
+            [3, 4, 2],
+            "server, access, activity with folder"
+        );
+        let file = ConnectionProfile::sqlite("local", SqliteSettings::new("/tmp/x.db"));
+        assert_eq!(shape(&file), [1, 1], "file, activity");
+    }
 
     #[test]
     fn ages_fall_into_the_buckets_the_list_shows() {

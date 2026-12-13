@@ -22,6 +22,7 @@ fn vf(column: &str, type_name: &str, op: ValueOp, values: &[&str]) -> ValueFilte
 
 fn request(t: &Target, filter: Option<&str>, value_filters: Vec<ValueFilter>) -> PageRequest {
     PageRequest {
+        computed: Vec::new(),
         table: RelationRef {
             database: t.database().to_owned(),
             schema: t.schema().to_owned(),

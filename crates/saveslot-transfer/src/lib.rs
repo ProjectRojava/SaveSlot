@@ -16,6 +16,7 @@ pub mod pipeline;
 pub mod policy;
 pub mod read;
 pub mod script;
+pub mod sql_script;
 pub mod template;
 
 pub use compress::Compression;

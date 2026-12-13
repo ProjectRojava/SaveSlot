@@ -34,13 +34,25 @@ One phase per milestone in the [roadmap](roadmap.md#12-milestones). Feature IDs 
 | 11 | [Language engine](phases/v0.4/phase-11-language-engine.md) | v0.4 | XL | 10 | Error-tolerant parser, schema-aware completion, formatter, diagnostics, production guard rails |
 | 12 | [Grid Pro](phases/v0.5/phase-12-grid-pro.md) | v0.5 | L | 10, 11 | Typed values, keyset paging, FK navigation, aggregates, value editors, charts, maps |
 | 13 | [Data movement](phases/v0.6/phase-13-data-movement.md) | v0.6 | L | 12 | Export formats and templates, import wizard, cross-source copy, dump/restore, data search |
-| 14 | [Schema tooling](phases/v0.7/phase-14-schema-tooling.md) | v0.7 | XL | 11, 13 | Diff engine, modify dialogs, SQL generator, schema compare and migrations, ER diagrams |
+| 14 | [Schema tooling](phases/v0.7/phase-14-schema-tooling.md) | v0.7 | XL | 10–13 | Diff engine, modify dialogs, SQL generator, schema compare and migrations, ER diagrams |
 | 15 | [Insight](phases/v0.8/phase-15-insight.md) | v0.8 | L | 14 | Inspections, quick fixes, refactorings, visual explain, roles, activity, locks |
 | 16 | [MySQL and MariaDB](phases/v0.9/phase-16-mysql-mariadb.md) | v0.9 | L | 11 | Tier 2 support across every feature area |
-| 17 | [Workspace and AI](phases/v0.9/phase-17-workspace-ai.md) | v0.9 | XL | 15 | Workspaces, local history, Git status, keymaps, themes, opt-in AI assistant, debugger (stretch) |
+| 17 | [Workspace](phases/v0.9/phase-17-workspace.md) | v0.9 | L | 15 | Workspaces, local history, Git status, keymaps, themes, debugger (stretch) |
 | 18 | [v0.10 release](phases/v0.10/phase-18-release.md) | v0.10 | M | all | RC cycle, quality gates, signing, auto-update, docs site, stability promises |
 
 Phase 16 can start once Phase 11 lands and run alongside Phases 12–15. It enables each MySQL/MariaDB feature area as the matching phase merges.
+
+## After v0.10 (drafts)
+
+From the roadmap's [v0.11 sketch](roadmap.md#141-v011-reach-sketch). Drafts: they are revised at v0.10 feature freeze, when the carry-over is known.
+
+| # | Phase | Release | Size | Depends on | Outcome |
+|---|---|---|---|---|---|
+| 19 | [DuckDB](phases/v0.11/phase-19-duckdb.md) | v0.11 | L | 18 | DuckDB at Tier 2; Parquet, CSV and JSON files queried in place |
+| 20 | [Language server](phases/v0.11/phase-20-language-server.md) | v0.11 | L | 18 | `saveslot-lsp`: completion, diagnostics and formatting in other editors, read-only from the cached models |
+| 21 | [Carry-over, field fixes and release](phases/v0.11/phase-21-carry-over-and-release.md) | v0.11 | M | 18, 19, 20 | What slipped from v0.10, fixes users report, v0.11.0 release |
+
+Parked plans, not scheduled for any release: [AI assistant](phases/later/ai-assistant.md).
 
 ## Conventions
 

@@ -13,11 +13,13 @@ use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Icon, Sizable as _, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
     Window, px,
 };
+use gpui_kit::{Focusable as _, MouseDownEvent};
 use saveslot_core::find::Needle;
 use saveslot_core::{
     CellRange, ColumnFormat, ColumnLayout, CopyValue, CoreError, DEFAULT_PAGE_SIZE, Dir,
@@ -27,9 +29,13 @@ use saveslot_core::{
 };
 use saveslot_pg::{DriverRuntime, SessionHandle};
 
+mod computed;
 mod editing;
 
-use super::cell::{GridCell, build_cells, render_cell, render_placeholder};
+use super::cell::{
+    GridCell, RowNumber, build_cells, render_cell, render_placeholder, render_row_number,
+    render_row_number_head, row_number_width,
+};
 use crate::actions::*;
 use crate::i18n::t;
 pub use editing::EditBuffer;
@@ -146,6 +152,8 @@ impl StatusInfo {
 pub struct PagedTableDelegate {
     pub table: RelationRef,
     pub meta: Vec<TableColumn>,
+    /// The virtual columns among `meta`, as `(name, expression)`.
+    computed: Vec<(String, String)>,
     shown: Vec<usize>,
     classes: Vec<TypeClass>,
     /// Display formats of the shown columns (from `layout`).
@@ -198,6 +206,7 @@ impl PagedTableDelegate {
         let mut this = Self {
             table,
             meta,
+            computed: Vec::new(),
             shown: Vec::new(),
             classes: Vec::new(),
             formats: Vec::new(),
@@ -310,6 +319,9 @@ impl PagedTableDelegate {
         if !flags.is_empty() {
             lines.push(flags.join(", "));
         }
+        if let Some((_, expression)) = self.computed.iter().find(|(n, _)| *n == m.name) {
+            lines.push(format!("= {expression}"));
+        }
         if let Some(c) = self.col_def(col).and_then(|d| d.comment.as_deref()) {
             lines.push(c.to_owned());
         }
@@ -421,12 +433,12 @@ impl PagedTableDelegate {
         self.end_row == Some(0) && self.n_new() == 0
     }
 
-    /// Names of the columns the grid shows, in order (what an export of this view contains).
+    /// Names of the table's own columns the grid shows, in order (what an export of this view
+    /// contains and what a search looks in).
     pub fn export_columns(&self) -> Vec<String> {
-        self.shown
-            .iter()
-            .map(|i| self.meta[*i].name.clone())
-            .collect()
+        let mut names = self.headers();
+        names.retain(|n| !self.is_virtual(n));
+        names
     }
 
     pub fn shown_len(&self) -> usize {
@@ -507,6 +519,12 @@ impl PagedTableDelegate {
         }
         let req = PageRequest {
             table: self.table.clone(),
+            computed: self
+                .computed
+                .iter()
+                .filter(|(name, _)| columns.contains(name))
+                .cloned()
+                .collect(),
             columns,
             // With a key, OFFSET pages use the same total order as keyset pages, so the two agree.
             order: keys.as_deref().map_or_else(|| order.to_vec(), key_sort),
@@ -777,6 +795,9 @@ impl PagedTableDelegate {
         order: Vec<(String, Dir)>,
         cx: &mut Context<TableState<Self>>,
     ) {
+        // Whatever asked for it (a header, a saved view), a virtual column is never a sort key.
+        let mut order = order;
+        order.retain(|(name, _)| !self.is_virtual(name));
         self.generation += 1;
         let generation = self.generation;
         // Everything in flight belongs to the old request: drop it.
@@ -952,6 +973,10 @@ impl PagedTableDelegate {
     pub fn value_filter_from_selection(&self, op: ValueOp) -> Option<ValueFilter> {
         let (row, col) = self.focus.or(self.anchor)?;
         let meta = self.column_meta(col)?;
+        // A filter runs on the table, which has no such column.
+        if self.is_virtual(&meta.name) {
+            return None;
+        }
         let (op, values) = match op {
             ValueOp::IsNull | ValueOp::IsNotNull => (op, vec![]),
             ValueOp::In => {
@@ -1097,6 +1122,10 @@ impl TableDelegate for PagedTableDelegate {
             .sort(sort)
             .movable(true)
             .resizable(true);
+        // Sorting runs on the table, which has no virtual column.
+        if self.is_virtual(&m.name) {
+            c.sort = None;
+        }
         // At least one column keeps scrolling.
         if ix < self.layout.frozen.min(self.shown.len().saturating_sub(1)) {
             c = c.fixed_left();
@@ -1139,6 +1168,9 @@ impl TableDelegate for PagedTableDelegate {
         let Some(name) = self.column_name(col_ix).map(str::to_owned) else {
             return;
         };
+        if self.is_virtual(&name) {
+            return;
+        }
         let order = match sort {
             ColumnSort::Default => vec![],
             ColumnSort::Ascending => vec![(name, Dir::Asc)],
@@ -1218,6 +1250,58 @@ impl TableDelegate for PagedTableDelegate {
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
+    }
+
+    fn render_header(
+        &mut self,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let width = row_number_width(self.total_rows() + self.n_new());
+        gpui_kit::div()
+            .id("header")
+            .child(render_row_number_head(width, cx))
+    }
+
+    fn render_tr(
+        &mut self,
+        row_ix: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let n = self.n_new();
+        let rows = self.total_rows() + n;
+        let number = if row_ix >= rows {
+            RowNumber::Blank
+        } else if row_ix < n {
+            RowNumber::New
+        } else {
+            // Paged rows start after the pinned new rows.
+            RowNumber::Nth(row_ix - n + 1)
+        };
+        let selected = self
+            .range()
+            .is_some_and(|r| r.row_range().contains(&row_ix));
+        let cell = render_row_number(number, selected, row_number_width(rows), cx).when(
+            row_ix < rows,
+            |cell| {
+                // A click selects the whole row; with Shift, every row from the anchor to it.
+                cell.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |t, ev: &MouseDownEvent, window, cx| {
+                        let last = t.delegate().columns_count(cx).saturating_sub(1);
+                        let d = t.delegate_mut();
+                        if !ev.modifiers.shift {
+                            d.select_cell(row_ix, 0, false);
+                        }
+                        d.select_cell(row_ix, last, true);
+                        window.focus(&t.focus_handle(cx), cx);
+                        cx.notify();
+                    }),
+                )
+            },
+        );
+        gpui_kit::div().id(("row", row_ix)).child(cell)
     }
 
     fn render_td(
@@ -1325,20 +1409,27 @@ impl TableDelegate for PagedTableDelegate {
         }
         let mut m = m
             .menu("Edit templates…", Box::new(EditTemplates))
-            .menu("Inspect cell", Box::new(InspectCell))
-            .separator()
-            .menu("Filter: equal to this value", Box::new(FilterEqual))
-            .menu("Filter: not equal to this value", Box::new(FilterNotEqual))
-            .menu("Filter: less than this value", Box::new(FilterLess))
-            .menu("Filter: greater than this value", Box::new(FilterGreater))
-            .menu("Filter: starts with this value", Box::new(FilterStartsWith))
-            .menu("Filter: is NULL", Box::new(FilterIsNull))
-            .menu("Filter: is not NULL", Box::new(FilterIsNotNull))
-            .menu(
-                "Filter: any of the selected values",
-                Box::new(FilterInSelection),
-            )
-            .menu("Quick filter on this column…", Box::new(QuickFilterColumn));
+            .menu("Inspect cell", Box::new(InspectCell));
+        m = m.separator();
+        let on_virtual = self
+            .focus
+            .or(self.anchor)
+            .is_some_and(|(_, c)| self.is_virtual_col(c));
+        if !on_virtual {
+            m = m
+                .menu("Filter: equal to this value", Box::new(FilterEqual))
+                .menu("Filter: not equal to this value", Box::new(FilterNotEqual))
+                .menu("Filter: less than this value", Box::new(FilterLess))
+                .menu("Filter: greater than this value", Box::new(FilterGreater))
+                .menu("Filter: starts with this value", Box::new(FilterStartsWith))
+                .menu("Filter: is NULL", Box::new(FilterIsNull))
+                .menu("Filter: is not NULL", Box::new(FilterIsNotNull))
+                .menu(
+                    "Filter: any of the selected values",
+                    Box::new(FilterInSelection),
+                )
+                .menu("Quick filter on this column…", Box::new(QuickFilterColumn));
+        }
         if let Some(d) = self.description() {
             let focused = self
                 .focus

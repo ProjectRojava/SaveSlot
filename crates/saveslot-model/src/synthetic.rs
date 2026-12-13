@@ -62,6 +62,7 @@ fn column(i: usize) -> Column {
         },
         nullable: i != 0,
         default: i.is_multiple_of(5).then(|| "0".to_owned()),
+        identity: None,
         generated: None,
         hidden: false,
         collation: None,
@@ -101,7 +102,9 @@ pub fn large_model(shape: Shape) -> DatabaseModel {
                 definition: "PRIMARY KEY (id)".into(),
                 foreign: None,
                 deferrable: false,
+                initially_deferred: false,
                 validated: true,
+                check_expr: None,
             }];
             if let (true, Some((prev_id, prev_schema, prev_name))) = (n % 3 == 0, table_ids.last())
             {
@@ -118,9 +121,12 @@ pub fn large_model(shape: Shape) -> DatabaseModel {
                         columns: vec!["id".into()],
                         on_update: "NO ACTION".into(),
                         on_delete: "CASCADE".into(),
+                        match_full: false,
                     }),
                     deferrable: false,
+                    initially_deferred: false,
                     validated: true,
+                    check_expr: None,
                 });
                 schema.dependencies.push(Dependency {
                     from: id.clone(),
@@ -130,7 +136,13 @@ pub fn large_model(shape: Shape) -> DatabaseModel {
             }
             let indexes = vec![Index {
                 name: format!("{name}_pkey"),
-                columns: vec!["id".into()],
+                keys: vec![saveslot_core::IndexKey {
+                    expr: "id".into(),
+                    ..Default::default()
+                }],
+                include: vec![],
+                nulls_not_distinct: false,
+                hash_buckets: None,
                 unique: true,
                 primary: true,
                 method: "btree".into(),
@@ -185,6 +197,7 @@ pub fn large_model(shape: Shape) -> DatabaseModel {
                 name.clone(),
                 ObjectKind::Function,
                 Body::Routine(RoutineBody {
+                    argument_types: String::new(),
                     arguments: "(a integer, b text)".into(),
                     returns: Some("integer".into()),
                     language: Some("plpgsql".into()),

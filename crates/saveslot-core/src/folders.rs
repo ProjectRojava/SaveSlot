@@ -211,6 +211,32 @@ pub fn rows(
     out
 }
 
+/// How the tree lines run beside each row of [`rows`]: for a row at depth `d`, `d` flags saying
+/// whether the line of the ancestor at that level goes on below the row (something else in that
+/// folder follows).
+pub fn tree_guides(rows: &[Row]) -> Vec<Vec<bool>> {
+    let depth = |r: &Row| match r {
+        Row::Folder { depth, .. } | Row::Profile { depth, .. } => *depth,
+    };
+    // Walking upwards, `open[level]` is true once a later direct child of that level was seen.
+    let mut open: Vec<bool> = Vec::new();
+    let mut out: Vec<Vec<bool>> = rows
+        .iter()
+        .rev()
+        .map(|row| {
+            let d = depth(row);
+            open.resize(d, false);
+            let flags = open.clone();
+            if let Some(mine) = open.last_mut() {
+                *mine = true;
+            }
+            flags
+        })
+        .collect();
+    out.reverse();
+    out
+}
+
 /// The connection list while the user searches: every profile whose name, address (or file) or
 /// folder contains `query` (case-insensitive), flat, in profile order. Folders are left out: a hit
 /// deep in a collapsed folder must still show.
@@ -257,8 +283,20 @@ pub fn move_folder(
     if is_within(to, from) {
         return Err("A folder cannot be moved into itself.".into());
     }
-    if all_paths(profiles, folders).contains(to) {
+    let paths = all_paths(profiles, folders);
+    if paths.contains(to) {
         return Err(format!("A folder named \"{to}\" already exists."));
+    }
+    // Sub-folders move too, and must still fit.
+    let too_deep = paths
+        .iter()
+        .filter(|p| is_within(p, from))
+        .filter_map(|p| rebase(p, from, Some(to)))
+        .any(|p| p.split('/').count() > MAX_FOLDER_DEPTH);
+    if too_deep {
+        return Err(format!(
+            "Folders can nest at most {MAX_FOLDER_DEPTH} levels."
+        ));
     }
     for p in profiles.iter_mut() {
         if let Some(f) = p.folder.as_deref() {
@@ -540,5 +578,40 @@ mod tests {
         assert_eq!(rebase("ab", "a", Some("z")), Some("ab".into()));
         assert_eq!(rebase("a", "a", None), None);
         assert_eq!(rebase("a/b", "a", None), Some("b".into()));
+    }
+
+    #[test]
+    fn tree_lines_run_on_only_while_the_folder_has_more_below() {
+        let p = |depth| Row::Profile { index: 0, depth };
+        let f = |depth| Row::Folder {
+            path: "x".into(),
+            depth,
+            count: 0,
+            collapsed: false,
+        };
+        // a { one, b { two }, c {} }, d { three }
+        let tree = [f(0), p(1), f(1), p(2), f(1), f(0), p(1)];
+        let (t, o) = (true, false);
+        assert_eq!(
+            tree_guides(&tree),
+            [
+                vec![],
+                vec![t],
+                vec![t],
+                vec![t, o],
+                vec![o],
+                vec![],
+                vec![o]
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_cannot_be_moved_so_deep_that_its_subfolders_no_longer_fit() {
+        let mut folders = Vec::new();
+        add_folder(&mut folders, "a/b");
+        add_folder(&mut folders, "1/2/3/4/5/6/7");
+        assert!(move_folder(&mut [], &mut folders, "a", "1/2/3/4/5/6/7/a").is_err());
+        assert!(move_folder(&mut [], &mut folders, "a", "1/2/3/4/5/6/a").is_ok());
     }
 }

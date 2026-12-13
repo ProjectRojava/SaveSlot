@@ -84,6 +84,9 @@ impl DataTab {
         let (Some(table), Some((row, col))) = (self.table().cloned(), self.cursor_cell(cx)) else {
             return;
         };
+        if table.read(cx).delegate().is_virtual_col(col) {
+            return self.inspect(window, cx);
+        }
         if let Some(why) = self.read_only_reason(cx) {
             if !self.notified_read_only {
                 self.notified_read_only = true;
@@ -204,7 +207,8 @@ impl DataTab {
             let Some((row, col)) = self.cursor_cell(cx) else {
                 return;
             };
-            if self.read_only_reason(cx).is_some() {
+            if self.read_only_reason(cx).is_some() || table.read(cx).delegate().is_virtual_col(col)
+            {
                 return self.inspect(window, cx);
             }
             let value = table.read(cx).delegate().raw_value(row, col).flatten();

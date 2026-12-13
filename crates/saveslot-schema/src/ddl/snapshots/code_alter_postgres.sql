@@ -1,0 +1,13 @@
+DROP TRIGGER "audit" ON "s"."t";
+DROP POLICY "mine" ON "s"."t";
+ALTER TABLE "s"."t" FORCE ROW LEVEL SECURITY;
+CREATE OR REPLACE FUNCTION s.twice(x integer) RETURNS integer LANGUAGE sql AS $$ SELECT x + 2 $$;
+CREATE TRIGGER audit AFTER INSERT ON s.t FOR EACH ROW EXECUTE FUNCTION s.log();
+CREATE POLICY mine ON s.t USING (id > 1);
+REVOKE USAGE ON SCHEMA "s" FROM "reader";
+REVOKE SELECT ON TABLE "s"."t" FROM PUBLIC;
+GRANT SELECT ON TABLE "s"."t" TO "reader";
+COMMENT ON FUNCTION "s"."twice"(integer) IS NULL;
+ALTER FUNCTION "s"."twice" (integer) OWNER TO "other";
+REVOKE EXECUTE ON FUNCTION "s"."twice"(integer) FROM "reader";
+GRANT EXECUTE ON FUNCTION "s"."twice"(integer) TO PUBLIC;

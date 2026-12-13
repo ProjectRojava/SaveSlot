@@ -6,6 +6,7 @@ pub mod chart;
 pub mod column_format;
 pub mod copy;
 pub mod data_search;
+pub mod definitions;
 pub mod describe;
 pub mod dialect;
 pub mod display;
@@ -35,8 +36,10 @@ pub mod pgpass;
 pub mod profile;
 pub mod report;
 pub mod result_edit;
+pub mod routine;
 pub mod row_diff;
 pub mod schema;
+pub mod schema_change;
 pub mod script;
 pub mod secret;
 pub mod session_options;
@@ -44,16 +47,19 @@ pub mod sql;
 pub mod table_copy;
 pub mod tasks;
 pub mod test_data;
+pub mod text_diff;
 pub mod tx_mode;
 pub mod type_map;
 pub mod url_parts;
 pub mod value;
 pub mod value_edit;
 pub mod views;
+pub mod virtual_schema;
 pub mod visibility;
 
 pub use column_format::{BinaryDisplay, BoolDisplay, ColumnFormat, ZoneDisplay};
 pub use copy::*;
+pub use definitions::IndexKey;
 pub use describe::*;
 pub use dialect::{Affinity, Dialect, dialect_for};
 pub use display::*;
@@ -76,10 +82,14 @@ pub use pgpass::{PgPassEntry, find_password, parse_pgpass};
 pub use profile::*;
 pub use report::{ISSUES_URL, bug_report_url};
 pub use schema::*;
+pub use schema_change::{
+    Placement, SchemaError, SchemaOutcome, SchemaStatement, runs_in_one_transaction,
+};
 pub use secret::Secret;
 pub use session_options::{SessionOptions, SetOption, format_extra_sets, parse_extra_sets};
 pub use tx_mode::{
     Isolation, Savepoints, StatementClass, TxMode, begin_before, classify_statement,
 };
 pub use url_parts::{UrlPart, UrlSegment, url_segments};
+pub use virtual_schema::{VirtualColumn, VirtualForeignKey, VirtualSchema, validate_expression};
 pub use visibility::{PatternList, Visibility, glob_match};

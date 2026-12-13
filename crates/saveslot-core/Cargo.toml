@@ -7,6 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+similar = "=2.7.0"
 async-trait.workspace = true
 chrono.workspace = true
 geo-traits.workspace = true

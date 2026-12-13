@@ -1,6 +1,9 @@
 //! SaveSlot desktop application entry point (ADR-001: binary `saveslot`).
 // A panic on a path the user can reach is a bug: handle the error or state the invariant with `expect`.
 #![warn(clippy::unwrap_used)]
+// Release builds are desktop apps on Windows: no console window opens with them (and closing one
+// cannot take the app down). Debug builds keep the console for log output.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
 mod anim;
@@ -30,7 +33,13 @@ mod data_tab;
 #[cfg(test)]
 mod data_ui_tests;
 mod deps_tab;
+mod diagram_tab;
+#[cfg(test)]
+mod diagram_ui_tests;
 mod diff_view;
+mod drop_dialog;
+#[cfg(test)]
+mod drop_ui_tests;
 mod dump_dialog;
 #[cfg(test)]
 mod dump_ui_tests;
@@ -46,6 +55,9 @@ mod export_dialog;
 mod export_ui_tests;
 mod extractors;
 mod form_model;
+mod generate_tab;
+#[cfg(test)]
+mod generate_ui_tests;
 mod geo;
 #[cfg(test)]
 mod geo_ui_tests;
@@ -67,6 +79,9 @@ mod keymap;
 mod language_ui_tests;
 mod logging;
 mod notify;
+mod object_dialog;
+#[cfg(test)]
+mod object_dialog_ui_tests;
 #[cfg(test)]
 mod output_ui_tests;
 mod palette;
@@ -84,6 +99,13 @@ mod restore_ui_tests;
 #[cfg(test)]
 mod result_edit_ui_tests;
 mod review;
+mod routine_tab;
+#[cfg(test)]
+mod routine_ui_tests;
+mod schema_compare_tab;
+#[cfg(test)]
+mod schema_compare_ui_tests;
+mod schema_run_ui;
 mod script_dialog;
 #[cfg(test)]
 mod script_ui_tests;
@@ -97,6 +119,11 @@ mod state;
 mod structure;
 #[cfg(test)]
 mod structure_ui_tests;
+mod table_dialog;
+#[cfg(test)]
+mod table_dialog_ui_tests;
+#[cfg(test)]
+mod table_edit_ui_tests;
 mod tabs;
 mod task_list;
 mod task_manager;
@@ -113,6 +140,9 @@ mod ui_tests;
 mod value_editor;
 #[cfg(test)]
 mod value_editor_ui_tests;
+mod virtual_dialog;
+#[cfg(test)]
+mod virtual_ui_tests;
 mod workspace;
 
 use std::sync::Arc;

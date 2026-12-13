@@ -9,4 +9,5 @@ select d.classoid::text, d.objoid::text, d.objsubid::text, d.description::text
     or (d.classoid = 3456 and d.objoid in (select oid from pg_catalog.pg_collation where collnamespace = $1::text::oid))
     or (d.classoid = 2617 and d.objoid in (select oid from pg_catalog.pg_operator where oprnamespace = $1::text::oid))
     or (d.classoid = 3256 and d.objoid in (select p.oid from pg_catalog.pg_policy p join pg_catalog.pg_class c on c.oid = p.polrelid where c.relnamespace = $1::text::oid))
+    or (d.classoid = 2618 and d.objoid in (select r.oid from pg_catalog.pg_rewrite r join pg_catalog.pg_class c on c.oid = r.ev_class where c.relnamespace = $1::text::oid))
     or (d.classoid = 3079 and d.objoid in (select oid from pg_catalog.pg_extension where extnamespace = $1::text::oid))

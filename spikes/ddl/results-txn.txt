@@ -1,0 +1,365 @@
+################ pg
+DROP SCHEMA IF EXISTS phase14_s26 CASCADE;
+NOTICE:  00000: schema "phase14_s26" does not exist, skipping
+DROP SCHEMA
+CREATE SCHEMA phase14_s26;
+CREATE SCHEMA
+SET search_path = phase14_s26;
+SET
+SHOW autocommit_before_ddl;
+SET autocommit_before_ddl = off;
+ERROR:  42704: unrecognized configuration parameter "autocommit_before_ddl"
+CREATE TABLE t (id INT PRIMARY KEY, a INT, s TEXT);
+ERROR:  42704: unrecognized configuration parameter "autocommit_before_ddl"
+CREATE TABLE
+INSERT INTO t VALUES (1,1,'10'),(2,1,'x');
+INSERT 0 2
+CREATE TABLE base (id INT PRIMARY KEY);
+CREATE TABLE
+CREATE VIEW v1 AS SELECT id FROM base;
+CREATE VIEW
+\echo --- rollback of drop cascade
+--- rollback of drop cascade
+BEGIN; DROP TABLE base CASCADE; ROLLBACK;
+BEGIN
+NOTICE:  00000: drop cascades to view v1
+DROP TABLE
+ROLLBACK
+SELECT count(*) FROM v1;
+ count 
+-------
+     0
+(1 row)
+
+\echo --- unique index over duplicates inside txn
+--- unique index over duplicates inside txn
+BEGIN;
+BEGIN
+ALTER TABLE t ADD COLUMN b INT;
+ALTER TABLE
+CREATE UNIQUE INDEX t_a ON t (a);
+ERROR:  23505: could not create unique index "t_a"
+DETAIL:  Key (a)=(1) is duplicated.
+SCHEMA NAME:  phase14_s26
+TABLE NAME:  t
+CONSTRAINT NAME:  t_a
+COMMIT;
+ROLLBACK
+ROLLBACK;
+ROLLBACK
+SELECT column_name FROM information_schema.columns WHERE table_schema='phase14_s26' AND table_name='t' ORDER BY 1;
+WARNING:  25P01: there is no transaction in progress
+ column_name 
+-------------
+ a
+ id
+ s
+(3 rows)
+
+\echo --- failing check inside txn
+--- failing check inside txn
+BEGIN;
+BEGIN
+ALTER TABLE t ADD COLUMN c INT;
+ALTER TABLE
+ALTER TABLE t ADD CONSTRAINT t_chk CHECK (a > 5);
+COMMIT;
+ERROR:  23514: check constraint "t_chk" of relation "t" is violated by some row
+SCHEMA NAME:  phase14_s26
+TABLE NAME:  t
+CONSTRAINT NAME:  t_chk
+ROLLBACK
+ROLLBACK;
+WARNING:  25P01: there is no transaction in progress
+ROLLBACK
+SELECT column_name FROM information_schema.columns WHERE table_schema='phase14_s26' AND table_name='t' ORDER BY 1;
+ column_name 
+-------------
+ a
+ id
+ s
+(3 rows)
+
+\echo --- add column with failing default expression, evaluated by the backfill
+--- add column with failing default expression, evaluated by the backfill
+BEGIN;
+BEGIN
+ALTER TABLE t ADD COLUMN e INT;
+ALTER TABLE
+ALTER TABLE t ADD COLUMN d INT NOT NULL DEFAULT (1/0);
+ERROR:  22012: division by zero
+COMMIT;
+ROLLBACK
+ROLLBACK;
+WARNING:  25P01: there is no transaction in progress
+ROLLBACK
+\echo --- column type change in txn
+--- column type change in txn
+BEGIN; ALTER TABLE t ALTER COLUMN a TYPE TEXT; COMMIT;
+BEGIN
+ALTER TABLE
+COMMIT
+ROLLBACK;
+WARNING:  25P01: there is no transaction in progress
+ROLLBACK
+BEGIN; ALTER TABLE t ADD COLUMN f INT; ALTER TABLE t ALTER COLUMN s TYPE VARCHAR(40); COMMIT;
+BEGIN
+ALTER TABLE
+ALTER TABLE
+COMMIT
+ROLLBACK;
+WARNING:  25P01: there is no transaction in progress
+ROLLBACK
+\echo --- enum value used in the same txn
+--- enum value used in the same txn
+CREATE TYPE mood AS ENUM ('a');
+CREATE TYPE
+CREATE TABLE m (v mood);
+CREATE TABLE
+BEGIN; ALTER TYPE mood ADD VALUE 'c'; INSERT INTO m VALUES ('c'); COMMIT;
+BEGIN
+ALTER TYPE
+ERROR:  55P04: unsafe use of new value "c" of enum type mood
+LINE 1: INSERT INTO m VALUES ('c');
+                              ^
+HINT:  New enum values must be committed before they can be used.
+ROLLBACK
+ROLLBACK;
+ROLLBACK
+\echo --- several kinds in one txn
+--- several kinds in one txn
+BEGIN;
+WARNING:  25P01: there is no transaction in progress
+BEGIN
+CREATE TABLE n (id INT PRIMARY KEY);
+CREATE TABLE
+ALTER TABLE n ADD COLUMN x INT;
+ALTER TABLE
+CREATE INDEX n_x ON n (x);
+CREATE INDEX
+CREATE VIEW nv AS SELECT x FROM n;
+CREATE VIEW
+COMMIT;
+COMMIT
+\echo --- timing
+--- timing
+\timing on
+Timing is on.
+CREATE TABLE tm (id INT PRIMARY KEY, a INT);
+CREATE TABLE
+Time: 1.145 ms
+ALTER TABLE tm ADD COLUMN b INT;
+ALTER TABLE
+Time: 0.668 ms
+CREATE INDEX tm_a ON tm (a);
+CREATE INDEX
+Time: 0.881 ms
+ALTER TABLE tm ALTER COLUMN b SET NOT NULL;
+ALTER TABLE
+Time: 0.566 ms
+ALTER TABLE tm ADD CONSTRAINT tm_fk FOREIGN KEY (a) REFERENCES n (id);
+ALTER TABLE
+Time: 2.139 ms
+CREATE VIEW tmv AS SELECT a FROM tm;
+CREATE VIEW
+Time: 0.788 ms
+DROP VIEW tmv;
+DROP VIEW
+Time: 0.732 ms
+ALTER TABLE tm DROP COLUMN b;
+ALTER TABLE
+Time: 0.660 ms
+DROP TABLE tm;
+DROP TABLE
+Time: 1.051 ms
+\timing off
+Timing is off.
+DROP SCHEMA phase14_s26 CASCADE;
+NOTICE:  00000: drop cascades to 7 other objects
+DETAIL:  drop cascades to table t
+drop cascades to table base
+drop cascades to view v1
+drop cascades to type mood
+drop cascades to table m
+drop cascades to table n
+drop cascades to view nv
+DROP SCHEMA
+################ crdb
+DROP SCHEMA IF EXISTS phase14_s26 CASCADE;
+DROP SCHEMA
+CREATE SCHEMA phase14_s26;
+CREATE SCHEMA
+SET search_path = phase14_s26;
+SET
+SHOW autocommit_before_ddl;
+ autocommit_before_ddl 
+-----------------------
+ on
+(1 row)
+
+SET autocommit_before_ddl = off;
+SET
+CREATE TABLE t (id INT PRIMARY KEY, a INT, s TEXT);
+CREATE TABLE
+INSERT INTO t VALUES (1,1,'10'),(2,1,'x');
+INSERT 0 2
+CREATE TABLE base (id INT PRIMARY KEY);
+CREATE TABLE
+CREATE VIEW v1 AS SELECT id FROM base;
+CREATE VIEW
+\echo --- rollback of drop cascade
+--- rollback of drop cascade
+BEGIN; DROP TABLE base CASCADE; ROLLBACK;
+BEGIN
+DROP TABLE
+ROLLBACK
+SELECT count(*) FROM v1;
+ count 
+-------
+     0
+(1 row)
+
+\echo --- unique index over duplicates inside txn
+--- unique index over duplicates inside txn
+BEGIN;
+BEGIN
+ALTER TABLE t ADD COLUMN b INT;
+ERROR:  57000: this schema change is disallowed because table "t" is locked and this operation cannot automatically unlock the table
+DETAIL:  To unlock the table, execute `ALTER TABLE t SET (schema_locked = false);`
+After the schema change completes, we recommend setting it back to true with `ALTER TABLE t SET (schema_locked = true);`.
+HINT:  Locking the table improves changefeed performance; see https://www.cockroachlabs.com/docs/v26.4/changefeed-best-practices.html#lock-the-schema-on-changefeed-watched-tables
+CREATE UNIQUE INDEX t_a ON t (a);
+ERROR:  25P02: current transaction is aborted, commands ignored until end of transaction block
+COMMIT;
+ROLLBACK
+ROLLBACK;
+SELECT column_name FROM information_schema.columns WHERE table_schema='phase14_s26' AND table_name='t' ORDER BY 1;
+ERROR:  25P01: there is no transaction in progress
+ column_name 
+-------------
+ a
+ id
+ s
+(3 rows)
+
+\echo --- failing check inside txn
+--- failing check inside txn
+BEGIN;
+BEGIN
+ALTER TABLE t ADD COLUMN c INT;
+ALTER TABLE t ADD CONSTRAINT t_chk CHECK (a > 5);
+ERROR:  57000: this schema change is disallowed because table "t" is locked and this operation cannot automatically unlock the table
+DETAIL:  To unlock the table, execute `ALTER TABLE t SET (schema_locked = false);`
+After the schema change completes, we recommend setting it back to true with `ALTER TABLE t SET (schema_locked = true);`.
+HINT:  Locking the table improves changefeed performance; see https://www.cockroachlabs.com/docs/v26.4/changefeed-best-practices.html#lock-the-schema-on-changefeed-watched-tables
+COMMIT;
+ERROR:  25P02: current transaction is aborted, commands ignored until end of transaction block
+ROLLBACK
+ROLLBACK;
+ERROR:  25P01: there is no transaction in progress
+SELECT column_name FROM information_schema.columns WHERE table_schema='phase14_s26' AND table_name='t' ORDER BY 1;
+ column_name 
+-------------
+ a
+ id
+ s
+(3 rows)
+
+\echo --- add column with failing default expression, evaluated by the backfill
+--- add column with failing default expression, evaluated by the backfill
+BEGIN;
+BEGIN
+ALTER TABLE t ADD COLUMN e INT;
+ERROR:  57000: this schema change is disallowed because table "t" is locked and this operation cannot automatically unlock the table
+DETAIL:  To unlock the table, execute `ALTER TABLE t SET (schema_locked = false);`
+After the schema change completes, we recommend setting it back to true with `ALTER TABLE t SET (schema_locked = true);`.
+HINT:  Locking the table improves changefeed performance; see https://www.cockroachlabs.com/docs/v26.4/changefeed-best-practices.html#lock-the-schema-on-changefeed-watched-tables
+ALTER TABLE t ADD COLUMN d INT NOT NULL DEFAULT (1/0);
+ERROR:  25P02: current transaction is aborted, commands ignored until end of transaction block
+COMMIT;
+ROLLBACK
+ROLLBACK;
+\echo --- column type change in txn
+--- column type change in txn
+BEGIN; ALTER TABLE t ALTER COLUMN a TYPE TEXT; COMMIT;
+ERROR:  25P01: there is no transaction in progress
+BEGIN
+ERROR:  57000: this schema change is disallowed because table "t" is locked and this operation cannot automatically unlock the table
+DETAIL:  To unlock the table, execute `ALTER TABLE t SET (schema_locked = false);`
+After the schema change completes, we recommend setting it back to true with `ALTER TABLE t SET (schema_locked = true);`.
+HINT:  Locking the table improves changefeed performance; see https://www.cockroachlabs.com/docs/v26.4/changefeed-best-practices.html#lock-the-schema-on-changefeed-watched-tables
+ROLLBACK
+ROLLBACK;
+ERROR:  25P01: there is no transaction in progress
+BEGIN; ALTER TABLE t ADD COLUMN f INT; ALTER TABLE t ALTER COLUMN s TYPE VARCHAR(40); COMMIT;
+BEGIN
+ERROR:  57000: this schema change is disallowed because table "t" is locked and this operation cannot automatically unlock the table
+DETAIL:  To unlock the table, execute `ALTER TABLE t SET (schema_locked = false);`
+After the schema change completes, we recommend setting it back to true with `ALTER TABLE t SET (schema_locked = true);`.
+HINT:  Locking the table improves changefeed performance; see https://www.cockroachlabs.com/docs/v26.4/changefeed-best-practices.html#lock-the-schema-on-changefeed-watched-tables
+ERROR:  25P02: current transaction is aborted, commands ignored until end of transaction block
+ROLLBACK
+ROLLBACK;
+\echo --- enum value used in the same txn
+--- enum value used in the same txn
+CREATE TYPE mood AS ENUM ('a');
+ERROR:  25P01: there is no transaction in progress
+CREATE TYPE
+CREATE TABLE m (v mood);
+CREATE TABLE
+BEGIN; ALTER TYPE mood ADD VALUE 'c'; INSERT INTO m VALUES ('c'); COMMIT;
+BEGIN
+ALTER TYPE
+ERROR:  22023: cannot use enum value "c": enum value is not yet public
+ROLLBACK
+ROLLBACK;
+ERROR:  25P01: there is no transaction in progress
+\echo --- several kinds in one txn
+--- several kinds in one txn
+BEGIN;
+BEGIN
+CREATE TABLE n (id INT PRIMARY KEY);
+CREATE TABLE
+ALTER TABLE n ADD COLUMN x INT;
+ALTER TABLE
+CREATE INDEX n_x ON n (x);
+CREATE INDEX
+CREATE VIEW nv AS SELECT x FROM n;
+CREATE VIEW
+COMMIT;
+COMMIT
+\echo --- timing
+--- timing
+\timing on
+Timing is on.
+CREATE TABLE tm (id INT PRIMARY KEY, a INT);
+CREATE TABLE
+Time: 14.224 ms
+ALTER TABLE tm ADD COLUMN b INT;
+ALTER TABLE
+Time: 146.618 ms
+CREATE INDEX tm_a ON tm (a);
+CREATE INDEX
+Time: 275.941 ms
+ALTER TABLE tm ALTER COLUMN b SET NOT NULL;
+ALTER TABLE
+Time: 115.140 ms
+ALTER TABLE tm ADD CONSTRAINT tm_fk FOREIGN KEY (a) REFERENCES n (id);
+ALTER TABLE
+Time: 131.322 ms
+CREATE VIEW tmv AS SELECT a FROM tm;
+CREATE VIEW
+Time: 59.786 ms
+DROP VIEW tmv;
+DROP VIEW
+Time: 101.617 ms
+ALTER TABLE tm DROP COLUMN b;
+ALTER TABLE
+Time: 337.350 ms
+DROP TABLE tm;
+DROP TABLE
+Time: 108.462 ms
+\timing off
+Timing is off.
+DROP SCHEMA phase14_s26 CASCADE;
+DROP SCHEMA

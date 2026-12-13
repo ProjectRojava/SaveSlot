@@ -1,0 +1,14 @@
+DROP SCHEMA IF EXISTS phase14_s26 CASCADE;
+CREATE SCHEMA phase14_s26;
+SET search_path TO phase14_s26;
+CREATE SEQUENCE seq;
+CREATE TYPE mood AS ENUM ('a');
+CREATE TABLE parent (id INT PRIMARY KEY);
+CREATE TABLE child (id INT PRIMARY KEY DEFAULT nextval('phase14_s26.seq'), m mood, parent INT REFERENCES parent (id));
+CREATE VIEW v AS SELECT id, m FROM child;
+SELECT classid::regclass, objid, objid::regclass, refclassid::regclass, refobjid, refobjid::regclass, deptype FROM pg_depend WHERE refobjid IN ('seq'::regclass, 'parent'::regclass, 'child'::regclass);
+SELECT adrelid::regclass, oid, pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid = 'child'::regclass;
+DROP SEQUENCE seq RESTRICT;
+DROP TYPE mood;
+DROP TABLE parent RESTRICT;
+DROP SCHEMA phase14_s26 CASCADE;

@@ -24,10 +24,16 @@ pub struct DepsTab {
     graph: bool,
     depends_on: Vec<DepRow>,
     used_by: Vec<DepRow>,
+    /// The virtual keys from and to this object, in words.
+    virtual_keys: Vec<String>,
     _sub: Subscription,
 }
 
 impl DepsTab {
+    pub fn object(&self) -> &ObjectRef {
+        &self.object
+    }
+
     pub fn new(
         conns: Entity<ProfileConnections>,
         object: ObjectRef,
@@ -43,6 +49,7 @@ impl DepsTab {
             graph: false,
             depends_on: Vec::new(),
             used_by: Vec::new(),
+            virtual_keys: Vec::new(),
             _sub: sub,
         };
         this.recompute(cx);
@@ -55,6 +62,26 @@ impl DepsTab {
 
     fn recompute(&mut self, cx: &gpui_kit::App) {
         let c = self.conns.read(cx);
+        let o = &self.object;
+        let mine = |schema: &str, table: &str| schema == o.schema && table == o.name;
+        self.virtual_keys = c
+            .virtual_schema
+            .foreign_keys
+            .iter()
+            .filter(|k| k.database == o.database)
+            .filter(|k| mine(&k.schema, &k.table) || mine(&k.ref_schema, &k.ref_table))
+            .map(|k| {
+                format!(
+                    "{}.{} ({}) → {}.{} ({})  [virtual]",
+                    k.schema,
+                    k.table,
+                    k.columns.join(", "),
+                    k.ref_schema,
+                    k.ref_table,
+                    k.ref_columns.join(", ")
+                )
+            })
+            .collect();
         let Some(st) = c.models.get(&self.object.database) else {
             return;
         };
@@ -187,7 +214,21 @@ impl Render for DepsTab {
                 .child(self.list("Used by", &self.used_by, cx))
                 .into_any_element()
         };
-        v_flex().size_full().gap_2().p_2().child(header).child(body)
+        let mut declared = v_flex().gap_1();
+        if !self.virtual_keys.is_empty() {
+            declared = declared.child(Label::new("Virtual keys (only in SaveSlot)"));
+            for k in &self.virtual_keys {
+                declared =
+                    declared.child(Label::new(k.clone()).text_color(cx.theme().muted_foreground));
+            }
+        }
+        v_flex()
+            .size_full()
+            .gap_2()
+            .p_2()
+            .child(header)
+            .child(body)
+            .child(declared)
     }
 }
 

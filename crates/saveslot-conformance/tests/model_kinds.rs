@@ -38,6 +38,8 @@ fn render_object(out: &mut String, o: &Object) {
         let _ = writeln!(out, "    comment: {c}");
     }
     match &o.body {
+        // Every sequence field is checked in `model_core`.
+        Body::Sequence(_) => {}
         Body::None => {}
         Body::Table(t) => {
             for c in &t.columns {
@@ -48,7 +50,7 @@ fn render_object(out: &mut String, o: &Object) {
                 if let Some(d) = &c.default {
                     let _ = write!(line, " default {d}");
                 }
-                if let Some(g) = &c.generated {
+                if let Some(g) = c.generation_text() {
                     let _ = write!(line, " {g}");
                 }
                 if c.hidden {
@@ -74,7 +76,11 @@ fn render_object(out: &mut String, o: &Object) {
                     out,
                     "    index {} ({}){}{}{}",
                     i.name,
-                    i.columns.join(", "),
+                    i.keys
+                        .iter()
+                        .map(|k| k.expr.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
                     if i.unique { " unique" } else { "" },
                     if i.primary { " primary" } else { "" },
                     i.predicate
@@ -91,7 +97,7 @@ fn render_object(out: &mut String, o: &Object) {
                 );
             }
             // The owner's and the administrators' privileges depend on the test server's roles.
-            for g in t.grants.iter().filter(|g| {
+            for g in o.meta.grants.iter().filter(|g| {
                 o.meta.owner.as_deref() != Some(g.grantee.as_str())
                     && !matches!(g.grantee.as_str(), "admin" | "root" | "saveslot")
             }) {
@@ -119,7 +125,16 @@ fn render_object(out: &mut String, o: &Object) {
                 let _ = writeln!(out, "    column {} {}", c.name, c.type_name);
             }
             for i in &v.indexes {
-                let _ = writeln!(out, "    index {} ({})", i.name, i.columns.join(", "));
+                let _ = writeln!(
+                    out,
+                    "    index {} ({})",
+                    i.name,
+                    i.keys
+                        .iter()
+                        .map(|k| k.expr.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
             }
             if let Some(d) = &v.definition {
                 for l in d.lines() {
@@ -151,6 +166,22 @@ fn render_object(out: &mut String, o: &Object) {
             );
             if let Some(d) = &t.definition {
                 let _ = writeln!(out, "    | {}", d.replace('\n', " "));
+            }
+        }
+        Body::Type(t) => {
+            let _ = writeln!(out, "    {:?}", t.shape);
+            for l in t.source.iter().flat_map(|s| s.lines()) {
+                let _ = writeln!(out, "    | {}", l.trim_end());
+            }
+        }
+        Body::Domain(d) => {
+            let _ = writeln!(
+                out,
+                "    {} default {:?} not null {} checks {:?}",
+                d.base_type, d.default, d.not_null, d.checks
+            );
+            for l in d.source.iter().flat_map(|s| s.lines()) {
+                let _ = writeln!(out, "    | {}", l.trim_end());
             }
         }
         Body::Generic(g) => {

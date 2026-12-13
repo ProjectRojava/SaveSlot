@@ -63,6 +63,48 @@ pub fn map_column(
     }
 }
 
+/// One spelling per type, for comparing two schemas (ADR-058): `int4` and `integer` are equal,
+/// and so are unknown types that differ only in case and spacing.
+pub fn canonical_type(engine: EngineKind, source: &str) -> String {
+    match parse(engine, source) {
+        Canon::Other => source
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase(),
+        known => format!("{known:?}"),
+    }
+}
+
+/// Whether every value of `from` fits `to` unchanged. Anything not listed counts as lossy.
+pub fn widens(from: (EngineKind, &str), to: (EngineKind, &str)) -> bool {
+    use Canon as C;
+    let number = |a: &Option<String>| -> Option<(u32, u32)> {
+        let a = a.as_deref()?;
+        let (p, s) = a.split_once(',').unwrap_or((a, "0"));
+        Some((p.parse().ok()?, s.parse().ok()?))
+    };
+    let length = |a: &Option<String>| a.as_deref().and_then(|a| a.parse::<u32>().ok());
+    let (from, to) = (parse(from.0, from.1), parse(to.0, to.1));
+    if from == to && from != C::Other {
+        return true;
+    }
+    match (&from, &to) {
+        (C::Int2, C::Int4 | C::Int8) | (C::Int4, C::Int8) | (C::Float4, C::Float8) => true,
+        (C::Int2 | C::Int4 | C::Int8, C::Numeric(None)) => true,
+        (C::Varchar(_) | C::Char(_) | C::Text, C::Text | C::Varchar(None)) => true,
+        (C::Varchar(a), C::Varchar(b)) => {
+            matches!((length(a), length(b)), (Some(a), Some(b)) if b >= a)
+        }
+        (C::Numeric(_), C::Numeric(None)) => true,
+        (C::Numeric(a), C::Numeric(b)) => matches!(
+            (number(a), number(b)),
+            (Some((p, s)), Some((q, t))) if t >= s && q.saturating_sub(t) >= p.saturating_sub(s)
+        ),
+        _ => false,
+    }
+}
+
 /// An engine-neutral type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Canon {

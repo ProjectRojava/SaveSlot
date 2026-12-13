@@ -73,6 +73,10 @@ pub struct SourceTab {
 }
 
 impl SourceTab {
+    pub fn object(&self) -> &ObjectRef {
+        &self.object
+    }
+
     pub fn new(
         object: ObjectRef,
         conns: Entity<ProfileConnections>,

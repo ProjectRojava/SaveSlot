@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{AppContext as _, AsyncApp, Context, Task, WeakEntity};
-use saveslot_core::{CoreError, dialect_for};
+use saveslot_core::{Capabilities, CoreError, dialect_for, is_system_schema};
 use saveslot_model::{DatabaseModel, JobAction, JobInfo, Level, ModelIndex, RelationStats};
-use saveslot_pg::{PipelineOptions, Progress};
+use saveslot_pg::{PipelineOptions, Progress, SessionHandle};
 use saveslot_store::ModelStore;
 
 use super::{ProfileConnections, ProfileEvent};
@@ -39,7 +39,7 @@ pub struct DbModelState {
     task: Option<Task<()>>,
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -104,6 +104,53 @@ impl ProfileConnections {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Every non-system schema of `db`, read now with its dependencies, for the drop preview
+    /// (ADR-059 §5: the cached model may hold only some schemas). Also returns the session the
+    /// change will run on.
+    pub async fn read_for_drop(
+        this: &WeakEntity<Self>,
+        cx: &mut AsyncApp,
+        db: &str,
+    ) -> Result<(SessionHandle, DatabaseModel), CoreError> {
+        let s = Self::session_for(this, cx, db).await?;
+        // Without recorded dependencies the views' text is what is searched.
+        let level = if s.info().capabilities.contains(Capabilities::DROP_CASCADE) {
+            Level::Structure
+        } else {
+            Level::Sources
+        };
+        let now = unix_now();
+        let mut model = DatabaseModel {
+            name: db.to_owned(),
+            schemas: Vec::new(),
+            shared: Vec::new(),
+        };
+        for schema in s.list_schemas().await? {
+            if !is_system_schema(&schema.name) {
+                model
+                    .schemas
+                    .push(s.introspect_schema(&schema.name, level, now).await?);
+            }
+        }
+        Ok((s, model))
+    }
+
+    /// One schema of `db` as it is now, down to view and trigger text: what the table dialog
+    /// fills its form from and checks before running.
+    pub async fn read_table_schema(
+        this: &WeakEntity<Self>,
+        cx: &mut AsyncApp,
+        db: &str,
+        schema: &str,
+    ) -> Result<(SessionHandle, saveslot_model::SchemaModel), CoreError> {
+        let s = Self::session_for(this, cx, db).await?;
+        let mut read = s
+            .introspect_schema(schema, Level::Sources, unix_now())
+            .await?;
+        s.read_create_details(&mut read).await?;
+        Ok((s, read))
     }
 
     fn overrides_key(&self) -> String {

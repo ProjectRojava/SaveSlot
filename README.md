@@ -6,7 +6,7 @@
 
 A fast, native database client for **PostgreSQL**, **CockroachDB** and **SQLite**, built with Rust, [GPUI](https://www.gpui.rs) and GPUI Kit.
 
-> **Beta (v0.6.0).** Expect rough edges; please [report them](https://github.com/ProjectRojava/SaveSlot/issues/new?template=bug_report.yml). Builds are unsigned (see [Install](docs/user/install.md)).
+> **Beta (v0.7.0).** Expect rough edges; please [report them](https://github.com/ProjectRojava/SaveSlot/issues/new?template=bug_report.yml). Builds are unsigned (see [Install](docs/user/install.md)).
 
 ## What it does
 
@@ -17,6 +17,7 @@ A fast, native database client for **PostgreSQL**, **CockroachDB** and **SQLite*
 - **Connect your way:** passwords from `~/.pgpass`, an environment variable or a command (for example a password manager's CLI); SOCKS5 and HTTP proxies; per-connection timeouts, startup script and keep-alive.
 - **Control transactions:** Auto-commit, Manual or Smart mode per console (Smart by default for PROD), isolation levels, savepoints, and consoles that come back after a crash.
 - **Understand** tables: columns, keys, indexes, constraints, partitions and generated DDL.
+- **Change your schema** with the SQL in view before anything runs: create and modify tables and other objects, edit functions and triggers, drop with a list of what depends on it, compare schemas and build migration scripts, generate SQL, and draw ER diagrams ([schema tools](docs/user/schema-tools.md)).
 - **Export** tables, query results or loaded rows to CSV, JSON or NDJSON without loading them into memory (a 10M-row export stayed within +4 MB in our measurement).
 
 ## Supported
@@ -43,7 +44,7 @@ Download from the [Releases](https://github.com/ProjectRojava/SaveSlot/releases)
 3. Press **Ctrl/Cmd+T** for a query tab, **Ctrl/Cmd+Enter** to run the statement under the cursor.
 4. Press **F1** to see every keyboard shortcut.
 
-More: [the window](docs/user/interface.md) · [connections](docs/user/connections.md) · [schema browser](docs/user/schema-browser.md) · [search & navigation](docs/user/search-and-navigation.md) · [data viewer](docs/user/data-viewer.md) · [SQL editor](docs/user/sql-editor.md) · [table structure](docs/user/table-structure.md) · [editing data](docs/user/editing-data.md) · [exporting](docs/user/exporting.md) · [importing](docs/user/importing.md) · [copying tables](docs/user/copying.md) · [dump & restore](docs/user/dump-restore.md) · [run a SQL file](docs/user/run-sql-file.md) · [search data](docs/user/data-search.md) · [test data](docs/user/test-data.md) · [extractors](docs/user/extractors.md) · [settings & shortcuts](docs/user/settings.md) · [troubleshooting](docs/user/troubleshooting.md)
+More: [the window](docs/user/interface.md) · [connections](docs/user/connections.md) · [schema browser](docs/user/schema-browser.md) · [search & navigation](docs/user/search-and-navigation.md) · [data viewer](docs/user/data-viewer.md) · [SQL editor](docs/user/sql-editor.md) · [table structure](docs/user/table-structure.md) · [schema tools](docs/user/schema-tools.md) · [editing data](docs/user/editing-data.md) · [exporting](docs/user/exporting.md) · [importing](docs/user/importing.md) · [copying tables](docs/user/copying.md) · [dump & restore](docs/user/dump-restore.md) · [run a SQL file](docs/user/run-sql-file.md) · [search data](docs/user/data-search.md) · [test data](docs/user/test-data.md) · [extractors](docs/user/extractors.md) · [settings & shortcuts](docs/user/settings.md) · [troubleshooting](docs/user/troubleshooting.md)
 
 ## Known limitations (beta)
 
@@ -156,6 +157,48 @@ On Windows PowerShell set the variables with `$env:SAVESLOT_TEST_PG_URL = "postg
 With [`just`](https://github.com/casey/just) and `psql` installed there are shortcuts: `just db-up`, `just db-seed` (sample data), `just test-int` (tests with all URLs set), `just db-up-secure` (adds the TLS servers; see `dev/certs/README.md`), `just db-down`.
 
 More detail on the architecture, checks before a PR and releases is in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+### Manual testing with realistic data
+
+A seeded PostgreSQL container holds a small synthetic online shop. Start it:
+
+```bash
+docker compose -f dev/docker-compose.yml --profile seeded up -d --wait postgres-seeded
+```
+
+In SaveSlot, make a new PostgreSQL connection with these settings, or use the URL `postgresql://saveslot:saveslot@localhost:54323/shopdb`:
+
+| Field | Value |
+|---|---|
+| Host | `localhost` |
+| Port | `54323` |
+| Database | `shopdb` |
+| User | `saveslot` |
+| Password | `saveslot` |
+| TLS | off |
+
+Some things to try:
+
+- **Drop preview:** right-click `shop.product` and choose **Drop…** to see what depends on it. The preview changes nothing until you confirm.
+- **Big tables:** page, sort and filter `analytics.event` (1,000,000 rows).
+- **Editing:** `shop.order_item` has a two-column key and can be edited; `legacy.import_rows` has no key and can't be.
+- **Permissions:** connect as `seed_readonly` / `readonly`, then try opening anything in `hr`.
+
+To reseed (get the original data back after changing or dropping something), recreate the container. There is no separate seed step, because the data is built into the image:
+
+```bash
+docker compose -f dev/docker-compose.yml --profile seeded up -d --wait --force-recreate postgres-seeded
+```
+
+This takes a few seconds and discards every change made to that database. SaveSlot loses its connection while the server restarts, so click **Reconnect** afterwards.
+
+If you have edited the seed scripts in `dev/seed/sql/`, add `--build` so the image is rebuilt too:
+
+```bash
+docker compose -f dev/docker-compose.yml --profile seeded up -d --wait --build --force-recreate postgres-seeded
+```
+
+The passwords are public, so keep this container on localhost and never put real data in it. What is in the data, and the automated tests that use it, are described in [dev/seed](dev/seed/README.md).
 
 ## Documentation
 

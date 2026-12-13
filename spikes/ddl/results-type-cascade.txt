@@ -1,0 +1,69 @@
+################ pg
+DROP SCHEMA IF EXISTS phase14_s26 CASCADE;
+NOTICE:  00000: schema "phase14_s26" does not exist, skipping
+LOCATION:  does_not_exist_skipping, dropcmds.c:521
+DROP SCHEMA
+CREATE SCHEMA phase14_s26;
+CREATE SCHEMA
+SET search_path TO phase14_s26;
+SET
+CREATE TYPE mood AS ENUM ('a');
+CREATE TYPE
+CREATE SEQUENCE seq;
+CREATE SEQUENCE
+CREATE TABLE t (id INT PRIMARY KEY, m mood, n INT DEFAULT nextval('phase14_s26.seq'));
+CREATE TABLE
+DROP TYPE mood CASCADE;
+NOTICE:  00000: drop cascades to column m of table t
+LOCATION:  reportDependentObjects, dependency.c:1176
+DROP TYPE
+DROP SEQUENCE seq CASCADE;
+NOTICE:  00000: drop cascades to default value for column n of table t
+LOCATION:  reportDependentObjects, dependency.c:1176
+DROP SEQUENCE
+SELECT column_name, column_default FROM information_schema.columns WHERE table_schema = 'phase14_s26' ORDER BY 1;
+ column_name | column_default 
+-------------+----------------
+ id          | 
+ n           | 
+(2 rows)
+
+DROP SCHEMA phase14_s26 CASCADE;
+NOTICE:  00000: drop cascades to table t
+LOCATION:  reportDependentObjects, dependency.c:1176
+DROP SCHEMA
+################ crdb
+DROP SCHEMA IF EXISTS phase14_s26 CASCADE;
+DROP SCHEMA
+CREATE SCHEMA phase14_s26;
+CREATE SCHEMA
+SET search_path TO phase14_s26;
+SET
+CREATE TYPE mood AS ENUM ('a');
+CREATE TYPE
+CREATE SEQUENCE seq;
+CREATE SEQUENCE
+CREATE TABLE t (id INT PRIMARY KEY, m mood, n INT DEFAULT nextval('phase14_s26.seq'));
+CREATE TABLE
+DROP TYPE mood CASCADE;
+NOTICE:  00000: waiting for job(s) to complete: 1235441605065637889
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+DROP TYPE
+DROP SEQUENCE seq CASCADE;
+NOTICE:  00000: waiting for job(s) to complete: 1235441607468580865
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+DROP SEQUENCE
+SELECT column_name, column_default FROM information_schema.columns WHERE table_schema = 'phase14_s26' ORDER BY 1;
+ column_name | column_default 
+-------------+----------------
+ id          | 
+ n           | 
+(2 rows)
+
+DROP SCHEMA phase14_s26 CASCADE;
+NOTICE:  00000: waiting for job(s) to complete: 1235441607947976705
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+DROP SCHEMA

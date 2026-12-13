@@ -5,6 +5,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use saveslot_core::{CoreError, EngineKind, RelationKind};
+use saveslot_model::Level;
 use saveslot_pg::catalog::QueryId;
 use saveslot_pg::{DriverRuntime, SessionHandle};
 
@@ -33,7 +34,10 @@ fn all_queries_execute(url: Option<String>) {
             || id == QueryId::ModelRelationStats)
             && id != QueryId::EnumLabels
             && id != QueryId::OriginTable;
-        let params: Vec<String> = if by_name {
+        let params: Vec<String> = if id == QueryId::ModelScope {
+            // A qualified table name, as the table form passes it.
+            vec!["public.types_demo".into()]
+        } else if by_name {
             ["public", "types_demo"]
                 .iter()
                 .take(id.param_count())
@@ -253,6 +257,7 @@ fn rel(name: &str) -> RelationRef {
 
 fn request(table: &str, cols: &[TableColumn], limit: u32, offset: u64) -> PageRequest {
     PageRequest {
+        computed: Vec::new(),
         table: rel(table),
         columns: cols
             .iter()
@@ -368,5 +373,53 @@ fn sorting_a_million_rows_can_be_cancelled() {
             Err(e) => panic!("{e:?}"),
         }
         assert!(t.elapsed() < Duration::from_secs(5));
+    }
+}
+
+/// CockroachDB's `pg_get_viewdef(oid)` can answer with a same-named view of another schema.
+#[test]
+fn a_views_definition_is_its_own_when_another_schema_has_that_name() {
+    for url in [common::pg_url(), common::crdb_url()].into_iter().flatten() {
+        let (_rt, s) = connect(&url);
+        let run = |sql: &str| {
+            common::block_on(s.query(sql, 1)).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        };
+        let schemas = ["phase14_vd_a", "phase14_vd_b"];
+        for schema in schemas {
+            run(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"));
+            run(&format!("CREATE SCHEMA {schema}"));
+            run(&format!("CREATE TABLE {schema}.t (n int)"));
+            run(&format!(
+                "CREATE VIEW {schema}.v AS SELECT n FROM {schema}.t"
+            ));
+            run(&format!(
+                "CREATE MATERIALIZED VIEW {schema}.m AS SELECT n FROM {schema}.t"
+            ));
+        }
+        for schema in schemas {
+            let model = common::block_on(s.introspect_schema(schema, Level::Sources, 1)).unwrap();
+            for name in ["v", "m"] {
+                let view = model
+                    .objects
+                    .iter()
+                    .find(|o| o.meta.name == name)
+                    .unwrap_or_else(|| panic!("{schema}.{name}"));
+                let text = view.source().expect("a definition");
+                assert!(
+                    text.contains(&format!("{schema}.t")),
+                    "{schema}.{name}: {text}"
+                );
+                let db = &s.info().current_database;
+                let shown = common::block_on(s.describe_table(db, schema, name)).unwrap();
+                let shown = shown.view_definition.expect("a definition");
+                assert!(shown.contains("t"), "{shown}");
+                if url.contains("26258") {
+                    assert!(shown.contains(&format!("{schema}.t")), "{shown}");
+                }
+            }
+        }
+        for schema in schemas {
+            run(&format!("DROP SCHEMA {schema} CASCADE"));
+        }
     }
 }

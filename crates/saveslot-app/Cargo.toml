@@ -12,11 +12,13 @@ path = "src/main.rs"
 
 [dependencies]
 saveslot-core.workspace = true
+saveslot-diagram.workspace = true
 # `clock`: this computer's time zone for the "local" timestamp display (ADR-043).
 chrono = { workspace = true, features = ["clock"] }
 saveslot-lang.workspace = true
 saveslot-model.workspace = true
 saveslot-pg.workspace = true
+saveslot-schema.workspace = true
 saveslot-store.workspace = true
 saveslot-transfer.workspace = true
 fluent-bundle.workspace = true

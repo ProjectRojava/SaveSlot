@@ -5,4 +5,5 @@ crates/saveslot-sql/corpus/* text eol=lf
 crates/saveslot-conformance/tests/snapshots/* text eol=lf
 crates/saveslot-pg/tests/golden/** text eol=lf
 dev/fixtures/** text eol=lf
+dev/seed/** text eol=lf
 crates/saveslot-transfer/src/template/examples/* text eol=lf

@@ -29,17 +29,23 @@ use saveslot_store::DraftStore;
 
 use crate::actions::*;
 use crate::deps_tab::DepsTab;
+use crate::diagram_tab::{DiagramEvent, DiagramTab};
 use crate::export::{ExportEvent, ExportStatus, ExportTasks, human_bytes};
+use crate::generate_tab::{GenerateTab, GenerateTabEvent};
 use crate::i18n::t;
 use crate::import::{ImportEvent, ImportStatus, ImportTasks};
 use crate::jobs_tab::JobsTab;
 use crate::keymap::CTX_WORKSPACE;
 use crate::notify::{Notice, Severity, notify};
+use crate::object_dialog::ObjectTarget;
 use crate::palette::{
     PaletteEvent, PaletteTab, SearchPalette, Target, close_palette, open_palette,
 };
-use crate::profile_connections::ProfileConnections;
+use crate::profile_connections::{Gone, ProfileConnections, ProfileEvent};
+use crate::query_tab::RunScope;
 use crate::query_tab::{QueryEvent, QueryTab};
+use crate::routine_tab::{RoutineTab, RoutineTabEvent, RoutineTarget};
+use crate::schema_compare_tab::{SchemaCompareEvent, SchemaCompareTab};
 use crate::settings_view::open_settings_for;
 use crate::sidebar::{ObjectRef, SchemaSidebar, SidebarEvent};
 use crate::source_tab::{SourceTab, SourceTabEvent, fetch_source};
@@ -48,6 +54,10 @@ use crate::tabs::{SubView, TableTab, TableTabEvent};
 use crate::task_manager::TaskManager;
 use crate::theme::{env_color, env_label, is_dark};
 use crate::ui;
+#[cfg(test)]
+use crate::virtual_dialog::VirtualDialog;
+use gpui_kit::component::notification::Notification;
+use saveslot_model::ObjectKind;
 
 mod status_bar;
 
@@ -65,6 +75,10 @@ pub enum TabView {
     Deps(Entity<DepsTab>),
     Jobs(Entity<JobsTab>),
     Template(Entity<crate::template_tab::TemplateTab>),
+    Routine(Entity<RoutineTab>),
+    Generate(Entity<GenerateTab>),
+    Compare(Entity<SchemaCompareTab>),
+    Diagram(Entity<DiagramTab>),
 }
 
 /// A tab as the Services window sees it.
@@ -93,7 +107,11 @@ impl WorkspaceTab {
             | TabView::Source(_)
             | TabView::Deps(_)
             | TabView::Jobs(_)
-            | TabView::Template(_) => None,
+            | TabView::Template(_)
+            | TabView::Routine(_)
+            | TabView::Generate(_)
+            | TabView::Compare(_)
+            | TabView::Diagram(_) => None,
         }
     }
 
@@ -104,7 +122,11 @@ impl WorkspaceTab {
             | TabView::Source(_)
             | TabView::Deps(_)
             | TabView::Jobs(_)
-            | TabView::Template(_) => None,
+            | TabView::Template(_)
+            | TabView::Routine(_)
+            | TabView::Generate(_)
+            | TabView::Compare(_)
+            | TabView::Diagram(_) => None,
         }
     }
 
@@ -115,7 +137,11 @@ impl WorkspaceTab {
             | TabView::Source(_)
             | TabView::Deps(_)
             | TabView::Jobs(_)
-            | TabView::Template(_) => None,
+            | TabView::Template(_)
+            | TabView::Routine(_)
+            | TabView::Generate(_)
+            | TabView::Compare(_)
+            | TabView::Diagram(_) => None,
         }
     }
 }
@@ -126,6 +152,9 @@ pub struct Workspace {
     pub tabs: Vec<WorkspaceTab>,
     pub active: Option<usize>,
     next_tab_id: u64,
+    /// The last virtual keys dialog opened.
+    #[cfg(test)]
+    virtual_dialog: Option<Entity<VirtualDialog>>,
     query_counter: usize,
     /// Database switcher: expands + scrolls to the database in the tree.
     db_select: Entity<SelectState<Vec<String>>>,
@@ -168,6 +197,18 @@ impl Workspace {
             this.sync_database_list(window, cx);
             cx.notify();
         }));
+        subs.push(cx.subscribe(&conns, |this, _, ev: &ProfileEvent, cx| {
+            if let ProfileEvent::Dropped { database, objects } = ev {
+                this.close_dropped(database, objects, cx);
+            }
+        }));
+        subs.push(
+            cx.subscribe_in(&conns, window, |this, _, ev: &ProfileEvent, window, cx| {
+                if let ProfileEvent::OpenSql { database, sql } = ev {
+                    this.new_query_tab(database.clone(), Some(sql.clone()), window, cx);
+                }
+            }),
+        );
         subs.push(cx.subscribe_in(
             &sidebar,
             window,
@@ -259,6 +300,36 @@ impl Workspace {
                     );
                     crate::import_dialog::open_import_dialog(req, window, cx);
                 }
+                SidebarEvent::ShowDiagram {
+                    database,
+                    schema,
+                    table,
+                } => this.open_diagram(database.clone(), schema.clone(), table.clone(), window, cx),
+                SidebarEvent::CompareSchema { database, schema } => {
+                    this.open_compare(database.clone(), schema.clone(), window, cx)
+                }
+                SidebarEvent::VirtualKeys(o) => this.open_virtual_keys(o.clone(), window, cx),
+                SidebarEvent::SaveSnapshot { database, schema } => {
+                    this.save_snapshot(database.clone(), schema.clone(), window, cx)
+                }
+                SidebarEvent::GenerateSql {
+                    database,
+                    schema,
+                    only,
+                } => {
+                    this.open_generator(database.clone(), schema.clone(), only.clone(), window, cx)
+                }
+                SidebarEvent::Dialog(target) => this.object_dialog(target.clone(), window, cx),
+                SidebarEvent::EditRoutine(o) => {
+                    this.remember_object(&o.id);
+                    this.open_routine(RoutineTarget::Existing(o.clone()), window, cx)
+                }
+                SidebarEvent::NewRoutine {
+                    database,
+                    schema,
+                    kind,
+                    table,
+                } => this.new_routine(database, schema, *kind, table.as_deref(), window, cx),
                 SidebarEvent::ShowSource(o) => {
                     this.remember_object(&o.id);
                     this.open_source(o.clone(), window, cx)
@@ -277,6 +348,9 @@ impl Workspace {
                     window,
                     cx,
                 ),
+                SidebarEvent::Drop(o) => this.drop_object(o.clone(), window, cx),
+                SidebarEvent::Table(target) => this.table_dialog(target.clone(), window, cx),
+                SidebarEvent::ModifyTable(r) => this.modify_table(r.clone(), window, cx),
                 SidebarEvent::OpenJobs { database } => this.open_jobs(database.clone(), cx),
             },
         ));
@@ -422,6 +496,8 @@ impl Workspace {
             tabs: Vec::new(),
             active: None,
             next_tab_id: 1,
+            #[cfg(test)]
+            virtual_dialog: None,
             data_search: None,
             query_counter: 0,
             db_select,
@@ -719,6 +795,7 @@ impl Workspace {
             window,
             |this, _, ev: &TableTabEvent, window, cx| match ev {
                 TableTabEvent::Open(r) => this.open_relation(r.clone(), SubView::Data, window, cx),
+                TableTabEvent::Modify(r) => this.modify_table(r.clone(), window, cx),
                 TableTabEvent::OpenQuery { database, sql } => {
                     this.new_query_tab(database.clone(), Some(sql.clone()), window, cx)
                 }
@@ -826,6 +903,280 @@ impl Workspace {
             });
             data.update(cx, |d, cx| d.navigate_here(filters, came_from, window, cx));
         }
+        cx.notify();
+    }
+
+    fn open_compare(
+        &mut self,
+        database: String,
+        schema: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let conns = self.conns.clone();
+        let title = format!("Compare {schema}");
+        let view = cx.new(|cx| SchemaCompareTab::new(conns, database, schema, window, cx));
+        self._subs.push(cx.subscribe_in(
+            &view,
+            window,
+            |this, _, ev: &SchemaCompareEvent, window, cx| match ev {
+                SchemaCompareEvent::OpenQuery { database, sql } => {
+                    this.new_query_tab(database.clone(), Some(sql.clone()), window, cx)
+                }
+            },
+        ));
+        self.tabs.push(WorkspaceTab {
+            id,
+            title,
+            view: TabView::Compare(view),
+            dirty: false,
+            draft_slot: None,
+        });
+        self.set_active(self.tabs.len() - 1);
+        cx.notify();
+    }
+
+    fn open_diagram(
+        &mut self,
+        database: String,
+        schema: String,
+        table: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let conns = self.conns.clone();
+        let title = format!("Diagram {}", table.as_deref().unwrap_or(&schema));
+        let view = cx.new(|cx| DiagramTab::new(conns, database, schema, table, window, cx));
+        self._subs.push(cx.subscribe_in(
+            &view,
+            window,
+            |this, _, ev: &DiagramEvent, window, cx| match ev {
+                DiagramEvent::Open { relation, sub } => {
+                    this.open_relation(relation.clone(), *sub, window, cx)
+                }
+            },
+        ));
+        self.tabs.push(WorkspaceTab {
+            id,
+            title,
+            view: TabView::Diagram(view),
+            dirty: false,
+            draft_slot: None,
+        });
+        self.set_active(self.tabs.len() - 1);
+        cx.notify();
+    }
+
+    fn open_virtual_keys(&mut self, o: ObjectRef, window: &mut Window, cx: &mut Context<Self>) {
+        let conns = self.conns.clone();
+        let _dialog = crate::virtual_dialog::open_virtual_dialog(
+            conns, o.database, o.schema, o.name, window, cx,
+        );
+        #[cfg(test)]
+        {
+            self.virtual_dialog = Some(_dialog);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn virtual_dialog_for_test(&self) -> Entity<VirtualDialog> {
+        self.virtual_dialog.clone().expect("an open dialog")
+    }
+
+    /// Read `schema` and keep its model in `saveslot.db`.
+    fn save_snapshot(
+        &mut self,
+        database: String,
+        schema: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let conns = self.conns.downgrade();
+        let profile = self.conns.read(cx).profile.name.clone();
+        let store = saveslot_store::ModelSnapshots::new(cx.global::<AppState>().db.clone());
+        cx.spawn_in(window, async move |_, cx| {
+            let read = ProfileConnections::read_table_schema(&conns, cx, &database, &schema).await;
+            let done = read
+                .map_err(|e| crate::grid::error_text(&e))
+                .and_then(|(session, read)| {
+                    store
+                        .save(
+                            &profile,
+                            &database,
+                            session.info().engine,
+                            &read,
+                            chrono::Utc::now().timestamp(),
+                        )
+                        .map_err(|e| e.to_string())
+                });
+            cx.update(|window, cx| {
+                let note = match done {
+                    Ok(_) => Notification::success(format!("Saved a snapshot of {schema}.")),
+                    Err(e) => Notification::error(format!("No snapshot was saved: {e}")),
+                };
+                window.push_notification(note, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Open a SQL generator tool window.
+    fn open_generator(
+        &mut self,
+        database: String,
+        schema: String,
+        only: Option<(ObjectKind, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let conns = self.conns.clone();
+        let title = format!("SQL of {schema}");
+        let view = cx.new(|cx| GenerateTab::new(conns, database, schema, only, cx));
+        self._subs.push(cx.subscribe_in(
+            &view,
+            window,
+            |this, _, ev: &GenerateTabEvent, window, cx| match ev {
+                GenerateTabEvent::OpenQuery { database, sql } => {
+                    this.new_query_tab(database.clone(), Some(sql.clone()), window, cx)
+                }
+            },
+        ));
+        self.tabs.push(WorkspaceTab {
+            id,
+            title,
+            view: TabView::Generate(view),
+            dirty: false,
+            draft_slot: None,
+        });
+        self.set_active(self.tabs.len() - 1);
+        cx.notify();
+    }
+
+    fn new_routine(
+        &mut self,
+        database: &str,
+        schema: &str,
+        kind: ObjectKind,
+        table: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let engine = self.conns.read(cx).session.info().engine;
+        let table = table.unwrap_or("table_name");
+        let text = saveslot_schema::routine::template(engine, kind, schema, table).map(|text| {
+            // A trigger starts with a trigger function the schema already has.
+            match self.trigger_function(database, schema, cx) {
+                Some(name) if kind == ObjectKind::Trigger => {
+                    text.replace("trigger_function()", &format!("{name}()"))
+                }
+                _ => text,
+            }
+        });
+        match text {
+            Ok(text) => self.open_routine(
+                RoutineTarget::New {
+                    database: database.to_owned(),
+                    schema: schema.to_owned(),
+                    kind,
+                    text,
+                },
+                window,
+                cx,
+            ),
+            Err(e) => crate::notify::notify(
+                window,
+                cx,
+                crate::notify::Notice::new(
+                    crate::notify::Severity::Error,
+                    "Cannot start a new one",
+                    e.to_string(),
+                ),
+            ),
+        }
+    }
+
+    /// The name, quoted, of a function of `schema` that returns `trigger`.
+    fn trigger_function(&self, database: &str, schema: &str, cx: &gpui_kit::App) -> Option<String> {
+        let conns = self.conns.read(cx);
+        let model = conns.models.get(database)?.model.as_deref()?;
+        let found = model.schema(schema)?.objects.iter().find(|o| {
+            matches!(&o.body, saveslot_model::Body::Routine(r)
+                if r.returns.as_deref() == Some("trigger"))
+        })?;
+        let engine = conns.session.info().engine;
+        saveslot_core::dialect_for(engine)
+            .quote_ident(&found.meta.name)
+            .ok()
+    }
+
+    /// Open (or focus) the editor of a routine, trigger or rule.
+    pub fn open_routine(
+        &mut self,
+        target: RoutineTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let RoutineTarget::Existing(o) = &target
+            && let Some(ix) = self
+                .tabs
+                .iter()
+                .position(|t| matches!(&t.view, TabView::Routine(v) if v.read(cx).is_for(o)))
+        {
+            self.set_active(ix);
+            cx.notify();
+            return;
+        }
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let conns = self.conns.clone();
+        let view = cx.new(|cx| RoutineTab::new(target, conns, cx));
+        self._subs.push(cx.subscribe_in(
+            &view,
+            window,
+            move |this, view, ev: &RoutineTabEvent, window, cx| match ev {
+                RoutineTabEvent::Run { database, sql } => {
+                    this.new_query_tab(database.clone(), Some(sql.clone()), window, cx);
+                    if let Some(q) = this.active_console() {
+                        q.update(cx, |q, cx| q.run(RunScope::All, window, cx));
+                    }
+                }
+                RoutineTabEvent::OpenBeside(o) => {
+                    // The tab being read stays in front.
+                    let front = this.active.and_then(|a| this.tabs.get(a)).map(|t| t.id);
+                    this.open_routine(RoutineTarget::Existing(o.clone()), window, cx);
+                    if let Some(ix) = this.tabs.iter().position(|t| Some(t.id) == front) {
+                        this.set_active(ix);
+                    }
+                }
+                RoutineTabEvent::Dirty(dirty) => {
+                    let title = view.read(cx).title();
+                    if let Some(t) = this.tabs.iter_mut().find(|t| t.id == id) {
+                        t.dirty = *dirty;
+                        t.title = title;
+                    }
+                    cx.notify();
+                }
+            },
+        ));
+        let (title, dirty) = {
+            let v = view.read(cx);
+            (v.title(), v.dirty())
+        };
+        self.tabs.push(WorkspaceTab {
+            id,
+            title,
+            view: TabView::Routine(view),
+            dirty,
+            draft_slot: None,
+        });
+        self.set_active(self.tabs.len() - 1);
         cx.notify();
     }
 
@@ -982,7 +1333,11 @@ impl Workspace {
             | TabView::Source(_)
             | TabView::Deps(_)
             | TabView::Jobs(_)
-            | TabView::Template(_) => None,
+            | TabView::Template(_)
+            | TabView::Routine(_)
+            | TabView::Generate(_)
+            | TabView::Compare(_)
+            | TabView::Diagram(_) => None,
         }
     }
 
@@ -1090,6 +1445,46 @@ impl Workspace {
             });
             return;
         }
+        if let Some(t) = self.tabs.get(ix)
+            && let Some(v) = t.table_view()
+            && v.read(cx).structure.read(cx).editing_dirty(cx)
+        {
+            let (me, id, title) = (cx.entity(), t.id, t.title.clone());
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let me = me.clone();
+                alert
+                    .title(format!("Close {title}?"))
+                    .description(
+                        "Your changes to the table have not been run. Closing discards them.",
+                    )
+                    .ok_text("Close")
+                    .show_cancel(true)
+                    .on_ok(move |_, _, cx| {
+                        me.update(cx, |w, cx| w.close_tab_by_id(id, cx));
+                        true
+                    })
+            });
+            return;
+        }
+        if let Some(t) = self.tabs.get(ix)
+            && let TabView::Routine(v) = &t.view
+            && v.read(cx).dirty()
+        {
+            let (me, id, title) = (cx.entity(), t.id, t.title.clone());
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let me = me.clone();
+                alert
+                    .title(format!("Close {title}?"))
+                    .description("Changes that are not compiled are discarded when you close it.")
+                    .ok_text("Close")
+                    .show_cancel(true)
+                    .on_ok(move |_, _, cx| {
+                        me.update(cx, |w, cx| w.close_tab_by_id(id, cx));
+                        true
+                    })
+            });
+            return;
+        }
         let Some(q) = self.tabs.get(ix).and_then(|t| t.query_view().cloned()) else {
             return self.close_tab(ix, cx);
         };
@@ -1176,6 +1571,47 @@ impl Workspace {
         }
     }
 
+    /// Close the tabs of objects a drop removed: what they show is no longer there.
+    fn close_dropped(&mut self, database: &str, gone: &[Gone], cx: &mut Context<Self>) {
+        // A dropped routine may share its name with a table that stays.
+        let same_object = |o: &ObjectRef| {
+            o.database == database
+                && gone.iter().any(|g| match &g.id {
+                    Some(id) => *id == o.id,
+                    None => g.schema == o.schema && g.name == o.name && g.kind == o.kind,
+                })
+        };
+        let stale: Vec<u64> = self
+            .tabs
+            .iter()
+            .filter(|t| match &t.view {
+                TabView::Table(r, _) => {
+                    r.database == database
+                        && gone.iter().any(|g| {
+                            g.kind.is_relation() && g.schema == r.schema && g.name == r.name
+                        })
+                }
+                TabView::Source(v) => same_object(v.read(cx).object()),
+                TabView::Deps(v) => same_object(v.read(cx).object()),
+                // One with changes that are not compiled stays: they are nowhere else.
+                TabView::Routine(v) => {
+                    let v = v.read(cx);
+                    !v.dirty() && v.object().is_some_and(|o| same_object(&o))
+                }
+                TabView::Query(_)
+                | TabView::Jobs(_)
+                | TabView::Template(_)
+                | TabView::Generate(_)
+                | TabView::Compare(_)
+                | TabView::Diagram(_) => false,
+            })
+            .map(|t| t.id)
+            .collect();
+        for id in stale {
+            self.close_tab_by_id(id, cx);
+        }
+    }
+
     pub fn close_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
         if ix >= self.tabs.len() {
             return;
@@ -1230,6 +1666,124 @@ impl Workspace {
         }
     }
 
+    /// Open the drop dialog, unless edits are waiting to be applied (a drop could make them
+    /// impossible to apply).
+    pub fn drop_object(&mut self, target: ObjectRef, window: &mut Window, cx: &mut Context<Self>) {
+        if self.first_pending(cx).is_some() || self.pending_result_changes(cx) > 0 {
+            return crate::notify::notify(
+                window,
+                cx,
+                crate::notify::Notice::new(
+                    crate::notify::Severity::Warning,
+                    "Pending changes",
+                    "Apply or discard your pending changes before dropping anything.",
+                ),
+            );
+        }
+        crate::drop_dialog::open_drop_dialog(self.conns.clone(), target, window, cx);
+    }
+
+    /// "New table…": the table form in a dialog.
+    pub fn table_dialog(
+        &mut self,
+        target: crate::table_dialog::TableTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        crate::table_dialog::open_table_dialog(self.conns.clone(), target, window, cx);
+    }
+
+    /// Pending data edits, in table tabs or in query results.
+    fn has_pending_data(&self, cx: &gpui_kit::App) -> bool {
+        self.first_pending(cx).is_some() || self.pending_result_changes(cx) > 0
+    }
+
+    /// "Modify table…": the table's tab, its Structure view turned into the table form
+    /// (ADR-071). Changing a table waits until pending data edits are applied: they could stop
+    /// fitting it. A form already open keeps its edits.
+    pub fn modify_table(&mut self, r: RelationRef, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_pending_data(cx) {
+            return crate::notify::notify(
+                window,
+                cx,
+                crate::notify::Notice::new(
+                    crate::notify::Severity::Warning,
+                    "Pending changes",
+                    "Apply or discard your pending changes before changing a table.",
+                ),
+            );
+        }
+        self.open_relation(r.clone(), SubView::Structure, window, cx);
+        let Some(structure) = self
+            .tabs
+            .iter()
+            .find(|t| t.object() == Some(&r))
+            .and_then(|t| t.table_view())
+            .map(|v| v.read(cx).structure.clone())
+        else {
+            return;
+        };
+        let me = cx.entity().downgrade();
+        let blocker: crate::table_dialog::Blocker = std::rc::Rc::new(move |cx| {
+            me.upgrade()
+                .is_some_and(|w| w.read(cx).has_pending_data(cx))
+        });
+        let (editor, new) = structure.update(cx, |s, cx| s.start_edit(blocker, window, cx));
+        if !new {
+            return;
+        }
+        // A rename closes the old name's tab (it emits `Dropped` right after this event), so
+        // the table is opened again under its new name.
+        self._subs.push(cx.subscribe_in(
+            &editor,
+            window,
+            move |this, _, ev: &crate::table_dialog::TableEditorEvent, window, cx| {
+                if let crate::table_dialog::TableEditorEvent::Done {
+                    renamed: Some(name),
+                } = ev
+                {
+                    let renamed = RelationRef {
+                        name: name.clone(),
+                        ..r.clone()
+                    };
+                    this.open_relation(renamed, SubView::Structure, window, cx);
+                }
+            },
+        ));
+    }
+
+    /// Table forms in Structure tabs holding edits that have not run.
+    pub fn table_edits(&self, cx: &gpui_kit::App) -> usize {
+        self.tabs
+            .iter()
+            .filter_map(|t| t.table_view())
+            .filter(|v| v.read(cx).structure.read(cx).editing_dirty(cx))
+            .count()
+    }
+
+    /// Open an object dialog. Changing something waits until pending edits are applied: they
+    /// could stop fitting it.
+    pub fn object_dialog(
+        &mut self,
+        target: ObjectTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pending = self.first_pending(cx).is_some() || self.pending_result_changes(cx) > 0;
+        if target.modifies() && pending {
+            return crate::notify::notify(
+                window,
+                cx,
+                crate::notify::Notice::new(
+                    crate::notify::Severity::Warning,
+                    "Pending changes",
+                    "Apply or discard your pending changes before changing anything.",
+                ),
+            );
+        }
+        crate::object_dialog::open_object_dialog(self.conns.clone(), target, window, cx);
+    }
+
     // ---- disconnect --------------------------------------------------------------------------
 
     /// Disconnect, asking first when a query is running.
@@ -1251,6 +1805,14 @@ impl Workspace {
             .filter_map(|t| t.query_view())
             .map(|q| q.read(cx).pending_result_changes(cx))
             .sum()
+    }
+
+    /// Routine editors holding changes that are not compiled.
+    pub fn uncompiled(&self, cx: &gpui_kit::App) -> usize {
+        self.tabs
+            .iter()
+            .filter(|t| matches!(&t.view, TabView::Routine(v) if v.read(cx).dirty()))
+            .count()
     }
 
     pub fn discard_all_result_changes(&mut self, cx: &mut Context<Self>) {
@@ -1297,7 +1859,11 @@ impl Workspace {
         // Always asked: the button sits next to harmless view buttons and closes every tab.
         let conns = self.conns.read(cx);
         let title = format!("Disconnect from {}?", conns.profile.name);
-        let description = if conns.busy() || tx_open {
+        let description = if self.uncompiled(cx) > 0 {
+            "Changes in a routine editor are not compiled. Disconnecting discards them."
+        } else if self.table_edits(cx) > 0 {
+            "Changes to a table have not been run. Disconnecting discards them."
+        } else if conns.busy() || tx_open {
             "A query is running or a transaction is open. Disconnecting will stop and roll it back."
         } else {
             "All tabs of this connection close. Query consoles are saved and reopen when you connect again."
@@ -1433,6 +1999,10 @@ impl Workspace {
             TabView::Deps(_) => IconName::Network,
             TabView::Jobs(_) => IconName::Clock,
             TabView::Template(_) => IconName::FileCode,
+            TabView::Routine(_) => IconName::FileCode,
+            TabView::Generate(_) => IconName::FileCode,
+            TabView::Compare(_) => IconName::GitCompare,
+            TabView::Diagram(_) => IconName::Network,
         }
     }
 
@@ -1533,6 +2103,8 @@ impl Workspace {
         h_flex()
             .flex_shrink_0()
             .w_full()
+            // Kept at its height with no tab open, so the content below does not move.
+            .min_h(ui::TAB_HEIGHT)
             .bg(chrome)
             .border_b_1()
             .border_color(border)
@@ -1543,20 +2115,6 @@ impl Workspace {
                     .min_w_0()
                     .overflow_x_scroll()
                     .children(tabs),
-            )
-            .child(
-                div().px(ui::space::XS).child(
-                    ui::action_button(
-                        "strip-new-query",
-                        IconName::Plus,
-                        t!("workspace-new-query"),
-                        &NewQueryTab,
-                    )
-                    .xsmall()
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.new_default_query_tab(window, cx)),
-                    ),
-                ),
             )
     }
 
@@ -1702,6 +2260,10 @@ impl Render for Workspace {
                 TabView::Deps(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Jobs(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Template(v) => AnyView::from(v.clone()).into_any_element(),
+                TabView::Routine(v) => AnyView::from(v.clone()).into_any_element(),
+                TabView::Generate(v) => AnyView::from(v.clone()).into_any_element(),
+                TabView::Compare(v) => AnyView::from(v.clone()).into_any_element(),
+                TabView::Diagram(v) => AnyView::from(v.clone()).into_any_element(),
             },
             None => self.render_no_tab(window, cx),
         };

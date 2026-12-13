@@ -285,6 +285,18 @@ pub fn env_color(tag: EnvTag, dark: bool) -> Option<Hsla> {
     Some(hsla(h, s, if dark { l_dark } else { l_light }, 1.0))
 }
 
+/// The colour of a folder without an environment tag, by its place among all folders, so
+/// neighbours differ. Cool hues only: red, amber and green mean prod, staging and dev.
+pub fn folder_color(index: usize, dark: bool) -> Hsla {
+    const HUES: [f32; 5] = [0.58, 0.76, 0.49, 0.88, 0.66];
+    hsla(
+        HUES[index % HUES.len()],
+        0.65,
+        if dark { 0.72 } else { 0.48 },
+        1.0,
+    )
+}
+
 pub fn env_label(tag: EnvTag) -> &'static str {
     match tag {
         EnvTag::None => "none",

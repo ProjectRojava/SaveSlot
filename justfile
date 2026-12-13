@@ -12,8 +12,16 @@ db-up-secure:
     ./dev/certs/generate.sh
     {{compose}} --profile secure up -d --wait
 
+# PostgreSQL with realistic baked-in data on 54323 (dev/seed/README.md).
+db-up-seeded:
+    {{compose}} --profile seeded up -d --wait --build postgres-seeded
+
+test-seeded:
+    SAVESLOT_TEST_SEED_URL="postgresql://saveslot:saveslot@localhost:54323/shopdb" \
+    cargo test -p saveslot-conformance --test seeded
+
 db-down:
-    {{compose}} down -v
+    {{compose}} --profile seeded down -v
 
 db-seed:
     for f in dev/fixtures/*.sql; do psql "{{pg_url}}" -v ON_ERROR_STOP=1 -q -f "$f"; done

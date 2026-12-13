@@ -2,10 +2,65 @@
 
 use gpui_kit::component::label::Label;
 use gpui_kit::component::theme::ActiveTheme as _;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, IntoElement, ParentElement as _, SharedString, Styled as _, div, px,
+    AnyElement, App, Div, FontWeight, IntoElement, ParentElement as _, Pixels, SharedString,
+    Styled as _, div, px,
 };
 use saveslot_core::{Cell, ColumnFormat, TypeClass, display_value};
+
+/// What a row's number cell shows.
+pub enum RowNumber {
+    /// The row's place, counted from 1.
+    Nth(usize),
+    /// A row that is not in the database yet.
+    New,
+    /// One of the empty rows that fill the space below the last row.
+    Blank,
+}
+
+/// How wide the row number column is for `rows` rows: wide enough for the last number.
+pub fn row_number_width(rows: usize) -> Pixels {
+    let digits = rows.max(1).ilog10() as f32 + 1.0;
+    px((14.0 + 7.0 * digits).max(34.0))
+}
+
+fn gutter(width: Pixels, cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .flex()
+        .items_center()
+        .justify_end()
+        .flex_shrink_0()
+        .w(width)
+        .h_full()
+        // No border of its own: the table's narrow row header follows and closes the gutter.
+        .pr(px(6.))
+        .bg(theme.table_head)
+        .text_size(px(11.))
+        .text_color(theme.muted_foreground)
+        .cursor_pointer()
+}
+
+/// The row number at the start of a row; `selected` when the selection covers the row.
+pub fn render_row_number(number: RowNumber, selected: bool, width: Pixels, cx: &App) -> Div {
+    let theme = cx.theme();
+    let cell = gutter(width, cx).when(selected, |d| {
+        d.text_color(theme.foreground)
+            .font_weight(FontWeight::SEMIBOLD)
+            .bg(theme.table_active)
+    });
+    match number {
+        RowNumber::Nth(n) => cell.child(n.to_string()),
+        RowNumber::New => cell.text_color(theme.success).child("new"),
+        RowNumber::Blank => cell,
+    }
+}
+
+/// The corner above the row numbers.
+pub fn render_row_number_head(width: Pixels, cx: &App) -> Div {
+    gutter(width, cx).child("#")
+}
 
 /// How a cell relates to the pending change set (tinting, design §10).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -129,4 +184,16 @@ pub fn render_placeholder(row: usize, cx: &App) -> AnyElement {
         .items_center()
         .child(div().h(px(8.)).w(px(w)).bg(theme.muted.opacity(0.7)))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_row_number_column_fits_the_last_number() {
+        assert_eq!(row_number_width(0), row_number_width(9), "a minimum width");
+        assert!(row_number_width(1_000_000) > row_number_width(1_000));
+        assert_eq!(row_number_width(99_999), row_number_width(10_000));
+    }
 }

@@ -56,6 +56,8 @@ impl SubView {
 pub enum TableTabEvent {
     /// Open (or focus) another table, e.g. a foreign key target.
     Open(RelationRef),
+    /// "Modify table…" on the Structure tab.
+    Modify(RelationRef),
     OpenQuery {
         database: String,
         sql: String,
@@ -99,6 +101,7 @@ impl TableTab {
         structure.update(cx, |s, cx| s.ensure_loaded(cx));
         let sub_handle = cx.subscribe(&structure, |_, _, ev: &StructureEvent, cx| match ev {
             StructureEvent::Open(r) => cx.emit(TableTabEvent::Open(r.clone())),
+            StructureEvent::Modify(r) => cx.emit(TableTabEvent::Modify(r.clone())),
             StructureEvent::OpenQuery { database, sql } => cx.emit(TableTabEvent::OpenQuery {
                 database: database.clone(),
                 sql: sql.clone(),

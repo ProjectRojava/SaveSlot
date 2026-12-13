@@ -1,0 +1,23 @@
+[package]
+name = "saveslot-schema"
+description = "Schema diff, and later DDL generation, over the object model (ADR-059). Pure; no I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+saveslot-core.workspace = true
+saveslot-lang.workspace = true
+saveslot-model.workspace = true
+proptest = { version = "1", optional = true }
+
+[dev-dependencies]
+proptest = "1"
+
+[features]
+# The random schema generator (`generate`), for property tests here and in later crates.
+testing = ["dep:proptest"]
+
+[lints]
+workspace = true

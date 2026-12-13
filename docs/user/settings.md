@@ -9,7 +9,7 @@ Open **Settings** from the toolbar, the application menu (macOS), or Ctrl/Cmd+`,
 | SaveSlot Pastel hue | colour of the SaveSlot Pastel themes (preset swatches, or 0–359°) | immediately |
 | Interface size | 100–200 % | immediately (fixed-size labels don't scale) |
 | Reduce motion | Off (default). On: the loading, saving and other animations show as still pictures, and the splash screen is not played | immediately |
-| Splash screen | On (default): SaveSlot plays its splash for about 2.5 seconds when it starts; any key or click skips it | next start |
+| Splash screen | On (default): SaveSlot plays its splash for about 5 seconds when it starts; any key or click skips it | next start |
 | Editor font, size, line height, ligatures | the SQL editor's text (size scales with the interface size; empty font = default monospace) | immediately |
 | Rows per page | table viewer page size (50–5,000) | tabs opened afterwards |
 | Max rows in query results | default row cap (100–100,000) | query tabs opened afterwards |
@@ -46,7 +46,7 @@ Built-in themes:
 | Classic | Solarized Light, Gruvbox Light, One Light, Catppuccin Latte, GitHub Light | Solarized Dark, Gruvbox Dark, One Dark, Catppuccin Mocha, GitHub Dark, Nord, Dracula, Tokyo Night |
 | Plain | Default Light | Default Dark |
 
-**SaveSlot Pastel hue** recolours both SaveSlot Pastel themes: the background tint, buttons, selection and SQL keywords follow the hue. Pick a swatch, or type any hue in degrees (0 red, 120 green, 250 lavender, the default). Red, amber and green keep their meaning (errors, warnings, success) whatever the hue. The classic themes are not affected.
+**SaveSlot Pastel hue** recolours both SaveSlot Pastel themes: buttons, selection and SQL keywords follow the hue, and in the light theme the background tint does too. SaveSlot Pastel Dark always has a black background with grey panels. Pick a swatch, or type any hue in degrees (0 red, 120 green, 250 lavender, the default). Red, amber and green keep their meaning (errors, warnings, success) whatever the hue. The classic themes are not affected.
 
 Ctrl/Cmd+Alt+T switches between light and dark. When Theme is set to Light or Dark, switching also changes that setting, so the app starts in the same mode next time.
 

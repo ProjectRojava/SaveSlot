@@ -1,0 +1,36 @@
+//! What turns one schema into another (Phase 14d, ADR-058/059): [`diff`] compares two database
+//! models and lists the changes in an order that can run; [`script`] writes them as statements
+//! (14e, 14f).
+//! Compared so far: schemas, tables (with columns, constraints, indexes and partitions),
+//! sequences, views and materialized views, types, domains and extensions, routines, triggers,
+//! rules, policies, owners and grants. [`TableDraft`] is the table dialog's edits (14g) and
+//! [`routine`] what the routine editor runs (14j). Pure: no I/O, no UI.
+
+mod ddl;
+mod diff;
+mod draft;
+mod migration;
+mod normalize;
+mod object_draft;
+mod read_sql;
+pub mod routine;
+mod script_gen;
+
+#[cfg(any(test, feature = "testing"))]
+pub mod generate;
+
+pub use ddl::{DdlError, DdlOptions, ddl_text, migration, object_statements, script};
+pub use diff::{
+    AlterOp, Change, ChangeKind, ColumnChange, DiffError, DiffOptions, Rename, Side, Subject, diff,
+    renames,
+};
+pub use draft::{DraftColumn, DraftError, NewPartition, TableDraft, new_constraint, new_index};
+pub use migration::{Migration, describe as describe_change, migration_text};
+pub use normalize::normalize_expression;
+pub use object_draft::{
+    DraftContext, DraftKind, FieldValue, FormField, ObjectDraft, Role, RoleDraft, columns_probe,
+};
+pub use read_sql::{DdlFile, ReadModel, Report, ReportKind, read_ddl};
+pub use script_gen::{
+    DataStyle, DataTable, GenerateOptions, GeneratedScript, Selection, generate as generate_script,
+};

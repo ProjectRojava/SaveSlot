@@ -11,6 +11,7 @@ fn render(url: &str) -> String {
     let s = common::block_on(common::connect_url(&rt, url)).unwrap();
     let cols = common::block_on(s.table_columns("public", "types_demo")).unwrap();
     let req = PageRequest {
+        computed: Vec::new(),
         table: RelationRef {
             database: "x".into(),
             schema: "public".into(),

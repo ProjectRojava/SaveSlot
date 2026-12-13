@@ -1,17 +1,17 @@
-# Phase 17: v0.9 part 2: workspace, AI assistant, customization
+# Phase 17: v0.9 part 2: workspace and customization
 
 | | |
 |---|---|
 | **Milestone** | v0.9.0 (ships together with Phase 16) |
 | **Depends on** | Phase 15 |
 | **Unblocks** | Phase 18 |
-| **Size** | XL |
-| **Roadmap refs** | [§7.13 WS](../../roadmap.md#713-workspace-files-and-history-ws), [§7.14 AI](../../roadmap.md#714-ai-assistant-ai), [§7.15 CU](../../roadmap.md#715-customization-and-extensibility-cu), [§8 Security](../../roadmap.md#8-security-privacy-and-safety) |
-| **Feature IDs** | WS-1–WS-5; SC-11; CN-2, CN-15; NAV-1 (files, symbols), NAV-6; RUN-9; AI-1–AI-6; CU-2, CU-3, CU-5, CU-6; DBG-1 (stretch) |
+| **Size** | L |
+| **Roadmap refs** | [§7.13 WS](../../roadmap.md#713-workspace-files-and-history-ws), [§7.15 CU](../../roadmap.md#715-customization-and-extensibility-cu), [§8 Security](../../roadmap.md#8-security-privacy-and-safety) |
+| **Feature IDs** | WS-1–WS-5; SC-11; CN-2, CN-15; NAV-1 (files, symbols), NAV-6; RUN-9; CU-2, CU-3, CU-5, CU-6; DBG-1 (stretch) |
 
 ## Goal
 
-SaveSlot becomes a place where SQL *projects* live: folders of scripts bound to data sources, committed to Git, with local history, bookmarks, run configurations, and DDL folders treated as data sources. Users can make SaveSlot feel like home with keymaps, themes, and external tools. An opt-in AI assistant helps write and explain SQL without ever sending data the user did not approve. If time allows, PostgreSQL routines get a debugger.
+SaveSlot becomes a place where SQL *projects* live: folders of scripts bound to data sources, committed to Git, with local history, bookmarks, run configurations, and DDL folders treated as data sources. Users can make SaveSlot feel like home with keymaps, themes, and external tools. If time allows, PostgreSQL routines get a debugger.
 
 ## In scope
 
@@ -22,7 +22,6 @@ SaveSlot becomes a place where SQL *projects* live: folders of scripts bound to 
 - DDL data sources (folders of `.sql` files)
 - Import data sources from DBeaver and DataGrip config files
 - Keymaps, themes, external tools, settings export/import
-- `saveslot-ai`: providers, consent filter, features, audit log
 - PL/pgSQL debugger (stretch)
 
 ## Out of scope
@@ -30,13 +29,13 @@ SaveSlot becomes a place where SQL *projects* live: folders of scripts bound to 
 - Git operations (commit, branch, merge, push): roadmap §3.2
 - Integrated terminal (WS-8, after v0.10)
 - WASM plugins (CU-8, after v0.10)
+- AI assistant (AI-1–AI-6): parked, not scheduled; the plan is kept in [Parked: AI assistant](../later/ai-assistant.md)
 
 ## Work breakdown
 
 ### 17.1 Decisions and spikes
 
 - [ ] **ADR: workspace format.** `.saveslot/workspace.toml` (version, data sources, mappings, layout reference), `.saveslot/virtual.toml` (Phase 14), `.saveslot/run.toml`, `.saveslot/code-style.toml`, `.saveslot/inspections.toml`, `.saveslot/templates/`, `.saveslot/extractors/`; `.saveslot/local/` for per-user, never-committed state (with an auto-generated `.gitignore`). Secret-detection check on every write (roadmap §8).
-- [ ] **ADR: AI integration.** Provider trait, request building, consent filter as a pure function over the model, audit log schema; no AI code compiled without the `ai` feature (on in release builds, but inert until enabled).
 - [ ] **Spike S24: `gix`.** Read-only status (index vs worktree vs HEAD), blob at HEAD for diffs, ignore rules; performance on a 10k-file repository; no shelling out to `git`.
 - [ ] **Spike S25 (stretch): `pldbgapi`.** Drive a PL/pgSQL debug session through the extension's functions (target session + proxy session), breakpoints, stepping, variables, stack. Decide go/no-go for DBG-1 in v0.9.
 
@@ -82,16 +81,7 @@ SaveSlot becomes a place where SQL *projects* live: folders of scripts bound to 
 - [ ] External tools: name, program, args with placeholders (`$FILE`, `$FILE_DIR`, `$SELECTION`, `$DATASOURCE_HOST`, `$DATASOURCE_PORT`, `$DATASOURCE_DB`, `$DATASOURCE_USER`; never the password), working dir, output to Output tool window or a new file; runnable from Find Action.
 - [ ] Settings export/import: single TOML archive of settings, keymap, code style, templates, extractors, themes, and global data sources without secrets; import shows a diff and lets the user choose sections.
 
-### 17.9 AI assistant (AI-1–AI-6)
-
-- [ ] Off by default. Enabling requires choosing a provider and reading a consent screen explaining what can be sent.
-- [ ] Providers (AI-1): Anthropic Messages API, OpenAI-compatible chat completions (custom base URL), local Ollama / llama.cpp server; keys in the keychain; model picker per provider; timeouts and streaming responses.
-- [ ] Consent filter (AI-2): per data source level (`None`, `Names`, `Structure`, `StructureAndComments`); the filter builds the context payload from the model; row data is included only when the user explicitly attaches a result (shows a preview of exactly what will be sent, with a row cap). Property tests: for any model and consent level, the payload contains nothing above that level and never cell values unless attached.
-- [ ] Features: NL → SQL in the editor (AI-3) with the result inserted as a diff the user accepts, then validated by `saveslot-lang` (unresolved references flagged before acceptance); explain query / plan / error (AI-4) in a side panel; error fix proposals as diffs; generate DDL, comments, and test-data generator rules (AI-5) through existing previews.
-- [ ] Audit log (AI-6): every request recorded locally (time, provider, model, payload size, consent level, objects whose metadata was included, user-attached data yes/no); viewer in settings; export.
-- [ ] Network inventory page (roadmap §8) shows AI provider status.
-
-### 17.10 PL/pgSQL debugger (DBG-1, stretch)
+### 17.9 PL/pgSQL debugger (DBG-1, stretch)
 
 - [ ] Only if S25 is go. Detect `pldbgapi`; explain installation if missing. Breakpoints in the routine editor gutter, start a debug run with parameters, step over/into/out, continue, variables panel (with edits where supported), call stack, stop. Debug sessions use dedicated connections and are cleaned up on stop or disconnect.
 - [ ] If no-go or not finished at feature freeze: moves to a later milestone without blocking v0.10 (roadmap §3.2, V6).
@@ -104,21 +94,19 @@ SaveSlot becomes a place where SQL *projects* live: folders of scripts bound to 
 4. Git gutter markers match `git diff` on a modified file.
 5. A DDL folder data source supports completion and compares against a live database.
 6. The DataGrip-style keymap maps every SaveSlot action that has a DataGrip equivalent; conflicts are detected.
-7. AI consent property tests pass; with consent `Names`, an NL → SQL request payload contains only object names (verified by a local mock provider in tests); the audit log lists the request.
-8. Importing a DBeaver and a DataGrip config creates data sources with SSH/TLS settings and no passwords.
+7. Importing a DBeaver and a DataGrip config creates data sources with SSH/TLS settings and no passwords.
 
 ## Testing
 
-- Unit/property: workspace TOML round trip and migrations, secret detection, consent filter, index updates under file churn, keymap conflict detection.
-- Integration: `gix` status on fixture repos, mock AI provider server (records payloads), importer fixtures from both tools.
+- Unit/property: workspace TOML round trip and migrations, secret detection, index updates under file churn, keymap conflict detection.
+- Integration: `gix` status on fixture repos, importer fixtures from both tools.
 - UI: Files operations, local history restore, run configurations, settings import diff.
 
 ## Risks
 
-- **AI trust:** consent enforced in code and tested; off by default; local model option.
 - **File watching across platforms** (inotify limits, network drives): polling fallback with a warning.
-- **Scope:** this is the largest phase; DBG-1 is already slippable; if needed, external tools and settings export can move to a later milestone without affecting stability promises.
+- **Scope:** this is a large phase; DBG-1 is already slippable; if needed, external tools and settings export can move to a later milestone without affecting stability promises.
 
 ## Definition of done
 
-Acceptance criteria green together with Phase 16; v0.9.0 released; `docs/user/workspaces.md`, `docs/user/ai.md` (including the consent model and audit log), and `docs/user/customization.md` written.
+Acceptance criteria green together with Phase 16; v0.9.0 released; `docs/user/workspaces.md` and `docs/user/customization.md` written.

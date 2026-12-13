@@ -36,6 +36,10 @@ select md5(coalesce(string_agg(x.v, chr(30) order by x.v), '')) from (
            || ':' || coalesce((select string_agg(e.enumlabel::text, ',' order by e.enumsortorder) from pg_catalog.pg_enum e where e.enumtypid = t.oid), '')
       from pg_catalog.pg_type t where t.typnamespace = $1::text::oid
     union all
-    select 'v' || c.oid::text || ':' || pg_get_viewdef(c.oid)
-      from pg_catalog.pg_class c where c.relnamespace = $1::text::oid and c.relkind in ('v', 'm')
+    -- Not pg_get_viewdef(oid), which can return another schema's view of the same name.
+    select 'v' || c.oid::text || ':' || coalesce(v.definition, m.definition)
+      from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+      left join pg_catalog.pg_views v on v.schemaname = n.nspname and v.viewname = c.relname
+      left join pg_catalog.pg_matviews m on m.schemaname = n.nspname and m.matviewname = c.relname
+     where c.relnamespace = $1::text::oid and c.relkind in ('v', 'm')
 ) x

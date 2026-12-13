@@ -104,8 +104,13 @@ fn introspection_describes_the_fixture_table() {
         let cols = block_on(s.table_columns(t.schema(), TABLE)).unwrap();
         let id = cols.iter().find(|c| c.name == "id").expect(n);
         assert_eq!(id.pk_position, Some(1), "{n}");
-        let ddl = block_on(s.table_ddl(&d)).unwrap();
-        assert!(ddl.contains(TABLE), "{n}: {ddl}");
+        match block_on(s.table_ddl(&d)).unwrap() {
+            saveslot_pg::TableDdl::Text(ddl) => assert!(ddl.contains(TABLE), "{n}: {ddl}"),
+            saveslot_pg::TableDdl::Model(model) => assert!(
+                model.objects.iter().any(|o| o.meta.name == TABLE),
+                "{n}: the table is in the schema read"
+            ),
+        }
         t.drop_table(&s, TABLE);
     }
 }
@@ -119,6 +124,7 @@ fn pages_honour_sort_filter_limit_and_offset() {
         let meta = block_on(s.table_columns(t.schema(), TABLE)).unwrap();
         // Sorting on a column without NULLs: engines order NULLs differently.
         let req = PageRequest {
+            computed: Vec::new(),
             table: relation(&t, TABLE),
             columns: vec!["id".into(), "name".into(), "qty".into()],
             order: vec![("name".into(), Dir::Desc)],

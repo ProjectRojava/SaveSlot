@@ -5,6 +5,7 @@ use std::fs;
 mod auth_source;
 mod connections;
 mod db;
+mod diagrams;
 mod drafts;
 mod export_file;
 mod filters;
@@ -13,14 +14,19 @@ mod history;
 mod layouts;
 mod model_store;
 mod params;
+mod profile_file;
+mod routines;
 mod secrets;
 mod settings;
+mod snapshots;
+mod virtual_keys;
 
 pub use auth_source::{
     AuthError, COMMAND_TIMEOUT, pgpass_path, resolve_external, resolve_with, run_command,
 };
 pub use connections::{CONNECTIONS_VERSION, LoadedConnections};
 pub use db::LocalDb;
+pub use diagrams::{DiagramPosition, DiagramState, DiagramTable};
 pub use drafts::{Draft, DraftStore, MAX_DRAFT_CHARS};
 pub use export_file::{ExportSink, default_export_dir};
 pub use filters::{FilterHistory, MAX_FILTERS};
@@ -29,6 +35,7 @@ pub use history::{DEFAULT_MAX_ENTRIES, HistoryEntry, HistoryQuery, HistoryStore,
 pub use layouts::ColumnLayouts;
 pub use model_store::ModelStore;
 pub use params::{MAX_REMEMBERED, ParamStore};
+pub use routines::{MAX_VERSIONS, RoutineVersion, RoutineVersions};
 pub use secrets::{
     KeyringSecretStore, MemorySecretStore, SecretError, SecretStore, open_secret_store,
 };
@@ -36,6 +43,7 @@ pub use settings::{
     Advanced, Connections, DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, DEFAULT_PASTEL_HUE, Data,
     General, History, LoadedSettings, Map, SETTINGS_VERSION, ThemeChoice, UserSettings,
 };
+pub use snapshots::{ModelSnapshots, SnapshotInfo};
 use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;

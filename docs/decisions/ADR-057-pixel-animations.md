@@ -41,7 +41,7 @@ The app's earlier blinking logo was two PNG frames swapped by `with_animation`. 
    - **error:** a view that failed to load, and a failed connection.
 
    Animations are not used in lists, tree rows or grid cells, where many would move at once.
-6. **The splash screen** is the first screen when the *Splash screen* setting is on (the default). It plays the intro and then shows the connections by itself, about 2.5 s after start. Any key or click skips it. Startup work runs before the window opens, so the splash adds no waiting of its own beyond those 2.5 s. It does not hide a slow start.
+6. **The splash screen** is the first screen when the *Splash screen* setting is on (the default). It plays the intro and then shows the connections by itself, about 5 s after start (amended from 2.5 s). It names the author above the version. Any key or click skips it. Startup work runs before the window opens, so the splash adds no waiting of its own beyond those 5 s. It does not hide a slow start.
 
 ## Consequences
 

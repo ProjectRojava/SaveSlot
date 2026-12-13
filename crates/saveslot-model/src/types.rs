@@ -1,11 +1,11 @@
 //! The data of the object model. Serialized with postcard, which is not self-describing: no
 //! `skip_serializing_if`, `flatten` or untagged enums here, and new fields change `MODEL_VERSION`.
 
-use saveslot_core::EngineKind;
+use saveslot_core::{EngineKind, IndexKey};
 use serde::{Deserialize, Serialize};
 
 /// Bump on every change to a serialized type; stored models of another version are discarded.
-pub const MODEL_VERSION: u32 = 1;
+pub const MODEL_VERSION: u32 = 4;
 
 /// Stable identity of an object: the catalog and OID where the engine has them (a `pg_class` and
 /// a `pg_proc` row may share an OID number, so the catalog is part of the id), else the qualified
@@ -24,6 +24,39 @@ impl ObjectId {
         S: Into<String>,
     {
         ObjectId::Path(parts.into_iter().map(Into::into).collect())
+    }
+}
+
+/// What names an object when object ids mean nothing, across two servers (ADR-058): kind,
+/// schema, name, and what tells same-named objects apart.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ObjectKey {
+    pub kind: ObjectKind,
+    pub schema: String,
+    pub name: String,
+    /// Argument types of a routine; the table of a trigger, rule or policy; else empty.
+    pub qualifier: String,
+}
+
+impl ObjectKey {
+    pub fn of(schema: &str, object: &Object) -> Self {
+        let qualifier = match &object.body {
+            Body::Routine(r) => r.argument_types.clone(),
+            Body::Trigger(t) => t.table.1.clone(),
+            Body::Generic(g) => g
+                .attrs
+                .iter()
+                .find(|(k, _)| k == "table")
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        Self {
+            kind: object.meta.kind,
+            schema: schema.to_owned(),
+            name: object.meta.name.clone(),
+            qualifier,
+        }
     }
 }
 
@@ -159,6 +192,9 @@ pub struct ObjectMeta {
     pub name: String,
     pub kind: ObjectKind,
     pub owner: Option<String>,
+    /// At `Sources`: privileges given to others than the owner. A routine or type without an
+    /// access list of its own carries the built-in ones (`PUBLIC` may execute, or use).
+    pub grants: Vec<Grant>,
     /// Loaded at [`Level::Structure`] and above.
     pub comment: Option<String>,
     /// Unix seconds of the introspection that produced this object.
@@ -174,6 +210,9 @@ pub struct Object {
 
 /// Per-kind details. Kinds without structured fields yet carry `Generic`: attributes and source
 /// text are enough to browse them (a later phase adds fields when it needs them).
+// Most objects of a schema are tables, so boxing them would cost an allocation each and save
+// nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Body {
     /// Level `Names`: nothing beyond the metadata.
@@ -183,6 +222,97 @@ pub enum Body {
     Routine(RoutineBody),
     Trigger(TriggerBody),
     Generic(GenericBody),
+    Sequence(SequenceBody),
+    /// Enum, composite and range types.
+    Type(TypeBody),
+    Domain(DomainBody),
+}
+
+/// A user-defined type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeBody {
+    pub shape: TypeShape,
+    /// At `Sources`: its `CREATE TYPE` text.
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TypeShape {
+    /// Labels in their sort order.
+    Enum(Vec<String>),
+    Composite(Vec<Attribute>),
+    /// Only the subtype: operator classes and support functions are not read.
+    Range {
+        subtype: String,
+    },
+}
+
+impl TypeShape {
+    pub fn label(&self) -> &'static str {
+        match self {
+            TypeShape::Enum(_) => "enum",
+            TypeShape::Composite(_) => "composite",
+            TypeShape::Range { .. } => "range",
+        }
+    }
+}
+
+/// An attribute of a composite type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attribute {
+    pub name: String,
+    pub type_name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DomainBody {
+    pub base_type: String,
+    pub default: Option<String>,
+    pub not_null: bool,
+    /// `(name, CHECK (…))`.
+    pub checks: Vec<(String, String)>,
+    /// At `Sources`: its `CREATE DOMAIN` text.
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SequenceOptions {
+    pub data_type: String,
+    pub start: i64,
+    pub increment: i64,
+    pub min: i64,
+    pub max: i64,
+    pub cache: i64,
+    pub cycle: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SequenceBody {
+    pub options: SequenceOptions,
+    /// `(schema, table, column)`: dropped with that column.
+    pub owned_by: Option<(String, String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Identity {
+    /// `GENERATED ALWAYS`, else `BY DEFAULT`.
+    pub always: bool,
+    /// The options of the sequence behind it, where the engine says.
+    pub sequence: Option<SequenceOptions>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeneratedColumn {
+    pub expr: String,
+    /// Stored, else computed when read.
+    pub stored: bool,
+}
+
+/// CockroachDB column family.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnFamily {
+    pub name: String,
+    pub columns: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,12 +321,27 @@ pub struct TableBody {
     pub constraints: Vec<Constraint>,
     pub indexes: Vec<Index>,
     pub partition: Option<Partition>,
-    pub grants: Vec<Grant>,
     /// Badges: row-level security on, unlogged.
     pub row_security: bool,
+    /// Row-level security applies to the owner too.
+    pub force_row_security: bool,
     pub unlogged: bool,
+    /// Storage parameters as `name=value`.
+    pub storage: Vec<String>,
+    /// `None` = the database's default.
+    pub tablespace: Option<String>,
+    /// Names of the constraints and indexes a partition has from its parent.
+    pub inherited: Vec<String>,
     /// The row identity SaveSlot edits by when there is no primary key (SQLite/CockroachDB `rowid`).
     pub hidden_row_id: Option<String>,
+    /// CockroachDB, at `Sources`: families, when there is more than the default one.
+    pub families: Vec<ColumnFamily>,
+    /// SQLite table options.
+    pub strict: bool,
+    pub without_rowid: bool,
+    pub autoincrement: bool,
+    /// SQLite, at `Sources`: the `CREATE TABLE` text as stored.
+    pub create_sql: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,7 +351,12 @@ pub struct ViewBody {
     pub indexes: Vec<Index>,
     /// Loaded at `Sources`.
     pub definition: Option<String>,
-    pub grants: Vec<Grant>,
+    /// `local` or `cascaded`.
+    pub check_option: Option<String>,
+    pub security_barrier: bool,
+    /// Materialized views: storage parameters as `name=value`, and the tablespace.
+    pub storage: Vec<String>,
+    pub tablespace: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,11 +366,27 @@ pub struct Column {
     pub type_name: String,
     pub nullable: bool,
     pub default: Option<String>,
-    /// `GENERATED ALWAYS AS (…) STORED`, identity, … as a short text.
-    pub generated: Option<String>,
+    pub identity: Option<Identity>,
+    pub generated: Option<GeneratedColumn>,
     pub hidden: bool,
     pub collation: Option<String>,
     pub comment: Option<String>,
+}
+
+impl Column {
+    /// The identity or generation clause, for display.
+    pub fn generation_text(&self) -> Option<String> {
+        match (&self.identity, &self.generated) {
+            (Some(i), _) if i.always => Some("GENERATED ALWAYS AS IDENTITY".into()),
+            (Some(_), _) => Some("GENERATED BY DEFAULT AS IDENTITY".into()),
+            (None, Some(g)) => Some(format!(
+                "GENERATED ALWAYS AS ({}) {}",
+                g.expr,
+                if g.stored { "STORED" } else { "VIRTUAL" }
+            )),
+            (None, None) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,6 +405,8 @@ pub struct ForeignRef {
     pub columns: Vec<String>,
     pub on_update: String,
     pub on_delete: String,
+    /// `MATCH FULL`, else `MATCH SIMPLE`.
+    pub match_full: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,17 +418,26 @@ pub struct Constraint {
     pub definition: String,
     pub foreign: Option<ForeignRef>,
     pub deferrable: bool,
+    pub initially_deferred: bool,
+    /// `false` = `NOT VALID`.
     pub validated: bool,
+    /// The expression of a check constraint.
+    pub check_expr: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Index {
     pub name: String,
-    pub columns: Vec<String>,
+    pub keys: Vec<IndexKey>,
+    /// `INCLUDE` (CockroachDB `STORING`) columns.
+    pub include: Vec<String>,
     pub unique: bool,
     pub primary: bool,
     pub method: String,
     pub predicate: Option<String>,
+    pub nulls_not_distinct: bool,
+    /// CockroachDB hash-sharded index.
+    pub hash_buckets: Option<u32>,
     /// `CREATE INDEX …` as the engine reports it.
     pub definition: String,
 }
@@ -282,12 +459,16 @@ pub struct Grant {
     pub grantee: String,
     pub privilege: String,
     pub grantable: bool,
+    /// Set for a privilege on one column only.
+    pub column: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoutineBody {
     /// `(integer, text)` argument list as the engine shows it.
     pub arguments: String,
+    /// The input argument types only: what tells overloads apart (ADR-058).
+    pub argument_types: String,
     pub returns: Option<String>,
     pub language: Option<String>,
     /// Full `CREATE OR REPLACE` text at `Sources`.
@@ -330,6 +511,8 @@ pub struct Dependency {
 pub struct SchemaModel {
     pub name: String,
     pub owner: Option<String>,
+    /// At `Sources`: privileges on the schema given to others than its owner.
+    pub grants: Vec<Grant>,
     /// The level the schema was introspected at (all its objects have at least this).
     pub level: Level,
     pub introspected_at: u64,
@@ -403,6 +586,7 @@ impl SchemaModel {
         Self {
             name: name.into(),
             owner: None,
+            grants: Vec::new(),
             level,
             introspected_at: 0,
             fingerprint: None,
@@ -433,6 +617,7 @@ impl Object {
                 name: name.to_owned(),
                 kind,
                 owner: None,
+                grants: Vec::new(),
                 comment: None,
                 introspected_at: 0,
                 level,
@@ -448,7 +633,9 @@ impl Object {
             Body::Routine(r) => r.source.as_deref(),
             Body::Trigger(t) => t.definition.as_deref(),
             Body::Generic(g) => g.source.as_deref(),
-            Body::None | Body::Table(_) => None,
+            Body::Type(t) => t.source.as_deref(),
+            Body::Domain(d) => d.source.as_deref(),
+            Body::None | Body::Table(_) | Body::Sequence(_) => None,
         }
     }
 }

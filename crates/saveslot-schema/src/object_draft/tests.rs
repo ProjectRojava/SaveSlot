@@ -1,0 +1,244 @@
+use saveslot_core::Placement;
+use saveslot_model::{Column, Index, TableBody};
+
+use super::*;
+
+fn schema() -> SchemaModel {
+    let mut table = Object::named(
+        ObjectId::path(["s", "t"]),
+        "t",
+        ObjectKind::Table,
+        Level::Sources,
+    );
+    table.body = Body::Table(TableBody {
+        columns: vec![Column {
+            ordinal: 1,
+            name: "a".into(),
+            type_name: "integer".into(),
+            nullable: true,
+            default: None,
+            identity: None,
+            generated: None,
+            hidden: false,
+            collation: None,
+            comment: None,
+        }],
+        indexes: vec![Index {
+            name: "t_a".into(),
+            keys: vec![IndexKey {
+                expr: "a".into(),
+                ..IndexKey::default()
+            }],
+            method: "btree".into(),
+            ..new_index()
+        }],
+        ..TableBody::default()
+    });
+    SchemaModel {
+        name: "s".into(),
+        owner: None,
+        grants: Vec::new(),
+        level: Level::Sources,
+        introspected_at: 0,
+        fingerprint: None,
+        objects: vec![table],
+        dependencies: Vec::new(),
+    }
+}
+
+fn context() -> DraftContext {
+    DraftContext {
+        extensions: vec![("citext".into(), vec!["1.5".into(), "1.6".into()])],
+        concurrent_index: true,
+    }
+}
+
+fn new(kind: DraftKind) -> ObjectDraft {
+    ObjectDraft::create(EngineKind::Postgres, "db", schema(), kind, context())
+}
+
+fn set(draft: &mut ObjectDraft, label: &str, value: &str) {
+    let at = draft
+        .fields()
+        .iter()
+        .position(|f| f.label == label)
+        .unwrap_or_else(|| panic!("no field {label}"));
+    draft.set(at, value);
+}
+
+fn sql_of(draft: &ObjectDraft) -> String {
+    draft
+        .statements()
+        .expect("statements")
+        .iter()
+        .map(|s| s.sql.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>()
+        .join(";\n")
+}
+
+/// A kind, its filled fields, and how its statement starts.
+type Case = (
+    DraftKind,
+    &'static [(&'static str, &'static str)],
+    &'static str,
+);
+
+#[test]
+fn each_kind_writes_its_create_statement() {
+    let cases: [Case; 7] = [
+        (
+            DraftKind::View,
+            &[(NAME, "v"), (DEFINITION, "select a from s.t")],
+            "VIEW",
+        ),
+        (
+            DraftKind::MaterializedView,
+            &[(NAME, "m"), (DEFINITION, "select 1 as a")],
+            "MATERIALIZED VIEW",
+        ),
+        (
+            DraftKind::Sequence,
+            &[(NAME, "q"), (START, "5")],
+            "SEQUENCE",
+        ),
+        (DraftKind::Extension, &[], "EXTENSION"),
+        (DraftKind::Enum, &[(NAME, "e"), (LABELS, "a\nb")], "ENUM"),
+        (
+            DraftKind::Composite,
+            &[(NAME, "c"), (ATTRIBUTES, "x integer\ny numeric(10, 2)")],
+            "TYPE",
+        ),
+        (
+            DraftKind::Domain,
+            &[
+                (NAME, "d"),
+                (BASE_TYPE, "text"),
+                (CHECKS, "d_len CHECK (length(VALUE) > 0)"),
+            ],
+            "DOMAIN",
+        ),
+    ];
+    for (kind, values, expected) in cases {
+        let mut draft = new(kind.clone());
+        for (label, value) in values {
+            set(&mut draft, label, value);
+        }
+        let sql = sql_of(&draft).to_uppercase();
+        assert!(sql.contains("CREATE "), "{kind:?}: {sql}");
+        assert!(sql.contains(expected), "{kind:?}: {sql}");
+    }
+}
+
+#[test]
+fn a_new_schema_is_created_with_its_owner() {
+    let mut empty = schema();
+    empty.name = String::new();
+    empty.objects.clear();
+    let mut draft = ObjectDraft::create(
+        EngineKind::Postgres,
+        "db",
+        empty,
+        DraftKind::Schema,
+        context(),
+    );
+    set(&mut draft, NAME, "phase14");
+    set(&mut draft, OWNER, "someone");
+    let sql = sql_of(&draft);
+    assert!(sql.contains("CREATE SCHEMA \"phase14\""), "{sql}");
+    assert!(sql.contains("someone"), "{sql}");
+}
+
+#[test]
+fn an_index_built_concurrently_runs_alone() {
+    let mut draft = new(DraftKind::Index { table: "t".into() });
+    set(&mut draft, KEYS, "a desc");
+    set(&mut draft, CONCURRENTLY, "true");
+    let statements = draft.statements().expect("statements");
+    assert_eq!(statements.len(), 1);
+    assert!(statements[0].sql.contains("CONCURRENTLY"), "{statements:?}");
+    assert_eq!(statements[0].placement, Placement::Alone);
+}
+
+#[test]
+fn changing_an_index_drops_and_creates_it_and_leaving_it_does_nothing() {
+    let modify = || {
+        ObjectDraft::modify(
+            EngineKind::Postgres,
+            "db",
+            schema(),
+            DraftKind::Index { table: "t".into() },
+            "t_a",
+            context(),
+        )
+        .expect("there")
+    };
+    assert_eq!(sql_of(&modify()), "");
+    let mut draft = modify();
+    set(&mut draft, UNIQUE, "true");
+    // A locked name stays.
+    set(&mut draft, NAME, "other");
+    let sql = sql_of(&draft);
+    assert!(sql.starts_with("DROP INDEX"), "{sql}");
+    assert!(sql.contains("CREATE UNIQUE INDEX \"t_a\""), "{sql}");
+}
+
+#[test]
+fn a_query_must_be_one_query() {
+    for bad in [
+        "",
+        "delete from t",
+        "select 1; drop table t",
+        "select 1) x; drop table t; select (1",
+    ] {
+        assert!(columns_probe(EngineKind::Postgres, bad).is_err(), "{bad}");
+    }
+    let probe = columns_probe(EngineKind::Postgres, "select 1 -- one\n;").expect("a query");
+    assert!(probe.ends_with(") AS saveslot_t LIMIT 0"), "{probe}");
+}
+
+#[test]
+fn picking_a_role_loads_it_and_only_its_changes_are_written() {
+    let old = Role {
+        name: "r".into(),
+        login: true,
+        ..Role::default()
+    };
+    let mut draft = RoleDraft::new(EngineKind::Postgres, vec![old]);
+    assert!(draft.is_new());
+    draft.set(0, "r");
+    assert!(!draft.is_new() && draft.fields()[1].locked);
+    assert_eq!(draft.statements().expect("written"), Vec::new());
+    draft.set(4, "true");
+    assert_eq!(
+        draft.statements().expect("written")[0].sql,
+        "ALTER ROLE \"r\" WITH CREATEDB"
+    );
+}
+
+#[test]
+fn a_role_has_no_password_and_alters_only_what_changed() {
+    let old = Role {
+        name: "r".into(),
+        login: true,
+        ..Role::default()
+    };
+    let new = Role {
+        login: false,
+        create_database: true,
+        ..old.clone()
+    };
+    let sql = |old: Option<&Role>, new: &Role| {
+        role_statements(EngineKind::Postgres, old, new)
+            .expect("written")
+            .into_iter()
+            .map(|s| s.sql)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sql(None, &old), ["CREATE ROLE \"r\" WITH LOGIN"]);
+    assert_eq!(
+        sql(Some(&old), &new),
+        ["ALTER ROLE \"r\" WITH NOLOGIN CREATEDB"]
+    );
+    assert_eq!(sql(Some(&old), &old), Vec::<String>::new());
+    assert!(!sql(None, &new).concat().contains("PASSWORD"));
+}
