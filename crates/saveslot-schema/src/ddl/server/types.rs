@@ -284,7 +284,8 @@ impl Generator<'_> {
             self.w
                 .push_destructive(format!("DROP TYPE {qualified}"), &name, risk);
             self.replaced_types.push(key.clone());
-            return self.create_type(key, object);
+            self.create_type(key, object)?;
+            return self.describe(key, noun, qualified, object);
         }
         let old_name = self.w.quote(&renamed(&key.name))?;
         self.w.push_destructive(
@@ -293,6 +294,7 @@ impl Generator<'_> {
             risk,
         );
         self.create_type(key, object)?;
+        self.describe(key, noun, qualified.clone(), object)?;
         for (table, old, new) in kept {
             let target = format!(
                 "ALTER TABLE {}",

@@ -46,7 +46,7 @@ Ship v0.10.0: every milestone's acceptance criteria green on the full compatibil
 
 ### 18.3 Security
 
-- [ ] Internal review against roadmap §8 and design §12: secret handling paths, SSH host-key logic, guard rails, read-only layers, template sandbox, external tool and dump/restore argument handling, AI consent filter, update verification.
+- [ ] Internal review against roadmap §8 and design §12: secret handling paths, SSH host-key logic, guard rails, read-only layers, template sandbox, external tool and dump/restore argument handling, update verification.
 - [ ] `cargo-deny` (advisories, licenses compatible with AGPL-3.0, bans), `cargo-audit`; SBOM (CycloneDX) generated per release.
 - [ ] `SECURITY.md` with reporting process; signing keys documented (who holds them, rotation plan).
 

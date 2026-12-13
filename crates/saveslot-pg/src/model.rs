@@ -28,6 +28,7 @@ const CLASS_RULE: u32 = 2618;
 const CLASS_POLICY: u32 = 3256;
 const CLASS_TYPE: u32 = 1247;
 const CLASS_PROC: u32 = 1255;
+const CLASS_NAMESPACE: u32 = 2615;
 
 /// Separates the elements of an aggregated list inside one text cell (never part of a name).
 const LIST_SEPARATOR: char = '\u{1f}';
@@ -163,6 +164,7 @@ impl SessionHandle {
             .and_then(|s| s.owner);
 
         let mut b = Builder::new(schema, level, now);
+        b.cockroach = self.info().engine == EngineKind::Cockroach;
         for r in &self.run_query_id(QueryId::ModelObjects, &[&ns]).await?.rows {
             b.object(r);
         }
@@ -245,7 +247,7 @@ impl SessionHandle {
                 b.source(r);
             }
             for r in &self.run_query_id(QueryId::ModelGrants, &[&ns]).await?.rows {
-                b.grant(r);
+                out.grants.extend(b.grant(r));
             }
         }
         out.objects = b.finish();
@@ -463,6 +465,8 @@ struct Builder {
     at: HashMap<Key, usize>,
     /// Relation name → its index, for partition children and trigger targets.
     relations: HashMap<String, usize>,
+    /// Argument type names are CockroachDB's.
+    cockroach: bool,
 }
 
 impl Builder {
@@ -474,6 +478,7 @@ impl Builder {
             objects: Vec::new(),
             at: HashMap::new(),
             relations: HashMap::new(),
+            cockroach: false,
         }
     }
 
@@ -834,6 +839,7 @@ impl Builder {
         match self.relation(rel).map(|o| &mut o.body) {
             Some(Body::Table(t)) => {
                 t.row_security = security;
+                t.force_row_security = flag(r, 5);
                 t.unlogged = unlogged;
                 t.storage = storage;
                 t.tablespace = tablespace;
@@ -921,9 +927,19 @@ impl Builder {
     /// `oid, arguments, result, language, definition, argument types`.
     fn routine(&mut self, r: &Row) {
         let Some(oid) = number(r, 0) else { return };
+        let types = text(r, 5).unwrap_or_default();
+        let argument_types = if self.cockroach {
+            types
+                .split(", ")
+                .map(crdb_type_name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else {
+            types.to_owned()
+        };
         let body = RoutineBody {
             arguments: format!("({})", text(r, 1).unwrap_or_default()),
-            argument_types: text(r, 5).unwrap_or_default().to_owned(),
+            argument_types,
             returns: string(r, 2),
             language: string(r, 3),
             source: string(r, 4),
@@ -972,23 +988,23 @@ impl Builder {
         }
     }
 
-    /// `relation, grantee, privilege, grantable`.
-    fn grant(&mut self, r: &Row) {
-        let (Some(rel), Some(grantee), Some(privilege)) =
-            (number(r, 0), string(r, 1), string(r, 2))
-        else {
-            return;
-        };
+    /// `catalog, object, column, grantee, privilege, grantable`. Returns the privileges on the
+    /// schema itself.
+    fn grant(&mut self, r: &Row) -> Option<Grant> {
+        let (class, oid) = (number(r, 0)?, number(r, 1)?);
         let g = Grant {
-            grantee,
-            privilege,
-            grantable: flag(r, 3),
+            column: string(r, 2).filter(|c| !c.is_empty()),
+            grantee: string(r, 3)?,
+            privilege: string(r, 4)?,
+            grantable: flag(r, 5),
         };
-        match self.relation(rel).map(|o| &mut o.body) {
-            Some(Body::Table(t)) => t.grants.push(g),
-            Some(Body::View(v)) => v.grants.push(g),
-            _ => {}
+        if class == CLASS_NAMESPACE {
+            return Some(g);
         }
+        if let Some(o) = self.get((class, oid)) {
+            o.meta.grants.push(g);
+        }
+        None
     }
 
     /// `from catalog, from oid, to catalog, to oid, type`. Edges from objects outside the schema
@@ -1042,6 +1058,22 @@ fn apply_create_detail(body: &mut Body, detail: CrdbCreate) {
             }
         }
         _ => {}
+    }
+}
+
+/// CockroachDB's short names for argument types, as PostgreSQL spells them, so that overloads
+/// match across the two (ADR-058).
+fn crdb_type_name(t: &str) -> &str {
+    match t {
+        "int" => "bigint",
+        "int4" => "integer",
+        "int2" => "smallint",
+        "string" => "text",
+        "float" => "double precision",
+        "float4" => "real",
+        "bool" => "boolean",
+        "decimal" => "numeric",
+        other => other,
     }
 }
 

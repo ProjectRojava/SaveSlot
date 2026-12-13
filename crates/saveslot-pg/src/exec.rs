@@ -26,6 +26,10 @@ pub(crate) fn to_db_error(e: &tokio_postgres::Error, sql: &str) -> Option<DbErro
     // CockroachDB sends no protocol position for syntax errors; recover it from the DETAIL caret.
     let position = match db.position() {
         Some(tokio_postgres::error::ErrorPosition::Original(p)) => Some(*p),
+        // An error inside a function body may name a place in a query of its own.
+        Some(tokio_postgres::error::ErrorPosition::Internal { position, query }) => sql
+            .find(query.as_str())
+            .map(|at| sql[..at].chars().count() as u32 + *position),
         _ => db
             .detail()
             .and_then(|d| saveslot_core::sql::position_from_crdb_detail(d, sql)),

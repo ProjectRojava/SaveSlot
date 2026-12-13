@@ -183,6 +183,7 @@ pub fn crdb_sql(id: QueryId) -> Option<&'static str> {
         QueryId::ModelColumns => include_str!("queries/crdb/model_columns.sql"),
         QueryId::ModelSources => include_str!("queries/crdb/model_sources.sql"),
         QueryId::ModelComments => include_str!("queries/crdb/model_comments.sql"),
+        QueryId::ModelGrants => include_str!("queries/crdb/model_grants.sql"),
         QueryId::ModelDependencies => include_str!("queries/crdb/model_dependencies.sql"),
         QueryId::ModelFingerprint => include_str!("queries/crdb/model_fingerprint.sql"),
         QueryId::ModelShared => include_str!("queries/crdb/model_shared.sql"),
@@ -200,7 +201,6 @@ pub fn crdb_sql(id: QueryId) -> Option<&'static str> {
         | QueryId::ModelRoutines
         | QueryId::ModelSequences
         | QueryId::ModelRelationStats
-        | QueryId::ModelGrants
         | QueryId::EnumLabels
         | QueryId::OriginTable => return None,
     })

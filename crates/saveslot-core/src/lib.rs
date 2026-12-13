@@ -36,6 +36,7 @@ pub mod pgpass;
 pub mod profile;
 pub mod report;
 pub mod result_edit;
+pub mod routine;
 pub mod row_diff;
 pub mod schema;
 pub mod schema_change;

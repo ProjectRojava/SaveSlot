@@ -118,7 +118,7 @@ schema model_kinds (Sources)
     |    WHERE old.k = '-1'::integer DO INSTEAD NOTHING;
   policy account_own
     table: account
-    | CREATE POLICY account_own ON model_kinds.account AS PERMISSIVE FOR SELECT USING (((qty)::integer > 0))
+    | CREATE POLICY account_own ON model_kinds.account AS PERMISSIVE FOR SELECT TO public USING (((qty)::integer > 0))
   extension pg_trgm
     comment: text similarity measurement and index searching based on trigrams
     version: 1.6

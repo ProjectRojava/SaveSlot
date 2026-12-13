@@ -13,6 +13,7 @@ mod history;
 mod layouts;
 mod model_store;
 mod params;
+mod routines;
 mod secrets;
 mod settings;
 
@@ -29,6 +30,7 @@ pub use history::{DEFAULT_MAX_ENTRIES, HistoryEntry, HistoryQuery, HistoryStore,
 pub use layouts::ColumnLayouts;
 pub use model_store::ModelStore;
 pub use params::{MAX_REMEMBERED, ParamStore};
+pub use routines::{MAX_VERSIONS, RoutineVersion, RoutineVersions};
 pub use secrets::{
     KeyringSecretStore, MemorySecretStore, SecretError, SecretStore, open_secret_store,
 };

@@ -2,6 +2,10 @@
 //! every name is unique. A `proptest` strategy, so failures shrink. Column types and clauses are
 //! ones the engine accepts; DDL to create the schema on a server arrives with 14e.
 
+mod code;
+
+pub use code::ROLES;
+use code::{CodePick, code_pick};
 use proptest::prelude::*;
 use saveslot_core::{EngineKind, IndexKey, dialect_for};
 use saveslot_model::{
@@ -286,6 +290,7 @@ fn build(
     picks: &[TablePick],
     sequences: u8,
     kinds: &KindPick,
+    code: &CodePick,
 ) -> DatabaseModel {
     let name = dialect_for(engine).default_schema();
     let types = types(engine);
@@ -421,6 +426,7 @@ fn build(
             ));
         }
     }
+    code::add(engine, &mut schema, code);
     DatabaseModel {
         name: "generated".into(),
         schemas: vec![schema],
@@ -429,13 +435,17 @@ fn build(
 }
 
 /// Schemas with up to five tables and their views; on servers also sequences, types, domains,
-/// materialized views and (PostgreSQL) a partitioned table and range types. Extensions and
+/// materialized views, routines, policies, owners and privileges, and (PostgreSQL) a partitioned
+/// table, range types and rules. Triggers on all three. Extensions and
 /// tablespaces are left out: they belong to the server, not to the schema.
 pub fn database(engine: EngineKind) -> impl Strategy<Value = DatabaseModel> {
     (
         prop::collection::vec(table_pick(), 0..6),
         0u8..3,
         kind_pick(),
+        code_pick(),
     )
-        .prop_map(move |(picks, sequences, kinds)| build(engine, &picks, sequences, &kinds))
+        .prop_map(move |(picks, sequences, kinds, code)| {
+            build(engine, &picks, sequences, &kinds, &code)
+        })
 }

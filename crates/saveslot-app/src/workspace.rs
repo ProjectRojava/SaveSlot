@@ -30,16 +30,20 @@ use saveslot_store::DraftStore;
 use crate::actions::*;
 use crate::deps_tab::DepsTab;
 use crate::export::{ExportEvent, ExportStatus, ExportTasks, human_bytes};
+use crate::generate_tab::{GenerateTab, GenerateTabEvent};
 use crate::i18n::t;
 use crate::import::{ImportEvent, ImportStatus, ImportTasks};
 use crate::jobs_tab::JobsTab;
 use crate::keymap::CTX_WORKSPACE;
 use crate::notify::{Notice, Severity, notify};
+use crate::object_dialog::ObjectTarget;
 use crate::palette::{
     PaletteEvent, PaletteTab, SearchPalette, Target, close_palette, open_palette,
 };
 use crate::profile_connections::{Gone, ProfileConnections, ProfileEvent};
+use crate::query_tab::RunScope;
 use crate::query_tab::{QueryEvent, QueryTab};
+use crate::routine_tab::{RoutineTab, RoutineTabEvent, RoutineTarget};
 use crate::settings_view::open_settings_for;
 use crate::sidebar::{ObjectRef, SchemaSidebar, SidebarEvent};
 use crate::source_tab::{SourceTab, SourceTabEvent, fetch_source};
@@ -48,6 +52,7 @@ use crate::tabs::{SubView, TableTab, TableTabEvent};
 use crate::task_manager::TaskManager;
 use crate::theme::{env_color, env_label, is_dark};
 use crate::ui;
+use saveslot_model::ObjectKind;
 
 mod status_bar;
 
@@ -65,6 +70,8 @@ pub enum TabView {
     Deps(Entity<DepsTab>),
     Jobs(Entity<JobsTab>),
     Template(Entity<crate::template_tab::TemplateTab>),
+    Routine(Entity<RoutineTab>),
+    Generate(Entity<GenerateTab>),
 }
 
 /// A tab as the Services window sees it.
@@ -93,7 +100,9 @@ impl WorkspaceTab {
             | TabView::Source(_)
             | TabView::Deps(_)
             | TabView::Jobs(_)
-            | TabView::Template(_) => None,
+            | TabView::Template(_)
+            | TabView::Routine(_)
+            | TabView::Generate(_) => None,
         }
     }
 
@@ -104,7 +113,9 @@ impl WorkspaceTab {
             | TabView::Source(_)
             | TabView::Deps(_)
             | TabView::Jobs(_)
-            | TabView::Template(_) => None,
+            | TabView::Template(_)
+            | TabView::Routine(_)
+            | TabView::Generate(_) => None,
         }
     }
 
@@ -115,7 +126,9 @@ impl WorkspaceTab {
             | TabView::Source(_)
             | TabView::Deps(_)
             | TabView::Jobs(_)
-            | TabView::Template(_) => None,
+            | TabView::Template(_)
+            | TabView::Routine(_)
+            | TabView::Generate(_) => None,
         }
     }
 }
@@ -271,6 +284,24 @@ impl Workspace {
                     );
                     crate::import_dialog::open_import_dialog(req, window, cx);
                 }
+                SidebarEvent::GenerateSql {
+                    database,
+                    schema,
+                    only,
+                } => {
+                    this.open_generator(database.clone(), schema.clone(), only.clone(), window, cx)
+                }
+                SidebarEvent::Dialog(target) => this.object_dialog(target.clone(), window, cx),
+                SidebarEvent::EditRoutine(o) => {
+                    this.remember_object(&o.id);
+                    this.open_routine(RoutineTarget::Existing(o.clone()), window, cx)
+                }
+                SidebarEvent::NewRoutine {
+                    database,
+                    schema,
+                    kind,
+                    table,
+                } => this.new_routine(database, schema, *kind, table.as_deref(), window, cx),
                 SidebarEvent::ShowSource(o) => {
                     this.remember_object(&o.id);
                     this.open_source(o.clone(), window, cx)
@@ -851,6 +882,161 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Open a SQL generator tool window.
+    fn open_generator(
+        &mut self,
+        database: String,
+        schema: String,
+        only: Option<(ObjectKind, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let conns = self.conns.clone();
+        let title = format!("SQL of {schema}");
+        let view = cx.new(|cx| GenerateTab::new(conns, database, schema, only, cx));
+        self._subs.push(cx.subscribe_in(
+            &view,
+            window,
+            |this, _, ev: &GenerateTabEvent, window, cx| match ev {
+                GenerateTabEvent::OpenQuery { database, sql } => {
+                    this.new_query_tab(database.clone(), Some(sql.clone()), window, cx)
+                }
+            },
+        ));
+        self.tabs.push(WorkspaceTab {
+            id,
+            title,
+            view: TabView::Generate(view),
+            dirty: false,
+            draft_slot: None,
+        });
+        self.set_active(self.tabs.len() - 1);
+        cx.notify();
+    }
+
+    fn new_routine(
+        &mut self,
+        database: &str,
+        schema: &str,
+        kind: ObjectKind,
+        table: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let engine = self.conns.read(cx).session.info().engine;
+        let table = table.unwrap_or("table_name");
+        let text = saveslot_schema::routine::template(engine, kind, schema, table).map(|text| {
+            // A trigger starts with a trigger function the schema already has.
+            match self.trigger_function(database, schema, cx) {
+                Some(name) if kind == ObjectKind::Trigger => {
+                    text.replace("trigger_function()", &format!("{name}()"))
+                }
+                _ => text,
+            }
+        });
+        match text {
+            Ok(text) => self.open_routine(
+                RoutineTarget::New {
+                    database: database.to_owned(),
+                    schema: schema.to_owned(),
+                    kind,
+                    text,
+                },
+                window,
+                cx,
+            ),
+            Err(e) => crate::notify::notify(
+                window,
+                cx,
+                crate::notify::Notice::new(
+                    crate::notify::Severity::Error,
+                    "Cannot start a new one",
+                    e.to_string(),
+                ),
+            ),
+        }
+    }
+
+    /// The name, quoted, of a function of `schema` that returns `trigger`.
+    fn trigger_function(&self, database: &str, schema: &str, cx: &gpui_kit::App) -> Option<String> {
+        let conns = self.conns.read(cx);
+        let model = conns.models.get(database)?.model.as_deref()?;
+        let found = model.schema(schema)?.objects.iter().find(|o| {
+            matches!(&o.body, saveslot_model::Body::Routine(r)
+                if r.returns.as_deref() == Some("trigger"))
+        })?;
+        let engine = conns.session.info().engine;
+        saveslot_core::dialect_for(engine)
+            .quote_ident(&found.meta.name)
+            .ok()
+    }
+
+    /// Open (or focus) the editor of a routine, trigger or rule.
+    pub fn open_routine(
+        &mut self,
+        target: RoutineTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let RoutineTarget::Existing(o) = &target
+            && let Some(ix) = self
+                .tabs
+                .iter()
+                .position(|t| matches!(&t.view, TabView::Routine(v) if v.read(cx).is_for(o)))
+        {
+            self.set_active(ix);
+            cx.notify();
+            return;
+        }
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let conns = self.conns.clone();
+        let view = cx.new(|cx| RoutineTab::new(target, conns, cx));
+        self._subs.push(cx.subscribe_in(
+            &view,
+            window,
+            move |this, view, ev: &RoutineTabEvent, window, cx| match ev {
+                RoutineTabEvent::Run { database, sql } => {
+                    this.new_query_tab(database.clone(), Some(sql.clone()), window, cx);
+                    if let Some(q) = this.active_console() {
+                        q.update(cx, |q, cx| q.run(RunScope::All, window, cx));
+                    }
+                }
+                RoutineTabEvent::OpenBeside(o) => {
+                    // The tab being read stays in front.
+                    let front = this.active.and_then(|a| this.tabs.get(a)).map(|t| t.id);
+                    this.open_routine(RoutineTarget::Existing(o.clone()), window, cx);
+                    if let Some(ix) = this.tabs.iter().position(|t| Some(t.id) == front) {
+                        this.set_active(ix);
+                    }
+                }
+                RoutineTabEvent::Dirty(dirty) => {
+                    let title = view.read(cx).title();
+                    if let Some(t) = this.tabs.iter_mut().find(|t| t.id == id) {
+                        t.dirty = *dirty;
+                        t.title = title;
+                    }
+                    cx.notify();
+                }
+            },
+        ));
+        let (title, dirty) = {
+            let v = view.read(cx);
+            (v.title(), v.dirty())
+        };
+        self.tabs.push(WorkspaceTab {
+            id,
+            title,
+            view: TabView::Routine(view),
+            dirty,
+            draft_slot: None,
+        });
+        self.set_active(self.tabs.len() - 1);
+        cx.notify();
+    }
+
     /// Open (or focus) the read-only source tab of a model object.
     fn open_source(&mut self, object: ObjectRef, window: &mut Window, cx: &mut Context<Self>) {
         let title = format!("{} (source)", object.name);
@@ -1004,7 +1190,9 @@ impl Workspace {
             | TabView::Source(_)
             | TabView::Deps(_)
             | TabView::Jobs(_)
-            | TabView::Template(_) => None,
+            | TabView::Template(_)
+            | TabView::Routine(_)
+            | TabView::Generate(_) => None,
         }
     }
 
@@ -1109,6 +1297,25 @@ impl Workspace {
                         me.update(cx, |w, cx| w.close_tab_by_id(id, cx))
                     }),
                 );
+            });
+            return;
+        }
+        if let Some(t) = self.tabs.get(ix)
+            && let TabView::Routine(v) = &t.view
+            && v.read(cx).dirty()
+        {
+            let (me, id, title) = (cx.entity(), t.id, t.title.clone());
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let me = me.clone();
+                alert
+                    .title(format!("Close {title}?"))
+                    .description("Changes that are not compiled are discarded when you close it.")
+                    .ok_text("Close")
+                    .show_cancel(true)
+                    .on_ok(move |_, _, cx| {
+                        me.update(cx, |w, cx| w.close_tab_by_id(id, cx));
+                        true
+                    })
             });
             return;
         }
@@ -1220,7 +1427,15 @@ impl Workspace {
                 }
                 TabView::Source(v) => same_object(v.read(cx).object()),
                 TabView::Deps(v) => same_object(v.read(cx).object()),
-                TabView::Query(_) | TabView::Jobs(_) | TabView::Template(_) => false,
+                // One with changes that are not compiled stays: they are nowhere else.
+                TabView::Routine(v) => {
+                    let v = v.read(cx);
+                    !v.dirty() && v.object().is_some_and(|o| same_object(&o))
+                }
+                TabView::Query(_)
+                | TabView::Jobs(_)
+                | TabView::Template(_)
+                | TabView::Generate(_) => false,
             })
             .map(|t| t.id)
             .collect();
@@ -1323,6 +1538,29 @@ impl Workspace {
         crate::table_dialog::open_table_dialog(self.conns.clone(), target, window, cx);
     }
 
+    /// Open an object dialog. Changing something waits until pending edits are applied: they
+    /// could stop fitting it.
+    pub fn object_dialog(
+        &mut self,
+        target: ObjectTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pending = self.first_pending(cx).is_some() || self.pending_result_changes(cx) > 0;
+        if target.modifies() && pending {
+            return crate::notify::notify(
+                window,
+                cx,
+                crate::notify::Notice::new(
+                    crate::notify::Severity::Warning,
+                    "Pending changes",
+                    "Apply or discard your pending changes before changing anything.",
+                ),
+            );
+        }
+        crate::object_dialog::open_object_dialog(self.conns.clone(), target, window, cx);
+    }
+
     // ---- disconnect --------------------------------------------------------------------------
 
     /// Disconnect, asking first when a query is running.
@@ -1344,6 +1582,14 @@ impl Workspace {
             .filter_map(|t| t.query_view())
             .map(|q| q.read(cx).pending_result_changes(cx))
             .sum()
+    }
+
+    /// Routine editors holding changes that are not compiled.
+    pub fn uncompiled(&self, cx: &gpui_kit::App) -> usize {
+        self.tabs
+            .iter()
+            .filter(|t| matches!(&t.view, TabView::Routine(v) if v.read(cx).dirty()))
+            .count()
     }
 
     pub fn discard_all_result_changes(&mut self, cx: &mut Context<Self>) {
@@ -1390,7 +1636,9 @@ impl Workspace {
         // Always asked: the button sits next to harmless view buttons and closes every tab.
         let conns = self.conns.read(cx);
         let title = format!("Disconnect from {}?", conns.profile.name);
-        let description = if conns.busy() || tx_open {
+        let description = if self.uncompiled(cx) > 0 {
+            "Changes in a routine editor are not compiled. Disconnecting discards them."
+        } else if conns.busy() || tx_open {
             "A query is running or a transaction is open. Disconnecting will stop and roll it back."
         } else {
             "All tabs of this connection close. Query consoles are saved and reopen when you connect again."
@@ -1526,6 +1774,8 @@ impl Workspace {
             TabView::Deps(_) => IconName::Network,
             TabView::Jobs(_) => IconName::Clock,
             TabView::Template(_) => IconName::FileCode,
+            TabView::Routine(_) => IconName::FileCode,
+            TabView::Generate(_) => IconName::FileCode,
         }
     }
 
@@ -1795,6 +2045,8 @@ impl Render for Workspace {
                 TabView::Deps(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Jobs(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Template(v) => AnyView::from(v.clone()).into_any_element(),
+                TabView::Routine(v) => AnyView::from(v.clone()).into_any_element(),
+                TabView::Generate(v) => AnyView::from(v.clone()).into_any_element(),
             },
             None => self.render_no_tab(window, cx),
         };

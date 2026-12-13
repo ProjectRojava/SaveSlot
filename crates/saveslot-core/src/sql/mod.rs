@@ -3,7 +3,9 @@
 
 mod text;
 
-pub use saveslot_sql::{StatementSpan, Token, TokenKind, split, statement_at, tokenize};
+pub use saveslot_sql::{
+    StatementSpan, Token, TokenKind, split, split_dialect, statement_at, tokenize,
+};
 pub use text::*;
 
 use crate::error::CoreError;

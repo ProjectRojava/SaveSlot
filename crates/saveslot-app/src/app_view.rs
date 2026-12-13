@@ -106,6 +106,23 @@ impl AppView {
             });
             return false;
         }
+        if ws.read(cx).uncompiled(cx) > 0 {
+            window.open_alert_dialog(cx, |alert, _, _| {
+                alert
+                    .title("Quit without compiling?")
+                    .description(
+                        "Changes in a routine editor are not compiled. Quitting discards them.",
+                    )
+                    .ok_text("Quit")
+                    .show_cancel(true)
+                    .on_ok(|_, _, cx| {
+                        cx.global::<AppState>().flush();
+                        cx.quit();
+                        true
+                    })
+            });
+            return false;
+        }
         let manager = crate::task_manager::TaskManager::global(cx);
         let titles = manager.read(cx).active_titles();
         if !titles.is_empty() {

@@ -15,8 +15,10 @@ use saveslot_model::{
 
 use crate::normalize::{normalize_expression as norm, normalize_view};
 
+mod code;
 mod types;
 
+pub(crate) use code::{attached_to, grant_set, is_routine};
 pub(crate) use types::{columns_using, made_of, uses_type};
 
 /// One of the two databases being compared.
@@ -115,6 +117,8 @@ pub enum AlterOp {
     ExtensionVersion,
     AttachPartition,
     DetachPartition,
+    /// `CREATE OR REPLACE` of a routine.
+    Replace,
     Comment,
     Owner,
     Grants,
@@ -152,19 +156,24 @@ pub struct Rename {
 /// The order changes run in when nothing else decides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Phase {
+    DropTrigger,
     DropView,
     DropForeignKey,
     DropConstraint,
     DropTable,
+    DropRoutine,
     CreateSchema,
     CreateExtension,
     CreateType,
     CreateSequence,
+    CreateRoutine,
     CreateTable,
     AlterTable,
     AddConstraint,
     AddForeignKey,
     CreateView,
+    AlterRoutine,
+    CreateTrigger,
     AlterOther,
     DropSequence,
     DropType,
@@ -293,11 +302,21 @@ fn objects(schema: Option<&SchemaModel>) -> BTreeMap<ObjectKey, &Object> {
     let Some(schema) = schema else {
         return BTreeMap::new();
     };
-    // What an extension brought comes and goes with it.
+    // What an extension brought comes and goes with it, and so do the constructor functions a
+    // range type brings.
+    let routine = |id: &_| {
+        schema
+            .objects
+            .iter()
+            .any(|o| o.meta.id == *id && code::is_routine(o.meta.kind))
+    };
     let member: HashSet<_> = schema
         .dependencies
         .iter()
-        .filter(|d| d.kind == DependencyKind::Extension)
+        .filter(|d| {
+            d.kind == DependencyKind::Extension
+                || (d.kind == DependencyKind::Internal && routine(&d.from))
+        })
         .map(|d| &d.from)
         .collect();
     schema
@@ -309,6 +328,7 @@ fn objects(schema: Option<&SchemaModel>) -> BTreeMap<ObjectKey, &Object> {
                 || is_view(o)
                 || (o.meta.kind == ObjectKind::Sequence && !identity_sequence(schema, o))
                 || matches!(o.body, Body::Type(_) | Body::Domain(_))
+                || code::is_code(o.meta.kind)
                 || o.meta.kind == ObjectKind::Extension
         })
         .map(|o| (ObjectKey::of(&schema.name, o), o))
@@ -562,20 +582,18 @@ impl<'a> Compare<'a> {
         if !self.options.ignore_comments && a.meta.comment != b.meta.comment {
             ops.push(AlterOp::Comment);
         }
-        if !self.options.ignore_owners && a.meta.owner != b.meta.owner {
+        // A trigger, rule or policy has its table's owner, and an extension keeps its own.
+        let owned = !code::is_attached(key.kind) && key.kind != ObjectKind::Extension;
+        if owned && !self.options.ignore_owners && a.meta.owner != b.meta.owner {
             ops.push(AlterOp::Owner);
         }
-        let grants = |o: &Object| {
-            let list = match &o.body {
-                Body::Table(t) => &t.grants,
-                Body::View(v) => &v.grants,
-                _ => return BTreeSet::new(),
-            };
-            list.iter()
-                .map(|g| (g.grantee.clone(), g.privilege.clone(), g.grantable))
-                .collect::<BTreeSet<_>>()
+        // The owner's privileges follow the owner: nothing is granted to or taken from them.
+        let others = |o: &Object| {
+            let mut grants = o.meta.grants.clone();
+            grants.retain(|g| Some(&g.grantee) != b.meta.owner.as_ref());
+            grants
         };
-        if !self.options.ignore_grants && grants(a) != grants(b) {
+        if !self.options.ignore_grants && grant_set(&others(a)) != grant_set(&others(b)) {
             ops.push(AlterOp::Grants);
         }
         if !ops.is_empty() {
@@ -787,6 +805,7 @@ impl<'a> Compare<'a> {
             (
                 t.unlogged,
                 t.row_security,
+                t.force_row_security,
                 t.partition
                     .as_ref()
                     .and_then(|p| Some((p.strategy.clone()?, p.key.clone()))),
@@ -960,7 +979,8 @@ fn view_reads(
 }
 
 fn loaded(schema: &SchemaModel) -> Result<(), DiffError> {
-    let needs = if schema.objects.iter().any(is_view) {
+    let text = |o: &Object| is_view(o) || code::is_code(o.meta.kind);
+    let needs = if schema.objects.iter().any(text) {
         Level::Sources
     } else {
         Level::Structure
@@ -1004,6 +1024,7 @@ pub fn diff(
         plan: Plan::default(),
         reshaped: HashSet::new(),
     };
+    let mut recreated_routines: HashSet<(String, String)> = HashSet::new();
     // Views present on both sides are decided last, once it is known which tables change shape.
     let mut views: Vec<(ObjectKey, &Object, &Object)> = Vec::new();
     for name in names {
@@ -1024,14 +1045,22 @@ pub fn diff(
                 ChangeKind::Drop,
                 Some(format!("schema {name} is deleted")),
             ),
-            _ => {}
+            (Some(x), Some(y)) => c.schema_metadata(x, y),
+            (None, None) => {}
         }
         let (old, new) = (objects(a), objects(b));
         for (key, o) in &old {
             if new.contains_key(key) || dropped_with_owner(o, b) {
                 continue;
             }
-            if c.drop_other(key) {
+            let stays = attached_to(o).is_some_and(|t| {
+                b.is_some_and(|s| {
+                    s.objects
+                        .iter()
+                        .any(|r| r.meta.kind.is_relation() && r.meta.name == t)
+                })
+            });
+            if c.drop_other(key) || c.drop_code(key, stays) {
                 continue;
             }
             match &o.body {
@@ -1052,7 +1081,7 @@ pub fn diff(
         }
         for (key, n) in &new {
             let Some(o) = old.get(key) else {
-                if c.create_other(key) {
+                if c.create_other(key) || c.create_code(key) {
                     continue;
                 }
                 match &n.body {
@@ -1087,6 +1116,15 @@ pub fn diff(
                         c.alter(Phase::AlterOther, key, AlterOp::SequenceOptions, None);
                     }
                 }
+                _ if code::is_code(key.kind) => {
+                    // A recreated object gets its comment, owner and grants with it.
+                    if c.code(key, o, n) {
+                        if code::is_routine(key.kind) {
+                            recreated_routines.insert((key.schema.clone(), key.name.clone()));
+                        }
+                        continue;
+                    }
+                }
                 _ => c.types(key, o, n),
             }
             if !is_view(n) {
@@ -1104,7 +1142,12 @@ pub fn diff(
     let mut recreate: Vec<bool> = views
         .iter()
         .map(|(key, a, b)| match (&a.body, &b.body) {
-            (Body::View(x), Body::View(y)) => c.view_changed(&key.schema, x, y),
+            (Body::View(x), Body::View(y)) => {
+                c.view_changed(&key.schema, x, y)
+                    || x.definition.as_deref().is_some_and(|text| {
+                        recreated_routines.iter().any(|(_, n)| mentions(text, n))
+                    })
+            }
             _ => false,
         })
         .collect();
@@ -1142,6 +1185,8 @@ pub fn diff(
         }
     }
 
+    c.carry_along(&shaky, &recreated_routines);
+
     let edges = edges(
         &c.plan,
         (left.model, &left_index),
@@ -1163,6 +1208,9 @@ fn edges(
         let Subject::Object(k) = &p.change.object else {
             continue;
         };
+        if code::is_code(k.kind) {
+            continue;
+        }
         let name = (k.schema.clone(), k.name.clone());
         match &p.change.kind {
             ChangeKind::Drop => {
@@ -1186,6 +1234,7 @@ fn edges(
     }
     let object =
         |side: (&DatabaseModel, &ModelIndex), key: &ObjectKey| side.1.by_key(side.0, key).cloned();
+    code_edges(plan, right.0, &mut out);
     // A type exists before what is made of it, and outlives it.
     for (i, p) in plan.changes.iter().enumerate() {
         let (side, names) = match (&p.change.kind, p.phase) {
@@ -1287,6 +1336,44 @@ fn edges(
         }
     }
     out
+}
+
+/// A routine, trigger or policy is gone before it is made again, and a new routine comes after
+/// the relations and routines its definition names.
+fn code_edges(plan: &Plan, right: &DatabaseModel, out: &mut BTreeSet<(usize, usize)>) {
+    let subject = |p: &Pending| match &p.change.object {
+        Subject::Object(k) => Some(k.clone()),
+        Subject::Schema(_) => None,
+    };
+    for (i, p) in plan.changes.iter().enumerate() {
+        let Some(k) = subject(p).filter(|k| code::is_code(k.kind)) else {
+            continue;
+        };
+        if p.change.kind != ChangeKind::Create {
+            continue;
+        }
+        let definition = right
+            .schema(&k.schema)
+            .and_then(|s| s.objects.iter().find(|o| ObjectKey::of(&s.name, o) == k))
+            .and_then(Object::source);
+        for (j, q) in plan.changes.iter().enumerate() {
+            let Some(other) = subject(q) else { continue };
+            if other == k && q.change.kind == ChangeKind::Drop {
+                out.insert((j, i));
+                continue;
+            }
+            let needed = code::is_routine(k.kind)
+                && other.name != k.name
+                && match &q.change.kind {
+                    ChangeKind::Create => other.kind.is_relation() || code::is_routine(other.kind),
+                    ChangeKind::Alter(_) => q.phase == Phase::AlterTable,
+                    ChangeKind::Drop => false,
+                };
+            if needed && definition.is_some_and(|text| mentions(text, &other.name)) {
+                out.insert((j, i));
+            }
+        }
+    }
 }
 
 // ---- renames -------------------------------------------------------------------------------------

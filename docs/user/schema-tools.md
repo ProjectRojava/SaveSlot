@@ -49,7 +49,7 @@ the statements that would run, updated as you type. Anything that would delete d
   the rows are copied, and the old one is replaced. Views and triggers that use it are created again. A rename
   cannot be combined with a rebuild when views or triggers use the table: rename first, then make the other change.
 - On **CockroachDB**, a table used by a view or trigger cannot be renamed.
-- Where a view has to be dropped and created again, the form says so: its grants and owner are not kept.
+- Where a view has to be dropped and created again, its owner, privileges and triggers are put back.
 
 **Execute** reads the table again first. If it changed on the server while the form was open, nothing runs; your
 edits are moved onto the new version and the form lists what changed. Check the statements and run again.
@@ -58,4 +58,95 @@ edits are moved onto the new version and the form lists what changed. Check the 
 cannot execute. Production connections need the confirmation box. Modify table is not opened while you have pending
 data edits.
 
-The form does not edit triggers, rules, policies, grants, partitioning or storage options.
+The form does not edit triggers, rules, policies or grants; see [functions and triggers](routines.md).
+
+### Partitioning (PostgreSQL)
+
+A new table can be partitioned by **range**, **list** or **hash** of a column or expression. **Add partition**
+takes a name and a bound, such as `FOR VALUES FROM (1) TO (100)`, `FOR VALUES IN ('a', 'b')` or `DEFAULT`. A
+table that exists cannot be partitioned or repartitioned, but partitions can be added to one that is partitioned.
+To remove a partition, drop it from the explorer.
+
+### Options
+
+PostgreSQL: storage parameters as `name=value` (for example `fillfactor=70`), tablespace and unlogged.
+PostgreSQL and CockroachDB: row-level security, and whether it applies to the owner too.
+
+## Other objects
+
+These dialogs work like the table form: the statements below the fields are the ones that run, **Copy SQL** and
+**Open in console** do not run anything, read-only connections cannot execute, and production connections need
+the confirmation box. **Execute** first checks that the object is as it was when the dialog opened; if not, nothing
+runs. An existing object cannot be renamed here.
+
+| Object | Create from | Change from | Engines |
+| --- | --- | --- | --- |
+| View | schema: **New view…** | the view: **Modify…** | all |
+| Materialized view | schema | the view: **Modify…** | PostgreSQL |
+| Index | table: **New index…** | the index: **Modify index…** | all |
+| Sequence | schema | the sequence: **Modify…** | PostgreSQL, CockroachDB |
+| Schema | database: **New schema…** | schema: **Modify schema…** | PostgreSQL, CockroachDB |
+| Enum and composite types | schema | the type: **Modify…** | PostgreSQL, CockroachDB |
+| Domain | schema: **New domain…** | the domain: **Modify…** | PostgreSQL |
+| Extension | database: **New extension…** | the extension: **Modify…** | PostgreSQL |
+| Role | database: **Roles…** | database: **Roles…** | PostgreSQL, CockroachDB |
+| Function, procedure, trigger, rule | see [functions and triggers](routines.md) | | |
+
+### Views
+
+Write one query, starting with `SELECT` or `WITH`. **Show columns** asks the server which columns it returns
+without reading any row. A changed view is usually dropped and created again, with its owner, privileges and
+triggers put back; a materialized view loses its stored rows and is filled again. The server refuses the change
+if something else depends on the view.
+
+### Indexes
+
+List columns or expressions, such as `name, lower(email) desc`. Leave the name empty to have one chosen. A changed
+index is dropped and built again. On PostgreSQL, **Build without locking (CONCURRENTLY)** lets writes go on while
+the index is built. It runs on its own, outside a transaction, and if it fails the server can leave an invalid
+index behind that you have to drop.
+
+### Sequences, types and domains
+
+A sequence takes its type, start, step, limits, cache and whether it starts again at the end. Enum values go one
+on each line. Removing or reordering values replaces the type and converts the columns that use it, which the
+server refuses if a row holds a removed value. Composite attributes are written `name type`, domain checks
+`name CHECK (VALUE …)`.
+
+### Schemas, extensions and roles
+
+A schema has a name and an owner. An extension is chosen from those the server can install, with a version;
+choosing a newer version updates it. A role has a name and the attributes can log in, superuser, create databases
+and create roles. SaveSlot does not set passwords here, so none appears in a preview or in history.
+
+## Generating SQL
+
+Right-click a schema, a table, a view or another object in the explorer and choose **Generate SQL…**. A tool
+window opens with the script. On the left, tick the objects to include; what belongs to a table (indexes,
+constraints, triggers, its sequences and partitions) comes with it. Extensions come only with a whole schema.
+
+| Option | What it adds |
+|---|---|
+| Drop first | `DROP … IF EXISTS` for everything chosen, ahead of the rest. On a server it uses `CASCADE`, which also drops objects **outside** your selection that depend on these. Read the script before running it. |
+| IF NOT EXISTS | Skips objects that are already there, where the server allows it |
+| Owners, Grants | Who owns each object and who may use it (PostgreSQL, CockroachDB) |
+| Comments | `COMMENT ON` statements (on by default) |
+| Data | The tables' rows, as `INSERT` statements or as `COPY` data (PostgreSQL, CockroachDB) |
+
+**Copy SQL** and **Open in console** give the script without rows. **Save to file…** writes it with them, on a
+connection of its own, and shows the progress under background tasks, where you can cancel it. A cancelled or
+failed save leaves no file. Nothing is run from this window.
+
+With data, the script creates the tables, loads the rows, and only then adds foreign keys, views and triggers,
+so that nothing gets in the way of the rows. It also moves sequences past the loaded values.
+
+Things to know:
+
+- On PostgreSQL and CockroachDB each table is read at the moment its turn comes. If others are writing while you
+  save, rows of different tables may not agree, and a foreign key at the end of the script can then fail. Save
+  from a quiet database when that matters. SQLite reads everything in one transaction.
+- A `COPY` script runs with `psql` only: the console and **Run SQL file…** refuse it.
+- A SQLite script turns foreign key checks off while it runs and on again at the end. SQLite ignores that switch
+  inside a transaction, so run the file without "single transaction".
+- A selection does not pull in what it needs: a table that uses a type or refers to a table you left out fails to
+  load into an empty database.

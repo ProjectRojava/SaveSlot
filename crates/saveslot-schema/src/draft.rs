@@ -10,7 +10,7 @@ use saveslot_core::{
 };
 use saveslot_model::{
     Body, Column, Constraint, ConstraintKind, DatabaseModel, ForeignRef, Index, Level, Object,
-    ObjectId, ObjectKind, SchemaModel, TableBody, mentions,
+    ObjectId, ObjectKind, Partition, SchemaModel, TableBody, mentions,
 };
 
 use crate::ddl::{DdlError, DdlOptions, script};
@@ -54,6 +54,14 @@ pub struct DraftColumn {
     pub column: Column,
 }
 
+/// A partition to add to a partitioned table.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NewPartition {
+    pub name: String,
+    /// `FOR VALUES …` or `DEFAULT`.
+    pub bound: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct TableDraft {
     engine: EngineKind,
@@ -71,6 +79,8 @@ pub struct TableDraft {
     pub indexes: Vec<Index>,
     /// Everything about the table the dialog does not edit.
     rest: TableBody,
+    /// Partitions to create with or after the table.
+    pub partitions: Vec<NewPartition>,
 }
 
 /// Indexes behind a key constraint, or SQLite's automatic ones.
@@ -226,6 +236,7 @@ impl TableDraft {
             constraints: vec![key],
             indexes: Vec::new(),
             rest: TableBody::default(),
+            partitions: Vec::new(),
         }
     }
 
@@ -274,8 +285,48 @@ impl TableDraft {
             constraints,
             indexes,
             rest: t.clone(),
+            partitions: Vec::new(),
             base: schema,
         })
+    }
+
+    /// The table's storage, security and partitioning as they are in the form.
+    pub fn options(&self) -> &TableBody {
+        &self.rest
+    }
+
+    pub fn set_unlogged(&mut self, on: bool) {
+        self.rest.unlogged = on;
+    }
+
+    pub fn set_row_security(&mut self, on: bool) {
+        self.rest.row_security = on;
+    }
+
+    pub fn set_force_row_security(&mut self, on: bool) {
+        self.rest.force_row_security = on;
+    }
+
+    /// `name=value` pairs.
+    pub fn set_storage(&mut self, parameters: Vec<String>) {
+        self.rest.storage = parameters;
+    }
+
+    pub fn set_tablespace(&mut self, name: &str) {
+        self.rest.tablespace = Some(name.trim().to_owned()).filter(|n| !n.is_empty());
+    }
+
+    /// How a new table is partitioned; no engine changes it for a table that exists.
+    pub fn set_partitioning(&mut self, strategy: Option<&str>, key: &str) {
+        if !self.is_new() {
+            return;
+        }
+        let partition = strategy.map(|strategy| Partition {
+            strategy: Some(strategy.to_owned()),
+            key: Some(key.to_owned()),
+            ..Partition::default()
+        });
+        self.rest.partition = partition;
     }
 
     pub fn is_new(&self) -> bool {
@@ -555,7 +606,36 @@ impl TableDraft {
         // Hidden columns are the engine's: they stay as they were.
         columns.extend(self.rest.columns.iter().filter(|c| c.hidden).cloned());
         let autoincrement = self.rest.autoincrement && primary.len() == 1;
+        let mut partition = self.rest.partition.clone();
+        if self.is_new()
+            && let Some(p) = &mut partition
+            && p.strategy.is_some()
+        {
+            let key = p.key.as_deref().unwrap_or_default().trim().to_owned();
+            if key.is_empty() {
+                return Err(invalid("A partitioned table needs a partition key."));
+            }
+            p.key = Some(if key.starts_with('(') {
+                key
+            } else {
+                format!("({key})")
+            });
+        }
+        let partitioned = partition.as_ref().is_some_and(|p| p.strategy.is_some());
+        if !self.partitions.is_empty() && !partitioned {
+            return Err(invalid("Only a partitioned table can have partitions."));
+        }
+        if self
+            .partitions
+            .iter()
+            .any(|p| p.name.trim().is_empty() || p.bound.trim().is_empty())
+        {
+            return Err(invalid(
+                "Every partition needs a name and a bound, such as FOR VALUES IN (1) or DEFAULT.",
+            ));
+        }
         Ok(TableBody {
+            partition,
             columns,
             constraints,
             indexes,
@@ -679,6 +759,40 @@ impl TableDraft {
                  first, then rename.",
             ));
         }
+        for p in &self.partitions {
+            let child = p.name.trim();
+            if right
+                .objects
+                .iter()
+                .any(|o| o.meta.name == child && o.meta.kind.is_relation())
+            {
+                return Err(invalid(format!("{schema}.{child} already exists.")));
+            }
+            let mut o = Object::named(
+                ObjectId::path([schema.as_str(), child]),
+                child,
+                ObjectKind::Table,
+                Level::Sources,
+            );
+            let columns = right
+                .objects
+                .iter()
+                .find_map(|o| match &o.body {
+                    Body::Table(t) if o.meta.name == name => Some(t.columns.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            o.body = Body::Table(TableBody {
+                columns,
+                partition: Some(Partition {
+                    parent: Some((schema.clone(), name.to_owned())),
+                    bound: Some(p.bound.trim().to_owned()),
+                    ..Partition::default()
+                }),
+                ..TableBody::default()
+            });
+            right.objects.push(o);
+        }
         let (left, right) = (self.model(left), self.model(right));
         let side = |model| Side {
             model,
@@ -691,7 +805,13 @@ impl TableDraft {
             ..DiffOptions::default()
         };
         let changes = diff(side(&left), side(&right), &compare).map_err(DdlError::Diff)?;
-        let rest = script(&changes, side(&left), side(&right), &DdlOptions::default())?;
+        // A view that has to be dropped and created again keeps its owner and privileges.
+        let keep = DdlOptions {
+            owners: true,
+            grants: true,
+            ..DdlOptions::default()
+        };
+        let rest = script(&changes, side(&left), side(&right), &keep)?;
         // A rebuild recreates views and triggers from their text, which the server has not yet
         // rewritten for the new names.
         if !renames.is_empty()
@@ -718,22 +838,6 @@ impl TableDraft {
             }
             _ => false,
         })
-    }
-
-    /// Views the statements drop and create again, which lose their grants and owner.
-    pub fn recreated_views(&self, statements: &[SchemaStatement]) -> Vec<String> {
-        self.base
-            .objects
-            .iter()
-            .filter(|o| matches!(o.body, Body::View(_)))
-            .filter(|o| {
-                let object = format!("{}.{}", self.base.name, o.meta.name);
-                statements
-                    .iter()
-                    .any(|s| s.object == object && s.sql.starts_with("DROP "))
-            })
-            .map(|o| o.meta.name.clone())
-            .collect()
     }
 
     /// What differs between the schema the form was filled from and `fresh`, as the statements
@@ -788,6 +892,21 @@ impl TableDraft {
         if self.comment != was.comment {
             out.comment = self.comment.clone();
         }
+        macro_rules! keep_option {
+            ($($field:ident),+) => {$(
+                if self.rest.$field != was.rest.$field {
+                    out.rest.$field = self.rest.$field.clone();
+                }
+            )+};
+        }
+        keep_option!(
+            unlogged,
+            storage,
+            tablespace,
+            row_security,
+            force_row_security
+        );
+        out.partitions = self.partitions.clone();
         for old in &was.columns {
             let name = &old.column.name;
             let mine = self

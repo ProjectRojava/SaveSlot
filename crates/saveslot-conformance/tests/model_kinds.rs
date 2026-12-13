@@ -97,7 +97,7 @@ fn render_object(out: &mut String, o: &Object) {
                 );
             }
             // The owner's and the administrators' privileges depend on the test server's roles.
-            for g in t.grants.iter().filter(|g| {
+            for g in o.meta.grants.iter().filter(|g| {
                 o.meta.owner.as_deref() != Some(g.grantee.as_str())
                     && !matches!(g.grantee.as_str(), "admin" | "root" | "saveslot")
             }) {

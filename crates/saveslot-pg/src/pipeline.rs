@@ -68,7 +68,7 @@ impl SessionHandle {
         cancel: &CancelFlag,
         on_progress: &mut dyn FnMut(Progress),
     ) -> Result<PipelineResult, CoreError> {
-        let schemas: Vec<String> = self
+        let mut schemas: Vec<String> = self
             .list_schemas()
             .await?
             .into_iter()
@@ -82,6 +82,7 @@ impl SessionHandle {
             shared: Vec::new(),
         };
         let mut stats = PipelineStats::default();
+        let mut dropped = Vec::new();
         for (i, schema) in schemas.iter().enumerate() {
             if cancel.load(Ordering::SeqCst) {
                 return Err(CoreError::Cancelled);
@@ -92,7 +93,17 @@ impl SessionHandle {
                 total: schemas.len(),
             });
             let before = prior.and_then(|p| p.schema(schema));
-            let model = self.refresh_schema(schema, before, opts, now).await?;
+            let model = match self.refresh_schema(schema, before, opts, now).await {
+                Ok(model) => model,
+                // Dropped since it was listed: the rest of the database is still there.
+                Err(e) => {
+                    if self.list_schemas().await?.iter().any(|s| &s.name == schema) {
+                        return Err(e);
+                    }
+                    dropped.push(schema.clone());
+                    continue;
+                }
+            };
             match model {
                 Some(fresh) => {
                     stats.refreshed.push(schema.clone());
@@ -104,6 +115,7 @@ impl SessionHandle {
                 }
             }
         }
+        schemas.retain(|s| !dropped.contains(s));
         if let Some(p) = prior {
             stats.removed = p
                 .schemas

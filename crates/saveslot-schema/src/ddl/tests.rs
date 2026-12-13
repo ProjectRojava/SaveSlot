@@ -11,6 +11,7 @@ use saveslot_model::{
 use super::{DdlError, DdlOptions, migration};
 use crate::diff::{DiffOptions, Side};
 
+mod code;
 mod kinds;
 
 fn column(name: &str, type_name: &str) -> Column {

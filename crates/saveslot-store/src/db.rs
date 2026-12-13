@@ -100,6 +100,16 @@ const MIGRATIONS: &[&str] = &[
         layout TEXT NOT NULL
     );
     ",
+    // 6: compiled versions of routines and triggers (Phase 14j), newest kept per object.
+    "
+    CREATE TABLE routine_versions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        object_key TEXT NOT NULL,
+        source TEXT NOT NULL,
+        compiled INTEGER NOT NULL
+    );
+    CREATE INDEX routine_versions_object ON routine_versions (object_key, id);
+    ",
 ];
 
 pub struct LocalDb {

@@ -10,6 +10,8 @@ mod exec;
 mod introspect;
 mod load;
 mod model;
+mod objects;
+pub use objects::RoleInfo;
 mod pipeline;
 mod runtime;
 mod schema_run;

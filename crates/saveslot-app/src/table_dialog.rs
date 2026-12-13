@@ -7,7 +7,7 @@
 //! Read-only connections cannot run; production ones need the confirmation box.
 
 use std::collections::HashMap;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -22,17 +22,14 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
-use saveslot_core::{
-    Capabilities, EnvTag, GuardAction, GuardClass, GuardRules, IndexKey, SchemaError,
-    SchemaStatement, dialect_for,
-};
+use saveslot_core::{Capabilities, EnvTag, GuardAction, IndexKey, SchemaStatement, dialect_for};
 use saveslot_model::{ConstraintKind, GeneratedColumn, Identity, ObjectKind, SchemaModel};
 use saveslot_pg::SessionHandle;
-use saveslot_schema::{TableDraft, new_constraint, new_index};
-use saveslot_store::HistoryEntry;
+use saveslot_schema::{NewPartition, TableDraft, new_constraint, new_index};
 
 use crate::notify::{Notice, Severity, notify};
 use crate::profile_connections::{Gone, ProfileConnections, ProfileEvent};
+use crate::schema_run_ui;
 use crate::state::AppState;
 
 /// Which table the dialog is for.
@@ -66,6 +63,12 @@ pub enum Field {
     IndexKeys(usize),
     IndexWhere(usize),
     IndexInclude(usize),
+    /// `name=value, …`.
+    Storage,
+    Tablespace,
+    PartitionKey,
+    PartitionName(usize),
+    PartitionBound(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,16 +78,20 @@ pub enum Tab {
     ForeignKeys,
     Checks,
     Indexes,
+    Partitioning,
+    Options,
     Comment,
 }
 
 impl Tab {
-    const ALL: [(Tab, &'static str); 6] = [
+    const ALL: [(Tab, &'static str); 8] = [
         (Tab::Columns, "Columns"),
         (Tab::Keys, "Keys"),
         (Tab::ForeignKeys, "Foreign keys"),
         (Tab::Checks, "Checks"),
         (Tab::Indexes, "Indexes"),
+        (Tab::Partitioning, "Partitioning"),
+        (Tab::Options, "Options"),
         (Tab::Comment, "Comment"),
     ];
 }
@@ -327,6 +334,24 @@ impl TableDialog {
                 .and_then(|x| x.predicate.clone())
                 .unwrap_or_default(),
             Field::IndexInclude(i) => index(i).map(|x| x.include.join(", ")).unwrap_or_default(),
+            Field::Storage => d.options().storage.join(", "),
+            Field::Tablespace => d.options().tablespace.clone().unwrap_or_default(),
+            Field::PartitionKey => d
+                .options()
+                .partition
+                .as_ref()
+                .and_then(|p| p.key.clone())
+                .unwrap_or_default(),
+            Field::PartitionName(i) => d
+                .partitions
+                .get(i)
+                .map(|p| p.name.clone())
+                .unwrap_or_default(),
+            Field::PartitionBound(i) => d
+                .partitions
+                .get(i)
+                .map(|p| p.bound.clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -347,6 +372,26 @@ impl TableDialog {
             |d| {
                 let schema = d.schema_name().to_owned();
                 match field {
+                    Field::Storage => d.set_storage(split_list(&text)),
+                    Field::Tablespace => d.set_tablespace(&text),
+                    Field::PartitionKey => {
+                        let strategy = d
+                            .options()
+                            .partition
+                            .as_ref()
+                            .and_then(|p| p.strategy.clone());
+                        d.set_partitioning(strategy.as_deref(), &text);
+                    }
+                    Field::PartitionName(i) => {
+                        if let Some(p) = d.partitions.get_mut(i) {
+                            p.name = text;
+                        }
+                    }
+                    Field::PartitionBound(i) => {
+                        if let Some(p) = d.partitions.get_mut(i) {
+                            p.bound = text;
+                        }
+                    }
                     Field::Name => d.name = text,
                     Field::Comment => d.comment = text,
                     Field::ColumnName(i) => d.rename_column(i, &text),
@@ -421,7 +466,16 @@ impl TableDialog {
         let Some(d) = self.draft() else {
             return Vec::new();
         };
-        let mut out = vec![Field::Name, Field::Comment];
+        let mut out = vec![
+            Field::Name,
+            Field::Comment,
+            Field::Storage,
+            Field::Tablespace,
+            Field::PartitionKey,
+        ];
+        for i in 0..d.partitions.len() {
+            out.extend([Field::PartitionName(i), Field::PartitionBound(i)]);
+        }
         for i in 0..d.columns.len() {
             out.extend([
                 Field::ColumnName(i),
@@ -469,6 +523,11 @@ impl TableDialog {
                 Field::IndexKeys(_) => "columns, e.g. a, b desc",
                 Field::IndexWhere(_) => "where (partial index)",
                 Field::IndexInclude(_) => "include",
+                Field::Storage => "fillfactor=70",
+                Field::Tablespace => "the database's default",
+                Field::PartitionKey => "column or expression",
+                Field::PartitionName(_) => "partition name",
+                Field::PartitionBound(_) => "FOR VALUES FROM (1) TO (100), or DEFAULT",
                 _ => "",
             };
             let input = cx.new(|cx| {
@@ -574,22 +633,8 @@ impl TableDialog {
         }
     }
 
-    /// Whether the guard rules ask or refuse: a statement that destroys something counts as a drop.
     fn guard(&self, cx: &gpui_kit::App) -> GuardAction {
-        let destructive = self
-            .statements()
-            .is_some_and(|s| s.iter().any(|s| s.destructive.is_some()));
-        let class = if destructive {
-            GuardClass::Drop
-        } else {
-            GuardClass::Ddl
-        };
-        let rules = GuardRules::from_settings(&cx.global::<AppState>().settings.user.guard);
-        match rules.action(self.env, class) {
-            // Production always asks, whatever the rules say (CLAUDE.md §5).
-            GuardAction::Allow if self.env == EnvTag::Prod => GuardAction::Confirm,
-            action => action,
-        }
+        schema_run_ui::guard(self.env, self.statements(), cx)
     }
 
     fn can_run(&self, cx: &gpui_kit::App) -> bool {
@@ -602,11 +647,7 @@ impl TableDialog {
     }
 
     fn script_text(&self) -> String {
-        self.statements()
-            .unwrap_or_default()
-            .iter()
-            .map(|s| format!("{};\n", s.sql))
-            .collect()
+        schema_run_ui::script_text(self.statements().unwrap_or_default())
     }
 
     fn execute(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -629,13 +670,9 @@ impl TableDialog {
         let handle = window.window_handle();
         // Detached: the refresh and the history line must happen even if the dialog is closed.
         cx.spawn(async move |this, cx| {
-            let fresh = ProfileConnections::read_table_schema(
-                &weak,
-                cx,
-                &target.database,
-                &target.schema,
-            )
-            .await;
+            let fresh =
+                ProfileConnections::read_table_schema(&weak, cx, &target.database, &target.schema)
+                    .await;
             let checked = match fresh {
                 Ok((_, fresh)) => match draft.changed_on_server(&fresh) {
                     Ok(changes) if changes.is_empty() => Ok(None),
@@ -678,50 +715,34 @@ impl TableDialog {
                 .collect::<Vec<_>>()
                 .join(";\n");
             let res = session.run_schema(statements).await;
-            let changed = match &res {
-                Ok(_) | Err(SchemaError::Ambiguous { .. }) => true,
-                Err(SchemaError::Db { applied, .. }) => *applied > 0,
-                Err(_) => false,
-            };
-            let outcome = match &res {
-                Ok(_) => "ok",
-                Err(SchemaError::Ambiguous { .. }) => "unknown",
-                Err(_) => "error",
-            };
+            let outcome = if res.is_ok() { "ok" } else { "error" };
             // A renamed table's tabs would show a name that is gone.
             let renamed = match (&target.table, outcome) {
                 (Some(old), "ok") if *old != draft.name.trim() => Some(old.clone()),
                 _ => None,
             };
-            conns.update(cx, |c, cx| {
-                let st = cx.global::<AppState>();
-                let entry = HistoryEntry {
-                    ts: SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map_or(0, |d| d.as_secs()),
-                    profile_id: c.profile.id.to_string(),
-                    database: target.database.clone(),
+            let duration = started.elapsed();
+            cx.update(|cx| {
+                schema_run_ui::record(
+                    &conns,
+                    &target.database,
+                    Some(std::slice::from_ref(&target.schema)),
                     sql,
-                    duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                    outcome: outcome.into(),
-                    rows: None,
-                    truncated: false,
-                };
-                if let Err(e) = st.history.append(entry) {
-                    tracing::warn!(error = %e, "could not write query history");
-                }
-                if changed {
-                    c.ddl_executed(&target.database, Some(std::slice::from_ref(&target.schema)), cx);
-                }
+                    duration,
+                    &res,
+                    cx,
+                );
                 if let Some(name) = renamed {
-                    cx.emit(ProfileEvent::Dropped {
-                        database: target.database.clone(),
-                        objects: vec![Gone {
-                            schema: target.schema.clone(),
-                            name,
-                            kind: ObjectKind::Table,
-                            id: None,
-                        }],
+                    conns.update(cx, |_, cx| {
+                        cx.emit(ProfileEvent::Dropped {
+                            database: target.database.clone(),
+                            objects: vec![Gone {
+                                schema: target.schema.clone(),
+                                name,
+                                kind: ObjectKind::Table,
+                                id: None,
+                            }],
+                        });
                     });
                 }
             });
@@ -741,18 +762,7 @@ impl TableDialog {
                         .ok();
                 }
                 Err(e) => {
-                    let text = match &e {
-                        SchemaError::Ambiguous { .. } => format!(
-                            "{e}. The explorer is being read again: check the table before retrying."
-                        ),
-                        SchemaError::Db {
-                            statement, applied, ..
-                        } => format!(
-                            "Statement {} failed: {e}. {applied} statement(s) stay applied.",
-                            statement + 1
-                        ),
-                        _ => e.to_string(),
-                    };
+                    let text = schema_run_ui::failure_text(&e);
                     this.update(cx, |t, cx| {
                         t.running = false;
                         t.error = Some(text);
@@ -1140,6 +1150,128 @@ impl TableDialog {
         ))
     }
 
+    fn partitioning_tab(&self, r: &Ready, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let muted = cx.theme().muted_foreground;
+        let partition = r.draft.options().partition.as_ref();
+        let strategy = partition.and_then(|p| p.strategy.clone());
+        let mut col = v_flex().gap_2();
+        if r.draft.is_new() {
+            let mut row = h_flex().gap_1();
+            for (choice, label) in [
+                (None, "Not partitioned"),
+                (Some("range"), "Range"),
+                (Some("list"), "List"),
+                (Some("hash"), "Hash"),
+            ] {
+                row = row.child(
+                    Button::new(SharedString::from(label))
+                        .small()
+                        .ghost()
+                        .selected(strategy.as_deref() == choice)
+                        .label(label)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let key = this.value(Field::PartitionKey);
+                            this.restructure(
+                                |d| {
+                                    d.set_partitioning(choice, &key);
+                                    if choice.is_none() {
+                                        d.partitions.clear();
+                                    }
+                                },
+                                window,
+                                cx,
+                            );
+                        })),
+                );
+            }
+            col = col.child(row);
+            if strategy.is_some() {
+                col = col.child(self.input(Field::PartitionKey, 300.));
+            }
+        } else if let Some(p) = partition.filter(|p| p.strategy.is_some()) {
+            let kind = strategy.clone().unwrap_or_default();
+            let key = p.key.clone().unwrap_or_default();
+            let existing: Vec<_> = p.children.iter().map(|(_, t)| t.as_str()).collect();
+            col = col
+                .child(Label::new(format!("Partitioned by {kind} {key}.")))
+                .child(
+                    Label::new(format!("Partitions: {}", existing.join(", "))).text_color(muted),
+                );
+        } else {
+            return col
+                .child(Label::new("A table that exists cannot be partitioned.").text_color(muted));
+        }
+        if strategy.is_none() {
+            return col;
+        }
+        for i in 0..r.draft.partitions.len() {
+            col = col.child(
+                h_flex()
+                    .gap_2()
+                    .child(self.input(Field::PartitionName(i), 200.))
+                    .child(self.input(Field::PartitionBound(i), 340.))
+                    .child(self.remove_button(
+                        format!("remove-partition-{i}"),
+                        move |d| {
+                            d.partitions.remove(i);
+                        },
+                        cx,
+                    )),
+            );
+        }
+        col.child(self.add_button(
+            "add-partition",
+            "Add partition",
+            |d| d.partitions.push(NewPartition::default()),
+            cx,
+        ))
+    }
+
+    fn options_tab(&self, r: &Ready, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let caps = r.session.info().capabilities;
+        let options = r.draft.options();
+        let check =
+            |id: &'static str, label: &'static str, on: bool, set: fn(&mut TableDraft, bool)| {
+                Checkbox::new(id)
+                    .label(label)
+                    .checked(on)
+                    .on_click(cx.listener(move |this, v: &bool, _, cx| {
+                        let v = *v;
+                        this.edit(|d| set(d, v), cx);
+                    }))
+            };
+        let mut col = v_flex().gap_2();
+        if caps.contains(Capabilities::TABLE_STORAGE) {
+            col = col
+                .child(Label::new("Storage parameters"))
+                .child(self.input(Field::Storage, 460.))
+                .child(Label::new("Tablespace"))
+                .child(self.input(Field::Tablespace, 300.))
+                .child(check(
+                    "unlogged",
+                    "Unlogged",
+                    options.unlogged,
+                    TableDraft::set_unlogged,
+                ));
+        }
+        if caps.contains(Capabilities::ROW_SECURITY) {
+            col = col
+                .child(check(
+                    "row-security",
+                    "Row-level security",
+                    options.row_security,
+                    TableDraft::set_row_security,
+                ))
+                .child(check(
+                    "force-row-security",
+                    "Apply row-level security to the owner too",
+                    options.force_row_security,
+                    TableDraft::set_force_row_security,
+                ));
+        }
+        col
+    }
+
     fn preview(&self, r: &Ready, cx: &mut Context<Self>) -> gpui_kit::Div {
         let muted = cx.theme().muted_foreground;
         let warning = cx.theme().warning;
@@ -1166,16 +1298,6 @@ impl TableDialog {
                 .text_color(warning),
             );
         }
-        let views = r.draft.recreated_views(statements);
-        if !views.is_empty() {
-            col = col.child(
-                Label::new(format!(
-                    "Dropped and created again, losing grants and owner: {}.",
-                    views.join(", ")
-                ))
-                .text_color(warning),
-            );
-        }
         col = col.child(Label::new("These statements will run:").text_color(muted));
         let mut list = v_flex().gap_1();
         for s in statements {
@@ -1194,14 +1316,18 @@ impl TableDialog {
     }
 
     fn form(&self, r: &Ready, cx: &mut Context<Self>) -> gpui_kit::Div {
-        let comments = r
-            .session
-            .info()
-            .capabilities
-            .contains(Capabilities::COMMENTS);
+        let caps = r.session.info().capabilities;
         let tabs = Tab::ALL
             .into_iter()
-            .filter(|(tab, _)| comments || *tab != Tab::Comment)
+            .filter(|(tab, _)| match tab {
+                Tab::Comment => caps.contains(Capabilities::COMMENTS),
+                Tab::Partitioning => caps.contains(Capabilities::PARTITIONS),
+                Tab::Options => {
+                    caps.contains(Capabilities::TABLE_STORAGE)
+                        || caps.contains(Capabilities::ROW_SECURITY)
+                }
+                _ => true,
+            })
             .map(|(tab, label)| {
                 Button::new(SharedString::from(label))
                     .small()
@@ -1221,6 +1347,8 @@ impl TableDialog {
             Tab::ForeignKeys => self.foreign_tab(r, cx),
             Tab::Checks => self.checks_tab(r, cx),
             Tab::Indexes => self.indexes_tab(r, cx),
+            Tab::Partitioning => self.partitioning_tab(r, cx),
+            Tab::Options => self.options_tab(r, cx),
             Tab::Comment => v_flex().child(self.input(Field::Comment, 500.)),
         };
         v_flex()

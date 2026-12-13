@@ -22,7 +22,7 @@ struct Fixture {
 }
 
 /// Run `sql` on `session` from the test thread; whether the engine accepted it.
-fn run_sql(cx: &mut TestAppContext, session: &SessionHandle, sql: &str) -> bool {
+pub(crate) fn run_sql(cx: &mut TestAppContext, session: &SessionHandle, sql: &str) -> bool {
     let result = Arc::new(Mutex::new(None));
     let (slot, s, sql) = (result.clone(), session.clone(), sql.to_owned());
     cx.background_executor

@@ -440,7 +440,7 @@ impl ProfileConnections {
     }
 
     /// Open (or reuse) the metadata session for `db`.
-    async fn session_for(
+    pub(crate) async fn session_for(
         this: &WeakEntity<Self>,
         cx: &mut AsyncApp,
         db: &str,

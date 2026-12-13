@@ -32,6 +32,8 @@ pub struct DdlOptions {
     pub concurrently: bool,
     /// Set owners of created objects and apply owner changes.
     pub owners: bool,
+    /// Give created objects their privileges.
+    pub grants: bool,
     /// Create materialized views `WITH NO DATA`: they stay empty until refreshed.
     pub no_data: bool,
 }
@@ -143,7 +145,11 @@ pub fn object_statements(
             model: &right,
             engine,
         },
-        &DiffOptions::default(),
+        &DiffOptions {
+            ignore_grants: !options.grants,
+            ignore_owners: !options.owners,
+            ..DiffOptions::default()
+        },
         options,
     )
 }

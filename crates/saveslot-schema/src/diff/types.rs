@@ -6,7 +6,7 @@
 use saveslot_core::EngineKind;
 use saveslot_model::{Body, DatabaseModel, Object, ObjectKey, ObjectKind, TypeShape};
 
-use super::{AlterOp, ChangeKind, Compare, Phase, Subject};
+use super::{AlterOp, ChangeKind, Compare, Phase, Subject, grant_set};
 use crate::normalize::normalize_expression as norm;
 
 /// `text` without the qualifiers of `schema`: whether a server writes them depends on its search
@@ -106,6 +106,29 @@ fn alterable(old: &[saveslot_model::Attribute], new: &[saveslot_model::Attribute
 }
 
 impl Compare<'_> {
+    /// Who owns a schema and who may use it.
+    pub(super) fn schema_metadata(
+        &mut self,
+        a: &saveslot_model::SchemaModel,
+        b: &saveslot_model::SchemaModel,
+    ) {
+        let mut ops = Vec::new();
+        if !self.options.ignore_owners && a.owner != b.owner && b.owner.is_some() {
+            ops.push(AlterOp::Owner);
+        }
+        if !self.options.ignore_grants && grant_set(&a.grants) != grant_set(&b.grants) {
+            ops.push(AlterOp::Grants);
+        }
+        if !ops.is_empty() {
+            self.plan.push(
+                Phase::AlterOther,
+                Subject::Schema(b.name.clone()),
+                ChangeKind::Alter(ops),
+                None,
+            );
+        }
+    }
+
     pub(super) fn create_other(&mut self, key: &ObjectKey) -> bool {
         let phase = match key.kind {
             ObjectKind::Extension => Phase::CreateExtension,

@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use saveslot_core::{EngineKind, IndexKey, Placement, SchemaStatement};
 use saveslot_model::{
-    Body, Column, Constraint, ConstraintKind, Index, ObjectKey, ObjectKind, SequenceBody,
+    Body, Column, Constraint, ConstraintKind, Index, Object, ObjectKey, ObjectKind, SequenceBody,
     SequenceOptions, TableBody, ViewBody, mentions,
 };
 
@@ -19,6 +19,7 @@ use crate::diff::{
 };
 use crate::normalize::view_query;
 
+mod code;
 mod types;
 
 pub(super) fn script(
@@ -171,13 +172,21 @@ impl Generator<'_> {
         match (&change.object, &change.kind) {
             (Subject::Schema(name), ChangeKind::Create) => self.create_schema(name),
             (Subject::Schema(name), ChangeKind::Drop) => self.drop("SCHEMA", None, name, change),
-            (Subject::Schema(name), ChangeKind::Alter(_)) => {
-                Err(Self::unsupported(name, "schemas are not altered"))
-            }
+            (Subject::Schema(name), ChangeKind::Alter(ops)) => self.alter_schema(name, ops),
             (Subject::Object(key), ChangeKind::Create) => self.create(key),
             (Subject::Object(key), ChangeKind::Drop) => {
                 if self.replaced.contains(key) {
                     return Ok(());
+                }
+                if matches!(
+                    key.kind,
+                    ObjectKind::Function
+                        | ObjectKind::Procedure
+                        | ObjectKind::Trigger
+                        | ObjectKind::Rule
+                        | ObjectKind::Policy
+                ) {
+                    return self.drop_code(key, &change.destructive);
                 }
                 let noun = match key.kind {
                     ObjectKind::Table | ObjectKind::PartitionedTable => "TABLE",
@@ -221,6 +230,36 @@ impl Generator<'_> {
             let owner = self.w.quote(&owner)?;
             self.w
                 .push(format!("ALTER SCHEMA {quoted} OWNER TO {owner}"), name);
+        }
+        if self.options.grants {
+            let grants = self.right.model.schema(name).map(|s| s.grants.clone());
+            self.grants("SCHEMA", &quoted, &[], &grants.unwrap_or_default(), name)?;
+        }
+        Ok(())
+    }
+
+    fn alter_schema(&mut self, name: &str, ops: &[AlterOp]) -> Result<(), DdlError> {
+        let missing = || DdlError::Missing {
+            object: name.to_owned(),
+        };
+        let (left, right) = (self.left.model, self.right.model);
+        let old = left.schema(name).ok_or_else(missing)?;
+        let new = right.schema(name).ok_or_else(missing)?;
+        let quoted = self.w.quote(name)?;
+        for op in ops {
+            match op {
+                AlterOp::Owner => {
+                    if let Some(owner) = new.owner.as_ref().filter(|_| self.options.owners) {
+                        let owner = self.w.quote(owner)?;
+                        self.w
+                            .push(format!("ALTER SCHEMA {quoted} OWNER TO {owner}"), name);
+                    }
+                }
+                AlterOp::Grants => {
+                    self.grants("SCHEMA", &quoted, &old.grants, &new.grants, name)?
+                }
+                _ => return Err(Self::unsupported(name, "schemas are not altered that way")),
+            }
         }
         Ok(())
     }
@@ -284,6 +323,18 @@ impl Generator<'_> {
             Body::Generic(_) if key.kind == ObjectKind::Extension => {
                 return self.create_type(key, object);
             }
+            Body::Routine(_) if !code::noun(key.kind).is_empty() => {
+                self.create_code(key, object)?;
+                code::noun(key.kind)
+            }
+            Body::Trigger(_) => {
+                self.create_code(key, object)?;
+                code::noun(key.kind)
+            }
+            Body::Generic(_) if matches!(key.kind, ObjectKind::Rule | ObjectKind::Policy) => {
+                self.create_code(key, object)?;
+                code::noun(key.kind)
+            }
             _ => {
                 return Err(Self::unsupported(
                     &name,
@@ -291,15 +342,37 @@ impl Generator<'_> {
                 ));
             }
         };
+        self.describe(key, noun, qualified, object)
+    }
+
+    /// The comment, owner and privileges of an object that was just created.
+    fn describe(
+        &mut self,
+        key: &ObjectKey,
+        noun: &str,
+        qualified: String,
+        object: &Object,
+    ) -> Result<(), DdlError> {
+        let name = format!("{}.{}", key.schema, key.name);
+        let attached = matches!(
+            key.kind,
+            ObjectKind::Trigger | ObjectKind::Rule | ObjectKind::Policy
+        );
+        let target = if attached || matches!(object.body, Body::Routine(_)) {
+            self.target(key, object)?
+        } else {
+            qualified
+        };
         if let Some(comment) = &object.meta.comment {
-            self.comment(noun, &qualified, Some(comment), &name);
+            self.comment(noun, &target, Some(comment), &name);
         }
-        if let Some(owner) = object.meta.owner.as_ref().filter(|_| self.options.owners) {
+        let owner = object.meta.owner.as_ref().filter(|_| !attached);
+        if let Some(owner) = owner.filter(|_| self.options.owners) {
             let owner = self.w.quote(owner)?;
             self.w
-                .push(format!("ALTER {noun} {qualified} OWNER TO {owner}"), &name);
+                .push(format!("ALTER {noun} {target} OWNER TO {owner}"), &name);
         }
-        Ok(())
+        self.new_grants(key, object)
     }
 
     fn comment(&mut self, noun: &str, target: &str, comment: Option<&str>, object: &str) {
@@ -596,6 +669,12 @@ impl Generator<'_> {
                 &name,
             );
         }
+        if t.force_row_security {
+            self.w.push(
+                format!("ALTER TABLE {qualified} FORCE ROW LEVEL SECURITY"),
+                &name,
+            );
+        }
         for c in t.columns.iter().filter(|c| !c.hidden) {
             if let Some(comment) = &c.comment {
                 let target = format!("{qualified}.{}", self.w.quote(&c.name)?);
@@ -843,31 +922,49 @@ impl Generator<'_> {
             AlterOp::AttachPartition => self.move_partition(key, true, risk)?,
             AlterOp::DetachPartition => self.move_partition(key, false, risk)?,
             AlterOp::SequenceOptions => self.alter_sequence(key)?,
+            AlterOp::Replace => self.replace_routine(key)?,
             AlterOp::Comment => {
-                let noun = noun_of(key, &name)?;
+                let (noun, target) = self.named(key)?;
                 let comment = find(self.right, key)?.meta.comment.clone();
-                self.comment(noun, &qualified, comment.as_deref(), &name);
+                self.comment(noun, &target, comment.as_deref(), &name);
             }
             AlterOp::Owner => {
                 if !self.options.owners {
                     return Ok(());
                 }
-                let noun = noun_of(key, &name)?;
+                let (noun, target) = self.named(key)?;
                 let Some(owner) = find(self.right, key)?.meta.owner.clone() else {
                     return Ok(());
                 };
                 let owner = self.w.quote(&owner)?;
                 self.w
-                    .push(format!("ALTER {noun} {qualified} OWNER TO {owner}"), &name);
+                    .push(format!("ALTER {noun} {target} OWNER TO {owner}"), &name);
             }
             AlterOp::Grants => {
-                return Err(Self::unsupported(
-                    &name,
-                    "changing grants is not supported yet",
-                ));
+                let Some(noun) = self.grant_noun(key.kind) else {
+                    return Err(Self::unsupported(&name, "it takes no privileges"));
+                };
+                let (old, new) = (find(self.left, key)?, find(self.right, key)?);
+                let target = self.target(key, new)?;
+                let others = |o: &Object| {
+                    let mut grants = o.meta.grants.clone();
+                    grants.retain(|g| Some(&g.grantee) != new.meta.owner.as_ref());
+                    grants
+                };
+                self.grants(noun, &target, &others(old), &others(new), &name)?;
             }
         }
         Ok(())
+    }
+
+    /// What `COMMENT ON` and `ALTER … OWNER TO` call an object, and how they name it.
+    fn named(&self, key: &ObjectKey) -> Result<(&'static str, String), DdlError> {
+        let name = format!("{}.{}", key.schema, key.name);
+        let noun = match code::noun(key.kind) {
+            "" => noun_of(key, &name)?,
+            noun => noun,
+        };
+        Ok((noun, self.target(key, find(self.right, key)?)?))
     }
 
     fn drop_constraint(
@@ -1107,6 +1204,15 @@ impl Generator<'_> {
                 .quote(new.tablespace.as_deref().unwrap_or("pg_default"))?;
             self.w
                 .push(format!("{table} SET TABLESPACE {tablespace}"), &name);
+        }
+        if old.force_row_security != new.force_row_security {
+            let force = if new.force_row_security {
+                "FORCE"
+            } else {
+                "NO FORCE"
+            };
+            self.w
+                .push(format!("{table} {force} ROW LEVEL SECURITY"), &name);
         }
         if old.row_security != new.row_security {
             let action = if new.row_security {

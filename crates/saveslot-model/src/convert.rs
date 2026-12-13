@@ -166,7 +166,6 @@ pub fn body_from_description(d: &TableDescription, with_sources: bool) -> Body {
             columns: columns(d),
             indexes: indexes(d),
             definition: with_sources.then(|| d.view_definition.clone()).flatten(),
-            grants: vec![],
             check_option: None,
             security_barrier: false,
         }),
@@ -178,8 +177,8 @@ pub fn body_from_description(d: &TableDescription, with_sources: bool) -> Body {
             constraints: constraints(d),
             indexes: indexes(d),
             partition: partition(d),
-            grants: vec![],
             row_security: false,
+            force_row_security: false,
             unlogged: false,
             hidden_row_id: d
                 .columns

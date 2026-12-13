@@ -5,7 +5,7 @@ use saveslot_core::{EngineKind, IndexKey};
 use serde::{Deserialize, Serialize};
 
 /// Bump on every change to a serialized type; stored models of another version are discarded.
-pub const MODEL_VERSION: u32 = 3;
+pub const MODEL_VERSION: u32 = 4;
 
 /// Stable identity of an object: the catalog and OID where the engine has them (a `pg_class` and
 /// a `pg_proc` row may share an OID number, so the catalog is part of the id), else the qualified
@@ -192,6 +192,9 @@ pub struct ObjectMeta {
     pub name: String,
     pub kind: ObjectKind,
     pub owner: Option<String>,
+    /// At `Sources`: privileges given to others than the owner. A routine or type without an
+    /// access list of its own carries the built-in ones (`PUBLIC` may execute, or use).
+    pub grants: Vec<Grant>,
     /// Loaded at [`Level::Structure`] and above.
     pub comment: Option<String>,
     /// Unix seconds of the introspection that produced this object.
@@ -318,9 +321,10 @@ pub struct TableBody {
     pub constraints: Vec<Constraint>,
     pub indexes: Vec<Index>,
     pub partition: Option<Partition>,
-    pub grants: Vec<Grant>,
     /// Badges: row-level security on, unlogged.
     pub row_security: bool,
+    /// Row-level security applies to the owner too.
+    pub force_row_security: bool,
     pub unlogged: bool,
     /// Storage parameters as `name=value`.
     pub storage: Vec<String>,
@@ -347,7 +351,6 @@ pub struct ViewBody {
     pub indexes: Vec<Index>,
     /// Loaded at `Sources`.
     pub definition: Option<String>,
-    pub grants: Vec<Grant>,
     /// `local` or `cascaded`.
     pub check_option: Option<String>,
     pub security_barrier: bool,
@@ -456,6 +459,8 @@ pub struct Grant {
     pub grantee: String,
     pub privilege: String,
     pub grantable: bool,
+    /// Set for a privilege on one column only.
+    pub column: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -506,6 +511,8 @@ pub struct Dependency {
 pub struct SchemaModel {
     pub name: String,
     pub owner: Option<String>,
+    /// At `Sources`: privileges on the schema given to others than its owner.
+    pub grants: Vec<Grant>,
     /// The level the schema was introspected at (all its objects have at least this).
     pub level: Level,
     pub introspected_at: u64,
@@ -579,6 +586,7 @@ impl SchemaModel {
         Self {
             name: name.into(),
             owner: None,
+            grants: Vec::new(),
             level,
             introspected_at: 0,
             fingerprint: None,
@@ -609,6 +617,7 @@ impl Object {
                 name: name.to_owned(),
                 kind,
                 owner: None,
+                grants: Vec::new(),
                 comment: None,
                 introspected_at: 0,
                 level,

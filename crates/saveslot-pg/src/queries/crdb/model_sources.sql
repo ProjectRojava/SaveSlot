@@ -5,7 +5,7 @@ select 'view', c.oid::text,
   from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
  where c.relnamespace = $1::text::oid and c.relkind in ('v', 'm')
 union all
-select 'trigger', g.oid::text, pg_get_triggerdef(g.oid, true)
+select 'trigger', g.oid::text, pg_get_triggerdef(g.oid)
   from pg_catalog.pg_trigger g join pg_catalog.pg_class c on c.oid = g.tgrelid
  where c.relnamespace = $1::text::oid and not g.tgisinternal
 union all
@@ -13,6 +13,8 @@ select 'policy', p.oid::text,
        'CREATE POLICY ' || quote_ident(p.polname) || ' ON ' || quote_ident(n.nspname) || '.' || quote_ident(c.relname)
        || ' AS ' || case when p.polpermissive then 'PERMISSIVE' else 'RESTRICTIVE' end
        || ' FOR ' || case p.polcmd when 'r' then 'SELECT' when 'a' then 'INSERT' when 'w' then 'UPDATE' when 'd' then 'DELETE' else 'ALL' end
+       || ' TO ' || coalesce((select string_agg(case when r.oid = 0 then 'public' else quote_ident(pg_get_userbyid(r.oid)) end, ', ' order by r.oid)
+                              from unnest(p.polroles) as r(oid)), 'public')
        || coalesce(' USING (' || pg_get_expr(p.polqual, p.polrelid) || ')', '')
        || coalesce(' WITH CHECK (' || pg_get_expr(p.polwithcheck, p.polrelid) || ')', '')
   from pg_catalog.pg_policy p

@@ -9,9 +9,10 @@ use proptest::strategy::{Strategy, ValueTree};
 use proptest::test_runner::TestRunner;
 use saveslot_conformance::{Target, block_on, exec, ok, targets};
 use saveslot_core::{EngineKind, SchemaStatement};
-use saveslot_model::{Body, DatabaseModel, Level, SchemaModel};
+use saveslot_model::{Body, DatabaseModel, Level, ObjectKind, SchemaModel};
 use saveslot_pg::SessionHandle;
-use saveslot_schema::{DdlOptions, DiffOptions, Side, ddl_text, diff, generate::database, script};
+use saveslot_schema::generate::{ROLES, database};
+use saveslot_schema::{DdlOptions, DiffOptions, Side, Subject, ddl_text, diff, script};
 
 fn pairs() -> usize {
     std::env::var("SAVESLOT_DDL_PAIRS")
@@ -57,22 +58,53 @@ fn read(t: &Target, s: &SessionHandle, schema: &str) -> DatabaseModel {
     }
 }
 
-fn statements(t: &Target, from: &DatabaseModel, to: &DatabaseModel) -> Vec<SchemaStatement> {
+/// Kinds defined by text, which a server writes its own way.
+fn is_code(kind: ObjectKind) -> bool {
+    matches!(
+        kind,
+        ObjectKind::Function
+            | ObjectKind::Procedure
+            | ObjectKind::Trigger
+            | ObjectKind::Rule
+            | ObjectKind::Policy
+    )
+}
+
+/// The statements that turn `from` into `to`. A schema as generated (`written` = false) names
+/// no owners and spells definitions its own way, so neither is compared against it.
+fn statements(
+    t: &Target,
+    from: &DatabaseModel,
+    to: &DatabaseModel,
+    as_read: bool,
+) -> Vec<SchemaStatement> {
     let side = |model| Side {
         model,
         engine: t.engine,
     };
     let options = DiffOptions {
-        ignore_owners: true,
+        ignore_owners: !as_read,
         ..DiffOptions::default()
     };
-    let changes = diff(side(from), side(to), &options).expect("comparable");
-    script(&changes, side(from), side(to), &DdlOptions::default())
+    let mut changes = diff(side(from), side(to), &options).expect("comparable");
+    if !as_read {
+        // `depends_on` is not used by `script`.
+        changes.retain(|c| {
+            !matches!(&c.object, Subject::Object(k) if is_code(k.kind)
+                && from.schemas.iter().any(|s| s.objects.iter().any(|o| o.meta.name == k.name)))
+        });
+    }
+    let options = DdlOptions {
+        owners: true,
+        grants: true,
+        ..DdlOptions::default()
+    };
+    script(&changes, side(from), side(to), &options)
         .unwrap_or_else(|e| panic!("{}: {e}\nfrom {from:#?}\nto {to:#?}", t.name()))
 }
 
-fn apply(t: &Target, s: &SessionHandle, from: &DatabaseModel, to: &DatabaseModel) {
-    let script = statements(t, from, to);
+fn apply(t: &Target, s: &SessionHandle, from: &DatabaseModel, to: &DatabaseModel, as_read: bool) {
+    let script = statements(t, from, to, true);
     if script.is_empty() {
         return;
     }
@@ -80,7 +112,7 @@ fn apply(t: &Target, s: &SessionHandle, from: &DatabaseModel, to: &DatabaseModel
     block_on(s.run_schema(script.clone()))
         .unwrap_or_else(|e| panic!("{}: {e}\nrunning:\n{}", t.name(), text.join(";\n")));
     let got = read(t, s, &to.schemas[0].name);
-    let left_over = statements(t, &got, to);
+    let left_over = statements(t, &got, to, as_read);
     let left_over: Vec<&str> = left_over.iter().map(|s| s.sql.as_str()).collect();
     assert!(
         left_over.is_empty(),
@@ -120,12 +152,6 @@ fn pair(t: &Target, n: usize, a: DatabaseModel, b: DatabaseModel) {
         session: &s,
         schema: server.then(|| schema.clone()),
     };
-    if server {
-        let drop = format!("DROP SCHEMA IF EXISTS {schema} CASCADE");
-        ok(t, &exec(&s, &drop), &drop);
-        let path = format!("SET search_path TO {schema}");
-        ok(t, &exec(&s, &path), &path);
-    }
     let mut empty = DatabaseModel {
         name: t.database().to_owned(),
         schemas: Vec::new(),
@@ -138,9 +164,39 @@ fn pair(t: &Target, n: usize, a: DatabaseModel, b: DatabaseModel) {
     }
     let a = moved(a, t.database(), &schema);
     let b = moved(b, t.database(), &schema);
-    apply(t, &s, &empty, &a);
-    let got = read(t, &s, &schema);
-    apply(t, &s, &got, &b);
+    if server {
+        for role in ROLES {
+            // It stays on the test server; a second creation is refused, which is fine.
+            let _ = exec(&s, &format!("CREATE ROLE {role}"));
+        }
+    }
+    let fresh = |s: &SessionHandle| {
+        if server {
+            let drop = format!("DROP SCHEMA IF EXISTS {schema} CASCADE");
+            ok(t, &exec(s, &drop), &drop);
+            let path = format!("SET search_path TO {schema}");
+            ok(t, &exec(s, &path), &path);
+        }
+    };
+    // Both are built from nothing and read back, so that the change from one to the other is
+    // between definitions as the server writes them. SQLite gets a second file for that.
+    fresh(&s);
+    apply(t, &s, &empty, &b, false);
+    let wanted = read(t, &s, &schema);
+    let other;
+    let s2 = if server {
+        fresh(&s);
+        &s
+    } else {
+        other = targets()
+            .into_iter()
+            .find(|o| o.engine == t.engine)
+            .expect("the engine is configured");
+        &other.connect()
+    };
+    apply(t, s2, &empty, &a, false);
+    let got = read(t, s2, &schema);
+    apply(t, s2, &got, &wanted, true);
 }
 
 #[test]
@@ -220,10 +276,11 @@ fn the_ddl_tab_text_recreates_the_relations_of_a_schema() {
             }
         }
         let copy = read(&t, &s, &to);
-        let left_over: Vec<String> = statements(&t, &moved(original, t.database(), &to), &copy)
-            .into_iter()
-            .map(|s| s.sql)
-            .collect();
+        let left_over: Vec<String> =
+            statements(&t, &moved(original, t.database(), &to), &copy, false)
+                .into_iter()
+                .map(|s| s.sql)
+                .collect();
         assert!(left_over.is_empty(), "{left_over:#?}");
     }
 }

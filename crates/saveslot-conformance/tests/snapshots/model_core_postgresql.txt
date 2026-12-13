@@ -115,8 +115,8 @@ Table(
             },
         ],
         partition: None,
-        grants: [],
         row_security: false,
+        force_row_security: false,
         unlogged: false,
         storage: [],
         tablespace: None,
@@ -414,8 +414,8 @@ Table(
             },
         ],
         partition: None,
-        grants: [],
         row_security: false,
+        force_row_security: false,
         unlogged: false,
         storage: [],
         tablespace: None,
@@ -449,7 +449,6 @@ View(
         definition: Some(
             "CREATE VIEW phase14_core.v_barrier AS\n SELECT id\n   FROM t;",
         ),
-        grants: [],
         check_option: None,
         security_barrier: true,
         storage: [],
@@ -489,7 +488,6 @@ View(
         definition: Some(
             "CREATE VIEW phase14_core.v_check AS\n SELECT id,\n    a\n   FROM t\n  WHERE a > 0;",
         ),
-        grants: [],
         check_option: Some(
             "cascaded",
         ),

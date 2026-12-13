@@ -114,6 +114,8 @@ impl<'a> Generator<'a> {
         let mut altered: BTreeMap<ObjectKey, Vec<(&AlterOp, &Change)>> = BTreeMap::new();
         let mut dropped_views = BTreeSet::new();
         let mut created_views = BTreeSet::new();
+        let mut created_triggers = BTreeSet::new();
+        let mut dropped_triggers = Vec::new();
         for c in changes {
             let key = match &c.object {
                 Subject::Object(k) => k,
@@ -142,6 +144,10 @@ impl<'a> Generator<'a> {
                     list.extend(ops.iter().map(|op| (op, c)));
                 }
                 (ChangeKind::Alter(_), ObjectKind::View) => {}
+                (ChangeKind::Create, ObjectKind::Trigger) => {
+                    created_triggers.insert(name_of(key));
+                }
+                (ChangeKind::Drop, ObjectKind::Trigger) => dropped_triggers.push((key, c)),
                 (_, other) => {
                     return Err(Self::unsupported(
                         &key.name,
@@ -194,6 +200,19 @@ impl<'a> Generator<'a> {
 
         if checked {
             self.pragma("off", Placement::Before);
+        }
+        for (key, c) in dropped_triggers {
+            let guard = if self.options.if_exists {
+                "IF EXISTS "
+            } else {
+                ""
+            };
+            let qualified = self.w.qualified(&key.schema, &key.name)?;
+            self.w.push_destructive(
+                format!("DROP TRIGGER {guard}{qualified}"),
+                &dotted(&name_of(key)),
+                &c.destructive,
+            );
         }
         for name in order(&dropping, &views).into_iter().rev() {
             let qualified = self.w.qualified(&name.0, &name.1)?;
@@ -269,10 +288,13 @@ impl<'a> Generator<'a> {
             self.w.out.push(SchemaStatement::new(sql, dotted(&name)));
         }
 
-        // Triggers went with their tables and views; they are created again as they were.
+        // Triggers went with their tables and views; they are created again as they should be,
+        // along with the new ones.
         let mut gone: BTreeSet<Name> = rebuilt.iter().map(name_of).collect();
         gone.extend(dropping.iter().filter(|n| creating.contains(*n)).cloned());
-        self.triggers(&gone)?;
+        gone.extend(created.iter().map(name_of));
+        gone.extend(created_views.iter().cloned());
+        self.triggers(&gone, &created_triggers)?;
 
         if checked {
             self.foreign_key_checks(&rebuilt, &dropped)?;
@@ -303,12 +325,15 @@ impl<'a> Generator<'a> {
             .collect()
     }
 
-    fn triggers(&mut self, on: &BTreeSet<Name>) -> Result<(), DdlError> {
-        let left = self.left;
-        for schema in &left.model.schemas {
+    /// Creates the right side's triggers that are in `new` or on a relation in `on`.
+    fn triggers(&mut self, on: &BTreeSet<Name>, new: &BTreeSet<Name>) -> Result<(), DdlError> {
+        let right = self.right;
+        for schema in &right.model.schemas {
             for o in &schema.objects {
                 let Body::Trigger(t) = &o.body else { continue };
-                if !on.contains(&(schema.name.clone(), t.table.1.clone())) {
+                if !on.contains(&(schema.name.clone(), t.table.1.clone()))
+                    && !new.contains(&(schema.name.clone(), o.meta.name.clone()))
+                {
                     continue;
                 }
                 let name = format!("{}.{}", schema.name, o.meta.name);
@@ -397,7 +422,8 @@ impl<'a> Generator<'a> {
                 | AlterOp::DropReplaced
                 | AlterOp::ExtensionVersion
                 | AlterOp::AttachPartition
-                | AlterOp::DetachPartition => false,
+                | AlterOp::DetachPartition
+                | AlterOp::Replace => false,
             };
             if !in_place {
                 return Ok(true);

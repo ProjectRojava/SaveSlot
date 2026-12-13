@@ -52,6 +52,9 @@ mod export_dialog;
 mod export_ui_tests;
 mod extractors;
 mod form_model;
+mod generate_tab;
+#[cfg(test)]
+mod generate_ui_tests;
 mod geo;
 #[cfg(test)]
 mod geo_ui_tests;
@@ -73,6 +76,9 @@ mod keymap;
 mod language_ui_tests;
 mod logging;
 mod notify;
+mod object_dialog;
+#[cfg(test)]
+mod object_dialog_ui_tests;
 #[cfg(test)]
 mod output_ui_tests;
 mod palette;
@@ -90,6 +96,10 @@ mod restore_ui_tests;
 #[cfg(test)]
 mod result_edit_ui_tests;
 mod review;
+mod routine_tab;
+#[cfg(test)]
+mod routine_ui_tests;
+mod schema_run_ui;
 mod script_dialog;
 #[cfg(test)]
 mod script_ui_tests;
