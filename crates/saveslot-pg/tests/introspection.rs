@@ -34,7 +34,10 @@ fn all_queries_execute(url: Option<String>) {
             || id == QueryId::ModelRelationStats)
             && id != QueryId::EnumLabels
             && id != QueryId::OriginTable;
-        let params: Vec<String> = if by_name {
+        let params: Vec<String> = if id == QueryId::ModelScope {
+            // A qualified table name, as the table form passes it.
+            vec!["public.types_demo".into()]
+        } else if by_name {
             ["public", "types_demo"]
                 .iter()
                 .take(id.param_count())

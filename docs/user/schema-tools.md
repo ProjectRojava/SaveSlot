@@ -39,7 +39,13 @@ drop succeeds, tabs showing anything it removed close.
 Right-click a schema and choose **New table…**, or right-click a table and choose **Modify table…** (also on the
 table's Structure tab).
 
-The form has a section each for columns, keys, foreign keys, checks, indexes and the table comment. Below it are
+**New table…** opens the form in a dialog. **Modify table…** opens the table's tab and puts the form in place of its
+Structure view, with the whole tab to work in; the DDL view still shows the table as it is. Choosing **Modify
+table…** again goes back to the form you left, edits included. **Cancel** asks before discarding edits, and so do
+closing the tab, disconnecting and quitting. After **Execute** the Structure view comes back, showing the new
+definition; if you renamed the table, it opens under its new name.
+
+The form has a section each for columns, keys, foreign keys, checks, indexes and the table comment. Each column is one row: name, type, **Not null**, the key toggle for the primary key, and default. The sliders button on a row opens its other settings: generated expression, collation, identity and comment; it is highlighted when one of them is set. Columns you added are marked **new**. Below it are
 the statements that would run, updated as you type. Anything that would delete data is marked **Careful**.
 
 - **Renaming** a column or the table keeps its data. Renames run before the other changes.
@@ -51,12 +57,16 @@ the statements that would run, updated as you type. Anything that would delete d
 - On **CockroachDB**, a table used by a view or trigger cannot be renamed.
 - Where a view has to be dropped and created again, its owner, privileges and triggers are put back.
 
+The form reads only the table and what a change to it can touch: views over it, its sequences and partitions, and
+the tables whose foreign keys point at it. A name already taken in the schema is therefore not flagged while you
+type; the server refuses the rename and nothing runs.
+
 **Execute** reads the table again first. If it changed on the server while the form was open, nothing runs; your
 edits are moved onto the new version and the form lists what changed. Check the statements and run again.
 
 **Copy SQL** copies the statements, and **Open in console** puts them in a new query tab. Read-only connections
 cannot execute. Production connections need the confirmation box. Modify table is not opened while you have pending
-data edits.
+data edits, and **Execute** refuses if you made some in the meantime: apply or discard them first.
 
 The form does not edit triggers, rules, policies or grants; see [functions and triggers](routines.md).
 

@@ -136,8 +136,10 @@ pub enum SidebarEvent {
     ShowSource(ObjectRef),
     /// Put the object's DDL on the clipboard.
     CopyDdl(ObjectRef),
-    /// "New table…" or "Modify table…".
+    /// "New table…".
     Table(crate::table_dialog::TableTarget),
+    /// "Modify table…": the table's Structure tab, as a form.
+    ModifyTable(RelationRef),
     /// Open the "Depends on" / "Used by" view of the object.
     ShowDependencies(ObjectRef),
     /// Edit the object's comment (`current` is the text it has now).
@@ -1792,12 +1794,9 @@ impl Render for SchemaSidebar {
                 }
             }))
             .on_action(cx.listener(|this, _: &ModifyTable, _, cx| {
-                if let Some(o) = this.selected_object() {
-                    cx.emit(SidebarEvent::Table(crate::table_dialog::TableTarget {
-                        database: o.database,
-                        schema: o.schema,
-                        table: Some(o.name),
-                    }));
+                // The relation, kind included, so an open tab of a partitioned table is found.
+                if let Some(r) = this.selected_target() {
+                    cx.emit(SidebarEvent::ModifyTable(r));
                 }
             }))
             .on_action(cx.listener(|this, _: &ImportIntoNewTable, _, cx| {

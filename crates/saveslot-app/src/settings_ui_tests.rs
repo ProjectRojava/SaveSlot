@@ -85,6 +85,11 @@ fn the_shortcut_overlay_and_about_open(cx: &mut TestAppContext) {
             cx.update_window(window, |_, w, cx| w.has_active_dialog(cx))
                 .unwrap()
         );
+        {
+            use gpui_kit::test::TestWindowExt as _;
+            cx.update_window(window, |_, w, cx| w.render_frame(cx))
+                .unwrap();
+        }
         cx.update_window(window, |_, w, cx| w.close_all_dialogs(cx))
             .unwrap();
     }

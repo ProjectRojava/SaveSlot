@@ -4,36 +4,61 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-13
+
+Phase 14 ("Schema tools"): create, change, compare and draw your database's structure, always seeing the exact SQL before anything runs. Also easier-to-read data grids, a clearer table form and connections screen, and a black SaveSlot Pastel Dark theme.
+
 ### Added
 
-- **ER diagrams**: **Show diagram** on a schema or a table draws the tables and their foreign keys, virtual ones dashed. Pan, zoom, drag tables, choose how much detail and how many related tables to show, and export to SVG, PNG, Mermaid, PlantUML or DBML. Your arrangement is remembered. See [schema tools](docs/user/schema-tools.md).
-- **Virtual foreign keys and columns**: declare relationships and computed columns the database does not have. Virtual keys work for foreign-key navigation and join completion; virtual columns appear, read-only, in the table's data tab.
-- **Compare schemas**: compare a schema with another one, a saved snapshot or a folder of `.sql` files, see each object side by side, and build a migration script from the changes you tick. The script is never run for you.
-- **Save model snapshot** keeps a schema's definition to compare with later.
-- **Generate SQL**: write the SQL for a schema or a selection of its objects, in an order that runs, with options to drop first, add `IF NOT EXISTS`, include owners, grants and comments, and save the tables' rows to the file as `INSERT` or `COPY`.
-- Dialogs to create and change views, materialized views, indexes (with `CONCURRENTLY` on PostgreSQL), sequences, schemas, extensions, enum, composite and domain types and roles, each showing the SQL that will run. See [schema tools](docs/user/schema-tools.md).
-- **New table…** and **Modify table…** have **Partitioning** (PostgreSQL) and **Options** tabs: storage parameters, tablespace, unlogged and row-level security.
-- **Edit…** for functions, procedures, triggers and rules, and **New function…**, **New procedure…**, **New trigger…** and **New rule…**: compile with the server's error underlined where it happened, run with a prompt for the arguments, and go back to earlier compiled versions. See [functions and triggers](docs/user/routines.md).
-- **Drop…** on objects in the explorer: see everything that depends on the object and the exact SQL before it runs, with `CASCADE` where the server has it. See [schema tools](docs/user/schema-tools.md).
-- **New table…** and **Modify table…**: edit a table's name, columns, keys, foreign keys, checks, indexes and comments in a form, and see the exact SQL before it runs. If the table changed on the server while the form was open, nothing runs: your edits move onto the new version for you to check. See [schema tools](docs/user/schema-tools.md).
+**Change your tables and other objects**
+- **New table… and Modify table…:** create or change a table in a form: its name, columns, keys, foreign keys, checks, indexes and comment. On PostgreSQL you can also partition a new table and set storage options, and row-level security on PostgreSQL and CockroachDB.
+  - The SQL that will run is shown as you type, and anything that would delete data is marked **Careful**.
+  - **Modify table…** opens in the table's own tab, in place of its Structure view, so you have room to work. It asks before you close the tab with changes you haven't run.
+  - If someone changes the table while you are editing, nothing runs: your edits are moved onto the new version for you to check.
+
+  See Schema tools (`docs/user/schema-tools.md`).
+- **Create and change other objects:** dialogs for views, materialized views, indexes (on PostgreSQL, built without locking the table if you like), sequences, schemas, extensions, enum, composite and domain types, and roles. Each shows the SQL it will run.
+- **Edit functions, procedures, triggers and rules:** open them with **Edit…** or create them with **New function…**, **New procedure…**, **New trigger…** and **New rule…**. When the server rejects your code, the mistake is underlined where it happened. **Run** asks for the arguments, and you can go back to any of the last 30 versions you compiled. See Functions and triggers (`docs/user/routines.md`).
+- **Drop safely:** **Drop…** in the sidebar lists everything that depends on the object and shows the exact SQL before anything is removed. Tabs showing what was dropped close by themselves.
+
+**Compare and copy structure**
+- **Compare schemas:** compare a schema with another one, with a saved snapshot, or with a folder of `.sql` files. See each difference side by side, tick the ones you want, and get a migration script. The script is never run for you.
+- **Save model snapshot** keeps a schema's structure so you can compare against it later, or with another connection.
+- **Generate SQL:** write the SQL that recreates a schema or some of its objects, in an order that runs. Options include dropping first, `IF NOT EXISTS`, owners, grants and comments, and the tables' rows as `INSERT` or `COPY`.
+
+**See how your tables connect**
+- **ER diagrams:** **Show diagram** on a schema or a table draws its tables and the links between them. Pan, zoom, drag tables around, choose how much detail to show and how far to follow links, and export as SVG, PNG, Mermaid, PlantUML or DBML. SaveSlot remembers your arrangement.
+- **Virtual foreign keys and columns:** tell SaveSlot about links and calculated columns your database doesn't declare. Virtual links work for jumping between related rows and for join suggestions in the editor, and appear dashed in diagrams. Virtual columns show, read-only, in the table's data. Nothing is changed in the database.
 
 ### Changed
-- Modifying a table no longer loses the owner and privileges of a view that has to be dropped and created again; its triggers are put back too.
-- The DDL tab on PostgreSQL now includes storage parameters and tablespace, and a partition's own indexes and constraints. Its first line says which server it was written from and what it leaves out.
-- Quick documentation for a type shows its values, attributes or subtype, and for a domain its base type, default and checks. The explorer's cached structure is read once more after this update.
-- The splash screen stays for about 5 seconds (it was 2.5) and shows the author's name and email.
-- Folders on the connections screen stand out: each has its own colour, a header with its name and number of connections, and lines that show what is inside it, including sub-folders. Buttons on the header add a connection or a sub-folder there, and you can drag connections and folders into a folder, or below the list to take them out.
-- The connections screen is easier to read: the panel on the right grows on wide windows, groups the selected connection's details under Server, Access and Activity, wraps long names instead of cutting them, and has a larger Connect button. Production and read-only connections say what that means before you connect. Each row shows which server it reached last time, folders stand out, and a line under the list says how to connect.
+
+**Easier to read**
+- **Numbered, striped grids:** the data grid and query results number their rows and shade every other one, so long rows are easier to follow. Click a row number to select the row, or Shift+click to select several. Rows you've added but not saved show **new**.
+- **A clearer table form:** each column is one row with its name, type, Not null, key and default, and its rarer settings open from a button on the row. Keys, foreign keys, checks and indexes are tidy tables too. A heading says how many statements will run, and a proper loading screen shows while the table is read.
+- **Keyboard shortcuts:** the shortcuts window groups them into cards in two columns and draws each key as a key cap.
+- **SaveSlot Pastel Dark** has a black background with grey panels. Your chosen colour still shows on buttons, selection and SQL keywords.
+- **Connections screen:** folders each have their own colour, with a header, a count and lines showing what is inside. Add connections or sub-folders from the folder's header, and drag connections and folders in or out. The details panel is wider on big screens, groups details under Server, Access and Activity, and says what production and read-only mean before you connect.
+- The splash screen stays a little longer (about 5 seconds) and shows who made SaveSlot.
+
+**More complete**
+- The DDL view on PostgreSQL now includes storage settings, the tablespace, and a partition's own indexes and constraints. Its first line says which server it came from and what it leaves out.
+- Hover help for a type shows its values or fields, and for a domain its base type, default and checks. (The first time you connect after updating, SaveSlot reads your schemas again to pick this up.)
+- Changing a table no longer loses the owner, permissions or triggers of a view that has to be recreated.
+
+**Tidier**
+- The **+** at the end of the tab strip is gone: it did the same as **New query console** in the title bar (or Ctrl/Cmd+T).
 
 ### Fixed
-- CockroachDB: a view's definition could be that of a same-named view in another schema, in the DDL view, comparisons and generated scripts.
-- The explorer no longer fails to load a database when a schema is dropped while it is being read.
-- CockroachDB: reading a schema no longer fails with "materialized view … is being added" while a materialized view is being built anywhere in the database.
-- After **Drop…**, tabs showing the dropped object (and anything dropped with it) close instead of going on showing its old rows.
-- Windows: SaveSlot no longer opens a console window alongside it, so closing that window can no longer close the app. The programs it runs for you (`pg_dump`, `pg_restore`, `psql`, password commands) don't open console windows either.
-- Restoring a backup into PostgreSQL 15 or 16 works when your client tools are version 17 or newer. It used to stop at once with "unrecognized configuration parameter transaction_timeout". SaveSlot now runs the restore through `psql`, leaving out that one setting. Parallel jobs are not available for these restores.
+- **Modify table…** and **New table…** could stay on "Reading the schema…" for minutes, above all on CockroachDB over a remote connection. They now read only the table and what depends on it, and a new table opens at once.
+- CockroachDB: a view could show the definition of a view with the same name in another schema, in the DDL view, comparisons and generated scripts.
+- CockroachDB: reading a schema no longer fails with "materialized view … is being added" while a materialized view is being built.
+- The sidebar no longer fails to load a database when a schema is dropped while it is being read.
+- Windows: SaveSlot no longer opens a console window beside it that would close the app when closed. The tools it runs (`pg_dump`, `pg_restore`, `psql`, password commands) don't open one either.
+- Restoring a backup into PostgreSQL 15 or 16 with client tools version 17 or newer works now. It used to stop at once with "unrecognized configuration parameter transaction_timeout". Parallel jobs aren't available for these restores.
 
 ### Internal
+- ADR-072: the table form's narrowed read (`ModelScope`, schema filters narrowed to oids), with a conformance test that it writes the same statements as a whole-schema read on every engine.
+- The table form reports when it is finished instead of closing its dialog, so the Structure tab can host it; ADR-071, and UI tests of editing in the tab on PostgreSQL, CockroachDB and SQLite.
 - Phase 14r: the diagram tab, `diagrams.toml` (sharing its reading and writing with `virtual.toml`) and UI tests on all three engines.
 - Phase 14q: the new `saveslot-diagram` crate (scene, its own layered layout, routing and exports; `rust-sugiyama` was tried and dropped because it can loop forever) and ADR-070.
 - Phase 14p: `saveslot-core::virtual_schema`, `virtual.toml` storage and ADR-069.
@@ -331,6 +356,7 @@ First public beta. SaveSlot is a native desktop client for PostgreSQL and Cockro
 - Screen reader support has **not** been verified on any platform.
 - Several design §14 performance targets have not been measured yet (see `docs/perf/beta-baseline.md`).
 
+[0.7.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.7.0
 [0.6.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.6.0
 [0.5.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.5.0
 [0.4.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.4.0

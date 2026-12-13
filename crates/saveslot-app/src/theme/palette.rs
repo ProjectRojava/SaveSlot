@@ -100,6 +100,8 @@ impl Palette {
         let (s, a) = (&self.status, self);
         let alpha = |c: &str, aa: &str| format!("{c}{aa}");
         let stripe = alpha(&self.fg, "08");
+        // Grid rows alternate; a touch stronger than lists so long rows stay easy to follow.
+        let table_stripe = alpha(&self.fg, "0d");
         let overlay = if self.dark { "#00000066" } else { "#0000001a" };
         let pairs: Vec<(&str, String)> = vec![
             ("background", a.bg.clone()),
@@ -151,7 +153,7 @@ impl Palette {
             ("list.active.border", a.primary.clone()),
             ("list.highlight.foreground", s.blue.clone()),
             ("table.background", a.bg.clone()),
-            ("table.even.background", stripe),
+            ("table.even.background", table_stripe),
             ("table.head.background", a.surface.clone()),
             ("table.head.foreground", a.muted.clone()),
             ("table.hover.background", a.raised_hover.clone()),
@@ -294,9 +296,9 @@ pub fn hsl_hex(h: f32, s: f32, l: f32) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
-/// The SaveSlot pastel theme for `hue` (degrees). The neutrals are tinted with the hue and the
-/// primary colour is a pastel of it; the status and syntax colours keep fixed hues so red always
-/// means danger. In light mode status and syntax colours are deep tones of the same hues: they are
+/// The SaveSlot pastel theme for `hue` (degrees). The primary colour is a pastel of the hue; the
+/// status and syntax colours keep fixed hues so red always means danger. The dark theme's
+/// neutrals are black and grey, whatever the hue; the light theme's are tinted with it. In light mode status and syntax colours are deep tones of the same hues: they are
 /// used as text, and pale pastels on near-white do not read.
 pub fn pastel(hue: u16, dark: bool) -> Palette {
     let h = f32::from(hue % 360);
@@ -312,18 +314,19 @@ pub fn pastel(hue: u16, dark: bool) -> Palette {
         red: fixed(355.0, s, l),
     };
     if dark {
-        let bg = c(0.14, 0.13);
+        let grey = |l: f32| hsl_hex(0.0, 0.0, l);
+        let bg = grey(0.0);
         Palette {
             name: PASTEL_DARK,
             dark: true,
-            surface: c(0.13, 0.16),
-            raised: c(0.12, 0.20),
-            raised_hover: c(0.12, 0.24),
-            raised_active: c(0.12, 0.28),
-            border: c(0.12, 0.25),
-            fg: c(0.30, 0.91),
-            muted: c(0.12, 0.65),
-            chrome: c(0.15, 0.115),
+            surface: grey(0.06),
+            raised: grey(0.10),
+            raised_hover: grey(0.14),
+            raised_active: grey(0.18),
+            border: grey(0.17),
+            fg: grey(0.91),
+            muted: grey(0.64),
+            chrome: grey(0.0),
             primary: c(0.75, 0.81),
             primary_hover: c(0.80, 0.85),
             primary_active: c(0.70, 0.76),
@@ -605,9 +608,17 @@ mod tests {
             let a = pastel(250, dark);
             let b = pastel(120, dark);
             assert_ne!(a.primary, b.primary);
-            assert_ne!(a.bg, b.bg);
+            assert_eq!(a.bg == b.bg, dark, "only the light background is tinted");
             assert_eq!(a.status, b.status, "red stays red whatever the hue");
             assert_eq!(pastel(250 + 360, dark), a, "hue is taken modulo 360");
+        }
+    }
+
+    #[test]
+    fn pastel_dark_is_black_whatever_the_hue() {
+        for hue in [0, 120, 250] {
+            let p = pastel(hue, true);
+            assert_eq!((p.bg.as_str(), p.chrome.as_str()), ("#000000", "#000000"));
         }
     }
 

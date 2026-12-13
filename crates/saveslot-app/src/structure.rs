@@ -1,5 +1,9 @@
 //! Structure and DDL views of a table: columns, keys, constraints, foreign keys, indexes,
-//! partitions and the `CREATE` statement. Read-only; foreign key targets open their tables.
+//! partitions and the `CREATE` statement; foreign key targets open their tables.
+//!
+//! The views are read-only. "Modify table…" swaps the Structure view for the table form
+//! (`table_dialog`, ADR-071), which lives outside the loaded description so that reloading it
+//! never discards the user's edits.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -14,8 +18,8 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FontWeight,
     Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _,
-    px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use saveslot_core::{
     CoreError, ForeignKeyDef, Generated, RelationKind, RelationRef, RowIdentity, TableDescription,
@@ -24,6 +28,7 @@ use saveslot_core::{
 
 use crate::i18n::t;
 use crate::profile_connections::ProfileConnections;
+use crate::table_dialog::{Blocker, TableDialog, TableEditorEvent, TableTarget};
 use crate::ui;
 
 pub enum StructureEvent {
@@ -63,6 +68,8 @@ pub struct StructureTab {
     show_all: HashSet<&'static str>,
     ddl_editor: Option<Entity<EditorState>>,
     load_task: Option<Task<()>>,
+    /// The table form, while the user is changing the table.
+    editor: Option<(Entity<TableDialog>, Subscription)>,
 }
 
 impl StructureTab {
@@ -76,7 +83,51 @@ impl StructureTab {
             show_all: HashSet::new(),
             ddl_editor: None,
             load_task: None,
+            editor: None,
         }
+    }
+
+    /// Show the table form in place of the structure. One already open is kept with its edits;
+    /// the second value says whether a new one was made.
+    pub fn start_edit(
+        &mut self,
+        blocker: Blocker,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<TableDialog>, bool) {
+        self.mode = Mode::Structure;
+        if let Some((editor, _)) = &self.editor {
+            return (editor.clone(), false);
+        }
+        let target = TableTarget {
+            database: self.object.database.clone(),
+            schema: self.object.schema.clone(),
+            table: Some(self.object.name.clone()),
+        };
+        let conns = self.conns.clone();
+        let editor = cx.new(|cx| TableDialog::new(conns, target, window, cx).in_tab(blocker));
+        let sub = cx.subscribe(&editor, |this, _, ev: &TableEditorEvent, cx| {
+            this.editor = None;
+            if matches!(ev, TableEditorEvent::Done { .. }) {
+                this.reload(cx);
+            }
+            cx.notify();
+        });
+        self.editor = Some((editor.clone(), sub));
+        cx.notify();
+        (editor, true)
+    }
+
+    /// The table form holds edits that have not run.
+    pub fn editing_dirty(&self, cx: &App) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|(e, _)| e.read(cx).dirty())
+    }
+
+    #[cfg(test)]
+    pub fn editor_for_test(&self) -> Option<Entity<TableDialog>> {
+        self.editor.as_ref().map(|(e, _)| e.clone())
     }
 
     /// Load once (and again after `reload`). Cheap: a handful of catalog queries on the metadata session.
@@ -1015,6 +1066,12 @@ impl StructureTab {
 
 impl Render for StructureTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The form scrolls its own parts, so it is not put in the scrolling root.
+        if self.mode == Mode::Structure
+            && let Some((editor, _)) = &self.editor
+        {
+            return div().size_full().child(editor.clone()).into_any_element();
+        }
         let root = div().id("structure").size_full().overflow_y_scroll();
         match &self.phase {
             Phase::Idle | Phase::Loading => root

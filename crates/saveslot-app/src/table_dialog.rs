@@ -2,25 +2,37 @@
 //! statements it will run, and Execute. The logic is `saveslot_schema::TableDraft`; this file
 //! only shows it and runs what it returns.
 //!
+//! The form does not know where it is shown: a new table opens it in a dialog, a modified one in
+//! the table's Structure tab (ADR-071). It reports that it is finished with [`TableEditorEvent`]
+//! and its host closes it.
+//!
 //! Before running, the schema is read again: if the table changed on the server, the edits are
 //! moved onto the new version and nothing is run until the new statements have been seen.
 //! Read-only connections cannot run; production ones need the confirmation box.
+//!
+//! The form has a connection of its own, closed when the form and any run it started are gone:
+//! the explorer's model reads share the database's metadata connection, one request at a time,
+//! and on a remote server the form would wait behind them.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{
-    Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, EventEmitter,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use saveslot_core::{Capabilities, EnvTag, GuardAction, IndexKey, SchemaStatement, dialect_for};
 use saveslot_model::{ConstraintKind, GeneratedColumn, Identity, ObjectKind, SchemaModel};
@@ -31,6 +43,7 @@ use crate::notify::{Notice, Severity, notify};
 use crate::profile_connections::{Gone, ProfileConnections, ProfileEvent};
 use crate::schema_run_ui;
 use crate::state::AppState;
+use crate::ui;
 
 /// Which table the dialog is for.
 #[derive(Debug, Clone)]
@@ -40,6 +53,19 @@ pub struct TableTarget {
     /// `None` creates a new table.
     pub table: Option<String>,
 }
+
+/// The form is finished; its host closes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TableEditorEvent {
+    /// The statements ran. `renamed` is the table's new name when it changed.
+    Done { renamed: Option<String> },
+    /// Cancelled, or its statements went to a console instead.
+    Closed,
+}
+
+/// Whether something else stops the change from running (unapplied data edits); asked again on
+/// Execute because, in a tab, the user can edit data while the form is open.
+pub type Blocker = Rc<dyn Fn(&App) -> bool>;
 
 /// One text field of the form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -94,6 +120,112 @@ impl Tab {
         (Tab::Options, "Options"),
         (Tab::Comment, "Comment"),
     ];
+
+    fn icon(self) -> IconName {
+        match self {
+            Tab::Columns => IconName::Columns3,
+            Tab::Keys => IconName::KeyRound,
+            Tab::ForeignKeys => IconName::Link,
+            Tab::Checks => IconName::ShieldCheck,
+            Tab::Indexes => IconName::ListTree,
+            Tab::Partitioning => IconName::Layers,
+            Tab::Options => IconName::Settings,
+            Tab::Comment => IconName::FileCode,
+        }
+    }
+
+    fn count(self, draft: &TableDraft) -> usize {
+        let kind = |wanted: &[ConstraintKind]| {
+            draft
+                .constraints
+                .iter()
+                .filter(|c| wanted.contains(&c.kind))
+                .count()
+        };
+        match self {
+            Tab::Columns => draft.columns.len(),
+            Tab::Keys => kind(&[ConstraintKind::PrimaryKey, ConstraintKind::Unique]),
+            Tab::ForeignKeys => kind(&[ConstraintKind::ForeignKey]),
+            Tab::Checks => kind(&[ConstraintKind::Check]),
+            Tab::Indexes => draft.indexes.len(),
+            Tab::Partitioning | Tab::Options | Tab::Comment => 0,
+        }
+    }
+}
+
+/// How wide a cell of a form grid is.
+#[derive(Clone, Copy)]
+enum W {
+    Px(f32),
+    Fill,
+}
+
+fn cell(w: W, child: impl IntoElement) -> Div {
+    let d = div().flex_shrink_0();
+    match w {
+        W::Px(n) => d.w(px(n)),
+        W::Fill => d.flex_1().min_w(px(140.)),
+    }
+    .child(child)
+}
+
+/// The frame of a grid: a bordered box whose rows are divided by hairlines.
+fn grid(cx: &App) -> Div {
+    v_flex()
+        .border_1()
+        .border_color(cx.theme().border)
+        .rounded(ui::RADIUS)
+        .overflow_hidden()
+}
+
+/// The column titles of a grid.
+fn grid_header(cells: &[(&'static str, W)], cx: &App) -> Div {
+    let theme = cx.theme();
+    h_flex()
+        .gap(ui::space::SM)
+        .px(ui::space::SM)
+        .py(px(6.))
+        .bg(theme.table_head)
+        .text_size(ui::text::XS)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.muted_foreground)
+        .children(
+            cells
+                .iter()
+                .map(|(label, w)| cell(*w, label.to_uppercase())),
+        )
+}
+
+/// One row of a grid.
+fn grid_row(id: impl Into<gpui_kit::ElementId>, cx: &App) -> gpui_kit::Stateful<Div> {
+    let theme = cx.theme();
+    h_flex()
+        .id(id)
+        .gap(ui::space::SM)
+        .items_center()
+        .px(ui::space::SM)
+        .py(px(4.))
+        .border_t_1()
+        .border_color(theme.border.opacity(0.6))
+        .hover(|s| s.bg(theme.list_hover))
+}
+
+/// A grid with nothing in it yet: what goes there.
+fn grid_empty(text: &'static str, cx: &App) -> Div {
+    div()
+        .px(ui::space::MD)
+        .py(ui::space::MD)
+        .border_t_1()
+        .border_color(cx.theme().border.opacity(0.6))
+        .child(ui::caption(text, cx))
+}
+
+/// A labelled field of a column's details.
+fn labelled(label: &'static str, field: AnyElement, cx: &App) -> Div {
+    v_flex()
+        .gap(px(3.))
+        .child(ui::caption(label, cx))
+        .child(field)
 }
 
 const ACTIONS: [&str; 5] = [
@@ -178,7 +310,14 @@ pub struct TableDialog {
     error: Option<String>,
     /// Shown after the server's table turned out to have changed.
     changed: Option<Vec<String>>,
+    /// Columns whose details (generated, collation, comment, identity) are open.
+    expanded: std::collections::HashSet<usize>,
+    /// Shown in a tab rather than a dialog: it fills the space it is given.
+    in_tab: bool,
+    blocker: Option<Blocker>,
 }
+
+impl EventEmitter<TableEditorEvent> for TableDialog {}
 
 impl TableDialog {
     pub fn new(
@@ -191,12 +330,24 @@ impl TableDialog {
             let c = conns.read(cx);
             (c.profile.color, c.session.info().read_only)
         };
-        let weak = conns.downgrade();
+        let (profile, password) = conns.read(cx).connection_params(&target.database);
+        let rt = cx.global::<AppState>().runtime.clone();
         let wanted = target.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let read =
-                ProfileConnections::read_table_schema(&weak, cx, &wanted.database, &wanted.schema)
-                    .await;
+            let started = std::time::Instant::now();
+            let read = async {
+                let session = SessionHandle::connect(&rt, &profile, password).await?;
+                let schema = session
+                    .read_table_form_schema(
+                        &wanted.schema,
+                        wanted.table.as_deref(),
+                        crate::profile_connections::unix_now(),
+                    )
+                    .await?;
+                Ok::<_, saveslot_core::CoreError>((session, schema))
+            }
+            .await;
+            tracing::info!(elapsed = ?started.elapsed(), "table form: schema read");
             this.update_in(cx, |t, window, cx| {
                 t.state = match read {
                     Ok((session, schema)) => t.ready(session, schema, &wanted, cx),
@@ -221,6 +372,27 @@ impl TableDialog {
             running: false,
             error: None,
             changed: None,
+            expanded: Default::default(),
+            in_tab: false,
+            blocker: None,
+        }
+    }
+
+    /// The form for a table's Structure tab: it fills the tab, and `blocker` is asked before
+    /// anything runs.
+    pub fn in_tab(mut self, blocker: Blocker) -> Self {
+        self.in_tab = true;
+        self.blocker = Some(blocker);
+        self
+    }
+
+    /// Edits not yet run: the draft makes statements, or cannot (it is half-typed).
+    pub fn dirty(&self) -> bool {
+        match &self.state {
+            State::Ready(r) => {
+                r.preview.as_ref().is_ok_and(|s| !s.is_empty()) || r.preview.is_err()
+            }
+            _ => false,
         }
     }
 
@@ -247,6 +419,8 @@ impl TableDialog {
             }
         };
         tables(&schema, &mut targets);
+        // The form reads only the table and what depends on it (ADR-072): the other tables a key
+        // can point at come from the explorer's model.
         if let Some(model) = self
             .conns
             .read(cx)
@@ -254,9 +428,12 @@ impl TableDialog {
             .get(&wanted.database)
             .and_then(|m| m.model.clone())
         {
-            for s in model.schemas.iter().filter(|s| s.name != schema.name) {
-                tables(s, &mut targets);
+            let mut others = Vec::new();
+            for s in &model.schemas {
+                tables(s, &mut others);
             }
+            others.retain(|(s, t, _)| !targets.iter().any(|(s2, t2, _)| s == s2 && t == t2));
+            targets.extend(others);
         }
         let draft = match &wanted.table {
             Some(table) => TableDraft::modify(engine, &wanted.database, schema, table),
@@ -562,6 +739,8 @@ impl TableDialog {
     ) {
         self.edit(change, cx);
         self.focused = None;
+        // Rows may have moved: what was open belongs to another column now.
+        self.expanded.clear();
         self.rebuild_inputs(window, cx);
     }
 
@@ -654,6 +833,13 @@ impl TableDialog {
         if !self.can_run(cx) {
             return;
         }
+        if self.blocker.as_ref().is_some_and(|b| b(cx)) {
+            self.error = Some(
+                "Apply or discard your pending data changes before changing the table.".into(),
+            );
+            cx.notify();
+            return;
+        }
         let State::Ready(r) = &self.state else {
             return;
         };
@@ -665,16 +851,19 @@ impl TableDialog {
         self.error = None;
         self.changed = None;
         let conns = self.conns.clone();
-        let weak = conns.downgrade();
         let target = self.target.clone();
         let handle = window.window_handle();
         // Detached: the refresh and the history line must happen even if the dialog is closed.
         cx.spawn(async move |this, cx| {
-            let fresh =
-                ProfileConnections::read_table_schema(&weak, cx, &target.database, &target.schema)
-                    .await;
+            let fresh = session
+                .read_table_form_schema(
+                    &target.schema,
+                    target.table.as_deref(),
+                    crate::profile_connections::unix_now(),
+                )
+                .await;
             let checked = match fresh {
-                Ok((_, fresh)) => match draft.changed_on_server(&fresh) {
+                Ok(fresh) => match draft.changed_on_server(&fresh) {
                     Ok(changes) if changes.is_empty() => Ok(None),
                     Ok(changes) => draft.rebase(fresh).map(|d| Some((d, changes))),
                     Err(e) => Err(e),
@@ -723,6 +912,16 @@ impl TableDialog {
             };
             let duration = started.elapsed();
             cx.update(|cx| {
+                // Before `Dropped`, which closes the old name's tab: the host can open the new
+                // name's first.
+                if res.is_ok() {
+                    let renamed = renamed.as_ref().map(|_| draft.name.trim().to_owned());
+                    this.update(cx, |t, cx| {
+                        t.running = false;
+                        cx.emit(TableEditorEvent::Done { renamed });
+                    })
+                    .ok();
+                }
                 schema_run_ui::record(
                     &conns,
                     &target.database,
@@ -756,7 +955,6 @@ impl TableDialog {
                     };
                     handle
                         .update(cx, |_, window, cx| {
-                            window.close_dialog(cx);
                             notify(window, cx, Notice::new(Severity::Success, title, name));
                         })
                         .ok();
@@ -789,15 +987,54 @@ impl TableDialog {
         .detach();
     }
 
-    fn open_in_console(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_in_console(&mut self, cx: &mut Context<Self>) {
         let (database, sql) = (self.target.database.clone(), self.script_text());
         self.conns.update(cx, |_, cx| {
             cx.emit(ProfileEvent::OpenSql { database, sql });
         });
-        window.close_dialog(cx);
+        cx.emit(TableEditorEvent::Closed);
+    }
+
+    /// Cancel: in a tab, edits are asked about first; a dialog's are in plain sight.
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !(self.in_tab && self.dirty()) {
+            return cx.emit(TableEditorEvent::Closed);
+        }
+        let me = cx.entity();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let me = me.clone();
+            alert
+                .title("Discard your changes to the table?")
+                .description("Nothing has been run. Your edits in this form are discarded.")
+                .ok_text("Discard")
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    me.update(cx, |_, cx| cx.emit(TableEditorEvent::Closed));
+                    true
+                })
+        });
     }
 
     // ---- view ------------------------------------------------------------------------------
+
+    /// The whole form while there is no table to show yet: what is going on, centred, and a
+    /// button to leave.
+    fn waiting(&self, state: Div, leave: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
+            .when(self.in_tab, |v| v.size_full())
+            .when(!self.in_tab, |v| v.h(px(320.)))
+            .p_2()
+            .child(div().flex_1().min_h_0().child(state))
+            .child(
+                h_flex().justify_center().pb(ui::space::LG).child(
+                    Button::new("table-leave")
+                        .small()
+                        .label(leave)
+                        .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
+                ),
+            )
+            .into_any_element()
+    }
 
     fn input(&self, field: Field, width: f32) -> AnyElement {
         match self.inputs.get(&field) {
@@ -805,6 +1042,14 @@ impl TableDialog {
                 .w(px(width))
                 .child(Input::new(input).small())
                 .into_any_element(),
+            None => div().into_any_element(),
+        }
+    }
+
+    /// An input as wide as its grid cell.
+    fn field(&self, field: Field) -> AnyElement {
+        match self.inputs.get(&field) {
+            Some((input, _)) => Input::new(input).small().into_any_element(),
             None => div().into_any_element(),
         }
     }
@@ -833,13 +1078,15 @@ impl TableDialog {
     fn remove_button(
         &self,
         id: String,
+        tooltip: &'static str,
         remove: impl Fn(&mut TableDraft) + 'static,
         cx: &mut Context<Self>,
     ) -> Button {
         Button::new(SharedString::from(id))
             .xsmall()
             .ghost()
-            .label("Remove")
+            .icon(IconName::Trash)
+            .tooltip(tooltip)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.restructure(&remove, window, cx);
             }))
@@ -851,148 +1098,278 @@ impl TableDialog {
         label: &'static str,
         add: fn(&mut TableDraft),
         cx: &mut Context<Self>,
-    ) -> Button {
-        Button::new(id)
-            .small()
-            .label(label)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.restructure(add, window, cx);
+    ) -> Div {
+        h_flex().child(
+            Button::new(id)
+                .small()
+                .ghost()
+                .icon(IconName::Plus)
+                .label(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.restructure(add, window, cx);
+                })),
+        )
+    }
+
+    /// A choice between a few values, as a row of toggles.
+    fn segmented(
+        id: &str,
+        options: &[&'static str],
+        chosen: usize,
+        cx: &mut Context<Self>,
+        pick: impl Fn(&mut TableDraft, usize) + Clone + 'static,
+    ) -> Div {
+        h_flex()
+            .gap(px(2.))
+            .children(options.iter().enumerate().map(|(n, label)| {
+                let pick = pick.clone();
+                Button::new(SharedString::from(format!("{id}-{n}")))
+                    .xsmall()
+                    .ghost()
+                    .selected(n == chosen)
+                    .label(*label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let pick = pick.clone();
+                        this.edit(move |d| pick(d, n), cx);
+                    }))
             }))
     }
 
     fn columns_tab(&self, r: &Ready, cx: &mut Context<Self>) -> gpui_kit::Div {
         let caps = r.session.info().capabilities;
-        let mut col = v_flex().gap_2();
+        let reorder = r.draft.can_reorder();
+        let is_new_table = r.draft.is_new();
+        let (primary, muted) = (cx.theme().primary, cx.theme().muted_foreground);
+        let actions = if reorder { 116. } else { 60. };
+        let mut g = grid(cx).child(grid_header(
+            &[
+                ("#", W::Px(28.)),
+                ("Name", W::Px(200.)),
+                ("Type", W::Px(200.)),
+                ("Not null", W::Px(64.)),
+                ("Key", W::Px(36.)),
+                ("Default", W::Fill),
+                ("", W::Px(actions)),
+            ],
+            cx,
+        ));
+        if r.draft.columns.is_empty() {
+            g = g.child(grid_empty("No columns yet.", cx));
+        }
         for (i, c) in r.draft.columns.iter().enumerate() {
             let column = &c.column;
             let name = column.name.clone();
             let in_key = r.draft.primary_key().contains(&name);
-            let mut first = h_flex()
-                .gap_2()
-                .items_center()
-                .child(self.input(Field::ColumnName(i), 170.))
-                .child(self.input(Field::ColumnType(i), 170.))
-                .child(
-                    Checkbox::new(SharedString::from(format!("null-{i}")))
-                        .label("Nullable")
-                        .checked(column.nullable && !in_key)
-                        .disabled(in_key)
-                        .on_click(cx.listener(move |this, v: &bool, _, cx| {
-                            let v = *v;
-                            this.edit(
-                                |d| {
-                                    if let Some(c) = d.columns.get_mut(i) {
-                                        c.column.nullable = v;
-                                    }
-                                },
-                                cx,
-                            );
-                        })),
-                )
-                .child(
-                    Checkbox::new(SharedString::from(format!("pk-{i}")))
-                        .label("Primary key")
-                        .checked(in_key)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let name = name.clone();
-                            this.restructure(|d| d.toggle_primary_key(&name), window, cx);
-                        })),
-                )
-                .child(div().flex_1());
-            if r.draft.can_reorder() {
-                for (up, label) in [(true, "Up"), (false, "Down")] {
-                    first = first.child(
-                        Button::new(SharedString::from(format!("move-{label}-{i}")))
+            let added = c.origin.is_none() && !is_new_table;
+            let open = self.expanded.contains(&i);
+            let details = column.generated.is_some()
+                || column.collation.is_some()
+                || column.comment.is_some()
+                || column.identity.is_some();
+            let number = div()
+                .text_size(ui::text::SM)
+                .text_color(if added { primary } else { muted })
+                .child(if added {
+                    "new".to_owned()
+                } else {
+                    (i + 1).to_string()
+                });
+            let not_null = Checkbox::new(SharedString::from(format!("null-{i}")))
+                .checked(!column.nullable || in_key)
+                .disabled(in_key)
+                .on_click(cx.listener(move |this, v: &bool, _, cx| {
+                    let v = *v;
+                    this.edit(
+                        |d| {
+                            if let Some(c) = d.columns.get_mut(i) {
+                                c.column.nullable = !v;
+                            }
+                        },
+                        cx,
+                    );
+                }));
+            let key = Button::new(SharedString::from(format!("pk-{i}")))
+                .xsmall()
+                .ghost()
+                .icon(IconName::KeyRound)
+                .selected(in_key)
+                .tooltip(if in_key {
+                    "In the primary key: click to take it out"
+                } else {
+                    "Add to the primary key"
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let name = name.clone();
+                    this.restructure(|d| d.toggle_primary_key(&name), window, cx);
+                }));
+            let mut tools = h_flex().gap(px(2.)).justify_end().child(
+                Button::new(SharedString::from(format!("details-{i}")))
+                    .xsmall()
+                    .ghost()
+                    .icon(if open {
+                        IconName::ChevronUp
+                    } else {
+                        IconName::SlidersHorizontal
+                    })
+                    .selected(open || details)
+                    .tooltip(if details {
+                        "More: generated, collation, comment, identity (some are set)"
+                    } else {
+                        "More: generated, collation, comment, identity"
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.expanded.remove(&i) {
+                            this.expanded.insert(i);
+                        }
+                        cx.notify();
+                    })),
+            );
+            if reorder {
+                for (up, icon, tip) in [
+                    (true, IconName::ChevronUp, "Move up"),
+                    (false, IconName::ChevronDown, "Move down"),
+                ] {
+                    tools = tools.child(
+                        Button::new(SharedString::from(format!("move-{up}-{i}")))
                             .xsmall()
                             .ghost()
-                            .label(label)
+                            .icon(icon)
+                            .tooltip(tip)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.restructure(|d| d.move_column(i, up), window, cx);
                             })),
                     );
                 }
             }
-            first = first.child(self.remove_button(
+            tools = tools.child(self.remove_button(
                 format!("remove-column-{i}"),
+                "Remove the column",
                 move |d| d.remove_column(i),
                 cx,
             ));
-            let mut second = h_flex()
-                .gap_2()
-                .items_center()
-                .pl_4()
-                .child(self.input(Field::ColumnDefault(i), 150.))
-                .child(self.input(Field::ColumnGenerated(i), 150.))
-                .child(self.input(Field::ColumnCollation(i), 110.));
-            if caps.contains(Capabilities::COMMENTS) {
-                second = second.child(self.input(Field::ColumnComment(i), 160.));
+            g = g.child(
+                grid_row(("column", i), cx)
+                    .when(open, |row| row.bg(cx.theme().list_hover))
+                    .child(cell(W::Px(28.), number))
+                    .child(cell(W::Px(200.), self.field(Field::ColumnName(i))))
+                    .child(cell(W::Px(200.), self.field(Field::ColumnType(i))))
+                    .child(cell(W::Px(64.), h_flex().justify_center().child(not_null)))
+                    .child(cell(W::Px(36.), key))
+                    .child(cell(W::Fill, self.field(Field::ColumnDefault(i))))
+                    .child(cell(W::Px(actions), tools)),
+            );
+            if !open {
+                continue;
             }
+            let mut more = h_flex()
+                .gap(ui::space::MD)
+                .flex_wrap()
+                .items_end()
+                .pl(px(44.))
+                .pr(ui::space::SM)
+                .pt(px(2.))
+                .pb(ui::space::SM)
+                .bg(cx.theme().list_hover)
+                .child(labelled(
+                    "Generated as",
+                    self.input(Field::ColumnGenerated(i), 240.),
+                    cx,
+                ))
+                .child(labelled(
+                    "Collation",
+                    self.input(Field::ColumnCollation(i), 140.),
+                    cx,
+                ));
             if caps.contains(Capabilities::IDENTITY_COLUMNS) {
-                let label = match &column.identity {
-                    Some(id) if id.always => "Identity: always",
-                    Some(_) => "Identity: by default",
-                    None => "Identity: none",
+                let chosen = match &column.identity {
+                    None => 0,
+                    Some(x) if !x.always => 1,
+                    Some(_) => 2,
                 };
-                second = second.child(
-                    Button::new(SharedString::from(format!("identity-{i}")))
-                        .xsmall()
-                        .label(label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.edit(
-                                |d| {
-                                    let Some(c) = d.columns.get_mut(i) else {
-                                        return;
-                                    };
-                                    let sequence =
-                                        c.column.identity.as_ref().and_then(|x| x.sequence.clone());
-                                    c.column.identity = match c.column.identity.as_ref() {
-                                        None => Some(Identity {
-                                            always: false,
-                                            sequence,
-                                        }),
-                                        Some(x) if !x.always => Some(Identity {
-                                            always: true,
-                                            sequence,
-                                        }),
-                                        Some(_) => None,
-                                    };
-                                },
-                                cx,
-                            );
-                        })),
-                );
+                more = more.child(labelled(
+                    "Identity",
+                    Self::segmented(
+                        &format!("identity-{i}"),
+                        &["None", "By default", "Always"],
+                        chosen,
+                        cx,
+                        move |d, n| {
+                            let Some(c) = d.columns.get_mut(i) else {
+                                return;
+                            };
+                            let sequence =
+                                c.column.identity.as_ref().and_then(|x| x.sequence.clone());
+                            c.column.identity = (n > 0).then_some(Identity {
+                                always: n == 2,
+                                sequence,
+                            });
+                        },
+                    )
+                    .into_any_element(),
+                    cx,
+                ));
             }
-            col = col.child(first).child(second);
+            if caps.contains(Capabilities::COMMENTS) {
+                more = more.child(div().flex_1().min_w(px(200.)).child(labelled(
+                    "Comment",
+                    self.field(Field::ColumnComment(i)),
+                    cx,
+                )));
+            }
+            g = g.child(more);
         }
-        col.child(self.add_button("add-column", "Add column", TableDraft::add_column, cx))
+        v_flex().gap(ui::space::SM).child(g).child(self.add_button(
+            "add-column",
+            "Add column",
+            TableDraft::add_column,
+            cx,
+        ))
     }
 
     fn keys_tab(&self, r: &Ready, cx: &mut Context<Self>) -> gpui_kit::Div {
-        let muted = cx.theme().muted_foreground;
-        let mut col = v_flex().gap_2();
+        let (warning, primary) = (cx.theme().warning, cx.theme().primary);
+        let mut g = grid(cx).child(grid_header(
+            &[
+                ("Kind", W::Px(100.)),
+                ("Name", W::Px(220.)),
+                ("Columns", W::Fill),
+                ("", W::Px(28.)),
+            ],
+            cx,
+        ));
+        let mut any = false;
         for (i, c) in r.draft.constraints.iter().enumerate() {
             let kind = match c.kind {
-                ConstraintKind::PrimaryKey => "Primary key",
-                ConstraintKind::Unique => "Unique",
+                ConstraintKind::PrimaryKey => ui::badge("PRIMARY KEY", warning),
+                ConstraintKind::Unique => ui::badge("UNIQUE", primary),
                 _ => continue,
             };
-            col = col.child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(div().w(px(90.)).child(Label::new(kind).text_color(muted)))
-                    .child(self.input(Field::ConstraintName(i), 200.))
-                    .child(self.input(Field::ConstraintColumns(i), 260.))
-                    .child(self.remove_button(
-                        format!("remove-key-{i}"),
-                        move |d| {
-                            d.constraints.remove(i);
-                        },
-                        cx,
+            any = true;
+            g = g.child(
+                grid_row(("key", i), cx)
+                    .child(cell(W::Px(100.), h_flex().child(kind)))
+                    .child(cell(W::Px(220.), self.field(Field::ConstraintName(i))))
+                    .child(cell(W::Fill, self.field(Field::ConstraintColumns(i))))
+                    .child(cell(
+                        W::Px(28.),
+                        self.remove_button(
+                            format!("remove-key-{i}"),
+                            "Remove the key",
+                            move |d| {
+                                d.constraints.remove(i);
+                            },
+                            cx,
+                        ),
                     )),
             );
         }
-        col.child(self.add_button(
+        if !any {
+            g = g.child(grid_empty(
+                "No keys. Tick the key of a column on Columns for a primary key.",
+                cx,
+            ));
+        }
+        v_flex().gap(ui::space::SM).child(g).child(self.add_button(
             "add-unique",
             "Add unique key",
             |d| d.constraints.push(new_constraint(ConstraintKind::Unique)),
@@ -1001,66 +1378,94 @@ impl TableDialog {
     }
 
     fn foreign_tab(&self, r: &Ready, cx: &mut Context<Self>) -> gpui_kit::Div {
-        let mut col = v_flex().gap_2();
+        let me = cx.entity().downgrade();
+        let mut g = grid(cx).child(grid_header(
+            &[
+                ("Name", W::Px(170.)),
+                ("Columns", W::Px(140.)),
+                ("", W::Px(16.)),
+                ("References", W::Fill),
+                ("Their columns", W::Px(130.)),
+                ("On delete", W::Px(110.)),
+                ("On update", W::Px(110.)),
+                ("", W::Px(28.)),
+            ],
+            cx,
+        ));
+        let mut any = false;
         for (i, c) in r.draft.constraints.iter().enumerate() {
             let Some(f) = &c.foreign else { continue };
-            let action = |update: bool, current: &str, cx: &mut Context<Self>| {
-                let label = if update { "On update" } else { "On delete" };
-                Button::new(SharedString::from(format!("{label}-{i}")))
+            any = true;
+            let action = |update: bool, current: &str| {
+                let me = me.clone();
+                let current = current.to_owned();
+                Button::new(SharedString::from(format!("fk-action-{update}-{i}")))
                     .xsmall()
-                    .label(format!("{label}: {current}"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.edit(
-                            |d| {
-                                let Some(f) =
-                                    d.constraints.get_mut(i).and_then(|c| c.foreign.as_mut())
-                                else {
-                                    return;
-                                };
-                                let action = if update {
-                                    &mut f.on_update
-                                } else {
-                                    &mut f.on_delete
-                                };
-                                let next = ACTIONS
-                                    .iter()
-                                    .position(|a| a == action)
-                                    .map_or(0, |n| (n + 1) % ACTIONS.len());
-                                *action = ACTIONS[next].to_owned();
-                            },
-                            cx,
-                        );
-                    }))
+                    .outline()
+                    .label(current.clone())
+                    .dropdown_menu(move |menu, _, _| {
+                        let mut menu = menu;
+                        for a in ACTIONS {
+                            let me = me.clone();
+                            menu = menu.item(PopupMenuItem::new(a).checked(a == current).on_click(
+                                move |_, _, cx| {
+                                    me.update(cx, |this, cx| {
+                                        this.edit(
+                                            |d| {
+                                                if let Some(f) = d
+                                                    .constraints
+                                                    .get_mut(i)
+                                                    .and_then(|c| c.foreign.as_mut())
+                                                {
+                                                    let slot = if update {
+                                                        &mut f.on_update
+                                                    } else {
+                                                        &mut f.on_delete
+                                                    };
+                                                    *slot = a.to_owned();
+                                                }
+                                            },
+                                            cx,
+                                        );
+                                    })
+                                    .ok();
+                                },
+                            ));
+                        }
+                        menu
+                    })
             };
-            let on_delete = action(false, &f.on_delete, cx);
-            let on_update = action(true, &f.on_update, cx);
-            col = col
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(self.input(Field::ConstraintName(i), 190.))
-                        .child(self.input(Field::ConstraintColumns(i), 140.))
-                        .child(Label::new("references"))
-                        .child(self.input(Field::ForeignTable(i), 160.))
-                        .child(self.input(Field::ForeignColumns(i), 120.)),
-                )
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .pl_4()
-                        .child(on_delete)
-                        .child(on_update)
-                        .child(self.remove_button(
+            g = g.child(
+                grid_row(("fk", i), cx)
+                    .child(cell(W::Px(170.), self.field(Field::ConstraintName(i))))
+                    .child(cell(W::Px(140.), self.field(Field::ConstraintColumns(i))))
+                    .child(cell(
+                        W::Px(16.),
+                        Icon::new(IconName::ArrowUpRight)
+                            .size_3p5()
+                            .text_color(cx.theme().muted_foreground),
+                    ))
+                    .child(cell(W::Fill, self.field(Field::ForeignTable(i))))
+                    .child(cell(W::Px(130.), self.field(Field::ForeignColumns(i))))
+                    .child(cell(W::Px(110.), action(false, &f.on_delete)))
+                    .child(cell(W::Px(110.), action(true, &f.on_update)))
+                    .child(cell(
+                        W::Px(28.),
+                        self.remove_button(
                             format!("remove-fk-{i}"),
+                            "Remove the foreign key",
                             move |d| {
                                 d.constraints.remove(i);
                             },
                             cx,
-                        )),
-                );
+                        ),
+                    )),
+            );
         }
-        col.child(self.add_button(
+        if !any {
+            g = g.child(grid_empty("No foreign keys.", cx));
+        }
+        v_flex().gap(ui::space::SM).child(g).child(self.add_button(
             "add-fk",
             "Add foreign key",
             |d| {
@@ -1072,27 +1477,41 @@ impl TableDialog {
     }
 
     fn checks_tab(&self, r: &Ready, cx: &mut Context<Self>) -> gpui_kit::Div {
-        let mut col = v_flex().gap_2();
+        let mut g = grid(cx).child(grid_header(
+            &[
+                ("Name", W::Px(220.)),
+                ("Expression", W::Fill),
+                ("", W::Px(28.)),
+            ],
+            cx,
+        ));
+        let mut any = false;
         for (i, c) in r.draft.constraints.iter().enumerate() {
             if c.kind != ConstraintKind::Check {
                 continue;
             }
-            col = col.child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(self.input(Field::ConstraintName(i), 190.))
-                    .child(self.input(Field::Check(i), 380.))
-                    .child(self.remove_button(
-                        format!("remove-check-{i}"),
-                        move |d| {
-                            d.constraints.remove(i);
-                        },
-                        cx,
+            any = true;
+            g = g.child(
+                grid_row(("check", i), cx)
+                    .child(cell(W::Px(220.), self.field(Field::ConstraintName(i))))
+                    .child(cell(W::Fill, self.field(Field::Check(i))))
+                    .child(cell(
+                        W::Px(28.),
+                        self.remove_button(
+                            format!("remove-check-{i}"),
+                            "Remove the check",
+                            move |d| {
+                                d.constraints.remove(i);
+                            },
+                            cx,
+                        ),
                     )),
             );
         }
-        col.child(self.add_button(
+        if !any {
+            g = g.child(grid_empty("No checks.", cx));
+        }
+        v_flex().gap(ui::space::SM).child(g).child(self.add_button(
             "add-check",
             "Add check",
             |d| d.constraints.push(new_constraint(ConstraintKind::Check)),
@@ -1101,18 +1520,26 @@ impl TableDialog {
     }
 
     fn indexes_tab(&self, r: &Ready, cx: &mut Context<Self>) -> gpui_kit::Div {
-        let mut col = v_flex().gap_2();
+        let mut g = grid(cx).child(grid_header(
+            &[
+                ("Name", W::Px(190.)),
+                ("Columns", W::Fill),
+                ("Unique", W::Px(52.)),
+                ("Where (partial)", W::Px(200.)),
+                ("Include", W::Px(150.)),
+                ("", W::Px(28.)),
+            ],
+            cx,
+        ));
         for (i, x) in r.draft.indexes.iter().enumerate() {
-            col = col
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(self.input(Field::IndexName(i), 190.))
-                        .child(self.input(Field::IndexKeys(i), 250.))
-                        .child(
+            g = g.child(
+                grid_row(("index", i), cx)
+                    .child(cell(W::Px(190.), self.field(Field::IndexName(i))))
+                    .child(cell(W::Fill, self.field(Field::IndexKeys(i))))
+                    .child(cell(
+                        W::Px(52.),
+                        h_flex().justify_center().child(
                             Checkbox::new(SharedString::from(format!("unique-{i}")))
-                                .label("Unique")
                                 .checked(x.unique)
                                 .on_click(cx.listener(move |this, v: &bool, _, cx| {
                                     let v = *v;
@@ -1125,24 +1552,30 @@ impl TableDialog {
                                         cx,
                                     );
                                 })),
-                        )
-                        .child(self.remove_button(
+                        ),
+                    ))
+                    .child(cell(W::Px(200.), self.field(Field::IndexWhere(i))))
+                    .child(cell(W::Px(150.), self.field(Field::IndexInclude(i))))
+                    .child(cell(
+                        W::Px(28.),
+                        self.remove_button(
                             format!("remove-index-{i}"),
+                            "Remove the index",
                             move |d| {
                                 d.indexes.remove(i);
                             },
                             cx,
-                        )),
-                )
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .pl_4()
-                        .child(self.input(Field::IndexWhere(i), 250.))
-                        .child(self.input(Field::IndexInclude(i), 180.)),
-                );
+                        ),
+                    )),
+            );
         }
-        col.child(self.add_button(
+        if r.draft.indexes.is_empty() {
+            g = g.child(grid_empty(
+                "No indexes of their own. Those behind keys are on Keys.",
+                cx,
+            ));
+        }
+        v_flex().gap(ui::space::SM).child(g).child(self.add_button(
             "add-index",
             "Add index",
             |d| d.indexes.push(new_index()),
@@ -1212,6 +1645,7 @@ impl TableDialog {
                     .child(self.input(Field::PartitionBound(i), 340.))
                     .child(self.remove_button(
                         format!("remove-partition-{i}"),
+                        "Remove the partition",
                         move |d| {
                             d.partitions.remove(i);
                         },
@@ -1298,19 +1732,35 @@ impl TableDialog {
                 .text_color(warning),
             );
         }
-        col = col.child(Label::new("These statements will run:").text_color(muted));
-        let mut list = v_flex().gap_1();
+        col = col.child(ui::caption("These statements will run", cx));
+        let theme = cx.theme();
+        let mut list = v_flex().gap(ui::space::SM).p(ui::space::SM);
         for s in statements {
-            list = list.child(Label::new(s.sql.clone()));
-            if let Some(why) = &s.destructive {
-                list = list.child(Label::new(format!("Careful: {why}.")).text_color(warning));
-            }
+            list = list.child(
+                v_flex()
+                    .child(
+                        div()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(ui::text::MD)
+                            .child(s.sql.clone()),
+                    )
+                    .children(s.destructive.as_ref().map(|why| {
+                        div()
+                            .text_size(ui::text::SM)
+                            .text_color(warning)
+                            .child(format!("Careful: {why}."))
+                    })),
+            );
         }
         col.child(
             div()
                 .id("table-preview")
-                .max_h(px(180.))
+                .max_h(px(if self.in_tab { 240. } else { 180. }))
                 .overflow_y_scroll()
+                .border_1()
+                .border_color(theme.border)
+                .rounded(ui::RADIUS)
+                .bg(theme.secondary.opacity(0.35))
                 .child(list),
         )
     }
@@ -1329,11 +1779,8 @@ impl TableDialog {
                 _ => true,
             })
             .map(|(tab, label)| {
-                Button::new(SharedString::from(label))
-                    .small()
-                    .ghost()
-                    .selected(self.tab == tab)
-                    .label(label)
+                ui::strip_tab(label, tab.icon(), label, self.tab == tab, cx)
+                    .children(ui::count(tab.count(&r.draft), cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.tab = tab;
                         this.focused = None;
@@ -1351,20 +1798,47 @@ impl TableDialog {
             Tab::Options => self.options_tab(r, cx),
             Tab::Comment => v_flex().child(self.input(Field::Comment, 500.)),
         };
+        let pending = r.preview.as_ref().map(Vec::len);
+        let (status, colour) = match pending {
+            Err(_) => ("Incomplete".to_owned(), cx.theme().danger),
+            Ok(0) => ("No changes".to_owned(), cx.theme().muted_foreground),
+            Ok(1) => ("1 statement to run".to_owned(), cx.theme().primary),
+            Ok(n) => (format!("{n} statements to run"), cx.theme().primary),
+        };
         v_flex()
             .gap_2()
+            .when(self.in_tab, |v| v.flex_1().min_h_0())
             .child(
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(Label::new(format!("Table {}.", r.draft.schema_name())))
-                    .child(self.input(Field::Name, 260.)),
+                    .child(
+                        div()
+                            .text_size(ui::text::LG)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(if r.draft.is_new() {
+                                "New table"
+                            } else {
+                                "Modify table"
+                            }),
+                    )
+                    .child(ui::caption(format!("{}.", r.draft.schema_name()), cx))
+                    .child(self.input(Field::Name, 260.))
+                    .child(ui::spacer())
+                    .child(ui::badge(status, colour)),
             )
-            .child(h_flex().gap_1().children(tabs))
+            .child(
+                h_flex()
+                    .h(ui::TAB_HEIGHT)
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .children(tabs),
+            )
             .child(
                 div()
                     .id("table-form")
-                    .h(px(260.))
+                    .when(self.in_tab, |d| d.flex_1().min_h(px(160.)))
+                    .when(!self.in_tab, |d| d.h(px(260.)))
                     .overflow_y_scroll()
                     .child(body),
             )
@@ -1423,6 +1897,17 @@ impl TableDialog {
     }
 
     #[cfg(test)]
+    pub fn expand_for_test(&mut self, column: usize, cx: &mut Context<Self>) {
+        self.expanded.insert(column);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn cancel_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel(window, cx);
+    }
+
+    #[cfg(test)]
     pub fn confirm_for_test(&mut self) {
         self.confirmed = true;
     }
@@ -1445,13 +1930,19 @@ impl TableDialog {
 
 impl Render for TableDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
         let warning = cx.theme().warning;
-        let mut col = v_flex().gap_2().p_2();
+        let mut col = v_flex().gap_2().p_2().when(self.in_tab, |c| c.size_full());
         col = match &self.state {
-            State::Loading => col.child(Label::new("Reading the schema…").text_color(muted)),
-            State::Failed(e) => col.child(Label::new(e.clone()).text_color(danger)),
+            // Nothing to copy, confirm or run yet: only a way out.
+            State::Loading => {
+                return self.waiting(ui::loading("Reading the schema…", cx), "Cancel", cx);
+            }
+            State::Failed(e) => {
+                let state =
+                    ui::error_state("The table could not be read", e.clone(), Vec::new(), cx);
+                return self.waiting(state, "Close", cx);
+            }
             State::Ready(r) => col.child(self.form(r, cx)),
         };
         if let Some(changes) = &self.changed {
@@ -1489,6 +1980,9 @@ impl Render for TableDialog {
         let footer = h_flex()
             .gap_2()
             .items_center()
+            .pt(ui::space::SM)
+            .border_t_1()
+            .border_color(cx.theme().border)
             .when(guard == GuardAction::Confirm, |f| {
                 f.child(
                     Checkbox::new("confirm-table")
@@ -1519,7 +2013,7 @@ impl Render for TableDialog {
                     .small()
                     .label("Open in console")
                     .disabled(empty)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_in_console(window, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.open_in_console(cx))),
             );
         let footer = if self.running {
             footer.child(
@@ -1533,7 +2027,7 @@ impl Render for TableDialog {
                 Button::new("table-cancel")
                     .small()
                     .label("Cancel")
-                    .on_click(|_, window, cx| window.close_dialog(cx)),
+                    .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
             )
         };
         col.child(
@@ -1546,6 +2040,7 @@ impl Render for TableDialog {
                     .on_click(cx.listener(|this, _, window, cx| this.execute(window, cx))),
             ),
         )
+        .into_any_element()
     }
 }
 
@@ -1562,8 +2057,17 @@ pub fn open_table_dialog(
         "New table"
     };
     let dialog = cx.new(|cx| TableDialog::new(conns, target, window, cx));
-    window.open_dialog(cx, move |d, _, _| {
-        d.title(title).width(px(860.)).child(dialog.clone())
+    let handle = window.window_handle();
+    cx.subscribe(&dialog, move |_, _: &TableEditorEvent, cx| {
+        handle
+            .update(cx, |_, window, cx| window.close_dialog(cx))
+            .ok();
+    })
+    .detach();
+    window.open_dialog(cx, move |d, window, _| {
+        d.title(title)
+            .width(px(1040.).min(window.viewport_size().width - px(48.)))
+            .child(dialog.clone())
     });
 }
 

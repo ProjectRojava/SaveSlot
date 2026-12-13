@@ -8,8 +8,10 @@ pub use editing::ResultEditing;
 
 use std::sync::Arc;
 
+use gpui_kit::Focusable as _;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, ParentElement as _, Styled as _, Window, div, px,
@@ -19,7 +21,10 @@ use saveslot_core::{Dialect, EngineKind, ResultSet, TypeClass, ValueFilter, Valu
 
 use crate::actions::*;
 
-use super::cell::{GridCell, build_cells, render_cell};
+use super::cell::{
+    GridCell, RowNumber, build_cells, render_cell, render_row_number, render_row_number_head,
+    row_number_width,
+};
 use super::selection::Selection;
 
 pub struct ResultSetDelegate {
@@ -353,6 +358,53 @@ impl TableDelegate for ResultSetDelegate {
         self.sort = Some((col_ix, sort));
         self.resort();
         cx.notify();
+    }
+
+    fn render_header(
+        &mut self,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let width = row_number_width(self.order.len());
+        div().id("header").child(render_row_number_head(width, cx))
+    }
+
+    fn render_tr(
+        &mut self,
+        row_ix: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let rows = self.order.len();
+        let number = if row_ix < rows {
+            RowNumber::Nth(row_ix + 1)
+        } else {
+            RowNumber::Blank
+        };
+        let selected = self
+            .selection
+            .range()
+            .is_some_and(|r| r.row_range().contains(&row_ix));
+        let cell = render_row_number(number, selected, row_number_width(rows), cx).when(
+            row_ix < rows,
+            |cell| {
+                // A click selects the whole row; with Shift, every row from the anchor to it.
+                cell.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |t, ev: &MouseDownEvent, window, cx| {
+                        let last = t.delegate().columns_count(cx).saturating_sub(1);
+                        let d = t.delegate_mut();
+                        if !ev.modifiers.shift {
+                            d.select_cell(row_ix, 0, false);
+                        }
+                        d.select_cell(row_ix, last, true);
+                        window.focus(&t.focus_handle(cx), cx);
+                        cx.notify();
+                    }),
+                )
+            },
+        );
+        div().id(("row", row_ix)).child(cell)
     }
 
     fn render_td(

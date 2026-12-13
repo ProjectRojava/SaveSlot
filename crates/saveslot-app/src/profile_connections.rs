@@ -17,6 +17,7 @@ use crate::connect::describe_failure;
 use crate::state::AppState;
 
 mod model;
+pub(crate) use model::unix_now;
 
 pub use model::{DbModelState, ModelPhase};
 

@@ -2658,7 +2658,10 @@ impl Render for QueryTab {
                 } => {
                     let chart = chart.as_ref().filter(|_| *show_chart);
                     let geo = geo.as_ref().filter(|_| *show_geo);
-                    let mut body = div().flex_1().relative().child(DataTable::new(table));
+                    let mut body = div()
+                        .flex_1()
+                        .relative()
+                        .child(DataTable::new(table).stripe(true));
                     if let Some(chart) = chart {
                         body = div().flex_1().min_h_0().child(chart.clone());
                     } else if let Some(geo) = geo {
@@ -2680,7 +2683,7 @@ impl Render for QueryTab {
                                         .min_w_0()
                                         .h_full()
                                         .relative()
-                                        .child(DataTable::new(table)),
+                                        .child(DataTable::new(table).stripe(true)),
                                 ),
                         );
                     } else if let Some(alt) = self.active_alt() {

@@ -6,7 +6,7 @@
 
 A fast, native database client for **PostgreSQL**, **CockroachDB** and **SQLite**, built with Rust, [GPUI](https://www.gpui.rs) and GPUI Kit.
 
-> **Beta (v0.6.0).** Expect rough edges; please [report them](https://github.com/ProjectRojava/SaveSlot/issues/new?template=bug_report.yml). Builds are unsigned (see [Install](docs/user/install.md)).
+> **Beta (v0.7.0).** Expect rough edges; please [report them](https://github.com/ProjectRojava/SaveSlot/issues/new?template=bug_report.yml). Builds are unsigned (see [Install](docs/user/install.md)).
 
 ## What it does
 
@@ -17,6 +17,7 @@ A fast, native database client for **PostgreSQL**, **CockroachDB** and **SQLite*
 - **Connect your way:** passwords from `~/.pgpass`, an environment variable or a command (for example a password manager's CLI); SOCKS5 and HTTP proxies; per-connection timeouts, startup script and keep-alive.
 - **Control transactions:** Auto-commit, Manual or Smart mode per console (Smart by default for PROD), isolation levels, savepoints, and consoles that come back after a crash.
 - **Understand** tables: columns, keys, indexes, constraints, partitions and generated DDL.
+- **Change your schema** with the SQL in view before anything runs: create and modify tables and other objects, edit functions and triggers, drop with a list of what depends on it, compare schemas and build migration scripts, generate SQL, and draw ER diagrams ([schema tools](docs/user/schema-tools.md)).
 - **Export** tables, query results or loaded rows to CSV, JSON or NDJSON without loading them into memory (a 10M-row export stayed within +4 MB in our measurement).
 
 ## Supported

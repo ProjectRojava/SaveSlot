@@ -122,6 +122,8 @@ mod structure_ui_tests;
 mod table_dialog;
 #[cfg(test)]
 mod table_dialog_ui_tests;
+#[cfg(test)]
+mod table_edit_ui_tests;
 mod tabs;
 mod task_list;
 mod task_manager;

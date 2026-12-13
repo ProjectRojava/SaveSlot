@@ -18,7 +18,16 @@ use saveslot_model::{
     ViewBody,
 };
 
-use crate::catalog::QueryId;
+use crate::catalog::{QueryId, narrowed};
+
+/// What a model read covers.
+enum Scope {
+    /// The whole schema; its oid as text.
+    Schema(String),
+    /// Some relations of the schema only, as a text array of oids (`{16385,16390}`): the table
+    /// form's narrowed read (ADR-072).
+    Relations(String),
+}
 use crate::session::SessionHandle;
 
 /// A `pg_class` row: the catalog number, the same for every engine of this family.
@@ -98,16 +107,69 @@ impl SessionHandle {
     /// 1). One statement per table and sequence (about 20 ms each), so it is not part of
     /// introspection: DDL generation and compare call it. Does nothing on other engines.
     pub async fn read_create_details(&self, schema: &mut SchemaModel) -> Result<(), CoreError> {
+        self.create_details(schema, None).await
+    }
+
+    /// What the table form reads of `schema` (ADR-072), at `Sources`: `table` and the relations
+    /// a change to it can touch (the views over it, its sequences and partitions, the tables
+    /// whose foreign keys point at it), with what hangs off them, and CockroachDB's `SHOW CREATE`
+    /// details for the table and its sequences. Nothing for a new table. Each catalog query is
+    /// matched by oid: over a remote connection to CockroachDB, a schema-wide read builds the
+    /// catalog of the whole database on every query, which takes minutes. SQLite, a local file,
+    /// reads the whole schema.
+    pub async fn read_table_form_schema(
+        &self,
+        schema: &str,
+        table: Option<&str>,
+        now: u64,
+    ) -> Result<SchemaModel, CoreError> {
+        if self.is_sqlite() {
+            return self.introspect_schema(schema, Level::Sources, now).await;
+        }
+        let Some(table) = table else {
+            let mut empty = SchemaModel::new(schema, Level::Sources);
+            empty.introspected_at = now;
+            return Ok(empty);
+        };
+        let dialect = dialect_for(self.info().engine);
+        let qualified = format!(
+            "{}.{}",
+            dialect.quote_ident(schema)?,
+            dialect.quote_ident(table)?
+        );
+        let oids: Vec<String> = self
+            .run_query_id(QueryId::ModelScope, &[&qualified])
+            .await?
+            .rows
+            .iter()
+            .filter_map(|r| string(r, 0))
+            .collect();
+        let scope = Scope::Relations(format!("{{{}}}", oids.join(",")));
+        let mut read = self
+            .read_model(schema, Level::Sources, now, None, scope)
+            .await?;
+        self.create_details(&mut read, Some(table)).await?;
+        Ok(read)
+    }
+
+    async fn create_details(
+        &self,
+        schema: &mut SchemaModel,
+        only: Option<&str>,
+    ) -> Result<(), CoreError> {
         if self.info().engine != EngineKind::Cockroach {
             return Ok(());
         }
         let dialect = dialect_for(EngineKind::Cockroach);
         for o in &mut schema.objects {
-            let noun = match o.body {
-                Body::Table(_) => "TABLE",
-                Body::Sequence(_) => "SEQUENCE",
+            let (noun, table) = match &o.body {
+                Body::Table(_) => ("TABLE", Some(&o.meta.name)),
+                Body::Sequence(q) => ("SEQUENCE", q.owned_by.as_ref().map(|(_, t, _)| t)),
                 _ => continue,
             };
+            if only.is_some_and(|wanted| table.is_none_or(|t| t != wanted)) {
+                continue;
+            }
             let sql = format!(
                 "SHOW CREATE {noun} {}.{}",
                 dialect.quote_ident(&schema.name)?,
@@ -142,12 +204,27 @@ impl SessionHandle {
                 .await;
         }
         let ns = self.namespace_oid(schema).await?;
+        self.read_model(schema, level, now, known_fingerprint, Scope::Schema(ns))
+            .await
+    }
+
+    /// The model of `schema` at `level`, or of some of its relations only (see [`Scope`]).
+    async fn read_model(
+        &self,
+        schema: &str,
+        level: Level,
+        now: u64,
+        known_fingerprint: Option<String>,
+        scope: Scope,
+    ) -> Result<SchemaModel, CoreError> {
+        let narrowed = matches!(scope, Scope::Relations(_));
         // The fingerprint is taken first: a change racing with the reads below makes the next check
         // differ, so the model is refreshed rather than wrongly trusted.
-        let fingerprint = match known_fingerprint {
-            Some(f) => Some(f),
-            None => self
-                .run_query_id(QueryId::ModelFingerprint, &[&ns])
+        let fingerprint = match (known_fingerprint, &scope) {
+            (Some(f), _) => Some(f),
+            (None, Scope::Relations(_)) => None,
+            (None, Scope::Schema(ns)) => self
+                .run_query_id(QueryId::ModelFingerprint, &[ns])
                 .await?
                 .rows
                 .first()
@@ -156,80 +233,83 @@ impl SessionHandle {
         let mut out = SchemaModel::new(schema, level);
         out.introspected_at = now;
         out.fingerprint = fingerprint;
-        out.owner = self
-            .list_schemas()
-            .await?
-            .into_iter()
-            .find(|s| s.name == schema)
-            .and_then(|s| s.owner);
+        // The schema's owner is the same on both sides of every comparison the form makes.
+        if !narrowed {
+            out.owner = self
+                .list_schemas()
+                .await?
+                .into_iter()
+                .find(|s| s.name == schema)
+                .and_then(|s| s.owner);
+        }
 
         let mut b = Builder::new(schema, level, now);
         b.cockroach = self.info().engine == EngineKind::Cockroach;
-        for r in &self.run_query_id(QueryId::ModelObjects, &[&ns]).await?.rows {
+        for r in &self.model_query(QueryId::ModelObjects, &scope).await?.rows {
             b.object(r);
         }
         if level >= Level::Structure {
-            for r in &self.run_query_id(QueryId::ModelColumns, &[&ns]).await?.rows {
+            for r in &self.model_query(QueryId::ModelColumns, &scope).await?.rows {
                 b.column(r);
             }
-            for r in &self
-                .run_query_id(QueryId::ModelComments, &[&ns])
-                .await?
-                .rows
-            {
+            for r in &self.model_query(QueryId::ModelComments, &scope).await?.rows {
                 b.comment(r);
             }
             for r in &self
-                .run_query_id(QueryId::ModelConstraints, &[&ns])
+                .model_query(QueryId::ModelConstraints, &scope)
                 .await?
                 .rows
             {
                 b.constraint(r);
             }
-            for r in &self.run_query_id(QueryId::ModelIndexes, &[&ns]).await?.rows {
+            for r in &self.model_query(QueryId::ModelIndexes, &scope).await?.rows {
                 b.index(r);
             }
             for r in &self
-                .run_query_id(QueryId::ModelPartitions, &[&ns])
+                .model_query(QueryId::ModelPartitions, &scope)
                 .await?
                 .rows
             {
                 b.partition(r);
             }
             for r in &self
-                .run_query_id(QueryId::ModelTableFlags, &[&ns])
+                .model_query(QueryId::ModelTableFlags, &scope)
                 .await?
                 .rows
             {
                 b.table_flags(r);
             }
-            for r in &self.run_query_id(QueryId::ModelTypes, &[&ns]).await?.rows {
-                b.type_part(r);
+            if !narrowed {
+                for r in &self.model_query(QueryId::ModelTypes, &scope).await?.rows {
+                    b.type_part(r);
+                }
             }
             // CockroachDB's partitions do not show in its catalog, so nothing is inherited.
             if self.info().engine != EngineKind::Cockroach {
                 for r in &self
-                    .run_query_id(QueryId::ModelInherited, &[&ns])
+                    .model_query(QueryId::ModelInherited, &scope)
                     .await?
                     .rows
                 {
                     b.inherited(r);
                 }
             }
-            let sources = if level >= Level::Sources {
-                "true"
-            } else {
-                "false"
-            };
-            for r in &self
-                .run_query_id(QueryId::ModelRoutines, &[&ns, sources])
-                .await?
-                .rows
-            {
-                b.routine(r);
+            if let Scope::Schema(ns) = &scope {
+                let sources = if level >= Level::Sources {
+                    "true"
+                } else {
+                    "false"
+                };
+                for r in &self
+                    .run_query_id(QueryId::ModelRoutines, &[ns, sources])
+                    .await?
+                    .rows
+                {
+                    b.routine(r);
+                }
             }
             for r in &self
-                .run_query_id(QueryId::ModelSequences, &[&ns])
+                .model_query(QueryId::ModelSequences, &scope)
                 .await?
                 .rows
             {
@@ -237,16 +317,16 @@ impl SessionHandle {
             }
             out.dependencies = b.dependencies(
                 &self
-                    .run_query_id(QueryId::ModelDependencies, &[&ns])
+                    .model_query(QueryId::ModelDependencies, &scope)
                     .await?
                     .rows,
             );
         }
         if level >= Level::Sources {
-            for r in &self.run_query_id(QueryId::ModelSources, &[&ns]).await?.rows {
+            for r in &self.model_query(QueryId::ModelSources, &scope).await?.rows {
                 b.source(r);
             }
-            for r in &self.run_query_id(QueryId::ModelGrants, &[&ns]).await?.rows {
+            for r in &self.model_query(QueryId::ModelGrants, &scope).await?.rows {
                 out.grants.extend(b.grant(r));
             }
         }
@@ -411,6 +491,21 @@ impl SessionHandle {
                 text(r, 1) == Some(oid.as_str()) && text(r, 0).map(source_class) == Some(class)
             })
             .and_then(|r| string(r, 2)))
+    }
+
+    /// One model query over `scope`.
+    async fn model_query(
+        &self,
+        id: QueryId,
+        scope: &Scope,
+    ) -> Result<std::sync::Arc<saveslot_core::ResultSet>, CoreError> {
+        match scope {
+            Scope::Schema(ns) => self.run_query_id(id, &[ns]).await,
+            Scope::Relations(oids) => {
+                self.query_params(&narrowed(self.catalog().sql(id)), vec![oids.clone()])
+                    .await
+            }
+        }
     }
 
     async fn namespace_oid(&self, schema: &str) -> Result<String, CoreError> {

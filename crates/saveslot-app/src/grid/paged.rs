@@ -13,11 +13,13 @@ use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Icon, Sizable as _, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
     Window, px,
 };
+use gpui_kit::{Focusable as _, MouseDownEvent};
 use saveslot_core::find::Needle;
 use saveslot_core::{
     CellRange, ColumnFormat, ColumnLayout, CopyValue, CoreError, DEFAULT_PAGE_SIZE, Dir,
@@ -30,7 +32,10 @@ use saveslot_pg::{DriverRuntime, SessionHandle};
 mod computed;
 mod editing;
 
-use super::cell::{GridCell, build_cells, render_cell, render_placeholder};
+use super::cell::{
+    GridCell, RowNumber, build_cells, render_cell, render_placeholder, render_row_number,
+    render_row_number_head, row_number_width,
+};
 use crate::actions::*;
 use crate::i18n::t;
 pub use editing::EditBuffer;
@@ -1245,6 +1250,58 @@ impl TableDelegate for PagedTableDelegate {
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
+    }
+
+    fn render_header(
+        &mut self,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let width = row_number_width(self.total_rows() + self.n_new());
+        gpui_kit::div()
+            .id("header")
+            .child(render_row_number_head(width, cx))
+    }
+
+    fn render_tr(
+        &mut self,
+        row_ix: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let n = self.n_new();
+        let rows = self.total_rows() + n;
+        let number = if row_ix >= rows {
+            RowNumber::Blank
+        } else if row_ix < n {
+            RowNumber::New
+        } else {
+            // Paged rows start after the pinned new rows.
+            RowNumber::Nth(row_ix - n + 1)
+        };
+        let selected = self
+            .range()
+            .is_some_and(|r| r.row_range().contains(&row_ix));
+        let cell = render_row_number(number, selected, row_number_width(rows), cx).when(
+            row_ix < rows,
+            |cell| {
+                // A click selects the whole row; with Shift, every row from the anchor to it.
+                cell.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |t, ev: &MouseDownEvent, window, cx| {
+                        let last = t.delegate().columns_count(cx).saturating_sub(1);
+                        let d = t.delegate_mut();
+                        if !ev.modifiers.shift {
+                            d.select_cell(row_ix, 0, false);
+                        }
+                        d.select_cell(row_ix, last, true);
+                        window.focus(&t.focus_handle(cx), cx);
+                        cx.notify();
+                    }),
+                )
+            },
+        );
+        gpui_kit::div().id(("row", row_ix)).child(cell)
     }
 
     fn render_td(

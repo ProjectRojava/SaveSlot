@@ -350,6 +350,7 @@ impl Workspace {
                 ),
                 SidebarEvent::Drop(o) => this.drop_object(o.clone(), window, cx),
                 SidebarEvent::Table(target) => this.table_dialog(target.clone(), window, cx),
+                SidebarEvent::ModifyTable(r) => this.modify_table(r.clone(), window, cx),
                 SidebarEvent::OpenJobs { database } => this.open_jobs(database.clone(), cx),
             },
         ));
@@ -794,14 +795,7 @@ impl Workspace {
             window,
             |this, _, ev: &TableTabEvent, window, cx| match ev {
                 TableTabEvent::Open(r) => this.open_relation(r.clone(), SubView::Data, window, cx),
-                TableTabEvent::Modify(r) => {
-                    let target = crate::table_dialog::TableTarget {
-                        database: r.database.clone(),
-                        schema: r.schema.clone(),
-                        table: Some(r.name.clone()),
-                    };
-                    this.table_dialog(target, window, cx);
-                }
+                TableTabEvent::Modify(r) => this.modify_table(r.clone(), window, cx),
                 TableTabEvent::OpenQuery { database, sql } => {
                     this.new_query_tab(database.clone(), Some(sql.clone()), window, cx)
                 }
@@ -1452,6 +1446,27 @@ impl Workspace {
             return;
         }
         if let Some(t) = self.tabs.get(ix)
+            && let Some(v) = t.table_view()
+            && v.read(cx).structure.read(cx).editing_dirty(cx)
+        {
+            let (me, id, title) = (cx.entity(), t.id, t.title.clone());
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let me = me.clone();
+                alert
+                    .title(format!("Close {title}?"))
+                    .description(
+                        "Your changes to the table have not been run. Closing discards them.",
+                    )
+                    .ok_text("Close")
+                    .show_cancel(true)
+                    .on_ok(move |_, _, cx| {
+                        me.update(cx, |w, cx| w.close_tab_by_id(id, cx));
+                        true
+                    })
+            });
+            return;
+        }
+        if let Some(t) = self.tabs.get(ix)
             && let TabView::Routine(v) = &t.view
             && v.read(cx).dirty()
         {
@@ -1668,16 +1683,26 @@ impl Workspace {
         crate::drop_dialog::open_drop_dialog(self.conns.clone(), target, window, cx);
     }
 
-    /// Open the table dialog. Changing a table waits until pending edits are applied: they
-    /// could stop fitting it.
+    /// "New table…": the table form in a dialog.
     pub fn table_dialog(
         &mut self,
         target: crate::table_dialog::TableTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pending = self.first_pending(cx).is_some() || self.pending_result_changes(cx) > 0;
-        if target.table.is_some() && pending {
+        crate::table_dialog::open_table_dialog(self.conns.clone(), target, window, cx);
+    }
+
+    /// Pending data edits, in table tabs or in query results.
+    fn has_pending_data(&self, cx: &gpui_kit::App) -> bool {
+        self.first_pending(cx).is_some() || self.pending_result_changes(cx) > 0
+    }
+
+    /// "Modify table…": the table's tab, its Structure view turned into the table form
+    /// (ADR-071). Changing a table waits until pending data edits are applied: they could stop
+    /// fitting it. A form already open keeps its edits.
+    pub fn modify_table(&mut self, r: RelationRef, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_pending_data(cx) {
             return crate::notify::notify(
                 window,
                 cx,
@@ -1688,7 +1713,52 @@ impl Workspace {
                 ),
             );
         }
-        crate::table_dialog::open_table_dialog(self.conns.clone(), target, window, cx);
+        self.open_relation(r.clone(), SubView::Structure, window, cx);
+        let Some(structure) = self
+            .tabs
+            .iter()
+            .find(|t| t.object() == Some(&r))
+            .and_then(|t| t.table_view())
+            .map(|v| v.read(cx).structure.clone())
+        else {
+            return;
+        };
+        let me = cx.entity().downgrade();
+        let blocker: crate::table_dialog::Blocker = std::rc::Rc::new(move |cx| {
+            me.upgrade()
+                .is_some_and(|w| w.read(cx).has_pending_data(cx))
+        });
+        let (editor, new) = structure.update(cx, |s, cx| s.start_edit(blocker, window, cx));
+        if !new {
+            return;
+        }
+        // A rename closes the old name's tab (it emits `Dropped` right after this event), so
+        // the table is opened again under its new name.
+        self._subs.push(cx.subscribe_in(
+            &editor,
+            window,
+            move |this, _, ev: &crate::table_dialog::TableEditorEvent, window, cx| {
+                if let crate::table_dialog::TableEditorEvent::Done {
+                    renamed: Some(name),
+                } = ev
+                {
+                    let renamed = RelationRef {
+                        name: name.clone(),
+                        ..r.clone()
+                    };
+                    this.open_relation(renamed, SubView::Structure, window, cx);
+                }
+            },
+        ));
+    }
+
+    /// Table forms in Structure tabs holding edits that have not run.
+    pub fn table_edits(&self, cx: &gpui_kit::App) -> usize {
+        self.tabs
+            .iter()
+            .filter_map(|t| t.table_view())
+            .filter(|v| v.read(cx).structure.read(cx).editing_dirty(cx))
+            .count()
     }
 
     /// Open an object dialog. Changing something waits until pending edits are applied: they
@@ -1791,6 +1861,8 @@ impl Workspace {
         let title = format!("Disconnect from {}?", conns.profile.name);
         let description = if self.uncompiled(cx) > 0 {
             "Changes in a routine editor are not compiled. Disconnecting discards them."
+        } else if self.table_edits(cx) > 0 {
+            "Changes to a table have not been run. Disconnecting discards them."
         } else if conns.busy() || tx_open {
             "A query is running or a transaction is open. Disconnecting will stop and roll it back."
         } else {
@@ -2031,6 +2103,8 @@ impl Workspace {
         h_flex()
             .flex_shrink_0()
             .w_full()
+            // Kept at its height with no tab open, so the content below does not move.
+            .min_h(ui::TAB_HEIGHT)
             .bg(chrome)
             .border_b_1()
             .border_color(border)
@@ -2041,20 +2115,6 @@ impl Workspace {
                     .min_w_0()
                     .overflow_x_scroll()
                     .children(tabs),
-            )
-            .child(
-                div().px(ui::space::XS).child(
-                    ui::action_button(
-                        "strip-new-query",
-                        IconName::Plus,
-                        t!("workspace-new-query"),
-                        &NewQueryTab,
-                    )
-                    .xsmall()
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.new_default_query_tab(window, cx)),
-                    ),
-                ),
             )
     }
 

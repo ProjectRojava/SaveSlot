@@ -2,6 +2,8 @@
 
 The **Data** view pages rows from the server as you scroll, so large tables open quickly. Only the visible window is held in memory.
 
+Rows are numbered down the left edge and shaded in alternate bands. A row you added and have not applied yet shows **new** in place of its number. Click a row number to select the whole row; Shift+click another to select every row in between. Query results are numbered the same way.
+
 - **Sort:** click a column header. Sorting happens on the server (`ORDER BY`).
 - **Filter:** type a `WHERE` expression in the filter bar and press Enter; Esc reverts to the last applied filter. Invalid filters show the server's error and keep the previous rows.
   - As you type, a list offers the table's columns, functions and keywords; press Down to pick one and Enter to insert it.

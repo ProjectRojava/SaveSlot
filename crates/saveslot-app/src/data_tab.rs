@@ -1796,7 +1796,10 @@ impl Render for DataTab {
         }
 
         let empty = table.read(cx).delegate().known_empty();
-        let mut body = div().flex_1().relative().child(DataTable::new(&table));
+        let mut body = div()
+            .flex_1()
+            .relative()
+            .child(DataTable::new(&table).stripe(true));
         if empty {
             let filter = self.applied_filter.trim().to_owned();
             let state = if filter.is_empty() {

@@ -106,13 +106,26 @@ impl AppView {
             });
             return false;
         }
-        if ws.read(cx).uncompiled(cx) > 0 {
-            window.open_alert_dialog(cx, |alert, _, _| {
+        let (uncompiled, table_edits) = {
+            let w = ws.read(cx);
+            (w.uncompiled(cx), w.table_edits(cx))
+        };
+        if uncompiled > 0 || table_edits > 0 {
+            let (title, description) = if uncompiled > 0 {
+                (
+                    "Quit without compiling?",
+                    "Changes in a routine editor are not compiled. Quitting discards them.",
+                )
+            } else {
+                (
+                    "Quit without running your table changes?",
+                    "Changes to a table have not been run. Quitting discards them.",
+                )
+            };
+            window.open_alert_dialog(cx, move |alert, _, _| {
                 alert
-                    .title("Quit without compiling?")
-                    .description(
-                        "Changes in a routine editor are not compiled. Quitting discards them.",
-                    )
+                    .title(title)
+                    .description(description)
                     .ok_text("Quit")
                     .show_cancel(true)
                     .on_ok(|_, _, cx| {
