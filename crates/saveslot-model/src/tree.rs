@@ -793,7 +793,18 @@ fn sections_of(
             } else {
                 vec![]
             };
-            child(NodeKind::Index, &i.name, Some(i.columns.join(", ")), badges)
+            child(
+                NodeKind::Index,
+                &i.name,
+                Some(
+                    i.keys
+                        .iter()
+                        .map(|k| k.expr.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ),
+                badges,
+            )
         })
         .collect();
     if !idx.is_empty() {

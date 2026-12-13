@@ -14,7 +14,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::ActiveTheme as _;
@@ -36,10 +36,12 @@ use saveslot_model::{
 use crate::actions::*;
 use crate::i18n::t;
 use crate::keymap::CTX_SIDEBAR;
+use crate::object_dialog::ObjectTarget;
 use crate::profile_connections::{ModelPhase, ProfileConnections};
 use crate::state::AppState;
 use crate::tabs::SubView;
 use crate::ui;
+use saveslot_schema::DraftKind;
 
 /// An object of the model, named the way tabs and the source view need it.
 #[derive(Debug, Clone, PartialEq)]
@@ -52,6 +54,40 @@ pub struct ObjectRef {
 }
 
 pub enum SidebarEvent {
+    CompareSchema {
+        database: String,
+        schema: String,
+    },
+    /// An ER diagram of a schema, or of `table` and the tables related to it.
+    ShowDiagram {
+        database: String,
+        schema: String,
+        table: Option<String>,
+    },
+    /// The virtual keys and columns of a table or view.
+    VirtualKeys(ObjectRef),
+    /// Keep the schema's model as it is now.
+    SaveSnapshot {
+        database: String,
+        schema: String,
+    },
+    /// Open the SQL generator for a schema, with one object or all of them chosen.
+    GenerateSql {
+        database: String,
+        schema: String,
+        only: Option<(ObjectKind, String)>,
+    },
+    /// Make or change something with an object dialog.
+    Dialog(ObjectTarget),
+    /// Open a function, procedure, trigger or rule in its editor.
+    EditRoutine(ObjectRef),
+    /// Start a new one in `schema`; `table` for a trigger or rule.
+    NewRoutine {
+        database: String,
+        schema: String,
+        kind: ObjectKind,
+        table: Option<String>,
+    },
     Open {
         target: RelationRef,
         sub: SubView,
@@ -100,6 +136,10 @@ pub enum SidebarEvent {
     ShowSource(ObjectRef),
     /// Put the object's DDL on the clipboard.
     CopyDdl(ObjectRef),
+    /// "New table…".
+    Table(crate::table_dialog::TableTarget),
+    /// "Modify table…": the table's Structure tab, as a form.
+    ModifyTable(RelationRef),
     /// Open the "Depends on" / "Used by" view of the object.
     ShowDependencies(ObjectRef),
     /// Edit the object's comment (`current` is the text it has now).
@@ -109,6 +149,8 @@ pub enum SidebarEvent {
         column: Option<String>,
         current: String,
     },
+    /// Drop the object, after showing what depends on it.
+    Drop(ObjectRef),
     /// Open the server's job list of a database.
     OpenJobs {
         database: String,
@@ -629,6 +671,87 @@ impl SchemaSidebar {
         self.selected_row().and_then(|r| self.object_ref(&r))
     }
 
+    /// From a database row (a schema or extension) or a schema row.
+    fn new_object(&mut self, kind: DraftKind, cx: &mut Context<Self>) {
+        let Some(row) = self.selected_row() else {
+            return;
+        };
+        let schema = match &row.kind {
+            NodeKind::Schema { .. } => Some(row.label.clone()),
+            // An extension goes into `public` unless chosen from a schema.
+            NodeKind::Database => Some("public".to_owned()),
+            _ => None,
+        };
+        if let (Some(database), Some(schema)) = (row.database, schema) {
+            cx.emit(SidebarEvent::Dialog(ObjectTarget::New {
+                database,
+                schema,
+                kind,
+            }));
+        }
+    }
+
+    fn selected_schema(&self) -> Option<(String, String)> {
+        let row = self.selected_row()?;
+        match &row.kind {
+            NodeKind::Schema { .. } => Some((row.database.clone()?, row.label.clone())),
+            _ => None,
+        }
+    }
+
+    fn modify_object(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self.selected_row() else {
+            return;
+        };
+        let target = match &row.kind {
+            NodeKind::Schema { .. } => row.database.map(|database| ObjectTarget::Modify {
+                database,
+                schema: row.label.clone(),
+                name: row.label,
+                kind: None,
+                table: None,
+            }),
+            NodeKind::Index => self.column_parent(&row, cx).map(|t| ObjectTarget::Modify {
+                database: t.database,
+                schema: t.schema,
+                name: row.label,
+                kind: None,
+                table: Some(t.name),
+            }),
+            _ => self.object_ref(&row).map(|o| ObjectTarget::Modify {
+                database: o.database,
+                schema: o.schema,
+                name: o.name,
+                kind: Some(o.kind),
+                table: None,
+            }),
+        };
+        if let Some(target) = target {
+            cx.emit(SidebarEvent::Dialog(target));
+        }
+    }
+
+    /// From a schema row (a routine) or a table row (a trigger or rule on it).
+    fn new_routine(&mut self, kind: ObjectKind, cx: &mut Context<Self>) {
+        let Some(row) = self.selected_row() else {
+            return;
+        };
+        let target = match &row.kind {
+            NodeKind::Schema { .. } => row.database.map(|d| (d, row.label, None)),
+            _ => self
+                .relation_of(&row)
+                .map(|r| (r.database, r.schema, Some(r.name))),
+        };
+        if let Some((database, schema, table)) = target {
+            cx.emit(SidebarEvent::NewRoutine {
+                database,
+                schema,
+                kind,
+                table,
+            });
+        }
+    }
+
     fn edit_comment(&mut self, cx: &mut Context<Self>) {
         let Some(row) = self.selected_row() else {
             return;
@@ -1027,8 +1150,37 @@ enum MenuKind {
     Schema,
     Relation,
     Object,
+    /// A function, procedure, trigger or rule: editable.
+    Code,
+    Index,
     Column,
     Other,
+}
+
+/// Whether an object dialog can change an object of this kind here.
+fn can_modify(kind: ObjectKind, caps: Capabilities) -> bool {
+    match kind {
+        ObjectKind::View => true,
+        ObjectKind::MaterializedView => caps.contains(Capabilities::MATERIALIZED_VIEWS),
+        ObjectKind::Sequence | ObjectKind::Type => caps.contains(Capabilities::USER_TYPES),
+        ObjectKind::Domain | ObjectKind::Extension => {
+            caps.contains(Capabilities::DOMAINS_AND_EXTENSIONS)
+        }
+        _ => false,
+    }
+}
+
+fn database_menu(mut menu: PopupMenu, caps: Capabilities) -> PopupMenu {
+    if caps.contains(Capabilities::USER_TYPES) {
+        menu = menu.menu("New schema…", Box::new(NewSchema));
+    }
+    if caps.contains(Capabilities::DOMAINS_AND_EXTENSIONS) {
+        menu = menu.menu("New extension…", Box::new(NewExtension));
+    }
+    if caps.contains(Capabilities::ROLES) {
+        menu = menu.menu("Roles…", Box::new(ManageRoles));
+    }
+    menu
 }
 
 fn render_row(
@@ -1232,10 +1384,30 @@ fn render_row(
         NodeKind::Schema { .. } => MenuKind::Schema,
         NodeKind::Object(k) | NodeKind::Shared(k) if k.is_relation() => MenuKind::Relation,
         NodeKind::Partition => MenuKind::Relation,
+        NodeKind::Trigger if caps.contains(Capabilities::TRIGGERS) => MenuKind::Code,
+        NodeKind::Object(k) | NodeKind::Shared(k)
+            if matches!(k, ObjectKind::Function | ObjectKind::Procedure)
+                && caps.contains(Capabilities::ROUTINES)
+                || *k == ObjectKind::Trigger && caps.contains(Capabilities::TRIGGERS)
+                || *k == ObjectKind::Rule && caps.contains(Capabilities::RULES) =>
+        {
+            MenuKind::Code
+        }
         NodeKind::Object(_) | NodeKind::Shared(_) | NodeKind::Trigger => MenuKind::Object,
         NodeKind::Column => MenuKind::Column,
+        NodeKind::Index => MenuKind::Index,
         _ => MenuKind::Other,
     };
+    let modifiable = match &row.kind {
+        NodeKind::Object(k) | NodeKind::Shared(k) => can_modify(*k, caps),
+        _ => false,
+    };
+    // Views and foreign tables are relations too, but the table dialog is for tables.
+    let is_table = view
+        .read(cx)
+        .relation_of(row)
+        .is_some_and(|rel| is_copyable(&rel));
+    let materialized = row.kind == NodeKind::Object(ObjectKind::MaterializedView);
     if matches!(menu_kind, MenuKind::Relation)
         && let Some(rel) = view.read(cx).relation_of(row)
         && is_copyable(&rel)
@@ -1272,13 +1444,13 @@ fn render_row(
         });
     })
     .context_menu(move |menu, _, _| match menu_kind {
-        MenuKind::Database if dumpable => menu
+        MenuKind::Database if dumpable => database_menu(menu, caps)
             .menu("Search data…", Box::new(SearchData))
             .menu("Run SQL script…", Box::new(RunSqlScript))
             .menu("Back up (dump)…", Box::new(DumpDatabase))
             .menu("Restore…", Box::new(RestoreDatabase))
             .menu("Refresh", Box::new(Refresh)),
-        MenuKind::Database => menu
+        MenuKind::Database => database_menu(menu, caps)
             .menu("Search data…", Box::new(SearchData))
             .menu("Run SQL script…", Box::new(RunSqlScript))
             .menu("Refresh", Box::new(Refresh)),
@@ -1293,8 +1465,34 @@ fn render_row(
                     Box::new(ResetSchemaLevel),
                 )
                 .menu("Export tables…", Box::new(ExportSchemaTables))
+                .menu("New table…", Box::new(NewTable))
                 .menu("Import into new table…", Box::new(ImportIntoNewTable))
                 .menu("Copy tables to…", Box::new(CopySchemaTablesTo));
+            let m = if caps.contains(Capabilities::ROUTINES) {
+                m.menu("New function…", Box::new(NewFunction))
+                    .menu("New procedure…", Box::new(NewProcedure))
+            } else {
+                m
+            };
+            let mut m = m
+                .menu("Show diagram", Box::new(ShowDiagram))
+                .menu("Compare schema…", Box::new(CompareSchema))
+                .menu("Save model snapshot", Box::new(SaveSnapshot))
+                .menu("Generate SQL…", Box::new(GenerateSql))
+                .menu("New view…", Box::new(NewView));
+            if caps.contains(Capabilities::MATERIALIZED_VIEWS) {
+                m = m.menu("New materialized view…", Box::new(NewMaterializedView));
+            }
+            if caps.contains(Capabilities::USER_TYPES) {
+                m = m
+                    .menu("New sequence…", Box::new(NewSequence))
+                    .menu("New enum type…", Box::new(NewEnum))
+                    .menu("New composite type…", Box::new(NewComposite))
+                    .menu("Modify schema…", Box::new(ModifyObject));
+            }
+            if caps.contains(Capabilities::DOMAINS_AND_EXTENSIONS) {
+                m = m.menu("New domain…", Box::new(NewDomain));
+            }
             let m = if pg_tools {
                 m.menu("Dump schema…", Box::new(DumpSchema))
             } else {
@@ -1302,32 +1500,86 @@ fn render_row(
             };
             m.menu("Refresh", Box::new(Refresh))
         }
-        MenuKind::Relation => menu
-            .menu("Open data", Box::new(OpenData))
-            .menu("Open structure", Box::new(OpenStructure))
-            .menu("Info and sizes", Box::new(OpenInfo))
-            .menu("View source", Box::new(ShowSource))
-            .menu("Copy DDL", Box::new(CopyDdl))
-            .menu("Dependencies", Box::new(ShowDependencies))
-            .menu("Quick documentation", Box::new(QuickDocumentation))
-            .menu("Edit comment…", Box::new(EditComment))
+        MenuKind::Relation => {
+            let m = menu
+                .menu("Open data", Box::new(OpenData))
+                .menu("Open structure", Box::new(OpenStructure));
+            let m = if is_table {
+                let m = m
+                    .menu("Modify table…", Box::new(ModifyTable))
+                    .menu("Show diagram", Box::new(ShowDiagram));
+                let m = if caps.contains(Capabilities::TRIGGERS) {
+                    m.menu("New trigger…", Box::new(NewTrigger))
+                } else {
+                    m
+                };
+                if caps.contains(Capabilities::RULES) {
+                    m.menu("New rule…", Box::new(NewRule))
+                } else {
+                    m
+                }
+            } else {
+                m
+            };
+            let m = if is_table || caps.contains(Capabilities::MATERIALIZED_VIEWS) && materialized {
+                m.menu("New index…", Box::new(NewIndex))
+            } else {
+                m
+            };
+            let m = if modifiable {
+                m.menu("Modify…", Box::new(ModifyObject))
+            } else {
+                m
+            };
+            m.menu("Info and sizes", Box::new(OpenInfo))
+                .menu("View source", Box::new(ShowSource))
+                .menu("Generate SQL…", Box::new(GenerateSql))
+                .menu("Copy DDL", Box::new(CopyDdl))
+                .menu("Dependencies", Box::new(ShowDependencies))
+                .menu("Virtual keys and columns…", Box::new(VirtualKeys))
+                .menu("Quick documentation", Box::new(QuickDocumentation))
+                .menu("Edit comment…", Box::new(EditComment))
+                .menu("Copy name", Box::new(CopyName))
+                .menu("Copy qualified name", Box::new(CopyQualifiedName))
+                .menu("SELECT * in new query tab", Box::new(SelectStarQuery))
+                .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
+                .menu("Export…", Box::new(ExportRelation))
+                .menu("Import data…", Box::new(ImportIntoTable))
+                .menu("Generate test data…", Box::new(GenerateTestData))
+                .menu("Copy to…", Box::new(CopyRelationTo))
+                .menu("Drop…", Box::new(DropObject))
+                .menu("Refresh", Box::new(Refresh))
+        }
+        MenuKind::Index => menu
+            .menu("Modify index…", Box::new(ModifyObject))
             .menu("Copy name", Box::new(CopyName))
-            .menu("Copy qualified name", Box::new(CopyQualifiedName))
-            .menu("SELECT * in new query tab", Box::new(SelectStarQuery))
-            .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
-            .menu("Export…", Box::new(ExportRelation))
-            .menu("Import data…", Box::new(ImportIntoTable))
-            .menu("Generate test data…", Box::new(GenerateTestData))
-            .menu("Copy to…", Box::new(CopyRelationTo))
             .menu("Refresh", Box::new(Refresh)),
-        MenuKind::Object => menu
+        MenuKind::Object => if modifiable {
+            menu.menu("Modify…", Box::new(ModifyObject))
+        } else {
+            menu
+        }
+        .menu("View source", Box::new(ShowSource))
+        .menu("Generate SQL…", Box::new(GenerateSql))
+        .menu("Copy DDL", Box::new(CopyDdl))
+        .menu("Dependencies", Box::new(ShowDependencies))
+        .menu("Quick documentation", Box::new(QuickDocumentation))
+        .menu("Edit comment…", Box::new(EditComment))
+        .menu("Copy name", Box::new(CopyName))
+        .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
+        .menu("Drop…", Box::new(DropObject))
+        .menu("Refresh", Box::new(Refresh)),
+        MenuKind::Code => menu
+            .menu("Edit…", Box::new(EditSource))
             .menu("View source", Box::new(ShowSource))
+            .menu("Generate SQL…", Box::new(GenerateSql))
             .menu("Copy DDL", Box::new(CopyDdl))
             .menu("Dependencies", Box::new(ShowDependencies))
             .menu("Quick documentation", Box::new(QuickDocumentation))
             .menu("Edit comment…", Box::new(EditComment))
             .menu("Copy name", Box::new(CopyName))
             .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
+            .menu("Drop…", Box::new(DropObject))
             .menu("Refresh", Box::new(Refresh)),
         MenuKind::Column => menu.menu("Edit comment…", Box::new(EditComment)),
         MenuKind::Other => menu.menu("Refresh", Box::new(Refresh)),
@@ -1529,6 +1781,24 @@ impl Render for SchemaSidebar {
                     });
                 }
             }))
+            .on_action(cx.listener(|this, _: &NewTable, _, cx| {
+                if let Some(row) = this.selected_row()
+                    && matches!(row.kind, NodeKind::Schema { .. })
+                    && let Some(database) = row.database
+                {
+                    cx.emit(SidebarEvent::Table(crate::table_dialog::TableTarget {
+                        database,
+                        schema: row.label,
+                        table: None,
+                    }));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ModifyTable, _, cx| {
+                // The relation, kind included, so an open tab of a partitioned table is found.
+                if let Some(r) = this.selected_target() {
+                    cx.emit(SidebarEvent::ModifyTable(r));
+                }
+            }))
             .on_action(cx.listener(|this, _: &ImportIntoNewTable, _, cx| {
                 if let Some(row) = this.selected_row()
                     && matches!(row.kind, NodeKind::Schema { .. })
@@ -1551,6 +1821,105 @@ impl Render for SchemaSidebar {
                     cx.emit(SidebarEvent::ShowSource(o));
                 }
             }))
+            .on_action(cx.listener(|this, _: &NewSchema, _, cx| {
+                this.new_object(DraftKind::Schema, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewExtension, _, cx| {
+                this.new_object(DraftKind::Extension, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewView, _, cx| {
+                this.new_object(DraftKind::View, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewMaterializedView, _, cx| {
+                this.new_object(DraftKind::MaterializedView, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewSequence, _, cx| {
+                this.new_object(DraftKind::Sequence, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewEnum, _, cx| {
+                this.new_object(DraftKind::Enum, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewComposite, _, cx| {
+                this.new_object(DraftKind::Composite, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewDomain, _, cx| {
+                this.new_object(DraftKind::Domain, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewIndex, _, cx| {
+                if let Some(t) = this.selected_row().and_then(|r| this.relation_of(&r)) {
+                    cx.emit(SidebarEvent::Dialog(ObjectTarget::New {
+                        database: t.database,
+                        schema: t.schema,
+                        kind: DraftKind::Index { table: t.name },
+                    }));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ManageRoles, _, cx| {
+                if let Some(database) = this.selected_row().and_then(|r| r.database) {
+                    cx.emit(SidebarEvent::Dialog(ObjectTarget::Roles { database }));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ModifyObject, _, cx| this.modify_object(cx)))
+            .on_action(cx.listener(|this, _: &CompareSchema, _, cx| {
+                if let Some((database, schema)) = this.selected_schema() {
+                    cx.emit(SidebarEvent::CompareSchema { database, schema });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ShowDiagram, _, cx| {
+                let target = match this.selected_schema() {
+                    Some((database, schema)) => Some((database, schema, None)),
+                    None => this
+                        .selected_object()
+                        .map(|o| (o.database, o.schema, Some(o.name))),
+                };
+                if let Some((database, schema, table)) = target {
+                    cx.emit(SidebarEvent::ShowDiagram {
+                        database,
+                        schema,
+                        table,
+                    });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SaveSnapshot, _, cx| {
+                if let Some((database, schema)) = this.selected_schema() {
+                    cx.emit(SidebarEvent::SaveSnapshot { database, schema });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &GenerateSql, _, cx| {
+                let Some(row) = this.selected_row() else {
+                    return;
+                };
+                let target = match &row.kind {
+                    NodeKind::Schema { .. } => row.database.map(|d| (d, row.label, None)),
+                    _ => this
+                        .object_ref(&row)
+                        .map(|o| (o.database, o.schema, Some((o.kind, o.name)))),
+                };
+                if let Some((database, schema, only)) = target {
+                    cx.emit(SidebarEvent::GenerateSql {
+                        database,
+                        schema,
+                        only,
+                    });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &EditSource, _, cx| {
+                if let Some(o) = this.selected_object() {
+                    cx.emit(SidebarEvent::EditRoutine(o));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NewFunction, _, cx| {
+                this.new_routine(ObjectKind::Function, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewProcedure, _, cx| {
+                this.new_routine(ObjectKind::Procedure, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewTrigger, _, cx| {
+                this.new_routine(ObjectKind::Trigger, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewRule, _, cx| {
+                this.new_routine(ObjectKind::Rule, cx)
+            }))
             .on_action(cx.listener(|this, _: &CopyDdl, _, cx| {
                 if let Some(o) = this.selected_row().and_then(|r| this.object_ref(&r)) {
                     cx.emit(SidebarEvent::CopyDdl(o));
@@ -1565,7 +1934,17 @@ impl Render for SchemaSidebar {
                     cx.emit(SidebarEvent::ShowDependencies(o));
                 }
             }))
+            .on_action(cx.listener(|this, _: &VirtualKeys, _, cx| {
+                if let Some(o) = this.selected_object() {
+                    cx.emit(SidebarEvent::VirtualKeys(o));
+                }
+            }))
             .on_action(cx.listener(|this, _: &EditComment, _, cx| this.edit_comment(cx)))
+            .on_action(cx.listener(|this, _: &DropObject, _, cx| {
+                if let Some(o) = this.selected_object() {
+                    cx.emit(SidebarEvent::Drop(o));
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &OpenInfo, _, cx| this.open_selected(SubView::Info, cx)),
             )

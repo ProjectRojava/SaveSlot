@@ -95,8 +95,18 @@ fn expand(pattern: &str) -> Vec<PathBuf> {
     out
 }
 
+/// A command for a program run behind the UI. On Windows a console program started by a desktop
+/// app opens a console window of its own unless told not to.
+fn background_command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut command = tokio::process::Command::new(program);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    command
+}
+
 async fn version_of(path: &Path) -> Option<saveslot_core::pg_tools::Version> {
-    let mut cmd = tokio::process::Command::new(path);
+    let mut cmd = background_command(path);
     cmd.arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -336,7 +346,7 @@ async fn supervise(
             return;
         }
     };
-    let mut command = tokio::process::Command::new(&cmd.program);
+    let mut command = background_command(&cmd.program);
     let stdin = if cmd.script.is_some() {
         Stdio::piped()
     } else {
@@ -462,7 +472,7 @@ async fn feed(script: Script, mut stdin: ChildStdin, events: mpsc::Sender<ToolEv
             }
         },
         ScriptSource::Tool { program, args } => {
-            let mut command = tokio::process::Command::new(program);
+            let mut command = background_command(program);
             command
                 .args(args)
                 .stdin(Stdio::null())

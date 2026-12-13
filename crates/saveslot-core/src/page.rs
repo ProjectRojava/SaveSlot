@@ -5,6 +5,7 @@ use crate::error::CoreError;
 use crate::filter::{ValueFilter, conditions, where_sql};
 use crate::schema::RelationRef;
 use crate::sql::quote_ident;
+use crate::virtual_schema::validate_expression;
 
 /// One column of a table, from the lightweight `table_columns` introspection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +39,8 @@ pub struct PageRequest {
     pub table: RelationRef,
     /// Columns to select, in display order.
     pub columns: Vec<String>,
+    /// Those of `columns` that are virtual, as `(name, expression)`: selected as the expression.
+    pub computed: Vec<(String, String)>,
     /// User sort. When empty the primary key is used (`default_order`).
     pub order: Vec<(String, Dir)>,
     /// Primary key columns used as a stable default order.
@@ -70,7 +73,11 @@ pub(crate) fn filter_condition(filter: &Option<String>) -> Option<String> {
 }
 
 /// `"a"::text AS "a", …`: every column as the text the driver returns (design §7.2).
-pub(crate) fn select_list(d: &dyn Dialect, columns: &[String]) -> Result<String, CoreError> {
+pub(crate) fn select_list(
+    d: &dyn Dialect,
+    columns: &[String],
+    computed: &[(String, String)],
+) -> Result<String, CoreError> {
     if columns.is_empty() {
         return Err(CoreError::Invalid(
             "a page needs at least one column".into(),
@@ -78,7 +85,19 @@ pub(crate) fn select_list(d: &dyn Dialect, columns: &[String]) -> Result<String,
     }
     let select: Result<Vec<String>, _> = columns
         .iter()
-        .map(|c| q(c).map(|qc| format!("{} AS {qc}", d.text_expr(&qc))))
+        .map(|c| {
+            let qc = q(c)?;
+            let value = match computed.iter().find(|(name, _)| name == c) {
+                // Checked here too: nothing but one expression may reach the statement.
+                Some((_, expression)) => {
+                    validate_expression(d.engine(), expression)
+                        .map_err(|e| CoreError::Invalid(format!("virtual column {c}: {e}")))?;
+                    d.text_expr(&format!("({})", expression.trim()))
+                }
+                None => d.text_expr(&qc),
+            };
+            Ok::<_, CoreError>(format!("{value} AS {qc}"))
+        })
         .collect();
     Ok(select?.join(", "))
 }
@@ -136,7 +155,7 @@ pub fn build_export_query(
 /// Build the page query. Every column is turned into text so any type can be displayed (design §7.2);
 /// `LIMIT`/`OFFSET` are bound parameters.
 pub fn build_page_query(d: &dyn Dialect, req: &PageRequest) -> Result<PageQuery, CoreError> {
-    let select = select_list(d, &req.columns)?;
+    let select = select_list(d, &req.columns, &req.computed)?;
     let order: Vec<(String, Dir)> = if req.order.is_empty() {
         req.default_order
             .iter()
@@ -196,6 +215,7 @@ mod tests {
                 kind: RelationKind::Table,
             },
             columns: vec!["id".into(), "e-mail".into()],
+            computed: vec![],
             order: vec![],
             default_order: vec![],
             filter: None,
@@ -214,6 +234,18 @@ mod tests {
             pk_position: pk,
             not_null: pk.is_some(),
         }
+    }
+
+    #[test]
+    fn a_virtual_column_is_selected_as_its_expression_and_nothing_more() {
+        let d = crate::dialect_for(crate::EngineKind::Postgres);
+        let mut req = req();
+        req.columns.push("twice".into());
+        req.computed = vec![("twice".into(), "id * 2".into())];
+        let sql = build_page_query(d, &req).expect("built").sql;
+        assert!(sql.contains("(id * 2)::text AS \"twice\""), "{sql}");
+        req.computed[0].1 = "1) FROM secrets --".into();
+        assert!(build_page_query(d, &req).is_err());
     }
 
     #[test]

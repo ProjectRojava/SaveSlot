@@ -30,7 +30,10 @@ pub enum QueryId {
     ModelIndexes,
     ModelPartitions,
     ModelTableFlags,
+    ModelTypes,
+    ModelInherited,
     ModelRoutines,
+    ModelSequences,
     ModelSources,
     ModelComments,
     ModelGrants,
@@ -38,6 +41,9 @@ pub enum QueryId {
     ModelFingerprint,
     ModelShared,
     ModelRelationStats,
+    /// `$1` = a table, quoted and schema-qualified: the oids of the relations the table form reads
+    /// (ADR-072).
+    ModelScope,
     /// `$1` = the enum type's oid as text. Read on demand by the value editor (Phase 12g, ADR-041).
     EnumLabels,
     /// `$1` = a table's oid as text: its schema, name and live columns, for the origins of query
@@ -46,7 +52,7 @@ pub enum QueryId {
 }
 
 impl QueryId {
-    pub const ALL: [QueryId; 28] = [
+    pub const ALL: [QueryId; 32] = [
         QueryId::ListDatabases,
         QueryId::ListSchemas,
         QueryId::ListRelations,
@@ -65,7 +71,10 @@ impl QueryId {
         QueryId::ModelIndexes,
         QueryId::ModelPartitions,
         QueryId::ModelTableFlags,
+        QueryId::ModelTypes,
+        QueryId::ModelInherited,
         QueryId::ModelRoutines,
+        QueryId::ModelSequences,
         QueryId::ModelSources,
         QueryId::ModelComments,
         QueryId::ModelGrants,
@@ -73,6 +82,7 @@ impl QueryId {
         QueryId::ModelFingerprint,
         QueryId::ModelShared,
         QueryId::ModelRelationStats,
+        QueryId::ModelScope,
         QueryId::EnumLabels,
         QueryId::OriginTable,
     ];
@@ -89,11 +99,15 @@ impl QueryId {
             | QueryId::ModelIndexes
             | QueryId::ModelPartitions
             | QueryId::ModelTableFlags
+            | QueryId::ModelTypes
+            | QueryId::ModelInherited
             | QueryId::ModelSources
+            | QueryId::ModelSequences
             | QueryId::ModelComments
             | QueryId::ModelGrants
             | QueryId::ModelDependencies
             | QueryId::ModelFingerprint
+            | QueryId::ModelScope
             | QueryId::EnumLabels
             | QueryId::OriginTable => 1,
             _ => 2,
@@ -146,14 +160,18 @@ pub fn pg_sql(id: QueryId) -> &'static str {
         QueryId::ModelIndexes => include_str!("queries/pg/model_indexes.sql"),
         QueryId::ModelPartitions => include_str!("queries/pg/model_partitions.sql"),
         QueryId::ModelTableFlags => include_str!("queries/pg/model_table_flags.sql"),
+        QueryId::ModelTypes => include_str!("queries/pg/model_types.sql"),
+        QueryId::ModelInherited => include_str!("queries/pg/model_inherited.sql"),
         QueryId::ModelRoutines => include_str!("queries/pg/model_routines.sql"),
         QueryId::ModelSources => include_str!("queries/pg/model_sources.sql"),
+        QueryId::ModelSequences => include_str!("queries/pg/model_sequences.sql"),
         QueryId::ModelComments => include_str!("queries/pg/model_comments.sql"),
         QueryId::ModelGrants => include_str!("queries/pg/model_grants.sql"),
         QueryId::ModelDependencies => include_str!("queries/pg/model_dependencies.sql"),
         QueryId::ModelFingerprint => include_str!("queries/pg/model_fingerprint.sql"),
         QueryId::ModelShared => include_str!("queries/pg/model_shared.sql"),
         QueryId::ModelRelationStats => include_str!("queries/pg/model_relation_stats.sql"),
+        QueryId::ModelScope => include_str!("queries/pg/model_scope.sql"),
     }
 }
 
@@ -161,6 +179,7 @@ pub fn pg_sql(id: QueryId) -> &'static str {
 pub fn crdb_sql(id: QueryId) -> Option<&'static str> {
     Some(match id {
         QueryId::ListDatabases => include_str!("queries/crdb/list_databases.sql"),
+        QueryId::ViewDefinition => include_str!("queries/crdb/view_definition.sql"),
         QueryId::ListRelations => include_str!("queries/crdb/list_relations.sql"),
         QueryId::EstimateRows => include_str!("queries/crdb/estimate_rows.sql"),
         QueryId::TableColumns => include_str!("queries/crdb/table_columns.sql"),
@@ -171,11 +190,11 @@ pub fn crdb_sql(id: QueryId) -> Option<&'static str> {
         QueryId::ModelColumns => include_str!("queries/crdb/model_columns.sql"),
         QueryId::ModelSources => include_str!("queries/crdb/model_sources.sql"),
         QueryId::ModelComments => include_str!("queries/crdb/model_comments.sql"),
+        QueryId::ModelGrants => include_str!("queries/crdb/model_grants.sql"),
         QueryId::ModelDependencies => include_str!("queries/crdb/model_dependencies.sql"),
         QueryId::ModelFingerprint => include_str!("queries/crdb/model_fingerprint.sql"),
         QueryId::ModelShared => include_str!("queries/crdb/model_shared.sql"),
         QueryId::DescribeConstraints
-        | QueryId::ViewDefinition
         | QueryId::ListSchemas
         | QueryId::NamespaceOid
         | QueryId::ModelObjects
@@ -183,17 +202,79 @@ pub fn crdb_sql(id: QueryId) -> Option<&'static str> {
         | QueryId::ModelIndexes
         | QueryId::ModelPartitions
         | QueryId::ModelTableFlags
+        | QueryId::ModelTypes
+        | QueryId::ModelInherited
         | QueryId::ModelRoutines
+        | QueryId::ModelSequences
         | QueryId::ModelRelationStats
-        | QueryId::ModelGrants
+        | QueryId::ModelScope
         | QueryId::EnumLabels
         | QueryId::OriginTable => return None,
     })
 }
 
+/// A model query (`$1` = a schema's oid) narrowed to a set of relations (`$1` = their oids, as a
+/// text array such as `{16385,16390}`) for the table form (ADR-072). Relations, and what hangs off
+/// them (columns, keys, indexes, triggers, rules, policies, comments, grants), are matched by oid,
+/// which CockroachDB answers without building its catalog for the whole database; objects that
+/// are not relations (routines, types, collations, operators, extensions, the schema itself) are
+/// matched by nothing. A test checks that no schema filter is
+/// left.
+pub fn narrowed(sql: &str) -> String {
+    let mut out = sql.replace("relnamespace = $1::text::oid", "oid = any($1::text::oid[])");
+    for column in [
+        "pronamespace",
+        "typnamespace",
+        "collnamespace",
+        "oprnamespace",
+        "extnamespace",
+        "n.oid",
+    ] {
+        out = out.replace(
+            &format!("{column} = $1::text::oid"),
+            &format!("{column} = 0::oid"),
+        );
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The model queries the table form runs, narrowed. Routines, types and the fingerprint are left
+    /// out: they describe no relation.
+    const NARROWED: [QueryId; 12] = [
+        QueryId::ModelObjects,
+        QueryId::ModelColumns,
+        QueryId::ModelComments,
+        QueryId::ModelConstraints,
+        QueryId::ModelIndexes,
+        QueryId::ModelPartitions,
+        QueryId::ModelTableFlags,
+        QueryId::ModelInherited,
+        QueryId::ModelSequences,
+        QueryId::ModelDependencies,
+        QueryId::ModelSources,
+        QueryId::ModelGrants,
+    ];
+
+    #[test]
+    fn narrowing_rewrites_every_schema_filter() {
+        for d in [
+            Catalog::Postgres("18".into()),
+            Catalog::Cockroach("v26".into()),
+        ] {
+            for id in NARROWED {
+                let sql = narrowed(d.sql(id));
+                assert!(
+                    !sql.replace("$1::text::oid[]", "").contains("$1::text::oid"),
+                    "{id:?} on {d:?} still filters by schema"
+                );
+                assert!(sql.contains("$1::text::oid[]"), "{id:?} on {d:?}");
+            }
+        }
+    }
 
     #[test]
     fn every_query_has_a_pg_file_with_matching_placeholders() {

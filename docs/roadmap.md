@@ -7,7 +7,7 @@
 | **Builds on** | [v0.1 beta design](design.md) and its [phase plan](README.md#implementation-phases) |
 | **Benchmark** | JetBrains DataGrip: feature parity on the workflows SaveSlot supports |
 | **Databases in scope** | PostgreSQL, CockroachDB (Tier 1); SQLite, MySQL, MariaDB (Tier 2) |
-| **Last updated** | 2026-12-03 |
+| **Last updated** | 2026-12-13 |
 
 ---
 
@@ -23,8 +23,7 @@ v0.1 beta makes SaveSlot a fast, safe replacement for `psql` plus a spreadsheet:
 - query performance tooling (visual `EXPLAIN`/`EXPLAIN ANALYZE`, plan comparison),
 - administration (roles and grants, server activity, locks),
 - an IDE shell (dockable tool windows, Search Everywhere, files and scratches, local history, keymaps, themes),
-- connectivity for real infrastructure (SSH tunnels, proxies, cloud IAM auth),
-- an opt-in, provider-agnostic AI assistant.
+- connectivity for real infrastructure (SSH tunnels, proxies, cloud IAM auth).
 
 It stays what v0.1 set out to be: native Rust, GPU-rendered with GPUI, AGPL-3.0, no telemetry, and safe by default on production databases.
 
@@ -39,7 +38,7 @@ Four principles decide trade-offs:
 1. **Depth before breadth.** Tier 1 engines (PostgreSQL, CockroachDB) get every feature. Tier 2 engines (SQLite, MySQL, MariaDB) get the core feature set and grow toward Tier 1 after v0.10. A new engine never ships half-working in the editor or grid.
 2. **Native speed is a feature.** Every feature has a latency budget (§9). A feature that blocks the UI thread does not ship.
 3. **Safe by default.** Production-tagged data sources get guard rails that DataGrip leaves to the user: confirmation for unbounded `UPDATE`/`DELETE`, `DROP`, and `TRUNCATE`; read-only enforced at the session level; every generated change is previewed as SQL before it runs.
-4. **Your data stays yours.** No telemetry. Every network call that is not to the user's own database (update check, AI provider) is opt-in and visible in settings. Config is human-readable TOML.
+4. **Your data stays yours.** No telemetry. Every network call that is not to the user's own database (update check, map tiles) is opt-in and visible in settings. Config is human-readable TOML.
 
 Where SaveSlot deliberately *exceeds* DataGrip (production guard rails, server activity and locks, CockroachDB-specific tooling), it is marked **SaveSlot extra** in the feature tables.
 
@@ -61,6 +60,7 @@ Where SaveSlot deliberately *exceeds* DataGrip (production guard rails, server a
 - **Routine debugging on Tier 2 engines.** The PL/pgSQL debugger is a v0.10 stretch goal for PostgreSQL only (DBG-1).
 - **Team or cloud features.** No shared server, accounts, or settings-sync service. Settings export/import to a file is supported.
 - **Localization.** UI strings are externalized (Fluent) from v0.2 so translation is possible later, but v0.10 ships English only.
+- **An AI assistant.** Parked and not scheduled (§7.14, §14); the plan is kept in [Parked: AI assistant](phases/later/ai-assistant.md).
 
 ## 4. Engine support tiers
 
@@ -100,7 +100,7 @@ Where SaveSlot deliberately *exceeds* DataGrip (production guard rails, server a
 | Administration | Roles in explorer, modify grants | Parity, plus server activity and locks (SaveSlot extra) | v0.8 |
 | Routine debugging | PL/pgSQL debugger | Stretch for v0.10 | v0.9 |
 | Workspace | Projects, attached folders, scratches, local history, VCS integration | Projects, files, scratches, local history, Git status (no full VCS client) | v0.9 |
-| AI | AI assistant | Opt-in, bring your own provider, schema-scoped consent | v0.9 |
+| AI | AI assistant | Parked: opt-in, bring your own provider, schema-scoped consent, when scheduled | Not scheduled |
 | Customization | Keymaps, themes, code style, plugins | Keymaps, themes, code style, templates, external tools; no plugin API | v0.9 |
 
 ## 6. Architecture evolution
@@ -122,7 +122,6 @@ crates/
 ├── saveslot-mysql/       # NEW (v0.9): MySQL + MariaDB driver and dialects
 ├── saveslot-transfer/    # NEW: import, export extractors, cross-source copy, dump/restore runners
 ├── saveslot-diagram/     # NEW: ER and plan graph layout (Sugiyama), SVG/PNG/Mermaid/PlantUML export
-├── saveslot-ai/          # NEW (optional feature): provider clients, prompt building, consent filter
 ├── saveslot-store/       # config TOML, keychain, local SQLite database (§6.7)
 └── saveslot-app/         # GPUI + GPUI Kit application
 ```
@@ -517,16 +516,16 @@ Each table lists features with an ID, the milestone that ships it, and notes. ID
 
 ### 7.14 AI assistant (AI)
 
-Off by default. Each item below works only after the user enables AI, picks a provider, and grants per-data-source consent.
+**Parked, not scheduled.** The owner decided not to add AI yet; nothing here is part of v0.10, and the plan is kept in [Parked: AI assistant](phases/later/ai-assistant.md). When scheduled: off by default, and each item below works only after the user enables AI, picks a provider, and grants per-data-source consent.
 
 | ID | Feature | Milestone | Notes |
 |---|---|---|---|
-| AI-1 | Providers: Anthropic, any OpenAI-compatible endpoint, local models (Ollama / llama.cpp server) | v0.9 | Keys in the keychain |
-| AI-2 | Consent model: per data source, choose what may be sent: nothing, object names, structure (names + types + keys), structure + comments. **Row data is never sent** unless the user attaches a result explicitly | v0.9 | Enforced in `saveslot-ai` by a filter over the model, not by prompt wording |
-| AI-3 | Natural language → SQL in the editor, validated by the language engine before insertion (unresolved references flagged) | v0.9 | |
-| AI-4 | Explain query, explain plan, explain error (with fix proposal as a diff) | v0.9 | |
-| AI-5 | Generate DDL, comments, and test-data rules from a description | v0.9 | |
-| AI-6 | Audit log of every AI request (provider, size, which objects' metadata were included) in local history | v0.9 | **SaveSlot extra** |
+| AI-1 | Providers: Anthropic, any OpenAI-compatible endpoint, local models (Ollama / llama.cpp server) | Not scheduled | Keys in the keychain |
+| AI-2 | Consent model: per data source, choose what may be sent: nothing, object names, structure (names + types + keys), structure + comments. **Row data is never sent** unless the user attaches a result explicitly | Not scheduled | Enforced in `saveslot-ai` by a filter over the model, not by prompt wording |
+| AI-3 | Natural language → SQL in the editor, validated by the language engine before insertion (unresolved references flagged) | Not scheduled | |
+| AI-4 | Explain query, explain plan, explain error (with fix proposal as a diff) | Not scheduled | |
+| AI-5 | Generate DDL, comments, and test-data rules from a description | Not scheduled | |
+| AI-6 | Audit log of every AI request (provider, size, which objects' metadata were included) in local history | Not scheduled | **SaveSlot extra** |
 
 ### 7.15 Customization and extensibility (CU)
 
@@ -545,14 +544,13 @@ Off by default. Each item below works only after the user enables AI, picks a pr
 
 v0.1's rules (design.md §12) all stand. v0.10 adds:
 
-- **Secrets:** SSH passphrases, cloud credentials (when not using the standard credential chains), and AI keys go in the OS keychain under the same scheme. Workspace files (`.saveslot/`) are designed to be committed, so they never contain secrets; a check at write time refuses anything that looks like a credential.
+- **Secrets:** SSH passphrases, and cloud credentials (when not using the standard credential chains) go in the OS keychain under the same scheme. Workspace files (`.saveslot/`) are designed to be committed, so they never contain secrets; a check at write time refuses anything that looks like a credential.
 - **SSH:** strict host-key checking with a first-use prompt; agent forwarding is never enabled; tunnels bind to `127.0.0.1` on a random port.
 - **Production guard rails (CN-17):** on data sources tagged as production, the parser classifies each statement before it runs. Unbounded `UPDATE`/`DELETE`, any DDL, `TRUNCATE`, and `DROP` require confirmation showing the statement and the target data source. The rule set is configurable but on by default. If the parser cannot classify a statement (opaque node), it is treated as a write.
 - **Read-only (TX-7):** enforced in the session *and* by the parser. Either layer alone blocks writes.
 - **Extractor templates** run in MiniJinja's sandbox: no file system, network, or process access.
 - **External tools and dump/restore** run commands the user configured. Passwords are passed through environment variables (`PGPASSWORD`, `MYSQL_PWD`) or temporary `0600` pass files deleted afterward, never on the command line where other users could see them in the process list.
-- **AI (§7.14):** consent filters are code, tested with property tests that assert no row data and no unconsented metadata can reach a request body.
-- **Network calls inventory:** a settings page lists every outbound non-database network feature (update check, AI provider, map tiles) with its on/off state. All are off by default except the update check, which asks on first run.
+- **Network calls inventory:** a settings page lists every outbound non-database network feature (update check, map tiles) with its on/off state. All are off by default except the update check, which asks on first run.
 - **Telemetry:** none. Crash reports stay local; the crash dialog offers to open a pre-filled GitHub issue with the report attached by the user.
 - **Supply chain:** `cargo-deny` (licenses, advisories, duplicate versions) and `cargo-vet` or `cargo-audit` in CI; release builds are reproducible from the tag; SBOM published with each release.
 
@@ -585,7 +583,7 @@ Extends design.md §15:
 |---|---|---|
 | Parser corpus | PostgreSQL regression SQL, CockroachDB logic-test SQL, SQLite test SQL, MySQL test suite SQL; compared to `pg_query` for PostgreSQL | Thresholds per dialect; tracked over time |
 | Fuzzing | Parser, lexer, formatter (idempotence: `fmt(fmt(x)) == fmt(x)`; semantics: token stream preserved), URL and config parsers | `cargo-fuzz` nightly; crash = release blocker |
-| Property tests | Edit planner, diff engine (`apply(diff(a,b), a) == b` against a real database), type mapper round-trips, AI consent filter | `proptest` |
+| Property tests | Edit planner, diff engine (`apply(diff(a,b), a) == b` against a real database), type mapper round-trips | `proptest` |
 | Language snapshots | Completion lists, diagnostics, and refactoring outputs for fixture scripts | `insta` |
 | Driver conformance | One shared behavioral suite run against every engine and version in the matrix (§6.2) | Gate for "supported" |
 | Compatibility matrix | PostgreSQL 14–19 (all supported majors at release), CockroachDB latest two majors, SQLite (bundled + system), MySQL 8.0/8.4 LTS/latest, MariaDB LTS releases; managed services RDS, Cloud SQL, Azure in a scheduled (not per-PR) job | Matrix pinned at RC time |
@@ -637,7 +635,7 @@ Sizes are relative (S < M < L < XL), as in the v0.1 plan, not time estimates. Ea
 | v0.6 | [Phase 13: Data movement](phases/v0.6/phase-13-data-movement.md) |
 | v0.7 | [Phase 14: Schema tooling](phases/v0.7/phase-14-schema-tooling.md) |
 | v0.8 | [Phase 15: Insight](phases/v0.8/phase-15-insight.md) |
-| v0.9 | [Phase 16: MySQL and MariaDB](phases/v0.9/phase-16-mysql-mariadb.md) + [Phase 17: Workspace and AI](phases/v0.9/phase-17-workspace-ai.md) |
+| v0.9 | [Phase 16: MySQL and MariaDB](phases/v0.9/phase-16-mysql-mariadb.md) + [Phase 17: Workspace](phases/v0.9/phase-17-workspace.md) |
 | v0.10 | [Phase 18: v0.10 release](phases/v0.10/phase-18-release.md) |
 
 ### v0.2 "Connected": connectivity, sessions, shell (L)
@@ -676,10 +674,10 @@ Sizes are relative (S < M < L < XL), as in the v0.1 plan, not time estimates. Ea
 - **Scope:** ED-9–13, 17, 19; NAV-3; RUN-4, RUN-10; VZ-3–6; AD-1–7; IO-8; CU-7.
 - **Exit criteria:** every inspection has positive and negative snapshot tests; object rename refactoring updates references across a 500-file fixture project with a correct preview; visual explain renders plans from all supported engines; `EXPLAIN ANALYZE` on DML provably leaves data unchanged.
 
-### v0.9 "Workspace": more engines, workspace, AI, customization (XL)
+### v0.9 "Workspace": more engines, workspace, customization (XL)
 
-- **Scope:** MySQL/MariaDB driver and dialects (to Tier 2 per §4); WS-1–5; SC-11; CN-2, CN-15; NAV-1 (files, symbols), NAV-6; RUN-9; AI-1–6; CU-2, 3, 5, 6; DBG-1 (stretch).
-- **Exit criteria:** MySQL 8.4 and MariaDB LTS pass the conformance suite and the language corpus thresholds; a workspace with committed `.saveslot/` opens on another machine with only passwords missing; AI consent property tests pass; DataGrip keymap covers every SaveSlot action that has a DataGrip equivalent.
+- **Scope:** MySQL/MariaDB driver and dialects (to Tier 2 per §4); WS-1–5; SC-11; CN-2, CN-15; NAV-1 (files, symbols), NAV-6; RUN-9; CU-2, 3, 5, 6; DBG-1 (stretch).
+- **Exit criteria:** MySQL 8.4 and MariaDB LTS pass the conformance suite and the language corpus thresholds; a workspace with committed `.saveslot/` opens on another machine with only passwords missing; DataGrip keymap covers every SaveSlot action that has a DataGrip equivalent.
 
 ### v0.10 "Release": hardening (M)
 
@@ -698,7 +696,7 @@ flowchart LR
     M6 --> M7
     M7 --> M8[v0.8 Insight]
     M4 --> M9a[MySQL/MariaDB driver work]
-    M8 --> M9[v0.9 Workspace + AI]
+    M8 --> M9[v0.9 Workspace]
     M9a --> M9
     M9 --> R[v0.10 Release]
 ```
@@ -718,7 +716,7 @@ The MySQL/MariaDB driver and dialect can start in parallel once the language eng
 | V7 | ER diagram canvas performance in GPUI | Poor UX on large schemas | Custom GPUI element with viewport culling; layout off the UI thread |
 | V8 | Windows signing cost/eligibility | Unsigned Windows v0.10 | Decide in v0.9; fallback is a signed MSI via an open-source signing program |
 | V9 | `tokio-postgres` gaps (GSSAPI, some COPY variants on CRDB) | Missing auth or slow import | GSSAPI after v0.10 (CN-16); COPY fallback to batched INSERT |
-| V10 | AI features erode the privacy story | Trust | Off by default, consent enforced in code, audit log, local-model option |
+| V10 | AI features erode the privacy story | Trust | AI is parked (§7.14). If scheduled: off by default, consent enforced in code, audit log, local-model option |
 | Q1 | MySQL driver crate: `mysql_async` vs `sqlx` | Driver effort | Decide in a spike after v0.4; criteria: text protocol access, cancel, streaming, TLS via rustls |
 | Q2 | Persisted model format: postcard blobs vs normalized SQLite tables | Search and incremental update speed | Prototype both in v0.3 against the 10k-table fixture |
 | Q3 | Should the language engine ship as an LSP server in v0.10? | Reach (VS Code, Zed, Neovim users) | Not for v0.10; the crate boundary keeps it possible (§14) |
@@ -736,3 +734,19 @@ Ordered by expected value:
 6. **Notebook-style SQL documents** mixing queries, results, charts, and Markdown.
 7. **Localization** of the UI.
 8. **Integrated terminal** (WS-8).
+9. **AI assistant** (AI-1–AI-6): parked until the owner schedules it; the plan is kept in [Parked: AI assistant](phases/later/ai-assistant.md).
+
+### 14.1 v0.11 "Reach" (sketch)
+
+A sketch, with draft phase files: [Phase 19: DuckDB](phases/v0.11/phase-19-duckdb.md), [Phase 20: language server](phases/v0.11/phase-20-language-server.md) and [Phase 21: carry-over, field fixes and release](phases/v0.11/phase-21-carry-over-and-release.md). What slips out of v0.10 decides the first part of v0.11, so the phases are revised at v0.10 feature freeze. The theme is reach: one more engine and one more editor host, both additive, so neither touches the formats and names frozen by the stability promises (§11.4).
+
+| Part | Scope | Notes |
+|---|---|---|
+| **Carry-over** | Whatever moved out of v0.10 at freeze: DBG-1, external tools and settings export if they slipped (phase 17), Pageant on Windows (phase 9) | Comes first; sizes the rest |
+| **DuckDB at Tier 2** | Driver, dialect, object model, conformance suite, grid, language engine; query Parquet, CSV and JSON files in place | Embedded like SQLite: an engine on its own OS thread behind `SessionHandle` (ADR-018). Its types (`LIST`, `STRUCT`, `MAP`, `UNION`, `HUGEINT`) test `type_map` and the typed value layer |
+| **`saveslot-lsp`** | Completion, resolution, diagnostics and formatting for other editors (Zed, VS Code, Neovim), from the cached object model in `saveslot.db` | Read-only and offline: no live connection, no passwords. Needs a dependency rule for the new crate and a read-only store API |
+| **Field fixes** | Bugs, managed-cloud quirks and large-catalog performance reported after v0.10 | Held capacity (about a third): with no telemetry, user reports are the only signal |
+
+- **Spikes first:** the `duckdb` crate's bundled C++ build (binary size, compile time, cross-platform CI), with an ADR on how it is built and linked; the LSP's server crate and how it finds and reads a workspace's cached models.
+- **Exit criteria (draft):** DuckDB passes the conformance suite and the language corpus thresholds at Tier 2; a Parquet file browses and filters without being imported; `saveslot-lsp` serves completion within the §9 budget on the 10k-table fixture in at least two other editors, without opening a connection.
+- **Not in v0.11:** the WASM plugin API (CU-8) waits for extension requests the declarative extension points cannot meet, because a plugin interface adds a second stability surface right after the first is frozen. Notebook documents and MySQL/MariaDB to Tier 1 are v0.12 candidates. The AI assistant stays parked.

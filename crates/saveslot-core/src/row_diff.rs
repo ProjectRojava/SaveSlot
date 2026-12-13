@@ -67,12 +67,6 @@ pub struct DiffRow {
     pub changed: Vec<usize>,
 }
 
-impl DiffRow {
-    pub fn is_difference(&self) -> bool {
-        self.change != RowChange::Same
-    }
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DiffSummary {
     pub same: usize,
@@ -268,17 +262,6 @@ pub fn diff_rows(
     })
 }
 
-/// The next (or previous) difference after `from`; from the start (or end) when `from` is `None`.
-pub fn next_difference(rows: &[DiffRow], from: Option<usize>, forward: bool) -> Option<usize> {
-    if forward {
-        let start = from.map_or(0, |f| f + 1);
-        (start..rows.len()).find(|i| rows[*i].is_difference())
-    } else {
-        let end = from.unwrap_or(rows.len());
-        (0..end).rev().find(|i| rows[*i].is_difference())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -429,23 +412,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn navigation_steps_over_unchanged_rows() {
-        let row = |change| DiffRow {
-            change,
-            left: None,
-            right: None,
-            changed: vec![],
-        };
-        let r = [row(Same), row(Changed), row(Same), row(Added)];
-        assert_eq!(next_difference(&r, None, true), Some(1));
-        assert_eq!(next_difference(&r, Some(1), true), Some(3));
-        assert_eq!(next_difference(&r, Some(3), true), None);
-        assert_eq!(next_difference(&r, None, false), Some(3));
-        assert_eq!(next_difference(&r, Some(3), false), Some(1));
-        assert_eq!(next_difference(&r, Some(1), false), None);
-    }
-
     fn table() -> impl Strategy<Value = Vec<Vec<Cell>>> {
         // Keys from a small range so rows pair up, values small so some cells match.
         prop::collection::vec(
@@ -505,7 +471,7 @@ mod tests {
                 &DiffMatch::Key(names(&["k"])),
             ).unwrap();
             prop_assert_eq!(d.summary.same, l.len());
-            prop_assert!(next_difference(&d.rows, None, true).is_none());
+            prop_assert!(d.rows.iter().all(|x| x.change == RowChange::Same));
         }
     }
 }

@@ -7,7 +7,8 @@ schema main (Sources)
     constraint account_pkey PrimaryKey: PRIMARY KEY ("id")
     constraint sqlite_autoindex_account_1 Unique: UNIQUE (email)
     constraint account_fk0 ForeignKey: FOREIGN KEY ("region_id") REFERENCES "region" ("code") ON UPDATE NO ACTION ON DELETE NO ACTION
-    index account_region (region_id)
+    constraint account_check1 Check: CHECK (balance >= 0)
+    index account_region (region_id) where region_id IS NOT NULL
     index sqlite_autoindex_account_1 (email) unique
   table audit
     column msg TEXT

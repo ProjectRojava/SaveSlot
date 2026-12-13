@@ -49,6 +49,12 @@ jobs:
           SAVESLOT_TEST_PG_URL: postgresql://saveslot:saveslot@localhost:54320/saveslot
           SAVESLOT_TEST_CRDB_URL: postgresql://root@localhost:26258/defaultdb?sslmode=disable
         run: cargo test --locked -p saveslot-transfer --test export_perf -- --ignored --nocapture
+      - name: DDL property test, 1,000 schema pairs
+        env:
+          SAVESLOT_TEST_PG_URL: postgresql://saveslot:saveslot@localhost:54320/saveslot
+          SAVESLOT_TEST_CRDB_URL: postgresql://root@localhost:26258/defaultdb?sslmode=disable
+          SAVESLOT_DDL_PAIRS: "1000"
+        run: cargo test --locked -p saveslot-conformance --test ddl_property -- --nocapture
 
   fuzz:
     name: fuzz smoke (SQL lexer, parser, formatter)

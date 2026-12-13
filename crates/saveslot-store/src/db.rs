@@ -100,6 +100,29 @@ const MIGRATIONS: &[&str] = &[
         layout TEXT NOT NULL
     );
     ",
+    // 6: compiled versions of routines and triggers (Phase 14j), newest kept per object.
+    "
+    CREATE TABLE routine_versions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        object_key TEXT NOT NULL,
+        source TEXT NOT NULL,
+        compiled INTEGER NOT NULL
+    );
+    CREATE INDEX routine_versions_object ON routine_versions (object_key, id);
+    ",
+    // 7: saved model snapshots (Phase 14o).
+    "
+    CREATE TABLE model_snapshots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        profile TEXT NOT NULL,
+        database TEXT NOT NULL,
+        schema TEXT NOT NULL,
+        engine TEXT NOT NULL,
+        taken INTEGER NOT NULL,
+        model_version INTEGER NOT NULL,
+        model BLOB NOT NULL
+    );
+    ",
 ];
 
 pub struct LocalDb {

@@ -38,6 +38,8 @@ pub struct SqlOptions {
     pub column_list: bool,
     /// Key columns for `UPDATE` and upsert, from the table's row identity (filled by the caller).
     pub key: Vec<String>,
+    /// Insert into `GENERATED ALWAYS` identity columns.
+    pub overriding: bool,
 }
 
 impl Default for SqlOptions {
@@ -48,6 +50,7 @@ impl Default for SqlOptions {
             rows_per_statement: 100,
             column_list: true,
             key: Vec::new(),
+            overriding: false,
         }
     }
 }
@@ -128,6 +131,12 @@ impl<W: Write> SqlWriter<W> {
             }
         }
         .map_err(|e| invalid(e.to_string()))?;
+        let sql = if self.opts.overriding && self.kind == SqlKind::Insert {
+            // The first `VALUES` is the statement's own: the column list comes before it.
+            sql.replacen(" VALUES\n", " OVERRIDING SYSTEM VALUE VALUES\n", 1)
+        } else {
+            sql
+        };
         self.pending.clear();
         self.out.write_all(sql.as_bytes())?;
         self.out.write_all(b"\n")
@@ -208,6 +217,7 @@ mod tests {
                 rows_per_statement: 2,
                 column_list: true,
                 key: vec!["id".into()],
+                overriding: false,
             },
             ..ExportOptions::default()
         }

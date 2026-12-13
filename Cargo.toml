@@ -5,7 +5,7 @@ members = ["crates/*"]
 exclude = ["spikes", "vendor", "fuzz"]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-only"
@@ -19,6 +19,8 @@ saveslot-sqlite = { path = "crates/saveslot-sqlite" }
 saveslot-model = { path = "crates/saveslot-model" }
 saveslot-sql = { path = "crates/saveslot-sql" }
 saveslot-lang = { path = "crates/saveslot-lang" }
+saveslot-schema = { path = "crates/saveslot-schema" }
+saveslot-diagram = { path = "crates/saveslot-diagram" }
 saveslot-transfer = { path = "crates/saveslot-transfer" }
 saveslot-conformance = { path = "crates/saveslot-conformance" }
 

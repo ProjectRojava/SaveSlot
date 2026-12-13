@@ -1,25 +1,25 @@
-//! `DiffView` (Phase 12k, ADR-045): two aligned panes of rows of cells, coloured by change, with
-//! changed cells highlighted and next/previous difference (F7 / Shift+F7). It knows nothing about
-//! where the rows come from: [`DiffModel::from_results`] builds one from two query results, and a
-//! text diff (Phase 14) can build one with a single column of lines.
+//! `DiffView` (Phase 12k, ADR-045; text mode Phase 14m, ADR-066): aligned differences, coloured by
+//! change, with next/previous difference (F7 / Shift+F7). It knows nothing about where they come
+//! from. Cells: two panes of rows ([`DiffModel::from_results`] builds them from query results).
+//! Text: two texts side by side or unified, with changed words and syntax coloured.
 //!
 //! One list draws both panes side by side, so a line's two halves always scroll together.
 
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Context, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, ScrollStrategy, SharedString, Styled as _, UniformListScrollHandle, Window, div, px,
-    uniform_list,
+    App, Context, FocusHandle, Focusable, HighlightStyle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, ScrollStrategy, SharedString, Styled as _, StyledText,
+    UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use saveslot_core::ResultSet;
-use saveslot_core::row_diff::{
-    DiffColumn, DiffRow, DiffSummary, RowChange, RowDiff, next_difference,
-};
+use saveslot_core::row_diff::{DiffColumn, DiffSummary, RowChange, RowDiff};
+use saveslot_core::text_diff::{TextDiff, TextLine, TokenClass, hunk_starts, unified};
 
 use crate::actions::{NextDifference, PreviousDifference};
 use crate::grid::cell::{GridCell, grid_cell};
@@ -30,6 +30,7 @@ use crate::ui;
 const CELL_WIDTH: f32 = 140.;
 const LINE_HEIGHT: f32 = 26.;
 const GUTTER: f32 = 24.;
+const NUMBER_WIDTH: f32 = 48.;
 
 /// One side of a line: a cell per comparison column (`None` where that side has no such column).
 pub type DiffCells = Vec<Option<GridCell>>;
@@ -100,72 +101,127 @@ impl DiffModel {
     }
 }
 
+struct TextContent {
+    left_title: SharedString,
+    right_title: SharedString,
+    diff: TextDiff,
+    /// The unified layout's entries: a row, and whether it shows the left line.
+    unified: Vec<(usize, bool)>,
+    /// The rows that start a run of differences.
+    hunks: Vec<usize>,
+}
+
+#[derive(Clone)]
+enum Content {
+    Cells(Arc<DiffModel>),
+    Text(Arc<TextContent>),
+}
+
 pub struct DiffView {
-    model: Arc<DiffModel>,
-    /// The line's change kinds, for navigation.
-    rows: Vec<DiffRow>,
-    /// The difference navigation is on.
+    content: Content,
+    /// Text only: one column of lines instead of two panes.
+    one_column: bool,
+    /// The list entries next and previous difference go to.
+    targets: Vec<usize>,
+    /// Which of `targets` navigation is on.
     current: Option<usize>,
-    differences: usize,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
 }
 
 impl DiffView {
     pub fn new(model: DiffModel, cx: &mut Context<Self>) -> Self {
-        let differences = model
-            .lines
-            .iter()
-            .filter(|l| l.change != RowChange::Same)
-            .count();
-        let rows = model
-            .lines
-            .iter()
-            .map(|l| DiffRow {
-                change: l.change,
-                left: None,
-                right: None,
-                changed: Vec::new(),
-            })
-            .collect();
+        Self::with(Content::Cells(Arc::new(model)), cx)
+    }
+
+    /// Two texts. The caller computes `diff` off the UI thread.
+    pub fn text(
+        left_title: SharedString,
+        right_title: SharedString,
+        diff: TextDiff,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let content = TextContent {
+            left_title,
+            right_title,
+            unified: unified(&diff.rows),
+            hunks: hunk_starts(&diff.rows),
+            diff,
+        };
+        Self::with(Content::Text(Arc::new(content)), cx)
+    }
+
+    fn with(content: Content, cx: &mut Context<Self>) -> Self {
         let mut v = Self {
-            rows,
-            model: Arc::new(model),
+            content,
+            one_column: false,
+            targets: Vec::new(),
             current: None,
-            differences,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
         };
+        v.find_targets();
         v.step(true);
         v
     }
 
+    fn find_targets(&mut self) {
+        self.targets = match &self.content {
+            Content::Cells(m) => (0..m.lines.len())
+                .filter(|&i| m.lines[i].change != RowChange::Same)
+                .collect(),
+            Content::Text(t) if self.one_column => t
+                .hunks
+                .iter()
+                .filter_map(|h| t.unified.iter().position(|(row, _)| row == h))
+                .collect(),
+            Content::Text(t) => t.hunks.clone(),
+        };
+    }
+
     #[cfg(test)]
     pub fn summary(&self) -> DiffSummary {
-        self.model.summary
+        match &self.content {
+            Content::Cells(m) => m.summary,
+            Content::Text(_) => DiffSummary::default(),
+        }
     }
 
     /// Move to the next (or previous) difference; stays put at either end.
     pub fn step(&mut self, forward: bool) {
-        if let Some(i) = next_difference(&self.rows, self.current, forward) {
+        if let Some(i) = self.neighbour(forward) {
             self.current = Some(i);
-            self.scroll.scroll_to_item(i, ScrollStrategy::Center);
+            self.show_current();
         }
     }
 
-    fn position(&self) -> Option<usize> {
-        let c = self.current?;
-        Some(
-            self.model.lines[..=c]
-                .iter()
-                .filter(|l| l.change != RowChange::Same)
-                .count(),
-        )
+    fn neighbour(&self, forward: bool) -> Option<usize> {
+        let next = match self.current {
+            None => 0,
+            Some(c) if forward => c + 1,
+            Some(c) => c.checked_sub(1)?,
+        };
+        (next < self.targets.len()).then_some(next)
+    }
+
+    fn show_current(&mut self) {
+        if let Some(&row) = self.current.and_then(|c| self.targets.get(c)) {
+            self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        }
+    }
+
+    /// Text only: side by side or unified, staying on the same difference.
+    pub fn set_one_column(&mut self, one_column: bool) {
+        if self.one_column != one_column {
+            self.one_column = one_column;
+            self.find_targets();
+            self.show_current();
+        }
     }
 
     #[cfg(test)]
     pub fn current_for_test(&self) -> Option<usize> {
-        self.current
+        self.current.and_then(|c| self.targets.get(c).copied())
     }
 
     fn render_cells(
@@ -210,10 +266,10 @@ impl DiffView {
         }
     }
 
-    fn render_header(&self, title: SharedString, cx: &App) -> gpui_kit::Div {
+    fn render_header(columns: &[DiffColumn], title: SharedString, cx: &App) -> gpui_kit::Div {
         let theme = cx.theme();
         let mut row = h_flex().flex_1().min_w_0().overflow_hidden();
-        for c in &self.model.columns {
+        for c in columns {
             row = row.child(
                 div()
                     .flex_shrink_0()
@@ -243,6 +299,198 @@ impl DiffView {
     }
 }
 
+/// The colour and weight of one segment.
+fn style_of(class: TokenClass, changed: bool, cx: &App) -> Option<HighlightStyle> {
+    let theme = cx.theme();
+    let name = match class {
+        TokenClass::Plain => None,
+        TokenClass::Keyword => Some("keyword"),
+        TokenClass::String => Some("string"),
+        TokenClass::Number => Some("number"),
+        TokenClass::Comment => Some("comment"),
+    };
+    let mut style = name.and_then(|n| theme.highlight_theme.style.syntax.style(n));
+    if changed {
+        style.get_or_insert_default().background_color = Some(theme.warning.opacity(0.35));
+    }
+    style
+}
+
+fn styled(line: &TextLine, cx: &App) -> StyledText {
+    let highlights: Vec<_> = line
+        .segments
+        .iter()
+        .filter_map(|s| Some((s.range.clone(), style_of(s.class, s.changed, cx)?)))
+        .collect();
+    StyledText::new(line.text.clone()).with_highlights(highlights)
+}
+
+fn number(line: Option<usize>, cx: &App) -> gpui_kit::Div {
+    div()
+        .w(px(NUMBER_WIDTH))
+        .flex_shrink_0()
+        .px_2()
+        .text_right()
+        .text_color(cx.theme().muted_foreground)
+        .children(line.map(|i| (i + 1).to_string()))
+}
+
+/// The background, mark and mark colour of a change.
+fn look(change: RowChange, left: bool, cx: &App) -> (Option<gpui_kit::Hsla>, &'static str) {
+    let theme = cx.theme();
+    match change {
+        RowChange::Same => (None, ""),
+        RowChange::Changed if left => (Some(theme.danger.opacity(0.10)), "−"),
+        RowChange::Changed => (Some(theme.success.opacity(0.12)), "+"),
+        RowChange::Added => (Some(theme.success.opacity(0.20)), "+"),
+        RowChange::Removed => (Some(theme.danger.opacity(0.16)), "−"),
+    }
+}
+
+/// One half of a line: its number and text, blank where this side has no line.
+fn text_half(
+    lines: &[TextLine],
+    at: Option<usize>,
+    change: RowChange,
+    left: bool,
+    cx: &App,
+) -> gpui_kit::Div {
+    let half = h_flex().flex_1().min_w_0().overflow_hidden().h_full();
+    let Some((i, line)) = at.and_then(|i| Some((i, lines.get(i)?))) else {
+        return half.bg(cx.theme().tab_bar);
+    };
+    let (bg, _) = look(change, left, cx);
+    half.when_some(bg, |el, bg| el.bg(bg))
+        .child(number(Some(i), cx))
+        .child(div().whitespace_nowrap().child(styled(line, cx)))
+}
+
+fn line_frame(i: usize, current: bool, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let theme = cx.theme();
+    h_flex()
+        .id(("diff-line", i))
+        .h(px(LINE_HEIGHT))
+        .text_size(ui::text::SM)
+        .font_family(theme.mono_font_family.clone())
+        .when(current, |el| el.border_1().border_color(theme.ring))
+}
+
+fn text_list(
+    content: Arc<TextContent>,
+    one_column: bool,
+    current: Option<usize>,
+    scroll: &UniformListScrollHandle,
+) -> gpui_kit::UniformList {
+    let count = if one_column {
+        content.unified.len()
+    } else {
+        content.diff.rows.len()
+    };
+    uniform_list("diff-text", count, move |range, _, cx| {
+        let diff = &content.diff;
+        range
+            .filter_map(|i| {
+                let frame = line_frame(i, current == Some(i), cx);
+                if !one_column {
+                    let row = diff.rows.get(i)?;
+                    return Some(
+                        frame
+                            .child(text_half(&diff.left, row.left, row.change, true, cx))
+                            .child(div().w(px(1.)).h_full().bg(cx.theme().border))
+                            .child(text_half(&diff.right, row.right, row.change, false, cx)),
+                    );
+                }
+                let &(row, left) = content.unified.get(i)?;
+                let row = diff.rows.get(row)?;
+                let same = row.change == RowChange::Same;
+                let line = if left {
+                    diff.left.get(row.left?)?
+                } else {
+                    diff.right.get(row.right?)?
+                };
+                let (bg, mark) = look(row.change, left, cx);
+                Some(
+                    frame
+                        .when_some(bg, |el, bg| el.bg(bg))
+                        .child(number(row.left.filter(|_| left), cx))
+                        .child(number(row.right.filter(|_| same || !left), cx))
+                        .child(
+                            div()
+                                .w(px(GUTTER))
+                                .flex_shrink_0()
+                                .text_center()
+                                .child(mark),
+                        )
+                        .child(div().whitespace_nowrap().child(styled(line, cx))),
+                )
+            })
+            .collect()
+    })
+    .track_scroll(scroll)
+    .flex_1()
+}
+
+fn cell_list(
+    model: Arc<DiffModel>,
+    current: Option<usize>,
+    scroll: &UniformListScrollHandle,
+) -> gpui_kit::UniformList {
+    uniform_list("diff-lines", model.lines.len(), move |range, _, cx| {
+        let theme = cx.theme().clone();
+        range
+            .map(|i| {
+                let l = &model.lines[i];
+                let (left_bg, right_bg, mark, mark_color) = match l.change {
+                    RowChange::Same => (None, None, "", theme.muted_foreground),
+                    RowChange::Changed => (
+                        Some(theme.warning.opacity(0.10)),
+                        Some(theme.warning.opacity(0.10)),
+                        "~",
+                        theme.warning,
+                    ),
+                    RowChange::Added => {
+                        (None, Some(theme.success.opacity(0.20)), "+", theme.success)
+                    }
+                    RowChange::Removed => {
+                        (Some(theme.danger.opacity(0.16)), None, "−", theme.danger)
+                    }
+                };
+                h_flex()
+                    .id(("diff-line", i))
+                    .h(px(LINE_HEIGHT))
+                    .text_size(ui::text::SM)
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .when(current == Some(i), |el| {
+                        el.border_1().border_color(theme.ring)
+                    })
+                    .child(DiffView::render_cells(
+                        l.left.as_ref(),
+                        &l.changed,
+                        left_bg,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .w(px(GUTTER))
+                            .flex_shrink_0()
+                            .text_center()
+                            .text_color(mark_color)
+                            .child(mark),
+                    )
+                    .child(DiffView::render_cells(
+                        l.right.as_ref(),
+                        &l.changed,
+                        right_bg,
+                        cx,
+                    ))
+            })
+            .collect()
+    })
+    .track_scroll(scroll)
+    .flex_1()
+}
+
 impl Focusable for DiffView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -252,24 +500,47 @@ impl Focusable for DiffView {
 impl Render for DiffView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let s = self.model.summary;
-        let mut summary = t!(
-            "diff-summary",
-            changed = s.changed,
-            added = s.added,
-            removed = s.removed,
-            same = s.same
-        );
-        if s.duplicate_keys > 0 {
-            summary.push_str(" · ");
-            summary.push_str(&t!("diff-duplicate-keys", count = s.duplicate_keys));
-        }
-        let position = match self.position() {
-            Some(p) => t!("diff-position", at = p, total = self.differences),
+        let summary = match &self.content {
+            Content::Cells(m) => {
+                let s = m.summary;
+                let mut summary = t!(
+                    "diff-summary",
+                    changed = s.changed,
+                    added = s.added,
+                    removed = s.removed,
+                    same = s.same
+                );
+                if s.duplicate_keys > 0 {
+                    summary.push_str(" · ");
+                    summary.push_str(&t!("diff-duplicate-keys", count = s.duplicate_keys));
+                }
+                summary
+            }
+            Content::Text(t) => t!("diff-text-summary", count = t.hunks.len()),
+        };
+        let position = match self.current {
+            Some(c) => t!("diff-position", at = c + 1, total = self.targets.len()),
             None => t!("diff-no-differences"),
         };
-        let has_prev = next_difference(&self.rows, self.current, false).is_some();
-        let has_next = next_difference(&self.rows, self.current, true).is_some();
+        let has_prev = self.neighbour(false).is_some();
+        let has_next = self.neighbour(true).is_some();
+        let is_text = matches!(self.content, Content::Text(_));
+        let layout = |label: String, id: &'static str, one_column: bool| {
+            Button::new(id)
+                .xsmall()
+                .ghost()
+                .label(label)
+                .selected(self.one_column == one_column)
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    v.set_one_column(one_column);
+                    cx.notify();
+                }))
+        };
+        let layouts = is_text.then(|| {
+            h_flex()
+                .child(layout(t!("diff-side-by-side"), "diff-side-by-side", false))
+                .child(layout(t!("diff-unified"), "diff-unified", true))
+        });
         let bar = h_flex()
             .flex_shrink_0()
             .gap(ui::space::SM)
@@ -281,6 +552,7 @@ impl Render for DiffView {
             .child(Icon::new(IconName::GitCompare).size_3())
             .child(summary)
             .child(ui::spacer())
+            .children(layouts)
             .child(div().text_color(theme.muted_foreground).child(position))
             .child(
                 ui::icon_button("diff-previous", IconName::ChevronUp, t!("diff-previous"))
@@ -300,68 +572,39 @@ impl Render for DiffView {
                         cx.notify();
                     })),
             );
+        let title = |title: SharedString| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .px_2()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_color(theme.muted_foreground)
+                .child(title)
+        };
         let header = h_flex()
             .flex_shrink_0()
             .text_size(ui::text::SM)
             .border_b_1()
             .border_color(theme.border)
-            .bg(theme.tab_bar)
-            .child(self.render_header(self.model.left_title.clone(), cx))
-            .child(div().w(px(GUTTER)).flex_shrink_0())
-            .child(self.render_header(self.model.right_title.clone(), cx));
-
-        let model = self.model.clone();
-        let current = self.current;
-        let list = uniform_list("diff-lines", model.lines.len(), move |range, _, cx| {
-            let theme = cx.theme().clone();
-            range
-                .map(|i| {
-                    let l = &model.lines[i];
-                    let (left_bg, right_bg, mark, mark_color) = match l.change {
-                        RowChange::Same => (None, None, "", theme.muted_foreground),
-                        RowChange::Changed => (
-                            Some(theme.warning.opacity(0.10)),
-                            Some(theme.warning.opacity(0.10)),
-                            "~",
-                            theme.warning,
-                        ),
-                        RowChange::Added => {
-                            (None, Some(theme.success.opacity(0.20)), "+", theme.success)
-                        }
-                        RowChange::Removed => {
-                            (Some(theme.danger.opacity(0.16)), None, "−", theme.danger)
-                        }
-                    };
-                    h_flex()
-                        .id(("diff-line", i))
-                        .h(px(LINE_HEIGHT))
-                        .text_size(ui::text::SM)
-                        .border_b_1()
-                        .border_color(theme.border)
-                        .when(current == Some(i), |el| {
-                            el.border_1().border_color(theme.ring)
-                        })
-                        .child(Self::render_cells(l.left.as_ref(), &l.changed, left_bg, cx))
-                        .child(
-                            div()
-                                .w(px(GUTTER))
-                                .flex_shrink_0()
-                                .text_center()
-                                .text_color(mark_color)
-                                .child(mark),
-                        )
-                        .child(Self::render_cells(
-                            l.right.as_ref(),
-                            &l.changed,
-                            right_bg,
-                            cx,
-                        ))
-                })
-                .collect()
-        })
-        .track_scroll(&self.scroll)
-        .flex_1();
-
+            .bg(theme.tab_bar);
+        let current = self.current.and_then(|c| self.targets.get(c).copied());
+        let (header, list) = match self.content.clone() {
+            Content::Cells(m) => (
+                header
+                    .child(Self::render_header(&m.columns, m.left_title.clone(), cx))
+                    .child(div().w(px(GUTTER)).flex_shrink_0())
+                    .child(Self::render_header(&m.columns, m.right_title.clone(), cx)),
+                cell_list(m, current, &self.scroll),
+            ),
+            Content::Text(t) => (
+                header
+                    .child(title(t.left_title.clone()))
+                    .child(title(t.right_title.clone())),
+                text_list(t, self.one_column, current, &self.scroll),
+            ),
+        };
         v_flex()
             .size_full()
             .key_context(CTX_DIFF_VIEW)

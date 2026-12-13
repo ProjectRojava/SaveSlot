@@ -4,12 +4,87 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-13
+
+Phase 14 ("Schema tools"): create, change, compare and draw your database's structure, always seeing the exact SQL before anything runs. Also easier-to-read data grids, a clearer table form and connections screen, and a black SaveSlot Pastel Dark theme.
+
+### Added
+
+**Change your tables and other objects**
+- **New table… and Modify table…:** create or change a table in a form: its name, columns, keys, foreign keys, checks, indexes and comment. On PostgreSQL you can also partition a new table and set storage options, and row-level security on PostgreSQL and CockroachDB.
+  - The SQL that will run is shown as you type, and anything that would delete data is marked **Careful**.
+  - **Modify table…** opens in the table's own tab, in place of its Structure view, so you have room to work. It asks before you close the tab with changes you haven't run.
+  - If someone changes the table while you are editing, nothing runs: your edits are moved onto the new version for you to check.
+
+  See Schema tools (`docs/user/schema-tools.md`).
+- **Create and change other objects:** dialogs for views, materialized views, indexes (on PostgreSQL, built without locking the table if you like), sequences, schemas, extensions, enum, composite and domain types, and roles. Each shows the SQL it will run.
+- **Edit functions, procedures, triggers and rules:** open them with **Edit…** or create them with **New function…**, **New procedure…**, **New trigger…** and **New rule…**. When the server rejects your code, the mistake is underlined where it happened. **Run** asks for the arguments, and you can go back to any of the last 30 versions you compiled. See Functions and triggers (`docs/user/routines.md`).
+- **Drop safely:** **Drop…** in the sidebar lists everything that depends on the object and shows the exact SQL before anything is removed. Tabs showing what was dropped close by themselves.
+
+**Compare and copy structure**
+- **Compare schemas:** compare a schema with another one, with a saved snapshot, or with a folder of `.sql` files. See each difference side by side, tick the ones you want, and get a migration script. The script is never run for you.
+- **Save model snapshot** keeps a schema's structure so you can compare against it later, or with another connection.
+- **Generate SQL:** write the SQL that recreates a schema or some of its objects, in an order that runs. Options include dropping first, `IF NOT EXISTS`, owners, grants and comments, and the tables' rows as `INSERT` or `COPY`.
+
+**See how your tables connect**
+- **ER diagrams:** **Show diagram** on a schema or a table draws its tables and the links between them. Pan, zoom, drag tables around, choose how much detail to show and how far to follow links, and export as SVG, PNG, Mermaid, PlantUML or DBML. SaveSlot remembers your arrangement.
+- **Virtual foreign keys and columns:** tell SaveSlot about links and calculated columns your database doesn't declare. Virtual links work for jumping between related rows and for join suggestions in the editor, and appear dashed in diagrams. Virtual columns show, read-only, in the table's data. Nothing is changed in the database.
+
+### Changed
+
+**Easier to read**
+- **Numbered, striped grids:** the data grid and query results number their rows and shade every other one, so long rows are easier to follow. Click a row number to select the row, or Shift+click to select several. Rows you've added but not saved show **new**.
+- **A clearer table form:** each column is one row with its name, type, Not null, key and default, and its rarer settings open from a button on the row. Keys, foreign keys, checks and indexes are tidy tables too. A heading says how many statements will run, and a proper loading screen shows while the table is read.
+- **Keyboard shortcuts:** the shortcuts window groups them into cards in two columns and draws each key as a key cap.
+- **SaveSlot Pastel Dark** has a black background with grey panels. Your chosen colour still shows on buttons, selection and SQL keywords.
+- **Connections screen:** folders each have their own colour, with a header, a count and lines showing what is inside. Add connections or sub-folders from the folder's header, and drag connections and folders in or out. The details panel is wider on big screens, groups details under Server, Access and Activity, and says what production and read-only mean before you connect.
+- The splash screen stays a little longer (about 5 seconds) and shows who made SaveSlot.
+
+**More complete**
+- The DDL view on PostgreSQL now includes storage settings, the tablespace, and a partition's own indexes and constraints. Its first line says which server it came from and what it leaves out.
+- Hover help for a type shows its values or fields, and for a domain its base type, default and checks. (The first time you connect after updating, SaveSlot reads your schemas again to pick this up.)
+- Changing a table no longer loses the owner, permissions or triggers of a view that has to be recreated.
+
+**Tidier**
+- The **+** at the end of the tab strip is gone: it did the same as **New query console** in the title bar (or Ctrl/Cmd+T).
+
 ### Fixed
-- Restoring a backup into PostgreSQL 15 or 16 works when your client tools are version 17 or newer. It used to stop at once with "unrecognized configuration parameter transaction_timeout". SaveSlot now runs the restore through `psql`, leaving out that one setting. Parallel jobs are not available for these restores.
+- **Modify table…** and **New table…** could stay on "Reading the schema…" for minutes, above all on CockroachDB over a remote connection. They now read only the table and what depends on it, and a new table opens at once.
+- CockroachDB: a view could show the definition of a view with the same name in another schema, in the DDL view, comparisons and generated scripts.
+- CockroachDB: reading a schema no longer fails with "materialized view … is being added" while a materialized view is being built.
+- The sidebar no longer fails to load a database when a schema is dropped while it is being read.
+- Windows: SaveSlot no longer opens a console window beside it that would close the app when closed. The tools it runs (`pg_dump`, `pg_restore`, `psql`, password commands) don't open one either.
+- Restoring a backup into PostgreSQL 15 or 16 with client tools version 17 or newer works now. It used to stop at once with "unrecognized configuration parameter transaction_timeout". Parallel jobs aren't available for these restores.
 
 ### Internal
+- ADR-072: the table form's narrowed read (`ModelScope`, schema filters narrowed to oids), with a conformance test that it writes the same statements as a whole-schema read on every engine.
+- The table form reports when it is finished instead of closing its dialog, so the Structure tab can host it; ADR-071, and UI tests of editing in the tab on PostgreSQL, CockroachDB and SQLite.
+- Phase 14r: the diagram tab, `diagrams.toml` (sharing its reading and writing with `virtual.toml`) and UI tests on all three engines.
+- Phase 14q: the new `saveslot-diagram` crate (scene, its own layered layout, routing and exports; `rust-sugiyama` was tried and dropped because it can loop forever) and ADR-070.
+- Phase 14p: `saveslot-core::virtual_schema`, `virtual.toml` storage and ADR-069.
+- Phase 14o: the compare tab, `saveslot-schema::Migration`, snapshot storage (local database migration 7) and ADR-068.
+- Phase 14n: `saveslot-schema::read_ddl` builds a model from `.sql` files and reports what it cannot read; property tests round-trip the generator's own scripts (ADR-067).
+- Phase 14m: `saveslot-core::text_diff` and a text mode for `DiffView`, side by side or unified (ADR-066; `similar` pinned as a direct dependency).
+- Phase 14l: `saveslot-schema::generate_script`, a `saveslot-transfer::sql_script` writer for statements with streamed rows, and `SqlOptions::overriding` for `GENERATED ALWAYS` identity columns (ADR-065).
+- Phase 14k: `saveslot-schema::ObjectDraft` and `RoleDraft`, `SessionHandle::roles` and `available_extensions`, and new capability flags; `Capabilities` is now 64 bits (ADR-064).
+- Phase 14j: `saveslot-core::routine` (error positions), `saveslot-schema::routine` (compile and call statements), a `routine_versions` table in `saveslot.db`, the `ROUTINES`, `TRIGGERS` and `RULES` capabilities and ADR-063.
+- Phase 14i: the object model (version 4, so cached models are read again) holds routine, trigger and policy definitions and every object's privileges; the diff engine and DDL generators cover functions, procedures, triggers, rules, row-level security policies, owners and grants (ADR-062), and the random-schema test generates them.
+- Phase 14e: `saveslot-schema` writes DDL for PostgreSQL and CockroachDB (`script`), and a live property test applies the difference of random schema pairs (8 per engine per run, 1,000 nightly). The diff now ignores CockroachDB's hidden primary key and compares its unique constraints as unique indexes. The PostgreSQL DDL tab is written by the generator; `saveslot-core::format_pg_ddl` is removed. `table_copy::copy_ddl` stays (ADR-059 amendment).
+- Phase 14f: DDL for SQLite, with the table rebuild where `ALTER TABLE` cannot make a change. A statement can require that it returns no rows, so a rebuild that would break a foreign key rolls back (ADR-060).
+- Phase 14g: `saveslot-schema::TableDraft` holds the table dialog's edits, renames and stale-table rebase; `Capabilities::TABLE_REBUILD` and `IDENTITY_COLUMNS`. UI tests run on SQLite.
+- Phase 14h: the object model holds enum, composite and range types, domains, storage parameters, tablespaces and what a partition has from its parent (model version 3). The diff and the DDL generator cover types, domains, extensions, partition attach and detach, and materialized views (also `WITH NO DATA`); the random schema generator and the live property test include them, and new tests change them with rows in place (ADR-061).
+- Testing: a PostgreSQL image with realistic, repeatable data baked in (`dev/seed`, Compose profile `seeded`, port 54323) for manual testing, and tests against it (`SAVESLOT_TEST_SEED_URL`).
+- Phase 14a: ADR-058 (schema diff semantics), ADR-059 (schema code and runner), spikes S19, S20 and S26.
+- Phase 14b: one schema change runner (`SessionHandle::run_schema`), capabilities for transactional DDL and `DROP … CASCADE`.
+- Phase 14c: the object model now holds sequences, identity and generated columns, index keys, constraint details and engine-specific table options; cached models are read again once (model version 2).
+- Phase 14d: new `saveslot-schema` crate with the schema diff engine for schemas, tables, sequences and views, and a random schema generator for tests. Not used by the app yet.
 - `saveslot-pg::tools::restore_command` and `plain_restore_command` choose how a restore runs: `pg_restore` itself, or, for servers older than 17, SQL from `pg_restore -f -` (or a plain file) streamed into `psql` without `SET transaction_timeout` (`saveslot-core::pg_tools::ScriptFilter`, preamble only). With a single transaction SaveSlot sends `BEGIN`, and `COMMIT` only after the whole script arrived (ADR-051 amendment). Unit tests cover the filter and the cut-off script; the conformance test restores an archive and a plain dump through the shared commands.
 - CI: a Windows clippy error (a Unix-only test helper) is fixed, and the dump test now waits for `/proc/<pid>/cmdline` to be filled in instead of failing now and then.
+- Docs: Phase 14 (schema tooling) is split into subphases 14a to 14r (`docs/phases/v0.7/`). Tables go end to end on all three engines first, then the other object kinds. The plan now covers an object model complete enough to diff, a shared runner for schema changes (drop preview ships first), reading DDL files into a model, ADR-059 on where the schema code lives, and spike S26 on CockroachDB DDL.
+- Docs: the AI assistant (AI-1 to AI-6) is taken out of v0.9 and parked, not scheduled for any release. Phase 17 is now "Workspace" (`docs/phases/v0.9/phase-17-workspace.md`), the roadmap marks AI as not scheduled, and the plan is kept in `docs/phases/later/ai-assistant.md`.
+- Docs: a sketch of v0.11 "Reach" in the roadmap (§14.1): what slips out of v0.10, DuckDB as a Tier 2 engine, `saveslot-lsp` working from the cached object model, and capacity held back for fixes users report. The WASM plugin API is left out on purpose. Draft phase files for it in `docs/phases/v0.11/`: Phase 19 (DuckDB), Phase 20 (language server) and Phase 21 (carry-over, field fixes and release).
+- Tree lines are computed in `saveslot-core::folders::tree_guides`; moving a folder now also checks that its sub-folders stay within the nesting limit. Tests cover both and moving in and out of folders.
+- Unit tests for the connection details panel's width and its grouping of facts.
 
 ## [0.6.0] - 2026-12-12
 
@@ -281,6 +356,7 @@ First public beta. SaveSlot is a native desktop client for PostgreSQL and Cockro
 - Screen reader support has **not** been verified on any platform.
 - Several design §14 performance targets have not been measured yet (see `docs/perf/beta-baseline.md`).
 
+[0.7.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.7.0
 [0.6.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.6.0
 [0.5.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.5.0
 [0.4.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.4.0

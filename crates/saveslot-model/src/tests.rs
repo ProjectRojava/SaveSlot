@@ -16,6 +16,7 @@ fn table(schema: &str, name: &str, oid: u32) -> Object {
             type_name: "integer".into(),
             nullable: false,
             default: None,
+            identity: None,
             generated: None,
             hidden: false,
             collation: None,
@@ -28,7 +29,9 @@ fn table(schema: &str, name: &str, oid: u32) -> Object {
             definition: "PRIMARY KEY (id)".into(),
             foreign: None,
             deferrable: false,
+            initially_deferred: false,
             validated: true,
+            check_expr: None,
         }],
         ..Default::default()
     });
@@ -132,6 +135,8 @@ fn a_schema_survives_encoding_and_a_version_mismatch_is_discarded() {
     let mut other = blob.clone();
     other[..4].copy_from_slice(&(MODEL_VERSION + 1).to_le_bytes());
     assert!(decode_schema(&other).unwrap().is_none(), "another version");
+    other[..4].copy_from_slice(&1u32.to_le_bytes());
+    assert!(decode_schema(&other).unwrap().is_none(), "an older version");
     assert!(decode_schema(&[1, 2]).unwrap().is_none(), "too short");
     assert!(
         decode_schema(&blob[..blob.len() / 2]).is_err(),
@@ -180,6 +185,7 @@ mod roundtrip {
                 o.body = match kind {
                     0 => Body::None,
                     1 => Body::Routine(RoutineBody {
+                        argument_types: String::new(),
                         arguments: "(integer)".into(),
                         returns: Some("text".into()),
                         language: Some("sql".into()),
@@ -233,9 +239,12 @@ fn foreign_keys_and_triggers_become_edges_across_schemas() {
                 columns: vec!["id".into()],
                 on_update: "NO ACTION".into(),
                 on_delete: "CASCADE".into(),
+                match_full: false,
             }),
             deferrable: false,
+            initially_deferred: false,
             validated: true,
+            check_expr: None,
         });
     }
     a.objects.push(parent.clone());
@@ -343,6 +352,7 @@ mod explorer {
             type_name: "integer".into(),
             nullable: true,
             default: None,
+            identity: None,
             generated: None,
             hidden,
             collation: None,
@@ -369,7 +379,9 @@ mod explorer {
                         definition: "PRIMARY KEY (id)".into(),
                         foreign: None,
                         deferrable: false,
+                        initially_deferred: false,
                         validated: true,
+                        check_expr: None,
                     },
                     Constraint {
                         name: "orders_cust".into(),
@@ -378,7 +390,9 @@ mod explorer {
                         definition: "FOREIGN KEY (customer_id) REFERENCES customers(id)".into(),
                         foreign: None,
                         deferrable: false,
+                        initially_deferred: false,
                         validated: true,
+                        check_expr: None,
                     },
                 ],
                 row_security: true,
@@ -438,6 +452,7 @@ mod explorer {
             "touch",
             ObjectKind::Function,
             Body::Routine(RoutineBody {
+                argument_types: String::new(),
                 arguments: "(a integer)".into(),
                 ..RoutineBody::default()
             }),

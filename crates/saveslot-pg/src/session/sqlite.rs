@@ -172,6 +172,13 @@ fn serve(
                 };
                 let _ = reply.send(res);
             }
+            Command::RunSchema {
+                statements,
+                atomic,
+                reply,
+            } => {
+                let _ = reply.send(engine.run_schema(&statements, atomic));
+            }
             Command::Stream {
                 sql,
                 params,

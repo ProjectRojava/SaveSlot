@@ -265,6 +265,13 @@ fn a_missing_relation_is_an_error() {
     }
 }
 
+fn text(ddl: saveslot_pg::TableDdl) -> String {
+    match ddl {
+        saveslot_pg::TableDdl::Text(t) => t,
+        saveslot_pg::TableDdl::Model(_) => panic!("expected the server's own text"),
+    }
+}
+
 // ---- DDL --------------------------------------------------------------------------------------------
 
 #[test]
@@ -275,7 +282,7 @@ fn cockroach_ddl_is_show_create_table_verbatim() {
     let (_rt, s) = connect(&url);
     for t in ["s5_parent", "s5_child", "no_pk"] {
         let d = describe(&s, t);
-        let ddl = common::block_on(s.table_ddl(&d)).unwrap();
+        let ddl = text(common::block_on(s.table_ddl(&d)).unwrap());
         let expected = common::block_on(s.query_params(
             &format!("select create_statement::text from [show create table public.{t}]"),
             vec![],
@@ -283,90 +290,8 @@ fn cockroach_ddl_is_show_create_table_verbatim() {
         .unwrap();
         assert_eq!(Some(ddl.as_str()), expected.rows[0][0].as_str(), "{t}");
     }
-    let ddl = common::block_on(s.table_ddl(&describe(&s, "s5_view"))).unwrap();
+    let ddl = text(common::block_on(s.table_ddl(&describe(&s, "s5_view"))).unwrap());
     assert!(ddl.starts_with("CREATE VIEW"), "{ddl}");
-}
-
-/// Normalise what legitimately differs between a table and its recreated copy.
-fn normalise(mut d: TableDescription, schema: &str) -> serde_json::Value {
-    d.object.schema = "S".into();
-    d.object.database = "db".into();
-    for i in &mut d.indexes {
-        i.size_bytes = None;
-        i.definition = i.definition.replace(&format!("{schema}."), "S.");
-    }
-    for f in d.foreign_keys.iter_mut().chain(d.referenced_by.iter_mut()) {
-        f.schema = "S".into();
-        f.ref_schema = "S".into();
-    }
-    if let Some(p) = &mut d.partition_of {
-        p.schema = "S".into();
-    }
-    // Referencing tables outside the scratch set are not recreated.
-    d.referenced_by.clear();
-    serde_json::to_value(d).unwrap()
-}
-
-#[test]
-fn postgres_ddl_round_trips_through_a_scratch_schema() {
-    let Some(url) = common::pg_url() else { return };
-    let (_rt, s) = connect(&url);
-    exec(
-        &s,
-        "drop schema if exists s5_rt cascade; create schema s5_rt",
-    );
-    exec(&s, "set search_path to s5_rt");
-    // Parents before children.
-    let tables = [
-        "s5_parent",
-        "s5_child",
-        "s5_idx",
-        "s5_uniq",
-        "s5_nopk",
-        "cpk",
-        "types_demo",
-        "events",
-        "events_2024",
-        "events_2025",
-    ];
-    let mut originals = Vec::new();
-    for t in tables {
-        let d = describe(&s_public(&s), t);
-        let server = format!("PostgreSQL {}", s.info().server_version);
-        let ddl = saveslot_core::format_pg_ddl(
-            &d,
-            &saveslot_core::DdlOptions {
-                server: &server,
-                target_schema: Some("s5_rt"),
-            },
-        );
-        exec(&s, &ddl);
-        originals.push((t, d));
-    }
-    // The view too.
-    let view = describe(&s_public(&s), "s5_view");
-    let vddl = saveslot_core::format_pg_ddl(
-        &view,
-        &saveslot_core::DdlOptions {
-            server: "PostgreSQL",
-            target_schema: Some("s5_rt"),
-        },
-    );
-    exec(&s, &vddl);
-    originals.push(("s5_view", view));
-
-    for (t, orig) in originals {
-        let copy = common::block_on(s.describe_table("db", "s5_rt", t))
-            .unwrap_or_else(|e| panic!("{t}: {e}"));
-        let (a, b) = (normalise(orig, "public"), normalise(copy, "s5_rt"));
-        assert_eq!(a, b, "round trip differs for {t}");
-    }
-    exec(&s, "set search_path to public; drop schema s5_rt cascade");
-}
-
-/// `describe_table` uses the schema in the request; this helper just documents that the originals are in `public`.
-fn s_public(s: &SessionHandle) -> SessionHandle {
-    s.clone()
 }
 
 // ---- golden files ---------------------------------------------------------------------------------------

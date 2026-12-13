@@ -2,10 +2,12 @@
 
 use saveslot_core::sql::quote_ident;
 use saveslot_core::{
-    CheckDef, ColumnDef, CoreError, DdlOptions, EngineKind, ForeignKeyDef, Generated, IndexDef,
-    KeyDef, ObjectRef, PartitionChild, PartitionInfo, PartitionOf, RelationKind, TableDescription,
-    format_pg_ddl, parse_fk_actions, parse_index_def, resolve_row_identity,
+    CheckDef, ColumnDef, CoreError, EngineKind, ForeignKeyDef, Generated, IndexDef, KeyDef,
+    ObjectRef, PartitionChild, PartitionInfo, PartitionOf, RelationKind, TableDescription,
+    parse_fk_actions, parse_index_def, resolve_row_identity,
 };
+
+use saveslot_model::{Level, SchemaModel};
 
 use crate::catalog::QueryId;
 use crate::session::SessionHandle;
@@ -25,6 +27,13 @@ fn list(row: &[saveslot_core::Cell], i: usize) -> Vec<String> {
     cell(row, i)
         .map(|s| s.split('\u{1f}').map(str::to_owned).collect())
         .unwrap_or_default()
+}
+
+/// The DDL of a relation: the engine's own text, or the schema to write it from.
+#[derive(Debug, Clone)]
+pub enum TableDdl {
+    Text(String),
+    Model(Box<SchemaModel>),
 }
 
 impl SessionHandle {
@@ -269,15 +278,15 @@ impl SessionHandle {
         })
     }
 
-    /// `CREATE` statement(s) for the relation. CockroachDB: `SHOW CREATE` as is. SQLite: the
-    /// statements it stored. PostgreSQL: reconstructed (no server-side function), with a header
-    /// listing what is omitted.
-    pub async fn table_ddl(&self, d: &TableDescription) -> Result<String, CoreError> {
-        let info = self.info().clone();
-        match info.engine {
+    /// What the DDL tab shows for the relation. CockroachDB: `SHOW CREATE` as is. SQLite: the
+    /// statements it stored. PostgreSQL has no server-side function, so the schema is read for
+    /// `saveslot-schema` to write it.
+    pub async fn table_ddl(&self, d: &TableDescription) -> Result<TableDdl, CoreError> {
+        match self.info().engine {
             EngineKind::Sqlite => {
                 let (schema, table) = (d.object.schema.clone(), d.object.name.clone());
-                self.on_sqlite(move |e| e.ddl(&schema, &table)).await
+                let text = self.on_sqlite(move |e| e.ddl(&schema, &table)).await?;
+                Ok(TableDdl::Text(text))
             }
             EngineKind::Cockroach => {
                 let sql = format!(
@@ -286,17 +295,15 @@ impl SessionHandle {
                     quote_ident(&d.object.name)?
                 );
                 let rs = self.query_params(&sql, vec![]).await?;
-                Ok(rs.rows.first().and_then(|r| cell(r, 0)).unwrap_or_default())
+                Ok(TableDdl::Text(
+                    rs.rows.first().and_then(|r| cell(r, 0)).unwrap_or_default(),
+                ))
             }
             _ => {
-                let server = format!("PostgreSQL {}", info.server_version);
-                Ok(format_pg_ddl(
-                    d,
-                    &DdlOptions {
-                        server: &server,
-                        target_schema: None,
-                    },
-                ))
+                let schema = self
+                    .introspect_schema(&d.object.schema, Level::Sources, 0)
+                    .await?;
+                Ok(TableDdl::Model(Box::new(schema)))
             }
         }
     }

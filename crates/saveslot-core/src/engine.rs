@@ -30,6 +30,19 @@ impl EngineKind {
         }
     }
 
+    /// The engine a saved [`Self::display_name`] stands for.
+    pub fn from_display_name(name: &str) -> Option<Self> {
+        [
+            EngineKind::Postgres,
+            EngineKind::Cockroach,
+            EngineKind::Sqlite,
+            EngineKind::MySql,
+            EngineKind::MariaDb,
+        ]
+        .into_iter()
+        .find(|e| e.display_name() == name)
+    }
+
     /// Engines reached over the network (host, port, TLS, proxies, passwords).
     pub fn is_networked(self) -> bool {
         self.capabilities().contains(Capabilities::NETWORK)
@@ -59,8 +72,29 @@ impl EngineKind {
                     | C::COPY_FROM_STDIN
                     | C::DISABLE_TRIGGERS
                     | C::PG_CLIENT_TOOLS
+                    | C::TRANSACTIONAL_DDL
+                    | C::DROP_CASCADE
+                    | C::IDENTITY_COLUMNS
+                    | C::ROUTINES
+                    | C::TRIGGERS
+                    | C::RULES
+                    | C::USER_TYPES
+                    | C::DOMAINS_AND_EXTENSIONS
+                    | C::CONCURRENT_INDEX
+                    | C::TABLE_STORAGE
+                    | C::ROW_SECURITY
             }
-            EngineKind::Cockroach => pg_wire | C::SNAPSHOT_READS | C::JOBS,
+            EngineKind::Cockroach => {
+                pg_wire
+                    | C::SNAPSHOT_READS
+                    | C::JOBS
+                    | C::DROP_CASCADE
+                    | C::IDENTITY_COLUMNS
+                    | C::ROUTINES
+                    | C::TRIGGERS
+                    | C::USER_TYPES
+                    | C::ROW_SECURITY
+            }
             // Attached databases appear as schemas; cancel is `sqlite3_interrupt`, which is local.
             EngineKind::Sqlite => {
                 C::TRANSACTIONS
@@ -70,6 +104,9 @@ impl EngineKind {
                     | C::STATEMENT_TIMEOUT
                     | C::RETURNING
                     | C::LOCAL_FILE
+                    | C::TRANSACTIONAL_DDL
+                    | C::TABLE_REBUILD
+                    | C::TRIGGERS
             }
             EngineKind::MySql | EngineKind::MariaDb => C::NONE,
         }
@@ -78,7 +115,7 @@ impl EngineKind {
 
 /// What an engine supports. A small bit set (no dependency for a dozen flags).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct Capabilities(u32);
+pub struct Capabilities(u64);
 
 impl Capabilities {
     pub const NONE: Self = Self(0);
@@ -119,6 +156,32 @@ impl Capabilities {
     /// `pg_dump`, `pg_restore` and `psql` can dump and restore it (PostgreSQL; CockroachDB has
     /// its own `BACKUP`, and `pg_dump` cannot read its catalogs).
     pub const PG_CLIENT_TOOLS: Self = Self(1 << 21);
+    /// DDL rolls back with its transaction. Not CockroachDB: it commits before DDL by default and
+    /// can report a schema change failing after `COMMIT` (spike S26, ADR-059).
+    pub const TRANSACTIONAL_DDL: Self = Self(1 << 22);
+    /// `DROP … CASCADE` exists.
+    pub const DROP_CASCADE: Self = Self(1 << 23);
+    /// Changing a table may mean rebuilding it, which can also put its columns in another order
+    /// (SQLite).
+    pub const TABLE_REBUILD: Self = Self(1 << 24);
+    /// `GENERATED … AS IDENTITY` columns.
+    pub const IDENTITY_COLUMNS: Self = Self(1 << 25);
+    /// Stored functions and procedures.
+    pub const ROUTINES: Self = Self(1 << 26);
+    /// Triggers.
+    pub const TRIGGERS: Self = Self(1 << 27);
+    /// Query rewrite rules (PostgreSQL).
+    pub const RULES: Self = Self(1 << 28);
+    /// Sequences, enum and composite types and schemas can be made.
+    pub const USER_TYPES: Self = Self(1 << 29);
+    /// Domains and extensions.
+    pub const DOMAINS_AND_EXTENSIONS: Self = Self(1 << 30);
+    /// `CREATE INDEX CONCURRENTLY`.
+    pub const CONCURRENT_INDEX: Self = Self(1 << 31);
+    /// Unlogged tables, storage parameters and tablespaces.
+    pub const TABLE_STORAGE: Self = Self(1 << 32);
+    /// Row-level security.
+    pub const ROW_SECURITY: Self = Self(1 << 33);
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -151,6 +214,11 @@ mod tests {
         assert!(!lite.contains(Capabilities::PG_CLIENT_TOOLS));
         assert!(lite.contains(Capabilities::LOCAL_FILE | Capabilities::RETURNING));
         assert!(!lite.contains(Capabilities::NETWORK));
+        assert!(pg.contains(Capabilities::ROUTINES | Capabilities::TRIGGERS | Capabilities::RULES));
+        assert!(crdb.contains(Capabilities::ROUTINES | Capabilities::TRIGGERS));
+        assert!(!crdb.contains(Capabilities::RULES));
+        assert!(lite.contains(Capabilities::TRIGGERS));
+        assert!(!lite.contains(Capabilities::ROUTINES));
         assert!(!lite.contains(Capabilities::UPDATE_DEFAULT));
         assert!(EngineKind::MySql.capabilities() == Capabilities::NONE);
     }

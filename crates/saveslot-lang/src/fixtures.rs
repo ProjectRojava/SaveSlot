@@ -26,6 +26,7 @@ fn columns(spec: &[(&str, &str)]) -> Vec<Column> {
             type_name: (*ty).into(),
             nullable: true,
             default: None,
+            identity: None,
             generated: None,
             hidden: false,
             collation: None,
@@ -131,9 +132,12 @@ impl ModelBuilder {
                         columns: strings(ref_columns),
                         on_update: "NO ACTION".into(),
                         on_delete: "NO ACTION".into(),
+                        match_full: false,
                     }),
                     deferrable: false,
+                    initially_deferred: false,
                     validated: true,
+                    check_expr: None,
                 });
             }
         }

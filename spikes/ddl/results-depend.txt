@@ -1,0 +1,52 @@
+################ crdb
+DROP SCHEMA IF EXISTS phase14_s26 CASCADE;
+DROP SCHEMA
+CREATE SCHEMA phase14_s26;
+CREATE SCHEMA
+SET search_path TO phase14_s26;
+SET
+CREATE SEQUENCE seq;
+CREATE SEQUENCE
+CREATE TYPE mood AS ENUM ('a');
+CREATE TYPE
+CREATE TABLE parent (id INT PRIMARY KEY);
+CREATE TABLE
+CREATE TABLE child (id INT PRIMARY KEY DEFAULT nextval('phase14_s26.seq'), m mood, parent INT REFERENCES parent (id));
+NOTICE:  00000: waiting for job(s) to complete: 1235440263987888129
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+NOTICE:  00000: using sequential values in a primary key does not perform as well as using random UUIDs. See https://www.cockroachlabs.com/docs/v26.4/serial.html
+LOCATION:  CreateTable, create_table.go:447
+CREATE TABLE
+CREATE VIEW v AS SELECT id, m FROM child;
+NOTICE:  00000: waiting for job(s) to complete: 1235440264484880385, 1235440264483274753
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+CREATE VIEW
+SELECT classid::regclass, objid, objid::regclass, refclassid::regclass, refobjid, refobjid::regclass, deptype FROM pg_depend WHERE refobjid IN ('seq'::regclass, 'parent'::regclass, 'child'::regclass);
+  classid   |   objid   |   objid   | refclassid | refobjid | refobjid | deptype 
+------------+-----------+-----------+------------+----------+----------+---------
+ pg_rewrite | 796269189 | 796269189 | pg_class   |     5781 | child    | n
+ pg_rewrite | 796269189 | 796269189 | pg_class   |     5781 | child    | n
+(2 rows)
+
+SELECT adrelid::regclass, oid, pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid = 'child'::regclass;
+ adrelid |    oid     |             pg_get_expr              
+---------+------------+--------------------------------------
+ child   | 3038643266 | nextval('phase14_s26.seq'::regclass)
+(1 row)
+
+DROP SEQUENCE seq RESTRICT;
+ERROR:  2BP01: cannot drop sequence seq because other objects depend on it
+LOCATION:  DropSequence, drop_sequence.go:60
+DROP TYPE mood;
+ERROR:  2BP01: cannot drop type "mood" because other objects ([defaultdb.phase14_s26.child defaultdb.phase14_s26.v]) still depend on it
+LOCATION:  DropType, drop_type.go:82
+DROP TABLE parent RESTRICT;
+DROP SCHEMA phase14_s26 CASCADE;
+ERROR:  2BP01: "parent" is referenced by foreign key from table "child"
+LOCATION:  DropTable, drop_table.go:85
+NOTICE:  00000: waiting for job(s) to complete: 1235440265977987073
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+DROP SCHEMA

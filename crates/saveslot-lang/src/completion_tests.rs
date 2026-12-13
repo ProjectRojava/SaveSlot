@@ -491,3 +491,36 @@ fn completion_is_fast_on_the_large_model() {
     // The 50 ms budget is gated on release builds in 11m; this catches an accidental O(n²).
     assert!(p95.as_millis() < 500, "p95 {p95:?}");
 }
+
+#[test]
+fn virtual_keys_join_tables_that_have_no_real_key() {
+    let key = |table: &str, column: &str| saveslot_core::VirtualForeignKey {
+        database: "app".into(),
+        schema: "public".into(),
+        table: table.into(),
+        columns: vec![column.into()],
+        ref_schema: "public".into(),
+        ref_table: "customers".into(),
+        ref_columns: vec!["id".into()],
+    };
+    let snapshot = ModelBuilder::new(EngineKind::Postgres)
+        .table("public", "customers", &[("id", "bigint")])
+        .table("public", "notes", &[("about", "bigint")])
+        .build();
+    let snapshot = Arc::into_inner(snapshot)
+        .expect("not shared yet")
+        .with_virtual_keys(&[key("notes", "about"), key("missing", "x")]);
+    let snapshot = Arc::new(snapshot);
+    let clause = "customers c ON c.id = n.about";
+    let items = complete_in("SELECT * FROM notes n JOIN $0", snapshot.clone());
+    let offered = &items[position(&items, clause)];
+    assert!(
+        offered
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("virtual")),
+        "{offered:?}"
+    );
+    let items = complete_in("SELECT * FROM notes n JOIN customers c ON $0", snapshot);
+    assert!(has(&items, "c.id = n.about"), "{:?}", labels(&items, 10));
+}

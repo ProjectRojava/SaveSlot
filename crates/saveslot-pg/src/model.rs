@@ -8,14 +8,26 @@
 
 use std::collections::HashMap;
 
-use saveslot_core::{CoreError, EngineKind, dialect_for, parse_fk_actions, parse_index_def};
+use saveslot_core::definitions::{CrdbCreate, parse_crdb_create, parse_index_definition};
+use saveslot_core::{CoreError, EngineKind, dialect_for, parse_fk_actions};
 use saveslot_model::{
-    Body, Column, Constraint, ConstraintKind, Dependency, DependencyKind, ForeignRef, GenericBody,
-    Grant, Index, JobAction, JobInfo, Level, Object, ObjectId, ObjectKind, Partition,
-    RelationStats, RoutineBody, SchemaModel, TableBody, TriggerBody, ViewBody,
+    Attribute, Body, Column, ColumnFamily, Constraint, ConstraintKind, Dependency, DependencyKind,
+    DomainBody, ForeignRef, GeneratedColumn, GenericBody, Grant, Identity, Index, JobAction,
+    JobInfo, Level, Object, ObjectId, ObjectKind, Partition, RelationStats, RoutineBody,
+    SchemaModel, SequenceBody, SequenceOptions, TableBody, TriggerBody, TypeBody, TypeShape,
+    ViewBody,
 };
 
-use crate::catalog::QueryId;
+use crate::catalog::{QueryId, narrowed};
+
+/// What a model read covers.
+enum Scope {
+    /// The whole schema; its oid as text.
+    Schema(String),
+    /// Some relations of the schema only, as a text array of oids (`{16385,16390}`): the table
+    /// form's narrowed read (ADR-072).
+    Relations(String),
+}
 use crate::session::SessionHandle;
 
 /// A `pg_class` row: the catalog number, the same for every engine of this family.
@@ -25,6 +37,7 @@ const CLASS_RULE: u32 = 2618;
 const CLASS_POLICY: u32 = 3256;
 const CLASS_TYPE: u32 = 1247;
 const CLASS_PROC: u32 = 1255;
+const CLASS_NAMESPACE: u32 = 2615;
 
 /// Separates the elements of an aggregated list inside one text cell (never part of a name).
 const LIST_SEPARATOR: char = '\u{1f}';
@@ -89,6 +102,92 @@ impl SessionHandle {
         self.introspect_schema_at(schema, level, now, None).await
     }
 
+    /// Add what only CockroachDB's `SHOW CREATE` says to a schema read at `Structure` or above:
+    /// column families, and each sequence's real type and cache (the catalogs report `int8` and
+    /// 1). One statement per table and sequence (about 20 ms each), so it is not part of
+    /// introspection: DDL generation and compare call it. Does nothing on other engines.
+    pub async fn read_create_details(&self, schema: &mut SchemaModel) -> Result<(), CoreError> {
+        self.create_details(schema, None).await
+    }
+
+    /// What the table form reads of `schema` (ADR-072), at `Sources`: `table` and the relations
+    /// a change to it can touch (the views over it, its sequences and partitions, the tables
+    /// whose foreign keys point at it), with what hangs off them, and CockroachDB's `SHOW CREATE`
+    /// details for the table and its sequences. Nothing for a new table. Each catalog query is
+    /// matched by oid: over a remote connection to CockroachDB, a schema-wide read builds the
+    /// catalog of the whole database on every query, which takes minutes. SQLite, a local file,
+    /// reads the whole schema.
+    pub async fn read_table_form_schema(
+        &self,
+        schema: &str,
+        table: Option<&str>,
+        now: u64,
+    ) -> Result<SchemaModel, CoreError> {
+        if self.is_sqlite() {
+            return self.introspect_schema(schema, Level::Sources, now).await;
+        }
+        let Some(table) = table else {
+            let mut empty = SchemaModel::new(schema, Level::Sources);
+            empty.introspected_at = now;
+            return Ok(empty);
+        };
+        let dialect = dialect_for(self.info().engine);
+        let qualified = format!(
+            "{}.{}",
+            dialect.quote_ident(schema)?,
+            dialect.quote_ident(table)?
+        );
+        let oids: Vec<String> = self
+            .run_query_id(QueryId::ModelScope, &[&qualified])
+            .await?
+            .rows
+            .iter()
+            .filter_map(|r| string(r, 0))
+            .collect();
+        let scope = Scope::Relations(format!("{{{}}}", oids.join(",")));
+        let mut read = self
+            .read_model(schema, Level::Sources, now, None, scope)
+            .await?;
+        self.create_details(&mut read, Some(table)).await?;
+        Ok(read)
+    }
+
+    async fn create_details(
+        &self,
+        schema: &mut SchemaModel,
+        only: Option<&str>,
+    ) -> Result<(), CoreError> {
+        if self.info().engine != EngineKind::Cockroach {
+            return Ok(());
+        }
+        let dialect = dialect_for(EngineKind::Cockroach);
+        for o in &mut schema.objects {
+            let (noun, table) = match &o.body {
+                Body::Table(_) => ("TABLE", Some(&o.meta.name)),
+                Body::Sequence(q) => ("SEQUENCE", q.owned_by.as_ref().map(|(_, t, _)| t)),
+                _ => continue,
+            };
+            if only.is_some_and(|wanted| table.is_none_or(|t| t != wanted)) {
+                continue;
+            }
+            let sql = format!(
+                "SHOW CREATE {noun} {}.{}",
+                dialect.quote_ident(&schema.name)?,
+                dialect.quote_ident(&o.meta.name)?
+            );
+            let rs = self.query(&sql, 1).await?;
+            if let Some(detail) = rs
+                .rows
+                .first()
+                .and_then(|r| text(r, 1))
+                .and_then(parse_crdb_create)
+            {
+                apply_create_detail(&mut o.body, detail);
+            }
+        }
+        Ok(())
+    }
+
     /// [`Self::introspect_schema`] with a fingerprint the caller took just before (the pipeline
     /// reads it once per schema: on CockroachDB it costs seconds for a schema of hundreds of tables).
     pub(crate) async fn introspect_schema_at(
@@ -105,12 +204,27 @@ impl SessionHandle {
                 .await;
         }
         let ns = self.namespace_oid(schema).await?;
+        self.read_model(schema, level, now, known_fingerprint, Scope::Schema(ns))
+            .await
+    }
+
+    /// The model of `schema` at `level`, or of some of its relations only (see [`Scope`]).
+    async fn read_model(
+        &self,
+        schema: &str,
+        level: Level,
+        now: u64,
+        known_fingerprint: Option<String>,
+        scope: Scope,
+    ) -> Result<SchemaModel, CoreError> {
+        let narrowed = matches!(scope, Scope::Relations(_));
         // The fingerprint is taken first: a change racing with the reads below makes the next check
         // differ, so the model is refreshed rather than wrongly trusted.
-        let fingerprint = match known_fingerprint {
-            Some(f) => Some(f),
-            None => self
-                .run_query_id(QueryId::ModelFingerprint, &[&ns])
+        let fingerprint = match (known_fingerprint, &scope) {
+            (Some(f), _) => Some(f),
+            (None, Scope::Relations(_)) => None,
+            (None, Scope::Schema(ns)) => self
+                .run_query_id(QueryId::ModelFingerprint, &[ns])
                 .await?
                 .rows
                 .first()
@@ -119,77 +233,101 @@ impl SessionHandle {
         let mut out = SchemaModel::new(schema, level);
         out.introspected_at = now;
         out.fingerprint = fingerprint;
-        out.owner = self
-            .list_schemas()
-            .await?
-            .into_iter()
-            .find(|s| s.name == schema)
-            .and_then(|s| s.owner);
+        // The schema's owner is the same on both sides of every comparison the form makes.
+        if !narrowed {
+            out.owner = self
+                .list_schemas()
+                .await?
+                .into_iter()
+                .find(|s| s.name == schema)
+                .and_then(|s| s.owner);
+        }
 
         let mut b = Builder::new(schema, level, now);
-        for r in &self.run_query_id(QueryId::ModelObjects, &[&ns]).await?.rows {
+        b.cockroach = self.info().engine == EngineKind::Cockroach;
+        for r in &self.model_query(QueryId::ModelObjects, &scope).await?.rows {
             b.object(r);
         }
         if level >= Level::Structure {
-            for r in &self.run_query_id(QueryId::ModelColumns, &[&ns]).await?.rows {
+            for r in &self.model_query(QueryId::ModelColumns, &scope).await?.rows {
                 b.column(r);
             }
-            for r in &self
-                .run_query_id(QueryId::ModelComments, &[&ns])
-                .await?
-                .rows
-            {
+            for r in &self.model_query(QueryId::ModelComments, &scope).await?.rows {
                 b.comment(r);
             }
             for r in &self
-                .run_query_id(QueryId::ModelConstraints, &[&ns])
+                .model_query(QueryId::ModelConstraints, &scope)
                 .await?
                 .rows
             {
                 b.constraint(r);
             }
-            for r in &self.run_query_id(QueryId::ModelIndexes, &[&ns]).await?.rows {
+            for r in &self.model_query(QueryId::ModelIndexes, &scope).await?.rows {
                 b.index(r);
             }
             for r in &self
-                .run_query_id(QueryId::ModelPartitions, &[&ns])
+                .model_query(QueryId::ModelPartitions, &scope)
                 .await?
                 .rows
             {
                 b.partition(r);
             }
             for r in &self
-                .run_query_id(QueryId::ModelTableFlags, &[&ns])
+                .model_query(QueryId::ModelTableFlags, &scope)
                 .await?
                 .rows
             {
                 b.table_flags(r);
             }
-            let sources = if level >= Level::Sources {
-                "true"
-            } else {
-                "false"
-            };
+            if !narrowed {
+                for r in &self.model_query(QueryId::ModelTypes, &scope).await?.rows {
+                    b.type_part(r);
+                }
+            }
+            // CockroachDB's partitions do not show in its catalog, so nothing is inherited.
+            if self.info().engine != EngineKind::Cockroach {
+                for r in &self
+                    .model_query(QueryId::ModelInherited, &scope)
+                    .await?
+                    .rows
+                {
+                    b.inherited(r);
+                }
+            }
+            if let Scope::Schema(ns) = &scope {
+                let sources = if level >= Level::Sources {
+                    "true"
+                } else {
+                    "false"
+                };
+                for r in &self
+                    .run_query_id(QueryId::ModelRoutines, &[ns, sources])
+                    .await?
+                    .rows
+                {
+                    b.routine(r);
+                }
+            }
             for r in &self
-                .run_query_id(QueryId::ModelRoutines, &[&ns, sources])
+                .model_query(QueryId::ModelSequences, &scope)
                 .await?
                 .rows
             {
-                b.routine(r);
+                b.sequence(r);
             }
             out.dependencies = b.dependencies(
                 &self
-                    .run_query_id(QueryId::ModelDependencies, &[&ns])
+                    .model_query(QueryId::ModelDependencies, &scope)
                     .await?
                     .rows,
             );
         }
         if level >= Level::Sources {
-            for r in &self.run_query_id(QueryId::ModelSources, &[&ns]).await?.rows {
+            for r in &self.model_query(QueryId::ModelSources, &scope).await?.rows {
                 b.source(r);
             }
-            for r in &self.run_query_id(QueryId::ModelGrants, &[&ns]).await?.rows {
-                b.grant(r);
+            for r in &self.model_query(QueryId::ModelGrants, &scope).await?.rows {
+                out.grants.extend(b.grant(r));
             }
         }
         out.objects = b.finish();
@@ -355,6 +493,21 @@ impl SessionHandle {
             .and_then(|r| string(r, 2)))
     }
 
+    /// One model query over `scope`.
+    async fn model_query(
+        &self,
+        id: QueryId,
+        scope: &Scope,
+    ) -> Result<std::sync::Arc<saveslot_core::ResultSet>, CoreError> {
+        match scope {
+            Scope::Schema(ns) => self.run_query_id(id, &[ns]).await,
+            Scope::Relations(oids) => {
+                self.query_params(&narrowed(self.catalog().sql(id)), vec![oids.clone()])
+                    .await
+            }
+        }
+    }
+
     async fn namespace_oid(&self, schema: &str) -> Result<String, CoreError> {
         let rs = self.run_query_id(QueryId::NamespaceOid, &[schema]).await?;
         rs.rows
@@ -407,6 +560,8 @@ struct Builder {
     at: HashMap<Key, usize>,
     /// Relation name → its index, for partition children and trigger targets.
     relations: HashMap<String, usize>,
+    /// Argument type names are CockroachDB's.
+    cockroach: bool,
 }
 
 impl Builder {
@@ -418,10 +573,37 @@ impl Builder {
             objects: Vec::new(),
             at: HashMap::new(),
             relations: HashMap::new(),
+            cockroach: false,
         }
     }
 
-    fn finish(self) -> Vec<Object> {
+    /// The objects, with each identity column given the options of the sequence it owns.
+    fn finish(mut self) -> Vec<Object> {
+        let owned: Vec<(String, String, SequenceOptions)> = self
+            .objects
+            .iter()
+            .filter_map(|o| match &o.body {
+                Body::Sequence(q) => q
+                    .owned_by
+                    .as_ref()
+                    .map(|(_, t, c)| (t.clone(), c.clone(), q.options.clone())),
+                _ => None,
+            })
+            .collect();
+        for (table, column, options) in owned {
+            let Some(&i) = self.relations.get(&table) else {
+                continue;
+            };
+            if let Some(Body::Table(t)) = self.objects.get_mut(i).map(|o| &mut o.body)
+                && let Some(identity) = t
+                    .columns
+                    .iter_mut()
+                    .find(|c| c.name == column)
+                    .and_then(|c| c.identity.as_mut())
+            {
+                identity.sequence = Some(options);
+            }
+        }
         self.objects
     }
 
@@ -466,7 +648,7 @@ impl Builder {
                 } else {
                     ObjectKind::Type
                 };
-                (kind, self.attrs_body([("type", type_label(extra1))]))
+                (kind, self.type_body(extra1))
             }
             "collation" => (ObjectKind::Collation, self.attrs_body::<0>([])),
             "operator" => (ObjectKind::Operator, self.attrs_body::<0>([])),
@@ -518,8 +700,27 @@ impl Builder {
             ObjectKind::Function | ObjectKind::Procedure | ObjectKind::Aggregate => {
                 Body::Routine(RoutineBody::default())
             }
+            ObjectKind::Sequence => Body::Sequence(SequenceBody::default()),
             _ => Body::Generic(GenericBody::default()),
         }
+    }
+
+    /// An empty shape for [`Self::type_part`] to fill; base and multirange types have none.
+    fn type_body(&self, typtype: &str) -> Body {
+        let shape = match typtype {
+            _ if self.level < Level::Structure => return Body::None,
+            "d" => return Body::Domain(DomainBody::default()),
+            "e" => TypeShape::Enum(Vec::new()),
+            "c" => TypeShape::Composite(Vec::new()),
+            "r" => TypeShape::Range {
+                subtype: String::new(),
+            },
+            other => return self.attrs_body([("type", type_label(other))]),
+        };
+        Body::Type(TypeBody {
+            shape,
+            source: None,
+        })
     }
 
     fn attrs_body<const N: usize>(&self, attrs: [(&str, &str); N]) -> Body {
@@ -549,18 +750,22 @@ impl Builder {
         };
         let expr = string(r, 5);
         let identity = match text(r, 6) {
-            Some("a") => Some("GENERATED ALWAYS AS IDENTITY".to_owned()),
-            Some("d") => Some("GENERATED BY DEFAULT AS IDENTITY".to_owned()),
+            Some(kind @ ("a" | "d")) => Some(Identity {
+                always: kind == "a",
+                sequence: None,
+            }),
             _ => None,
         };
-        let stored = text(r, 7) == Some("s");
         // For a generated column the stored expression is the generation, not a default.
-        let (default, generated) = match (stored, identity) {
-            (true, _) => (
+        let (default, generated) = match (text(r, 7), expr) {
+            (Some(kind @ ("s" | "v")), Some(expr)) => (
                 None,
-                expr.map(|e| format!("GENERATED ALWAYS AS ({e}) STORED")),
+                Some(GeneratedColumn {
+                    expr,
+                    stored: kind == "s",
+                }),
             ),
-            (false, identity) => (expr, identity),
+            (_, expr) => (expr, None),
         };
         let col = Column {
             ordinal,
@@ -568,6 +773,7 @@ impl Builder {
             type_name,
             nullable: !flag(r, 4),
             default,
+            identity,
             generated,
             hidden: flag(r, 8),
             collation: string(r, 9),
@@ -581,13 +787,17 @@ impl Builder {
     }
 
     /// `relation, name, type, definition, columns, ref schema, ref table, ref columns, deferrable,
-    /// validated`.
+    /// validated, initially deferred, match type, check expression`.
     fn constraint(&mut self, r: &Row) {
         let (Some(rel), Some(name), Some(kind), Some(definition)) =
             (number(r, 0), string(r, 1), text(r, 2), string(r, 3))
         else {
             return;
         };
+        // CockroachDB's own check behind a hash-sharded index: it comes with the index.
+        if name.starts_with("check_crdb_internal_") {
+            return;
+        }
         let kind = match kind {
             "p" => ConstraintKind::PrimaryKey,
             "u" => ConstraintKind::Unique,
@@ -604,10 +814,19 @@ impl Builder {
                     columns: list(r, 7),
                     on_update,
                     on_delete,
+                    match_full: text(r, 11) == Some("f"),
                 })
             }
             _ => None,
         };
+        // CockroachDB also lists a partial or expression unique index as a constraint, naming
+        // dropped placeholder columns; the index itself carries it.
+        if kind == ConstraintKind::Unique
+            && (definition.contains(" WHERE ")
+                || list(r, 4).iter().any(|c| c.contains("pg.dropped")))
+        {
+            return;
+        }
         let c = Constraint {
             name,
             kind,
@@ -616,6 +835,8 @@ impl Builder {
             foreign,
             deferrable: flag(r, 8),
             validated: flag(r, 9),
+            initially_deferred: flag(r, 10),
+            check_expr: string(r, 12),
         };
         if let Some(Body::Table(t)) = self.relation(rel).map(|o| &mut o.body) {
             t.constraints.push(c);
@@ -628,19 +849,17 @@ impl Builder {
         else {
             return;
         };
-        let (columns, _, predicate) = parse_index_def(&definition);
-        // CockroachDB spells the default direction out (`qty ASC`); the model names the column.
-        let columns = columns
-            .into_iter()
-            .map(|c| c.strip_suffix(" ASC").map_or(c.clone(), str::to_owned))
-            .collect();
+        let parsed = parse_index_definition(&definition);
         let idx = Index {
             name,
-            columns,
+            keys: parsed.keys,
+            include: parsed.include,
             unique: flag(r, 2),
             primary: flag(r, 3),
             method: string(r, 4).unwrap_or_default(),
-            predicate,
+            predicate: parsed.predicate,
+            nulls_not_distinct: parsed.nulls_not_distinct,
+            hash_buckets: parsed.hash_buckets,
             definition,
         };
         match self.relation(rel).map(|o| &mut o.body) {
@@ -688,21 +907,134 @@ impl Builder {
         }
     }
 
-    /// `relation, row security, unlogged`.
+    /// `relation, row security, unlogged, options`.
     fn table_flags(&mut self, r: &Row) {
         let Some(rel) = number(r, 0) else { return };
         let (security, unlogged) = (flag(r, 1), flag(r, 2));
-        if let Some(Body::Table(t)) = self.relation(rel).map(|o| &mut o.body) {
-            t.row_security = security;
-            t.unlogged = unlogged;
+        let options = text(r, 3).unwrap_or_default().to_owned();
+        let option = |name: &str| {
+            options
+                .split(',')
+                .find_map(|o| o.strip_prefix(name)?.strip_prefix('='))
+        };
+        // `schema_locked` is CockroachDB's own lock on its schema, not a choice; the view
+        // options have fields of their own.
+        let storage: Vec<String> = options
+            .split(',')
+            .filter(|o| {
+                let name = o.split('=').next().unwrap_or_default();
+                !matches!(
+                    name,
+                    "" | "schema_locked" | "check_option" | "security_barrier"
+                )
+            })
+            .map(str::to_owned)
+            .collect();
+        let tablespace = string(r, 4);
+        match self.relation(rel).map(|o| &mut o.body) {
+            Some(Body::Table(t)) => {
+                t.row_security = security;
+                t.force_row_security = flag(r, 5);
+                t.unlogged = unlogged;
+                t.storage = storage;
+                t.tablespace = tablespace;
+            }
+            Some(Body::View(v)) => {
+                v.check_option = option("check_option").map(str::to_owned);
+                v.security_barrier = option("security_barrier") == Some("true");
+                v.storage = storage;
+                v.tablespace = tablespace;
+            }
+            _ => {}
         }
     }
 
-    /// `oid, arguments, result, language, definition`.
+    /// `kind, type oid, position, text 1, text 2, flag`, ordered by type and position.
+    fn type_part(&mut self, r: &Row) {
+        let (Some(kind), Some(oid), Some(first)) = (text(r, 0), number(r, 1), string(r, 3)) else {
+            return;
+        };
+        let second = string(r, 4);
+        let Some(o) = self.get((CLASS_TYPE, oid)) else {
+            return;
+        };
+        match (kind, &mut o.body) {
+            ("e", Body::Type(t)) => {
+                if let TypeShape::Enum(labels) = &mut t.shape {
+                    labels.push(first);
+                }
+            }
+            ("c", Body::Type(t)) => {
+                if let TypeShape::Composite(attributes) = &mut t.shape {
+                    attributes.push(Attribute {
+                        name: first,
+                        type_name: second.unwrap_or_default(),
+                    });
+                }
+            }
+            ("r", Body::Type(t)) => t.shape = TypeShape::Range { subtype: first },
+            ("d", Body::Domain(d)) => {
+                d.base_type = first;
+                d.default = second;
+                d.not_null = flag(r, 5);
+            }
+            ("k", Body::Domain(d)) => d
+                .checks
+                .extend(second.map(|definition| (first, definition))),
+            _ => {}
+        }
+    }
+
+    /// `relation, name of a constraint or index it has from its parent`.
+    fn inherited(&mut self, r: &Row) {
+        let (Some(rel), Some(name)) = (number(r, 0), string(r, 1)) else {
+            return;
+        };
+        if let Some(Body::Table(t)) = self.relation(rel).map(|o| &mut o.body) {
+            t.inherited.push(name);
+        }
+    }
+
+    /// `oid, type, start, increment, min, max, cache, cycle, owner schema, table, column`.
+    fn sequence(&mut self, r: &Row) {
+        let Some(oid) = number(r, 0) else { return };
+        let int = |i: usize| text(r, i).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+        let body = SequenceBody {
+            options: SequenceOptions {
+                data_type: string(r, 1).unwrap_or_default(),
+                start: int(2),
+                increment: int(3),
+                min: int(4),
+                max: int(5),
+                cache: int(6),
+                cycle: flag(r, 7),
+            },
+            owned_by: string(r, 8)
+                .zip(string(r, 9))
+                .zip(string(r, 10))
+                .map(|((s, t), c)| (s, t, c)),
+        };
+        if let Some(o) = self.get((CLASS_RELATION, oid)) {
+            o.body = Body::Sequence(body);
+        }
+    }
+
+    /// `oid, arguments, result, language, definition, argument types`.
     fn routine(&mut self, r: &Row) {
         let Some(oid) = number(r, 0) else { return };
+        let types = text(r, 5).unwrap_or_default();
+        let argument_types = if self.cockroach {
+            types
+                .split(", ")
+                .map(crdb_type_name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else {
+            types.to_owned()
+        };
         let body = RoutineBody {
             arguments: format!("({})", text(r, 1).unwrap_or_default()),
+            argument_types,
             returns: string(r, 2),
             language: string(r, 3),
             source: string(r, 4),
@@ -721,6 +1053,8 @@ impl Builder {
             Some(Body::View(v)) => v.definition = Some(def),
             Some(Body::Trigger(t)) => t.definition = Some(def),
             Some(Body::Generic(g)) => g.source = Some(def),
+            Some(Body::Type(t)) => t.source = Some(def),
+            Some(Body::Domain(d)) => d.source = Some(def),
             _ => {}
         }
     }
@@ -749,23 +1083,23 @@ impl Builder {
         }
     }
 
-    /// `relation, grantee, privilege, grantable`.
-    fn grant(&mut self, r: &Row) {
-        let (Some(rel), Some(grantee), Some(privilege)) =
-            (number(r, 0), string(r, 1), string(r, 2))
-        else {
-            return;
-        };
+    /// `catalog, object, column, grantee, privilege, grantable`. Returns the privileges on the
+    /// schema itself.
+    fn grant(&mut self, r: &Row) -> Option<Grant> {
+        let (class, oid) = (number(r, 0)?, number(r, 1)?);
         let g = Grant {
-            grantee,
-            privilege,
-            grantable: flag(r, 3),
+            column: string(r, 2).filter(|c| !c.is_empty()),
+            grantee: string(r, 3)?,
+            privilege: string(r, 4)?,
+            grantable: flag(r, 5),
         };
-        match self.relation(rel).map(|o| &mut o.body) {
-            Some(Body::Table(t)) => t.grants.push(g),
-            Some(Body::View(v)) => v.grants.push(g),
-            _ => {}
+        if class == CLASS_NAMESPACE {
+            return Some(g);
         }
+        if let Some(o) = self.get((class, oid)) {
+            o.meta.grants.push(g);
+        }
+        None
     }
 
     /// `from catalog, from oid, to catalog, to oid, type`. Edges from objects outside the schema
@@ -794,6 +1128,47 @@ impl Builder {
                 seen.insert(d.clone()).then_some(d)
             })
             .collect()
+    }
+}
+
+fn apply_create_detail(body: &mut Body, detail: CrdbCreate) {
+    match (body, detail) {
+        (Body::Table(t), CrdbCreate::Table { families, .. }) => {
+            t.families = families
+                .into_iter()
+                .map(|(name, columns)| ColumnFamily { name, columns })
+                .collect();
+        }
+        (
+            Body::Sequence(q),
+            CrdbCreate::Sequence {
+                data_type, cache, ..
+            },
+        ) => {
+            if let Some(t) = data_type {
+                q.options.data_type = t;
+            }
+            if let Some(c) = cache {
+                q.options.cache = c;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// CockroachDB's short names for argument types, as PostgreSQL spells them, so that overloads
+/// match across the two (ADR-058).
+fn crdb_type_name(t: &str) -> &str {
+    match t {
+        "int" => "bigint",
+        "int4" => "integer",
+        "int2" => "smallint",
+        "string" => "text",
+        "float" => "double precision",
+        "float4" => "real",
+        "bool" => "boolean",
+        "decimal" => "numeric",
+        other => other,
     }
 }
 

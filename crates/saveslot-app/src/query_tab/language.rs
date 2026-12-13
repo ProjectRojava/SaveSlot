@@ -15,6 +15,7 @@ use gpui_kit::component::input::{
     HoverProvider, Rope,
 };
 use lsp_types as lsp;
+use saveslot_core::VirtualSchema;
 use saveslot_lang::{
     Analysis, FileContext, FormatStyle, ModelSnapshot, ParamPatterns, SqlDialect, mask_params,
     param_ranges,
@@ -114,8 +115,10 @@ impl Language {
     }
 }
 
-fn model_key(model: &Option<Arc<DatabaseModel>>) -> usize {
+/// Changes when the model or the virtual keys do.
+fn model_key(model: &Option<Arc<DatabaseModel>>, virtual_schema: &Arc<VirtualSchema>) -> usize {
     model.as_ref().map_or(0, |m| Arc::as_ptr(m) as usize)
+        ^ (Arc::as_ptr(virtual_schema) as usize).rotate_left(1)
 }
 
 /// Everything the background thread needs, so it touches no entity.
@@ -124,6 +127,7 @@ struct Job {
     dialect: SqlDialect,
     engine: saveslot_core::EngineKind,
     model: Option<Arc<DatabaseModel>>,
+    virtual_schema: Arc<VirtualSchema>,
     key: usize,
     cached: Option<Arc<ModelSnapshot>>,
     search_path: Vec<String>,
@@ -143,7 +147,8 @@ impl Job {
     fn run(self) -> Done {
         let snapshot = self.cached.unwrap_or_else(|| {
             Arc::new(match self.model {
-                Some(m) => ModelSnapshot::new(self.engine, m),
+                Some(m) => ModelSnapshot::new(self.engine, m)
+                    .with_virtual_keys(&self.virtual_schema.foreign_keys),
                 None => ModelSnapshot::empty(self.engine),
             })
         });
@@ -429,7 +434,7 @@ impl QueryTab {
 
     /// The object model of the tab's database changed (or was first loaded): analyse again.
     pub(super) fn language_model_changed(&mut self, cx: &mut Context<Self>) {
-        let key = model_key(&self.current_model(cx));
+        let key = model_key(&self.current_model(cx), &self.conns.read(cx).virtual_schema);
         if key != self.language.shared.borrow().model_key {
             self.schedule_analysis(cx);
         }
@@ -467,12 +472,14 @@ impl QueryTab {
         }
         let s = self.language.shared.borrow();
         let model = self.current_model(cx);
-        let key = model_key(&model);
+        let virtual_schema = self.conns.read(cx).virtual_schema.clone();
+        let key = model_key(&model, &virtual_schema);
         Some(Job {
             masked: mask_params(&self.text(cx), s.dialect, s.patterns),
             dialect: s.dialect,
             engine: s.engine,
             model,
+            virtual_schema,
             key,
             cached: (key == s.model_key).then(|| s.snapshot.clone()),
             search_path: s.search_path.clone(),
@@ -696,6 +703,11 @@ impl QueryTab {
                 )
             })
             .collect()
+    }
+
+    #[cfg(test)]
+    pub fn analyse_for_test(&mut self, cx: &mut Context<Self>) {
+        self.language_model_changed(cx);
     }
 
     #[cfg(test)]

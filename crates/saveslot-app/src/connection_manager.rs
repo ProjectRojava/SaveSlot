@@ -2,6 +2,7 @@
 //! dialog for adding and editing, test/connect with spinner + cancel.
 
 mod details;
+mod list;
 
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -10,11 +11,10 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    AnyElement, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
@@ -29,7 +29,7 @@ use crate::connection_form::{ConnectionForm, FormEvent};
 use crate::i18n::t;
 use crate::keymap::CTX_CONNECTION_MANAGER;
 use crate::state::AppState;
-use crate::theme::{env_color, env_label, is_dark};
+use crate::theme::{env_color, env_label};
 use crate::ui;
 
 /// Width of the connection form's dialog: two columns of fields side by side.
@@ -235,6 +235,14 @@ impl ConnectionManager {
 
     pub fn new_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_form(None, None, window, cx);
+    }
+
+    /// New connection with the folder already filled in.
+    fn new_connection_in(&mut self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_form(None, None, window, cx);
+        if let Some(form) = &self.form {
+            form.update(cx, |f, cx| f.preset_folder(folder, window, cx));
+        }
     }
 
     pub fn edit_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -533,12 +541,10 @@ impl ConnectionManager {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let target = folders::normalize_path(input)?;
-        let Some(i) = self.selected else {
+        let Some(p) = self.selected_profile() else {
             return Ok(());
         };
-        self.profiles[i].folder = target;
-        self.persist(cx);
-        cx.notify();
+        self.move_profile(p.id, target, cx);
         Ok(())
     }
 
@@ -916,172 +922,11 @@ impl Focusable for ConnectionManager {
 
 impl Render for ConnectionManager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dark = is_dark(cx);
         let muted = cx.theme().muted_foreground;
-        let selected_bg = cx.theme().list_active;
-        let hover_bg = cx.theme().list_hover;
 
         let query = self.search.read(cx).value().to_string();
         let tree = self.visible_rows(cx);
-        let now = details::now_secs();
-        let indent = |depth: usize| px(12. + 18. * depth as f32);
-        let rows: Vec<AnyElement> = tree
-            .into_iter()
-            .enumerate()
-            .map(|(n, row)| match row {
-                Row::Folder {
-                    path,
-                    depth,
-                    count,
-                    collapsed,
-                } => {
-                    let own = self
-                        .folders
-                        .iter()
-                        .find(|f| f.path == path)
-                        .and_then(|f| f.color)
-                        .unwrap_or(EnvTag::None);
-                    let is_sel = self.selected_folder.as_deref() == Some(path.as_str());
-                    let click_path = path.clone();
-                    let select_path = path.clone();
-                    h_flex()
-                        .id(("folder", n))
-                        .gap(ui::space::SM)
-                        .pl(indent(depth))
-                        .pr(ui::space::MD)
-                        .h(px(32.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(hover_bg))
-                        .when_selected(is_sel, selected_bg)
-                        .child(
-                            Icon::new(if collapsed {
-                                IconName::ChevronRight
-                            } else {
-                                IconName::ChevronDown
-                            })
-                            .size_3()
-                            .text_color(muted),
-                        )
-                        .child(
-                            Icon::new(if collapsed {
-                                IconName::Folder
-                            } else {
-                                IconName::FolderOpen
-                            })
-                            .text_color(muted),
-                        )
-                        .child(Label::new(folders::leaf(&path).to_owned()))
-                        .child(ui::caption(count.to_string(), cx))
-                        .children(env_badge(own, dark))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.toggle_folder(&click_path, cx)
-                        }))
-                        .on_mouse_down(
-                            gpui_kit::MouseButton::Right,
-                            cx.listener(move |this, _, _, cx| {
-                                // The context menu acts on the folder under the pointer.
-                                this.selected_folder = Some(select_path.clone());
-                                cx.notify();
-                            }),
-                        )
-                        .context_menu(|menu, _, _| {
-                            menu.menu(t!("connections-new-subfolder"), Box::new(NewFolder))
-                                .menu(t!("connections-rename-folder"), Box::new(RenameFolder))
-                                .menu(t!("connections-folder-colour"), Box::new(CycleFolderColor))
-                                .separator()
-                                .menu(t!("connections-delete-folder"), Box::new(DeleteFolder))
-                        })
-                        .into_any_element()
-                }
-                Row::Profile { index: i, depth } => {
-                    let p = &self.profiles[i];
-                    let shown =
-                        folders::effective_color(p.color, p.folder.as_deref(), &self.folders);
-                    let is_sel = self.selected == Some(i);
-                    // The environment colour runs down the row's leading edge, like a tab marker.
-                    let stripe = div()
-                        .flex_shrink_0()
-                        .w(px(3.))
-                        .h(px(28.))
-                        .rounded(ui::RADIUS)
-                        .bg(env_color(shown, dark).unwrap_or(cx.theme().transparent));
-                    let used = details::age(now, cx.global::<AppState>().last_used(p.id));
-                    // Name, environment and read-only together on the first line, the address
-                    // under it; both cut with an ellipsis rather than pushing the time away.
-                    let title = h_flex()
-                        .min_w_0()
-                        .gap(ui::space::SM)
-                        .child(div().min_w_0().truncate().child(p.name.clone()))
-                        .children(env_badge(shown, dark))
-                        .children(p.read_only.then(|| {
-                            Icon::new(IconName::Lock)
-                                .size_3()
-                                .flex_shrink_0()
-                                .text_color(muted)
-                        }));
-                    h_flex()
-                        .id(("conn", i))
-                        .gap(ui::space::MD)
-                        .pl(indent(depth))
-                        .pr(ui::space::LG)
-                        .h(px(48.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(hover_bg))
-                        .when_selected(is_sel, selected_bg)
-                        .child(stripe)
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_color(muted)
-                                .child(Icon::new(engine_icon(p)).size_5()),
-                        )
-                        .child(
-                            v_flex().flex_1().min_w_0().child(title).child(
-                                div()
-                                    .truncate()
-                                    .text_size(ui::text::SM)
-                                    .text_color(muted)
-                                    .child(p.summary()),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(ui::text::SM)
-                                .text_color(muted)
-                                .child(details::age_text(used)),
-                        )
-                        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                            this.selected = Some(i);
-                            this.selected_folder = None;
-                            if ev.click_count() >= 2 {
-                                this.connect_selected(window, cx);
-                            }
-                            cx.notify();
-                        }))
-                        .on_mouse_down(
-                            gpui_kit::MouseButton::Right,
-                            cx.listener(move |this, _, _, cx| {
-                                this.selected = Some(i);
-                                cx.notify();
-                            }),
-                        )
-                        .context_menu(|menu, _, _| {
-                            menu.menu(t!("connections-connect"), Box::new(Connect))
-                                .menu(t!("connections-edit"), Box::new(EditConnection))
-                                .menu(t!("connections-duplicate"), Box::new(DuplicateConnection))
-                                .menu(
-                                    t!("connections-copy-string"),
-                                    Box::new(CopyConnectionString),
-                                )
-                                .menu(t!("connections-move"), Box::new(MoveToFolder))
-                                .separator()
-                                .menu(t!("connections-delete"), Box::new(DeleteConnection))
-                        })
-                        .into_any_element()
-                }
-            })
-            .collect();
+        let rows: Vec<AnyElement> = self.render_rows(tree, cx);
 
         let empty_list = rows.is_empty();
         let list: AnyElement = if self.profiles.is_empty() && self.folders.is_empty() {
@@ -1118,11 +963,46 @@ impl Render for ConnectionManager {
         } else {
             v_flex()
                 .flex_1()
-                .id("conn-list")
-                .track_scroll(&self.list_scroll)
-                .overflow_y_scroll()
-                .py(ui::space::XS)
-                .children(rows)
+                .min_h_0()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .id("conn-list")
+                        .track_scroll(&self.list_scroll)
+                        .overflow_y_scroll()
+                        .pb(ui::space::XS)
+                        .children(rows)
+                        .child(
+                            // Below the last row: dropping here takes something out of its folder.
+                            div()
+                                .id("conn-root-drop")
+                                .flex_1()
+                                .min_h(px(48.))
+                                .m(ui::space::SM)
+                                .rounded(ui::RADIUS)
+                                .drag_over::<list::Dragged>({
+                                    let bg = cx.theme().primary.opacity(0.12);
+                                    move |s, _, _, _| s.bg(bg)
+                                })
+                                .on_drop(cx.listener(|this, what: &list::Dragged, window, cx| {
+                                    this.drop_into(what, None, window, cx)
+                                })),
+                        ),
+                )
+                .child(
+                    // How to open a connection, said once under the list rather than on each row.
+                    h_flex()
+                        .flex_shrink_0()
+                        .h(px(30.))
+                        .px(ui::space::LG)
+                        .gap(ui::space::SM)
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .text_size(ui::text::SM)
+                        .text_color(muted)
+                        .child(Icon::new(IconName::Info).size_3())
+                        .child(t!("connections-list-hint")),
+                )
                 .into_any_element()
         };
 

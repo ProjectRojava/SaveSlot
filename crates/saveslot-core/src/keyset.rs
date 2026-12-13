@@ -145,7 +145,7 @@ pub fn build_keyset_query(
     params.push(req.limit.to_string());
     let sql = format!(
         "SELECT {}\nFROM {}.{} AS \"_t\"{}\nORDER BY {}\nLIMIT {}",
-        select_list(dialect, &req.columns)?,
+        select_list(dialect, &req.columns, &req.computed)?,
         quote_ident(&req.table.schema)?,
         quote_ident(&req.table.name)?,
         if conditions.is_empty() {
@@ -258,6 +258,7 @@ mod tests {
 
     fn req(columns: &[&str], filter: Option<&str>) -> PageRequest {
         PageRequest {
+            computed: Vec::new(),
             table: RelationRef {
                 database: "db".into(),
                 schema: "public".into(),

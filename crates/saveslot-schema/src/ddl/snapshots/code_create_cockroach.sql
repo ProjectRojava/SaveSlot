@@ -1,0 +1,15 @@
+CREATE SCHEMA "s";
+GRANT USAGE ON SCHEMA "s" TO "reader";
+CREATE FUNCTION s.twice(x integer) RETURNS integer LANGUAGE sql AS $$ SELECT x + 1 $$;
+COMMENT ON FUNCTION "s"."twice"(int4) IS 'doubles';
+ALTER FUNCTION "s"."twice" (int4) OWNER TO "app";
+REVOKE EXECUTE ON FUNCTION "s"."twice"(int4) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION "s"."twice"(int4) TO "reader";
+CREATE TABLE "s"."t" (
+    "id" int4
+);
+ALTER TABLE "s"."t" ENABLE ROW LEVEL SECURITY;
+GRANT SELECT ON TABLE "s"."t" TO PUBLIC;
+GRANT INSERT ON TABLE "s"."t" TO "writer" WITH GRANT OPTION;
+CREATE TRIGGER audit BEFORE INSERT ON s.t FOR EACH ROW EXECUTE FUNCTION s.log();
+CREATE POLICY mine ON s.t USING (id > 0);

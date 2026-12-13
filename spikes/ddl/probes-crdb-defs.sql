@@ -1,0 +1,12 @@
+DROP SCHEMA IF EXISTS phase14_cat CASCADE;
+CREATE SCHEMA phase14_cat;
+SET search_path TO phase14_cat;
+CREATE TABLE p (a INT, b INT, PRIMARY KEY (a, b));
+CREATE TABLE t (id INT PRIMARY KEY, a INT, b INT, name TEXT, c INT CHECK (c > 0), CONSTRAINT u UNIQUE (b) STORING (a), CONSTRAINT fk FOREIGN KEY (a, b) REFERENCES p (a, b) MATCH FULL ON UPDATE SET NULL);
+CREATE UNIQUE INDEX i1 ON t (lower(name) DESC, a ASC) STORING (b) WHERE a > 0;
+CREATE INDEX h ON t (b) USING HASH WITH (bucket_count = 8);
+CREATE INDEX g ON t USING gin (to_tsvector('english', name));
+ALTER TABLE t ADD CONSTRAINT nv CHECK (a > 0) NOT VALID;
+SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'phase14_cat' ORDER BY 1;
+SELECT conname, contype, condeferrable, condeferred, confmatchtype, convalidated, pg_get_constraintdef(k.oid) FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'phase14_cat' ORDER BY 1;
+DROP SCHEMA phase14_cat CASCADE;

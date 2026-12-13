@@ -13,6 +13,7 @@ mod error;
 mod introspect;
 mod load;
 mod model;
+mod schema_run;
 mod values;
 
 use std::time::{Duration, Instant};

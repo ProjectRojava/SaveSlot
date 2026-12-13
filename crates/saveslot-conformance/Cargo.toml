@@ -14,7 +14,9 @@ saveslot-model.workspace = true
 tempfile = "3"
 
 [dev-dependencies]
+proptest = "1"
 saveslot-core = { workspace = true }
+saveslot-schema = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

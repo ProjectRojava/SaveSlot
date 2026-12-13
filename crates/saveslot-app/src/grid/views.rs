@@ -451,7 +451,12 @@ impl Render for AltView {
                                     count = MAX_TRANSPOSED_ROWS.to_string()
                                 ))
                         }))
-                        .child(div().flex_1().min_h_0().child(DataTable::new(t)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .child(DataTable::new(t).stripe(true)),
+                        )
                         .into_any_element()
                 }
                 None => div().into_any_element(),

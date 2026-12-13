@@ -115,3 +115,11 @@ each statement takes seconds, ran 150 (104 applied): none missed. The default pe
   "schema 12/40", belongs to the explorer (10.7), as does deciding when to refresh after DDL.
 - CockroachDB fingerprints are heavier and PostgreSQL's depends on `xmin` semantics; both are covered by the S13
   harness, which should be re-run when a new server version is added to the test matrix.
+
+## Amendment (Phase 14): CockroachDB view texts are read by name
+
+`pg_get_viewdef(oid)` on CockroachDB can return the text of a same-named view in another schema (seen with two
+schemas each holding a view `names`). Level-3 sources, the fingerprint and the table description therefore read
+`pg_views` and `pg_matviews`, matched by schema and name. This departs from the rule of filtering CockroachDB
+catalog queries by oid, which is there for speed: the relations are still chosen by namespace oid, and on 200
+views the joined query took about 40 ms where `pg_get_viewdef` per row took about 1.8 s.

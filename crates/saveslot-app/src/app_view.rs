@@ -30,10 +30,12 @@ pub enum Screen {
     Workspace,
 }
 
-/// How long the splash stays: its intro (the name spelled out), then "PRESS START" blinks once.
-fn splash_duration() -> std::time::Duration {
-    crate::anim::Art::Splash.intro_duration() + std::time::Duration::from_millis(600)
-}
+/// How long the splash stays: its intro (the name spelled out, 1.9 s), then "PRESS START" blinks.
+/// The clock starts before the window is on screen, so a slow first frame eats into it.
+const SPLASH_DURATION: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Who made SaveSlot, shown on the splash.
+const AUTHOR_LINE: &str = "Uditt Lamba · uditt.lamba@pm.me";
 
 pub struct AppView {
     pub screen: Screen,
@@ -101,6 +103,36 @@ impl AppView {
                         cx.quit();
                     }
                 });
+            });
+            return false;
+        }
+        let (uncompiled, table_edits) = {
+            let w = ws.read(cx);
+            (w.uncompiled(cx), w.table_edits(cx))
+        };
+        if uncompiled > 0 || table_edits > 0 {
+            let (title, description) = if uncompiled > 0 {
+                (
+                    "Quit without compiling?",
+                    "Changes in a routine editor are not compiled. Quitting discards them.",
+                )
+            } else {
+                (
+                    "Quit without running your table changes?",
+                    "Changes to a table have not been run. Quitting discards them.",
+                )
+            };
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                alert
+                    .title(title)
+                    .description(description)
+                    .ok_text("Quit")
+                    .show_cancel(true)
+                    .on_ok(|_, _, cx| {
+                        cx.global::<AppState>().flush();
+                        cx.quit();
+                        true
+                    })
             });
             return false;
         }
@@ -227,6 +259,8 @@ impl AppView {
                     cx,
                     Notice::new(Severity::Success, "Reconnected", "The connection is back."),
                 ),
+                // The workspace closes and opens the tabs.
+                ProfileEvent::Dropped { .. } | ProfileEvent::OpenSql { .. } => {}
             },
         );
         self.workspace_subs = vec![s1, s2];
@@ -256,7 +290,7 @@ impl AppView {
         self.screen = Screen::Splash;
         window.focus(&self.focus, cx);
         self.splash_timer = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(splash_duration()).await;
+            cx.background_executor().timer(SPLASH_DURATION).await;
             this.update_in(cx, |v, window, cx| v.end_splash(window, cx))
                 .ok();
         }));
@@ -291,7 +325,12 @@ impl AppView {
                 crate::anim::Art::Splash,
                 6,
             ))
-            .child(ui::caption(crate::help::version_line(), cx))
+            .child(
+                v_flex()
+                    .items_center()
+                    .child(ui::caption(AUTHOR_LINE, cx))
+                    .child(ui::caption(crate::help::version_line(), cx)),
+            )
             .into_any_element()
     }
 

@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use saveslot_core::Dialect;
 
 use crate::types::{
-    Body, ConstraintKind, DatabaseModel, Dependency, DependencyKind, Object, ObjectId, ObjectKind,
+    Body, ConstraintKind, DatabaseModel, Dependency, DependencyKind, Object, ObjectId, ObjectKey,
+    ObjectKind,
 };
 
 /// Built once per loaded database; rebuilt after a schema is replaced.
@@ -17,6 +18,7 @@ pub struct ModelIndex {
     by_name: HashMap<(String, String), Vec<(usize, usize)>>,
     uses: HashMap<ObjectId, Vec<Dependency>>,
     used_by: HashMap<ObjectId, Vec<Dependency>>,
+    by_key: HashMap<ObjectKey, (usize, usize)>,
 }
 
 impl ModelIndex {
@@ -26,6 +28,7 @@ impl ModelIndex {
             let fs = dialect.fold_case(&schema.name);
             for (oi, o) in schema.objects.iter().enumerate() {
                 ix.by_id.insert(o.meta.id.clone(), (si, oi));
+                ix.by_key.insert(ObjectKey::of(&schema.name, o), (si, oi));
                 ix.by_name
                     .entry((fs.clone(), dialect.fold_case(&o.meta.name)))
                     .or_default()
@@ -107,6 +110,12 @@ impl ModelIndex {
 
     pub fn get<'a>(&self, db: &'a DatabaseModel, id: &ObjectId) -> Option<&'a Object> {
         let (si, oi) = *self.by_id.get(id)?;
+        db.schemas.get(si)?.objects.get(oi)
+    }
+
+    /// The object an OID-independent key names.
+    pub fn by_key<'a>(&self, db: &'a DatabaseModel, key: &ObjectKey) -> Option<&'a Object> {
+        let (si, oi) = *self.by_key.get(key)?;
         db.schemas.get(si)?.objects.get(oi)
     }
 

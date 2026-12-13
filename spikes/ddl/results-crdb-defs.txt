@@ -1,0 +1,67 @@
+################ crdb
+DROP SCHEMA IF EXISTS phase14_cat CASCADE;
+DROP SCHEMA
+CREATE SCHEMA phase14_cat;
+CREATE SCHEMA
+SET search_path TO phase14_cat;
+SET
+CREATE TABLE p (a INT, b INT, PRIMARY KEY (a, b));
+CREATE TABLE
+CREATE TABLE t (id INT PRIMARY KEY, a INT, b INT, name TEXT, c INT CHECK (c > 0), CONSTRAINT u UNIQUE (b) STORING (a), CONSTRAINT fk FOREIGN KEY (a, b) REFERENCES p (a, b) MATCH FULL ON UPDATE SET NULL);
+NOTICE:  00000: waiting for job(s) to complete: 1235442260978925569, 1235442260978958337
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+CREATE TABLE
+CREATE UNIQUE INDEX i1 ON t (lower(name) DESC, a ASC) STORING (b) WHERE a > 0;
+NOTICE:  00000: waiting for job(s) to complete: 1235442261221605377
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+CREATE INDEX
+CREATE INDEX h ON t (b) USING HASH WITH (bucket_count = 8);
+NOTICE:  00000: waiting for job(s) to complete: 1235442262050439169
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+CREATE INDEX
+CREATE INDEX g ON t USING gin (to_tsvector('english', name));
+NOTICE:  00000: waiting for job(s) to complete: 1235442263052124161
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+CREATE INDEX
+ALTER TABLE t ADD CONSTRAINT nv CHECK (a > 0) NOT VALID;
+NOTICE:  00000: waiting for job(s) to complete: 1235442263914807297
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+ALTER TABLE
+SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'phase14_cat' ORDER BY 1;
+                                             pg_get_indexdef                                             
+---------------------------------------------------------------------------------------------------------
+ CREATE INDEX g ON phase14_cat.t USING gin (to_tsvector('english'::text, name))
+ CREATE INDEX h ON phase14_cat.t USING btree (b ASC) USING HASH WITH (bucket_count=8)
+ CREATE UNIQUE INDEX i1 ON phase14_cat.t USING btree (lower(name) DESC, a ASC) INCLUDE (b) WHERE (a > 0)
+ CREATE UNIQUE INDEX p_pkey ON phase14_cat.p USING btree (a ASC, b ASC)
+ CREATE UNIQUE INDEX t_pkey ON phase14_cat.t USING btree (id ASC)
+ CREATE UNIQUE INDEX u ON phase14_cat.t USING btree (b ASC) INCLUDE (a)
+(6 rows)
+
+SELECT conname, contype, condeferrable, condeferred, confmatchtype, convalidated, pg_get_constraintdef(k.oid) FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'phase14_cat' ORDER BY 1;
+              conname               | contype | condeferrable | condeferred | confmatchtype | convalidated |                        pg_get_constraintdef                         
+------------------------------------+---------+---------------+-------------+---------------+--------------+---------------------------------------------------------------------
+ check_c                            | c       | f             | f           |               | t            | CHECK ((c > 0))
+ check_crdb_internal_b_shard_8      | c       | f             | f           |               | t            | CHECK ((crdb_internal_b_shard_8 IN (0, 1, 2, 3, 4, 5, 6, 7)))
+ fk                                 | f       | f             | f           | f             | t            | FOREIGN KEY (a, b) REFERENCES p(a, b) MATCH FULL ON UPDATE SET NULL
+ i1                                 | u       | f             | f           |               | t            | UNIQUE (lower(name) DESC, a ASC) WHERE (a > 0)
+ nv                                 | c       | f             | f           |               | f            | CHECK ((a > 0)) NOT VALID
+ p_a_not_null                       | n       | f             | f           |               | t            | NOT NULL
+ p_b_not_null                       | n       | f             | f           |               | t            | NOT NULL
+ p_pkey                             | p       | f             | f           |               | t            | PRIMARY KEY (a ASC, b ASC)
+ t_crdb_internal_b_shard_8_not_null | n       | f             | f           |               | t            | NOT NULL
+ t_id_not_null                      | n       | f             | f           |               | t            | NOT NULL
+ t_pkey                             | p       | f             | f           |               | t            | PRIMARY KEY (id ASC)
+ u                                  | u       | f             | f           |               | t            | UNIQUE (b ASC)
+(12 rows)
+
+DROP SCHEMA phase14_cat CASCADE;
+NOTICE:  00000: waiting for job(s) to complete: 1235442264579178497
+If the statement is canceled, jobs will continue in the background.
+LOCATION:  func1, conn_executor.go:4938
+DROP SCHEMA

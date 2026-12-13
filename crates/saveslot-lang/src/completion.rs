@@ -303,7 +303,11 @@ fn table_columns(object: &Object) -> Option<&[Column]> {
     }
 }
 
-fn foreign_keys(object: &Object) -> impl Iterator<Item = &Constraint> {
+/// The table's foreign keys, then its virtual ones.
+fn foreign_keys<'a>(
+    snap: &'a crate::ModelSnapshot,
+    object: &'a Object,
+) -> impl Iterator<Item = &'a Constraint> {
     let constraints: &[Constraint] = match &object.body {
         Body::Table(t) => &t.constraints,
         _ => &[],
@@ -311,6 +315,14 @@ fn foreign_keys(object: &Object) -> impl Iterator<Item = &Constraint> {
     constraints
         .iter()
         .filter(|c| c.kind == ConstraintKind::ForeignKey && c.foreign.is_some())
+        .chain(snap.virtual_keys(&object.meta.id))
+}
+
+fn key_detail(name: &str) -> String {
+    match name.strip_prefix("(virtual) ") {
+        Some(columns) => format!("virtual foreign key {columns}"),
+        None => format!("foreign key {name}"),
+    }
 }
 
 fn system_schema(name: &str) -> bool {
@@ -954,7 +966,7 @@ impl<'a> Engine<'a> {
                 .collect::<Vec<_>>()
                 .join(" AND ")
         };
-        for fk in foreign_keys(ro) {
+        for fk in foreign_keys(self.a.snapshot(), ro) {
             let Some(f) = &fk.foreign else { continue };
             if self.targets(f.schema.as_str(), f.table.as_str(), &oo.meta.id) {
                 let pairs = fk
@@ -966,7 +978,7 @@ impl<'a> Engine<'a> {
                 out.push((join(pairs), fk.name.clone()));
             }
         }
-        for fk in foreign_keys(oo) {
+        for fk in foreign_keys(self.a.snapshot(), oo) {
             let Some(f) = &fk.foreign else { continue };
             if self.targets(f.schema.as_str(), f.table.as_str(), &ro.meta.id) {
                 let pairs = f
@@ -1005,7 +1017,7 @@ impl<'a> Engine<'a> {
                 let matched = cond.clone();
                 if let Some(i) = self.add(CompletionKind::Snippet, &matched, cond.clone(), cond, 0)
                 {
-                    i.detail = Some(format!("foreign key {fk}"));
+                    i.detail = Some(key_detail(&fk));
                 }
             }
         }
@@ -1038,7 +1050,7 @@ impl<'a> Engine<'a> {
             let sq = self.ident(sq);
             // (table, schema, condition with `{a}` for the new alias, constraint)
             let mut found: Vec<(&'a Object, &'a str, String, &'a str)> = Vec::new();
-            for fk in foreign_keys(obj) {
+            for fk in foreign_keys(snap, obj) {
                 let Some(f) = &fk.foreign else { continue };
                 let Some(target) = snap
                     .index()
@@ -1068,7 +1080,7 @@ impl<'a> Engine<'a> {
                     .iter()
                     .filter(|o| matches!(o.body, Body::Table(_)))
                 {
-                    for fk in foreign_keys(o) {
+                    for fk in foreign_keys(snap, o) {
                         let Some(f) = &fk.foreign else { continue };
                         if !self
                             .folding
@@ -1116,7 +1128,7 @@ impl<'a> Engine<'a> {
                     text,
                     0,
                 ) {
-                    i.detail = Some(format!("join by foreign key {fk}"));
+                    i.detail = Some(format!("join by {}", key_detail(fk)));
                 }
             }
         }

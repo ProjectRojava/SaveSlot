@@ -7034,7 +7034,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-app"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "chrono",
  "fluent-bundle",
@@ -7043,9 +7043,11 @@ dependencies = [
  "lsp-types",
  "resvg",
  "saveslot-core",
+ "saveslot-diagram",
  "saveslot-lang",
  "saveslot-model",
  "saveslot-pg",
+ "saveslot-schema",
  "saveslot-store",
  "saveslot-transfer",
  "serde_json",
@@ -7061,17 +7063,19 @@ dependencies = [
 
 [[package]]
 name = "saveslot-conformance"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
+ "proptest",
  "saveslot-core",
  "saveslot-model",
  "saveslot-pg",
+ "saveslot-schema",
  "tempfile",
 ]
 
 [[package]]
 name = "saveslot-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -7083,6 +7087,7 @@ dependencies = [
  "saveslot-sql",
  "serde",
  "serde_json",
+ "similar",
  "thiserror 2.0.21",
  "url",
  "uuid",
@@ -7091,8 +7096,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "saveslot-diagram"
+version = "0.7.0"
+dependencies = [
+ "proptest",
+ "resvg",
+ "saveslot-core",
+ "saveslot-model",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "saveslot-lang"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "criterion",
  "proptest",
@@ -7106,7 +7122,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-model"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "postcard",
  "proptest",
@@ -7117,7 +7133,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-net"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "thiserror 2.0.21",
@@ -7126,7 +7142,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-pg"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "futures-util",
  "rustls",
@@ -7145,8 +7161,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "saveslot-schema"
+version = "0.7.0"
+dependencies = [
+ "proptest",
+ "saveslot-core",
+ "saveslot-lang",
+ "saveslot-model",
+]
+
+[[package]]
 name = "saveslot-sql"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "proptest",
  "rowan",
@@ -7154,7 +7180,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-sqlite"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "rusqlite",
  "saveslot-core",
@@ -7164,7 +7190,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-store"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "directories",
  "keyring",
@@ -7183,7 +7209,7 @@ dependencies = [
 
 [[package]]
 name = "saveslot-transfer"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",

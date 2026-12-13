@@ -2,7 +2,7 @@
 
 ## Splash screen
 
-When SaveSlot starts, it plays its splash: the stack of slots lights up, the name spells out and *PRESS START* blinks. After about 2.5 seconds the connections appear by themselves; press any key or click to skip it. Turn it off with **Settings → Appearance → Splash screen**.
+When SaveSlot starts, it plays its splash: the stack of slots lights up, the name spells out and *PRESS START* blinks, with the author's name and email and the version underneath. After about 5 seconds the connections appear by themselves; press any key or click to skip it. Turn it off with **Settings → Appearance → Splash screen**.
 
 ## Animations
 
@@ -10,9 +10,11 @@ Small pixel-art animations show what SaveSlot is doing: the cursor stepping thro
 
 ## Connections
 
-The first screen lists your saved connections, grouped in folders. Type in **Search connections** to filter by name, address, file or folder; Up and Down move through the list. Each row shows how long ago you last connected.
+The first screen lists your saved connections, grouped in folders. Type in **Search connections** to filter by name, address, file or folder; Up and Down move through the list. Each row shows which server it reached last time (*CockroachDB v26.2.11*) and how long ago you last connected. A line under the list reminds you how to connect: double-click a row or press Enter.
 
-The panel on the right shows the selected connection: host, port, database, user, how it signs in, TLS mode, route (direct or a proxy), folder, when you last connected and which server it reached that time (*CockroachDB v25.4.1*). Its buttons are **Connect** (or double-click the row, or press Enter), **Edit**, **Duplicate** and **Delete**, with their shortcuts listed underneath. Right-click a row for the same actions plus Move to folder. **New connection** and **Edit** open the form in a dialog over the list (see [Connections](connections.md#creating-a-connection)); the folder-plus button creates a folder.
+The panel on the right shows the selected connection, wider on large windows. Under its name and server version, a production connection notes that SaveSlot asks you to confirm before it writes there, and a read-only one that writes are refused. Its buttons are **Connect** (or double-click the row, or press Enter) and **Edit**, then icons for **Duplicate**, **Copy connection string** and **Delete**. The details below are grouped: **Server** (host, port, database), **Access** (user, how it signs in, TLS mode, route: direct or a proxy) and **Activity** (when you last connected, folder); a SQLite connection shows its **File** instead. The shortcuts are listed at the bottom. Right-click a row for the same actions plus Move to folder. **New connection** and **Edit** open the form in a dialog over the list (see [Connections](connections.md#creating-a-connection)); the folder-plus button creates a folder.
+
+Each folder has its own colour (or its environment colour, if you set one), and lines run from it down to everything inside, sub-folders included. The **+** and folder buttons on a folder add a connection or sub-folder there. To move a connection or folder, drag it onto a folder (or onto a connection that is in it); drag it to the empty space below the list to take it out of all folders.
 
 A coloured stripe and badge mark the environment (dev, staging, prod); a lock marks read-only connections.
 
@@ -20,7 +22,7 @@ A coloured stripe and badge mark the environment (dev, staging, prod); a lock ma
 
 - **Title bar:** the connection (with its environment colour and a *Read-only* badge when it is one), the database picker, then buttons for **Search everywhere**, **New query console**, **Keyboard shortcuts**, **Light / dark mode**, **Settings** and **Disconnect** (in red; it asks before closing the connection). Hover any button to see what it does and its shortcut.
 - **Explorer** (left): the databases, schemas and objects. The filter box narrows the tree; next to it, **View options** shows all databases, system objects and empty groups and sorts by name or kind, **Collapse all** closes everything but the databases, and the last button reloads. See [Schema browser](schema-browser.md).
-- **Tabs:** tables open with a grid icon, consoles with a terminal icon. A dot on a tab means unapplied edits or an open transaction. The **+** at the end of the strip opens a new console. With no tab open, the middle shows the main shortcuts.
+- **Tabs:** tables open with a grid icon, consoles with a terminal icon. A dot on a tab means unapplied edits or an open transaction. With no tab open, the middle shows the main shortcuts.
 - **Status bar** (bottom): hover any part for what it means. From the left:
   - **Environment:** a coloured block (*PRODUCTION*, *STAGING*, *DEVELOPMENT*, or the connection's name for a custom colour). The bar's top edge carries the same colour.
   - **Connection:** a dot and the round trip to the server (*38 ms*), measured with an empty statement that touches no data when you connect or reconnect. Click it to measure again. Nothing is sent on a timer, so an idle connection stays idle (a serverless cluster can scale down). The dot is green under 150 ms, yellow under 500 ms and red above. When the connection is lost it reads **Disconnected** in red; click it to reconnect. A SQLite file shows *Local file*.

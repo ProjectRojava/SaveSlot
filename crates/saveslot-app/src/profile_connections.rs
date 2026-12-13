@@ -5,15 +5,19 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui_kit::{AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
+use saveslot_core::VirtualSchema;
 use saveslot_core::{
     Capabilities, ConnectionProfile, CoreError, Load, PoolEntry, SchemaCache, Secret, pick_eviction,
 };
+use saveslot_model::{ObjectId, ObjectKind};
 use saveslot_pg::{SessionHandle, SessionState};
+use std::sync::Arc;
 
 use crate::connect::describe_failure;
 use crate::state::AppState;
 
 mod model;
+pub(crate) use model::unix_now;
 
 pub use model::{DbModelState, ModelPhase};
 
@@ -22,6 +26,26 @@ pub enum ProfileEvent {
     Reconnected,
     /// A notice for the user (e.g. the session cap was reached).
     Notice(SharedString),
+    /// These objects no longer exist, so whatever shows them should close.
+    Dropped {
+        database: String,
+        objects: Vec<Gone>,
+    },
+    /// A dialog's statements, to look at or run in a new query tab.
+    OpenSql {
+        database: String,
+        sql: String,
+    },
+}
+
+/// An object a drop removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gone {
+    pub schema: String,
+    pub name: String,
+    pub kind: ObjectKind,
+    /// Known for the object that was dropped, not for those that went with it.
+    pub id: Option<ObjectId>,
 }
 
 impl EventEmitter<ProfileEvent> for ProfileConnections {}
@@ -51,6 +75,10 @@ struct PooledSession {
 
 pub struct ProfileConnections {
     pub profile: ConnectionProfile,
+    /// Virtual foreign keys and columns (Phase 14p); only SaveSlot knows them.
+    pub virtual_schema: Arc<VirtualSchema>,
+    /// Why `virtual.toml` could not be used.
+    pub virtual_notice: Option<String>,
     password: Option<Secret>,
     /// The session opened at connect time (the profile's default database).
     pub session: SessionHandle,
@@ -99,7 +127,11 @@ impl ProfileConnections {
                 last_used: 0,
             },
         );
+        let (virtual_schema, virtual_notice) =
+            cx.global::<AppState>().store.load_virtual(profile.id);
         let mut this = Self {
+            virtual_schema: Arc::new(virtual_schema),
+            virtual_notice,
             profile,
             password,
             session,
@@ -418,8 +450,22 @@ impl ProfileConnections {
         }
     }
 
+    pub fn set_virtual_schema(
+        &mut self,
+        schema: VirtualSchema,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        cx.global::<AppState>()
+            .store
+            .save_virtual(self.profile.id, &schema)
+            .map_err(|e| format!("Cannot save virtual.toml: {e}"))?;
+        self.virtual_schema = Arc::new(schema);
+        cx.notify();
+        Ok(())
+    }
+
     /// Open (or reuse) the metadata session for `db`.
-    async fn session_for(
+    pub(crate) async fn session_for(
         this: &WeakEntity<Self>,
         cx: &mut AsyncApp,
         db: &str,
@@ -475,7 +521,19 @@ impl ProfileConnections {
     ) -> Result<(saveslot_core::TableDescription, Result<String, CoreError>), CoreError> {
         let s = Self::session_for(this, cx, db).await?;
         let d = s.describe_table(db, schema, table).await?;
-        let ddl = s.table_ddl(&d).await;
+        let engine = s.info().engine;
+        let ddl = s.table_ddl(&d).await.and_then(|ddl| match ddl {
+            saveslot_pg::TableDdl::Text(text) => Ok(text),
+            saveslot_pg::TableDdl::Model(read) => {
+                let model = saveslot_model::DatabaseModel {
+                    name: db.to_owned(),
+                    schemas: vec![*read],
+                    shared: Vec::new(),
+                };
+                saveslot_schema::ddl_text(&model, engine, schema, table)
+                    .map_err(|e| CoreError::Invalid(e.to_string()))
+            }
+        });
         Ok((d, ddl))
     }
 

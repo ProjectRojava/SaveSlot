@@ -6,6 +6,7 @@
 mod codec;
 mod convert;
 mod docs;
+mod drop;
 mod index;
 mod levels;
 mod refresh;
@@ -18,6 +19,7 @@ mod types;
 pub use codec::{CodecError, decode_schema, decode_shared, encode_schema, encode_shared};
 pub use convert::{body_from_description, kind_of, relation_kind_of};
 pub use docs::{DepDirection, DepRow, QuickDoc, comment_on_sql, dependency_rows, quick_doc};
+pub use drop::{Dependent, Effect, drop_preview, drop_statement, mentions};
 pub use index::ModelIndex;
 pub use levels::{NAMES_ONLY_ABOVE, choose_level};
 pub use refresh::{RefreshAction, decide, wanted_level};
