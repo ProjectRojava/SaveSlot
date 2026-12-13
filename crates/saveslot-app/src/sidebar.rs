@@ -58,6 +58,12 @@ pub enum SidebarEvent {
         database: String,
         schema: String,
     },
+    /// An ER diagram of a schema, or of `table` and the tables related to it.
+    ShowDiagram {
+        database: String,
+        schema: String,
+        table: Option<String>,
+    },
     /// The virtual keys and columns of a table or view.
     VirtualKeys(ObjectRef),
     /// Keep the schema's model as it is now.
@@ -1467,6 +1473,7 @@ fn render_row(
                 m
             };
             let mut m = m
+                .menu("Show diagram", Box::new(ShowDiagram))
                 .menu("Compare schema…", Box::new(CompareSchema))
                 .menu("Save model snapshot", Box::new(SaveSnapshot))
                 .menu("Generate SQL…", Box::new(GenerateSql))
@@ -1496,7 +1503,9 @@ fn render_row(
                 .menu("Open data", Box::new(OpenData))
                 .menu("Open structure", Box::new(OpenStructure));
             let m = if is_table {
-                let m = m.menu("Modify table…", Box::new(ModifyTable));
+                let m = m
+                    .menu("Modify table…", Box::new(ModifyTable))
+                    .menu("Show diagram", Box::new(ShowDiagram));
                 let m = if caps.contains(Capabilities::TRIGGERS) {
                     m.menu("New trigger…", Box::new(NewTrigger))
                 } else {
@@ -1855,6 +1864,21 @@ impl Render for SchemaSidebar {
             .on_action(cx.listener(|this, _: &CompareSchema, _, cx| {
                 if let Some((database, schema)) = this.selected_schema() {
                     cx.emit(SidebarEvent::CompareSchema { database, schema });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ShowDiagram, _, cx| {
+                let target = match this.selected_schema() {
+                    Some((database, schema)) => Some((database, schema, None)),
+                    None => this
+                        .selected_object()
+                        .map(|o| (o.database, o.schema, Some(o.name))),
+                };
+                if let Some((database, schema, table)) = target {
+                    cx.emit(SidebarEvent::ShowDiagram {
+                        database,
+                        schema,
+                        table,
+                    });
                 }
             }))
             .on_action(cx.listener(|this, _: &SaveSnapshot, _, cx| {

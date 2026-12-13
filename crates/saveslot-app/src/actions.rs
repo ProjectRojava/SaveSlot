@@ -182,6 +182,7 @@ actions!(
         ModifyObject,
         GenerateSql,
         CompareSchema,
+        ShowDiagram,
         VirtualKeys,
         SaveSnapshot,
         ModifyTable,

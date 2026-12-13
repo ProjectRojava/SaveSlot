@@ -1,0 +1,21 @@
+[package]
+name = "saveslot-diagram"
+description = "ER diagrams for SaveSlot: scene, layout, edge routing and export. No UI, no I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+saveslot-core.workspace = true
+saveslot-model.workspace = true
+# PNG export; the version GPUI already builds.
+resvg = { version = "=0.49.0", default-features = false, features = ["text", "system-fonts"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest = "1"
+saveslot-model = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

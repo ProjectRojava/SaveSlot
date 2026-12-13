@@ -7043,6 +7043,7 @@ dependencies = [
  "lsp-types",
  "resvg",
  "saveslot-core",
+ "saveslot-diagram",
  "saveslot-lang",
  "saveslot-model",
  "saveslot-pg",
@@ -7092,6 +7093,17 @@ dependencies = [
  "uuid",
  "wkb",
  "zeroize",
+]
+
+[[package]]
+name = "saveslot-diagram"
+version = "0.6.0"
+dependencies = [
+ "proptest",
+ "resvg",
+ "saveslot-core",
+ "saveslot-model",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

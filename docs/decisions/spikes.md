@@ -251,6 +251,8 @@ Harness `spikes/diagram` (`src/bin/live.rs`): a real window, release build, 200 
 
 ## S20 diagram layout and image export (Phase 14a, go)
 
+**Amended by ADR-070 (Phase 14q):** `rust-sugiyama` 0.4.0 loops forever on some small graphs with cycles, so the fallback (an own layered layout) is what ships.
+
 Harness `spikes/diagram` (`src/bin/layout.rs`), the same 200 tables and 400 references, release build.
 
 | Candidate | Time | Result |

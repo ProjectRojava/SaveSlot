@@ -6,6 +6,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Added
 
+- **ER diagrams**: **Show diagram** on a schema or a table draws the tables and their foreign keys, virtual ones dashed. Pan, zoom, drag tables, choose how much detail and how many related tables to show, and export to SVG, PNG, Mermaid, PlantUML or DBML. Your arrangement is remembered. See [schema tools](docs/user/schema-tools.md).
 - **Virtual foreign keys and columns**: declare relationships and computed columns the database does not have. Virtual keys work for foreign-key navigation and join completion; virtual columns appear, read-only, in the table's data tab.
 - **Compare schemas**: compare a schema with another one, a saved snapshot or a folder of `.sql` files, see each object side by side, and build a migration script from the changes you tick. The script is never run for you.
 - **Save model snapshot** keeps a schema's definition to compare with later.
@@ -33,6 +34,8 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Restoring a backup into PostgreSQL 15 or 16 works when your client tools are version 17 or newer. It used to stop at once with "unrecognized configuration parameter transaction_timeout". SaveSlot now runs the restore through `psql`, leaving out that one setting. Parallel jobs are not available for these restores.
 
 ### Internal
+- Phase 14r: the diagram tab, `diagrams.toml` (sharing its reading and writing with `virtual.toml`) and UI tests on all three engines.
+- Phase 14q: the new `saveslot-diagram` crate (scene, its own layered layout, routing and exports; `rust-sugiyama` was tried and dropped because it can loop forever) and ADR-070.
 - Phase 14p: `saveslot-core::virtual_schema`, `virtual.toml` storage and ADR-069.
 - Phase 14o: the compare tab, `saveslot-schema::Migration`, snapshot storage (local database migration 7) and ADR-068.
 - Phase 14n: `saveslot-schema::read_ddl` builds a model from `.sql` files and reports what it cannot read; property tests round-trip the generator's own scripts (ADR-067).

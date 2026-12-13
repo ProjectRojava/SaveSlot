@@ -29,6 +29,7 @@ use saveslot_store::DraftStore;
 
 use crate::actions::*;
 use crate::deps_tab::DepsTab;
+use crate::diagram_tab::{DiagramEvent, DiagramTab};
 use crate::export::{ExportEvent, ExportStatus, ExportTasks, human_bytes};
 use crate::generate_tab::{GenerateTab, GenerateTabEvent};
 use crate::i18n::t;
@@ -77,6 +78,7 @@ pub enum TabView {
     Routine(Entity<RoutineTab>),
     Generate(Entity<GenerateTab>),
     Compare(Entity<SchemaCompareTab>),
+    Diagram(Entity<DiagramTab>),
 }
 
 /// A tab as the Services window sees it.
@@ -108,7 +110,8 @@ impl WorkspaceTab {
             | TabView::Template(_)
             | TabView::Routine(_)
             | TabView::Generate(_)
-            | TabView::Compare(_) => None,
+            | TabView::Compare(_)
+            | TabView::Diagram(_) => None,
         }
     }
 
@@ -122,7 +125,8 @@ impl WorkspaceTab {
             | TabView::Template(_)
             | TabView::Routine(_)
             | TabView::Generate(_)
-            | TabView::Compare(_) => None,
+            | TabView::Compare(_)
+            | TabView::Diagram(_) => None,
         }
     }
 
@@ -136,7 +140,8 @@ impl WorkspaceTab {
             | TabView::Template(_)
             | TabView::Routine(_)
             | TabView::Generate(_)
-            | TabView::Compare(_) => None,
+            | TabView::Compare(_)
+            | TabView::Diagram(_) => None,
         }
     }
 }
@@ -295,6 +300,11 @@ impl Workspace {
                     );
                     crate::import_dialog::open_import_dialog(req, window, cx);
                 }
+                SidebarEvent::ShowDiagram {
+                    database,
+                    schema,
+                    table,
+                } => this.open_diagram(database.clone(), schema.clone(), table.clone(), window, cx),
                 SidebarEvent::CompareSchema { database, schema } => {
                     this.open_compare(database.clone(), schema.clone(), window, cx)
                 }
@@ -934,6 +944,39 @@ impl Workspace {
         cx.notify();
     }
 
+    fn open_diagram(
+        &mut self,
+        database: String,
+        schema: String,
+        table: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        let conns = self.conns.clone();
+        let title = format!("Diagram {}", table.as_deref().unwrap_or(&schema));
+        let view = cx.new(|cx| DiagramTab::new(conns, database, schema, table, window, cx));
+        self._subs.push(cx.subscribe_in(
+            &view,
+            window,
+            |this, _, ev: &DiagramEvent, window, cx| match ev {
+                DiagramEvent::Open { relation, sub } => {
+                    this.open_relation(relation.clone(), *sub, window, cx)
+                }
+            },
+        ));
+        self.tabs.push(WorkspaceTab {
+            id,
+            title,
+            view: TabView::Diagram(view),
+            dirty: false,
+            draft_slot: None,
+        });
+        self.set_active(self.tabs.len() - 1);
+        cx.notify();
+    }
+
     fn open_virtual_keys(&mut self, o: ObjectRef, window: &mut Window, cx: &mut Context<Self>) {
         let conns = self.conns.clone();
         let _dialog = crate::virtual_dialog::open_virtual_dialog(
@@ -1299,7 +1342,8 @@ impl Workspace {
             | TabView::Template(_)
             | TabView::Routine(_)
             | TabView::Generate(_)
-            | TabView::Compare(_) => None,
+            | TabView::Compare(_)
+            | TabView::Diagram(_) => None,
         }
     }
 
@@ -1543,7 +1587,8 @@ impl Workspace {
                 | TabView::Jobs(_)
                 | TabView::Template(_)
                 | TabView::Generate(_)
-                | TabView::Compare(_) => false,
+                | TabView::Compare(_)
+                | TabView::Diagram(_) => false,
             })
             .map(|t| t.id)
             .collect();
@@ -1885,6 +1930,7 @@ impl Workspace {
             TabView::Routine(_) => IconName::FileCode,
             TabView::Generate(_) => IconName::FileCode,
             TabView::Compare(_) => IconName::GitCompare,
+            TabView::Diagram(_) => IconName::Network,
         }
     }
 
@@ -2157,6 +2203,7 @@ impl Render for Workspace {
                 TabView::Routine(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Generate(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Compare(v) => AnyView::from(v.clone()).into_any_element(),
+                TabView::Diagram(v) => AnyView::from(v.clone()).into_any_element(),
             },
             None => self.render_no_tab(window, cx),
         };

@@ -20,6 +20,7 @@ saveslot-model = { path = "crates/saveslot-model" }
 saveslot-sql = { path = "crates/saveslot-sql" }
 saveslot-lang = { path = "crates/saveslot-lang" }
 saveslot-schema = { path = "crates/saveslot-schema" }
+saveslot-diagram = { path = "crates/saveslot-diagram" }
 saveslot-transfer = { path = "crates/saveslot-transfer" }
 saveslot-conformance = { path = "crates/saveslot-conformance" }
 

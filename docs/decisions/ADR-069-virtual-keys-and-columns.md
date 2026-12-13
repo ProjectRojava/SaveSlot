@@ -14,4 +14,4 @@ Rejected: showing virtual columns only in a console query (`SELECT *, (expr) AS 
 
 ## Consequences
 
-A virtual column cannot be sorted or filtered on, is shown as text (so it is not treated as a number by the figures for a selection), and an expression the server rejects makes the table fail to load until it is removed. It must give one value per row. Not done: a marker in the explorer tree, the quick action on a frequent join, and diagrams (14r).
+A virtual column cannot be sorted or filtered on, is shown as text (so it is not treated as a number by the figures for a selection), and an expression the server rejects makes the table fail to load until it is removed. It must give one value per row. Not done: a marker in the explorer tree, and the quick action on a frequent join. Diagrams draw virtual keys (ADR-070).

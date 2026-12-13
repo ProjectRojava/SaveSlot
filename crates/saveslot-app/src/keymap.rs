@@ -636,6 +636,7 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("ModifyTable", "tree context menu (table)"),
     ("GenerateSql", "tree context menu (schema, object)"),
     ("CompareSchema", "tree context menu (schema)"),
+    ("ShowDiagram", "tree context menu (schema, table)"),
     ("SaveSnapshot", "tree context menu (schema)"),
     ("VirtualKeys", "tree context menu (table)"),
     ("EditSource", "tree context menu (function, trigger, rule)"),

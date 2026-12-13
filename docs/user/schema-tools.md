@@ -201,3 +201,25 @@ While a table has pending changes, a change to its virtual columns waits until y
 
 Keys and columns are saved per connection in `virtual.toml` in SaveSlot's configuration folder. If a table or
 column they name no longer exists, the dialog says so.
+
+## Diagrams
+
+Right-click a schema, or a table, and choose **Show diagram**. A schema diagram shows all its tables. A table
+diagram shows that table and the tables one foreign key away, in either direction. Each box lists the columns
+with `PK`, `FK` and `U` markers and their types; `?` after a type means the column can be empty (NULL). Lines
+use crow's-foot notation, and [virtual foreign keys](#virtual-foreign-keys-and-columns) are dashed.
+
+- Drag the background to pan, turn the wheel to zoom, or click the small map in the corner. **Fit** shows
+  everything.
+- Drag a table to move it. SaveSlot remembers the arrangement for next time; **Re-layout** arranges it afresh.
+- **All columns**, **Keys** and **Names** set the detail. While you pan or zoom far out, only names are drawn.
+- **Related −/+** follows foreign keys further or less far. **Add table** takes `table` or `schema.table`;
+  **Remove** takes away the selected table. Neither changes the database.
+- **Open data** and **Structure** open the selected table.
+- **Export** saves the diagram as SVG, PNG, Mermaid, PlantUML or DBML. A very large PNG is scaled down to 8192
+  pixels. Mermaid allows only simple words for column names and types, so some are rewritten, with the real
+  name as a comment.
+
+Views are not shown, and partitions appear as their parent table. A table in another schema that references
+yours may be missing; add it by name if you need it. Arrangements are saved in `diagrams.toml` in SaveSlot's
+configuration folder.
