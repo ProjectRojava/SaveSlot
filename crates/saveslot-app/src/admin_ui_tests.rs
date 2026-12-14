@@ -1,0 +1,88 @@
+//! Phase 15n–15p: the administration tabs. On PostgreSQL and CockroachDB when their test servers
+//! are set. Reads only; cancel and terminate are exercised for their guards (the blocking and
+//! terminate round trip is an integration test in `saveslot-pg`).
+
+use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use saveslot_core::EnvTag;
+use saveslot_model::AdminView;
+
+use crate::admin_tab::AdminTab;
+use crate::ui_tests::{Connected, connect_workspace, wait_for};
+use crate::workspace::TabView;
+
+fn open(cx: &mut TestAppContext, c: &Connected, view: AdminView) -> Entity<AdminTab> {
+    let db = c.conns.read_with(cx, |p, _| p.primary_database());
+    cx.update_window(c.window, |_, w, cx| {
+        c.ws.update(cx, |ws, cx| ws.open_admin_for_test(db, view, w, cx))
+    })
+    .unwrap();
+    c.ws.read_with(cx, |w, _| match &w.tabs.last().unwrap().view {
+        TabView::Admin(v) => v.clone(),
+        _ => panic!("not an admin tab"),
+    })
+}
+
+fn every_view_loads(cx: &mut TestAppContext, var: &str) {
+    let Some(c) = connect_workspace(cx, var) else {
+        return;
+    };
+    for view in AdminView::ALL {
+        let tab = open(cx, &c, view);
+        wait_for(cx, "view loaded", |cx| {
+            tab.read_with(cx, |t, _| {
+                let s = t.data_summary_for_test();
+                s != "loading" && !s.starts_with("failed")
+            })
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn postgres_administration_views_load(cx: &mut TestAppContext) {
+    every_view_loads(cx, "SAVESLOT_TEST_PG_URL");
+}
+
+#[gpui_kit::test]
+fn cockroach_administration_views_load(cx: &mut TestAppContext) {
+    every_view_loads(cx, "SAVESLOT_TEST_CRDB_URL");
+}
+
+#[gpui_kit::test]
+fn read_only_profiles_refuse_terminate_and_production_ones_say_so(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let tab = open(cx, &c, AdminView::Activity);
+    c.conns.update(cx, |p, _| p.profile.read_only = true);
+    tab.update(cx, |t, cx| t.ask_for_test("999999", true, cx));
+    assert!(tab.read_with(cx, |t, _| t.pending_for_test()).is_none());
+    assert!(tab.read_with(cx, |t, _| {
+        t.message_for_test()
+            .is_some_and(|m| m.contains("read-only"))
+    }));
+    c.conns.update(cx, |p, _| {
+        p.profile.read_only = false;
+        p.profile.color = EnvTag::Prod;
+    });
+    tab.update(cx, |t, cx| t.ask_for_test("999999", true, cx));
+    let text = tab
+        .read_with(cx, |t, _| t.pending_for_test())
+        .expect("a confirmation");
+    assert!(
+        text.contains("999999") && text.contains("production"),
+        "{text}"
+    );
+}
+
+#[gpui_kit::test]
+fn auto_refresh_is_off_until_asked_and_pauses(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let tab = open(cx, &c, AdminView::Locks);
+    assert!(!tab.read_with(cx, |t, _| t.auto_refresh_for_test()));
+    tab.update(cx, |t, cx| t.set_auto_refresh_for_test(true, cx));
+    assert!(tab.read_with(cx, |t, _| t.auto_refresh_for_test()));
+    tab.update(cx, |t, cx| t.set_auto_refresh_for_test(false, cx));
+    assert!(!tab.read_with(cx, |t, _| t.auto_refresh_for_test()));
+}

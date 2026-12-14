@@ -6,6 +6,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
+mod admin_tab;
+#[cfg(test)]
+mod admin_ui_tests;
 mod anim;
 mod app_view;
 #[cfg(test)]

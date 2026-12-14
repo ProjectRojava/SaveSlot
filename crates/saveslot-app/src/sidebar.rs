@@ -152,6 +152,10 @@ pub enum SidebarEvent {
     /// Drop the object, after showing what depends on it.
     Drop(ObjectRef),
     /// Open the server's job list of a database.
+    OpenAdmin {
+        database: String,
+        view: saveslot_model::AdminView,
+    },
     OpenJobs {
         database: String,
     },
@@ -275,6 +279,25 @@ impl SchemaSidebar {
                     favorites: &self.favorites,
                     all_databases: self.all_databases,
                     jobs: c.session.info().capabilities.contains(Capabilities::JOBS),
+                    admin: {
+                        let caps = c.session.info().capabilities;
+                        saveslot_model::AdminView::ALL
+                            .into_iter()
+                            .filter(|v| {
+                                caps.contains(match v {
+                                    saveslot_model::AdminView::Activity => Capabilities::ACTIVITY,
+                                    saveslot_model::AdminView::Locks => Capabilities::LOCKS,
+                                    saveslot_model::AdminView::Settings => {
+                                        Capabilities::SERVER_SETTINGS
+                                    }
+                                    saveslot_model::AdminView::Statements => {
+                                        Capabilities::STATEMENT_STATS
+                                    }
+                                    saveslot_model::AdminView::Roles => Capabilities::ROLES,
+                                })
+                            })
+                            .collect()
+                    },
                 },
                 Some(&pinned),
             )
@@ -470,7 +493,11 @@ impl SchemaSidebar {
         let Some(row) = self.selected_row() else {
             return;
         };
-        if row.kind == NodeKind::Jobs {
+        if let NodeKind::Admin(view) = row.kind {
+            if let Some(database) = row.database {
+                cx.emit(SidebarEvent::OpenAdmin { database, view });
+            }
+        } else if row.kind == NodeKind::Jobs {
             if let Some(database) = row.database {
                 cx.emit(SidebarEvent::OpenJobs { database });
             }
@@ -1047,7 +1074,7 @@ fn row_icon(kind: &NodeKind, expanded: Option<bool>, badges: &[Badge]) -> (IconN
         NodeKind::Spinner => (IconName::Loader, Tone::Neutral),
         NodeKind::Error { .. } => (IconName::TriangleAlert, Tone::Danger),
         NodeKind::Hint => (IconName::Info, Tone::Neutral),
-        NodeKind::Jobs => (IconName::Activity, Tone::Neutral),
+        NodeKind::Jobs | NodeKind::Admin(_) => (IconName::Activity, Tone::Neutral),
     }
 }
 

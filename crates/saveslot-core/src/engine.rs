@@ -62,7 +62,12 @@ impl EngineKind {
             | C::RETURNING
             | C::UPDATE_DEFAULT
             | C::ROLES
-            | C::NOTICES;
+            | C::NOTICES
+            | C::ACTIVITY
+            | C::CANCEL_SESSIONS
+            | C::LOCKS
+            | C::SERVER_SETTINGS
+            | C::STATEMENT_STATS;
         match self {
             EngineKind::Postgres => {
                 pg_wire
@@ -83,11 +88,13 @@ impl EngineKind {
                     | C::CONCURRENT_INDEX
                     | C::TABLE_STORAGE
                     | C::ROW_SECURITY
+                    | C::GENERIC_PLAN
             }
             EngineKind::Cockroach => {
                 pg_wire
                     | C::SNAPSHOT_READS
                     | C::JOBS
+                    | C::CLUSTER_SETTINGS
                     | C::DROP_CASCADE
                     | C::IDENTITY_COLUMNS
                     | C::ROUTINES
@@ -182,6 +189,20 @@ impl Capabilities {
     pub const TABLE_STORAGE: Self = Self(1 << 32);
     /// Row-level security.
     pub const ROW_SECURITY: Self = Self(1 << 33);
+    /// Who is connected and what they run (`pg_stat_activity`, `SHOW CLUSTER SESSIONS`).
+    pub const ACTIVITY: Self = Self(1 << 34);
+    /// Cancel another session's query or end the session (ADR-076).
+    pub const CANCEL_SESSIONS: Self = Self(1 << 35);
+    /// Who blocks whom.
+    pub const LOCKS: Self = Self(1 << 36);
+    /// The server's settings can be listed.
+    pub const SERVER_SETTINGS: Self = Self(1 << 37);
+    /// Per-statement statistics (`pg_stat_statements`, CockroachDB statement statistics).
+    pub const STATEMENT_STATS: Self = Self(1 << 38);
+    /// `EXPLAIN (GENERIC_PLAN)` for a parameterised statement.
+    pub const GENERIC_PLAN: Self = Self(1 << 39);
+    /// Settings are cluster-wide and changed with `SET CLUSTER SETTING`.
+    pub const CLUSTER_SETTINGS: Self = Self(1 << 40);
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0

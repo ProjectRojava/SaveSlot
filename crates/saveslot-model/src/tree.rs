@@ -25,6 +25,8 @@ pub enum NodeKind {
     Hint,
     /// The live list of the server's background jobs (opens a tab; not part of the model).
     Jobs,
+    /// A live administration view (opens a tab; not part of the model).
+    Admin(crate::AdminView),
     Favorites,
     /// The database-level objects (foreign data wrappers, publications, regions, …).
     SharedGroup,
@@ -237,6 +239,9 @@ pub struct ExplorerOptions<'a> {
     pub all_databases: bool,
     /// The engine has background jobs worth a node of their own (CockroachDB).
     pub jobs: bool,
+    /// Administration views the engine offers; the capability flags that gate each are checked
+    /// by the caller.
+    pub admin: Vec<crate::AdminView>,
 }
 
 pub fn database_id(db: &str) -> String {
@@ -379,6 +384,26 @@ fn database_rows(
         );
         r.database = Some(db.name.clone());
         shared.insert(0, r);
+    }
+    for (i, v) in opts.admin.iter().enumerate() {
+        let title = v.title();
+        if filter
+            .kind_word
+            .as_deref()
+            .is_none_or(|w| "admin".starts_with(w))
+            && (filter.text.is_empty() || match_range(title, &filter.text).is_some())
+        {
+            let mut r = row(
+                format!("db:{}/admin/{title}", db.name),
+                2,
+                NodeKind::Admin(*v),
+                title,
+                None,
+                None,
+            );
+            r.database = Some(db.name.clone());
+            shared.insert(i, r);
+        }
     }
     if !shared.is_empty() {
         let id = format!("db:{}/shared", db.name);

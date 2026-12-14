@@ -3,6 +3,7 @@
 //! Pure data and pure logic: drivers fill it (`saveslot-pg`, `saveslot-sqlite`), the store keeps
 //! it, the UI reads it.
 
+mod admin;
 mod codec;
 mod convert;
 mod docs;
@@ -16,6 +17,11 @@ pub mod synthetic;
 mod tree;
 mod types;
 
+pub use admin::{
+    ActivityRow, ActivityView, AdminRead, AdminView, BlockPair, BlockRow, DefaultKind,
+    DefaultPrivilege, Needs, RoleInfo, RoleMembership, SettingRow, StatementStat, TopSort,
+    activity_view, blocking_tree, needs_message, settings_view, sort_statements,
+};
 pub use codec::{CodecError, decode_schema, decode_shared, encode_schema, encode_shared};
 pub use convert::{body_from_description, kind_of, relation_kind_of};
 pub use docs::{DepDirection, DepRow, QuickDoc, comment_on_sql, dependency_rows, quick_doc};

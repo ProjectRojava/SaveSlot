@@ -28,6 +28,7 @@ use saveslot_model::{ObjectId, relation_kind_of};
 use saveslot_store::DraftStore;
 
 use crate::actions::*;
+use crate::admin_tab::{AdminEvent, AdminTab};
 use crate::deps_tab::DepsTab;
 use crate::diagram_tab::{DiagramEvent, DiagramTab};
 use crate::export::{ExportEvent, ExportStatus, ExportTasks, human_bytes};
@@ -74,6 +75,7 @@ pub enum TabView {
     Source(Entity<SourceTab>),
     Deps(Entity<DepsTab>),
     Jobs(Entity<JobsTab>),
+    Admin(Entity<AdminTab>),
     Template(Entity<crate::template_tab::TemplateTab>),
     Routine(Entity<RoutineTab>),
     Generate(Entity<GenerateTab>),
@@ -107,6 +109,7 @@ impl WorkspaceTab {
             | TabView::Source(_)
             | TabView::Deps(_)
             | TabView::Jobs(_)
+            | TabView::Admin(_)
             | TabView::Template(_)
             | TabView::Routine(_)
             | TabView::Generate(_)
@@ -122,6 +125,7 @@ impl WorkspaceTab {
             | TabView::Source(_)
             | TabView::Deps(_)
             | TabView::Jobs(_)
+            | TabView::Admin(_)
             | TabView::Template(_)
             | TabView::Routine(_)
             | TabView::Generate(_)
@@ -137,6 +141,7 @@ impl WorkspaceTab {
             | TabView::Source(_)
             | TabView::Deps(_)
             | TabView::Jobs(_)
+            | TabView::Admin(_)
             | TabView::Template(_)
             | TabView::Routine(_)
             | TabView::Generate(_)
@@ -352,6 +357,9 @@ impl Workspace {
                 SidebarEvent::Table(target) => this.table_dialog(target.clone(), window, cx),
                 SidebarEvent::ModifyTable(r) => this.modify_table(r.clone(), window, cx),
                 SidebarEvent::OpenJobs { database } => this.open_jobs(database.clone(), cx),
+                SidebarEvent::OpenAdmin { database, view } => {
+                    this.open_admin(database.clone(), *view, window, cx)
+                }
             },
         ));
         let tasks = ExportTasks::global(cx);
@@ -1272,6 +1280,55 @@ impl Workspace {
         self.push_tab("Templates".into(), TabView::Template(view), cx);
     }
 
+    #[cfg(test)]
+    pub fn open_admin_for_test(
+        &mut self,
+        database: String,
+        view: saveslot_model::AdminView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_admin(database, view, window, cx);
+    }
+
+    /// Open (or focus) an administration view of a database.
+    fn open_admin(
+        &mut self,
+        database: String,
+        view: saveslot_model::AdminView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let existing = self.tabs.iter().position(|t| {
+            matches!(&t.view, TabView::Admin(v) if {
+                let v = v.read(cx);
+                v.database() == database && v.view_kind() == view
+            })
+        });
+        if let Some(ix) = existing {
+            self.set_active(ix);
+            if let TabView::Admin(v) = &self.tabs[ix].view {
+                v.update(cx, |a, cx| a.refresh(cx));
+            }
+            cx.notify();
+            return;
+        }
+        let conns = self.conns.clone();
+        let db = database.clone();
+        let tab = cx.new(|cx| AdminTab::new(conns, db, view, cx));
+        self._subs.push(
+            cx.subscribe_in(&tab, window, |this, _, ev: &AdminEvent, window, cx| {
+                let AdminEvent::OpenInConsole { database, sql } = ev;
+                this.open_console(database.clone(), Some(sql.clone()), None, None, window, cx);
+            }),
+        );
+        self.push_tab(
+            format!("{} ({database})", view.title()),
+            TabView::Admin(tab),
+            cx,
+        );
+    }
+
     /// Open (or focus) the job list of a database.
     fn open_jobs(&mut self, database: String, cx: &mut Context<Self>) {
         let existing = self
@@ -1333,6 +1390,7 @@ impl Workspace {
             | TabView::Source(_)
             | TabView::Deps(_)
             | TabView::Jobs(_)
+            | TabView::Admin(_)
             | TabView::Template(_)
             | TabView::Routine(_)
             | TabView::Generate(_)
@@ -1603,6 +1661,7 @@ impl Workspace {
                 }
                 TabView::Query(_)
                 | TabView::Jobs(_)
+                | TabView::Admin(_)
                 | TabView::Template(_)
                 | TabView::Generate(_)
                 | TabView::Compare(_)
@@ -2001,6 +2060,7 @@ impl Workspace {
             TabView::Source(_) => IconName::FileCode,
             TabView::Deps(_) => IconName::Network,
             TabView::Jobs(_) => IconName::Clock,
+            TabView::Admin(_) => IconName::Activity,
             TabView::Template(_) => IconName::FileCode,
             TabView::Routine(_) => IconName::FileCode,
             TabView::Generate(_) => IconName::FileCode,
@@ -2262,6 +2322,7 @@ impl Render for Workspace {
                 TabView::Source(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Deps(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Jobs(v) => AnyView::from(v.clone()).into_any_element(),
+                TabView::Admin(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Template(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Routine(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Generate(v) => AnyView::from(v.clone()).into_any_element(),

@@ -7145,6 +7145,7 @@ name = "saveslot-pg"
 version = "0.7.0"
 dependencies = [
  "futures-util",
+ "postgres-protocol",
  "rustls",
  "rustls-native-certs",
  "saveslot-core",

@@ -43,3 +43,7 @@ Parent criterion 5: the activity view shows a blocked query with its blocker on 
 ## Docs
 
 `docs/user/administration.md`: activity, locks, cancel and terminate, and the privileges each view needs.
+
+## Status
+
+Done: ADR-076, capability flags, Activity and Locks tabs, guarded cancel/terminate, integration and UI tests. Not done: dedicated pool session, stop-when-hidden, unprivileged-role test, user/database filter inputs.

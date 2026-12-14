@@ -33,3 +33,7 @@ With the option on, running a script with three `SELECT`s shows three blocks und
 ## Docs
 
 `docs/user/sql-editor.md`: inline results.
+
+## Status
+
+Dropped from v0.8: spike S30 found no block decoration API in the kit, so inline results cannot be built without an upstream change. Recorded in the CHANGELOG; moved to a later version.

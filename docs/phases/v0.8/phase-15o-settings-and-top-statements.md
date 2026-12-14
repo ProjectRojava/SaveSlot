@@ -37,3 +37,7 @@ The settings view lists changed settings on PostgreSQL and CockroachDB; a statem
 ## Docs
 
 `docs/user/administration.md`: server settings and top statements.
+
+## Status
+
+Done: Settings and Top statements tabs with integration tests on both engines (PostgreSQL without the extension). Not done: name/category/text filter inputs, a UI test for the generic-plan Explain; Explain opens the statement in a console rather than the plan tab.

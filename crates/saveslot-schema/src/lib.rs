@@ -7,6 +7,7 @@
 //! [`routine`] what the routine editor runs (14j). Pure: no I/O, no UI.
 
 mod ddl;
+mod default_privileges;
 mod diff;
 mod draft;
 mod migration;
@@ -20,6 +21,7 @@ mod script_gen;
 pub mod generate;
 
 pub use ddl::{DdlError, DdlOptions, ddl_text, migration, object_statements, script};
+pub use default_privileges::default_privilege_statements;
 pub use diff::{
     AlterOp, Change, ChangeKind, ColumnChange, DiffError, DiffOptions, Rename, Side, Subject, diff,
     renames,

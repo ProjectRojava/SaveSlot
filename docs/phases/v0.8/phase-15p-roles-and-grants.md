@@ -39,3 +39,7 @@ Parent criterion 7: granting and revoking through the grants editor, including d
 ## Docs
 
 `docs/user/administration.md`: roles, memberships, effective privileges, the grants editor, default privileges, and how passwords are handled.
+
+## Status
+
+Done: ADR-076 (passwords), SCRAM verifier and `set_role_password`, Roles list with memberships, default privileges read and `ALTER DEFAULT PRIVILEGES` diff, effective table privileges read, integration tests. Not done: the grants editor, the default privileges tab, the finished role dialog and its UI tests, membership graph, role DDL snapshots per dialect.
