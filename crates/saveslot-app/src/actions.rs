@@ -57,6 +57,7 @@ actions!(
         FoldAll,
         UnfoldAll,
         TriggerCompletion,
+        ShowCodeActions,
         CancelQuery,
         CommitTransaction,
         RollbackTransaction,

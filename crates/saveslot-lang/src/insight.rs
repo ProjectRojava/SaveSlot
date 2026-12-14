@@ -20,6 +20,8 @@ use crate::ty::Ty;
 pub enum Severity {
     Error,
     Warning,
+    /// Style and redundancy: shown as a hint, never as a problem that blocks anything.
+    WeakWarning,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

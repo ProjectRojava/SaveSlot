@@ -25,7 +25,7 @@ Inspections run in the editor with the same speed and resilience as today's diag
   - `= NULL` / `<> NULL`.
 - [ ] **Problems:** the console's Problems tab groups by inspection and severity, shows the id, and navigates. Findings show as editor underlines with their message and id.
 - [ ] **Docs generation:** `docs/user/inspections.md` is generated from the registry (id, title, description, default severity, engines, an example). A test fails when the committed page differs.
-- [ ] **Gate set:** `crates/saveslot-lang/fixtures/inspections/gate/`, ≥ 500 files of realistic SQL against the seed schema (`dev/seed`), each expected finding annotated in place (`-- expect: <id>`). The test fails on any unannotated finding and on any annotated one that is missing. It runs with the model built from the seed schema's fixture.
+- [ ] **Gate set:** ≥ 500 statements generated from templates over the test model (`inspect/gate.rs` in `saveslot-lang`), each with the findings it must produce written next to its template. The test fails on any unannotated finding and on any expected one that is missing. (Generated in memory rather than as files under `fixtures/`: a template change is one line, not a hundred files.)
 
 ## Tests
 

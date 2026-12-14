@@ -11,8 +11,8 @@ use std::rc::Rc;
 
 use gpui_kit::Result;
 use gpui_kit::component::input::{
-    CompletionProvider, DefinitionProvider, DocumentRangeSemanticTokensProvider, FoldRange,
-    HoverProvider, Rope,
+    CodeActionProvider, CompletionProvider, DefinitionProvider,
+    DocumentRangeSemanticTokensProvider, EditorState, FoldRange, HoverProvider, Rope,
 };
 use lsp_types as lsp;
 use saveslot_core::VirtualSchema;
@@ -40,6 +40,15 @@ pub(super) struct Shared {
     patterns: ParamPatterns,
     /// The console's `search_path`, when the user chose a schema.
     search_path: Vec<String>,
+    /// What inspections need to know about the connection (ADR-073).
+    production: bool,
+    server_version: Option<(u32, u32)>,
+    /// Where `inspections.toml` is read from, on the analysis thread.
+    config_dir: std::path::PathBuf,
+    /// The inspection findings of the newest analysis, for the code actions.
+    findings: Vec<saveslot_lang::Finding>,
+    /// The problems reported while reading `inspections.toml`, so they are logged once.
+    profile_problems: Vec<String>,
 }
 
 pub(super) struct Language {
@@ -63,6 +72,9 @@ impl Language {
         engine: saveslot_core::EngineKind,
         dialect: SqlDialect,
         patterns: ParamPatterns,
+        production: bool,
+        server_version: Option<(u32, u32)>,
+        config_dir: std::path::PathBuf,
     ) -> Self {
         Self {
             shared: Rc::new(RefCell::new(Shared {
@@ -73,6 +85,11 @@ impl Language {
                 dialect,
                 patterns,
                 search_path: Vec::new(),
+                production,
+                server_version,
+                config_dir,
+                findings: Vec::new(),
+                profile_problems: Vec::new(),
             })),
             version: 0,
             task: None,
@@ -132,6 +149,9 @@ struct Job {
     cached: Option<Arc<ModelSnapshot>>,
     search_path: Vec<String>,
     version: u64,
+    production: bool,
+    server_version: Option<(u32, u32)>,
+    config_dir: std::path::PathBuf,
 }
 
 struct Done {
@@ -139,6 +159,9 @@ struct Done {
     snapshot: Arc<ModelSnapshot>,
     key: usize,
     diagnostics: Vec<saveslot_lang::Diagnostic>,
+    findings: Vec<saveslot_lang::Finding>,
+    /// What was wrong with `inspections.toml`, if anything.
+    profile_problems: Vec<String>,
     outline: Vec<saveslot_lang::OutlineItem>,
     folds: Vec<Range<usize>>,
 }
@@ -155,18 +178,32 @@ impl Job {
         let context = FileContext {
             search_path: self.search_path,
             version: self.version,
+            production: self.production,
+            server_version: self.server_version,
             ..FileContext::default()
         };
+        // Read here, off the main thread: a missing file is the normal case.
+        let (profile, profile_problems) =
+            match std::fs::read_to_string(self.config_dir.join("inspections.toml")) {
+                Ok(text) => saveslot_lang::InspectionProfile::read(&text),
+                Err(_) => Default::default(),
+            };
         let analysis = Arc::new(Analysis::new(
             &self.masked,
             self.dialect,
             snapshot.clone(),
             context,
         ));
+        let findings = saveslot_lang::inspect(&analysis, &profile);
+        let mut diagnostics = saveslot_lang::diagnostics(&analysis);
+        diagnostics.extend(findings.iter().map(saveslot_lang::Finding::to_diagnostic));
+        diagnostics.sort_by_key(|d| (d.range.start, d.range.end));
         Done {
             outline: saveslot_lang::outline(&self.masked, self.dialect),
             folds: saveslot_lang::fold_ranges(&self.masked, self.dialect),
-            diagnostics: saveslot_lang::diagnostics(&analysis),
+            diagnostics,
+            findings,
+            profile_problems,
             analysis,
             snapshot,
             key: self.key,
@@ -179,6 +216,145 @@ impl Job {
 /// milliseconds for a script.
 struct SqlProvider {
     shared: Rc<RefCell<Shared>>,
+}
+
+/// Quick fixes and code actions (Phase 15d): `Alt+Enter` or the code-action key opens the list.
+struct FixProvider {
+    shared: Rc<RefCell<Shared>>,
+    tab: gpui_kit::WeakEntity<QueryTab>,
+    /// What the last request offered; a performed action is looked up here by the index in its `data`.
+    offered: RefCell<Vec<saveslot_lang::CodeAction>>,
+}
+
+impl FixProvider {
+    fn offer(
+        &self,
+        text: &Rope,
+        range: Range<usize>,
+        tx_blocks_wrap: bool,
+    ) -> Vec<saveslot_lang::CodeAction> {
+        let s = self.shared.borrow();
+        let masked = mask_params(&text.to_string(), s.dialect, s.patterns);
+        // The findings belong to the newest analysis; a stale one would put edits in the wrong place.
+        let Some(a) = s.analysis.as_ref().filter(|a| a.text() == masked) else {
+            return Vec::new();
+        };
+        let mut actions = saveslot_lang::code_actions(a, &s.findings, range);
+        actions
+            .retain(|c| c.kind != saveslot_lang::ActionKind::WrapInTransaction || !tx_blocks_wrap);
+        actions
+    }
+}
+
+impl CodeActionProvider for FixProvider {
+    fn id(&self) -> gpui_kit::SharedString {
+        "saveslot-fixes".into()
+    }
+
+    fn code_actions(
+        &self,
+        state: gpui_kit::Entity<EditorState>,
+        range: Range<usize>,
+        _window: &mut Window,
+        cx: &mut gpui_kit::App,
+    ) -> Task<Result<Vec<lsp::CodeAction>>> {
+        // A transaction already open, or an engine without transactions, makes the wrap meaningless.
+        let tx_blocks_wrap = self
+            .tab
+            .read_with(cx, |t, cx| {
+                t.tx_open()
+                    || !t
+                        .conns
+                        .read(cx)
+                        .session
+                        .info()
+                        .capabilities
+                        .contains(saveslot_core::Capabilities::TRANSACTIONS)
+            })
+            .unwrap_or(true);
+        let text = state.read(cx).text().clone();
+        let actions = self.offer(&text, range, tx_blocks_wrap);
+        let items = actions
+            .iter()
+            .enumerate()
+            .map(|(i, c)| lsp::CodeAction {
+                title: c.title.clone(),
+                kind: Some(match c.kind {
+                    saveslot_lang::ActionKind::QuickFix => lsp::CodeActionKind::QUICKFIX,
+                    _ => lsp::CodeActionKind::REFACTOR,
+                }),
+                data: Some(i.into()),
+                ..Default::default()
+            })
+            .collect();
+        *self.offered.borrow_mut() = actions;
+        Task::ready(Ok(items))
+    }
+
+    fn perform_code_action(
+        &self,
+        state: gpui_kit::Entity<EditorState>,
+        action: lsp::CodeAction,
+        _push_to_history: bool,
+        window: &mut Window,
+        cx: &mut gpui_kit::App,
+    ) -> Task<Result<()>> {
+        let chosen = action
+            .data
+            .as_ref()
+            .and_then(|d| d.as_u64())
+            .and_then(|i| self.offered.borrow().get(i as usize).cloned());
+        let Some(chosen) = chosen else {
+            return Task::ready(Ok(()));
+        };
+        if let Some(request) = chosen.request {
+            let target = self.tab.read_with(cx, |t, cx| {
+                let conns = t.conns.read(cx);
+                let default_schema =
+                    saveslot_core::dialect_for(conns.session.info().engine).default_schema();
+                let database = t.database.clone();
+                match request {
+                    saveslot_lang::Request::CreateTable { schema, .. } => {
+                        crate::table_dialog::TableTarget {
+                            database,
+                            schema: schema.unwrap_or_else(|| default_schema.to_owned()),
+                            table: None,
+                        }
+                    }
+                    saveslot_lang::Request::CreateColumn { schema, table, .. } => {
+                        crate::table_dialog::TableTarget {
+                            database,
+                            schema,
+                            table: Some(table),
+                        }
+                    }
+                }
+            });
+            if let Ok(target) = target {
+                let _ = self
+                    .tab
+                    .update(cx, |_, cx| cx.emit(QueryEvent::OpenTableDialog(target)));
+            }
+            return Task::ready(Ok(()));
+        }
+        // Later edits first, so the positions of the earlier ones stay valid; all of them are
+        // applied in this one call.
+        let mut edits = chosen.edits;
+        edits.sort_by_key(|e| std::cmp::Reverse(e.range.start));
+        let select = chosen.select;
+        state.update(cx, |s, cx| {
+            let text = s.text().clone();
+            let lsp_edits: Vec<lsp::TextEdit> = edits
+                .iter()
+                .map(|e| lsp::TextEdit::new(lsp_range(&text, &e.range), e.text.clone()))
+                .collect();
+            s.apply_lsp_edits(&lsp_edits, window, cx);
+            if let Some(r) = select {
+                s.set_selected_range(r, cx);
+            }
+        });
+        Task::ready(Ok(()))
+    }
 }
 
 impl SqlProvider {
@@ -399,6 +575,7 @@ fn lsp_severity(s: saveslot_lang::Severity) -> DiagnosticSeverity {
     match s {
         saveslot_lang::Severity::Error => DiagnosticSeverity::Error,
         saveslot_lang::Severity::Warning => DiagnosticSeverity::Warning,
+        saveslot_lang::Severity::WeakWarning => DiagnosticSeverity::Hint,
     }
 }
 
@@ -409,12 +586,18 @@ impl QueryTab {
         let provider = Rc::new(SqlProvider {
             shared: self.language.shared.clone(),
         });
+        let fixes: Rc<dyn CodeActionProvider> = Rc::new(FixProvider {
+            shared: self.language.shared.clone(),
+            tab: weak.clone(),
+            offered: RefCell::new(Vec::new()),
+        });
         self.editor.update(cx, |e, _| {
             let lsp = e.lsp_mut();
             lsp.completion_provider = Some(provider.clone());
             lsp.hover_provider = Some(provider.clone());
             lsp.semantic_tokens_provider = Some(provider.clone());
             lsp.definition_provider = Some(provider);
+            lsp.code_action_providers.push(fixes.clone());
             let weak = weak.clone();
             lsp.show_document = Some(Rc::new(move |params, window, cx| {
                 let Some(offset) = params
@@ -484,6 +667,9 @@ impl QueryTab {
             cached: (key == s.model_key).then(|| s.snapshot.clone()),
             search_path: s.search_path.clone(),
             version,
+            production: s.production,
+            server_version: s.server_version,
+            config_dir: s.config_dir.clone(),
         })
     }
 
@@ -496,6 +682,13 @@ impl QueryTab {
             s.analysis = Some(done.analysis);
             s.snapshot = done.snapshot;
             s.model_key = done.key;
+            s.findings = done.findings;
+        }
+        if done.profile_problems != self.language.shared.borrow().profile_problems {
+            for p in &done.profile_problems {
+                self.log(true, format!("inspections.toml: {p}"));
+            }
+            self.language.shared.borrow_mut().profile_problems = done.profile_problems;
         }
         let text = self.text(cx);
         let (dialect, patterns) = {
@@ -522,6 +715,7 @@ impl QueryTab {
                     line: line + 1,
                     column: column + 1,
                     severity: d.severity,
+                    code: d.code,
                     message: d.message.clone(),
                 }
             })
@@ -595,6 +789,17 @@ impl QueryTab {
     }
 
     /// Open the completion menu at the caret.
+    /// `Alt+Enter`: the kit's code-action menu, which asks [`FixProvider`] for the entries.
+    pub fn show_code_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::Action as _;
+        let focus = self.editor.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        window.dispatch_action(
+            gpui_kit::component::input::ToggleCodeActions.boxed_clone(),
+            cx,
+        );
+    }
+
     pub fn trigger_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor
             .update(cx, |e, cx| e.show_completions(window, cx));

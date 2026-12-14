@@ -98,6 +98,8 @@ pub enum QueryEvent {
         database: String,
         schemas: Option<Vec<String>>,
     },
+    /// A code action asks for the table form (Create table, Create column).
+    OpenTableDialog(crate::table_dialog::TableTarget),
     /// Open `sql` in a new query tab (double-click in the history).
     OpenInNewTab { database: String, sql: String },
 }
@@ -409,7 +411,17 @@ impl QueryTab {
         let language = {
             let engine = conns.read(cx).session.info().engine;
             let dialect = saveslot_lang::sql_dialect(engine);
-            language::Language::new(engine, dialect, Self::language_patterns(dialect, cx))
+            let info = conns.read(cx).session.info();
+            let server_version = saveslot_lang::parse_server_version(&info.server_version);
+            let config_dir = cx.global::<AppState>().store.config_dir.clone();
+            language::Language::new(
+                engine,
+                dialect,
+                Self::language_patterns(dialect, cx),
+                production,
+                server_version,
+                config_dir,
+            )
         };
         let mut this = Self {
             conns,
@@ -3107,6 +3119,9 @@ impl Render for QueryTab {
             )
             .on_action(
                 cx.listener(|this, _: &TriggerCompletion, w, cx| this.trigger_completion(w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowCodeActions, w, cx| this.show_code_actions(w, cx)),
             )
             .on_action(cx.listener(|this, _: &ToggleHistory, _, cx| {
                 this.show_history = !this.show_history;

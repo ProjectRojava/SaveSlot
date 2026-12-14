@@ -19,8 +19,10 @@ pub mod fixtures;
 mod format;
 mod guard;
 mod insight;
+mod inspect;
 #[cfg(any(test, feature = "testing"))]
 pub mod invariants;
+mod layers;
 mod names;
 mod params;
 mod result_shape;
@@ -52,6 +54,11 @@ pub use insight::{
     Navigation, SemanticKind, SemanticToken, Severity, TOKEN_LEGEND, declaration, diagnostics,
     hover, semantic_tokens,
 };
+pub use inspect::{
+    ActionKind, CodeAction, Finding, FixId, Inspection, InspectionProfile, Request, Setting,
+    UNUSED_SUPPRESSION, code_actions, inspect, parse_server_version, registry, user_docs,
+};
+pub use layers::{Layer, load_layers};
 pub use names::Name;
 pub use params::{
     BoundStatement, Param, ParamError, ParamKind, ParamPatterns, bind, find_params, infer_types,

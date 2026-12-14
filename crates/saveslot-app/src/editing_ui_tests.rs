@@ -46,6 +46,64 @@ fn problems_lists_the_diagnostics_and_a_click_selects_the_spot(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn an_inspection_finding_is_listed_with_its_id_and_the_profile_turns_it_off(
+    cx: &mut TestAppContext,
+) {
+    let (window, _ws, q) = fake_workspace(cx);
+    edit(cx, window, &q, "delete from t", 0);
+    let ids = |cx: &mut TestAppContext| {
+        q.read_with(cx, |q, _| {
+            q.problems().iter().map(|p| p.code).collect::<Vec<_>>()
+        })
+    };
+    assert!(ids(cx).contains(&"delete-without-where"), "{:?}", ids(cx));
+    // `inspections.toml` is read on every analysis, so the change applies to the next edit.
+    let dir = cx.update(|cx| {
+        cx.global::<crate::state::AppState>()
+            .store
+            .config_dir
+            .clone()
+    });
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("inspections.toml"),
+        "[inspections]\ndelete-without-where = \"off\"\n",
+    )
+    .unwrap();
+    edit(cx, window, &q, "delete from t ", 0);
+    assert!(!ids(cx).contains(&"delete-without-where"), "{:?}", ids(cx));
+    std::fs::remove_file(dir.join("inspections.toml")).unwrap();
+}
+
+#[gpui_kit::test]
+fn a_quick_fix_from_the_code_action_list_edits_the_script_in_one_call(cx: &mut TestAppContext) {
+    let (window, _ws, q) = fake_workspace(cx);
+    edit(cx, window, &q, "delete from t", 0);
+    let provider = q.read_with(cx, |q, cx| {
+        q.editor.read(cx).lsp().code_action_providers[0].clone()
+    });
+    let editor = q.read_with(cx, |q, _| q.editor.clone());
+    let task = cx
+        .update_window(window, |_, w, cx| {
+            provider.code_actions(editor.clone(), 0..0, w, cx)
+        })
+        .unwrap();
+    let actions = cx.foreground_executor().block_on(task).unwrap();
+    let titles: Vec<_> = actions.iter().map(|a| a.title.clone()).collect();
+    let wanted = actions
+        .into_iter()
+        .find(|a| a.title.starts_with("Add a WHERE"))
+        .unwrap_or_else(|| panic!("no WHERE fix in {titles:?}"));
+    let task = cx
+        .update_window(window, |_, w, cx| {
+            provider.perform_code_action(editor.clone(), wanted, true, w, cx)
+        })
+        .unwrap();
+    cx.foreground_executor().block_on(task).unwrap();
+    assert_eq!(text(cx, &q), "delete from t WHERE /* condition */");
+}
+
+#[gpui_kit::test]
 fn structure_lists_statements_with_their_ctes_and_follows_the_caret(cx: &mut TestAppContext) {
     let (window, _ws, q) = fake_workspace(cx);
     let sql = "with c as (select 1)\nselect * from c;\n\nselect 2;";

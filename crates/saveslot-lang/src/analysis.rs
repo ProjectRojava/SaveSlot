@@ -25,6 +25,12 @@ pub struct FileContext {
     /// The version of the text (the editor's edit counter). Results carry it so that a result for
     /// an older text can be dropped; the caller coalesces requests at 100 ms.
     pub version: u64,
+    /// The server's version as (major, minor), when known. Inspections that depend on the
+    /// version stay silent without it (ADR-073).
+    pub server_version: Option<(u32, u32)>,
+    /// The connection is tagged production: the inspections that guard against unbounded writes
+    /// report them as errors.
+    pub production: bool,
 }
 
 /// One statement of the script.
@@ -58,6 +64,8 @@ pub struct Analysis {
     dialect: Dialect,
     text: String,
     version: u64,
+    server_version: Option<(u32, u32)>,
+    production: bool,
 }
 
 impl std::fmt::Debug for Analysis {
@@ -114,6 +122,8 @@ impl Analysis {
             dialect,
             text: text.to_owned(),
             version: context.version,
+            server_version: context.server_version,
+            production: context.production,
         }
     }
 
@@ -128,6 +138,14 @@ impl Analysis {
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    pub fn server_version(&self) -> Option<(u32, u32)> {
+        self.server_version
+    }
+
+    pub fn production(&self) -> bool {
+        self.production
     }
 
     pub fn syntax(&self) -> SyntaxNode {
@@ -199,6 +217,28 @@ impl Analysis {
         }
         out.sort_by_key(|(r, _)| (r.start, r.end));
         out.dedup();
+        out
+    }
+
+    pub(crate) fn scopes(&self) -> &[Scope] {
+        &self.scopes
+    }
+
+    /// The sources that carry a name introduced in the text of the `FROM` item: an alias, or a
+    /// table's own name (which is a reference, not a definition, and is left out).
+    pub(crate) fn aliased_sources(&self) -> Vec<(&Source, Range<usize>)> {
+        let is_reference = |r: &Range<usize>| {
+            let i = self.refs.partition_point(|x| x.range.start < r.start);
+            self.refs.get(i).is_some_and(|x| x.range == *r)
+        };
+        let mut out = Vec::new();
+        for scope in &self.scopes {
+            for source in &scope.sources {
+                if let Some(decl) = source.decl.as_ref().filter(|d| !is_reference(d)) {
+                    out.push((source, decl.clone()));
+                }
+            }
+        }
         out
     }
 

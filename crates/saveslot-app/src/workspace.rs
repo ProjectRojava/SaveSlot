@@ -1398,6 +1398,9 @@ impl Workspace {
                             .update(cx, |c, cx| c.ddl_executed(database, schemas.as_deref(), cx));
                     }
                     QueryEvent::OpenObject(o) => this.go_to_object(o, None, window, cx),
+                    QueryEvent::OpenTableDialog(target) => {
+                        this.table_dialog(target.clone(), window, cx)
+                    }
                     QueryEvent::OpenInNewTab { database, sql } => {
                         this.new_query_tab(database.clone(), Some(sql.clone()), window, cx)
                     }

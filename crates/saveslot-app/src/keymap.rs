@@ -525,6 +525,12 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
         "Cancel the running query",
     ),
     b(
+        "alt-enter",
+        "ShowCodeActions",
+        Some(CTX_SQL_EDITOR),
+        "Show quick fixes and code actions",
+    ),
+    b(
         m!("alt-enter"),
         "CommitTransaction",
         Some(CTX_SQL_EDITOR),

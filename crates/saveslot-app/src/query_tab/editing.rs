@@ -16,6 +16,8 @@ pub struct Problem {
     pub line: usize,
     pub column: usize,
     pub severity: Severity,
+    /// The id of the diagnostic or inspection (`syntax`, `null-comparison`, …).
+    pub code: &'static str,
     pub message: String,
 }
 
@@ -315,46 +317,81 @@ impl QueryTab {
         if self.language.problems.is_empty() {
             return panel_note(IconName::CircleCheck, t!("query-no-problems"), cx);
         }
-        v_flex()
+        // Grouped by diagnostic or inspection id, the group with the worst problem first.
+        let rank = |s: Severity| match s {
+            Severity::Error => 0,
+            Severity::Warning => 1,
+            Severity::WeakWarning => 2,
+        };
+        let mut groups: Vec<(&'static str, Vec<usize>)> = Vec::new();
+        for (i, p) in self.language.problems.iter().enumerate() {
+            match groups.iter_mut().find(|(code, _)| *code == p.code) {
+                Some((_, rows)) => rows.push(i),
+                None => groups.push((p.code, vec![i])),
+            }
+        }
+        let worst = |rows: &[usize]| {
+            rows.iter()
+                .map(|&i| rank(self.language.problems[i].severity))
+                .min()
+        };
+        groups.sort_by_key(|(_, rows)| worst(rows));
+        let mut list = v_flex()
             .id("problems")
             .overflow_y_scroll()
             .size_full()
-            .py(ui::space::XS)
-            .children(self.language.problems.iter().enumerate().map(|(i, p)| {
+            .py(ui::space::XS);
+        for (code, rows) in groups {
+            list = list.child(
+                div()
+                    .px(ui::space::MD)
+                    .pt(ui::space::SM)
+                    .text_size(ui::text::SM)
+                    .text_color(muted)
+                    .child(t!("query-problem-group", code = code, count = rows.len())),
+            );
+            for i in rows {
+                let p = &self.language.problems[i];
                 let range = p.range.clone();
                 let (icon, color, what) = match p.severity {
                     Severity::Error => (IconName::CircleX, danger, t!("query-problem-error")),
                     Severity::Warning => {
                         (IconName::TriangleAlert, warn, t!("query-problem-warning"))
                     }
+                    Severity::WeakWarning => {
+                        (IconName::Info, muted, t!("query-problem-weak-warning"))
+                    }
                 };
-                h_flex()
-                    .id(("problem", i))
-                    .h(px(26.))
-                    .px(ui::space::MD)
-                    .gap(ui::space::SM)
-                    .text_size(ui::text::MD)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(hover))
-                    .on_click(
-                        cx.listener(move |this, _, w, cx| this.reveal_range(range.clone(), w, cx)),
-                    )
-                    .child(Icon::new(icon).size_3p5().text_color(color).flex_shrink_0())
-                    .child(div().min_w_0().truncate().child(p.message.clone()))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(ui::text::SM)
-                            .text_color(muted)
-                            .child(t!(
-                                "query-problem-at",
-                                kind = what,
-                                line = p.line,
-                                column = p.column
-                            )),
-                    )
-            }))
-            .into_any_element()
+                list = list.child(
+                    h_flex()
+                        .id(("problem", i))
+                        .h(px(26.))
+                        .px(ui::space::MD)
+                        .gap(ui::space::SM)
+                        .text_size(ui::text::MD)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(hover))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.reveal_range(range.clone(), w, cx)
+                        }))
+                        .child(Icon::new(icon).size_3p5().text_color(color).flex_shrink_0())
+                        .child(div().min_w_0().truncate().child(p.message.clone()))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(ui::text::SM)
+                                .text_color(muted)
+                                .child(t!(
+                                    "query-problem-at",
+                                    kind = what,
+                                    line = p.line,
+                                    column = p.column
+                                )),
+                        ),
+                );
+            }
+        }
+        list.into_any_element()
     }
 
     pub(super) fn render_structure(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {

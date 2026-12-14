@@ -4,8 +4,16 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- **Inspections:** the SQL editor now warns about code the server accepts but that is probably a mistake: `UPDATE`/`DELETE` without `WHERE` (an error on production profiles), `= NULL`, comparisons of mismatched types, `NOT IN` over a column that can be empty, unused CTEs and aliases, `ORDER BY` in a subquery, accidental cross joins, columns missing from `GROUP BY`, conditions that cannot use an index, `SELECT *` in views, and syntax your server version does not have. Findings are listed by id in **Problems**. Each can be turned up, down or off in `inspections.toml` in the config folder, or hidden with `-- saveslot:ignore <id>` (next statement) or `-- saveslot:ignore-file <id>`. See `docs/user/inspections.md`.
+- **Quick fixes (Alt+Enter):** fix a finding in one step, qualify an ambiguous column, add an alias, create a missing table or column (opens the table form), try a write inside `BEGIN … ROLLBACK`, or suppress an inspection.
+
 ### Internal
 
+- Inspection framework (`saveslot-lang::inspect`: registry, profile layers, suppression, generated docs page, fixtures and a 500-statement generated gate set) and quick fixes; ADR-073 (inspections), ADR-074 (edits and refactorings) and ADR-075 (query plans); spikes S21, S22, S30 and S31 (`docs/decisions/spikes.md`, `spikes/plans/`). S30 was API reading only, not run in a window. The inspection settings page and the perf gate of 15b are not done yet.
+
+- Agent-skills configuration added under `docs/agents/` (issue tracker, triage labels, domain docs) and referenced from `CLAUDE.md`.
 - Phase 15 (v0.8, "Insight") is rewritten against what v0.7 left and split into subphases 15a–15r: language (inspections, quick fixes, PL/pgSQL, JSON, refactorings, find usages and rename, templates), performance (plan model, safe `EXPLAIN ANALYZE`, plan views and compare, inline results) and administration (activity and locks, settings and top statements, roles and grants, maintenance, CockroachDB jobs). It reserves ADR-073 to ADR-075 and spikes S30 and S31, corrects the PostgreSQL versions and how renames behave on each engine, keeps project-wide features for Phase 17, and is now sized XL.
 
 ## [0.7.0] - 2026-12-13
