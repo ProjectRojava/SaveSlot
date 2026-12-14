@@ -170,7 +170,10 @@ impl SessionHandle {
                     "pg_cancel_backend"
                 };
                 match self
-                    .query_params(&format!("SELECT {f}($1::int)::text"), vec![pid.to_string()])
+                    .query_params(
+                        &format!("SELECT {f}($1::text::int)::text"),
+                        vec![pid.to_string()],
+                    )
                     .await
                 {
                     Ok(rs) => Ok(rs.rows.first().is_some_and(|r| flag(r, 0))),
