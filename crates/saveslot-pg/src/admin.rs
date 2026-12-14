@@ -368,6 +368,18 @@ impl SessionHandle {
 }
 
 impl SessionHandle {
+    /// Whether a relation has a unique index on all rows (what `REFRESH … CONCURRENTLY` needs).
+    pub async fn has_unique_index(&self, schema: &str, name: &str) -> Result<bool, CoreError> {
+        let rs = self
+            .query_params(
+                "SELECT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = to_regclass(quote_ident($1) || '.' || quote_ident($2)) \
+                 AND i.indisunique AND i.indisvalid AND i.indpred IS NULL AND i.indexprs IS NULL)::text",
+                vec![schema.to_owned(), name.to_owned()],
+            )
+            .await?;
+        Ok(rs.rows.first().is_some_and(|r| flag(r, 0)))
+    }
+
     /// The default privileges of every role (`pg_default_acl`; the same catalog on CockroachDB).
     pub async fn list_default_privileges(
         &self,

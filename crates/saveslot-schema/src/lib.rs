@@ -6,6 +6,7 @@
 //! rules, policies, owners and grants. [`TableDraft`] is the table dialog's edits (14g) and
 //! [`routine`] what the routine editor runs (14j). Pure: no I/O, no UI.
 
+mod cockroach_jobs;
 mod ddl;
 mod default_privileges;
 mod diff;
@@ -20,6 +21,10 @@ mod script_gen;
 #[cfg(any(test, feature = "testing"))]
 pub mod generate;
 
+pub use cockroach_jobs::{
+    BackupOptions, Built, ExportFormat, ImportFormat, Refusal as JobRefusal, RestoreOptions,
+    Scope as JobScope, backup, export, import_into, mask_uri, restore, scrub,
+};
 pub use ddl::{DdlError, DdlOptions, ddl_text, migration, object_statements, script};
 pub use default_privileges::default_privilege_statements;
 pub use diff::{

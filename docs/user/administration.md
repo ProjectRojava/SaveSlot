@@ -31,6 +31,24 @@ PostgreSQL needs `pg_stat_statements` loaded and created. If it is missing the v
 
 Each role with its attributes, connection limit, valid-until date and memberships. The effective privileges of a role on a table can be read through its memberships by the driver; the grants editor and the finished role dialog are not in this version yet.
 
+## Maintenance
+
+Right-click a table or materialized view and choose **Maintenance…**. Pick the scope (the table, its schema or the database) and the action, set the options, and read the exact statement. **Run** starts it as a background task (see Background tasks for its time and output; **Cancel** stops it); **Copy SQL** and **Open in console** leave it to you. Read-only connections refuse and production connections ask first.
+
+| Engine | Actions |
+|---|---|
+| PostgreSQL | `VACUUM` (full, freeze, analyze, verbose, skip index cleanup), `ANALYZE`, `REINDEX` (concurrently), `REFRESH MATERIALIZED VIEW` (concurrently needs a unique index) |
+| SQLite | `VACUUM`, `ANALYZE`, `REINDEX` |
+| CockroachDB | `ANALYZE`, `SPLIT AT` (numbers stay numbers, anything else is a string the server types), `SCATTER` |
+
+What they lock: `VACUUM FULL` rewrites the table under an exclusive lock (reads and writes wait, and it needs room for a second copy); `REINDEX` without `CONCURRENTLY` blocks writes to the table; a plain `REFRESH MATERIALIZED VIEW` blocks reads of the view. `VACUUM` and `REINDEX … CONCURRENTLY` cannot run in a transaction, so they run on a session of their own.
+
+## CockroachDB backup, restore, export and import
+
+Right-click a table and choose **Backup, restore, export, import…**. **Back up** and **Restore** work on the table, its database or the cluster; backups can have revision history, `AS OF SYSTEM TIME`, be added to the latest backup of a collection, and be encrypted with a passphrase. **Export** writes a table or a query to CSV or Parquet; **Import into** loads CSV, Avro or delimited files and takes the table offline while it runs. Backup, restore and import start as server jobs and open the jobs tab on them; export runs inline.
+
+**Credentials in destinations** (`AWS_SECRET_ACCESS_KEY`, `CREDENTIALS`, `AZURE_ACCOUNT_KEY`, passwords in the URI, any parameter named like a secret, and the encryption passphrase) are shown as `***` in the preview, the history and messages, and are forgotten when the dialog closes. If the connection is lost while a job is being started, the job may exist: check the jobs tab. SaveSlot does not send it again.
+
 ## Passwords
 
 When a password is set, SaveSlot computes a SCRAM-SHA-256 verifier itself and sends only that, so the password is not in the server's logs. It is never shown, logged or saved to history, and previews show `PASSWORD '***'`.

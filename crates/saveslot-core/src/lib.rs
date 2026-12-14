@@ -27,6 +27,7 @@ pub mod history;
 pub mod keyset;
 pub mod layout;
 pub mod load;
+pub mod maintenance;
 pub mod model;
 pub mod order_text;
 pub mod page;

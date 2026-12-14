@@ -67,7 +67,8 @@ impl EngineKind {
             | C::CANCEL_SESSIONS
             | C::LOCKS
             | C::SERVER_SETTINGS
-            | C::STATEMENT_STATS;
+            | C::STATEMENT_STATS
+            | C::MAINTENANCE;
         match self {
             EngineKind::Postgres => {
                 pg_wire
@@ -89,12 +90,14 @@ impl EngineKind {
                     | C::TABLE_STORAGE
                     | C::ROW_SECURITY
                     | C::GENERIC_PLAN
+                    | C::VACUUM_OPTIONS
             }
             EngineKind::Cockroach => {
                 pg_wire
                     | C::SNAPSHOT_READS
                     | C::JOBS
                     | C::CLUSTER_SETTINGS
+                    | C::BACKUP_RESTORE
                     | C::DROP_CASCADE
                     | C::IDENTITY_COLUMNS
                     | C::ROUTINES
@@ -114,6 +117,7 @@ impl EngineKind {
                     | C::TRANSACTIONAL_DDL
                     | C::TABLE_REBUILD
                     | C::TRIGGERS
+                    | C::MAINTENANCE
             }
             EngineKind::MySql | EngineKind::MariaDb => C::NONE,
         }
@@ -203,6 +207,12 @@ impl Capabilities {
     pub const GENERIC_PLAN: Self = Self(1 << 39);
     /// Settings are cluster-wide and changed with `SET CLUSTER SETTING`.
     pub const CLUSTER_SETTINGS: Self = Self(1 << 40);
+    /// Maintenance actions (`VACUUM`, `ANALYZE`, `REINDEX`, `SPLIT AT`, …) exist.
+    pub const MAINTENANCE: Self = Self(1 << 41);
+    /// `BACKUP`, `RESTORE`, `EXPORT` and `IMPORT INTO` as server jobs (CockroachDB).
+    pub const BACKUP_RESTORE: Self = Self(1 << 42);
+    /// `VACUUM (FULL, FREEZE, …)` options and `ANALYZE (VERBOSE)` (PostgreSQL).
+    pub const VACUUM_OPTIONS: Self = Self(1 << 43);
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0

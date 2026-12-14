@@ -18,6 +18,9 @@ mod bulk_ui_tests;
 mod chart;
 #[cfg(test)]
 mod chart_ui_tests;
+mod cockroach_job_dialog;
+#[cfg(test)]
+mod cockroach_job_ui_tests;
 #[cfg(test)]
 mod columns_ui_tests;
 mod comment_dialog;
@@ -81,6 +84,9 @@ mod keymap;
 #[cfg(test)]
 mod language_ui_tests;
 mod logging;
+mod maintenance_dialog;
+#[cfg(test)]
+mod maintenance_ui_tests;
 mod notify;
 mod object_dialog;
 #[cfg(test)]

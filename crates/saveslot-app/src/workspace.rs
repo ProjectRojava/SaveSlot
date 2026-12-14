@@ -270,6 +270,41 @@ impl Workspace {
                     let req = crate::test_data_dialog::request_for(&this.conns, table.clone(), cx);
                     crate::test_data_dialog::open_test_data_dialog(req, window, cx);
                 }
+                SidebarEvent::Maintenance(table) => {
+                    if this.conns.read(cx).session.info().capabilities.contains(saveslot_core::Capabilities::MAINTENANCE) {
+                        let d = crate::maintenance_dialog::open_maintenance_dialog(
+                            this.conns.clone(),
+                            table.clone(),
+                            window,
+                            cx,
+                        );
+                        this._subs.push(cx.subscribe_in(
+                            &d,
+                            window,
+                            |this, _, ev: &crate::maintenance_dialog::MaintenanceEvent, window, cx| {
+                                let crate::maintenance_dialog::MaintenanceEvent::OpenInConsole { database, sql } = ev;
+                                this.open_console(database.clone(), Some(sql.clone()), None, None, window, cx);
+                            },
+                        ));
+                    }
+                }
+                SidebarEvent::ClusterJob(table) => {
+                    if this.conns.read(cx).session.info().capabilities.contains(saveslot_core::Capabilities::BACKUP_RESTORE) {
+                        let d = crate::cockroach_job_dialog::open_job_dialog(this.conns.clone(), table.clone(), window, cx);
+                        this._subs.push(cx.subscribe_in(
+                            &d,
+                            window,
+                            |this, _, ev: &crate::cockroach_job_dialog::JobDialogEvent, window, cx| match ev {
+                                crate::cockroach_job_dialog::JobDialogEvent::OpenInConsole { database, sql } => {
+                                    this.open_console(database.clone(), Some(sql.clone()), None, None, window, cx);
+                                }
+                                crate::cockroach_job_dialog::JobDialogEvent::Started { database } => {
+                                    this.open_jobs(database.clone(), cx);
+                                }
+                            },
+                        ));
+                    }
+                }
                 SidebarEvent::SearchData { database, schema } => {
                     this.open_data_search(database, schema.clone(), window, cx);
                 }

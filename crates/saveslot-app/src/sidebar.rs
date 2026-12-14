@@ -115,6 +115,8 @@ pub enum SidebarEvent {
     },
     /// Fill a table with generated test rows.
     GenerateTestData(RelationRef),
+    Maintenance(RelationRef),
+    ClusterJob(RelationRef),
     /// Search the data of `database` (all schemas, or `schema`).
     SearchData {
         database: String,
@@ -1573,6 +1575,11 @@ fn render_row(
                 .menu("Export…", Box::new(ExportRelation))
                 .menu("Import data…", Box::new(ImportIntoTable))
                 .menu("Generate test data…", Box::new(GenerateTestData))
+                .menu("Maintenance…", Box::new(MaintenanceDialog))
+                .menu(
+                    "Backup, restore, export, import…",
+                    Box::new(CockroachJobDialog),
+                )
                 .menu("Copy to…", Box::new(CopyRelationTo))
                 .menu("Drop…", Box::new(DropObject))
                 .menu("Refresh", Box::new(Refresh))
@@ -1699,6 +1706,16 @@ impl Render for SchemaSidebar {
                         schema,
                         tables,
                     });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CockroachJobDialog, _, cx| {
+                if let Some(t) = this.selected_target() {
+                    cx.emit(SidebarEvent::ClusterJob(t));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &MaintenanceDialog, _, cx| {
+                if let Some(t) = this.selected_target() {
+                    cx.emit(SidebarEvent::Maintenance(t));
                 }
             }))
             .on_action(cx.listener(|this, _: &GenerateTestData, window, cx| {

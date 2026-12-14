@@ -994,6 +994,13 @@ pub enum RunJob {
         job: GenerateJob,
         referenced_rows: Option<u64>,
     },
+    /// Maintenance statements (Phase 15q), run one after the other on a session of their own in
+    /// autocommit, so `VACUUM` and `REINDEX … CONCURRENTLY` work.
+    Statements {
+        profile: ConnectionProfile,
+        password: Option<Secret>,
+        statements: Vec<String>,
+    },
 }
 
 pub enum ToolRunEvent {
@@ -1068,6 +1075,7 @@ impl ToolRuns {
             RunJob::SqliteRestore { .. } => "SQLite restore".into(),
             RunJob::Script { path, .. } => file_name(path),
             RunJob::TestData { job, .. } => format!("{}.{}", job.plan.schema, job.plan.table),
+            RunJob::Statements { statements, .. } => statements.join("; "),
         };
         let unit = match &job.run {
             RunJob::Tool { .. } => "lines",
@@ -1075,6 +1083,7 @@ impl ToolRuns {
             RunJob::SqliteRestore { .. } => "tables",
             RunJob::Script { .. } => "bytes",
             RunJob::TestData { .. } => "rows",
+            RunJob::Statements { .. } => "statements",
         };
         let id = manager.update(cx, |m, cx| {
             let id = m.register(
@@ -1157,6 +1166,11 @@ impl ToolRuns {
                     path,
                     options,
                 } => run_script_job(&runtime, profile, password, path, options, &stop, id, &manager, cx).await,
+                RunJob::Statements {
+                    profile,
+                    password,
+                    statements,
+                } => run_statements_job(&runtime, profile, password, statements, &stop, id, &manager, cx).await,
                 RunJob::TestData {
                     profile,
                     password,
@@ -1278,6 +1292,72 @@ async fn run_script_job(
             }
         }
     }
+}
+
+/// Run maintenance statements one by one; the server's notices (`VERBOSE` output) go to the log.
+/// It stops at the first failure.
+#[allow(clippy::too_many_arguments)]
+async fn run_statements_job(
+    runtime: &Arc<DriverRuntime>,
+    mut profile: ConnectionProfile,
+    password: Option<Secret>,
+    statements: Vec<String>,
+    stop: &Stop,
+    id: u64,
+    manager: &Entity<TaskManager>,
+    cx: &mut gpui_kit::AsyncApp,
+) -> Result<String, String> {
+    // Maintenance can take far longer than the statement timeout.
+    profile
+        .options
+        .remove(saveslot_core::OPT_STATEMENT_TIMEOUT_MS);
+    let session = SessionHandle::connect(runtime, &profile, password)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Ok(mut g) = stop.session.lock() {
+        *g = Some((session.clone(), runtime.clone()));
+    }
+    let total = statements.len() as u64;
+    let mut outcome = Ok(());
+    for (i, sql) in statements.iter().enumerate() {
+        cx.update(|cx| {
+            manager.update(cx, |m, cx| {
+                m.log(id, sql.clone(), cx);
+                m.set_progress(id, i as u64, Some(total), cx)
+            })
+        });
+        let s2 = session.clone();
+        let sql2 = sql.clone();
+        let res = cx
+            .background_spawn(async move {
+                s2.execute(&sql2, saveslot_core::ExecOptions::default())
+                    .await
+            })
+            .await;
+        match res {
+            Err(e) => {
+                outcome = Err(e.to_string());
+                break;
+            }
+            Ok(r) => {
+                let lines: Vec<String> = r.notices.iter().map(|n| n.message.clone()).collect();
+                cx.update(|cx| {
+                    manager.update(cx, |m, cx| {
+                        for l in lines {
+                            m.log(id, l, cx);
+                        }
+                    })
+                });
+                if let saveslot_core::StatementOutcome::Error(e) = r.outcome {
+                    outcome = Err(format!("{} ({})", e.message, e.sqlstate));
+                    break;
+                }
+            }
+        }
+    }
+    session.close();
+    cx.update(|cx| manager.update(cx, |m, cx| m.set_progress(id, total, Some(total), cx)));
+    outcome.map(|()| format!("{total} statement(s) ran."))
 }
 
 #[allow(clippy::too_many_arguments)]

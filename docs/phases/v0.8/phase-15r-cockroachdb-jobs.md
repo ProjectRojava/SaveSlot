@@ -36,3 +36,7 @@ Parent criterion 8: a `BACKUP` to `nodelocal` and a `RESTORE` round-trip a table
 ## Docs
 
 `docs/user/administration.md`: CockroachDB backup, restore, export and import, and how credentials in destinations are handled.
+
+## Status
+
+Done: backup, restore, export and import-into builders (detached jobs), credential masking and scrubbing, the dialog, jobs-tab hand-off, nodelocal round-trip integration tests and the no-credential UI test. Not done: backup picker from SHOW BACKUPS, KMS options, Avro/delimited import round trip, jobs-tab link from the dialog's job id (the tab opens instead).

@@ -148,6 +148,8 @@ actions!(
         RunSqlScript,
         SearchData,
         GenerateTestData,
+        MaintenanceDialog,
+        CockroachJobDialog,
         EditTemplates,
         ShowSource,
         CopyDdl,

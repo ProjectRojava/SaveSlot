@@ -34,3 +34,7 @@ Every action runs from its dialog on the engines that have it, as a background t
 ## Docs
 
 `docs/user/administration.md`: maintenance actions and what each one locks.
+
+## Status
+
+Done: pure statement builders per engine and version, the Maintenance dialog with live preview, lock warnings, Copy SQL, Open in console, a cancellable background task, guards, and integration tests on all three engines. Not done: a cancel test on a long VACUUM FULL; actions from schema, database and index nodes; the history entry is not updated when the task ends.
