@@ -41,3 +41,7 @@ Parent criterion 3: `EXPLAIN ANALYZE` of an `UPDATE` leaves the data unchanged o
 ## Docs
 
 `docs/user/query-performance.md`: explaining a statement, reading the plan tree, advice, and what "Executed and rolled back" means.
+
+## Status
+
+Done: Explain and Explain Analyze actions, the safe wrapping (integration-tested on PostgreSQL and CockroachDB, outside and inside a transaction), read-only refusal, production confirmation, the Plan panel with tree, advice and details, and the last plan per statement. Open: parameter prompts, history entry, plan export, expand/collapse, a UI test of the production confirmation and of cancel.

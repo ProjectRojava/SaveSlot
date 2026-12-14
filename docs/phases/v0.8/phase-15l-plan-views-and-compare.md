@@ -36,3 +36,7 @@ Parent criterion 4: plans from every supported PostgreSQL version, both Cockroac
 ## Docs
 
 `docs/user/query-performance.md`: diagram and flame graph, comparing plans, the DistSQL diagram.
+
+## Status
+
+Done: diagram, flame graph and a compare list with matched, added and removed nodes. Open: pan, zoom and click-to-zoom, the side-by-side layout and `DiffView` text mode, DistSQL, the 500-node render measurement in a real window.

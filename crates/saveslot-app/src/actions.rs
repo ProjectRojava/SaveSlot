@@ -41,6 +41,8 @@ actions!(
         RunAll,
         RunInnerQuery,
         DryRun,
+        Explain,
+        ExplainAnalyze,
         FormatSql,
         ExtendSelection,
         ShrinkSelection,

@@ -35,3 +35,7 @@ The shipped templates and postfix completions expand in their contexts; code sty
 ## Docs
 
 `docs/user/sql-editor.md`: live templates and postfix completion. `docs/user/settings.md`: which files hold code style, inspection profiles, templates and extractors.
+
+## Status
+
+Done: template files and parsing with per-template errors, the shipped set, expansion with `date()`, `tableName()` and `columnsOf()`, completion in context, postfix completion, and the loader for code style, inspection profiles, templates and extractors with two-scope tests. Open: the template editor in settings, `Tab` expansion, tab-stop chains.

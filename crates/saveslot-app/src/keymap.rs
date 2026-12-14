@@ -417,6 +417,18 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
         "Run in a transaction and roll it back (dry run)",
     ),
     b(
+        m!("ctrl-alt-e"),
+        "Explain",
+        Some(CTX_SQL_EDITOR),
+        "Show the query plan of the statement without running it",
+    ),
+    b(
+        m!("ctrl-alt-shift-e"),
+        "ExplainAnalyze",
+        Some(CTX_SQL_EDITOR),
+        "Run the statement and show the plan with real timings (writes are rolled back)",
+    ),
+    b(
         m!("alt-l"),
         "FormatSql",
         Some(CTX_SQL_EDITOR),

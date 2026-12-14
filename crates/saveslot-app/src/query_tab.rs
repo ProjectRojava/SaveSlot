@@ -62,6 +62,9 @@ pub(crate) mod editing;
 mod language;
 mod output;
 mod params;
+mod plan;
+#[cfg(test)]
+pub(crate) use plan::PlanMode;
 mod result_edit;
 
 #[cfg(test)]
@@ -268,6 +271,10 @@ pub struct QueryTab {
     language: language::Language,
     /// What the lower panel shows while no result tab is selected.
     pub panel: editing::Panel,
+    plan: Option<plan::PlanState>,
+    last_plans: plan::LastPlans,
+    explaining: bool,
+    explain_task: Option<Task<()>>,
     /// The result tab being renamed, and its input.
     renaming: Option<(usize, Entity<InputState>)>,
     /// The schema chosen for this console (`SET search_path`), if any.
@@ -443,6 +450,10 @@ impl QueryTab {
             pending_params: None,
             language,
             panel: editing::Panel::default(),
+            plan: None,
+            last_plans: Default::default(),
+            explaining: false,
+            explain_task: None,
             renaming: None,
             schema: None,
             schema_select,
@@ -2547,6 +2558,14 @@ impl Render for QueryTab {
                 0,
                 editing::Panel::Structure,
                 cx,
+            ))
+            .child(panel_tab(
+                "plan-tab",
+                IconName::ListTree,
+                "Plan".to_string(),
+                0,
+                editing::Panel::Plan,
+                cx,
             ));
         let mut strip = h_flex()
             .flex_shrink_0()
@@ -2628,6 +2647,7 @@ impl Render for QueryTab {
         let body: gpui_kit::AnyElement = match self.active.and_then(|i| self.results.get(i)) {
             None if self.panel == editing::Panel::Problems => self.render_problems(cx),
             None if self.panel == editing::Panel::Structure => self.render_structure(cx),
+            None if self.panel == editing::Panel::Plan => self.render_plan(cx),
             None => v_flex()
                 .id("messages")
                 .overflow_y_scroll()
@@ -3074,6 +3094,8 @@ impl Render for QueryTab {
             .on_action(
                 cx.listener(|this, _: &DryRun, w, cx| this.dry_run(RunScope::Statement, w, cx)),
             )
+            .on_action(cx.listener(|this, _: &Explain, w, cx| this.explain(false, w, cx)))
+            .on_action(cx.listener(|this, _: &ExplainAnalyze, w, cx| this.explain(true, w, cx)))
             .on_action(cx.listener(|this, _: &CancelQuery, w, cx| {
                 if this.is_running() {
                     this.cancel(w, cx);

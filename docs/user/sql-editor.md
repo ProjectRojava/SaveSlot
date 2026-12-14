@@ -68,3 +68,9 @@ The completion list shows the kind of each entry in its detail text rather than 
 - *Extract subquery to WITH query* (not for subqueries that use the outer query) and *Inline WITH query* (not for `MATERIALIZED`, recursive or data-changing queries).
 
 **Find usages.** **Alt+Enter** on a table, view or column offers *Find usages of …*: the Output panel lists each use in the current script with its line, marked read or write. Names the loaded model cannot resolve are listed as *possible* and are never changed by a rename. Other consoles, drafts and folders are not searched yet.
+
+## Live templates and postfix completion
+
+Type an abbreviation and accept the completion: `sel` (SELECT … FROM), `selw`, `ins`, `upd`, `del`, `cte`, `tx` at the start of a statement; `exists` and `case` inside one. The first placeholder is selected only where the editor supports it; otherwise the caret is placed on it. After a table name, type `.sel` or `.count` to turn `users` into `SELECT * FROM users`; after a column, `.isnull` or `.cast`; after a parenthesised query, `.exists`. Postfix items appear only where the name resolves.
+
+Your own templates go in `templates/*.toml` in the config folder; one with the same abbreviation as a shipped one replaces it. Problems in a file are reported and the other templates still load. See `docs/user/settings.md`.

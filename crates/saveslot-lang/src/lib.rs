@@ -34,6 +34,7 @@ mod result_shape;
 mod routines;
 mod scope;
 mod snapshot;
+mod templates;
 mod ty;
 mod usages;
 mod walk;
@@ -51,8 +52,8 @@ pub use editing::{
 };
 pub use filter::{Clause, FilterContext};
 pub use format::{
-    Case, CommaPosition, FormatStyle, OperatorPosition, StyleError, TextEdit, Wrap, format_range,
-    format_text,
+    Case, CommaPosition, FormatStyle, OperatorPosition, StyleError, StyleLayer, TextEdit, Wrap,
+    format_range, format_text,
 };
 pub use guard::{Guarded, ddl_schemas, guard_statement};
 pub use insight::{
@@ -65,7 +66,7 @@ pub use inspect::{
     UNUSED_SUPPRESSION, code_actions, inspect, parse_server_version, plpgsql_findings, registry,
     user_docs,
 };
-pub use layers::{Layer, load_layers};
+pub use layers::{Layer, load_layers, merge_named};
 pub use names::Name;
 pub use params::{
     BoundStatement, Param, ParamError, ParamKind, ParamPatterns, bind, find_params, infer_types,
@@ -80,6 +81,10 @@ pub use result_shape::query_shape;
 pub use saveslot_sql::Dialect as SqlDialect;
 pub use scope::{ColumnOwner, CteDef, RefKind, Reference, Resolved, Scope, Source, SourceKind};
 pub use snapshot::{ColumnInfo, ModelSnapshot};
+pub use templates::{
+    Expansion, Template, TemplateContext, TemplateSet, Variable, context_at,
+    expand as expand_template, postfix_completions, template_completions,
+};
 pub use ty::Ty;
 pub use usages::{
     Access, SearchSource, SourceHits, Usage, UsageTarget, rename_edits, rename_plan,
@@ -114,6 +119,8 @@ mod perf_gates;
 mod plpgsql_tests;
 #[cfg(test)]
 mod refactor_tests;
+#[cfg(test)]
+mod templates_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

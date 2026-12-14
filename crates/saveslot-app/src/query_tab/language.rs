@@ -49,6 +49,8 @@ pub(super) struct Shared {
     findings: Vec<saveslot_lang::Finding>,
     /// The problems reported while reading `inspections.toml`, so they are logged once.
     profile_problems: Vec<String>,
+    /// The shipped templates and the user's `templates/*.toml`, read with each analysis.
+    templates: Arc<saveslot_lang::TemplateSet>,
 }
 
 pub(super) struct Language {
@@ -90,6 +92,7 @@ impl Language {
                 config_dir,
                 findings: Vec::new(),
                 profile_problems: Vec::new(),
+                templates: Arc::new(saveslot_lang::TemplateSet::shipped()),
             })),
             version: 0,
             task: None,
@@ -154,6 +157,25 @@ struct Job {
     config_dir: std::path::PathBuf,
 }
 
+/// The shipped templates with the user's `templates/*.toml` over them, files in name order. A
+/// missing folder is the normal case.
+fn read_templates(config_dir: &std::path::Path) -> saveslot_lang::TemplateSet {
+    let mut files: Vec<_> = std::fs::read_dir(config_dir.join("templates"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .collect();
+    files.sort();
+    let texts: Vec<String> = files
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .collect();
+    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    saveslot_lang::TemplateSet::from_layers(&refs)
+}
+
 struct Done {
     analysis: Arc<Analysis>,
     snapshot: Arc<ModelSnapshot>,
@@ -162,6 +184,7 @@ struct Done {
     findings: Vec<saveslot_lang::Finding>,
     /// What was wrong with `inspections.toml`, if anything.
     profile_problems: Vec<String>,
+    templates: Arc<saveslot_lang::TemplateSet>,
     outline: Vec<saveslot_lang::OutlineItem>,
     folds: Vec<Range<usize>>,
 }
@@ -188,6 +211,7 @@ impl Job {
                 Ok(text) => saveslot_lang::InspectionProfile::read(&text),
                 Err(_) => Default::default(),
             };
+        let templates = Arc::new(read_templates(&self.config_dir));
         let analysis = Arc::new(Analysis::new(
             &self.masked,
             self.dialect,
@@ -210,6 +234,7 @@ impl Job {
             diagnostics,
             findings,
             profile_problems,
+            templates,
             analysis,
             snapshot,
             key: self.key,
@@ -438,7 +463,15 @@ impl CompletionProvider for SqlProvider {
         _cx: &mut gpui_kit::App,
     ) -> Task<Result<lsp::CompletionResponse>> {
         let analysis = self.analysis_for(&text.to_string());
-        let items = saveslot_lang::completions(&analysis, offset)
+        let templates = self.shared.borrow().templates.clone();
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let mut found = saveslot_lang::completions(&analysis, offset);
+        // Templates and postfix items lead the list: they were typed deliberately.
+        let mut leading =
+            saveslot_lang::template_completions(&analysis, offset, &templates, &today);
+        leading.extend(saveslot_lang::postfix_completions(&analysis, offset));
+        leading.append(&mut found);
+        let items = leading
             .into_iter()
             .enumerate()
             .map(|(i, c)| lsp::CompletionItem {
@@ -720,6 +753,7 @@ impl QueryTab {
             s.snapshot = done.snapshot;
             s.model_key = done.key;
             s.findings = done.findings;
+            s.templates = done.templates;
         }
         if done.profile_problems != self.language.shared.borrow().profile_problems {
             for p in &done.profile_problems {
@@ -935,10 +969,14 @@ impl QueryTab {
             .config_dir
             .join("code-style.toml");
         match std::fs::read_to_string(&path) {
-            Ok(text) => FormatStyle::from_toml(&text).unwrap_or_else(|e| {
-                self.log(true, format!("code-style.toml was not used: {e}"));
-                FormatStyle::default()
-            }),
+            Ok(text) => {
+                let (layer, problems): (saveslot_lang::StyleLayer, _) =
+                    saveslot_lang::load_layers(&[&text]);
+                for p in problems {
+                    self.log(true, p);
+                }
+                layer.style()
+            }
             Err(_) => FormatStyle::default(),
         }
     }
@@ -1042,9 +1080,10 @@ impl QueryTab {
             shared: self.language.shared.clone(),
         };
         let a = p.analysis_for(text);
-        saveslot_lang::completions(&a, offset)
-            .into_iter()
-            .map(|c| c.label)
-            .collect()
+        let templates = p.shared.borrow().templates.clone();
+        let mut all = saveslot_lang::template_completions(&a, offset, &templates, "2026-12-14");
+        all.extend(saveslot_lang::postfix_completions(&a, offset));
+        all.extend(saveslot_lang::completions(&a, offset));
+        all.into_iter().map(|c| c.label).collect()
     }
 }

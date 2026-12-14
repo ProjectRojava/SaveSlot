@@ -42,3 +42,7 @@ Every plan in the S22 corpus parses, from every supported PostgreSQL version, bo
 ## Docs
 
 None (no user-visible change yet).
+
+## Status
+
+Done in `saveslot-core::plan`: model, the three parsers, advice, matching, tree layout and flame geometry. Open: parsers are tested on the PostgreSQL 18 and CockroachDB 26 corpus only (other versions need captures); `Dialect::explain_sql` is unchanged, the forms live in `plan::explain_request`; the DistSQL decode.

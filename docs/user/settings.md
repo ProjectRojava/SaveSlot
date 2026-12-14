@@ -73,3 +73,14 @@ The value is an action name as used by the shortcut list (`NewQueryTab`, `Toggle
 ## Query parameters
 
 `[parameters]` switches the notations a dialect recognises as query parameters (`<dialect>-colon-named`, `<dialect>-question-mark`, `<dialect>-dollar-brace`, with dialect `postgres`, `cockroachdb` or `sqlite`). Absent keys keep the defaults. See [query parameters](query-parameters.md).
+
+## Files for the SQL editor
+
+All of these are read the same way, from the config folder (a project-level folder will be able to override them later, key by key):
+
+| File | What it holds |
+|---|---|
+| `code-style.toml` | Formatter style |
+| `inspections.toml` | Severity of each inspection, or `off` |
+| `templates/*.toml` | Live templates, `[[template]]` with `abbreviation`, `body` with `$NAME$` placeholders, `context`, `[template.variables.NAME]` |
+| `extractors/*.jinja` | Data extractors |

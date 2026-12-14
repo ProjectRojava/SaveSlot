@@ -33,6 +33,7 @@ pub mod page;
 pub mod paging;
 pub mod pg_tools;
 pub mod pgpass;
+pub mod plan;
 pub mod profile;
 pub mod report;
 pub mod result_edit;

@@ -89,6 +89,8 @@ mod param_dialog;
 #[cfg(test)]
 mod param_ui_tests;
 mod perf;
+#[cfg(test)]
+mod plan_ui_tests;
 mod profile_connections;
 mod query_tab;
 #[cfg(test)]

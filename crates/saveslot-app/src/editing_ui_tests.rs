@@ -365,3 +365,31 @@ fn running_the_inner_query_runs_only_the_subquery(cx: &mut TestAppContext) {
     });
     assert_eq!(ran, [sql.find("select 1").unwrap()]);
 }
+
+#[gpui_kit::test]
+fn a_shipped_template_is_offered_and_a_user_template_file_adds_one_on_the_next_edit(
+    cx: &mut TestAppContext,
+) {
+    let (window, _ws, q) = fake_workspace(cx);
+    edit(cx, window, &q, "sel", 3);
+    let labels = q.read_with(cx, |q, _| q.completions_for_test("sel", 3));
+    assert!(labels.iter().any(|l| l == "sel"), "{labels:?}");
+
+    let dir = cx.update(|cx| {
+        cx.global::<crate::state::AppState>()
+            .store
+            .config_dir
+            .join("templates")
+    });
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("phase15_ui_test.toml");
+    std::fs::write(
+        &file,
+        "[[template]]\nabbreviation = \"phase15zz\"\nbody = \"SELECT 15\"\n",
+    )
+    .unwrap();
+    edit(cx, window, &q, "phase15", 7);
+    let labels = q.read_with(cx, |q, _| q.completions_for_test("phase15", 7));
+    std::fs::remove_file(&file).unwrap();
+    assert!(labels.iter().any(|l| l == "phase15zz"), "{labels:?}");
+}

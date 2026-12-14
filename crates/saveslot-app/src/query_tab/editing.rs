@@ -37,6 +37,7 @@ pub enum Panel {
     Output,
     Problems,
     Structure,
+    Plan,
 }
 
 /// The line under the editor: parameter info inside a call, the column of the value under the
@@ -481,7 +482,7 @@ impl QueryTab {
 }
 
 /// A quiet one-line state for a results panel (nothing to list).
-fn panel_note(icon: IconName, text: String, cx: &gpui_kit::App) -> gpui_kit::AnyElement {
+pub(super) fn panel_note(icon: IconName, text: String, cx: &gpui_kit::App) -> gpui_kit::AnyElement {
     h_flex()
         .p(ui::space::MD)
         .gap(ui::space::SM)

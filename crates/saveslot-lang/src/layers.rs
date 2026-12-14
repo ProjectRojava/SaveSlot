@@ -23,6 +23,18 @@ pub fn load_layers<T: Layer>(texts: &[&str]) -> (T, Vec<String>) {
     (value, problems)
 }
 
+/// Named files (extractors) from several layers: a later layer's file replaces an earlier one
+/// of the same name, the rest of both stay, sorted by name.
+pub fn merge_named(layers: &[Vec<(String, String)>]) -> Vec<(String, String)> {
+    let mut map = std::collections::BTreeMap::new();
+    for layer in layers {
+        for (name, text) in layer {
+            map.insert(name.clone(), text.clone());
+        }
+    }
+    map.into_iter().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -47,6 +59,27 @@ mod tests {
                 self.0.push((k, v));
             }
         }
+    }
+
+    #[test]
+    fn named_files_merge_by_name_with_the_later_layer_winning() {
+        let user = vec![
+            ("a".to_owned(), "user a".to_owned()),
+            ("b".to_owned(), "user b".to_owned()),
+        ];
+        let workspace = vec![
+            ("b".to_owned(), "workspace b".to_owned()),
+            ("c".to_owned(), "workspace c".to_owned()),
+        ];
+        let merged = merge_named(&[user, workspace]);
+        assert_eq!(
+            merged,
+            [
+                ("a".into(), "user a".into()),
+                ("b".into(), "workspace b".into()),
+                ("c".into(), "workspace c".into())
+            ]
+        );
     }
 
     #[test]
