@@ -107,6 +107,11 @@ pub fn extend_selection(text: &str, dialect: Dialect, sel: Range<usize>) -> Opti
 
 /// Byte ranges that can be folded: statements, CTEs, parenthesised subqueries, dollar-quoted
 /// bodies and block comments. Only ranges spanning several lines are returned.
+/// Blocks, loops and conditions inside PL/pgSQL bodies, to add to [`fold_ranges`].
+pub fn plpgsql_folds(a: &crate::Analysis) -> Vec<Range<usize>> {
+    crate::plpgsql::folds(a)
+}
+
 pub fn fold_ranges(text: &str, dialect: Dialect) -> Vec<Range<usize>> {
     use SyntaxKind::*;
     let root = parse(text, dialect).syntax();

@@ -56,3 +56,15 @@ The editor reads your script as you type (after a short pause) and checks it aga
 - **Closing a console** that still holds a script asks first, because closing discards its saved text.
 
 The completion list shows the kind of each entry in its detail text rather than an icon.
+
+## JSON, refactorings and usages
+
+**JSON in strings.** Where the editor can tell a string is JSON (`'…'::jsonb`, `CAST('…' AS json)`, an argument of `jsonb_*` functions, a value for a JSON column, the right side of `@>`, `<@`, `=`), it is checked and the error is underlined at its place inside the string, also when the string uses `''` or `E'\n'` escapes. Keys, strings and numbers are coloured. Strings for `jsonb_path_*`, `@?` and `@@` are checked as JSONPath on PostgreSQL.
+
+**Refactorings.** Press **Alt+Enter** on a name:
+
+- *Rename alias / WITH query / WITH column* asks for the new name and rewrites every use. If the new name would collide with another source or change what the query returns, nothing changes and the reason is shown in the Output panel.
+- *Introduce alias*, *Expand `*` to columns*, *Collapse columns to `*`*.
+- *Extract subquery to WITH query* (not for subqueries that use the outer query) and *Inline WITH query* (not for `MATERIALIZED`, recursive or data-changing queries).
+
+**Find usages.** **Alt+Enter** on a table, view or column offers *Find usages of …*: the Output panel lists each use in the current script with its line, marked read or write. Names the loaded model cannot resolve are listed as *possible* and are never changed by a rename. Other consoles, drafts and folders are not searched yet.

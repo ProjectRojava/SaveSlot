@@ -104,6 +104,78 @@ fn a_quick_fix_from_the_code_action_list_edits_the_script_in_one_call(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn renaming_an_alias_changes_every_use_and_a_refused_rename_changes_nothing(
+    cx: &mut TestAppContext,
+) {
+    let (window, _ws, q) = fake_workspace(cx);
+    let sql = "select u.id, u.name from users u where u.id > 1";
+    edit(cx, window, &q, sql, 0);
+    let at = sql.rfind(" u ").unwrap() + 1;
+    let done = cx
+        .update_window(window, |_, w, cx| {
+            q.update(cx, |q, cx| q.rename_at(at, "usr", w, cx))
+        })
+        .unwrap();
+    assert_eq!(done, Ok(()));
+    assert_eq!(
+        text(cx, &q),
+        "select usr.id, usr.name from users usr where usr.id > 1"
+    );
+    // A refused rename says why and changes nothing.
+    edit(
+        cx,
+        window,
+        &q,
+        "select a.id from users a join orders b on b.user_id = a.id",
+        0,
+    );
+    let at = 7;
+    let why = cx
+        .update_window(window, |_, w, cx| {
+            q.update(cx, |q, cx| q.rename_at(at, "b", w, cx))
+        })
+        .unwrap();
+    assert!(why.unwrap_err().contains("already used"));
+    assert_eq!(
+        text(cx, &q),
+        "select a.id from users a join orders b on b.user_id = a.id"
+    );
+}
+
+#[gpui_kit::test]
+fn the_menu_offers_refactorings_and_a_refused_one_carries_its_reason(cx: &mut TestAppContext) {
+    let (window, _ws, q) = fake_workspace(cx);
+    edit(
+        cx,
+        window,
+        &q,
+        "select * from users u where exists (select 1 from orders o where o.user_id = u.id)",
+        0,
+    );
+    let provider = q.read_with(cx, |q, cx| {
+        q.editor.read(cx).lsp().code_action_providers[0].clone()
+    });
+    let editor = q.read_with(cx, |q, _| q.editor.clone());
+    let at = "select * from users u where exists (select ".len();
+    let task = cx
+        .update_window(window, |_, w, cx| {
+            provider.code_actions(editor.clone(), at..at, w, cx)
+        })
+        .unwrap();
+    let titles: Vec<_> = cx
+        .foreground_executor()
+        .block_on(task)
+        .unwrap()
+        .into_iter()
+        .map(|a| a.title)
+        .collect();
+    assert!(
+        titles.iter().any(|t| t.starts_with("Extract subquery")),
+        "{titles:?}"
+    );
+}
+
+#[gpui_kit::test]
 fn structure_lists_statements_with_their_ctes_and_follows_the_caret(cx: &mut TestAppContext) {
     let (window, _ws, q) = fake_workspace(cx);
     let sql = "with c as (select 1)\nselect * from c;\n\nselect 2;";

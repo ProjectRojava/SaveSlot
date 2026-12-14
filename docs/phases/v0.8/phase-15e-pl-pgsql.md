@@ -38,3 +38,7 @@ Parent criterion 6: an unresolved variable in a PL/pgSQL body is flagged at the 
 ## Docs
 
 `docs/user/routines.md` and `docs/user/sql-editor.md`: PL/pgSQL support and its limits.
+
+## Implementation note
+
+The grammar lives in `saveslot-lang::plpgsql` (a tolerant statement-level reader over the unescaped body), not in `saveslot-sql`: it must hand embedded SQL to the analysis to resolve names, and `saveslot-sql` has no workspace dependencies. Embedded SQL syntax errors are never reported; `%TYPE`/`%ROWTYPE` are read but not resolved. PL/pgSQL variable rename (15g) is not done.

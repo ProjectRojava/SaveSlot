@@ -186,9 +186,13 @@ pub enum SemanticKind {
     Unresolved,
     /// A table the script itself creates.
     Local,
+    /// Inside a JSON or JSONPath string (Phase 15f).
+    JsonKey,
+    JsonString,
+    JsonNumber,
 }
 
-pub const TOKEN_LEGEND: [&str; 10] = [
+pub const TOKEN_LEGEND: [&str; 13] = [
     "table",
     "view",
     "column",
@@ -199,6 +203,9 @@ pub const TOKEN_LEGEND: [&str; 10] = [
     "keyword",
     "unresolved",
     "local",
+    "json-key",
+    "json-string",
+    "json-number",
 ];
 
 /// The place where an alias or `WITH` name is introduced.
@@ -231,6 +238,33 @@ pub fn semantic_tokens(a: &Analysis) -> Vec<SemanticToken> {
                 SemanticKind::Alias
             },
             modifiers: MODIFIER_DEFINITION,
+        });
+    }
+    for (range, class) in crate::plpgsql::tokens(a) {
+        let kind = match class {
+            crate::plpgsql::TokenClass::Keyword => SemanticKind::Keyword,
+            crate::plpgsql::TokenClass::Variable => SemanticKind::Parameter,
+        };
+        out.push(SemanticToken {
+            range,
+            kind,
+            modifiers: 0,
+        });
+    }
+    for (range, kind) in crate::inspect::json_spans(a) {
+        use crate::inspect::SpanKind as S;
+        let kind = match kind {
+            S::Key => SemanticKind::JsonKey,
+            S::String => SemanticKind::JsonString,
+            S::Number => SemanticKind::JsonNumber,
+            S::Keyword => SemanticKind::Keyword,
+            S::Variable => SemanticKind::Parameter,
+            S::Method => SemanticKind::Function,
+        };
+        out.push(SemanticToken {
+            range,
+            kind,
+            modifiers: 0,
         });
     }
     let mut taken: Vec<Range<usize>> = out.iter().map(|t| t.range.clone()).collect();

@@ -116,6 +116,9 @@ pub fn completions_with(
     offset: usize,
     options: &CompletionOptions<'_>,
 ) -> Vec<CompletionItem> {
+    if let Some(in_body) = crate::plpgsql::complete(analysis, offset, options) {
+        return in_body;
+    }
     let Some(cursor) = build_cursor(analysis, offset) else {
         return Vec::new();
     };

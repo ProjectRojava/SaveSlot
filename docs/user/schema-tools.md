@@ -233,3 +233,7 @@ use crow's-foot notation, and [virtual foreign keys](#virtual-foreign-keys-and-c
 Views are not shown, and partitions appear as their parent table. A table in another schema that references
 yours may be missing; add it by name if you need it. Arrangements are saved in `diagrams.toml` in SaveSlot's
 configuration folder.
+
+## Renaming objects
+
+Renaming a table, view, sequence or column in the database, together with every script that uses it, is not available as a dialog yet. What exists today: **Find usages** in the SQL editor shows what a rename would touch, and the table form renames tables and columns in the database. A script that names the old name must be edited by hand.

@@ -16,6 +16,8 @@ use crate::classify::node_range;
 mod dml;
 mod docs;
 mod fixes;
+mod json;
+mod plpgsql;
 mod profile;
 mod query;
 mod suppress;
@@ -24,6 +26,8 @@ mod util;
 
 pub use docs::user_docs;
 pub use fixes::{ActionKind, CodeAction, FixId, Request, code_actions};
+pub use json::SpanKind;
+pub(crate) use json::spans as json_spans;
 pub use profile::{InspectionProfile, Setting};
 
 /// One thing an inspection found.
@@ -107,6 +111,10 @@ pub trait Inspection: Sync {
     fn fixture_version(&self) -> Option<(u32, u32)> {
         None
     }
+    /// The dialect the fixtures below are parsed with.
+    fn fixture_dialect(&self) -> Dialect {
+        Dialect::Postgres
+    }
     /// Statements that must each produce a finding of this inspection (at least five).
     fn positives(&self) -> &'static [&'static str];
     /// Statements that must produce none (at least five).
@@ -129,7 +137,30 @@ pub fn registry() -> &'static [&'static dyn Inspection] {
         &dml::SelectStarInView,
         &dml::UnsupportedSyntax,
         &typing::SearchPathShadowing,
+        &json::JsonSyntax,
+        &json::JsonPathSyntax,
+        &plpgsql::Syntax,
+        &plpgsql::Unresolved,
+        &plpgsql::Ambiguous,
+        &plpgsql::UnusedVariable,
+        &plpgsql::CockroachUnsupported,
     ]
+}
+
+/// Only the findings about PL/pgSQL bodies, at their default severity: what the routine editor
+/// shows, where the other inspections would be noise.
+pub fn plpgsql_findings(a: &Analysis) -> Vec<Finding> {
+    let mut profile = InspectionProfile::default();
+    for i in registry()
+        .iter()
+        .filter(|i| !i.id().starts_with("plpgsql-"))
+    {
+        profile = profile.with(i.id(), Setting::Off);
+    }
+    inspect(a, &profile)
+        .into_iter()
+        .filter(|f| f.inspection.starts_with("plpgsql-"))
+        .collect()
 }
 
 /// `(major, minor)` from what a server reports: `18.7 (Debian 18.7-1)`, `v26.4.0`, `3.46.0`.
@@ -208,4 +239,4 @@ pub fn inspect(a: &Analysis, profile: &InspectionProfile) -> Vec<Finding> {
 #[cfg(test)]
 mod gate;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

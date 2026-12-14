@@ -200,7 +200,13 @@ impl Job {
         diagnostics.sort_by_key(|d| (d.range.start, d.range.end));
         Done {
             outline: saveslot_lang::outline(&self.masked, self.dialect),
-            folds: saveslot_lang::fold_ranges(&self.masked, self.dialect),
+            folds: {
+                let mut folds = saveslot_lang::fold_ranges(&self.masked, self.dialect);
+                folds.extend(saveslot_lang::plpgsql_folds(&analysis));
+                folds.sort_by_key(|r| (r.start, std::cmp::Reverse(r.end)));
+                folds.dedup();
+                folds
+            },
             diagnostics,
             findings,
             profile_problems,
@@ -307,6 +313,26 @@ impl CodeActionProvider for FixProvider {
         let Some(chosen) = chosen else {
             return Task::ready(Ok(()));
         };
+        if let Some(why) = chosen.refusal {
+            let _ = self.tab.update(cx, |t, cx| {
+                t.log(true, why);
+                t.show_panel(super::editing::Panel::Output, cx);
+            });
+            return Task::ready(Ok(()));
+        }
+        if let Some(saveslot_lang::Request::FindUsages(target)) = &chosen.request {
+            let target = target.clone();
+            let _ = self.tab.update(cx, |t, cx| t.find_usages(&target, cx));
+            return Task::ready(Ok(()));
+        }
+        if let Some(saveslot_lang::Request::Rename(target)) = &chosen.request {
+            let target = target.clone();
+            let tab = self.tab.clone();
+            if let Some(tab) = tab.upgrade() {
+                crate::rename_dialog::open(tab, target, window, cx);
+            }
+            return Task::ready(Ok(()));
+        }
         if let Some(request) = chosen.request {
             let target = self.tab.read_with(cx, |t, cx| {
                 let conns = t.conns.read(cx);
@@ -326,6 +352,14 @@ impl CodeActionProvider for FixProvider {
                             database,
                             schema,
                             table: Some(table),
+                        }
+                    }
+                    // Handled above: a rename asks for a name, not for a table.
+                    saveslot_lang::Request::Rename(_) | saveslot_lang::Request::FindUsages(_) => {
+                        crate::table_dialog::TableTarget {
+                            database,
+                            schema: default_schema.to_owned(),
+                            table: None,
                         }
                     }
                 }
@@ -467,7 +501,7 @@ impl HoverProvider for SqlProvider {
 
 /// The theme's name for each [`saveslot_lang::SemanticKind`], in the order of `TOKEN_LEGEND`.
 /// `unresolved` has none: the diagnostic underline says it, and the syntax colour shows through.
-const THEME_NAMES: [&str; 10] = [
+const THEME_NAMES: [&str; 13] = [
     "type",
     "enum",
     "property",
@@ -478,6 +512,9 @@ const THEME_NAMES: [&str; 10] = [
     "keyword",
     "hint",
     "type",
+    "property",
+    "string",
+    "number",
 ];
 
 impl DocumentRangeSemanticTokensProvider for SqlProvider {
@@ -789,6 +826,90 @@ impl QueryTab {
     }
 
     /// Open the completion menu at the caret.
+    /// Renames what is at `offset` in the current analysis (Phase 15g). The error is the reason
+    /// the dialog shows; nothing changes unless it is `Ok`.
+    pub fn rename_at(
+        &mut self,
+        offset: usize,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> std::result::Result<(), String> {
+        let analysis = {
+            let s = self.language.shared.borrow();
+            let masked = mask_params(&self.text(cx), s.dialect, s.patterns);
+            s.analysis.clone().filter(|a| a.text() == masked)
+        };
+        let Some(analysis) = analysis else {
+            return Err("The script is still being analysed. Try again in a moment.".into());
+        };
+        let edits = saveslot_lang::rename(&analysis, offset, name).map_err(|r| r.0)?;
+        self.apply_edits(edits, window, cx);
+        Ok(())
+    }
+
+    /// Lists the usages of `target` in this script in the Output panel (Phase 15h). Other
+    /// consoles, drafts and folders are not searched yet.
+    pub(super) fn find_usages(
+        &mut self,
+        target: &saveslot_lang::UsageTarget,
+        cx: &mut Context<Self>,
+    ) {
+        let analysis = {
+            let s = self.language.shared.borrow();
+            let masked = mask_params(&self.text(cx), s.dialect, s.patterns);
+            s.analysis.clone().filter(|a| a.text() == masked)
+        };
+        let Some(analysis) = analysis else {
+            self.log(
+                true,
+                "The script is still being analysed. Try again in a moment.",
+            );
+            return;
+        };
+        let found = saveslot_lang::usages(&analysis, target);
+        let text = analysis.text().to_owned();
+        let line_of = |at: usize| {
+            let before = &text[..at.min(text.len())];
+            (
+                before.matches('\n').count() + 1,
+                before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1,
+            )
+        };
+        if found.is_empty() {
+            self.log(false, "No usages in this script.");
+        }
+        for u in found {
+            let (line, col) = line_of(u.range.start);
+            let kind = match (u.possible, u.access) {
+                (true, _) => "possible",
+                (false, saveslot_lang::Access::Write) => "write",
+                (false, saveslot_lang::Access::Read) => "read",
+            };
+            let source_line = text.lines().nth(line - 1).unwrap_or("").trim();
+            self.log(false, format!("{line}:{col} [{kind}] {source_line}"));
+        }
+        self.show_panel(super::editing::Panel::Output, cx);
+    }
+
+    /// Applies text edits to the editor together, later ones first so the positions stay valid.
+    pub(super) fn apply_edits(
+        &mut self,
+        mut edits: Vec<saveslot_lang::TextEdit>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        edits.sort_by_key(|e| std::cmp::Reverse(e.range.start));
+        self.editor.update(cx, |s, cx| {
+            let text = s.text().clone();
+            let lsp_edits: Vec<lsp::TextEdit> = edits
+                .iter()
+                .map(|e| lsp::TextEdit::new(lsp_range(&text, &e.range), e.text.clone()))
+                .collect();
+            s.apply_lsp_edits(&lsp_edits, window, cx);
+        });
+    }
+
     /// `Alt+Enter`: the kit's code-action menu, which asks [`FixProvider`] for the entries.
     pub fn show_code_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_kit::Action as _;

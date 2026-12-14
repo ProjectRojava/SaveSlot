@@ -43,6 +43,11 @@ pub(crate) fn model() -> Arc<ModelSnapshot> {
             ],
         )
         .table("audit", "log", &[("id", "bigint"), ("message", "text")])
+        .table(
+            "public",
+            "events",
+            &[("id", "bigint"), ("payload", "jsonb")],
+        )
         .database();
     for schema in &mut db.schemas {
         for object in &mut schema.objects {
@@ -101,9 +106,18 @@ pub(crate) fn model() -> Arc<ModelSnapshot> {
 }
 
 pub(crate) fn analyse(sql: &str, version: Option<(u32, u32)>, production: bool) -> Analysis {
+    analyse_in(Dialect::Postgres, sql, version, production)
+}
+
+pub(crate) fn analyse_in(
+    dialect: Dialect,
+    sql: &str,
+    version: Option<(u32, u32)>,
+    production: bool,
+) -> Analysis {
     Analysis::new(
         sql,
-        Dialect::Postgres,
+        dialect,
         model(),
         FileContext {
             server_version: version,
@@ -123,7 +137,11 @@ fn everything() -> InspectionProfile {
 }
 
 fn ids(sql: &str, version: Option<(u32, u32)>) -> Vec<&'static str> {
-    inspect(&analyse(sql, version, false), &everything())
+    ids_in(Dialect::Postgres, sql, version)
+}
+
+fn ids_in(dialect: Dialect, sql: &str, version: Option<(u32, u32)>) -> Vec<&'static str> {
+    inspect(&analyse_in(dialect, sql, version, false), &everything())
         .iter()
         .map(|f| f.inspection)
         .collect()
@@ -144,7 +162,7 @@ fn every_inspection_has_five_positive_and_five_negative_fixtures_that_hold() {
             i.id()
         );
         for sql in i.positives() {
-            let found = ids(sql, i.fixture_version());
+            let found = ids_in(i.fixture_dialect(), sql, i.fixture_version());
             if !found.contains(&i.id()) {
                 wrong.push(format!(
                     "{}: expected a finding in `{sql}`, got {found:?}",
@@ -153,7 +171,7 @@ fn every_inspection_has_five_positive_and_five_negative_fixtures_that_hold() {
             }
         }
         for sql in i.negatives() {
-            if ids(sql, i.fixture_version()).contains(&i.id()) {
+            if ids_in(i.fixture_dialect(), sql, i.fixture_version()).contains(&i.id()) {
                 wrong.push(format!("{}: unexpected finding in `{sql}`", i.id()));
             }
         }
@@ -482,4 +500,59 @@ fn writes_can_be_wrapped_in_a_rolled_back_transaction() {
     let got = after_action("DELETE FROM users WHERE id = 1;", "DELETE", "Try it").unwrap();
     assert_eq!(got, "BEGIN;\nDELETE FROM users WHERE id = 1;\nROLLBACK;");
     assert!(after_action("SELECT 1", "SELECT", "Try it").is_none());
+}
+
+#[test]
+fn a_json_error_is_underlined_at_the_right_character_through_escapes() {
+    let cases = [
+        // (statement, the text the underline must cover)
+        (r#"SELECT '{"a": }'::jsonb"#, "}"),
+        (r#"SELECT '{"it''s": ]}'::jsonb"#, "]"),
+        (r#"SELECT E'{\"a\": 1,}'::jsonb"#, "}"),
+        ("SELECT '{\"é✓\": x}'::jsonb", "x"),
+        ("SELECT $q${\"a\": 1 2}$q$::jsonb", "2"),
+        ("SELECT jsonb_path_query('{}', '$.é.a[')", "["),
+    ];
+    for (sql, covered) in cases {
+        let a = analyse(sql, None, false);
+        let found = inspect(&a, &everything());
+        let f = found
+            .iter()
+            .find(|f| f.inspection == "json-syntax" || f.inspection == "jsonpath-syntax")
+            .unwrap_or_else(|| panic!("no finding in {sql}"));
+        assert!(
+            sql.is_char_boundary(f.range.start) && sql.is_char_boundary(f.range.end),
+            "{sql}"
+        );
+        assert_eq!(&sql[f.range.clone()], covered, "{sql}");
+    }
+}
+
+#[test]
+fn json_and_paths_are_not_checked_where_the_analysis_cannot_say_what_they_are() {
+    for sql in [
+        "SELECT '{broken'",
+        "SELECT * FROM users WHERE name = '{broken'",
+        "SELECT '$.a[' AS path",
+        "SELECT '{\"a\": }'::jsonb FROM",
+    ] {
+        let found = ids(sql, None);
+        assert!(
+            !found.contains(&"json-syntax") && !found.contains(&"jsonpath-syntax"),
+            "{sql}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn json_literals_are_coloured_by_what_they_hold() {
+    use crate::inspect::SpanKind as S;
+    let sql = r#"SELECT '{"a": [1, "x", true]}'::jsonb"#;
+    let kinds: Vec<_> = json_spans(&analyse(sql, None, false))
+        .into_iter()
+        .map(|s| s.1)
+        .collect();
+    assert_eq!(kinds, [S::Key, S::Number, S::String, S::Keyword]);
+    // Nothing is coloured when the statement does not parse.
+    assert!(json_spans(&analyse("SELECT '{}'::jsonb FROM FROM", None, false)).is_empty());
 }

@@ -46,6 +46,13 @@ Several names are separated by commas. `-- saveslot:ignore-file <name>` hides an
 | [`select-star-in-view`](#select-star-in-view) | warning | all engines |
 | [`unsupported-syntax`](#unsupported-syntax) | warning | PostgreSQL, SQLite |
 | [`search-path-shadowing`](#search-path-shadowing) | off | PostgreSQL, CockroachDB |
+| [`json-syntax`](#json-syntax) | error | all engines |
+| [`jsonpath-syntax`](#jsonpath-syntax) | error | PostgreSQL |
+| [`plpgsql-syntax`](#plpgsql-syntax) | error | all engines |
+| [`plpgsql-unresolved`](#plpgsql-unresolved) | error | all engines |
+| [`plpgsql-ambiguous-name`](#plpgsql-ambiguous-name) | error | all engines |
+| [`plpgsql-unused-variable`](#plpgsql-unused-variable) | weak warning | all engines |
+| [`plpgsql-cockroachdb-unsupported`](#plpgsql-cockroachdb-unsupported) | warning | CockroachDB |
 
 ### UPDATE or DELETE that affects every row
 
@@ -175,6 +182,76 @@ An unqualified table that is found in the second or a later schema of the search
 
 ```sql
 SET search_path TO public, audit; SELECT * FROM log
+```
+
+### Malformed JSON in a string
+
+**`json-syntax`**. Default: error.
+
+A string that is cast to json or jsonb, stored in a json column or passed to a JSON function is not valid JSON, so the server will reject it. The underline is where the text stops being JSON.
+
+```sql
+SELECT '{"a": }'::jsonb
+```
+
+### Malformed JSONPath in a string
+
+**`jsonpath-syntax`**. Default: error.
+
+A string used as a jsonpath (a cast to jsonpath, the right side of @? or @@, or the path argument of jsonb_path_* functions) is not valid, so the server will reject it. PostgreSQL only.
+
+```sql
+SELECT jsonb_path_query(payload, '$.a[') FROM events
+```
+
+### PL/pgSQL block structure
+
+**`plpgsql-syntax`**. Default: error.
+
+The body of a PL/pgSQL function, procedure or DO block is missing a BEGIN, END, THEN, LOOP or semicolon, so the server will not create it. Embedded SQL is not checked for syntax here.
+
+```sql
+DO $$ BEGIN IF true THEN NULL; END $$
+```
+
+### Name that is neither a variable nor a column
+
+**`plpgsql-unresolved`**. Default: error.
+
+A name in a PL/pgSQL body is not a parameter, a declared or loop variable, a trigger's NEW or OLD, or a column of the query it is in. The server reports it when the function first runs, not when it is created.
+
+```sql
+DO $$ BEGIN x := 1; PERFORM y; END $$
+```
+
+### Name that is both a variable and a column
+
+**`plpgsql-ambiguous-name`**. Default: error.
+
+A name in a query inside a PL/pgSQL body is a variable and also a column of a table in that query. PostgreSQL's default (`plpgsql.variable_conflict = error`) stops with "column reference is ambiguous". Qualify the column with its table or the variable with the block label, or rename the variable.
+
+```sql
+DO $$ DECLARE email text := 'a'; BEGIN PERFORM 1 FROM users WHERE email = email; END $$
+```
+
+### Variable or parameter that is never used
+
+**`plpgsql-unused-variable`**. Default: weak warning.
+
+A variable or parameter of a PL/pgSQL function is declared and never read or assigned. Names that start with an underscore are left alone.
+
+```sql
+DO $$ DECLARE x int; BEGIN NULL; END $$
+```
+
+### PL/pgSQL construct CockroachDB does not run
+
+**`plpgsql-cockroachdb-unsupported`**. Default: warning.
+
+CockroachDB runs a subset of PL/pgSQL. Measured on v26.4: PERFORM, EXECUTE, FOREACH, GET DIAGNOSTICS, CASE statements, loops over a query, FOUND and %TYPE are not implemented. Reported only on CockroachDB connections.
+
+```sql
+DO $$ BEGIN PERFORM 1; END $$
 ```
 
 ### `unused-suppression`

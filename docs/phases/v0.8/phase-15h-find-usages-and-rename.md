@@ -35,3 +35,7 @@ Parent criterion 2: renaming a table rewrites its references in a 500-file folde
 ## Docs
 
 `docs/user/search-and-navigation.md`: find usages. `docs/user/schema-tools.md`: renaming objects and what changes where.
+
+## Status
+
+Done: resolved-usage search and rename edits (`saveslot-lang::usages`), `ALTER … RENAME` statements with collision checks, search and rename plans over many sources with cancel, all-or-none file rewrite and folder reading (`saveslot-store::script_files`), and *Find usages* for the current script. Open: searching other consoles, drafts, model sources and a folder from the UI with progress; the Find panel; the rename dialog with its preview tree and checkboxes; DDL through the runner with the guard and production confirmation; PL/pgSQL and string-body rewrites; CockroachDB view drop and recreate; model refresh and tabs following; integration and UI tests; the 500-file acceptance check.

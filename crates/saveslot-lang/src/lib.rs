@@ -22,14 +22,20 @@ mod insight;
 mod inspect;
 #[cfg(any(test, feature = "testing"))]
 pub mod invariants;
+mod json;
+mod jsonpath;
 mod layers;
+mod literal;
 mod names;
 mod params;
+mod plpgsql;
+mod refactor;
 mod result_shape;
 mod routines;
 mod scope;
 mod snapshot;
 mod ty;
+mod usages;
 mod walk;
 
 pub use analysis::{Analysis, FileContext, StatementAnalysis, VisibleSource};
@@ -40,8 +46,8 @@ pub use completion::{
 };
 pub use editing::{
     CaseMode, OutlineItem, OutlineKind, convert_case, duplicate_lines, extend_selection,
-    fold_ranges, inner_query_at, join_lines, move_statement, outline, toggle_block_comment,
-    toggle_line_comment,
+    fold_ranges, inner_query_at, join_lines, move_statement, outline, plpgsql_folds,
+    toggle_block_comment, toggle_line_comment,
 };
 pub use filter::{Clause, FilterContext};
 pub use format::{
@@ -56,7 +62,8 @@ pub use insight::{
 };
 pub use inspect::{
     ActionKind, CodeAction, Finding, FixId, Inspection, InspectionProfile, Request, Setting,
-    UNUSED_SUPPRESSION, code_actions, inspect, parse_server_version, registry, user_docs,
+    UNUSED_SUPPRESSION, code_actions, inspect, parse_server_version, plpgsql_findings, registry,
+    user_docs,
 };
 pub use layers::{Layer, load_layers};
 pub use names::Name;
@@ -64,11 +71,20 @@ pub use params::{
     BoundStatement, Param, ParamError, ParamKind, ParamPatterns, bind, find_params, infer_types,
     is_secret_name, mask_params, param_ranges,
 };
+pub use refactor::{
+    Entry as RefactorEntry, Outcome as RefactorOutcome, Refusal, RenameKind, RenameTarget,
+    available as refactorings, collapse_to_star, expand_star, extract_to_cte, inline_cte,
+    introduce_alias, rename, rename_target, render_ident,
+};
 pub use result_shape::query_shape;
 pub use saveslot_sql::Dialect as SqlDialect;
 pub use scope::{ColumnOwner, CteDef, RefKind, Reference, Resolved, Scope, Source, SourceKind};
 pub use snapshot::{ColumnInfo, ModelSnapshot};
 pub use ty::Ty;
+pub use usages::{
+    Access, SearchSource, SourceHits, Usage, UsageTarget, rename_edits, rename_plan,
+    rename_statement, search, target_at, usages,
+};
 
 /// The SQL dialect a connection of `engine` speaks.
 pub fn sql_dialect(engine: saveslot_core::EngineKind) -> SqlDialect {
@@ -95,7 +111,13 @@ mod params_tests;
 #[cfg(all(test, not(debug_assertions)))]
 mod perf_gates;
 #[cfg(test)]
+mod plpgsql_tests;
+#[cfg(test)]
+mod refactor_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod usages_tests;
 
 #[cfg(test)]
 mod send_check {

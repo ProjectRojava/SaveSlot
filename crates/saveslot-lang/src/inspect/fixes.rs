@@ -36,11 +36,17 @@ pub enum ActionKind {
     WrapInTransaction,
     /// The host opens a dialog (see [`Request`]); nothing is edited.
     Create,
+    /// An in-file refactoring (Phase 15g). It may carry a refusal instead of edits.
+    Refactor,
 }
 
 /// What the host should do instead of editing text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
+    /// Ask for the new name, then call `rename` with it.
+    Rename(crate::refactor::RenameTarget),
+    /// List the usages of the object or column in the current script (Phase 15h).
+    FindUsages(crate::UsageTarget),
     CreateTable {
         schema: Option<String>,
         name: String,
@@ -62,6 +68,8 @@ pub struct CodeAction {
     /// Where the selection goes afterwards, in the text with the edits applied.
     pub select: Option<Range<usize>>,
     pub request: Option<Request>,
+    /// Why the refactoring cannot be done here; the host shows it instead of editing.
+    pub refusal: Option<String>,
 }
 
 impl CodeAction {
@@ -72,6 +80,7 @@ impl CodeAction {
             edits,
             select: None,
             request: None,
+            refusal: None,
         }
     }
 }
@@ -99,11 +108,44 @@ pub fn code_actions(a: &Analysis, findings: &[Finding], at: Range<usize>) -> Vec
     }
     out.extend(name_actions(a, &at));
     out.extend(add_alias(a, &at));
+    out.extend(refactorings(a, at.start));
+    out.extend(find_usages_action(a, at.start));
     out.extend(wrap_in_transaction(a, &at));
     for f in findings.iter().filter(|f| touches(&f.range, &at)) {
         out.extend(suppress(a, f));
     }
     out
+}
+
+fn find_usages_action(a: &Analysis, at: usize) -> Option<CodeAction> {
+    let target = crate::target_at(a, at)?;
+    let what = match &target {
+        crate::UsageTarget::Object { name, .. } => name.clone(),
+        crate::UsageTarget::Column { name, .. } => name.clone(),
+    };
+    let mut c = CodeAction::edit(
+        format!("Find usages of {what}"),
+        ActionKind::Refactor,
+        Vec::new(),
+    );
+    c.request = Some(Request::FindUsages(target));
+    Some(c)
+}
+
+fn refactorings(a: &Analysis, at: usize) -> Vec<CodeAction> {
+    use crate::refactor::{Outcome, available};
+    available(a, at)
+        .into_iter()
+        .map(|e| {
+            let mut c = CodeAction::edit(e.title, ActionKind::Refactor, Vec::new());
+            match e.outcome {
+                Outcome::Edits(edits) => c.edits = edits,
+                Outcome::AskName(t) => c.request = Some(Request::Rename(t)),
+                Outcome::Refused(why) => c.refusal = Some(why),
+            }
+            c
+        })
+        .collect()
 }
 
 fn apply(a: &Analysis, f: &Finding, fix: FixId) -> Option<CodeAction> {
@@ -374,6 +416,7 @@ fn name_actions(a: &Analysis, at: &Range<usize>) -> Vec<CodeAction> {
                     kind: ActionKind::Create,
                     edits: Vec::new(),
                     select: None,
+                    refusal: None,
                     request: Some(Request::CreateTable { schema, name }),
                 });
             }
@@ -462,6 +505,7 @@ fn create_column(a: &Analysis, at: Range<usize>, written: &str) -> Option<CodeAc
         kind: ActionKind::Create,
         edits: Vec::new(),
         select: None,
+        refusal: None,
         request: Some(Request::CreateColumn {
             schema: schema.to_owned(),
             table: object.meta.name.clone(),

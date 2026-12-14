@@ -93,6 +93,7 @@ mod profile_connections;
 mod query_tab;
 #[cfg(test)]
 mod query_ui_tests;
+mod rename_dialog;
 mod resources;
 #[cfg(test)]
 mod restore_ui_tests;
