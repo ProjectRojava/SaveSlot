@@ -669,7 +669,7 @@ Sizes are relative (S < M < L < XL), as in the v0.1 plan, not time estimates. Ea
 - **Scope:** diff engine (§6.4); SC-1–10; DBG-2, DBG-3; IO-9; WS-6.
 - **Exit criteria:** property test `apply(diff(a, b), a) == b` passes against live PG and CRDB for generated schema pairs; ER diagram of 200 tables within budget; every modify dialog's DDL preview matches what actually runs.
 
-### v0.8 "Insight": language engine II, performance, admin (L)
+### v0.8 "Insight": language engine II, performance, admin (XL)
 
 - **Scope:** ED-9–13, 17, 19; NAV-3; RUN-4, RUN-10; VZ-3–6; AD-1–7; IO-8; CU-7.
 - **Exit criteria:** every inspection has positive and negative snapshot tests; object rename refactoring updates references across a 500-file fixture project with a correct preview; visual explain renders plans from all supported engines; `EXPLAIN ANALYZE` on DML provably leaves data unchanged.

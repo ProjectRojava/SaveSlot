@@ -4,6 +4,10 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Internal
+
+- Phase 15 (v0.8, "Insight") is rewritten against what v0.7 left and split into subphases 15a–15r: language (inspections, quick fixes, PL/pgSQL, JSON, refactorings, find usages and rename, templates), performance (plan model, safe `EXPLAIN ANALYZE`, plan views and compare, inline results) and administration (activity and locks, settings and top statements, roles and grants, maintenance, CockroachDB jobs). It reserves ADR-073 to ADR-075 and spikes S30 and S31, corrects the PostgreSQL versions and how renames behave on each engine, keeps project-wide features for Phase 17, and is now sized XL.
+
 ## [0.7.0] - 2026-12-13
 
 Phase 14 ("Schema tools"): create, change, compare and draw your database's structure, always seeing the exact SQL before anything runs. Also easier-to-read data grids, a clearer table form and connections screen, and a black SaveSlot Pastel Dark theme.
