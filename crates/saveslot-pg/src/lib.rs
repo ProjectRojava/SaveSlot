@@ -12,6 +12,7 @@ mod introspect;
 mod load;
 mod model;
 mod objects;
+pub use admin::scram_verifier;
 pub use objects::RoleInfo;
 mod pipeline;
 mod runtime;

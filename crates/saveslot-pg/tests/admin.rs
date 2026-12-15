@@ -11,7 +11,10 @@ use saveslot_model::{Needs, blocking_tree};
 use saveslot_pg::DriverRuntime;
 
 async fn exec(s: &saveslot_pg::SessionHandle, sql: &str) {
-    s.execute(sql, ExecOptions::default()).await.unwrap();
+    let done = s.execute(sql, ExecOptions::default()).await.unwrap();
+    if let saveslot_core::StatementOutcome::Error(e) = done.outcome {
+        panic!("`{sql}` failed: {} ({})", e.message, e.sqlstate);
+    }
 }
 
 async fn session_id(s: &saveslot_pg::SessionHandle, cockroach: bool) -> String {
@@ -148,7 +151,20 @@ fn password_login_and_default_privileges(
         exec(&admin, &format!("DROP ROLE IF EXISTS {role}")).await;
         exec(&admin, &format!("CREATE ROLE {role} LOGIN")).await;
         let password = "phase15-Sup3r secret!";
-        admin.set_role_password(role, password).await.unwrap();
+        let set = admin.set_role_password(role, password).await;
+        // An insecure CockroachDB node refuses passwords: that must come back as an error, not
+        // as success, and without the verifier. (The secure node needs client certificates; the
+        // login below is proved on PostgreSQL.)
+        let can_log_in = if cockroach {
+            let e = set
+                .expect_err("an insecure node refuses passwords")
+                .to_string();
+            assert!(e.contains("insecure mode") && !e.contains("SCRAM"), "{e}");
+            false
+        } else {
+            set.unwrap();
+            true
+        };
         // Default privileges: tables the admin creates later are readable by the role.
         let me = admin
             .query("SELECT current_user::text", 1)
@@ -198,18 +214,16 @@ fn password_login_and_default_privileges(
                 .all(|p| p != &wanted[0])
         );
         // The role logs in with the password.
-        let login = url.replacen(
-            url.split("://").nth(1).unwrap().split('@').next().unwrap(),
-            &format!(
-                "{role}:{}",
-                password.replace(' ', "%20").replace('!', "%21")
-            ),
-            1,
-        );
-        let res = common::connect_url(&rt, &login).await;
-        if !cockroach || res.is_ok() {
-            // PostgreSQL always authenticates with SCRAM here; an insecure CockroachDB test node
-            // may not ask for a password, so only a failure to log in on PostgreSQL is a defect.
+        if can_log_in {
+            let login = url.replacen(
+                url.split("://").nth(1).unwrap().split('@').next().unwrap(),
+                &format!(
+                    "{role}:{}",
+                    password.replace(' ', "%20").replace('!', "%21")
+                ),
+                1,
+            );
+            let res = common::connect_url(&rt, &login).await;
             assert!(res.is_ok(), "{:?}", res.err());
         }
         exec(&admin, &format!("DROP TABLE public.{table}")).await;
@@ -237,5 +251,110 @@ fn cockroach_passwords_log_in_and_default_privileges_apply() {
         true,
         "phase15_pw_crdb",
         "phase15_dp_crdb",
+    );
+}
+
+/// Grants read back exactly what was granted: table, column (PostgreSQL) and schema level.
+fn grants_round_trip(
+    url: Option<String>,
+    cockroach: bool,
+    role: &'static str,
+    table: &'static str,
+) {
+    let Some(url) = url else { return };
+    common::block_on(async move {
+        let rt = Arc::new(DriverRuntime::with_defaults().unwrap());
+        let s = common::connect_url(&rt, &url).await.unwrap();
+        let _ = s
+            .execute(
+                &format!("DROP TABLE IF EXISTS public.{table}"),
+                ExecOptions::default(),
+            )
+            .await;
+        let _ = s
+            .execute(
+                &format!("REVOKE ALL ON SCHEMA public FROM {role}"),
+                ExecOptions::default(),
+            )
+            .await;
+        let _ = s
+            .execute(
+                &format!("DROP ROLE IF EXISTS {role}"),
+                ExecOptions::default(),
+            )
+            .await;
+        exec(&s, &format!("CREATE ROLE {role}")).await;
+        exec(
+            &s,
+            &format!("CREATE TABLE public.{table} (id int primary key, v text)"),
+        )
+        .await;
+        exec(
+            &s,
+            &format!("GRANT SELECT, INSERT ON TABLE public.{table} TO {role} WITH GRANT OPTION"),
+        )
+        .await;
+        if !cockroach {
+            exec(
+                &s,
+                &format!("GRANT UPDATE (v) ON TABLE public.{table} TO {role}"),
+            )
+            .await;
+        }
+        exec(&s, &format!("GRANT USAGE ON SCHEMA public TO {role}")).await;
+        let grants = s
+            .object_grants("public", Some(table), !cockroach)
+            .await
+            .unwrap();
+        let mine: Vec<_> = grants.iter().filter(|g| g.grantee == role).collect();
+        assert!(
+            mine.iter()
+                .any(|g| g.privilege == "SELECT" && g.grantable && g.column.is_none()),
+            "{mine:?}"
+        );
+        assert!(
+            mine.iter()
+                .any(|g| g.privilege == "INSERT" && g.column.is_none())
+        );
+        assert_eq!(
+            mine.iter()
+                .any(|g| g.privilege == "UPDATE" && g.column.as_deref() == Some("v")),
+            !cockroach
+        );
+        let schema = s.object_grants("public", None, false).await.unwrap();
+        assert!(
+            schema
+                .iter()
+                .any(|g| g.grantee == role && g.privilege == "USAGE"),
+            "{schema:?}"
+        );
+        exec(
+            &s,
+            &format!("REVOKE ALL ON TABLE public.{table} FROM {role}"),
+        )
+        .await;
+        exec(&s, &format!("REVOKE ALL ON SCHEMA public FROM {role}")).await;
+        let after = s
+            .object_grants("public", Some(table), !cockroach)
+            .await
+            .unwrap();
+        assert!(after.iter().all(|g| g.grantee != role), "{after:?}");
+        exec(&s, &format!("DROP TABLE public.{table}")).await;
+        exec(&s, &format!("DROP ROLE {role}")).await;
+    });
+}
+
+#[test]
+fn postgres_grants_read_back_what_was_granted() {
+    grants_round_trip(common::pg_url(), false, "phase15_gr_pg", "phase15_gt_pg");
+}
+
+#[test]
+fn cockroach_grants_read_back_what_was_granted() {
+    grants_round_trip(
+        common::crdb_url(),
+        true,
+        "phase15_gr_crdb",
+        "phase15_gt_crdb",
     );
 }

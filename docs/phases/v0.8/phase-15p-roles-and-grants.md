@@ -7,6 +7,8 @@
 | **Unblocks** | — |
 | **Size** | L |
 
+> **Status:** role form (attributes, memberships, masked password), grants matrix with column privileges, and schema default privileges are built. Not yet: membership graph, per-dialect role DDL snapshots, effective-privileges picker in the dialog.
+
 ## Goal
 
 See who can do what, change privileges in a matrix with the exact `GRANT`/`REVOKE` shown first, and create or change roles, passwords included, without a password ever appearing anywhere (AD-1, AD-2).

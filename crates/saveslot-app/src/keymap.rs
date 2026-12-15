@@ -644,6 +644,7 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("SearchData", "tree context menu (database, schema)"),
     ("GenerateTestData", "tree context menu (table)"),
     ("MaintenanceDialog", "tree context menu (table)"),
+    ("EditGrants", "tree context menu (table, schema)"),
     ("CockroachJobDialog", "tree context menu (table)"),
     ("EditTemplates", "grid context menu and Export dialog"),
     ("ShowSource", "tree context menu"),

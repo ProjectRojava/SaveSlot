@@ -91,6 +91,7 @@ impl EngineKind {
                     | C::ROW_SECURITY
                     | C::GENERIC_PLAN
                     | C::VACUUM_OPTIONS
+                    | C::COLUMN_PRIVILEGES
             }
             EngineKind::Cockroach => {
                 pg_wire
@@ -213,6 +214,8 @@ impl Capabilities {
     pub const BACKUP_RESTORE: Self = Self(1 << 42);
     /// `VACUUM (FULL, FREEZE, …)` options and `ANALYZE (VERBOSE)` (PostgreSQL).
     pub const VACUUM_OPTIONS: Self = Self(1 << 43);
+    /// `GRANT SELECT (column) …` (PostgreSQL).
+    pub const COLUMN_PRIVILEGES: Self = Self(1 << 44);
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0

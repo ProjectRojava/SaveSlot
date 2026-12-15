@@ -11,6 +11,7 @@ mod ddl;
 mod default_privileges;
 mod diff;
 mod draft;
+mod grants_editor;
 mod migration;
 mod normalize;
 mod object_draft;
@@ -26,16 +27,20 @@ pub use cockroach_jobs::{
     Scope as JobScope, backup, export, import_into, mask_uri, restore, scrub,
 };
 pub use ddl::{DdlError, DdlOptions, ddl_text, migration, object_statements, script};
-pub use default_privileges::default_privilege_statements;
+pub use default_privileges::{
+    default_privilege_statements, default_privileges_text, parse_default_privileges,
+};
 pub use diff::{
     AlterOp, Change, ChangeKind, ColumnChange, DiffError, DiffOptions, Rename, Side, Subject, diff,
     renames,
 };
 pub use draft::{DraftColumn, DraftError, NewPartition, TableDraft, new_constraint, new_index};
+pub use grants_editor::{Cell as GrantCell, GrantKind, GrantsEditor, privileges_for};
 pub use migration::{Migration, describe as describe_change, migration_text};
 pub use normalize::normalize_expression;
 pub use object_draft::{
-    DraftContext, DraftKind, FieldValue, FormField, ObjectDraft, Role, RoleDraft, columns_probe,
+    DraftContext, DraftKind, FieldValue, FormField, ObjectDraft, PASSWORD_MASK, Role, RoleDraft,
+    columns_probe,
 };
 pub use read_sql::{DdlFile, ReadModel, Report, ReportKind, read_ddl};
 pub use script_gen::{

@@ -24,6 +24,14 @@ fn number(r: &Row, i: usize) -> f64 {
 }
 
 /// SQLSTATE `42501`: insufficient privilege.
+/// A statement that ran but failed is an error here: `execute` reports it in the result.
+fn finished(done: saveslot_core::ExecResult) -> Result<(), CoreError> {
+    match done.outcome {
+        saveslot_core::StatementOutcome::Error(e) => Err(CoreError::from(e)),
+        _ => Ok(()),
+    }
+}
+
 fn denied(e: &CoreError) -> bool {
     matches!(e, CoreError::Db(d) if d.sqlstate == "42501")
 }
@@ -156,8 +164,10 @@ impl SessionHandle {
                         "CANCEL QUERIES SELECT query_id FROM [SHOW CLUSTER QUERIES] WHERE session_id = '{id}'"
                     )
                 };
-                self.execute(&sql, saveslot_core::ExecOptions::default())
+                let done = self
+                    .execute(&sql, saveslot_core::ExecOptions::default())
                     .await?;
+                finished(done)?;
                 Ok(true)
             }
             _ => {
@@ -368,6 +378,46 @@ impl SessionHandle {
 }
 
 impl SessionHandle {
+    /// The privileges given on a relation or sequence (`name` set) or a schema (`name` unset),
+    /// owner and `PUBLIC` included, as the server's access list holds them. With `columns`,
+    /// column privileges follow (PostgreSQL).
+    pub async fn object_grants(
+        &self,
+        schema: &str,
+        name: Option<&str>,
+        columns: bool,
+    ) -> Result<Vec<saveslot_model::Grant>, CoreError> {
+        let (sql, params) = match name {
+            Some(n) => (
+                "SELECT coalesce(g.rolname, 'PUBLIC'), a.privilege_type, a.is_grantable::text, '' \
+                 FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a LEFT JOIN pg_roles g ON g.oid = a.grantee \
+                 WHERE c.oid = to_regclass(quote_ident($1) || '.' || quote_ident($2)) \
+                 UNION ALL \
+                 SELECT coalesce(g.rolname, 'PUBLIC'), a.privilege_type, a.is_grantable::text, att.attname \
+                 FROM pg_attribute att CROSS JOIN LATERAL aclexplode(att.attacl) a LEFT JOIN pg_roles g ON g.oid = a.grantee \
+                 WHERE $3 = 'true' AND att.attrelid = to_regclass(quote_ident($1) || '.' || quote_ident($2)) AND att.attacl IS NOT NULL",
+                vec![schema.to_owned(), n.to_owned(), columns.to_string()],
+            ),
+            None => (
+                "SELECT coalesce(g.rolname, 'PUBLIC'), a.privilege_type, a.is_grantable::text, '' \
+                 FROM pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) a LEFT JOIN pg_roles g ON g.oid = a.grantee \
+                 WHERE n.nspname = $1",
+                vec![schema.to_owned()],
+            ),
+        };
+        let rs = self.query_params(sql, params).await?;
+        Ok(rs
+            .rows
+            .iter()
+            .map(|r| saveslot_model::Grant {
+                grantee: text(r, 0).to_owned(),
+                privilege: text(r, 1).to_owned(),
+                grantable: flag(r, 2),
+                column: Some(text(r, 3).to_owned()).filter(|c| !c.is_empty()),
+            })
+            .collect())
+    }
+
     /// Whether a relation has a unique index on all rows (what `REFRESH … CONCURRENTLY` needs).
     pub async fn has_unique_index(&self, schema: &str, name: &str) -> Result<bool, CoreError> {
         let rs = self
@@ -415,15 +465,24 @@ impl SessionHandle {
             .quote_ident(role)
             .map_err(|e| CoreError::Invalid(e.to_string()))?;
         let verifier = scram_verifier(password);
-        self.execute(
-            &format!(
-                "ALTER ROLE {quoted} PASSWORD {}",
-                saveslot_core::quote_literal(&verifier)
-            ),
-            saveslot_core::ExecOptions::default(),
-        )
-        .await
-        .map(|_| ())
+        let done = self
+            .execute(
+                &format!(
+                    "ALTER ROLE {quoted} PASSWORD {}",
+                    saveslot_core::quote_literal(&verifier)
+                ),
+                saveslot_core::ExecOptions::default(),
+            )
+            .await?;
+        // The server's refusal (insecure CockroachDB nodes refuse passwords) must not look like
+        // success, and its text must not echo the verifier.
+        finished(done).map_err(|e| match e {
+            CoreError::Db(mut d) => {
+                d.message = d.message.replace(&verifier, "***");
+                CoreError::Db(d)
+            }
+            other => other,
+        })
     }
 }
 

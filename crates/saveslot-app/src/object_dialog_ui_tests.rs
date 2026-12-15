@@ -406,3 +406,71 @@ fn a_partitioned_table_is_made_with_its_partitions_and_options(cx: &mut TestAppC
     ));
     assert!(run_sql(cx, &session, "DROP SCHEMA phase14_ui_p CASCADE"));
 }
+
+#[gpui_kit::test]
+fn a_role_created_with_a_password_logs_in_and_the_password_is_nowhere_else(
+    cx: &mut TestAppContext,
+) {
+    use crate::ui_tests::profile_from;
+    const PASSWORD: &str = "Phase15 uI s3cret!";
+    let Some((profile, pw)) = profile_from("SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let c = connect_profile(cx, profile.clone(), pw.clone(), |_| {});
+    let session = c.conns.read_with(cx, |c, _| c.session.clone());
+    let _ = run_sql(cx, &session, "DROP ROLE IF EXISTS phase15_ui_pwrole");
+    let database = c.conns.read_with(cx, |c, _| c.profile.database.clone());
+    let d = open(cx, &c, ObjectTarget::Roles { database });
+    set(cx, &c, &d, "Name", "phase15_ui_pwrole");
+    set(cx, &c, &d, "Can log in", "true");
+    set(cx, &c, &d, "Password", PASSWORD);
+    // The preview and the history hold the masked statement and the run uses the verifier.
+    let sql = run(cx, &c, &d);
+    assert!(
+        sql.contains("PASSWORD '***'") && !sql.contains("Phase15") && !sql.contains("SCRAM"),
+        "{sql}"
+    );
+    let history = cx.read(|cx| {
+        cx.global::<crate::state::AppState>()
+            .history
+            .search("", None, 200)
+    });
+    assert!(
+        history
+            .iter()
+            .all(|h| !h.sql.contains("SCRAM") && !h.sql.contains(PASSWORD))
+    );
+    // The password works.
+    let admin_profile = profile.clone();
+    let mut login = profile;
+    login.user = "phase15_ui_pwrole".into();
+    let _ = connect_profile(
+        cx,
+        login,
+        Some(saveslot_core::Secret::new(PASSWORD.to_owned())),
+        |_| {},
+    );
+    // The login connection replaced the first one; drop the role from a fresh admin session.
+    let admin = connect_profile(cx, admin_profile, pw, |_| {});
+    let session = admin.conns.read_with(cx, |c, _| c.session.clone());
+    let _ = run_sql(
+        cx,
+        &session,
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'phase15_ui_pwrole'",
+    );
+    assert!(run_sql(cx, &session, "DROP ROLE phase15_ui_pwrole"));
+}
+
+#[gpui_kit::test]
+fn read_only_profiles_refuse_the_role_form(cx: &mut TestAppContext) {
+    use crate::ui_tests::profile_from;
+    let Some((mut profile, pw)) = profile_from("SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    profile.read_only = true;
+    let c = connect_profile(cx, profile, pw, |_| {});
+    let database = c.conns.read_with(cx, |c, _| c.profile.database.clone());
+    let d = open(cx, &c, ObjectTarget::Roles { database });
+    set(cx, &c, &d, "Name", "phase15_ui_ro");
+    assert!(!cx.read(|cx| d.read(cx).can_run_for_test(cx)));
+}

@@ -305,6 +305,18 @@ impl Workspace {
                         ));
                     }
                 }
+                SidebarEvent::EditGrants { database, schema, name } => {
+                    let d = crate::grants_dialog::open_grants_dialog(
+                        this.conns.clone(),
+                        crate::grants_dialog::GrantsTarget { database: database.clone(), schema: schema.clone(), name: name.clone() },
+                        window,
+                        cx,
+                    );
+                    this._subs.push(cx.subscribe_in(&d, window, |this, _, ev: &crate::grants_dialog::GrantsEvent, window, cx| {
+                        let crate::grants_dialog::GrantsEvent::OpenInConsole { database, sql } = ev;
+                        this.open_console(database.clone(), Some(sql.clone()), None, None, window, cx);
+                    }));
+                }
                 SidebarEvent::SearchData { database, schema } => {
                     this.open_data_search(database, schema.clone(), window, cx);
                 }

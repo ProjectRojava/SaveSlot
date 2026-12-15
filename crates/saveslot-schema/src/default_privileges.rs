@@ -86,6 +86,89 @@ pub fn default_privilege_statements(
     Ok(out)
 }
 
+/// The default privileges of one schema as lines the user can edit:
+/// `owner TABLES grantee SELECT, INSERT [WITH GRANT OPTION]` (the owner is the role whose future
+/// objects the rule covers).
+pub fn default_privileges_text(rows: &[DefaultPrivilege]) -> String {
+    let mut groups: Vec<(&DefaultPrivilege, Vec<&str>)> = Vec::new();
+    for r in rows {
+        match groups.iter_mut().find(|(f, _)| {
+            (&f.role, f.kind, &f.grantee, f.grantable) == (&r.role, r.kind, &r.grantee, r.grantable)
+        }) {
+            Some((_, p)) => p.push(&r.privilege),
+            None => groups.push((r, vec![&r.privilege])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(f, p)| {
+            format!(
+                "{} {} {} {}{}",
+                f.role,
+                f.kind.keyword(),
+                f.grantee,
+                p.join(", "),
+                if f.grantable {
+                    " WITH GRANT OPTION"
+                } else {
+                    ""
+                }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The inverse of [`default_privileges_text`], for `schema` (`None`: every schema).
+pub fn parse_default_privileges(
+    text: &str,
+    schema: Option<&str>,
+) -> Result<Vec<DefaultPrivilege>, DraftError> {
+    use saveslot_model::DefaultKind::*;
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (body, grantable) = match line.strip_suffix("WITH GRANT OPTION") {
+            Some(b) => (b.trim_end(), true),
+            None => (line, false),
+        };
+        let mut words = body.splitn(4, ' ');
+        let (Some(role), Some(kind), Some(grantee), Some(privileges)) =
+            (words.next(), words.next(), words.next(), words.next())
+        else {
+            return Err(invalid(format!(
+                "`{line}`: write owner KIND grantee PRIVILEGE, PRIVILEGE"
+            )));
+        };
+        let kind = match kind.to_ascii_uppercase().as_str() {
+            "TABLES" => Tables,
+            "SEQUENCES" => Sequences,
+            "FUNCTIONS" => Functions,
+            "TYPES" => Types,
+            "SCHEMAS" => Schemas,
+            other => {
+                return Err(invalid(format!(
+                    "`{other}` is not TABLES, SEQUENCES, FUNCTIONS, TYPES or SCHEMAS."
+                )));
+            }
+        };
+        for p in privileges
+            .split(',')
+            .map(|p| p.trim().to_ascii_uppercase())
+            .filter(|p| !p.is_empty())
+        {
+            out.push(DefaultPrivilege {
+                role: role.to_owned(),
+                schema: schema.map(str::to_owned),
+                kind,
+                grantee: grantee.to_owned(),
+                privilege: p,
+                grantable,
+            });
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,6 +223,28 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn default_privileges_round_trip_through_their_text() {
+        let rows = vec![dp("SELECT", false), dp("INSERT", false), {
+            let mut g = dp("SELECT", true);
+            g.grantee = "PUBLIC".into();
+            g
+        }];
+        let text = default_privileges_text(&rows);
+        assert_eq!(
+            text,
+            "owner TABLES reader SELECT, INSERT\nowner TABLES PUBLIC SELECT WITH GRANT OPTION"
+        );
+        let mut back = parse_default_privileges(&text, Some("app")).unwrap();
+        let mut want = rows;
+        back.sort();
+        want.sort();
+        assert_eq!(back, want);
+        assert!(parse_default_privileges("owner TABLES", None).is_err());
+        assert!(parse_default_privileges("owner TABLEZ x SELECT", None).is_err());
+        assert!(parse_default_privileges("", None).unwrap().is_empty());
     }
 
     #[test]

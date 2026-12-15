@@ -116,6 +116,11 @@ pub enum SidebarEvent {
     /// Fill a table with generated test rows.
     GenerateTestData(RelationRef),
     Maintenance(RelationRef),
+    EditGrants {
+        database: String,
+        schema: String,
+        name: Option<String>,
+    },
     ClusterJob(RelationRef),
     /// Search the data of `database` (all schemas, or `schema`).
     SearchData {
@@ -1494,6 +1499,7 @@ fn render_row(
                     Box::new(ResetSchemaLevel),
                 )
                 .menu("Export tables…", Box::new(ExportSchemaTables))
+                .menu("Grants…", Box::new(EditGrants))
                 .menu("New table…", Box::new(NewTable))
                 .menu("Import into new table…", Box::new(ImportIntoNewTable))
                 .menu("Copy tables to…", Box::new(CopySchemaTablesTo));
@@ -1576,6 +1582,7 @@ fn render_row(
                 .menu("Import data…", Box::new(ImportIntoTable))
                 .menu("Generate test data…", Box::new(GenerateTestData))
                 .menu("Maintenance…", Box::new(MaintenanceDialog))
+                .menu("Grants…", Box::new(EditGrants))
                 .menu(
                     "Backup, restore, export, import…",
                     Box::new(CockroachJobDialog),
@@ -1711,6 +1718,13 @@ impl Render for SchemaSidebar {
             .on_action(cx.listener(|this, _: &CockroachJobDialog, _, cx| {
                 if let Some(t) = this.selected_target() {
                     cx.emit(SidebarEvent::ClusterJob(t));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &EditGrants, _, cx| {
+                if let Some(t) = this.selected_target() {
+                    cx.emit(SidebarEvent::EditGrants { database: t.database, schema: t.schema, name: Some(t.name) });
+                } else if let Some((database, schema)) = this.selected_schema() {
+                    cx.emit(SidebarEvent::EditGrants { database, schema, name: None });
                 }
             }))
             .on_action(cx.listener(|this, _: &MaintenanceDialog, _, cx| {

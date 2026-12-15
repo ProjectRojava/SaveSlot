@@ -6,6 +6,9 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Added
 
+- **Grants…** on tables, views and schemas: a roles × privileges matrix (click a cell: granted, with grant option, none), column privileges on PostgreSQL, and the default privileges of a schema, with the exact `GRANT`/`REVOKE`/`ALTER DEFAULT PRIVILEGES` shown before **Execute**, **Copy SQL** or **Open in console**.
+- **Role form** now covers replication, bypass row security, connection limit, valid until, memberships and a password. The password is hashed (SCRAM-SHA-256) on your machine; the preview, history and errors show `PASSWORD '***'`, never the password or hash.
+
 - **Maintenance…** on tables and materialized views: `VACUUM`, `ANALYZE`, `REINDEX`, `REFRESH MATERIALIZED VIEW` (PostgreSQL), `VACUUM`/`ANALYZE`/`REINDEX` (SQLite) and `ANALYZE`/`SPLIT AT`/`SCATTER` (CockroachDB), with the options in a form, the exact statement shown, lock warnings, and a background task you can cancel. Read-only connections refuse and production ones ask first.
 - **Backup, restore, export, import…** for CockroachDB: starts the server's own jobs from a dialog and opens the jobs tab on them. Credentials in destinations and the encryption passphrase are masked in the preview, history and messages. See `docs/user/administration.md`.
 
@@ -23,6 +26,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Internal
 
+- Grants model (`GrantsEditor`, default-privilege text parser) in `saveslot-schema`, `SessionHandle::object_grants`, `SchemaError::scrubbed`, `COLUMN_PRIVILEGES` capability, and tests on PostgreSQL and CockroachDB.
 - ADR-077; `saveslot_core::maintenance`, `saveslot_schema::cockroach_jobs` (statement builders, `mask_uri`, `scrub`), `TaskKind::Maintenance`, `RunJob::Statements`, `Capabilities::{MAINTENANCE, BACKUP_RESTORE, GENERIC_PLAN, CLUSTER_SETTINGS}`; tests: maintenance statements per engine and version, every offered action on SQLite, PostgreSQL and CockroachDB, a CockroachDB backup/restore and export/import round trip on `nodelocal`, credential masking in every URI form, UI tests for the task, read-only and production guards, and that no credential reaches the preview, a message or the history.
 - Not done in 15q–15r: a cancel test on a long `VACUUM FULL`; the history entry of maintenance and job starts stays `unknown` (not updated when the task ends); no `SHOW BACKUPS IN` picker (the backup is typed); no KMS/encryption-key options besides the passphrase; `EXPORT` is not a job, so it has no jobs-tab progress; the dialogs open from a table's menu only (not from schema, database or index nodes); no UI shown in a real window; no Avro/delimited import round trip test; no property test for `scrub` beyond a non-ASCII case.
 

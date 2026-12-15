@@ -67,6 +67,9 @@ mod generate_ui_tests;
 mod geo;
 #[cfg(test)]
 mod geo_ui_tests;
+mod grants_dialog;
+#[cfg(test)]
+mod grants_ui_tests;
 mod grid;
 mod guard_dialog;
 #[cfg(test)]

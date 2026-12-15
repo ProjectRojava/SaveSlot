@@ -201,6 +201,12 @@ async fn load(
                     superuser: r.superuser,
                     create_database: r.create_database,
                     create_role: r.create_role,
+                    replication: r.replication,
+                    bypass_rls: r.bypass_rls,
+                    connection_limit: r.connection_limit,
+                    valid_until: r.valid_until,
+                    member_of: r.member_of,
+                    set_password: false,
                 })
                 .collect();
             return Ok((session, Draft::Role(RoleDraft::new(engine, existing))));
@@ -322,12 +328,14 @@ impl ObjectDialog {
             .enumerate()
             .map(|(at, field)| match &field.value {
                 _ if field.locked => (FieldInput::None, None),
-                FieldValue::Line(value) => {
+                FieldValue::Line(value) | FieldValue::Secret(value) => {
                     let (value, hint) = (value.clone(), field.hint);
+                    let secret = matches!(field.value, FieldValue::Secret(_));
                     let input = cx.new(|cx| {
                         InputState::new(window, cx)
                             .default_value(value)
                             .placeholder(hint)
+                            .masked(secret)
                     });
                     let events = cx.subscribe_in(&input, window, move |t, i, ev, _, cx| {
                         if matches!(ev, InputEvent::Change) {
@@ -447,7 +455,30 @@ impl ObjectDialog {
                 .map(|s| s.sql.as_str())
                 .collect::<Vec<_>>()
                 .join(";\n");
+            // A role's password reaches the server as a SCRAM verifier computed here, only now;
+            // the history line and every message keep the masked text (ADR-076).
+            let verifier = match &draft {
+                Draft::Role(d) => d.password().map(saveslot_pg::scram_verifier),
+                _ => None,
+            };
+            let statements = match &verifier {
+                Some(v) => statements
+                    .into_iter()
+                    .map(|mut s| {
+                        s.sql = s.sql.replace(
+                            saveslot_schema::PASSWORD_MASK,
+                            &format!("PASSWORD {}", saveslot_core::quote_literal(v)),
+                        );
+                        s
+                    })
+                    .collect(),
+                None => statements,
+            };
             let res = session.run_schema(statements).await;
+            let res = match (&verifier, res) {
+                (Some(v), Err(e)) => Err(e.scrubbed(v)),
+                (_, res) => res,
+            };
             let duration = started.elapsed();
             let schema = draft.schema();
             cx.update(|cx| {
@@ -598,6 +629,7 @@ impl ObjectDialog {
                 .h(px(130.))
                 .child(Editor::new(editor).h(gpui_kit::relative(1.)))
                 .into_any_element(),
+            (FieldValue::Secret(_), _) => Label::new("••••••••").into_any_element(),
             (
                 FieldValue::Line(v) | FieldValue::Text(v) | FieldValue::Choice { value: v, .. },
                 _,

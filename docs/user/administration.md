@@ -52,3 +52,9 @@ Right-click a table and choose **Backup, restore, export, import…**. **Back up
 ## Passwords
 
 When a password is set, SaveSlot computes a SCRAM-SHA-256 verifier itself and sends only that, so the password is not in the server's logs. It is never shown, logged or saved to history, and previews show `PASSWORD '***'`.
+
+## Grants
+
+Right-click a table, view or schema and choose **Grants…**. Each row is a role (`PUBLIC` first), each column a privilege; click a cell to cycle none → granted → granted with grant option. On PostgreSQL a text box takes column privileges (`alice: SELECT (id, name)`); on a schema a second box edits default privileges (`owner TABLES alice SELECT, INSERT`). The statements update as you click and **Execute** runs exactly that text in one transaction. Read-only connections cannot execute; production connections ask for confirmation.
+
+The role form (Roles in the object dialog) takes a password. It is hashed locally; the preview and history show `PASSWORD '***'`. CockroachDB insecure clusters refuse passwords.
