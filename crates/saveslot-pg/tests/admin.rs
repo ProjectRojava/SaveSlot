@@ -358,3 +358,63 @@ fn cockroach_grants_read_back_what_was_granted() {
         "phase15_gt_crdb",
     );
 }
+
+/// A role with no privileges reads every administration view without an error: other sessions'
+/// text is hidden, and a missing privilege is reported as a need, not as a failure.
+fn unprivileged_role_reads_the_views(url: Option<String>, cockroach: bool, role: &'static str) {
+    let Some(url) = url else { return };
+    common::block_on(async move {
+        let rt = Arc::new(DriverRuntime::with_defaults().unwrap());
+        let admin = common::connect_url(&rt, &url).await.unwrap();
+        let _ = admin
+            .execute(
+                &format!("DROP ROLE IF EXISTS {role}"),
+                ExecOptions::default(),
+            )
+            .await;
+        exec(&admin, &format!("CREATE ROLE {role} LOGIN")).await;
+        let password = "phase15np";
+        let login = if cockroach {
+            // An insecure node takes any user name without a password.
+            let rest = url.split('@').nth(1).unwrap();
+            format!("postgresql://{role}@{rest}")
+        } else {
+            admin.set_role_password(role, password).await.unwrap();
+            let creds = url.split("://").nth(1).unwrap().split('@').next().unwrap();
+            url.replacen(creds, &format!("{role}:{password}"), 1)
+        };
+        let s = common::connect_url(&rt, &login).await.unwrap();
+        let activity = s.list_activity().await.unwrap();
+        if !cockroach {
+            assert!(
+                activity
+                    .rows
+                    .iter()
+                    .filter(|r| !r.this_session)
+                    .all(|r| r.hidden || r.query.is_empty() || r.query.starts_with('<')),
+                "other sessions' text must be hidden"
+            );
+        }
+        s.list_blocking().await.unwrap();
+        s.list_settings().await.unwrap();
+        s.top_statements().await.unwrap();
+        s.list_roles().await.unwrap();
+        s.close();
+        let _ = admin
+            .execute(
+                &format!("DROP ROLE IF EXISTS {role}"),
+                ExecOptions::default(),
+            )
+            .await;
+    });
+}
+
+#[test]
+fn postgres_an_unprivileged_role_reads_the_views() {
+    unprivileged_role_reads_the_views(common::pg_url(), false, "phase15_np_pg");
+}
+
+#[test]
+fn cockroach_an_unprivileged_role_reads_the_views() {
+    unprivileged_role_reads_the_views(common::crdb_url(), true, "phase15_np_crdb");
+}

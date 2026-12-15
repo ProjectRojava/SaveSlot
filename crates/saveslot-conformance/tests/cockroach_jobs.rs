@@ -120,3 +120,54 @@ fn a_table_survives_a_backup_drop_and_restore_and_an_export_and_import() {
         }
     }
 }
+
+/// `IMPORT INTO … DELIMITED DATA` reads a file an export wrote: each line lands in the one text
+/// column, because the file has no tabs (the format's default separator).
+#[test]
+fn a_delimited_import_reads_the_lines_of_an_exported_file() {
+    for t in targets()
+        .into_iter()
+        .filter(|t| t.engine == EngineKind::Cockroach)
+    {
+        let s = t.connect();
+        let unique = std::process::id();
+        for sql in [
+            "DROP TABLE IF EXISTS phase15_job_dsrc".to_owned(),
+            "DROP TABLE IF EXISTS phase15_job_dlines".to_owned(),
+            "CREATE TABLE phase15_job_dsrc (id INT PRIMARY KEY, v TEXT)".to_owned(),
+            "INSERT INTO phase15_job_dsrc VALUES (1, 'a'), (2, 'b')".to_owned(),
+            "CREATE TABLE phase15_job_dlines (line TEXT)".to_owned(),
+        ] {
+            ok(&t, &exec(&s, &sql), &sql);
+        }
+        let dir = format!("nodelocal://1/phase15_dl_{unique}");
+        let e = saveslot_schema::export(
+            Some(("public", "phase15_job_dsrc")),
+            None,
+            ExportFormat::Csv,
+            &dir,
+        )
+        .unwrap();
+        let exported = block_on(s.query(&e.run, 10)).unwrap();
+        let file = exported.rows[0][0].as_str().expect("file name").to_owned();
+        let i = saveslot_schema::import_into(
+            ("public", "phase15_job_dlines"),
+            &["line".into()],
+            ImportFormat::Delimited,
+            &[format!("{dir}/{file}")],
+        )
+        .unwrap();
+        assert!(i.run.contains("DELIMITED DATA"), "{}", i.run);
+        run_job(&s, &i.run);
+        let rs =
+            block_on(s.query("SELECT line FROM phase15_job_dlines ORDER BY line", 10)).unwrap();
+        let lines: Vec<&str> = rs.rows.iter().filter_map(|r| r[0].as_str()).collect();
+        assert_eq!(lines, ["1,a", "2,b"]);
+        for sql in [
+            "DROP TABLE phase15_job_dsrc",
+            "DROP TABLE phase15_job_dlines",
+        ] {
+            ok(&t, &exec(&s, sql), sql);
+        }
+    }
+}

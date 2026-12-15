@@ -53,6 +53,20 @@ pub(super) struct Shared {
     templates: Arc<saveslot_lang::TemplateSet>,
 }
 
+impl Language {
+    /// See [`SqlProvider::template_at`].
+    pub(super) fn template_at(
+        &self,
+        text: &str,
+        offset: usize,
+    ) -> Option<(Range<usize>, saveslot_lang::Expansion)> {
+        SqlProvider {
+            shared: self.shared.clone(),
+        }
+        .template_at(text, offset)
+    }
+}
+
 pub(super) struct Language {
     shared: Rc<RefCell<Shared>>,
     /// Counts edits; a result for an older count is dropped.
@@ -67,6 +81,11 @@ pub(super) struct Language {
     pub(super) hints_on: bool,
     /// Selections Extend walked through, so Shrink can walk back.
     pub(super) selection_stack: Vec<Range<usize>>,
+    /// The placeholders of the last template expanded: where `Tab` goes next, and the span of
+    /// the expansion (leaving it forgets them).
+    pub(super) tab_stops: Vec<Range<usize>>,
+    pub(super) tab_stop_next: usize,
+    pub(super) tab_stop_span: Range<usize>,
 }
 
 impl Language {
@@ -99,6 +118,9 @@ impl Language {
             problems: Vec::new(),
             structure: Vec::new(),
             caret_row: None,
+            tab_stops: Vec::new(),
+            tab_stop_next: 0,
+            tab_stop_span: 0..0,
             hint: None,
             hints_on: true,
             selection_stack: Vec::new(),
@@ -417,6 +439,30 @@ impl CodeActionProvider for FixProvider {
 }
 
 impl SqlProvider {
+    /// The template whose abbreviation is exactly the word before `offset`, in the place it
+    /// belongs, expanded for the caret: the word's range and what replaces it.
+    pub(super) fn template_at(
+        &self,
+        text: &str,
+        offset: usize,
+    ) -> Option<(Range<usize>, saveslot_lang::Expansion)> {
+        let analysis = self.analysis_for(text);
+        let (ctx, word) = saveslot_lang::context_at(&analysis, offset);
+        let typed = text.get(word.clone())?.to_ascii_lowercase();
+        if typed.is_empty() {
+            return None;
+        }
+        let templates = self.shared.borrow().templates.clone();
+        let t = templates
+            .iter()
+            .find(|t| t.contexts.contains(&ctx) && t.abbreviation.eq_ignore_ascii_case(&typed))?;
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        Some((
+            word,
+            saveslot_lang::expand_template(t, &analysis, offset, &today),
+        ))
+    }
+
     fn analysis_for(&self, text: &str) -> Arc<Analysis> {
         let s = self.shared.borrow();
         let masked = mask_params(text, s.dialect, s.patterns);

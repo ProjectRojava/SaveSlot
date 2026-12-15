@@ -557,6 +557,28 @@ impl QueryTab {
         self.schedule_analysis(cx);
     }
 
+    /// Replace the whole text (a rename rewrote the script) and analyse it again.
+    pub fn replace_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |e, cx| e.set_value(text, window, cx));
+        self.schedule_analysis(cx);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn selected_range_for_test(&self, cx: &gpui_kit::App) -> std::ops::Range<usize> {
+        self.editor.read(cx).selected_range()
+    }
+
+    #[cfg(test)]
+    pub fn expand_template_for_test(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.expand_template(window, cx)
+    }
+
     pub fn text(&self, cx: &gpui_kit::App) -> String {
         self.editor.read(cx).value().to_string()
     }
@@ -3094,6 +3116,12 @@ impl Render for QueryTab {
             .on_action(
                 cx.listener(|this, _: &DryRun, w, cx| this.dry_run(RunScope::Statement, w, cx)),
             )
+            .on_action(cx.listener(|this, _: &ExpandTemplate, w, cx| {
+                // Not a template: the key does what it did before (indent).
+                if !this.expand_template(w, cx) {
+                    w.dispatch_action(Box::new(gpui_kit::component::input::IndentInline), cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Explain, w, cx| this.explain(false, w, cx)))
             .on_action(cx.listener(|this, _: &ExplainAnalyze, w, cx| this.explain(true, w, cx)))
             .on_action(cx.listener(|this, _: &CancelQuery, w, cx| {

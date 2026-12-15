@@ -150,6 +150,8 @@ actions!(
         GenerateTestData,
         MaintenanceDialog,
         EditGrants,
+        FindUsages,
+        ExpandTemplate,
         CockroachJobDialog,
         EditTemplates,
         ShowSource,

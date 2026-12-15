@@ -58,3 +58,7 @@ When a password is set, SaveSlot computes a SCRAM-SHA-256 verifier itself and se
 Right-click a table, view or schema and choose **Grants…**. Each row is a role (`PUBLIC` first), each column a privilege; click a cell to cycle none → granted → granted with grant option. On PostgreSQL a text box takes column privileges (`alice: SELECT (id, name)`); on a schema a second box edits default privileges (`owner TABLES alice SELECT, INSERT`). The statements update as you click and **Execute** runs exactly that text in one transaction. Read-only connections cannot execute; production connections ask for confirmation.
 
 The role form (Roles in the object dialog) takes a password. It is hashed locally; the preview and history show `PASSWORD '***'`. CockroachDB insecure clusters refuse passwords.
+
+## More ways in
+
+Maintenance… is also on schemas, indexes and the database (its scopes follow). In the administration tabs a filter box narrows the list, Activity has user and database buttons, a tab refreshes only while it is in front, and **Explain** on a top statement opens a console and runs Explain on it (a parameterised statement opens unrun, as a generic plan where the server has one). CockroachDB restores can **List backups** in a destination and pick one, and backups and restores take a KMS key as an alternative to a passphrase.

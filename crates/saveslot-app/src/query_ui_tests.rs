@@ -880,3 +880,57 @@ fn result_views_transpose_step_records_print_text_and_expand_trees(cx: &mut Test
         ["Row 2: (5)", "Row 3: (5)"]
     );
 }
+
+#[gpui_kit::test]
+fn tab_expands_a_template_walks_its_placeholders_and_otherwise_does_nothing(
+    cx: &mut TestAppContext,
+) {
+    let Some((c, q)) = real_query(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let expand = |cx: &mut TestAppContext| {
+        cx.update_window(c.window, |_, w, cx| {
+            q.update(cx, |q, cx| q.expand_template_for_test(w, cx))
+        })
+        .unwrap()
+    };
+    // Not an abbreviation: Tab is left to the editor.
+    set_text(cx, c.window, &q, "banana", 6);
+    assert!(!expand(cx));
+    assert_eq!(q.read_with(cx, |q, cx| q.text(cx)), "banana");
+    // `selw` in the middle of a script: the word is replaced, the first placeholder selected.
+    set_text(cx, c.window, &q, "SELECT 1;\nselw", 15);
+    assert!(expand(cx));
+    let text = q.read_with(cx, |q, cx| q.text(cx));
+    assert_eq!(text, "SELECT 1;\nSELECT * FROM table_name WHERE condition");
+    let first = q.read_with(cx, |q, cx| q.selected_range_for_test(cx));
+    assert_eq!(&text[first.clone()], "table_name");
+    // Tab again: the next placeholder.
+    assert!(expand(cx));
+    let second = q.read_with(cx, |q, cx| q.selected_range_for_test(cx));
+    assert_eq!(&text[second], "condition");
+}
+
+#[gpui_kit::test]
+fn the_tab_key_reaches_the_template_expansion_from_the_focused_editor(cx: &mut TestAppContext) {
+    let Some((c, q)) = real_query(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    // The app's own bindings are what put `tab` on the expansion.
+    cx.update(crate::keymap::bind_keys);
+    set_text(cx, c.window, &q, "sel", 3);
+    cx.update_window(c.window, |_, w, cx| {
+        let focus = gpui_kit::Focusable::focus_handle(q.read(cx), cx);
+        w.focus(&focus, cx);
+    })
+    .unwrap();
+    cx.simulate_keystrokes(c.window, "tab");
+    assert_eq!(
+        q.read_with(cx, |q, cx| q.text(cx)),
+        "SELECT * FROM table_name"
+    );
+    // Not a template: Tab still indents.
+    set_text(cx, c.window, &q, "banana", 6);
+    cx.simulate_keystrokes(c.window, "tab");
+    assert_eq!(q.read_with(cx, |q, cx| q.text(cx)), "banana  ");
+}

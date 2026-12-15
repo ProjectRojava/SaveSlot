@@ -312,6 +312,52 @@ impl QueryTab {
 }
 
 impl QueryTab {
+    /// `Tab`: expand the template spelled before the caret and select its first placeholder, or
+    /// move on to the next placeholder of the last expansion. `false` leaves the key to the
+    /// editor (indent).
+    pub fn expand_template(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (text, caret) = {
+            let e = self.editor.read(cx);
+            (e.value().to_string(), e.cursor())
+        };
+        let lang = &mut self.language;
+        if lang.tab_stop_span.contains(&caret) || lang.tab_stop_span.end == caret {
+            let next = lang.tab_stops.get(lang.tab_stop_next).cloned();
+            if let Some(stop) = next {
+                lang.tab_stop_next += 1;
+                self.editor
+                    .update(cx, |e, cx| e.set_selected_range(stop, cx));
+                return true;
+            }
+        }
+        lang.tab_stops.clear();
+        let Some((word, expansion)) = lang.template_at(&text, caret) else {
+            return false;
+        };
+        let start = word.start;
+        let stops: Vec<Range<usize>> = expansion
+            .placeholders
+            .iter()
+            .map(|p| p.start + start..p.end + start)
+            .collect();
+        let end = start + expansion.text.len();
+        let first = stops.first().cloned();
+        let landing = expansion.end.map_or(end, |e| start + e);
+        self.editor.update(cx, |e, cx| {
+            e.set_selected_range(word, cx);
+            e.replace(expansion.text.clone(), window, cx);
+            match &first {
+                Some(f) => e.set_selected_range(f.clone(), cx),
+                None => e.set_selected_range(landing..landing, cx),
+            }
+        });
+        let lang = &mut self.language;
+        lang.tab_stop_next = usize::from(first.is_some());
+        lang.tab_stops = stops;
+        lang.tab_stop_span = start..end;
+        true
+    }
+
     pub(super) fn render_problems(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let (muted, hover) = (cx.theme().muted_foreground, cx.theme().list_hover);
         let (danger, warn) = (cx.theme().danger, cx.theme().warning);

@@ -30,3 +30,7 @@ Read-only profiles refuse Explain Analyze of a write before anything is sent. Pr
 ## Comparing plans
 
 Run the same statement twice (for example before and after creating an index). **Compare with previous run** lists matched, added and removed nodes with the change in rows and time.
+
+## Saving a plan and the DistSQL link
+
+**Save plan…** writes the server's text of the plan to a file you choose (plans can contain bound values, so it is never automatic). On CockroachDB **Copy DistSQL link** copies the link `EXPLAIN (DISTSQL)` returns; opening it shows the plan on an external site, so SaveSlot only copies it. An Explain is recorded in the history as the statement that was explained.

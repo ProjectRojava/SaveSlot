@@ -528,3 +528,51 @@ fn a_500_node_plan_parses_and_lays_out_well_inside_the_render_budget() {
         start.elapsed()
     );
 }
+
+#[test]
+fn a_distsql_request_never_analyzes_and_its_link_is_the_web_address_in_the_result() {
+    assert_eq!(
+        distsql_request("SELECT 1;", GuardClass::Read).unwrap(),
+        "EXPLAIN (DISTSQL) SELECT 1"
+    );
+    // A write is explained, not run: nothing to wrap.
+    assert!(distsql_request("DELETE FROM t", GuardClass::WriteUnbounded).is_ok());
+    assert!(distsql_request("COMMIT", GuardClass::Transaction).is_err());
+    assert!(distsql_request("  ; ", GuardClass::Read).is_err());
+    let rs = crate::ResultSet {
+        columns: Vec::new(),
+        rows: vec![vec![
+            crate::Cell::text("true"),
+            crate::Cell::Null,
+            crate::Cell::text("https://cockroachdb.github.io/distsqlplan/decode.html#abc"),
+        ]],
+        truncated: false,
+        command_tag: None,
+    };
+    assert_eq!(
+        distsql_url(&rs).as_deref(),
+        Some("https://cockroachdb.github.io/distsqlplan/decode.html#abc")
+    );
+    let line = crate::ResultSet {
+        rows: vec![vec![crate::Cell::text("Diagram: https://x.test/d#abc")]],
+        ..rs.clone()
+    };
+    assert_eq!(distsql_url(&line).as_deref(), Some("https://x.test/d#abc"));
+    assert_eq!(
+        distsql_url(&crate::ResultSet {
+            rows: Vec::new(),
+            ..rs
+        }),
+        None
+    );
+    assert!(
+        EngineKind::Cockroach
+            .capabilities()
+            .contains(Capabilities::DISTSQL_PLAN)
+    );
+    assert!(
+        !EngineKind::Postgres
+            .capabilities()
+            .contains(Capabilities::DISTSQL_PLAN)
+    );
+}

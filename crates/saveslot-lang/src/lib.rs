@@ -87,8 +87,8 @@ pub use templates::{
 };
 pub use ty::Ty;
 pub use usages::{
-    Access, SearchSource, SourceHits, Usage, UsageTarget, rename_edits, rename_plan,
-    rename_statement, search, target_at, usages,
+    Access, SearchSource, SourceHits, Usage, UsageTarget, apply_edits, locate, rename_edits,
+    rename_plan, rename_statement, search, target_at, usages,
 };
 
 /// The SQL dialect a connection of `engine` speaks.

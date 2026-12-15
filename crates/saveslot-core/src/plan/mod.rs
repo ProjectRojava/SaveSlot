@@ -14,7 +14,7 @@ pub use advice::{Advice, advise};
 pub use layout::{Bar, Placed, flame, tree_layout};
 pub use matching::{Matching, NodeDelta, compare, match_plans};
 pub use parse::{parse_cockroach, parse_postgres, parse_rows, parse_sqlite};
-pub use run::{ExplainPlan, ExplainRefusal, explain_request};
+pub use run::{ExplainPlan, ExplainRefusal, distsql_request, distsql_url, explain_request};
 
 use crate::EngineKind;
 

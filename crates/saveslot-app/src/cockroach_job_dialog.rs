@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 use saveslot_core::{EnvTag, RelationRef};
 use saveslot_schema::{
-    BackupOptions, Built, ExportFormat, ImportFormat, JobScope, RestoreOptions, scrub,
+    BackupOptions, Built, ExportFormat, ImportFormat, JobScope, RestoreOptions, scrub, show_backups,
 };
 use saveslot_store::HistoryEntry;
 
@@ -51,6 +51,9 @@ pub struct CockroachJobDialog {
     uri: Entity<InputState>,
     as_of: Entity<InputState>,
     passphrase: Entity<InputState>,
+    kms: Entity<InputState>,
+    /// The backups `SHOW BACKUPS IN` listed for the destination, newest last.
+    backups: Vec<String>,
     backup_name: Entity<InputState>,
     new_db: Entity<InputState>,
     query: Entity<InputState>,
@@ -90,6 +93,8 @@ impl CockroachJobDialog {
             ),
             as_of: input("AS OF SYSTEM TIME, e.g. -10s (optional)", false),
             passphrase: input("Encryption passphrase (optional)", true),
+            kms: input("Or a KMS key URI (optional)", true),
+            backups: Vec::new(),
             backup_name: input(
                 "Backup to restore, e.g. /2026/12/14-115024.79 (blank: the latest)",
                 false,
@@ -141,6 +146,7 @@ impl CockroachJobDialog {
                     revision_history: self.revision_history,
                     incremental: self.incremental,
                     passphrase: self.opt(&self.passphrase, cx),
+                    kms: self.opt(&self.kms, cx),
                 },
             ),
             Kind::Restore => saveslot_schema::restore(
@@ -151,6 +157,7 @@ impl CockroachJobDialog {
                     new_db_name: self.opt(&self.new_db, cx),
                     skip_missing_foreign_keys: self.skip_fks,
                     passphrase: self.opt(&self.passphrase, cx),
+                    kms: self.opt(&self.kms, cx),
                 },
             ),
             Kind::Export => {
@@ -190,6 +197,62 @@ impl CockroachJobDialog {
             return;
         }
         cx.notify();
+    }
+
+    /// Ask the destination which backups it holds (`SHOW BACKUPS IN`). A read: it is not written
+    /// to the history, and a failure is shown with the credentials scrubbed.
+    fn list_backups(&mut self, cx: &mut Context<Self>) {
+        let uri = self.text(&self.uri, cx);
+        let b = match show_backups(&uri) {
+            Ok(b) => b,
+            Err(e) => {
+                self.message = Some(e.0);
+                cx.notify();
+                return;
+            }
+        };
+        let weak = self.conns.downgrade();
+        let db = self.table.database.clone();
+        self.message = Some("Listing backups…".into());
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let res = async {
+                let s = ProfileConnections::session_for(&weak, cx, &db).await?;
+                s.query(&b.run, 500).await
+            }
+            .await;
+            this.update(cx, |t, cx| {
+                match res {
+                    Ok(rs) => {
+                        t.backups = rs
+                            .rows
+                            .iter()
+                            .filter_map(|r| r.first().and_then(|c| c.as_str()).map(str::to_owned))
+                            .collect();
+                        t.message = Some(if t.backups.is_empty() {
+                            "No backups there.".into()
+                        } else {
+                            format!("{} backup(s): pick one.", t.backups.len())
+                        });
+                    }
+                    Err(e) => {
+                        t.backups.clear();
+                        t.message = Some(scrub(&crate::grid::error_text(&e)));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    #[cfg(test)]
+    pub fn list_backups_for_test(&mut self, cx: &mut Context<Self>) {
+        self.list_backups(cx);
+    }
+
+    #[cfg(test)]
+    pub fn backups_for_test(&self) -> &[String] {
+        &self.backups
     }
 
     fn start(&mut self, b: Built, cx: &mut Context<Self>) {
@@ -328,6 +391,7 @@ impl Render for CockroachJobDialog {
                 col = col
                     .child(field(&self.as_of))
                     .child(field(&self.passphrase))
+                    .child(field(&self.kms))
                     .child(
                         h_flex()
                             .gap_3()
@@ -352,10 +416,32 @@ impl Render for CockroachJobDialog {
                     );
             }
             Kind::Restore => {
+                let mut picker = h_flex().gap_1().flex_wrap().child(
+                    Button::new("job-list-backups")
+                        .small()
+                        .label("List backups")
+                        .on_click(cx.listener(|t, _, _, cx| t.list_backups(cx))),
+                );
+                for (i, b) in self.backups.iter().enumerate() {
+                    let path = b.clone();
+                    picker = picker.child(
+                        Button::new(SharedString::from(format!("job-backup-{i}")))
+                            .small()
+                            .ghost()
+                            .label(path.clone())
+                            .on_click(cx.listener(move |t, _, window, cx| {
+                                let p = path.clone();
+                                t.backup_name.update(cx, |i, cx| i.set_value(p, window, cx));
+                                cx.notify();
+                            })),
+                    );
+                }
                 col = col
+                    .child(picker)
                     .child(field(&self.backup_name))
                     .child(field(&self.new_db))
                     .child(field(&self.passphrase))
+                    .child(field(&self.kms))
                     .child(
                         Checkbox::new("job-fk")
                             .label("Skip missing foreign keys")

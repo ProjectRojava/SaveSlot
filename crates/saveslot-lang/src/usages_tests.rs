@@ -192,3 +192,27 @@ fn the_code_action_menu_offers_find_usages_on_a_resolved_name_only() {
             .any(|t| t.starts_with("Find usages"))
     );
 }
+
+#[test]
+fn edits_apply_from_the_back_and_overlaps_or_bad_ranges_are_refused() {
+    use crate::{TextEdit, apply_edits, locate};
+    let e = |a: usize, b: usize, t: &str| TextEdit {
+        range: a..b,
+        text: t.into(),
+    };
+    assert_eq!(
+        apply_edits("a b c", &[e(0, 1, "xx"), e(4, 5, "z")]).unwrap(),
+        "xx b z"
+    );
+    assert!(apply_edits("abc", &[e(0, 2, "x"), e(1, 3, "y")]).is_err());
+    assert!(apply_edits("abc", &[e(2, 9, "x")]).is_err());
+    assert!(
+        apply_edits("é", &[e(1, 2, "x")]).is_err(),
+        "inside a character"
+    );
+    assert_eq!(
+        locate("one\ntwo users\r\nx", 8),
+        (2, 5, "two users".to_owned())
+    );
+    assert_eq!(locate("", 5), (1, 1, String::new()));
+}

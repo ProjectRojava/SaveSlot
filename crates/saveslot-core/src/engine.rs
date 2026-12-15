@@ -98,6 +98,7 @@ impl EngineKind {
                     | C::SNAPSHOT_READS
                     | C::JOBS
                     | C::CLUSTER_SETTINGS
+                    | C::DISTSQL_PLAN
                     | C::BACKUP_RESTORE
                     | C::DROP_CASCADE
                     | C::IDENTITY_COLUMNS
@@ -216,6 +217,8 @@ impl Capabilities {
     pub const VACUUM_OPTIONS: Self = Self(1 << 43);
     /// `GRANT SELECT (column) …` (PostgreSQL).
     pub const COLUMN_PRIVILEGES: Self = Self(1 << 44);
+    /// `EXPLAIN (DISTSQL)`: a link that draws how CockroachDB distributes a query.
+    pub const DISTSQL_PLAN: Self = Self(1 << 45);
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0

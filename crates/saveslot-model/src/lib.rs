@@ -19,8 +19,9 @@ mod types;
 
 pub use admin::{
     ActivityRow, ActivityView, AdminRead, AdminView, BlockPair, BlockRow, DefaultKind,
-    DefaultPrivilege, Needs, RoleInfo, RoleMembership, SettingRow, StatementStat, TopSort,
-    activity_view, blocking_tree, needs_message, settings_view, sort_statements,
+    DefaultPrivilege, MembershipRow, Needs, RoleInfo, RoleMembership, SettingRow, StatementStat,
+    TopSort, activity_view, blocking_tree, distinct_values, filter_statements, membership_tree,
+    needs_message, next_choice, settings_view, sort_statements,
 };
 pub use codec::{CodecError, decode_schema, decode_shared, encode_schema, encode_shared};
 pub use convert::{body_from_description, kind_of, relation_kind_of};

@@ -413,3 +413,40 @@ pub fn rename_plan(
     }
     Ok(out)
 }
+
+/// `text` with `edits` applied. Overlapping edits are refused (nothing is applied), so a
+/// confused plan never writes half a rename.
+pub fn apply_edits(text: &str, edits: &[crate::TextEdit]) -> Result<String, Refusal> {
+    let mut sorted: Vec<&crate::TextEdit> = edits.iter().collect();
+    sorted.sort_by_key(|e| std::cmp::Reverse(e.range.start));
+    for pair in sorted.windows(2) {
+        if pair[1].range.end > pair[0].range.start {
+            return Err(Refusal::new("Two edits overlap; nothing was changed."));
+        }
+    }
+    let mut out = text.to_owned();
+    for e in sorted {
+        if e.range.end > out.len()
+            || !out.is_char_boundary(e.range.start)
+            || !out.is_char_boundary(e.range.end)
+        {
+            return Err(Refusal::new("An edit lies outside the text; search again."));
+        }
+        out.replace_range(e.range.clone(), &e.text);
+    }
+    Ok(out)
+}
+
+/// Where a usage is, for a list: the 1-based line, the column, and the whole line's text.
+pub fn locate(text: &str, offset: usize) -> (usize, usize, String) {
+    let offset = offset.min(text.len());
+    let start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[offset..].find('\n').map_or(text.len(), |i| offset + i);
+    let line = text[..start].matches('\n').count() + 1;
+    let column = text[start..offset].chars().count() + 1;
+    (
+        line,
+        column,
+        text[start..end].trim_end_matches('\r').to_owned(),
+    )
+}

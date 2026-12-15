@@ -29,6 +29,18 @@ fn explain(cx: &mut TestAppContext, c: &Connected, q: &Entity<QueryTab>, sql: &s
     wait_for(cx, "explain finished", |cx| {
         q.read_with(cx, |q, _| !q.is_explaining_for_test())
     });
+    // The history holds the statement as explained.
+    let history = cx.read(|cx| {
+        cx.global::<crate::state::AppState>()
+            .history
+            .search("EXPLAIN", None, 20)
+    });
+    assert!(
+        history
+            .iter()
+            .any(|h| h.sql.contains("EXPLAIN") && h.sql.contains(sql) && h.outcome == "ok"),
+        "{history:?}"
+    );
 }
 
 #[gpui_kit::test]
@@ -150,4 +162,30 @@ fn a_read_only_profile_refuses_explain_analyze_of_a_write_before_anything_runs(
             .iter()
             .any(|m| m.contains("read-only"))
     }));
+}
+
+#[gpui_kit::test]
+fn the_distsql_link_is_copied_on_cockroach_and_not_offered_on_postgres(cx: &mut TestAppContext) {
+    if let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_CRDB_URL") {
+        let q = new_query(cx, c.window, &c.ws, None);
+        set_text(cx, c.window, &q, "SELECT 1", 0);
+        cx.update_window(c.window, |_, w, cx| {
+            q.update(cx, |q, cx| q.copy_distsql_link(w, cx))
+        })
+        .unwrap();
+        wait_for(cx, "the link was copied", |cx| {
+            cx.read_from_clipboard()
+                .and_then(|i| i.text())
+                .is_some_and(|t| t.starts_with("https://"))
+        });
+    }
+    if let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") {
+        let has = c.conns.read_with(cx, |p, _| {
+            p.session
+                .info()
+                .capabilities
+                .contains(saveslot_core::Capabilities::DISTSQL_PLAN)
+        });
+        assert!(!has);
+    }
 }

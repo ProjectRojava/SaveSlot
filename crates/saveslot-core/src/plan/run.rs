@@ -22,6 +22,35 @@ pub struct ExplainPlan {
 #[error("{0}")]
 pub struct ExplainRefusal(pub String);
 
+/// `EXPLAIN (DISTSQL)` for CockroachDB. It does not run the statement, so every class that has a
+/// plan is allowed; the result is a link to a page that draws the plan, which SaveSlot never opens.
+pub fn distsql_request(stmt: &str, class: GuardClass) -> Result<String, ExplainRefusal> {
+    let stmt = stmt.trim().trim_end_matches(';').trim_end();
+    if stmt.is_empty() {
+        return Err(ExplainRefusal("There is no statement to explain.".into()));
+    }
+    if matches!(class, GuardClass::Transaction | GuardClass::Session) {
+        return Err(ExplainRefusal(
+            "Transaction control and session settings have no plan.".into(),
+        ));
+    }
+    Ok(format!("EXPLAIN (DISTSQL) {stmt}"))
+}
+
+/// The link in the result of `EXPLAIN (DISTSQL)`: the first web address in any cell (newer
+/// servers put it in a `Diagram:` line of the plan text, older ones in a column of its own).
+pub fn distsql_url(rs: &crate::ResultSet) -> Option<String> {
+    rs.rows
+        .iter()
+        .flatten()
+        .filter_map(|c| c.as_str())
+        .find_map(|c| {
+            let at = c.find("https://").or_else(|| c.find("http://"))?;
+            let url = c[at..].split_whitespace().next()?;
+            Some(url.to_owned())
+        })
+}
+
 const SAVEPOINT: &str = "saveslot_explain";
 
 /// What to run to explain `stmt`. `analyze` really executes it, so writes are wrapped and what

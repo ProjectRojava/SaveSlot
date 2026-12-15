@@ -305,6 +305,44 @@ impl Workspace {
                         ));
                     }
                 }
+                SidebarEvent::FindUsages { database, schema, target, label } => {
+                    let consoles = this
+                        .tabs
+                        .iter()
+                        .filter_map(|t| match &t.view {
+                            TabView::Query(q) => Some(crate::usages_dialog::ConsoleSource {
+                                tab_id: t.id,
+                                title: t.title.clone(),
+                                text: q.read(cx).text(cx),
+                            }),
+                            _ => None,
+                        })
+                        .collect();
+                    let d = crate::usages_dialog::open_usages_dialog(
+                        this.conns.clone(),
+                        crate::usages_dialog::UsagesTarget {
+                            database: database.clone(),
+                            schema: schema.clone(),
+                            target: target.clone(),
+                            label: label.clone(),
+                        },
+                        consoles,
+                        window,
+                        cx,
+                    );
+                    this._subs.push(cx.subscribe_in(&d, window, |this, _, ev: &crate::usages_dialog::UsagesEvent, window, cx| match ev {
+                        crate::usages_dialog::UsagesEvent::OpenInConsole { database, sql } => {
+                            this.open_console(database.clone(), Some(sql.clone()), None, None, window, cx);
+                        }
+                        crate::usages_dialog::UsagesEvent::ApplyToConsoles(edits) => {
+                            for (id, text) in edits {
+                                if let Some(TabView::Query(q)) = this.tabs.iter().find(|t| t.id == *id).map(|t| &t.view) {
+                                    q.update(cx, |q, cx| q.replace_text(text.clone(), window, cx));
+                                }
+                            }
+                        }
+                    }));
+                }
                 SidebarEvent::EditGrants { database, schema, name } => {
                     let d = crate::grants_dialog::open_grants_dialog(
                         this.conns.clone(),
@@ -1362,12 +1400,37 @@ impl Workspace {
         }
         let conns = self.conns.clone();
         let db = database.clone();
-        let tab = cx.new(|cx| AdminTab::new(conns, db, view, cx));
+        let tab = cx.new(|cx| AdminTab::new(conns, db, view, window, cx));
         self._subs.push(
-            cx.subscribe_in(&tab, window, |this, _, ev: &AdminEvent, window, cx| {
-                let AdminEvent::OpenInConsole { database, sql } = ev;
-                this.open_console(database.clone(), Some(sql.clone()), None, None, window, cx);
-            }),
+            cx.subscribe_in(
+                &tab,
+                window,
+                |this, _, ev: &AdminEvent, window, cx| match ev {
+                    AdminEvent::OpenInConsole { database, sql } => {
+                        this.open_console(
+                            database.clone(),
+                            Some(sql.clone()),
+                            None,
+                            None,
+                            window,
+                            cx,
+                        );
+                    }
+                    AdminEvent::Explain { database, sql } => {
+                        this.open_console(
+                            database.clone(),
+                            Some(sql.clone()),
+                            None,
+                            None,
+                            window,
+                            cx,
+                        );
+                        if let Some(TabView::Query(q)) = this.tabs.last().map(|t| &t.view) {
+                            q.update(cx, |q, cx| q.explain(false, window, cx));
+                        }
+                    }
+                },
+            ),
         );
         self.push_tab(
             format!("{} ({database})", view.title()),
@@ -2361,6 +2424,16 @@ impl Render for Workspace {
                             })),
                     ),
             );
+        }
+        // An administration tab refreshes itself only while it is the one on screen.
+        let active_id = self.active.and_then(|a| self.tabs.get(a)).map(|t| t.id);
+        for t in &self.tabs {
+            if let TabView::Admin(v) = &t.view {
+                let shown = Some(t.id) == active_id;
+                if v.read(cx).visible() != shown {
+                    v.update(cx, |a, _| a.set_visible(shown));
+                }
+            }
         }
         let content: gpui_kit::AnyElement = match self.active.and_then(|a| self.tabs.get(a)) {
             Some(t) => match &t.view {

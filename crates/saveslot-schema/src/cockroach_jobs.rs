@@ -208,6 +208,8 @@ pub struct BackupOptions {
     /// Add to the latest backup of an existing collection.
     pub incremental: bool,
     pub passphrase: Option<String>,
+    /// A KMS key URI (`aws-kms://…`, `gs:///…`) to encrypt with instead of a passphrase.
+    pub kms: Option<String>,
 }
 
 /// `BACKUP … INTO …`, always `DETACHED`: the statement returns the job id at once and the jobs
@@ -235,12 +237,28 @@ pub fn backup(scope: &Scope, o: &BackupOptions) -> Result<Built, Refusal> {
         if let Some(p) = o.passphrase.as_deref().filter(|p| !p.is_empty()) {
             with.push(format!("encryption_passphrase = {}", pass_lit(p, m)));
         }
+        if let Some(k) = o.kms.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+            if o.passphrase.as_deref().is_some_and(|p| !p.is_empty()) {
+                return refuse("Use a passphrase or a KMS key, not both.");
+            }
+            with.push(format!("kms = {}", uri_lit(k, m)));
+        }
         s.push_str(&format!(" WITH {}", with.join(", ")));
         Ok(s)
     };
     Ok(Built {
         run: build(Mode::Run)?,
         shown: build(Mode::Shown)?,
+    })
+}
+
+/// `SHOW BACKUPS IN <collection>`: the backups a restore can pick from. A read, so the dialog
+/// runs `run` and never writes it anywhere; `shown` is for messages.
+pub fn show_backups(uri: &str) -> Result<Built, Refusal> {
+    check_uri(uri)?;
+    Ok(Built {
+        run: format!("SHOW BACKUPS IN {}", uri_lit(uri, Mode::Run)),
+        shown: format!("SHOW BACKUPS IN {}", uri_lit(uri, Mode::Shown)),
     })
 }
 
@@ -252,6 +270,7 @@ pub struct RestoreOptions {
     pub new_db_name: Option<String>,
     pub skip_missing_foreign_keys: bool,
     pub passphrase: Option<String>,
+    pub kms: Option<String>,
 }
 
 pub fn restore(scope: &Scope, o: &RestoreOptions) -> Result<Built, Refusal> {
@@ -278,6 +297,12 @@ pub fn restore(scope: &Scope, o: &RestoreOptions) -> Result<Built, Refusal> {
         }
         if let Some(p) = o.passphrase.as_deref().filter(|p| !p.is_empty()) {
             with.push(format!("encryption_passphrase = {}", pass_lit(p, m)));
+        }
+        if let Some(k) = o.kms.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+            if o.passphrase.as_deref().is_some_and(|p| !p.is_empty()) {
+                return refuse("Use a passphrase or a KMS key, not both.");
+            }
+            with.push(format!("kms = {}", uri_lit(k, m)));
         }
         s.push_str(&format!(" WITH {}", with.join(", ")));
         Ok(s)
@@ -383,6 +408,52 @@ mod tests {
     use super::*;
 
     const SECRET: &str = "sUp3r/s3cret+key";
+
+    #[test]
+    fn a_kms_key_is_masked_in_backup_and_restore_and_excludes_a_passphrase() {
+        let kms = format!("aws-kms:///arn:key?AWS_SECRET_ACCESS_KEY={SECRET}&REGION=us");
+        let b = backup(
+            &Scope::Cluster,
+            &BackupOptions {
+                uri: "nodelocal://1/b".into(),
+                kms: Some(kms.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            b.run.contains(SECRET) && !b.shown.contains(SECRET),
+            "{}",
+            b.shown
+        );
+        assert!(b.shown.contains("kms = "));
+        let r = restore(
+            &Scope::Cluster,
+            &RestoreOptions {
+                uri: "nodelocal://1/b".into(),
+                kms: Some(kms.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!r.shown.contains(SECRET));
+        let both = BackupOptions {
+            uri: "nodelocal://1/b".into(),
+            kms: Some(kms),
+            passphrase: Some("p".into()),
+            ..Default::default()
+        };
+        assert!(backup(&Scope::Cluster, &both).is_err());
+    }
+
+    #[test]
+    fn show_backups_masks_the_destination_for_display_only() {
+        let uri = format!("s3://b/p?AWS_SECRET_ACCESS_KEY={SECRET}");
+        let b = show_backups(&uri).unwrap();
+        assert!(b.run.starts_with("SHOW BACKUPS IN '") && b.run.contains(SECRET));
+        assert!(!b.shown.contains(SECRET));
+        assert!(show_backups("").is_err());
+    }
 
     #[test]
     fn credentials_in_every_form_are_masked() {

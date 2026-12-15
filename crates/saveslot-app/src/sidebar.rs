@@ -115,7 +115,13 @@ pub enum SidebarEvent {
     },
     /// Fill a table with generated test rows.
     GenerateTestData(RelationRef),
-    Maintenance(RelationRef),
+    Maintenance(crate::maintenance_dialog::Origin),
+    FindUsages {
+        database: String,
+        schema: String,
+        target: saveslot_lang::UsageTarget,
+        label: String,
+    },
     EditGrants {
         database: String,
         schema: String,
@@ -1205,6 +1211,9 @@ fn can_modify(kind: ObjectKind, caps: Capabilities) -> bool {
 }
 
 fn database_menu(mut menu: PopupMenu, caps: Capabilities) -> PopupMenu {
+    if caps.contains(Capabilities::MAINTENANCE) {
+        menu = menu.menu("Maintenance…", Box::new(MaintenanceDialog));
+    }
     if caps.contains(Capabilities::USER_TYPES) {
         menu = menu.menu("New schema…", Box::new(NewSchema));
     }
@@ -1500,6 +1509,7 @@ fn render_row(
                 )
                 .menu("Export tables…", Box::new(ExportSchemaTables))
                 .menu("Grants…", Box::new(EditGrants))
+                .menu("Maintenance…", Box::new(MaintenanceDialog))
                 .menu("New table…", Box::new(NewTable))
                 .menu("Import into new table…", Box::new(ImportIntoNewTable))
                 .menu("Copy tables to…", Box::new(CopySchemaTablesTo));
@@ -1538,7 +1548,8 @@ fn render_row(
         MenuKind::Relation => {
             let m = menu
                 .menu("Open data", Box::new(OpenData))
-                .menu("Open structure", Box::new(OpenStructure));
+                .menu("Open structure", Box::new(OpenStructure))
+                .menu("Find usages / rename…", Box::new(FindUsages));
             let m = if is_table {
                 let m = m
                     .menu("Modify table…", Box::new(ModifyTable))
@@ -1593,6 +1604,7 @@ fn render_row(
         }
         MenuKind::Index => menu
             .menu("Modify index…", Box::new(ModifyObject))
+            .menu("Maintenance…", Box::new(MaintenanceDialog))
             .menu("Copy name", Box::new(CopyName))
             .menu("Refresh", Box::new(Refresh)),
         MenuKind::Object => if modifiable {
@@ -1622,7 +1634,9 @@ fn render_row(
             .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
             .menu("Drop…", Box::new(DropObject))
             .menu("Refresh", Box::new(Refresh)),
-        MenuKind::Column => menu.menu("Edit comment…", Box::new(EditComment)),
+        MenuKind::Column => menu
+            .menu("Edit comment…", Box::new(EditComment))
+            .menu("Find usages / rename…", Box::new(FindUsages)),
         MenuKind::Other => menu.menu("Refresh", Box::new(Refresh)),
     })
     .into_any_element()
@@ -1720,6 +1734,29 @@ impl Render for SchemaSidebar {
                     cx.emit(SidebarEvent::ClusterJob(t));
                 }
             }))
+            .on_action(cx.listener(|this, _: &FindUsages, _, cx| {
+                let Some(row) = this.selected_row() else { return };
+                let (target, schema, database, label) = if row.kind == NodeKind::Column {
+                    let Some(t) = this.column_parent(&row, cx) else { return };
+                    let label = format!("{}.{}.{}", t.schema, t.name, row.label);
+                    (
+                        saveslot_lang::UsageTarget::Column { owner: t.id, name: row.label.clone() },
+                        t.schema,
+                        t.database,
+                        label,
+                    )
+                } else if let Some(o) = this.selected_object() {
+                    (
+                        saveslot_lang::UsageTarget::Object { id: o.id, name: o.name.clone() },
+                        o.schema.clone(),
+                        o.database,
+                        format!("{}.{}", o.schema, o.name),
+                    )
+                } else {
+                    return;
+                };
+                cx.emit(SidebarEvent::FindUsages { database, schema, target, label });
+            }))
             .on_action(cx.listener(|this, _: &EditGrants, _, cx| {
                 if let Some(t) = this.selected_target() {
                     cx.emit(SidebarEvent::EditGrants { database: t.database, schema: t.schema, name: Some(t.name) });
@@ -1728,8 +1765,27 @@ impl Render for SchemaSidebar {
                 }
             }))
             .on_action(cx.listener(|this, _: &MaintenanceDialog, _, cx| {
-                if let Some(t) = this.selected_target() {
-                    cx.emit(SidebarEvent::Maintenance(t));
+                use crate::maintenance_dialog::Origin;
+                let origin = if let Some(row) = this.selected_row().filter(|r| r.kind == NodeKind::Index)
+                {
+                    this.column_parent(&row, cx).map(|t| Origin::Index {
+                        database: t.database,
+                        schema: t.schema,
+                        table: t.name,
+                        name: row.label.clone(),
+                    })
+                } else if let Some(t) = this.selected_target() {
+                    Some(Origin::Relation(t))
+                } else if let Some((database, schema)) = this.selected_schema() {
+                    Some(Origin::Schema { database, schema })
+                } else {
+                    this.selected_row()
+                        .filter(|r| r.kind == NodeKind::Database)
+                        .and_then(|r| r.database.or(Some(r.label)))
+                        .map(Origin::Database)
+                };
+                if let Some(o) = origin {
+                    cx.emit(SidebarEvent::Maintenance(o));
                 }
             }))
             .on_action(cx.listener(|this, _: &GenerateTestData, window, cx| {

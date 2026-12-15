@@ -76,3 +76,50 @@ fn a_backup_starts_a_job_and_no_credential_reaches_the_preview_or_the_history(
         );
     }
 }
+
+#[gpui_kit::test]
+fn listing_backups_reads_the_destination_and_leaks_no_credential(cx: &mut TestAppContext) {
+    let Some((profile, pw)) = profile_from("SAVESLOT_TEST_CRDB_URL") else {
+        return;
+    };
+    let c = connect_profile(cx, profile, pw, |_| {});
+    let db = c.conns.read_with(cx, |c, _| c.profile.database.clone());
+    let table = RelationRef {
+        database: db,
+        schema: "public".into(),
+        name: "phase15_job_ui".into(),
+        kind: RelationKind::Table,
+    };
+    let conns = c.conns.clone();
+    let d = cx
+        .update_window(c.window, |_, w, cx| open_job_dialog(conns, table, w, cx))
+        .unwrap();
+    let uri = format!(
+        "nodelocal://1/phase15_nothing_{}?AWS_SECRET_ACCESS_KEY={SECRET}",
+        std::process::id()
+    );
+    cx.update_window(c.window, |_, w, cx| {
+        d.update(cx, |d, cx| d.set_for_test("uri", &uri, w, cx))
+    })
+    .unwrap();
+    d.update(cx, |d, cx| d.list_backups_for_test(cx));
+    wait_for(cx, "the listing finished", |cx| {
+        d.read_with(cx, |d, _| {
+            d.message_for_test()
+                .is_some_and(|m| !m.starts_with("Listing"))
+        })
+    });
+    let msg = d.read_with(cx, |d, _| d.message_for_test().unwrap().to_owned());
+    assert!(!msg.contains(SECRET), "{msg}");
+    // Nothing was backed up there, so nothing is offered.
+    assert!(d.read_with(cx, |d, _| d.backups_for_test().is_empty()));
+    let history = cx.read(|cx| {
+        cx.global::<AppState>()
+            .history
+            .search("SHOW BACKUPS", None, 10)
+    });
+    assert!(
+        history.is_empty(),
+        "a listing is a read and stays out of the history"
+    );
+}

@@ -1015,6 +1015,8 @@ pub enum ToolRunEvent {
 #[derive(Default)]
 pub struct ToolRuns {
     tasks: HashMap<u64, Task<()>>,
+    /// Runs whose history entry is updated when they end, with when they began.
+    history: HashMap<u64, (saveslot_store::HistoryEntry, std::time::Instant)>,
 }
 
 impl EventEmitter<ToolRunEvent> for ToolRuns {}
@@ -1056,6 +1058,19 @@ impl Stop {
 }
 
 impl ToolRuns {
+    /// [`start`](Self::start), and when the run ends set the outcome and duration of `entry`
+    /// (written earlier as `unknown`) in the history.
+    pub fn start_recorded(
+        &mut self,
+        job: ToolJob,
+        entry: saveslot_store::HistoryEntry,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let id = self.start(job, cx);
+        self.history.insert(id, (entry, std::time::Instant::now()));
+        id
+    }
+
     pub fn global(cx: &mut App) -> Entity<Self> {
         if let Some(g) = cx.try_global::<GlobalRuns>() {
             return g.0.clone();
@@ -1201,6 +1216,13 @@ impl ToolRuns {
             cx.update(|cx| manager.update(cx, |m, cx| m.finish(id, state, cx)));
             this.update(cx, |r, cx| {
                 r.tasks.remove(&id);
+                if let Some((entry, began)) = r.history.remove(&id) {
+                    let word = if outcome.is_ok() { "ok" } else { "error" };
+                    let ms = began.elapsed().as_millis() as u64;
+                    if let Err(e) = cx.global::<AppState>().history.finish(&entry, word, ms) {
+                        tracing::warn!(error = %e, "could not update query history");
+                    }
+                }
                 cx.emit(ToolRunEvent::Finished {
                     kind,
                     database,
@@ -1320,6 +1342,10 @@ async fn run_statements_job(
     let total = statements.len() as u64;
     let mut outcome = Ok(());
     for (i, sql) in statements.iter().enumerate() {
+        // A cancel that came while connecting found no session to interrupt.
+        if stop.cancelled.load(Ordering::Relaxed) {
+            break;
+        }
         cx.update(|cx| {
             manager.update(cx, |m, cx| {
                 m.log(id, sql.clone(), cx);

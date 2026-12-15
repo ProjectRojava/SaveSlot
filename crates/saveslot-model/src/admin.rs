@@ -81,6 +81,8 @@ pub struct ActivityView {
     pub hide_own: bool,
     pub user: Option<String>,
     pub database: Option<String>,
+    /// Rows whose query, user, application or database contain this (any case).
+    pub text: String,
 }
 
 /// The rows to show, longest running first.
@@ -99,6 +101,13 @@ pub fn activity_view<'a>(rows: &'a [ActivityRow], view: &ActivityView) -> Vec<&'
                 .as_ref()
                 .is_none_or(|d| r.database.eq_ignore_ascii_case(d))
         })
+        .filter(|r| {
+            let t = view.text.to_lowercase();
+            t.is_empty()
+                || [&r.query, &r.user, &r.application, &r.database]
+                    .iter()
+                    .any(|f| f.to_lowercase().contains(&t))
+        })
         .collect();
     out.sort_by(|a, b| {
         b.duration_secs
@@ -106,6 +115,29 @@ pub fn activity_view<'a>(rows: &'a [ActivityRow], view: &ActivityView) -> Vec<&'
             .total_cmp(&a.duration_secs.unwrap_or(-1.0))
     });
     out
+}
+
+/// The distinct values of a column of the activity list, sorted (any case counts once).
+pub fn distinct_values<'a>(values: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut out: Vec<String> = Vec::new();
+    for v in values.filter(|v| !v.is_empty()) {
+        if seen.insert(v.to_lowercase()) {
+            out.push(v.to_owned());
+        }
+    }
+    out.sort_by_key(|v| v.to_lowercase());
+    out
+}
+
+/// What a click on a filter button picks next: all → the first value → … → the last → all. A
+/// current value that has left the list starts over at all.
+pub fn next_choice(current: Option<&str>, options: &[String]) -> Option<String> {
+    match current.and_then(|c| options.iter().position(|o| o.eq_ignore_ascii_case(c))) {
+        None if current.is_some() => None,
+        None => options.first().cloned(),
+        Some(i) => options.get(i + 1).cloned(),
+    }
 }
 
 /// `waiter` waits for a lock `holder` has.
@@ -207,6 +239,19 @@ pub fn settings_view<'a>(
                 || r.name.to_ascii_lowercase().contains(&name)
                 || r.description.to_ascii_lowercase().contains(&name)
         })
+        .collect()
+}
+
+/// The statements whose text or user contains `text` (any case); all of them when it is empty.
+pub fn filter_statements(rows: &[StatementStat], text: &str) -> Vec<StatementStat> {
+    let t = text.to_lowercase();
+    rows.iter()
+        .filter(|r| {
+            t.is_empty()
+                || r.query.to_lowercase().contains(&t)
+                || r.user.to_lowercase().contains(&t)
+        })
+        .cloned()
         .collect()
 }
 
@@ -344,6 +389,83 @@ pub fn needs_message(n: Needs) -> &'static str {
     }
 }
 
+/// One line of the membership graph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MembershipRow {
+    pub role: String,
+    pub depth: usize,
+    pub admin_option: bool,
+    /// The role is already shown above it on this path (a membership cycle); not expanded again.
+    pub cycle: bool,
+}
+
+/// Who belongs to whom, as a forest with group roles first. A root is a role that has members
+/// and belongs to no other role; a cycle has no root, so the first role by name stands for it.
+/// Roles with no membership edge are left out.
+pub fn membership_tree(roles: &[RoleInfo]) -> Vec<MembershipRow> {
+    let mut members: BTreeMap<&str, Vec<(&str, bool)>> = BTreeMap::new();
+    let mut belongs: BTreeSet<&str> = BTreeSet::new();
+    for r in roles {
+        for m in &r.member_of {
+            members
+                .entry(m.role.as_str())
+                .or_default()
+                .push((r.name.as_str(), m.admin_option));
+            belongs.insert(r.name.as_str());
+        }
+    }
+    for v in members.values_mut() {
+        v.sort();
+    }
+    fn walk<'a>(
+        name: &'a str,
+        depth: usize,
+        admin_option: bool,
+        members: &BTreeMap<&'a str, Vec<(&'a str, bool)>>,
+        path: &mut Vec<&'a str>,
+        out: &mut Vec<MembershipRow>,
+    ) {
+        let cycle = path.contains(&name);
+        out.push(MembershipRow {
+            role: name.to_owned(),
+            depth,
+            admin_option,
+            cycle,
+        });
+        if cycle {
+            return;
+        }
+        path.push(name);
+        for (child, admin) in members.get(name).into_iter().flatten() {
+            walk(child, depth + 1, *admin, members, path, out);
+        }
+        path.pop();
+    }
+    let mut out = Vec::new();
+    let mut shown: BTreeSet<&str> = BTreeSet::new();
+    let roots: Vec<&str> = members
+        .keys()
+        .copied()
+        .filter(|g| !belongs.contains(g))
+        .collect();
+    for root in roots {
+        walk(root, 0, false, &members, &mut Vec::new(), &mut out);
+    }
+    shown.extend(out.iter().map(|r| r.role.as_str()));
+    // Whatever no root reaches is on a cycle.
+    let rest: Vec<&str> = members
+        .keys()
+        .copied()
+        .filter(|g| !shown.contains(g))
+        .collect();
+    for g in rest {
+        if !out.iter().any(|r| r.role == g) {
+            walk(g, 0, false, &members, &mut Vec::new(), &mut out);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -424,6 +546,7 @@ mod tests {
             hide_own: true,
             user: Some("B".into()),
             database: None,
+            text: String::new(),
         };
         assert_eq!(
             activity_view(&rows, &v)
@@ -486,5 +609,102 @@ mod tests {
         ] {
             assert!(!needs_message(n).is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod membership_tests {
+    use super::*;
+
+    fn role(name: &str, of: &[(&str, bool)]) -> RoleInfo {
+        RoleInfo {
+            name: name.into(),
+            member_of: of
+                .iter()
+                .map(|(r, a)| RoleMembership {
+                    role: (*r).into(),
+                    admin_option: *a,
+                })
+                .collect(),
+            ..RoleInfo::default()
+        }
+    }
+
+    fn lines(rows: &[MembershipRow]) -> Vec<String> {
+        rows.iter()
+            .map(|r| {
+                format!(
+                    "{}{}{}{}",
+                    "  ".repeat(r.depth),
+                    r.role,
+                    if r.admin_option { " (admin)" } else { "" },
+                    if r.cycle { " (cycle)" } else { "" }
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_text_filters_match_any_case_and_an_empty_one_keeps_everything() {
+        let row = |q: &str, u: &str| ActivityRow {
+            query: q.into(),
+            user: u.into(),
+            ..ActivityRow::default()
+        };
+        let rows = [row("SELECT 1", "alice"), row("update t", "bob")];
+        let mut v = ActivityView {
+            text: "UPDATE".into(),
+            ..ActivityView::default()
+        };
+        assert_eq!(activity_view(&rows, &v).len(), 1);
+        v.text = "ALI".into();
+        assert_eq!(activity_view(&rows, &v)[0].user, "alice");
+        v.text.clear();
+        assert_eq!(activity_view(&rows, &v).len(), 2);
+        let stats = [StatementStat {
+            query: "SELECT x".into(),
+            user: "u".into(),
+            ..Default::default()
+        }];
+        assert_eq!(filter_statements(&stats, "select").len(), 1);
+        assert!(filter_statements(&stats, "zzz").is_empty());
+    }
+
+    #[test]
+    fn a_filter_button_cycles_through_the_values_and_back_to_all() {
+        let opts = distinct_values(["bob", "Alice", "alice", "", "carol"].into_iter());
+        assert_eq!(opts, ["Alice", "bob", "carol"]);
+        let a = next_choice(None, &opts);
+        assert_eq!(a.as_deref(), Some("Alice"));
+        let b = next_choice(a.as_deref(), &opts);
+        assert_eq!(b.as_deref(), Some("bob"));
+        assert_eq!(next_choice(Some("carol"), &opts), None);
+        assert_eq!(next_choice(Some("gone"), &opts), None);
+        assert_eq!(next_choice(None, &[]), None);
+    }
+
+    #[test]
+    fn groups_come_first_with_their_members_below_and_loners_are_left_out() {
+        let roles = [
+            role("alice", &[("staff", true)]),
+            role("staff", &[("readers", false)]),
+            role("readers", &[]),
+            role("bob", &[("readers", false)]),
+            role("loner", &[]),
+        ];
+        assert_eq!(
+            lines(&membership_tree(&roles)),
+            ["readers", "  bob", "  staff", "    alice (admin)"]
+        );
+    }
+
+    #[test]
+    fn a_cycle_is_shown_once_and_marked() {
+        let roles = [role("a", &[("b", false)]), role("b", &[("a", false)])];
+        assert_eq!(
+            lines(&membership_tree(&roles)),
+            ["a", "  b", "    a (cycle)"]
+        );
+        assert!(membership_tree(&[]).is_empty());
     }
 }

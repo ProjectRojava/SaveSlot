@@ -74,3 +74,7 @@ The completion list shows the kind of each entry in its detail text rather than 
 Type an abbreviation and accept the completion: `sel` (SELECT … FROM), `selw`, `ins`, `upd`, `del`, `cte`, `tx` at the start of a statement; `exists` and `case` inside one. The first placeholder is selected only where the editor supports it; otherwise the caret is placed on it. After a table name, type `.sel` or `.count` to turn `users` into `SELECT * FROM users`; after a column, `.isnull` or `.cast`; after a parenthesised query, `.exists`. Postfix items appear only where the name resolves.
 
 Your own templates go in `templates/*.toml` in the config folder; one with the same abbreviation as a shipped one replaces it. Problems in a file are reported and the other templates still load. See `docs/user/settings.md`.
+
+## Templates with Tab
+
+Type a template's abbreviation (`sel`, `selw`, `ins`…) and press **Tab**: it expands and its first placeholder is selected; Tab moves to the next one. Where no template is spelled, Tab indents as before.

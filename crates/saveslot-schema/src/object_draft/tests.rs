@@ -321,3 +321,41 @@ fn an_existing_role_changes_memberships_and_limits_only_where_they_differ() {
     let bad = RoleDraft::new(EngineKind::Postgres, Vec::new());
     let _ = bad;
 }
+
+/// The role DDL as each dialect writes it, side by side, so a change to either shows up here.
+#[test]
+fn role_ddl_per_dialect_snapshots() {
+    let role = Role {
+        name: "app".into(),
+        login: true,
+        create_database: true,
+        valid_until: Some("2030-01-01".into()),
+        member_of: vec!["readers".into()],
+        ..Role::default()
+    };
+    let sql = |e| -> Vec<String> {
+        role_statements(e, None, &role)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.sql)
+            .collect()
+    };
+    assert_eq!(
+        sql(EngineKind::Postgres),
+        [
+            "CREATE ROLE \"app\" WITH LOGIN CREATEDB VALID UNTIL '2030-01-01'",
+            "GRANT \"readers\" TO \"app\"",
+        ]
+    );
+    assert_eq!(sql(EngineKind::Cockroach), sql(EngineKind::Postgres));
+    let limited = Role {
+        connection_limit: Some(2),
+        ..role
+    };
+    assert!(
+        role_statements(EngineKind::Postgres, None, &limited).unwrap()[0]
+            .sql
+            .contains("CONNECTION LIMIT 2")
+    );
+    assert!(role_statements(EngineKind::Cockroach, None, &limited).is_err());
+}

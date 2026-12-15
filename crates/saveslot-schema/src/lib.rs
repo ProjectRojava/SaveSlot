@@ -24,7 +24,7 @@ pub mod generate;
 
 pub use cockroach_jobs::{
     BackupOptions, Built, ExportFormat, ImportFormat, Refusal as JobRefusal, RestoreOptions,
-    Scope as JobScope, backup, export, import_into, mask_uri, restore, scrub,
+    Scope as JobScope, backup, export, import_into, mask_uri, restore, scrub, show_backups,
 };
 pub use ddl::{DdlError, DdlOptions, ddl_text, migration, object_statements, script};
 pub use default_privileges::{

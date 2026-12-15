@@ -6,12 +6,14 @@
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
+    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, Window, div, px,
 };
 use saveslot_core::{Capabilities, EnvTag};
 use saveslot_model::{
@@ -26,6 +28,8 @@ use crate::ui;
 pub enum AdminEvent {
     /// Put this text in a new console without running it.
     OpenInConsole { database: String, sql: String },
+    /// Open a console on the query and run Explain on it (the plan tab shows the result).
+    Explain { database: String, sql: String },
 }
 
 enum Data {
@@ -57,11 +61,28 @@ pub struct AdminTab {
     pending: Option<Pending>,
     message: Option<String>,
     auto_refresh: bool,
+    /// Whether the tab is the one on screen; a hidden tab skips its timed refresh.
+    visible: bool,
+    /// The view's own connection: a slow statistics query never holds up the explorer, and a
+    /// refresh never queues behind a table's data. Closed with the tab.
+    session: Option<saveslot_pg::SessionHandle>,
+    /// One text filter for every view: Activity queries, settings, statements, role names.
+    filter: Entity<InputState>,
+    filter_text: String,
+    _filter_sub: Subscription,
     _task: Option<Task<()>>,
     _timer: Option<Task<()>>,
 }
 
 impl EventEmitter<AdminEvent> for AdminTab {}
+
+impl Drop for AdminTab {
+    fn drop(&mut self) {
+        if let Some(s) = self.session.take() {
+            s.close();
+        }
+    }
+}
 
 /// The refresh period of Activity and Locks while auto-refresh is on.
 const REFRESH: Duration = Duration::from_secs(5);
@@ -71,9 +92,21 @@ impl AdminTab {
         conns: Entity<ProfileConnections>,
         database: String,
         view: AdminView,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter…"));
+        let sub = cx.subscribe(&filter, |t, input, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                t.filter_text = input.read(cx).value().to_string();
+                t.activity.text = t.filter_text.clone();
+                cx.notify();
+            }
+        });
         let mut this = Self {
+            filter,
+            filter_text: String::new(),
+            _filter_sub: sub,
             conns,
             database,
             view,
@@ -88,11 +121,21 @@ impl AdminTab {
             pending: None,
             message: None,
             auto_refresh: false,
+            visible: true,
+            session: None,
             _task: None,
             _timer: None,
         };
         this.refresh(cx);
         this
+    }
+
+    pub fn visible(&self) -> bool {
+        self.visible
+    }
+
+    pub fn set_visible(&mut self, visible: bool) {
+        self.visible = visible;
     }
 
     pub fn database(&self) -> &str {
@@ -104,12 +147,19 @@ impl AdminTab {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        let weak = self.conns.downgrade();
         let (db, view) = (self.database.clone(), self.view);
+        let (profile, password) = self.conns.read(cx).connection_params(&db);
+        let runtime = cx.global::<crate::state::AppState>().runtime.clone();
+        let existing = self.session.clone();
         self._task = Some(cx.spawn(async move |this, cx| {
-            let res: Result<Data, saveslot_core::CoreError> = async {
-                let s = ProfileConnections::session_for(&weak, cx, &db).await?;
-                Ok(match view {
+            let res: Result<(Data, saveslot_pg::SessionHandle), saveslot_core::CoreError> = async {
+                let s = match existing {
+                    Some(s) => s,
+                    None => {
+                        saveslot_pg::SessionHandle::connect(&runtime, &profile, password).await?
+                    }
+                };
+                let data = match view {
                     AdminView::Activity => Data::Activity(s.list_activity().await?),
                     AdminView::Locks => {
                         let pairs = s.list_blocking().await?;
@@ -121,11 +171,24 @@ impl AdminTab {
                     AdminView::Settings => Data::Settings(s.list_settings().await?),
                     AdminView::Statements => Data::Statements(s.top_statements().await?),
                     AdminView::Roles => Data::Roles(s.list_roles().await?),
-                })
+                };
+                Ok((data, s))
             }
             .await;
             this.update(cx, |t, cx| {
-                t.data = res.unwrap_or_else(|e| Data::Failed(crate::grid::error_text(&e)));
+                t.data = match res {
+                    Ok((data, s)) => {
+                        t.session = Some(s);
+                        data
+                    }
+                    Err(e) => {
+                        // A broken connection is replaced by the next refresh.
+                        if let Some(s) = t.session.take() {
+                            s.close();
+                        }
+                        Data::Failed(crate::grid::error_text(&e))
+                    }
+                };
                 cx.notify();
             })
             .ok();
@@ -142,7 +205,7 @@ impl AdminTab {
                     // The loop ends with the tab (closing it drops the entity) or when switched off.
                     if !this
                         .update(cx, |t, cx| {
-                            if t.auto_refresh {
+                            if t.auto_refresh && t.visible {
                                 t.refresh(cx);
                             }
                             t.auto_refresh
@@ -238,6 +301,20 @@ impl AdminTab {
             database: self.database.clone(),
             sql,
         });
+    }
+
+    /// Explain a statistics query. One with `$n` parameters has to be a generic plan, which the
+    /// server returns as text, so that one opens in the console unrun; any other goes to the plan
+    /// tab. Nothing here ever runs the statement itself (no ANALYZE).
+    fn explain(&mut self, text: String, cx: &mut Context<Self>) {
+        if text.starts_with("EXPLAIN") || text.contains('$') {
+            self.open_in_console(text, cx);
+        } else {
+            cx.emit(AdminEvent::Explain {
+                database: self.database.clone(),
+                sql: text,
+            });
+        }
     }
 
     /// The statement an Explain click opens: a generic plan for a parameterised PostgreSQL
@@ -339,7 +416,8 @@ impl Render for AdminTab {
                 self.view.title(),
                 self.database
             )))
-            .child(div().flex_1());
+            .child(div().flex_1())
+            .child(div().w(px(220.)).child(Input::new(&self.filter)));
         match self.view {
             AdminView::Activity => {
                 bar = bar
@@ -354,6 +432,48 @@ impl Render for AdminTab {
                             })
                             .on_click(cx.listener(|t, _, _, cx| {
                                 t.activity.hide_idle = !t.activity.hide_idle;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("filter-user")
+                            .small()
+                            .ghost()
+                            .label(format!(
+                                "User: {}",
+                                self.activity.user.as_deref().unwrap_or("all")
+                            ))
+                            .on_click(cx.listener(|t, _, _, cx| {
+                                if let Data::Activity(a) = &t.data {
+                                    let opts = saveslot_model::distinct_values(
+                                        a.rows.iter().map(|r| r.user.as_str()),
+                                    );
+                                    t.activity.user = saveslot_model::next_choice(
+                                        t.activity.user.as_deref(),
+                                        &opts,
+                                    );
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("filter-db")
+                            .small()
+                            .ghost()
+                            .label(format!(
+                                "Database: {}",
+                                self.activity.database.as_deref().unwrap_or("all")
+                            ))
+                            .on_click(cx.listener(|t, _, _, cx| {
+                                if let Data::Activity(a) = &t.data {
+                                    let opts = saveslot_model::distinct_values(
+                                        a.rows.iter().map(|r| r.database.as_str()),
+                                    );
+                                    t.activity.database = saveslot_model::next_choice(
+                                        t.activity.database.as_deref(),
+                                        &opts,
+                                    );
+                                }
                                 cx.notify();
                             })),
                     )
@@ -597,7 +717,7 @@ impl Render for AdminTab {
                 }
             }
             Data::Settings(a) => {
-                for r in settings_view(&a.rows, self.changed_only, None, "") {
+                for r in settings_view(&a.rows, self.changed_only, None, &self.filter_text) {
                     let stmt = if self
                         .conns
                         .read(cx)
@@ -653,7 +773,7 @@ impl Render for AdminTab {
                 }
             }
             Data::Statements(a) => {
-                let mut rows = a.rows.clone();
+                let mut rows = saveslot_model::filter_statements(&a.rows, &self.filter_text);
                 sort_statements(&mut rows, self.sort);
                 for (i, r) in rows.iter().enumerate() {
                     let (q1, q2) = (r.query.clone(), self.explain_text(&r.query, cx));
@@ -690,15 +810,19 @@ impl Render for AdminTab {
                                     .small()
                                     .ghost()
                                     .label("Explain")
-                                    .on_click(cx.listener(move |t, _, _, cx| {
-                                        t.open_in_console(q2.clone(), cx)
-                                    })),
+                                    .on_click(
+                                        cx.listener(move |t, _, _, cx| t.explain(q2.clone(), cx)),
+                                    ),
                             ),
                     );
                 }
             }
             Data::Roles(roles) => {
-                for r in roles {
+                let needle = self.filter_text.to_lowercase();
+                for r in roles
+                    .iter()
+                    .filter(|r| needle.is_empty() || r.name.to_lowercase().contains(&needle))
+                {
                     let attrs = [
                         (r.login, "login"),
                         (r.superuser, "superuser"),
@@ -741,6 +865,28 @@ impl Render for AdminTab {
                                     .child(Label::new(member).text_color(muted)),
                             ),
                     );
+                }
+                let tree = saveslot_model::membership_tree(roles);
+                if !tree.is_empty() {
+                    list = list.child(Label::new("Membership").text_color(muted));
+                    for r in tree {
+                        let text = format!(
+                            "{}{}{}{}",
+                            "    ".repeat(r.depth),
+                            r.role,
+                            if r.admin_option {
+                                " (admin option)"
+                            } else {
+                                ""
+                            },
+                            if r.cycle {
+                                " (already shown above)"
+                            } else {
+                                ""
+                            }
+                        );
+                        list = list.child(Label::new(text));
+                    }
                 }
             }
         }

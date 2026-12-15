@@ -223,6 +223,12 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
         Some(CTX_SIDEBAR),
         "Quick documentation",
     ),
+    b(
+        "alt-f7",
+        "FindUsages",
+        Some(CTX_SIDEBAR),
+        "Find usages and rename",
+    ),
     // Data grid
     b(
         m!("b"),
@@ -505,6 +511,14 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
         "GoToDeclaration",
         Some(CTX_SQL_EDITOR),
         "Go to the declaration of the name",
+    ),
+    b(
+        "tab",
+        "ExpandTemplate",
+        // As specific as the editor's own `tab` binding, and registered after it, so this one
+        // answers; it hands the key back as an indent when no template is spelled.
+        Some("SqlEditor > Input"),
+        "Expand the template before the caret",
     ),
     b(
         "ctrl-q",

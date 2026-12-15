@@ -138,6 +138,7 @@ impl QueryTab {
             .clone()
             .unwrap_or_else(|| self.conns.read(cx).session.clone());
         let engine = self.conns.read(cx).session.info().engine;
+        let began = std::time::Instant::now();
         self.explain_task = Some(cx.spawn_in(window, async move |this, cx| {
             let mut failure: Option<String> = None;
             for sql in &request.before {
@@ -164,6 +165,16 @@ impl QueryTab {
             }
             this.update_in(cx, |t, w, cx| {
                 t.explaining = false;
+                // The statement as explained: parameters stay as the placeholders they were.
+                let ok = failure.is_none() && result.is_some();
+                t.record_history(
+                    &request.explain,
+                    began.elapsed().as_millis() as u64,
+                    if ok { "ok" } else { "error" },
+                    None,
+                    false,
+                    cx,
+                );
                 if let Some(e) = undo_failed {
                     t.log(true, format!("Explain: could not undo the wrapping ({e}). Nothing was committed by SaveSlot; check the transaction state."));
                 }
@@ -423,6 +434,30 @@ impl QueryTab {
                     .small()
                     .label("Copy plan text")
                     .on_click(cx.listener(|this, _, _, cx| this.copy_plan_text(cx))),
+            )
+            .children(
+                self.conns
+                    .read(cx)
+                    .session
+                    .info()
+                    .capabilities
+                    .contains(saveslot_core::Capabilities::DISTSQL_PLAN)
+                    .then(|| {
+                        Button::new("plan-distsql")
+                            .small()
+                            .label("Copy DistSQL link")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.copy_distsql_link(window, cx)
+                                }),
+                            )
+                    }),
+            )
+            .child(
+                Button::new("plan-save")
+                    .small()
+                    .label("Save plan…")
+                    .on_click(cx.listener(|this, _, _, cx| this.save_plan(cx))),
             )
     }
 
@@ -706,6 +741,76 @@ impl QueryTab {
             );
         }
         column.into_any_element()
+    }
+
+    /// Asks CockroachDB for `EXPLAIN (DISTSQL)` of the statement at the caret and copies the link
+    /// it returns. The link opens a page on an external site that draws the plan, so it is only
+    /// copied: SaveSlot never fetches or opens it, and the statement itself is not run.
+    pub fn copy_distsql_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((sql, _)) = self
+            .statements_for(RunScope::Statement, cx)
+            .into_iter()
+            .next()
+        else {
+            return;
+        };
+        let dialect = saveslot_lang::sql_dialect(self.conns.read(cx).session.info().engine);
+        let class = saveslot_lang::guard_statement(&sql, dialect).guard;
+        let request = match saveslot_core::plan::distsql_request(&sql, class) {
+            Ok(r) => r,
+            Err(why) => {
+                self.log(true, format!("DistSQL: {why}"));
+                self.show_panel(editing::Panel::Output, cx);
+                return;
+            }
+        };
+        let session = self
+            .session
+            .clone()
+            .unwrap_or_else(|| self.conns.read(cx).session.clone());
+        let _ = window;
+        cx.spawn(async move |this, cx| {
+            let found = session.query(&request, 100).await;
+            this.update(cx, |t, cx| {
+                match found.map(|rs| saveslot_core::plan::distsql_url(&rs)) {
+                    Ok(Some(url)) => {
+                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(url));
+                        t.log(false, "DistSQL link copied. It opens a page on an external site that draws the plan; paste it into a browser only if you want that.".to_owned());
+                    }
+                    Ok(None) => t.log(true, "DistSQL: the server returned no link.".to_owned()),
+                    Err(e) => t.log(true, format!("DistSQL failed: {e}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Writes the server's own text of the plan where the user chooses: an explicit save, since a
+    /// plan can hold bound values.
+    pub fn save_plan(&mut self, cx: &mut Context<Self>) {
+        let Some(raw) = self.plan.as_ref().map(|p| p.plan.raw.clone()) else {
+            return;
+        };
+        let asked = cx.prompt_for_new_path(&saveslot_store::default_export_dir(), Some("plan.txt"));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = asked.await else {
+                return;
+            };
+            let written = cx
+                .background_spawn(async move { std::fs::write(&path, raw).map(|()| path) })
+                .await;
+            this.update(cx, |t, cx| {
+                match written {
+                    Ok(path) => t.log(false, format!("Saved the plan to {}", path.display())),
+                    Err(e) => t.log(true, format!("Could not save the plan: {e}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Copies the server's own text of the last plan (an explicit act: it can hold bound values).

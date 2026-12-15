@@ -31,6 +31,95 @@ pub enum MaintenanceEvent {
     OpenInConsole { database: String, sql: String },
 }
 
+/// What the dialog was opened on: a table or view, an index, a schema or the database.
+#[derive(Clone)]
+pub enum Origin {
+    Relation(RelationRef),
+    Index {
+        database: String,
+        schema: String,
+        table: String,
+        name: String,
+    },
+    Schema {
+        database: String,
+        schema: String,
+    },
+    Database(String),
+}
+
+type Scopes = Vec<(&'static str, Target)>;
+
+impl Origin {
+    /// The relation the dialog keeps for its title and checks, and the scopes it can act on,
+    /// narrowest first. Only a table or view has a name of its own.
+    fn into_parts(self) -> (RelationRef, Scopes) {
+        let bare = |database: &str, schema: &str, name: &str| RelationRef {
+            database: database.to_owned(),
+            schema: schema.to_owned(),
+            name: name.to_owned(),
+            kind: RelationKind::Table,
+        };
+        match self {
+            Origin::Relation(table) => {
+                let mv = table.kind == RelationKind::MaterializedView;
+                let (schema, name) = (table.schema.clone(), table.name.clone());
+                let own = if mv {
+                    Target::MaterializedView { schema, name }
+                } else {
+                    Target::Table { schema, name }
+                };
+                let scopes = vec![
+                    (if mv { "This view" } else { "This table" }, own),
+                    ("Its schema", Target::Schema(table.schema.clone())),
+                    ("The database", Target::Database(table.database.clone())),
+                ];
+                (table, scopes)
+            }
+            Origin::Index {
+                database,
+                schema,
+                table,
+                name,
+            } => (
+                bare(&database, &schema, &name),
+                vec![
+                    (
+                        "This index",
+                        Target::Index {
+                            schema: schema.clone(),
+                            table,
+                            name,
+                        },
+                    ),
+                    ("Its schema", Target::Schema(schema)),
+                    ("The database", Target::Database(database)),
+                ],
+            ),
+            Origin::Schema { database, schema } => (
+                bare(&database, &schema, ""),
+                vec![
+                    ("This schema", Target::Schema(schema)),
+                    ("The database", Target::Database(database)),
+                ],
+            ),
+            Origin::Database(database) => (
+                bare(&database, "", ""),
+                vec![("The database", Target::Database(database))],
+            ),
+        }
+    }
+
+    fn title(&self) -> String {
+        match self {
+            Origin::Relation(t) => format!("{}.{}", t.schema, t.name),
+            Origin::Index { schema, name, .. } => format!("{schema}.{name}"),
+            Origin::Schema { schema, .. } => format!("schema {schema}"),
+            Origin::Database(d) => format!("database {d}"),
+        }
+    }
+}
+
 pub struct MaintenanceDialog {
     conns: Entity<ProfileConnections>,
     table: RelationRef,
@@ -58,38 +147,16 @@ fn major(version: &str) -> Option<u32> {
 impl MaintenanceDialog {
     pub fn new(
         conns: Entity<ProfileConnections>,
-        table: RelationRef,
+        origin: Origin,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let (table, scopes) = origin.into_parts();
         let (engine, version, caps) = {
             let c = conns.read(cx);
             let info = c.session.info();
             (info.engine, info.server_version.clone(), info.capabilities)
         };
-        let own = if table.kind == RelationKind::MaterializedView {
-            Target::MaterializedView {
-                schema: table.schema.clone(),
-                name: table.name.clone(),
-            }
-        } else {
-            Target::Table {
-                schema: table.schema.clone(),
-                name: table.name.clone(),
-            }
-        };
-        let scopes = vec![
-            (
-                if table.kind == RelationKind::MaterializedView {
-                    "This view"
-                } else {
-                    "This table"
-                },
-                own,
-            ),
-            ("Its schema", Target::Schema(table.schema.clone())),
-            ("The database", Target::Database(table.database.clone())),
-        ];
         let split =
             cx.new(|cx| InputState::new(window, cx).placeholder("Key values, comma-separated"));
         let mut this = Self {
@@ -205,7 +272,7 @@ impl MaintenanceDialog {
             return;
         }
         // The history keeps the statement; it holds no values or secrets.
-        if let Err(e) = cx.global::<AppState>().history.append(HistoryEntry {
+        let entry = HistoryEntry {
             ts: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
@@ -216,7 +283,8 @@ impl MaintenanceDialog {
             outcome: "unknown".into(),
             rows: None,
             truncated: false,
-        }) {
+        };
+        if let Err(e) = cx.global::<AppState>().history.append(entry.clone()) {
             tracing::warn!(error = %e, "could not write query history");
         }
         let job = ToolJob {
@@ -230,7 +298,7 @@ impl MaintenanceDialog {
                 statements: vec![st.sql],
             },
         };
-        ToolRuns::global(cx).update(cx, |r, cx| r.start(job, cx));
+        ToolRuns::global(cx).update(cx, |r, cx| r.start_recorded(job, entry, cx));
         window.close_dialog(cx);
         notify(
             window,
@@ -489,12 +557,12 @@ impl Render for MaintenanceDialog {
 
 pub fn open_maintenance_dialog(
     conns: Entity<ProfileConnections>,
-    table: RelationRef,
+    origin: Origin,
     window: &mut Window,
     cx: &mut gpui_kit::App,
 ) -> Entity<MaintenanceDialog> {
-    let title = format!("Maintenance: {}.{}", table.schema, table.name);
-    let dialog = cx.new(|cx| MaintenanceDialog::new(conns, table, window, cx));
+    let title = format!("Maintenance: {}", origin.title());
+    let dialog = cx.new(|cx| MaintenanceDialog::new(conns, origin, window, cx));
     let d2 = dialog.clone();
     window.open_dialog(cx, move |d, _, _| {
         d.title(title.clone()).width(px(720.)).child(d2.clone())

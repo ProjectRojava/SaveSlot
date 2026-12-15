@@ -6,6 +6,10 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Added
 
+- **Find usages / rename…** on tables, views, sequences and columns (Alt+F7 in the explorer): lists usages in open consoles and a folder of scripts, previews the rename with a checkbox per occurrence, rewrites scripts all-or-none, and runs the database rename through the guarded runner.
+- **Tab** expands a live template (`sel`, `selw`, …) and walks its placeholders; where no template is spelled it still indents.
+- **Maintenance…** is also offered on schemas, indexes and the database. CockroachDB restore can list the backups at a destination, and backup and restore accept a KMS key. Administration tabs get user and database filters, and **Explain** on a top statement opens the plan. Plans can be saved to a file, CockroachDB can copy the DistSQL link, and an Explain is recorded in the history.
+- Administration tabs have a filter box (Activity queries and users, setting names, statement text, role names), and the Roles view shows a membership tree (who belongs to whom, with admin option and cycles marked).
 - **Grants…** on tables, views and schemas: a roles × privileges matrix (click a cell: granted, with grant option, none), column privileges on PostgreSQL, and the default privileges of a schema, with the exact `GRANT`/`REVOKE`/`ALTER DEFAULT PRIVILEGES` shown before **Execute**, **Copy SQL** or **Open in console**.
 - **Role form** now covers replication, bypass row security, connection limit, valid until, memberships and a password. The password is hashed (SCRAM-SHA-256) on your machine; the preview, history and errors show `PASSWORD '***'`, never the password or hash.
 
@@ -24,7 +28,15 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - **Explain and Explain Analyze (Ctrl+Alt+E, Ctrl+Alt+Shift+E):** show the plan of the statement at the caret in a new **Plan** panel: a tree with estimated and actual rows, how far off the estimate was, loops, self and total time, buffers and the node's details, plus advice (large sequential scans under a selective filter, estimates more than 10x off, sorts and hashes that spill to disk, nested loops over a large outer input, filters that throw most rows away). Explain Analyze of an `INSERT`, `UPDATE` or `DELETE` runs it and rolls it back, also inside your open transaction (the plan says "Executed and rolled back"); read-only profiles refuse it and production profiles ask first. Diagram, flame graph and *Compare with previous run* views are in the panel. SQLite shows its query plan.
 - **Live templates and postfix completion:** type `sel`, `selw`, `ins`, `upd`, `del`, `cte`, `exists`, `case` or `tx` and accept the completion to insert a statement with a selected placeholder; add your own in `templates/*.toml` in the config folder. After a table name, `.sel` and `.count` write a query on it; after a column, `.isnull` and `.cast`; after a parenthesised query, `.exists`.
 
+### Fixed
+
+- Cancelling a maintenance task while it was still connecting did not stop it; it now stops before the first statement. A maintenance task's history line now ends as `ok` or `error` instead of staying `unknown`.
+- Administration tabs stop auto-refreshing while another tab is in front.
+
 ### Internal
+
+- `apply_edits` and `locate` in `saveslot-lang`, `distsql_request`/`distsql_url` and the `DISTSQL_PLAN` capability, `show_backups` and KMS options in the job builders, per-view administration sessions, a delimited-import conformance test, and an unprivileged-role test on both servers.
+- `membership_tree`, `filter_statements`, `HistoryStore::finish`, per-dialect role DDL snapshot test, and a cancel test on both servers.
 
 - Grants model (`GrantsEditor`, default-privilege text parser) in `saveslot-schema`, `SessionHandle::object_grants`, `SchemaError::scrubbed`, `COLUMN_PRIVILEGES` capability, and tests on PostgreSQL and CockroachDB.
 - ADR-077; `saveslot_core::maintenance`, `saveslot_schema::cockroach_jobs` (statement builders, `mask_uri`, `scrub`), `TaskKind::Maintenance`, `RunJob::Statements`, `Capabilities::{MAINTENANCE, BACKUP_RESTORE, GENERIC_PLAN, CLUSTER_SETTINGS}`; tests: maintenance statements per engine and version, every offered action on SQLite, PostgreSQL and CockroachDB, a CockroachDB backup/restore and export/import round trip on `nodelocal`, credential masking in every URI form, UI tests for the task, read-only and production guards, and that no credential reaches the preview, a message or the history.
