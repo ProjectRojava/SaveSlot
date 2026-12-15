@@ -13,6 +13,9 @@ pub const CTX_SQL_EDITOR: &str = "SqlEditor";
 pub const CTX_DATA_GRID: &str = "DataGrid";
 pub const CTX_CELL_EDIT: &str = "CellEdit";
 pub const CTX_DATA_FILTER: &str = "DataFilter";
+/// The grid but not a text field inside it (the filter and order bars sit in the same tab): a
+/// bare `space` bound on the whole tab would be taken before the field could type it.
+pub const CTX_DATA_GRID_CELLS: &str = "DataGrid && !Input";
 pub const CTX_SIDEBAR: &str = "Sidebar";
 pub const CTX_CONNECTION_MANAGER: &str = "ConnectionManager";
 pub const CTX_PALETTE: &str = "SearchPalette";
@@ -362,7 +365,7 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
     b(
         "space",
         "ToggleBool",
-        Some(CTX_DATA_GRID),
+        Some(CTX_DATA_GRID_CELLS),
         "Cycle a boolean: true, false, NULL",
     ),
     b(
@@ -767,7 +770,7 @@ pub fn context_title(ctx: Option<&str>) -> &'static str {
         Some(CTX_WORKSPACE) => "Workspace",
         Some(CTX_SIDEBAR) => "Schema tree",
         Some(CTX_PALETTE) => "Search",
-        Some(CTX_DATA_GRID) => "Data grid",
+        Some(CTX_DATA_GRID | CTX_DATA_GRID_CELLS) => "Data grid",
         Some(CTX_CELL_EDIT) => "While editing a cell",
         Some(CTX_DATA_FILTER) => "Filter bar",
         Some(CTX_SQL_EDITOR) => "SQL editor",

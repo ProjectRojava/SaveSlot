@@ -36,6 +36,8 @@ pub enum CompletionKind {
     Alias,
     /// A larger piece of text: a join clause, a column list, an expanded `*`.
     Snippet,
+    /// A value the column can hold (an enum label).
+    Value,
 }
 
 impl CompletionKind {
@@ -50,6 +52,7 @@ impl CompletionKind {
             CompletionKind::Cte => "with query",
             CompletionKind::Alias => "alias",
             CompletionKind::Snippet => "snippet",
+            CompletionKind::Value => "value",
         }
     }
 }

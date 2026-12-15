@@ -134,20 +134,24 @@ impl DataTab {
         let filter = cx.new(|cx| {
             InputState::new(window, cx).placeholder("WHERE …  (Enter to apply, Esc to revert)")
         });
-        let sub = cx.subscribe_in(&filter, window, |this, _, ev: &InputEvent, window, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. }) {
-                this.apply_filter(window, cx);
-            }
-        });
+        let sub = cx.subscribe_in(
+            &filter,
+            window,
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::PressEnter { .. } => this.apply_filter(window, cx),
+                InputEvent::Change => this.refresh_suggestions_after_space(true, cx),
+                _ => {}
+            },
+        );
         let order_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("ORDER BY …  (Enter to apply)"));
         let order_sub = cx.subscribe_in(
             &order_input,
             window,
-            |this, _, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    this.apply_order(window, cx);
-                }
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::PressEnter { .. } => this.apply_order(window, cx),
+                InputEvent::Change => this.refresh_suggestions_after_space(false, cx),
+                _ => {}
             },
         );
         let profile_id = conns.read(cx).profile.id;
@@ -560,6 +564,25 @@ impl DataTab {
     }
 
     // ---- filter ------------------------------------------------------------------------------
+
+    /// After a word and a space the popup does not search again (it ignores trailing whitespace),
+    /// so its rows would still be the word just finished: analyse the text as it is.
+    fn refresh_suggestions_after_space(&mut self, filter: bool, cx: &mut Context<Self>) {
+        let (input, list) = if filter {
+            (&self.filter, &self.suggest)
+        } else {
+            (&self.order_input, &self.order_suggest)
+        };
+        if !input.read(cx).value().ends_with(char::is_whitespace) {
+            return;
+        }
+        if let Some(list) = list {
+            list.update(cx, |l, cx| {
+                l.delegate_mut().refresh(cx);
+                cx.notify();
+            });
+        }
+    }
 
     pub fn apply_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.filter.read(cx).value().to_string();

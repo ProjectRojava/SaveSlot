@@ -10,13 +10,16 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
 use gpui_kit::{App, Context, Entity, ParentElement as _, Task, Window, div};
 use lsp_types as lsp;
-use saveslot_lang::{Clause, CompletionItem, Diagnostic, FilterContext, ModelSnapshot};
+use saveslot_lang::{
+    Clause, CompletionItem, CompletionKind, Diagnostic, FilterContext, ModelSnapshot,
+};
 use saveslot_model::DatabaseModel;
 
 use crate::profile_connections::ProfileConnections;
 
 /// Completions shown at most.
-const MAX_ITEMS: usize = 12;
+/// (An enum's values are listed whole up to this; the popup scrolls.)
+const MAX_ITEMS: usize = 50;
 
 /// The table the filter applies to, and where its database's model is kept.
 pub(super) struct Target {
@@ -60,6 +63,18 @@ impl FilterSuggest {
         (self.analysed == text)
             .then(|| self.problems.first())
             .flatten()
+    }
+
+    /// Analyses the field's text as it is now. The popup searches on the trimmed text and skips a
+    /// search whose trimmed text did not change, so after `and ` (a word, then a space) it would
+    /// keep offering `and`, and after `= ` it would never get to offer the column's values.
+    pub fn refresh(&mut self, cx: &App) {
+        let (text, caret) = {
+            let input = self.input.read(cx);
+            (input.value().to_string(), input.cursor())
+        };
+        let model = self.model(cx);
+        self.analyse(&text, caret.min(text.len()), model);
     }
 
     #[cfg(test)]
@@ -110,7 +125,8 @@ impl FilterSuggest {
         let items: Vec<CompletionItem> = ctx
             .completions(text, caret)
             .into_iter()
-            .filter(|c| !c.replace.is_empty())
+            // Between words there is nothing to complete, except a value after `=`.
+            .filter(|c| !c.replace.is_empty() || c.kind == CompletionKind::Value)
             .take(MAX_ITEMS)
             .collect();
         let problems = ctx
@@ -203,9 +219,22 @@ struct Spliced {
 fn splice(text: &str, item: &CompletionItem) -> Option<Spliced> {
     let (start, end) = (item.replace.start, item.replace.end);
     let (before, after) = (text.get(..start)?, text.get(end..)?);
-    let caret = start + item.caret.unwrap_or(item.insert_text.len());
+    // A keyword at the end of the text is followed by whatever comes next (`AND`, `OR`, `NOT`): the
+    // space lets the next word complete without the user typing it first.
+    let space = item.kind == CompletionKind::Keyword
+        && after.is_empty()
+        && item.caret.is_none()
+        && !item.insert_text.ends_with(' ');
+    let caret = start
+        + item
+            .caret
+            .unwrap_or(item.insert_text.len() + usize::from(space));
     Some(Spliced {
-        text: format!("{before}{}{after}", item.insert_text),
+        text: format!(
+            "{before}{}{}{after}",
+            item.insert_text,
+            if space { " " } else { "" }
+        ),
         caret,
     })
 }
@@ -213,7 +242,6 @@ fn splice(text: &str, item: &CompletionItem) -> Option<Spliced> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use saveslot_lang::CompletionKind;
 
     fn item(insert: &str, replace: std::ops::Range<usize>, caret: Option<usize>) -> CompletionItem {
         CompletionItem {
@@ -239,6 +267,20 @@ mod tests {
         assert_eq!(
             splice("lo(x)", &item("lower()", 0..2, Some(6))).map(|s| s.caret),
             Some(6)
+        );
+        // A keyword at the end gets a space so the next word completes; a function keeps its caret.
+        let mut and = item("and", 7..9, None);
+        and.kind = CompletionKind::Keyword;
+        assert_eq!(
+            splice("id = 1 an", &and),
+            Some(Spliced {
+                text: "id = 1 and ".into(),
+                caret: 11
+            })
+        );
+        assert_eq!(
+            splice("id = 1 an x", &and).map(|s| s.text),
+            Some("id = 1 and x".into())
         );
         // A range that is not on a character boundary is refused, never split.
         assert_eq!(splice("é", &item("x", 1..2, None)), None);

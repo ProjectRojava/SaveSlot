@@ -36,10 +36,20 @@ pub(crate) fn open_table_no_wait(
     c: &Connected,
     name: &str,
 ) -> (Entity<DataTab>, Table) {
+    open_relation_no_wait(cx, c, "public", name)
+}
+
+/// As `open_table_no_wait`, in any schema (SQLite's is `main`).
+pub(crate) fn open_relation_no_wait(
+    cx: &mut TestAppContext,
+    c: &Connected,
+    schema: &str,
+    name: &str,
+) -> (Entity<DataTab>, Table) {
     let db = c.conns.read_with(cx, |p, _| p.primary_database());
     let target = RelationRef {
         database: db,
-        schema: "public".into(),
+        schema: schema.into(),
         name: name.into(),
         kind: RelationKind::Table,
     };
@@ -1048,4 +1058,258 @@ fn the_record_view_shows_the_focused_row_with_column_comments(cx: &mut TestAppCo
     let (_, fields) = alt.read_with(cx, |a, _| a.record_for_test());
     assert_eq!(fields[1], ("name".into(), None), "NULL stays NULL");
     run_sql(cx, var, "DROP TABLE phase12_views");
+}
+
+#[gpui_kit::test]
+fn the_filter_bar_chains_conditions_with_and_and_or(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let db = c.conns.read_with(cx, |p, _| p.primary_database());
+    c.conns.update(cx, |p, cx| p.load_model(&db, false, cx));
+    wait_for(cx, "model loaded", |cx| {
+        c.conns.read_with(cx, |p, _| {
+            p.models.get(&db).is_some_and(|m| m.model.is_some())
+        })
+    });
+    let (data, _table) = open_table(cx, &c, "big");
+    cx.update_window(c.window, |_, w, cx| {
+        data.update(cx, |d, cx| d.focus_filter_for_test(w, cx))
+    })
+    .unwrap();
+    frame(cx, &c);
+    let type_text = |cx: &mut TestAppContext, text: &str| {
+        for ch in text.chars() {
+            cx.simulate_input(c.window, &ch.to_string());
+        }
+        cx.run_until_parked();
+    };
+    let state = |cx: &mut TestAppContext| {
+        data.read_with(cx, |d, cx| {
+            (
+                d.filter_text_for_test(cx),
+                d.filter_suggestions_for_test(cx),
+            )
+        })
+    };
+    // Accepting the keyword leaves the caret after a space, ready for the next condition.
+    type_text(cx, "id = 1 an");
+    cx.simulate_keystrokes(c.window, "down enter");
+    cx.run_until_parked();
+    assert_eq!(state(cx).0, "id = 1 and ");
+    type_text(cx, "em");
+    let (text, (labels, problem)) = state(cx);
+    assert_eq!(text, "id = 1 and em");
+    assert!(labels.contains(&"email".to_owned()), "{labels:?}");
+    assert_eq!(problem, None);
+    // A finished word and a space leave no stale suggestion of that word behind.
+    cx.simulate_keystrokes(c.window, "secondary-a backspace");
+    type_text(cx, "id = 1 and");
+    assert_eq!(state(cx).1.0, vec!["and".to_owned()]);
+    type_text(cx, " ");
+    assert!(state(cx).1.0.is_empty(), "{:?}", state(cx).1.0);
+    // The whole chain applies.
+    type_text(cx, "id = 2 or id = 3");
+    cx.simulate_keystrokes(c.window, "enter");
+    cx.run_until_parked();
+    let recent = data.read_with(cx, |d, _| d.recent_filters_for_test().to_vec());
+    assert_eq!(
+        recent.first().map(String::as_str),
+        Some("id = 1 and id = 2 or id = 3")
+    );
+}
+
+#[gpui_kit::test]
+fn a_space_typed_in_the_filter_bar_is_text_not_a_grid_shortcut(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let (data, _table) = open_table(cx, &c, "big");
+    cx.update_window(c.window, |_, w, cx| {
+        data.update(cx, |d, cx| d.focus_filter_for_test(w, cx))
+    })
+    .unwrap();
+    frame(cx, &c);
+    // The app's own bindings are what swallowed it.
+    cx.update(crate::keymap::bind_keys);
+    cx.simulate_keystrokes(c.window, "a n d space i d");
+    cx.run_until_parked();
+    assert_eq!(
+        data.read_with(cx, |d, cx| d.filter_text_for_test(cx)),
+        "and id"
+    );
+}
+
+#[gpui_kit::test]
+fn the_filter_bar_offers_an_enum_columns_values_after_the_operator(cx: &mut TestAppContext) {
+    for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
+        let Some(c) = connect_workspace(cx, var) else {
+            eprintln!("SKIP: {var} not set");
+            continue;
+        };
+        let session = c.conns.read_with(cx, |p, _| p.session.clone());
+        let (ty, table) = ("phase16_status", "phase16_enum_t");
+        for sql in [
+            format!("DROP TABLE IF EXISTS {table}"),
+            format!("DROP TYPE IF EXISTS {ty}"),
+            format!("CREATE TYPE {ty} AS ENUM ('pending', 'approved', 'rejected')"),
+            format!(
+                "CREATE TABLE {table} (id INT PRIMARY KEY, s {ty} NOT NULL, c TEXT CHECK (c IN ('x', 'y')))"
+            ),
+            format!("INSERT INTO {table} VALUES (1, 'pending')"),
+        ] {
+            assert!(
+                crate::table_dialog_ui_tests::run_sql(cx, &session, &sql),
+                "{sql}"
+            );
+        }
+        let db = c.conns.read_with(cx, |p, _| p.primary_database());
+        c.conns.update(cx, |p, cx| p.load_model(&db, true, cx));
+        wait_for(cx, "the table is in the model", |cx| {
+            c.conns.read_with(cx, |p, _| {
+                p.models
+                    .get(&db)
+                    .and_then(|m| m.model.as_ref())
+                    .is_some_and(|m| {
+                        m.schemas
+                            .iter()
+                            .flat_map(|s| &s.objects)
+                            .any(|o| o.meta.name == table)
+                    })
+            })
+        });
+        let (data, _t) = open_table(cx, &c, table);
+        cx.update_window(c.window, |_, w, cx| {
+            data.update(cx, |d, cx| d.focus_filter_for_test(w, cx))
+        })
+        .unwrap();
+        frame(cx, &c);
+        let state = |cx: &mut TestAppContext| {
+            data.read_with(cx, |d, cx| {
+                (
+                    d.filter_text_for_test(cx),
+                    d.filter_suggestions_for_test(cx).0,
+                )
+            })
+        };
+        let all = vec!["pending".to_owned(), "approved".into(), "rejected".into()];
+        for ch in "s =".chars() {
+            cx.simulate_input(c.window, &ch.to_string());
+        }
+        cx.run_until_parked();
+        assert_eq!(state(cx).1, all, "{var}: right after the operator");
+        // The space after it keeps the list, and the first letters narrow it.
+        cx.simulate_input(c.window, " ");
+        cx.run_until_parked();
+        assert_eq!(state(cx).1, all, "{var}: after a space");
+        cx.simulate_input(c.window, "'");
+        cx.simulate_input(c.window, "a");
+        cx.run_until_parked();
+        assert_eq!(state(cx).1, vec!["approved".to_owned()], "{var}");
+        cx.simulate_keystrokes(c.window, "down enter");
+        cx.run_until_parked();
+        assert_eq!(state(cx).0, "s = 'approved'", "{var}");
+        // A list after IN, and a column that is not an enum, are handled apart.
+        cx.simulate_input(c.window, " ");
+        for ch in "or s in (".chars() {
+            cx.simulate_input(c.window, &ch.to_string());
+        }
+        cx.run_until_parked();
+        assert_eq!(state(cx).1, all, "{var}: inside IN (");
+        cx.simulate_keystrokes(c.window, "secondary-a backspace");
+        for ch in "id = ".chars() {
+            cx.simulate_input(c.window, &ch.to_string());
+        }
+        cx.run_until_parked();
+        assert!(!state(cx).1.contains(&"approved".to_owned()), "{var}");
+        // A column limited by a check lists its values the same way, as each engine stores it.
+        cx.simulate_keystrokes(c.window, "secondary-a backspace");
+        for ch in "c = ".chars() {
+            cx.simulate_input(c.window, &ch.to_string());
+        }
+        cx.run_until_parked();
+        assert_eq!(
+            state(cx).1,
+            vec!["x".to_owned(), "y".into()],
+            "{var}: check"
+        );
+        for sql in [format!("DROP TABLE {table}"), format!("DROP TYPE {ty}")] {
+            assert!(
+                crate::table_dialog_ui_tests::run_sql(cx, &session, &sql),
+                "{sql}"
+            );
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn the_filter_bar_offers_a_check_lists_values_on_sqlite(cx: &mut TestAppContext) {
+    use saveslot_core::{ConnectionProfile, SqliteOpenMode, SqliteSettings};
+    let dir = tempfile::tempdir().unwrap();
+    let profile = ConnectionProfile::sqlite(
+        "filter-values",
+        SqliteSettings {
+            path: dir.path().join("values.sqlite"),
+            open_mode: SqliteOpenMode::Create,
+            journal_mode: Default::default(),
+            foreign_keys: true,
+        },
+    );
+    let c = crate::ui_tests::connect_profile(cx, profile, None, |_| {});
+    let session = c.conns.read_with(cx, |p, _| p.session.clone());
+    for sql in [
+        "CREATE TABLE phase16_t (id INTEGER PRIMARY KEY, state TEXT CHECK (state IN ('open', 'it''s closed')), n INTEGER CHECK (n > 0))",
+        "INSERT INTO phase16_t VALUES (1, 'open', 1)",
+    ] {
+        assert!(
+            crate::table_dialog_ui_tests::run_sql(cx, &session, sql),
+            "{sql}"
+        );
+    }
+    let db = c.conns.read_with(cx, |p, _| p.primary_database());
+    c.conns.update(cx, |p, cx| p.load_model(&db, true, cx));
+    wait_for(cx, "the table is in the model", |cx| {
+        c.conns.read_with(cx, |p, _| {
+            p.models
+                .get(&db)
+                .and_then(|m| m.model.as_ref())
+                .is_some_and(|m| {
+                    m.schemas
+                        .iter()
+                        .flat_map(|s| &s.objects)
+                        .any(|o| o.meta.name == "phase16_t")
+                })
+        })
+    });
+    let (data, _t) = open_relation_no_wait(cx, &c, "main", "phase16_t");
+    wait_for(cx, "the grid", |cx| {
+        data.read_with(cx, |d, _| d.table_for_test().is_some())
+    });
+    cx.update_window(c.window, |_, w, cx| {
+        data.update(cx, |d, cx| d.focus_filter_for_test(w, cx))
+    })
+    .unwrap();
+    frame(cx, &c);
+    for ch in "state = ".chars() {
+        cx.simulate_input(c.window, &ch.to_string());
+    }
+    cx.run_until_parked();
+    let labels = data.read_with(cx, |d, cx| d.filter_suggestions_for_test(cx).0);
+    assert_eq!(labels, vec!["open".to_owned(), "it's closed".into()]);
+    cx.simulate_keystrokes(c.window, "down down enter");
+    cx.run_until_parked();
+    assert_eq!(
+        data.read_with(cx, |d, cx| d.filter_text_for_test(cx)),
+        "state = 'it''s closed'"
+    );
+    // A check that is only a comparison gives no list.
+    cx.simulate_keystrokes(c.window, "secondary-a backspace");
+    for ch in "n = ".chars() {
+        cx.simulate_input(c.window, &ch.to_string());
+    }
+    cx.run_until_parked();
+    assert!(
+        data.read_with(cx, |d, cx| d.filter_suggestions_for_test(cx).0)
+            .is_empty()
+    );
 }

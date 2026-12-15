@@ -6,9 +6,12 @@
 
 use std::sync::Arc;
 
+use saveslot_model::Body;
+
 use crate::SqlDialect;
+use crate::allowed::{AllowedValues, allowed_values};
 use crate::analysis::{Analysis, FileContext};
-use crate::completion::{CompletionItem, completions};
+use crate::completion::{CompletionItem, CompletionKind, completions};
 use crate::insight::{Diagnostic, diagnostics};
 use crate::snapshot::ModelSnapshot;
 
@@ -20,6 +23,9 @@ pub enum Clause {
 }
 
 pub struct FilterContext {
+    clause: Clause,
+    schema: String,
+    table: String,
     prefix: String,
     dialect: SqlDialect,
     snapshot: Arc<ModelSnapshot>,
@@ -39,6 +45,9 @@ impl FilterContext {
             Clause::OrderBy => "ORDER BY",
         };
         Self {
+            clause,
+            schema: schema.to_owned(),
+            table: table.to_owned(),
             prefix: format!(
                 "SELECT * FROM {}.{} {keyword} ",
                 quote(schema),
@@ -60,6 +69,11 @@ impl FilterContext {
 
     /// Completions at byte `offset` of `filter`, with `replace` ranges in `filter`.
     pub fn completions(&self, filter: &str, offset: usize) -> Vec<CompletionItem> {
+        if self.clause == Clause::Where
+            && let Some(values) = self.value_completions(filter, offset)
+        {
+            return values;
+        }
         let shift = self.prefix.len();
         let analysis = self.analyse(filter);
         completions(&analysis, shift + offset.min(filter.len()))
@@ -70,6 +84,68 @@ impl FilterContext {
                 c
             })
             .collect()
+    }
+
+    /// The labels of the enum type of the column the caret's value is compared with
+    /// (`col = |`, `col <> 'a|'`, `col IN ('a', |`), or `None` where no value is expected or the
+    /// column is not an enum.
+    fn value_completions(&self, filter: &str, offset: usize) -> Option<Vec<CompletionItem>> {
+        let offset = offset.min(filter.len());
+        if !filter.is_char_boundary(offset) {
+            return None;
+        }
+        let position = value_position(&filter[..offset])?;
+        let allowed = self.allowed_values_of(&position.column)?;
+        let dialect = self.snapshot.dialect();
+        let typed = filter[position.word_start..offset]
+            .trim_start_matches('\'')
+            .to_lowercase();
+        // The closing quote already after the caret belongs to the value being replaced.
+        let end = if position.in_string && filter[offset..].starts_with('\'') {
+            offset + 1
+        } else {
+            offset
+        };
+        Some(
+            allowed
+                .values
+                .into_iter()
+                .filter(|l| l.to_lowercase().starts_with(&typed))
+                .map(|label| CompletionItem {
+                    kind: CompletionKind::Value,
+                    insert_text: dialect.literal(&label),
+                    detail: Some(allowed.source.clone()),
+                    documentation: None,
+                    replace: position.word_start..end,
+                    caret: None,
+                    label,
+                })
+                .collect(),
+        )
+    }
+
+    /// What limits the values of `column` of this table, if the model says (see `allowed_values`).
+    fn allowed_values_of(&self, column: &Ident) -> Option<AllowedValues> {
+        let db = self.snapshot.database();
+        let table = db
+            .schemas
+            .iter()
+            .filter(|s| s.name == self.schema)
+            .flat_map(|s| &s.objects)
+            .find(|o| o.meta.name == self.table)?;
+        let (columns, constraints) = match &table.body {
+            Body::Table(t) => (&t.columns, t.constraints.as_slice()),
+            Body::View(v) => (&v.columns, &[][..]),
+            _ => return None,
+        };
+        let found = columns.iter().find(|c| column.matches(&c.name))?;
+        allowed_values(
+            db,
+            &self.schema,
+            self.snapshot.dialect().default_schema(),
+            found,
+            constraints,
+        )
     }
 
     /// Problems in `filter` (syntax, unknown or ambiguous names), with ranges in `filter`. A
@@ -90,6 +166,140 @@ impl FilterContext {
             })
             .collect()
     }
+}
+
+/// A column name as written: quoted (exact) or bare (any case).
+#[derive(Debug, PartialEq, Eq)]
+struct Ident {
+    text: String,
+    quoted: bool,
+}
+
+impl Ident {
+    fn matches(&self, column: &str) -> bool {
+        if self.quoted {
+            self.text == column
+        } else {
+            self.text.eq_ignore_ascii_case(column)
+        }
+    }
+}
+
+/// Where a value is being typed and what it is compared with.
+#[derive(Debug, PartialEq, Eq)]
+struct ValuePosition {
+    column: Ident,
+    /// Where the word or string being typed starts (the opening quote of a string).
+    word_start: usize,
+    in_string: bool,
+}
+
+/// Is the caret (the end of `before`) where a value goes: after a comparison operator or inside
+/// the list of an `IN (…)`, and which column is it compared with? Purely lexical: a statement
+/// being typed does not parse yet.
+fn value_position(before: &str) -> Option<ValuePosition> {
+    // Inside a string literal when the quotes before the caret are odd in number (`''` escapes
+    // keep the parity).
+    let in_string = before.matches('\'').count() % 2 == 1;
+    let word_start = if in_string {
+        before.rfind('\'')?
+    } else {
+        before
+            .char_indices()
+            .rev()
+            .take_while(|(_, c)| c.is_alphanumeric() || *c == '_')
+            .last()
+            .map_or(before.len(), |(i, _)| i)
+    };
+    let head = before[..word_start].trim_end();
+    let before_operand = if let Some(op) = ["<>", "!=", "<=", ">=", "=", "<", ">"]
+        .iter()
+        .find(|op| head.ends_with(**op))
+    {
+        &head[..head.len() - op.len()]
+    } else if head.ends_with('(') || head.ends_with(',') {
+        let open = list_start(head)?;
+        let keyword = head[..open].trim_end();
+        let lower = keyword.to_ascii_lowercase();
+        let rest = lower.strip_suffix("in")?;
+        if rest.ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+            return None;
+        }
+        let rest = rest.trim_end();
+        let rest = rest
+            .strip_suffix("not")
+            .filter(|r| !r.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+            .unwrap_or(rest);
+        &head[..rest.len()]
+    } else {
+        return None;
+    };
+    Some(ValuePosition {
+        column: last_identifier(before_operand.trim_end())?,
+        word_start,
+        in_string,
+    })
+}
+
+/// The `(` that opens the list `head` ends inside: `head` ends with `(` or with a comma after
+/// string literals.
+fn list_start(head: &str) -> Option<usize> {
+    let mut rest = head;
+    loop {
+        rest = rest.trim_end();
+        if rest.ends_with('(') {
+            return Some(rest.len() - 1);
+        }
+        rest = rest.strip_suffix(',')?.trim_end();
+        rest = rest.strip_suffix('\'')?;
+        // Back over the literal, whose own quotes are doubled.
+        let mut end = rest.len();
+        loop {
+            end = rest[..end].rfind('\'')?;
+            if rest[..end].ends_with('\'') {
+                end -= 1;
+            } else {
+                break;
+            }
+        }
+        rest = &rest[..end];
+    }
+}
+
+/// The identifier a text ends with (the last part of `t."col"`), quoted (`"`, `` ` `` or `[ ]`) or bare.
+fn last_identifier(text: &str) -> Option<Ident> {
+    for (open, close) in [('"', '"'), ('`', '`'), ('[', ']')] {
+        let Some(body) = text.strip_suffix(close) else {
+            continue;
+        };
+        let mut end = body.len();
+        loop {
+            end = body[..end].rfind(open)?;
+            // A doubled quote is part of the name; brackets do not double.
+            if open == close && body[..end].ends_with(open) {
+                end -= 1;
+            } else {
+                break;
+            }
+        }
+        let inner = &body[end + 1..];
+        let text = if open == close {
+            inner.replace(&format!("{open}{open}"), &open.to_string())
+        } else {
+            inner.to_owned()
+        };
+        return Some(Ident { text, quoted: true });
+    }
+    let start = text
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_alphanumeric() || *c == '_' || *c == '$')
+        .last()?
+        .0;
+    Some(Ident {
+        text: text[start..].to_owned(),
+        quoted: false,
+    })
 }
 
 #[cfg(test)]
@@ -159,6 +369,148 @@ mod tests {
                 .iter()
                 .all(|d| d.code != "unknown-relation"),
         );
+    }
+
+    fn status_orders() -> FilterContext {
+        let engine = EngineKind::Postgres;
+        let snapshot = crate::fixtures::ModelBuilder::new(engine)
+            .enum_type("public", "OrderStatus", &["pending", "approved", "it's"])
+            .enum_type("billing", "plan", &["free", "paid"])
+            .table(
+                "public",
+                "Order",
+                &[
+                    ("id", "bigint"),
+                    ("orderStatus", "\"OrderStatus\""),
+                    ("plan", "billing.plan"),
+                    ("tags", "\"OrderStatus\"[]"),
+                    ("note", "text"),
+                ],
+            )
+            .build();
+        FilterContext::new(
+            Clause::Where,
+            "public",
+            "Order",
+            crate::sql_dialect(engine),
+            snapshot,
+        )
+    }
+
+    fn values(c: &FilterContext, text: &str) -> Vec<String> {
+        c.completions(text, text.len())
+            .into_iter()
+            .filter(|i| i.kind == CompletionKind::Value)
+            .map(|i| i.insert_text)
+            .collect()
+    }
+
+    #[test]
+    fn an_enum_columns_values_are_offered_after_a_comparison() {
+        let c = status_orders();
+        let all = vec!["'pending'", "'approved'", "'it''s'"];
+        assert_eq!(values(&c, "\"orderStatus\"="), all);
+        assert_eq!(values(&c, "\"orderStatus\" = "), all);
+        assert_eq!(values(&c, "\"orderStatus\" <> "), all);
+        assert_eq!(values(&c, "id > 1 and \"orderStatus\" != '"), all);
+        // Typing narrows by prefix, in a string or out of one.
+        assert_eq!(values(&c, "\"orderStatus\" = 'ap"), vec!["'approved'"]);
+        assert_eq!(values(&c, "\"orderStatus\" = AP"), vec!["'approved'"]);
+        // An other-schema type, written qualified in the model.
+        assert_eq!(values(&c, "plan = "), vec!["'free'", "'paid'"]);
+        // Bare names fold, qualified columns use their last part.
+        assert_eq!(values(&c, "orderstatus = ").len(), 3);
+        assert_eq!(values(&c, "\"Order\".\"orderStatus\" = ").len(), 3);
+    }
+
+    #[test]
+    fn values_come_from_inline_enum_types_and_check_lists_on_any_engine() {
+        // MySQL-style inline types and SQLite's checks, with their own quoting of names.
+        for engine in [EngineKind::Sqlite, EngineKind::Postgres] {
+            let schema = crate::sql_dialect(engine);
+            let main = if engine == EngineKind::Sqlite {
+                "main"
+            } else {
+                "public"
+            };
+            let snapshot = crate::fixtures::ModelBuilder::new(engine)
+                .table(
+                    main,
+                    "t",
+                    &[
+                        ("kind", "enum('a','it''s')"),
+                        ("state", "text"),
+                        ("n", "integer"),
+                    ],
+                )
+                .check(main, "t", "\"state\" IN ('open','closed')")
+                .check(main, "t", "n > 0")
+                .build();
+            let c = FilterContext::new(Clause::Where, main, "t", schema, snapshot);
+            assert_eq!(values(&c, "kind = "), vec!["'a'", "'it''s'"], "{engine:?}");
+            assert_eq!(
+                values(&c, "`kind` = "),
+                vec!["'a'", "'it''s'"],
+                "{engine:?}"
+            );
+            assert_eq!(
+                values(&c, "[state] in ("),
+                vec!["'open'", "'closed'"],
+                "{engine:?}"
+            );
+            assert_eq!(values(&c, "state = 'cl"), vec!["'closed'"], "{engine:?}");
+            assert!(values(&c, "n = ").is_empty(), "{engine:?}");
+            let detail = c.completions("state = ", 8);
+            assert_eq!(detail[0].detail.as_deref(), Some("check constraint"));
+        }
+    }
+
+    #[test]
+    fn the_values_of_an_in_list_are_offered_after_each_comma() {
+        let c = status_orders();
+        assert_eq!(values(&c, "\"orderStatus\" in (").len(), 3);
+        assert_eq!(values(&c, "\"orderStatus\" IN ('pending', ").len(), 3);
+        assert_eq!(
+            values(&c, "\"orderStatus\" not in ('pending','it''s', 'a"),
+            vec!["'approved'"]
+        );
+        // A list of something else, or a function call, is no list of this column's values.
+        assert!(values(&c, "\"orderStatus\" = lower(").is_empty());
+        assert!(values(&c, "id in (").is_empty());
+    }
+
+    #[test]
+    fn no_values_are_offered_where_none_is_expected() {
+        let c = status_orders();
+        assert!(values(&c, "\"orderStatus\"").is_empty());
+        assert!(values(&c, "\"orderStatus\" is ").is_empty());
+        assert!(values(&c, "note = ").is_empty(), "text is not an enum");
+        assert!(values(&c, "tags = ").is_empty(), "an array is not an enum");
+        assert!(values(&c, "id = ").is_empty());
+        assert!(values(&c, "nope = ").is_empty());
+        // The ORDER BY bar has no values.
+        let engine = EngineKind::Postgres;
+        let order = FilterContext::new(
+            Clause::OrderBy,
+            "public",
+            "Order",
+            crate::sql_dialect(engine),
+            status_orders().snapshot.clone(),
+        );
+        assert!(values(&order, "\"orderStatus\" = ").is_empty());
+    }
+
+    #[test]
+    fn a_value_replaces_the_word_and_the_closing_quote_after_the_caret() {
+        let c = status_orders();
+        let text = "\"orderStatus\" = 'ap'";
+        let items = c.completions(text, text.len() - 1);
+        let approved = items
+            .iter()
+            .find(|i| i.label == "approved")
+            .expect("offered");
+        assert_eq!(approved.replace, 16..text.len());
+        assert_eq!(approved.detail.as_deref(), Some("OrderStatus"));
     }
 
     #[test]

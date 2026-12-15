@@ -496,6 +496,7 @@ fn lsp_kind(k: saveslot_lang::CompletionKind) -> lsp::CompletionItemKind {
         K::Function => lsp::CompletionItemKind::FUNCTION,
         K::Alias => lsp::CompletionItemKind::VARIABLE,
         K::Snippet => lsp::CompletionItemKind::SNIPPET,
+        K::Value => lsp::CompletionItemKind::ENUM_MEMBER,
     }
 }
 

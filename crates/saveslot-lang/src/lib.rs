@@ -5,6 +5,7 @@
 //! [`FileContext`]; there is no I/O and no UI. Anything the model has not loaded resolves to
 //! [`Resolved::Unknown`], never to an error: only [`Resolved::NotFound`] means a name is missing.
 
+mod allowed;
 mod analysis;
 #[cfg(any(test, feature = "testing"))]
 pub mod bench_inputs;
@@ -39,6 +40,7 @@ mod ty;
 mod usages;
 mod walk;
 
+pub use allowed::{AllowedValues, allowed_values};
 pub use analysis::{Analysis, FileContext, StatementAnalysis, VisibleSource};
 pub use classify::{RelationName, StatementClass, classify};
 pub use completion::{

@@ -6,6 +6,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Added
 
+- The filter bar lists the values a column is limited to after `=`, `<>`, `!=`, `<`, `>` and inside `IN (…)`, and narrows them as you type: enum types, inline `ENUM(…)`/`SET(…)` types and plain `CHECK (col IN (…))` lists, so it works the same on every engine whose model carries them.
 - **Find usages / rename…** on tables, views, sequences and columns (Alt+F7 in the explorer): lists usages in open consoles and a folder of scripts, previews the rename with a checkbox per occurrence, rewrites scripts all-or-none, and runs the database rename through the guarded runner.
 - **Tab** expands a live template (`sel`, `selw`, …) and walks its placeholders; where no template is spelled it still indents.
 - **Maintenance…** is also offered on schemas, indexes and the database. CockroachDB restore can list the backups at a destination, and backup and restore accept a KMS key. Administration tabs get user and database filters, and **Explain** on a top statement opens the plan. Plans can be saved to a file, CockroachDB can copy the DistSQL link, and an Explain is recorded in the history.
@@ -30,6 +31,8 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Fixed
 
+- You can type a space in the filter and ORDER BY bars again: the grid's space shortcut (cycle a boolean) was taking the key, so `and`, `or` and other words ran together.
+- The filter and ORDER BY bars no longer keep suggesting the word you just finished (`and`) after you type a space, and accepting a keyword such as `and` or `or` adds a space so the next column completes straight away.
 - Cancelling a maintenance task while it was still connecting did not stop it; it now stops before the first statement. A maintenance task's history line now ends as `ok` or `error` instead of staying `unknown`.
 - Administration tabs stop auto-refreshing while another tab is in front.
 
