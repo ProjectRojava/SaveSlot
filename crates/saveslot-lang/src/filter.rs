@@ -12,7 +12,7 @@ use crate::SqlDialect;
 use crate::allowed::{AllowedValues, allowed_values};
 use crate::analysis::{Analysis, FileContext};
 use crate::completion::{CompletionItem, CompletionKind, completions};
-use crate::insight::{Diagnostic, diagnostics};
+use crate::insight::{Diagnostic, Hover, SemanticToken, diagnostics, hover, semantic_tokens};
 use crate::snapshot::ModelSnapshot;
 
 /// Which clause the bar's text is.
@@ -122,6 +122,33 @@ impl FilterContext {
                 })
                 .collect(),
         )
+    }
+
+    /// Names, keywords and literals of `filter`, coloured by what the analysis found they are
+    /// (a column, a function, a keyword). Ranges are in `filter`; the fixed `SELECT … WHERE ` is
+    /// not part of it.
+    pub fn semantic_tokens(&self, filter: &str) -> Vec<SemanticToken> {
+        let shift = self.prefix.len();
+        semantic_tokens(&self.analyse(filter))
+            .into_iter()
+            .filter(|t| t.range.start >= shift)
+            .map(|mut t| {
+                t.range = t.range.start - shift..t.range.end - shift;
+                t
+            })
+            .collect()
+    }
+
+    /// What the name at `offset` is (a column's type, a function's signature), with its range in
+    /// `filter`.
+    pub fn hover(&self, filter: &str, offset: usize) -> Option<Hover> {
+        let shift = self.prefix.len();
+        let mut hover = hover(&self.analyse(filter), shift + offset.min(filter.len()))?;
+        if hover.range.start < shift {
+            return None;
+        }
+        hover.range = hover.range.start - shift..hover.range.end - shift;
+        Some(hover)
     }
 
     /// What limits the values of `column` of this table, if the model says (see `allowed_values`).
@@ -338,6 +365,38 @@ mod tests {
                 .iter()
                 .any(|i| i.label == "name" && i.replace == (11..13))
         );
+    }
+
+    #[test]
+    fn names_and_keywords_are_coloured_at_their_place_in_the_filter() {
+        use crate::SemanticKind;
+        let c = users();
+        let text = "email IS NULL AND lower(name) = 'x'";
+        let tokens = c.semantic_tokens(text);
+        let kind_at = |word: &str| {
+            let start = text.find(word).expect("in the text");
+            tokens
+                .iter()
+                .find(|t| t.range == (start..start + word.len()))
+                .map(|t| t.kind)
+        };
+        assert_eq!(kind_at("email"), Some(SemanticKind::Column));
+        assert_eq!(kind_at("name"), Some(SemanticKind::Column));
+        assert_eq!(kind_at("lower"), Some(SemanticKind::Function));
+        // Nothing of the fixed `SELECT * FROM … WHERE ` leaks into the bar's own ranges.
+        assert!(
+            tokens.iter().all(|t| t.range.end <= text.len()),
+            "{tokens:?}"
+        );
+    }
+
+    #[test]
+    fn hover_names_a_column_with_its_range_in_the_filter() {
+        let c = users();
+        let h = c.hover("id > 5 AND email = 'a'", 13).expect("a column");
+        assert_eq!(h.range, 11..16);
+        assert!(h.text.contains("email"), "{}", h.text);
+        assert!(c.hover("", 0).is_none());
     }
 
     #[test]

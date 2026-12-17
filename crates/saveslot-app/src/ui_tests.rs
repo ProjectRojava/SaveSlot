@@ -27,13 +27,14 @@ pub(crate) fn setup(cx: &mut TestAppContext) -> Store {
         cx.set_global(AppState {
             store: st,
             settings: Settings::default(),
-            runtime,
+            runtime: runtime.clone(),
             secrets: Arc::new(MemorySecretStore::new()),
             keychain_persistent: false,
             session_secrets: Arc::new(MemorySecretStore::new()),
             db: db.clone(),
             history: Arc::new(store.history(db, 1000)),
         });
+        crate::op_log::install(&runtime, cx);
     });
     store
 }

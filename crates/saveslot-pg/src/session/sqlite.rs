@@ -14,6 +14,8 @@ use super::{Canceller, Command, SessionHandle, SessionState};
 /// Work for the engine's thread (introspection and other engine-specific calls).
 pub(crate) type SqliteJob = Box<dyn FnOnce(&mut Engine) + Send>;
 
+use saveslot_core::timing::OpKind;
+
 impl SessionHandle {
     /// Open the profile's file on a new thread. The future resolves once the file is open.
     pub(super) async fn connect_sqlite(profile: &ConnectionProfile) -> Result<Self, CoreError> {
@@ -50,6 +52,7 @@ impl SessionHandle {
             state: state_rx,
             info,
             tx_status,
+            timing: Default::default(),
         })
     }
 
@@ -59,15 +62,18 @@ impl SessionHandle {
         &self,
         f: impl FnOnce(&mut Engine) -> Result<T, CoreError> + Send + 'static,
     ) -> Result<T, CoreError> {
-        let (reply, rx) = oneshot::channel();
-        let job: SqliteJob = Box::new(move |engine| {
-            let _ = reply.send(f(engine));
-        });
-        self.tx
-            .send(Command::Sqlite(job))
-            .await
-            .map_err(|_| CoreError::SessionClosed)?;
-        rx.await.map_err(|_| CoreError::SessionClosed)?
+        self.timed(OpKind::SqliteJob, None, |r| r.is_ok(), async {
+            let (reply, rx) = oneshot::channel();
+            let job: SqliteJob = Box::new(move |engine| {
+                let _ = reply.send(f(engine));
+            });
+            self.tx
+                .send(Command::Sqlite(job))
+                .await
+                .map_err(|_| CoreError::SessionClosed)?;
+            rx.await.map_err(|_| CoreError::SessionClosed)?
+        })
+        .await
     }
 }
 

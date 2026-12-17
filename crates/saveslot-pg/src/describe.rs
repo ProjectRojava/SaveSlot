@@ -55,6 +55,22 @@ impl SessionHandle {
         schema: &str,
         table: &str,
     ) -> Result<TableDescription, CoreError> {
+        let target = format!("{schema}.{table}");
+        let quiet = self.untimed();
+        self.as_one(
+            saveslot_core::timing::OpKind::SchemaLoad,
+            Some(&target),
+            quiet.describe_table_unlabelled(database, schema, table),
+        )
+        .await
+    }
+
+    async fn describe_table_unlabelled(
+        &self,
+        database: &str,
+        schema: &str,
+        table: &str,
+    ) -> Result<TableDescription, CoreError> {
         if self.is_sqlite() {
             let (schema, table) = (schema.to_owned(), table.to_owned());
             return self.on_sqlite(move |e| e.describe(&schema, &table)).await;

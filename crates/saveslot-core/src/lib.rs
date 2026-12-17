@@ -50,6 +50,7 @@ pub mod table_copy;
 pub mod tasks;
 pub mod test_data;
 pub mod text_diff;
+pub mod timing;
 pub mod tx_mode;
 pub mod type_map;
 pub mod url_parts;

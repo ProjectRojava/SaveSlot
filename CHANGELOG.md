@@ -6,6 +6,8 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Added
 
+- The status bar shows how long the last database operation took. Click it to see the last 200 (statements, page loads, applying changes, schema loads, exports, imports, connecting), with slow ones in amber and failed ones in red. Nothing is saved to disk.
+- The filter and ORDER BY bars are now small SQL editors: names, keywords, strings and numbers are coloured by what they are (columns, functions, keywords), unknown columns and syntax errors are underlined, hovering a name says what it is, and the completion menu opens as you type (columns, functions, keywords, and a column's allowed values after `=`).
 - The filter bar lists the values a column is limited to after `=`, `<>`, `!=`, `<`, `>` and inside `IN (…)`, and narrows them as you type: enum types, inline `ENUM(…)`/`SET(…)` types and plain `CHECK (col IN (…))` lists, so it works the same on every engine whose model carries them.
 - **Find usages / rename…** on tables, views, sequences and columns (Alt+F7 in the explorer): lists usages in open consoles and a folder of scripts, previews the rename with a checkbox per occurrence, rewrites scripts all-or-none, and runs the database rename through the guarded runner.
 - **Tab** expands a live template (`sel`, `selw`, …) and walks its placeholders; where no template is spelled it still indents.
@@ -31,6 +33,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Fixed
 
+- Number columns no longer show long values in exponent form (`4.455e+08`): the grid writes them out in full (`445500000`) by moving the decimal point in the text, so nothing is rounded. Copy, edit and export still use the server's own text, and extreme values (beyond about 1e+20 or 1e-10) stay in exponent form. Column formats (grouping, decimals) now also apply to such values.
 - You can type a space in the filter and ORDER BY bars again: the grid's space shortcut (cycle a boolean) was taking the key, so `and`, `or` and other words ran together.
 - The filter and ORDER BY bars no longer keep suggesting the word you just finished (`and`) after you type a space, and accepting a keyword such as `and` or `or` adds a space so the next column completes straight away.
 - Cancelling a maintenance task while it was still connecting did not stop it; it now stops before the first statement. A maintenance task's history line now ends as `ok` or `error` instead of staying `unknown`.
@@ -38,6 +41,8 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Internal
 
+- `saveslot-core::timing` (`OpRecord`, `OpLog`), a timing sink on `DriverRuntime` that times every session command from queueing to answer, `SessionHandle::labelled`/`background`, and ADR-079. The status bar's latency label now uses the shared `duration_label`.
+- The filter bars moved from the plain input to the code-editor engine with a `BarProvider` (completion, hover, semantic colours) over `FilterContext`, which gained `semantic_tokens` and `hover`; the console's token encoding is shared. The engine is multi-line, so a line break typed by Enter or pasted is taken out, and auto-closing of quotes and brackets is off in the bars.
 - ADR-078 (dependency updates): a `cargo update` at the start of each phase, breaking-version bumps once per release, exact pins moved only when needed, and a weekly `Advisories` workflow that runs `cargo deny check advisories` so new advisories surface without a PR.
 - `apply_edits` and `locate` in `saveslot-lang`, `distsql_request`/`distsql_url` and the `DISTSQL_PLAN` capability, `show_backups` and KMS options in the job builders, per-view administration sessions, a delimited-import conformance test, and an unprivileged-role test on both servers.
 - `membership_tree`, `filter_statements`, `HistoryStore::finish`, per-dialect role DDL snapshot test, and a cancel test on both servers.

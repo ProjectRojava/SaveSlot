@@ -86,3 +86,24 @@ fn auto_refresh_is_off_until_asked_and_pauses(cx: &mut TestAppContext) {
     tab.update(cx, |t, cx| t.set_auto_refresh_for_test(false, cx));
     assert!(!tab.read_with(cx, |t, _| t.auto_refresh_for_test()));
 }
+
+#[gpui_kit::test]
+fn an_auto_refresh_is_logged_as_background_work(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let tab = open(cx, &c, AdminView::Activity);
+    wait_for(cx, "first load", |cx| {
+        tab.read_with(cx, |t, _| t.data_summary_for_test() != "loading")
+    });
+    let log = cx
+        .update(|cx| crate::op_log::OpLogView::global(cx))
+        .expect("the operation log is installed");
+    log.update(cx, |l, cx| l.clear(cx));
+    tab.update(cx, |t, cx| t.auto_refresh_tick_for_test(cx));
+    wait_for(cx, "the refresh is logged", |cx| {
+        log.read_with(cx, |l, _| !l.entries_for_test().is_empty())
+    });
+    let entries = log.read_with(cx, |l, _| l.entries_for_test());
+    assert!(entries.iter().all(|e| e.3), "{entries:?}");
+}

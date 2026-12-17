@@ -147,6 +147,12 @@ impl AdminTab {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_as(false, cx);
+    }
+
+    /// Re-read the view. A `background` refresh (auto-refresh) is logged as background work, so
+    /// it never takes over the status bar's last operation (ADR-079).
+    fn refresh_as(&mut self, background: bool, cx: &mut Context<Self>) {
         let (db, view) = (self.database.clone(), self.view);
         let (profile, password) = self.conns.read(cx).connection_params(&db);
         let runtime = cx.global::<crate::state::AppState>().runtime.clone();
@@ -159,6 +165,8 @@ impl AdminTab {
                         saveslot_pg::SessionHandle::connect(&runtime, &profile, password).await?
                     }
                 };
+                let kept = s.clone();
+                let s = if background { s.background() } else { s };
                 let data = match view {
                     AdminView::Activity => Data::Activity(s.list_activity().await?),
                     AdminView::Locks => {
@@ -172,7 +180,7 @@ impl AdminTab {
                     AdminView::Statements => Data::Statements(s.top_statements().await?),
                     AdminView::Roles => Data::Roles(s.list_roles().await?),
                 };
-                Ok((data, s))
+                Ok((data, kept))
             }
             .await;
             this.update(cx, |t, cx| {
@@ -206,7 +214,7 @@ impl AdminTab {
                     if !this
                         .update(cx, |t, cx| {
                             if t.auto_refresh && t.visible {
-                                t.refresh(cx);
+                                t.refresh_as(true, cx);
                             }
                             t.auto_refresh
                         })
@@ -371,6 +379,11 @@ impl AdminTab {
     #[cfg(test)]
     pub fn auto_refresh_for_test(&self) -> bool {
         self.auto_refresh
+    }
+
+    #[cfg(test)]
+    pub fn auto_refresh_tick_for_test(&mut self, cx: &mut Context<Self>) {
+        self.refresh_as(true, cx);
     }
 
     #[cfg(test)]

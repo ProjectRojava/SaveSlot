@@ -94,6 +94,7 @@ mod notify;
 mod object_dialog;
 #[cfg(test)]
 mod object_dialog_ui_tests;
+mod op_log;
 #[cfg(test)]
 mod output_ui_tests;
 mod palette;
@@ -234,6 +235,7 @@ fn main() {
             db: db.clone(),
             history: history.clone(),
         });
+        op_log::install(&runtime, cx);
         keymap::bind_keys(cx);
         cx.set_menus(menus());
         for problem in keymap::apply_overrides(cx, &user_settings.keybindings) {

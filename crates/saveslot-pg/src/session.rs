@@ -285,15 +285,25 @@ async fn raw_connect(
 /// Receiving end of [`SessionHandle::stream`]. Dropping it cancels the statement.
 pub struct RowStream {
     rx: mpsc::Receiver<saveslot_core::StreamEvent>,
+    /// Reports the stream when it ends, or as failed when it is dropped first (ADR-079).
+    timer: Option<crate::timing::Timer>,
 }
 
 impl RowStream {
     /// The next event; after `Done` or `Failed` the stream is finished.
     pub async fn next(&mut self) -> saveslot_core::StreamEvent {
-        self.rx
+        use saveslot_core::StreamEvent;
+        let ev = self
+            .rx
             .recv()
             .await
-            .unwrap_or(saveslot_core::StreamEvent::Failed(CoreError::SessionClosed))
+            .unwrap_or(StreamEvent::Failed(CoreError::SessionClosed));
+        match &ev {
+            StreamEvent::Done => self.timer.take().map(|t| t.finish(true)),
+            StreamEvent::Failed(_) => self.timer.take().map(|t| t.finish(false)),
+            _ => None,
+        };
+        ev
     }
 }
 
@@ -307,12 +317,35 @@ pub struct SessionHandle {
     info: Arc<ServerInfo>,
     /// Transaction status after the last editor statement (`TxStatus::to_u8`).
     tx_status: Arc<AtomicU8>,
+    /// Where and as what this clone reports its operations (ADR-079).
+    timing: crate::timing::Timing,
 }
 
 impl SessionHandle {
     /// Connect, run session init and detect the engine. Dropping the returned future aborts the
     /// connection attempt. SQLite profiles open their file on a thread of their own (no runtime).
     pub async fn connect(
+        rt: &DriverRuntime,
+        profile: &ConnectionProfile,
+        password: Option<Secret>,
+    ) -> Result<Self, CoreError> {
+        let timing = crate::timing::Timing {
+            sink: rt.timing_sink(),
+            connection: Arc::from(profile.name.as_str()),
+            ..Default::default()
+        };
+        let timer = timing.start(saveslot_core::timing::OpKind::Connect, None);
+        let res = Self::connect_untracked(rt, profile, password).await;
+        if let Some(t) = timer {
+            t.finish(res.is_ok());
+        }
+        res.map(|mut s| {
+            s.timing = timing;
+            s
+        })
+    }
+
+    async fn connect_untracked(
         rt: &DriverRuntime,
         profile: &ConnectionProfile,
         password: Option<Secret>,
@@ -545,6 +578,7 @@ impl SessionHandle {
             state: state_rx,
             info,
             tx_status,
+            timing: Default::default(),
         })
     }
 
@@ -706,7 +740,64 @@ impl SessionHandle {
             state: state_rx,
             info,
             tx_status,
+            timing: crate::timing::Timing {
+                sink: rt.timing_sink(),
+                connection: Arc::from("fake"),
+                ..Default::default()
+            },
         }
+    }
+
+    /// A clone whose operations are reported as `kind` on `target` (a table or schema name) rather
+    /// than as the command they are. A background flag already set is kept.
+    pub fn labelled(&self, kind: saveslot_core::timing::OpKind, target: Option<&str>) -> Self {
+        let mut s = self.clone();
+        s.timing.label = Some((kind, target.map(Arc::from)));
+        s
+    }
+
+    /// A clone whose operations are reported as background work: logged, never shown as the
+    /// latest operation.
+    pub fn background(&self) -> Self {
+        let mut s = self.clone();
+        s.timing.background = true;
+        s
+    }
+
+    /// A clone that reports nothing: the statements inside an operation timed as a whole.
+    pub(crate) fn untimed(&self) -> Self {
+        let mut s = self.clone();
+        s.timing.sink = None;
+        s
+    }
+
+    /// Run `fut` as one operation: `kind` on `target`, however many statements it sends. Build
+    /// `fut` on [`untimed`](Self::untimed) so they are not reported one by one.
+    pub(crate) async fn as_one<T, E>(
+        &self,
+        kind: saveslot_core::timing::OpKind,
+        target: Option<&str>,
+        fut: impl std::future::Future<Output = Result<T, E>>,
+    ) -> Result<T, E> {
+        self.labelled(kind, target)
+            .timed(kind, None, |r| r.is_ok(), fut)
+            .await
+    }
+
+    /// Run `fut`, reporting it as `kind` (or this clone's label) once it ends.
+    async fn timed<T>(
+        &self,
+        kind: saveslot_core::timing::OpKind,
+        sql: Option<&str>,
+        ok: impl FnOnce(&T) -> bool,
+        fut: impl std::future::Future<Output = T>,
+    ) -> T {
+        let timer = self.timing.start(kind, sql);
+        let out = fut.await;
+        if let Some(t) = timer {
+            t.finish(ok(&out));
+        }
+        out
     }
 
     pub fn info(&self) -> &Arc<ServerInfo> {
@@ -724,12 +815,20 @@ impl SessionHandle {
 
     /// Round-trip time of an empty statement.
     pub async fn ping(&self) -> Result<Duration, CoreError> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(Command::Ping { reply })
-            .await
-            .map_err(|_| CoreError::SessionClosed)?;
-        rx.await.map_err(|_| CoreError::SessionClosed)?
+        self.timed(
+            saveslot_core::timing::OpKind::Ping,
+            None,
+            |r| r.is_ok(),
+            async {
+                let (reply, rx) = oneshot::channel();
+                self.tx
+                    .send(Command::Ping { reply })
+                    .await
+                    .map_err(|_| CoreError::SessionClosed)?;
+                rx.await.map_err(|_| CoreError::SessionClosed)?
+            },
+        )
+        .await
     }
 
     /// Run `sql`, returning at most `max_rows` rows (text values).
@@ -744,17 +843,25 @@ impl SessionHandle {
         max_rows: usize,
         timeout: Option<Duration>,
     ) -> Result<Arc<ResultSet>, CoreError> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(Command::Query {
-                sql: sql.to_owned(),
-                max_rows,
-                timeout,
-                reply,
-            })
-            .await
-            .map_err(|_| CoreError::SessionClosed)?;
-        rx.await.map_err(|_| CoreError::SessionClosed)?
+        self.timed(
+            saveslot_core::timing::OpKind::Query,
+            Some(sql),
+            |r| r.is_ok(),
+            async {
+                let (reply, rx) = oneshot::channel();
+                self.tx
+                    .send(Command::Query {
+                        sql: sql.to_owned(),
+                        max_rows,
+                        timeout,
+                        reply,
+                    })
+                    .await
+                    .map_err(|_| CoreError::SessionClosed)?;
+                rx.await.map_err(|_| CoreError::SessionClosed)?
+            },
+        )
+        .await
     }
 
     /// Stream a row-returning statement. Use a dedicated session: it stays busy until the stream
@@ -768,6 +875,9 @@ impl SessionHandle {
         batch_rows: usize,
         snapshot: bool,
     ) -> Result<RowStream, CoreError> {
+        let timer = self
+            .timing
+            .start(saveslot_core::timing::OpKind::Stream, Some(sql));
         let (out, rx) = mpsc::channel(2);
         self.tx
             .send(Command::Stream {
@@ -779,7 +889,7 @@ impl SessionHandle {
             })
             .await
             .map_err(|_| CoreError::SessionClosed)?;
-        Ok(RowStream { rx })
+        Ok(RowStream { rx, timer })
     }
 
     /// Run one editor statement: bounded row fetch, command tag, notices, transaction status.
@@ -800,17 +910,28 @@ impl SessionHandle {
         binds: saveslot_core::Binds,
         opts: saveslot_core::ExecOptions,
     ) -> Result<saveslot_core::ExecResult, CoreError> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(Command::Exec {
-                sql: sql.to_owned(),
-                binds,
-                opts,
-                reply,
-            })
-            .await
-            .map_err(|_| CoreError::SessionClosed)?;
-        rx.await.map_err(|_| CoreError::SessionClosed)
+        self.timed(
+            saveslot_core::timing::OpKind::Statement,
+            Some(sql),
+            |r| {
+                r.as_ref()
+                    .is_ok_and(|e| !matches!(e.outcome, saveslot_core::StatementOutcome::Error(_)))
+            },
+            async {
+                let (reply, rx) = oneshot::channel();
+                self.tx
+                    .send(Command::Exec {
+                        sql: sql.to_owned(),
+                        binds,
+                        opts,
+                        reply,
+                    })
+                    .await
+                    .map_err(|_| CoreError::SessionClosed)?;
+                rx.await.map_err(|_| CoreError::SessionClosed)
+            },
+        )
+        .await
     }
 
     /// Apply buffered edits in one transaction. Refuses read-only sessions before `BEGIN`.
@@ -820,16 +941,27 @@ impl SessionHandle {
         plan: saveslot_core::EditPlan,
         opts: saveslot_core::ApplyOptions,
     ) -> Result<saveslot_core::ApplyOutcome, saveslot_core::ApplyError> {
-        if self.info().read_only {
-            return Err(saveslot_core::ApplyError::ReadOnly);
-        }
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(Command::Apply { plan, opts, reply })
-            .await
-            .map_err(|_| saveslot_core::ApplyError::Session("the session is closed".into()))?;
-        rx.await
-            .map_err(|_| saveslot_core::ApplyError::Session("the session is closed".into()))?
+        self.timed(
+            saveslot_core::timing::OpKind::ApplyChanges,
+            None,
+            |r| r.is_ok(),
+            async {
+                if self.info().read_only {
+                    return Err(saveslot_core::ApplyError::ReadOnly);
+                }
+                let (reply, rx) = oneshot::channel();
+                self.tx
+                    .send(Command::Apply { plan, opts, reply })
+                    .await
+                    .map_err(|_| {
+                        saveslot_core::ApplyError::Session("the session is closed".into())
+                    })?;
+                rx.await.map_err(|_| {
+                    saveslot_core::ApplyError::Session("the session is closed".into())
+                })?
+            },
+        )
+        .await
     }
 
     /// Run a previewed schema change: exactly these statements (ADR-059). All or nothing where
@@ -840,27 +972,37 @@ impl SessionHandle {
         &self,
         statements: Vec<saveslot_core::SchemaStatement>,
     ) -> Result<saveslot_core::SchemaOutcome, saveslot_core::SchemaError> {
-        use saveslot_core::SchemaError;
-        if self.info().read_only {
-            return Err(SchemaError::ReadOnly);
-        }
-        if self.tx_status() != TxStatus::Idle {
-            return Err(SchemaError::Session(
-                "a transaction is open on this session: commit or roll it back first".into(),
-            ));
-        }
-        let atomic = saveslot_core::runs_in_one_transaction(&statements, self.info().capabilities);
-        let closed = || SchemaError::Session("the session is closed".into());
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(Command::RunSchema {
-                statements,
-                atomic,
-                reply,
-            })
-            .await
-            .map_err(|_| closed())?;
-        rx.await.map_err(|_| closed())?
+        self.timed(
+            saveslot_core::timing::OpKind::SchemaChange,
+            None,
+            |r| r.is_ok(),
+            async {
+                use saveslot_core::SchemaError;
+                if self.info().read_only {
+                    return Err(SchemaError::ReadOnly);
+                }
+                if self.tx_status() != TxStatus::Idle {
+                    return Err(SchemaError::Session(
+                        "a transaction is open on this session: commit or roll it back first"
+                            .into(),
+                    ));
+                }
+                let atomic =
+                    saveslot_core::runs_in_one_transaction(&statements, self.info().capabilities);
+                let closed = || SchemaError::Session("the session is closed".into());
+                let (reply, rx) = oneshot::channel();
+                self.tx
+                    .send(Command::RunSchema {
+                        statements,
+                        atomic,
+                        reply,
+                    })
+                    .await
+                    .map_err(|_| closed())?;
+                rx.await.map_err(|_| closed())?
+            },
+        )
+        .await
     }
 
     /// Start loading rows into `spec.target` (Phase 13e). The session is busy until the returned
@@ -876,6 +1018,7 @@ impl SessionHandle {
             ));
         }
         crate::load::check_spec(&spec)?;
+        let timer = self.timing.start(saveslot_core::timing::OpKind::Load, None);
         let (tx, rx) = mpsc::channel(1);
         let (ready, ready_rx) = oneshot::channel();
         self.tx
@@ -883,7 +1026,7 @@ impl SessionHandle {
             .await
             .map_err(|_| CoreError::SessionClosed)?;
         ready_rx.await.map_err(|_| CoreError::SessionClosed)??;
-        Ok(crate::Loader { tx })
+        Ok(crate::Loader { tx, timer })
     }
 
     /// Transaction status after the last [`execute`](Self::execute).
@@ -897,25 +1040,41 @@ impl SessionHandle {
         sql: &str,
         params: Vec<String>,
     ) -> Result<Arc<ResultSet>, CoreError> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(Command::Params {
-                sql: sql.to_owned(),
-                params,
-                reply,
-            })
-            .await
-            .map_err(|_| CoreError::SessionClosed)?;
-        rx.await.map_err(|_| CoreError::SessionClosed)?
+        self.timed(
+            saveslot_core::timing::OpKind::Query,
+            Some(sql),
+            |r| r.is_ok(),
+            async {
+                let (reply, rx) = oneshot::channel();
+                self.tx
+                    .send(Command::Params {
+                        sql: sql.to_owned(),
+                        params,
+                        reply,
+                    })
+                    .await
+                    .map_err(|_| CoreError::SessionClosed)?;
+                rx.await.map_err(|_| CoreError::SessionClosed)?
+            },
+        )
+        .await
     }
 
     pub async fn sleep(&self, dur: Duration) -> Result<Arc<ResultSet>, CoreError> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(Command::Sleep { dur, reply })
-            .await
-            .map_err(|_| CoreError::SessionClosed)?;
-        rx.await.map_err(|_| CoreError::SessionClosed)?
+        self.timed(
+            saveslot_core::timing::OpKind::Query,
+            None,
+            |r| r.is_ok(),
+            async {
+                let (reply, rx) = oneshot::channel();
+                self.tx
+                    .send(Command::Sleep { dur, reply })
+                    .await
+                    .map_err(|_| CoreError::SessionClosed)?;
+                rx.await.map_err(|_| CoreError::SessionClosed)?
+            },
+        )
+        .await
     }
 
     /// Out-of-band cancel over a separate socket; bypasses the command queue.

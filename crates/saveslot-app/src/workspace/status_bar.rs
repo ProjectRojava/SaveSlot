@@ -20,6 +20,7 @@ use gpui_kit::{
     IntoElement, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Window, div, hsla, px,
 };
+use saveslot_core::timing::duration_label;
 use saveslot_core::{Capabilities, EnvTag, TlsState};
 
 use super::Workspace;
@@ -44,16 +45,6 @@ fn speed(latency: Duration) -> Speed {
         0..150 => Speed::Fast,
         150..500 => Speed::Fair,
         _ => Speed::Slow,
-    }
-}
-
-/// `38 ms`, `<1 ms`, `1.2 s`.
-fn latency_label(latency: Duration) -> String {
-    let ms = latency.as_millis();
-    match ms {
-        0 => "<1 ms".into(),
-        1..1000 => format!("{ms} ms"),
-        _ => format!("{:.1} s", latency.as_secs_f64()),
     }
 }
 
@@ -216,12 +207,12 @@ impl Workspace {
                         Speed::Fair => yellow,
                         Speed::Slow => danger,
                     },
-                    latency_label(l),
+                    duration_label(l),
                 ),
                 None => (green, t!("status-connected")),
             };
             let tooltip = match latency {
-                Some(l) => t!("status-latency-tip", latency = latency_label(l)),
+                Some(l) => t!("status-latency-tip", latency = duration_label(l)),
                 None => t!("status-connected-tip"),
             };
             let conns = self.conns.clone();
@@ -393,6 +384,10 @@ impl Workspace {
             right.push(rule(cx).into_any_element());
         }
 
+        // How long the last database operation took (ADR-079), and the recent ones on click.
+        if let Some(log) = crate::op_log::OpLogView::global(cx) {
+            right.push(log.into_any_element());
+        }
         // SaveSlot's own memory and CPU (its own view, notified when a sample changes).
         right.push(ResourceMonitor::global(cx).into_any_element());
 
@@ -471,14 +466,6 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn latency_reads_in_milliseconds_then_seconds() {
-        assert_eq!(latency_label(Duration::from_micros(300)), "<1 ms");
-        assert_eq!(latency_label(Duration::from_millis(38)), "38 ms");
-        assert_eq!(latency_label(Duration::from_millis(999)), "999 ms");
-        assert_eq!(latency_label(Duration::from_millis(1240)), "1.2 s");
-    }
 
     #[test]
     fn latency_speed_has_fast_fair_and_slow_bands() {

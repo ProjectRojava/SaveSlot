@@ -59,7 +59,7 @@ use crate::ui;
 
 mod compare;
 pub(crate) mod editing;
-mod language;
+pub(crate) mod language;
 mod output;
 mod params;
 mod plan;

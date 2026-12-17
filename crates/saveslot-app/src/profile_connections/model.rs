@@ -272,7 +272,7 @@ impl ProfileConnections {
                         if !t.lost && !t.reconnecting {
                             let loaded: Vec<String> = t.models.keys().cloned().collect();
                             for db in loaded {
-                                t.load_model(&db, true, cx);
+                                t.load_model_as(&db, true, true, cx);
                             }
                         }
                     }
@@ -294,6 +294,12 @@ impl ProfileConnections {
     /// Load `db`'s model: from the cache if there is none in memory yet, then from the server.
     /// `force` re-reads even a ready model (the schemas whose fingerprint is unchanged are kept).
     pub fn load_model(&mut self, db: &str, force: bool, cx: &mut Context<Self>) {
+        self.load_model_as(db, force, false, cx);
+    }
+
+    /// As [`load_model`](Self::load_model); a `background` load (the timed re-check) is logged as
+    /// background work (ADR-079).
+    fn load_model_as(&mut self, db: &str, force: bool, background: bool, cx: &mut Context<Self>) {
         let state = self.models.entry(db.to_owned()).or_default();
         let running = state.progress.is_some() || state.phase == ModelPhase::Loading;
         // A failed load is retried only on request (`force`): the explorer observes this entity, so
@@ -347,6 +353,7 @@ impl ProfileConnections {
                 }
             }
             let session = match ProfileConnections::session_for(&this, cx, &db).await {
+                Ok(s) if background => s.background(),
                 Ok(s) => s,
                 Err(e) => {
                     this.update(cx, |t, cx| t.model_failed(&db, &e, have_model, cx))

@@ -567,6 +567,7 @@ impl PagedTableDelegate {
         planned: Planned,
         seek: Option<Seek>,
         generation: u64,
+        background: bool,
         cx: &mut Context<TableState<Self>>,
     ) -> Task<()> {
         self.requests_issued += 1;
@@ -574,7 +575,13 @@ impl PagedTableDelegate {
         if seek.is_none() && page > 0 {
             self.offset_fetches += 1;
         }
-        let (session, meta) = (self.session.clone(), self.meta.clone());
+        // A page fetched ahead of the view is logged as background work (ADR-079).
+        let session = if background {
+            self.session.background()
+        } else {
+            self.session.clone()
+        };
+        let meta = self.meta.clone();
         let Planned { mut req, keys } = planned;
         // Page 0 and the end are anchored; a seek inherits its neighbour's anchoring; any other
         // OFFSET read is a far-jump landing.
@@ -637,7 +644,7 @@ impl PagedTableDelegate {
         {
             return;
         }
-        let task = self.spawn_fetch(page, planned, seek, self.generation, cx);
+        let task = self.spawn_fetch(page, planned, seek, self.generation, !on_screen, cx);
         self.loading.insert(page, task);
         cx.notify();
     }
@@ -810,7 +817,7 @@ impl PagedTableDelegate {
             value_filters,
             order,
         });
-        let task = self.spawn_fetch(0, planned, None, generation, cx);
+        let task = self.spawn_fetch(0, planned, None, generation, false, cx);
         self.loading.insert(0, task);
         cx.notify();
     }

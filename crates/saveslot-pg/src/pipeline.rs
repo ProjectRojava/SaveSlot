@@ -68,6 +68,24 @@ impl SessionHandle {
         cancel: &CancelFlag,
         on_progress: &mut dyn FnMut(Progress),
     ) -> Result<PipelineResult, CoreError> {
+        let quiet = self.untimed();
+        self.as_one(
+            saveslot_core::timing::OpKind::SchemaLoad,
+            Some(database),
+            quiet.introspect_database_unlabelled(database, prior, opts, now, cancel, on_progress),
+        )
+        .await
+    }
+
+    async fn introspect_database_unlabelled(
+        &self,
+        database: &str,
+        prior: Option<&DatabaseModel>,
+        opts: &PipelineOptions,
+        now: u64,
+        cancel: &CancelFlag,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> Result<PipelineResult, CoreError> {
         let mut schemas: Vec<String> = self
             .list_schemas()
             .await?

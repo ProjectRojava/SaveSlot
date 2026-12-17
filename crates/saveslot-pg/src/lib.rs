@@ -20,6 +20,7 @@ mod schema_run;
 pub mod search;
 mod session;
 mod stream;
+mod timing;
 mod tls;
 pub mod tools;
 
@@ -30,4 +31,5 @@ pub use runtime::DriverRuntime;
 pub use saveslot_sqlite::RestoreReport;
 pub use session::BackupProgress;
 pub use session::{RowStream, SessionHandle, SessionState, parse_crdb_version, parse_pg_version};
+pub use timing::TimingSink;
 pub use tls::client_config;

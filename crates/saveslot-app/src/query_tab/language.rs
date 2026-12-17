@@ -478,14 +478,14 @@ impl SqlProvider {
     }
 }
 
-fn lsp_range(text: &Rope, r: &Range<usize>) -> lsp::Range {
+pub(crate) fn lsp_range(text: &Rope, r: &Range<usize>) -> lsp::Range {
     lsp::Range::new(
         text.offset_to_position(r.start),
         text.offset_to_position(r.end),
     )
 }
 
-fn lsp_kind(k: saveslot_lang::CompletionKind) -> lsp::CompletionItemKind {
+pub(crate) fn lsp_kind(k: saveslot_lang::CompletionKind) -> lsp::CompletionItemKind {
     use saveslot_lang::CompletionKind as K;
     match k {
         K::Keyword => lsp::CompletionItemKind::KEYWORD,
@@ -581,7 +581,7 @@ impl HoverProvider for SqlProvider {
 
 /// The theme's name for each [`saveslot_lang::SemanticKind`], in the order of `TOKEN_LEGEND`.
 /// `unresolved` has none: the diagnostic underline says it, and the syntax colour shows through.
-const THEME_NAMES: [&str; 13] = [
+pub(crate) const THEME_NAMES: [&str; 13] = [
     "type",
     "enum",
     "property",
@@ -625,33 +625,42 @@ impl DocumentRangeSemanticTokensProvider for SqlProvider {
 impl SqlProvider {
     fn token_data(&self, text: &Rope) -> Vec<lsp::SemanticToken> {
         let analysis = self.analysis_for(&text.to_string());
-        let mut data = Vec::new();
-        let (mut prev_line, mut prev_start) = (0, 0);
-        for t in saveslot_lang::semantic_tokens(&analysis) {
-            if t.kind == saveslot_lang::SemanticKind::Unresolved {
-                continue;
-            }
-            let start = text.offset_to_position(t.range.start);
-            let end = text.offset_to_position(t.range.end);
-            // Names and keywords are one line; the kit decodes single-line tokens only.
-            if start.line != end.line || end.character <= start.character {
-                continue;
-            }
-            data.push(lsp::SemanticToken {
-                delta_line: start.line - prev_line,
-                delta_start: if start.line == prev_line {
-                    start.character - prev_start
-                } else {
-                    start.character
-                },
-                length: end.character - start.character,
-                token_type: t.kind as u32,
-                token_modifiers_bitset: t.modifiers,
-            });
-            (prev_line, prev_start) = (start.line, start.character);
-        }
-        data
+        encode_semantic_tokens(text, saveslot_lang::semantic_tokens(&analysis))
     }
+}
+
+/// The analysis' tokens in the protocol's delta encoding. Names and keywords are one line; the kit
+/// decodes single-line tokens only, and the ones the analysis could not decide are left out so
+/// the syntax colours show through.
+pub(crate) fn encode_semantic_tokens(
+    text: &Rope,
+    tokens: Vec<saveslot_lang::SemanticToken>,
+) -> Vec<lsp::SemanticToken> {
+    let mut data = Vec::new();
+    let (mut prev_line, mut prev_start) = (0, 0);
+    for t in tokens {
+        if t.kind == saveslot_lang::SemanticKind::Unresolved {
+            continue;
+        }
+        let start = text.offset_to_position(t.range.start);
+        let end = text.offset_to_position(t.range.end);
+        if start.line != end.line || end.character <= start.character {
+            continue;
+        }
+        data.push(lsp::SemanticToken {
+            delta_line: start.line - prev_line,
+            delta_start: if start.line == prev_line {
+                start.character - prev_start
+            } else {
+                start.character
+            },
+            length: end.character - start.character,
+            token_type: t.kind as u32,
+            token_modifiers_bitset: t.modifiers,
+        });
+        (prev_line, prev_start) = (start.line, start.character);
+    }
+    data
 }
 
 /// Scheme of the locations that name a model object: the host opens it in the explorer

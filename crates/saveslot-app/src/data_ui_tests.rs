@@ -702,7 +702,7 @@ fn the_filter_bar_completes_columns_and_flags_unknown_ones(cx: &mut TestAppConte
         "an unfinished word is offered, not flagged: {problem:?}"
     );
     // Accepting the highlighted suggestion writes it into the field.
-    cx.simulate_keystrokes(c.window, "down enter");
+    cx.simulate_keystrokes(c.window, "enter");
     cx.run_until_parked();
     let text = data.read_with(cx, |d, cx| d.filter_text_for_test(cx));
     assert!(text.starts_with("em") && text.len() > 2, "{text}");
@@ -1094,7 +1094,7 @@ fn the_filter_bar_chains_conditions_with_and_and_or(cx: &mut TestAppContext) {
     };
     // Accepting the keyword leaves the caret after a space, ready for the next condition.
     type_text(cx, "id = 1 an");
-    cx.simulate_keystrokes(c.window, "down enter");
+    cx.simulate_keystrokes(c.window, "enter");
     cx.run_until_parked();
     assert_eq!(state(cx).0, "id = 1 and ");
     type_text(cx, "em");
@@ -1206,7 +1206,7 @@ fn the_filter_bar_offers_an_enum_columns_values_after_the_operator(cx: &mut Test
         cx.simulate_input(c.window, "a");
         cx.run_until_parked();
         assert_eq!(state(cx).1, vec!["approved".to_owned()], "{var}");
-        cx.simulate_keystrokes(c.window, "down enter");
+        cx.simulate_keystrokes(c.window, "enter");
         cx.run_until_parked();
         assert_eq!(state(cx).0, "s = 'approved'", "{var}");
         // A list after IN, and a column that is not an enum, are handled apart.
@@ -1296,7 +1296,7 @@ fn the_filter_bar_offers_a_check_lists_values_on_sqlite(cx: &mut TestAppContext)
     cx.run_until_parked();
     let labels = data.read_with(cx, |d, cx| d.filter_suggestions_for_test(cx).0);
     assert_eq!(labels, vec!["open".to_owned(), "it's closed".into()]);
-    cx.simulate_keystrokes(c.window, "down down enter");
+    cx.simulate_keystrokes(c.window, "down enter");
     cx.run_until_parked();
     assert_eq!(
         data.read_with(cx, |d, cx| d.filter_text_for_test(cx)),
@@ -1312,4 +1312,134 @@ fn the_filter_bar_offers_a_check_lists_values_on_sqlite(cx: &mut TestAppContext)
         data.read_with(cx, |d, cx| d.filter_suggestions_for_test(cx).0)
             .is_empty()
     );
+}
+
+#[gpui_kit::test]
+fn the_filter_bar_underlines_problems_and_stays_one_line(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let db = c.conns.read_with(cx, |p, _| p.primary_database());
+    c.conns.update(cx, |p, cx| p.load_model(&db, false, cx));
+    wait_for(cx, "model loaded", |cx| {
+        c.conns.read_with(cx, |p, _| {
+            p.models.get(&db).is_some_and(|m| m.model.is_some())
+        })
+    });
+    let (data, _table) = open_table(cx, &c, "big");
+    cx.update_window(c.window, |_, w, cx| {
+        data.update(cx, |d, cx| d.focus_filter_for_test(w, cx))
+    })
+    .unwrap();
+    frame(cx, &c);
+    let squiggles =
+        |cx: &mut TestAppContext| data.update(cx, |d, cx| d.filter_squiggles_for_test(cx));
+    for ch in "nope_col = 1 ".chars() {
+        cx.simulate_input(c.window, &ch.to_string());
+    }
+    cx.run_until_parked();
+    assert_eq!(squiggles(cx), 1, "the unknown column is underlined");
+    cx.simulate_keystrokes(c.window, "secondary-a backspace");
+    for ch in "id = 1".chars() {
+        cx.simulate_input(c.window, &ch.to_string());
+    }
+    cx.run_until_parked();
+    assert_eq!(squiggles(cx), 0, "a correct filter has none");
+    // Enter applies and leaves no line break behind; a pasted second line is joined.
+    cx.simulate_keystrokes(c.window, "enter");
+    cx.run_until_parked();
+    assert_eq!(
+        data.read_with(cx, |d, cx| d.filter_text_for_test(cx)),
+        "id = 1"
+    );
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(" and\nid > 0".into()));
+    cx.simulate_keystrokes(c.window, "secondary-v");
+    cx.run_until_parked();
+    assert_eq!(
+        data.read_with(cx, |d, cx| d.filter_text_for_test(cx)),
+        "id = 1 and id > 0"
+    );
+}
+
+fn op_log(cx: &mut TestAppContext) -> Entity<crate::op_log::OpLogView> {
+    cx.update(|cx| crate::op_log::OpLogView::global(cx))
+        .expect("the operation log is installed")
+}
+
+#[gpui_kit::test]
+fn opening_a_table_shows_a_page_fetch_in_the_status_bar(cx: &mut TestAppContext) {
+    use saveslot_core::timing::OpKind;
+    for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
+        let Some(c) = connect_workspace(cx, var) else {
+            continue;
+        };
+        let _ = open_table(cx, &c, "big");
+        let log = op_log(cx);
+        wait_for(cx, "a page fetch is logged", |cx| {
+            log.read_with(cx, |l, _| {
+                l.entries_for_test().iter().any(|(k, target, ok, bg)| {
+                    *k == OpKind::PageFetch
+                        && *ok
+                        && !*bg
+                        && target.as_deref() == Some("public.big")
+                })
+            })
+        });
+        // The item shows the newest foreground operation (the connect's model load may land after
+        // the page).
+        let (entries, text) =
+            log.read_with(cx, |l, _| (l.entries_for_test(), l.status_text_for_test()));
+        let newest_foreground = entries.iter().find(|e| !e.3).map(|e| e.0);
+        assert!(text.is_some() && newest_foreground.is_some(), "{text:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn scrolling_prefetches_are_logged_but_do_not_replace_the_status_item(cx: &mut TestAppContext) {
+    use saveslot_core::timing::OpKind;
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let (_data, table) = open_table(cx, &c, "big");
+    let log = op_log(cx);
+    scroll_to(cx, &c, &table, 500_000);
+    wait_for(cx, "prefetch around the jump", |cx| {
+        frame(cx, &c);
+        val(cx, &table, 499_600, 0).is_some() && val(cx, &table, 500_600, 0).is_some()
+    });
+    wait_for(cx, "a background page fetch is logged", |cx| {
+        log.read_with(cx, |l, _| {
+            l.entries_for_test()
+                .iter()
+                .any(|(k, _, _, bg)| *k == OpKind::PageFetch && *bg)
+        })
+    });
+    // The background fetches never become the item: it names the newest foreground entry.
+    let (entries, text) =
+        log.read_with(cx, |l, _| (l.entries_for_test(), l.status_text_for_test()));
+    let fg = entries.iter().find(|e| !e.3).expect("a foreground entry");
+    assert_ne!(entries.iter().position(|e| e.3), None);
+    assert!(
+        text.as_deref().is_some_and(|t| t.starts_with(match fg.0 {
+            OpKind::PageFetch => "Page fetch",
+            OpKind::SchemaLoad => "Schema load",
+            _ => "",
+        })),
+        "{text:?} vs {fg:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn clearing_the_operation_log_empties_it(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let _ = open_table(cx, &c, "big");
+    let log = op_log(cx);
+    wait_for(cx, "something is logged", |cx| {
+        log.read_with(cx, |l, _| !l.entries_for_test().is_empty())
+    });
+    log.update(cx, |l, cx| l.clear(cx));
+    assert!(log.read_with(cx, |l, _| l.entries_for_test().is_empty()));
+    assert!(log.read_with(cx, |l, _| l.status_text_for_test()).is_none());
 }
