@@ -81,4 +81,5 @@ Labels are listed in `.github/labels.yml` (`scripts/create-labels.sh` applies th
 
 - Only `saveslot-app` depends on GPUI / GPUI Kit. `saveslot-app` never owns a tokio runtime.
 - At most one GPUI Kit upgrade per phase, in its own PR (ADR-002).
+- Dependency updates follow ADR-078: `cargo update` once at the start of each phase in its own PR, breaking-version bumps once per release, exact pins only when needed; advisories are checked weekly in CI.
 - Spikes live under `spikes/` (excluded from the workspace) with outcomes written up in `docs/decisions/spikes.md`.

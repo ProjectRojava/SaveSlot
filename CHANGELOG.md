@@ -38,6 +38,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Internal
 
+- ADR-078 (dependency updates): a `cargo update` at the start of each phase, breaking-version bumps once per release, exact pins moved only when needed, and a weekly `Advisories` workflow that runs `cargo deny check advisories` so new advisories surface without a PR.
 - `apply_edits` and `locate` in `saveslot-lang`, `distsql_request`/`distsql_url` and the `DISTSQL_PLAN` capability, `show_backups` and KMS options in the job builders, per-view administration sessions, a delimited-import conformance test, and an unprivileged-role test on both servers.
 - `membership_tree`, `filter_statements`, `HistoryStore::finish`, per-dialect role DDL snapshot test, and a cancel test on both servers.
 
