@@ -103,6 +103,7 @@ impl SessionHandle {
         self.as_one(
             saveslot_core::timing::OpKind::SchemaLoad,
             Some(schema),
+            &quiet,
             quiet.introspect_schema_at(schema, level, now, None),
         )
         .await
@@ -348,6 +349,7 @@ impl SessionHandle {
         self.as_one(
             saveslot_core::timing::OpKind::SchemaLoad,
             None,
+            &quiet,
             quiet.introspect_shared_unlabelled(now),
         )
         .await

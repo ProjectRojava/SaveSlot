@@ -56,6 +56,7 @@ use crate::notify::{Notice as UiNotice, Severity, notify};
 use crate::profile_connections::ProfileConnections;
 use crate::state::AppState;
 use crate::ui;
+use saveslot_core::timing::ActionTag;
 
 mod compare;
 pub(crate) mod editing;
@@ -250,6 +251,9 @@ pub struct QueryTab {
     pub messages: Vec<Message>,
     run: Option<RunState>,
     run_task: Option<Task<()>>,
+    /// The action of the run or result apply in flight: the editability checks that follow
+    /// it are its steps too, and take it (ADR-080).
+    check_action: Option<ActionTag>,
     tick_task: Option<Task<()>>,
     pub tx: TxStatus,
     /// When SaveSlot opens a transaction for the user (TX-1).
@@ -441,6 +445,7 @@ impl QueryTab {
             messages: Vec::new(),
             run: None,
             run_task: None,
+            check_action: None,
             tick_task: None,
             tx: TxStatus::Idle,
             tx_mode: TxMode::default_for(production),
@@ -885,13 +890,19 @@ impl QueryTab {
         let existing = self.session.clone();
         let (max_rows, stop_on_error) = (self.max_rows, self.stop_on_error);
         let rt = cx.global::<AppState>().runtime.clone();
+        let tag = ActionTag::new(if total == 1 {
+            t!("action-run-statement")
+        } else {
+            t!("action-run-script", count = total)
+        });
+        self.check_action = Some(tag.clone());
         self.run_task = Some(cx.spawn_in(window, async move |this, cx| {
             // Lazily open this tab's own session on the first run (design §6.4).
             let session = match existing {
                 Some(s) => s,
                 None => {
                     let (profile, pw) = conns.read_with(cx, |c, _| c.connection_params(&db));
-                    match SessionHandle::connect(&rt, &profile, pw).await {
+                    match SessionHandle::connect_in(&rt, &profile, pw, Some(&tag)).await {
                         Ok(s) => {
                             conns
                                 .update(cx, |c, cx| c.register_data_session(tab_id, s.clone(), cx));
@@ -909,6 +920,8 @@ impl QueryTab {
                     }
                 }
             };
+            // Every statement of the run is a step of one action (ADR-080).
+            let session = session.in_action(&tag);
             if dry_run {
                 let r = session.execute("BEGIN", ExecOptions::default()).await;
                 let ok = this
@@ -973,7 +986,15 @@ impl QueryTab {
                         break;
                     }
                 }
-                let res = session.execute_bound(&send, binds, opts).await;
+                // A script's statements read as numbered steps; a single one needs no name.
+                let res = if total > 1 {
+                    session
+                        .step(t!("step-statement", n = i + 1, total = total))
+                        .execute_bound(&send, binds, opts)
+                        .await
+                } else {
+                    session.execute_bound(&send, binds, opts).await
+                };
                 let keep_going = this
                     .update_in(cx, |t, window, cx| {
                         t.on_result(sql, start, res, stop_on_error, window, cx)

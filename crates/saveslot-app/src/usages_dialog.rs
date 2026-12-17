@@ -4,6 +4,8 @@
 //! checkbox, scripts and the database change by separate buttons, and the database statement
 //! goes through the schema runner with the usual guards.
 
+use crate::i18n::t;
+use saveslot_core::timing::ActionTag;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -488,7 +490,8 @@ impl UsagesDialog {
         cx.spawn(async move |this, cx| {
             let started = Instant::now();
             let res = async {
-                let s = ProfileConnections::session_for(&weak, cx, &t.database)
+                let tag = ActionTag::new(t!("action-run-change"));
+                let s = ProfileConnections::session_in(&weak, cx, &t.database, &tag)
                     .await
                     .map_err(|e| SchemaError::Session(e.to_string()))?;
                 s.run_schema(vec![statement]).await

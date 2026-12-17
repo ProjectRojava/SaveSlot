@@ -3,6 +3,8 @@
 //! Nothing is run from here. The script is `saveslot_schema::generate_script`; rows are streamed
 //! into the file by `saveslot_transfer::sql_script`, on a connection of their own.
 
+use crate::i18n::t;
+use saveslot_core::timing::ActionTag;
 #[cfg(test)]
 use std::path::Path;
 use std::path::PathBuf;
@@ -181,9 +183,14 @@ async fn save(
 ) -> Result<(), String> {
     let sink = ExportSink::create(&path, Arc::new(AtomicU64::new(0)))
         .map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
-    let session = SessionHandle::connect(&source.runtime, &source.profile, source.password)
-        .await
-        .map_err(|e| e.to_string())?;
+    let session = crate::op_log::connect_in(
+        &source.runtime,
+        &source.profile,
+        source.password,
+        &ActionTag::new(t!("action-generate")),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     if let Ok(mut slot) = session_slot.lock() {
         *slot = Some(session.clone());
     }
@@ -220,7 +227,8 @@ impl GenerateTab {
         let weak = conns.downgrade();
         let (db, name) = (database.clone(), schema.clone());
         cx.spawn(async move |this, cx| {
-            let read = ProfileConnections::read_table_schema(&weak, cx, &db, &name).await;
+            let tag = ActionTag::new(t!("action-read-schema", target = name.clone()));
+            let read = ProfileConnections::read_table_schema(&weak, cx, &db, &name, &tag).await;
             this.update(cx, |t, cx| {
                 match read {
                     Ok((_, schema)) => {

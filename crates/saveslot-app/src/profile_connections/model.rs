@@ -7,12 +7,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{AppContext as _, AsyncApp, Context, Task, WeakEntity};
+use saveslot_core::timing::ActionTag;
 use saveslot_core::{Capabilities, CoreError, dialect_for, is_system_schema};
 use saveslot_model::{DatabaseModel, JobAction, JobInfo, Level, ModelIndex, RelationStats};
 use saveslot_pg::{PipelineOptions, Progress, SessionHandle};
 use saveslot_store::ModelStore;
 
 use super::{ProfileConnections, ProfileEvent};
+use crate::i18n::t;
 use crate::state::AppState;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -62,8 +64,9 @@ impl ProfileConnections {
         db: &str,
         schema: &str,
         id: &saveslot_model::ObjectId,
+        action: &ActionTag,
     ) -> Result<Option<String>, CoreError> {
-        let s = Self::session_for(this, cx, db).await?;
+        let s = Self::session_in(this, cx, db, action).await?;
         s.object_source(schema, id).await
     }
 
@@ -75,8 +78,9 @@ impl ProfileConnections {
         db: &str,
         schema: &str,
         name: &str,
+        action: &ActionTag,
     ) -> Result<(RelationStats, Option<i64>), CoreError> {
-        let s = Self::session_for(this, cx, db).await?;
+        let s = Self::session_in(this, cx, db, action).await?;
         let stats = s.relation_stats(schema, name).await?;
         let estimate = s.estimate_rows(schema, name).await.ok().flatten();
         Ok((stats, estimate))
@@ -90,7 +94,8 @@ impl ProfileConnections {
         db: &str,
         sql: &str,
     ) -> Result<(), String> {
-        let s = Self::session_for(this, cx, db)
+        let tag = ActionTag::new(t!("action-run-change"));
+        let s = Self::session_in(this, cx, db, &tag)
             .await
             .map_err(|e| crate::grid::error_text(&e))?;
         match s
@@ -113,8 +118,9 @@ impl ProfileConnections {
         this: &WeakEntity<Self>,
         cx: &mut AsyncApp,
         db: &str,
+        action: &ActionTag,
     ) -> Result<(SessionHandle, DatabaseModel), CoreError> {
-        let s = Self::session_for(this, cx, db).await?;
+        let s = Self::session_in(this, cx, db, action).await?;
         // Without recorded dependencies the views' text is what is searched.
         let level = if s.info().capabilities.contains(Capabilities::DROP_CASCADE) {
             Level::Structure
@@ -144,8 +150,9 @@ impl ProfileConnections {
         cx: &mut AsyncApp,
         db: &str,
         schema: &str,
+        action: &ActionTag,
     ) -> Result<(SessionHandle, saveslot_model::SchemaModel), CoreError> {
-        let s = Self::session_for(this, cx, db).await?;
+        let s = Self::session_in(this, cx, db, action).await?;
         let mut read = s
             .introspect_schema(schema, Level::Sources, unix_now())
             .await?;
@@ -218,7 +225,11 @@ impl ProfileConnections {
         cx: &mut AsyncApp,
         db: &str,
     ) -> Result<Vec<JobInfo>, CoreError> {
-        Self::session_for(this, cx, db).await?.list_jobs().await
+        let tag = ActionTag::new(t!("action-list-jobs"));
+        Self::session_in(this, cx, db, &tag)
+            .await?
+            .list_jobs()
+            .await
     }
 
     /// Pause, resume or cancel a job.
@@ -229,7 +240,8 @@ impl ProfileConnections {
         id: &str,
         action: JobAction,
     ) -> Result<(), CoreError> {
-        Self::session_for(this, cx, db)
+        let tag = ActionTag::new(t!("action-control-job"));
+        Self::session_in(this, cx, db, &tag)
             .await?
             .control_job(id, action)
             .await
@@ -272,7 +284,7 @@ impl ProfileConnections {
                         if !t.lost && !t.reconnecting {
                             let loaded: Vec<String> = t.models.keys().cloned().collect();
                             for db in loaded {
-                                t.load_model_as(&db, true, true, cx);
+                                t.load_model_as(&db, true, LoadAs::Background, cx);
                             }
                         }
                     }
@@ -294,12 +306,23 @@ impl ProfileConnections {
     /// Load `db`'s model: from the cache if there is none in memory yet, then from the server.
     /// `force` re-reads even a ready model (the schemas whose fingerprint is unchanged are kept).
     pub fn load_model(&mut self, db: &str, force: bool, cx: &mut Context<Self>) {
-        self.load_model_as(db, force, false, cx);
+        self.load_model_as(db, force, LoadAs::User(None), cx);
     }
 
-    /// As [`load_model`](Self::load_model); a `background` load (the timed re-check) is logged as
-    /// background work (ADR-079).
-    fn load_model_as(&mut self, db: &str, force: bool, background: bool, cx: &mut Context<Self>) {
+    /// [`load_model`](Self::load_model) as a step of `tag` (a reconnect).
+    pub(crate) fn load_model_in(
+        &mut self,
+        db: &str,
+        force: bool,
+        tag: ActionTag,
+        cx: &mut Context<Self>,
+    ) {
+        self.load_model_as(db, force, LoadAs::User(Some(tag)), cx);
+    }
+
+    /// As [`load_model`](Self::load_model). A user's load is an action of its own unless it is
+    /// part of one (ADR-080); the timed re-check is background work (ADR-079).
+    fn load_model_as(&mut self, db: &str, force: bool, how: LoadAs, cx: &mut Context<Self>) {
         let state = self.models.entry(db.to_owned()).or_default();
         let running = state.progress.is_some() || state.phase == ModelPhase::Loading;
         // A failed load is retried only on request (`force`): the explorer observes this entity, so
@@ -313,6 +336,13 @@ impl ProfileConnections {
         }
         state.cancel = Arc::new(AtomicBool::new(false));
         state.progress = Some("Reading…".into());
+        let tag = match how {
+            LoadAs::Background => None,
+            LoadAs::User(tag) => Some(tag.or_else(|| self.pending_action.take()).unwrap_or_else(
+                || ActionTag::new(t!("action-load-objects", target = db.to_owned())),
+            )),
+        };
+        let state = self.models.entry(db.to_owned()).or_default();
         state.stale_error = None;
         let cancel = state.cancel.clone();
         let prior = state.model.clone();
@@ -352,15 +382,18 @@ impl ProfileConnections {
                     prior = Some(model);
                 }
             }
-            let session = match ProfileConnections::session_for(&this, cx, &db).await {
-                Ok(s) if background => s.background(),
-                Ok(s) => s,
-                Err(e) => {
-                    this.update(cx, |t, cx| t.model_failed(&db, &e, have_model, cx))
-                        .ok();
-                    return;
-                }
-            };
+            let session =
+                match ProfileConnections::session_for_in(&this, cx, &db, tag.as_ref()).await {
+                    Ok(s) => match &tag {
+                        Some(tag) => s.in_action(tag),
+                        None => s.background(),
+                    },
+                    Err(e) => {
+                        this.update(cx, |t, cx| t.model_failed(&db, &e, have_model, cx))
+                            .ok();
+                        return;
+                    }
+                };
             let engine = session.info().engine;
             let weak = this.clone();
             let mut async_cx = cx.clone();
@@ -376,6 +409,7 @@ impl ProfileConnections {
                 .ok();
             };
             let res = session
+                .step(t!("step-load-objects"))
                 .introspect_database(
                     &db,
                     prior.as_deref(),
@@ -466,4 +500,12 @@ impl ProfileConnections {
         }
         cx.notify();
     }
+}
+
+/// Who asked for an object load.
+enum LoadAs {
+    /// The user, possibly as part of a larger action.
+    User(Option<ActionTag>),
+    /// The timed re-check.
+    Background,
 }

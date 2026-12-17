@@ -195,7 +195,8 @@ impl SessionHandle {
     ) -> Result<(Arc<ResultSet>, Duration), CoreError> {
         let q = build_page_query(dialect_for(self.info().engine), req)?;
         let quiet = self.untimed();
-        self.as_page(req, quiet.run_page(req, meta, q, false)).await
+        self.as_page(req, &quiet, quiet.run_page(req, meta, q, false))
+            .await
     }
 
     /// Fetch one page by key (ADR-035). Rows come back in display order: a backward or end seek is
@@ -209,19 +210,29 @@ impl SessionHandle {
     ) -> Result<(Arc<ResultSet>, Duration), CoreError> {
         let q = build_keyset_query(dialect_for(self.info().engine), req, keys, seek)?;
         let quiet = self.untimed();
-        self.as_page(req, quiet.run_page(req, meta, q, seek.is_reversed()))
-            .await
+        self.as_page(
+            req,
+            &quiet,
+            quiet.run_page(req, meta, q, seek.is_reversed()),
+        )
+        .await
     }
 
     /// `fut` reported as one page fetch of `req`'s table (ADR-079).
     async fn as_page<T>(
         &self,
         req: &PageRequest,
+        quiet: &SessionHandle,
         fut: impl std::future::Future<Output = Result<T, CoreError>>,
     ) -> Result<T, CoreError> {
         let target = format!("{}.{}", req.table.schema, req.table.name);
-        self.as_one(saveslot_core::timing::OpKind::PageFetch, Some(&target), fut)
-            .await
+        self.as_one(
+            saveslot_core::timing::OpKind::PageFetch,
+            Some(&target),
+            quiet,
+            fut,
+        )
+        .await
     }
 
     async fn run_page(

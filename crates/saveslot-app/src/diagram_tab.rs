@@ -2,6 +2,8 @@
 //! drawn on a canvas that pans and zooms. Tables can be dragged, added and removed; the
 //! arrangement is kept per diagram. Layout and export are `saveslot-diagram`'s.
 
+use crate::i18n::t;
+use saveslot_core::timing::ActionTag;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -304,7 +306,8 @@ impl DiagramTab {
         let virtual_keys = self.virtual_schema.clone();
         self.load = Some(cx.spawn(async move |this, cx| {
             let read = async {
-                let session = ProfileConnections::session_for(&conns, cx, &database).await?;
+                let tag = ActionTag::new(t!("action-diagram", target = schema.clone()));
+                let session = ProfileConnections::session_in(&conns, cx, &database, &tag).await?;
                 let mut schemas = Vec::new();
                 let mut wanted = vec![schema.clone()];
                 let mut asked: BTreeSet<String> = wanted.iter().cloned().collect();

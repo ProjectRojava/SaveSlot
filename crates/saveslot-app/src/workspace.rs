@@ -11,6 +11,7 @@ use gpui_kit::component::{
     Disableable as _, Icon, IndexPath, ResizablePanelEvent, ResizableState, Sizable as _,
     WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex,
 };
+use saveslot_core::timing::ActionTag;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -1092,7 +1093,9 @@ impl Workspace {
         let profile = self.conns.read(cx).profile.name.clone();
         let store = saveslot_store::ModelSnapshots::new(cx.global::<AppState>().db.clone());
         cx.spawn_in(window, async move |_, cx| {
-            let read = ProfileConnections::read_table_schema(&conns, cx, &database, &schema).await;
+            let tag = ActionTag::new(t!("action-snapshot", target = schema.clone()));
+            let read =
+                ProfileConnections::read_table_schema(&conns, cx, &database, &schema, &tag).await;
             let done = read
                 .map_err(|e| crate::grid::error_text(&e))
                 .and_then(|(session, read)| {

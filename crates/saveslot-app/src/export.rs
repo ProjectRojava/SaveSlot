@@ -3,6 +3,8 @@
 //! bounded buffer for the clipboard), and reports progress through atomics that a throttled ticker
 //! (≤ 10 updates a second) turns into UI notifications.
 
+use crate::i18n::t;
+use saveslot_core::timing::ActionTag;
 use std::cell::Cell;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -244,7 +246,14 @@ impl ExportTasks {
         let (j, r2, c2) = (t.job.clone(), t.rows.clone(), t.cancel.clone());
         let task = cx.spawn(async move |this, cx| {
             // Connect on the driver runtime (executor-agnostic future).
-            let session = match SessionHandle::connect(&runtime, &profile, password).await {
+            let session = match crate::op_log::connect_in(
+                &runtime,
+                &profile,
+                password,
+                &ActionTag::new(t!("action-export")),
+            )
+            .await
+            {
                 Ok(s) => s,
                 Err(e) => {
                     drop(sink);

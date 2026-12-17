@@ -93,6 +93,29 @@ enum Command {
     Close,
 }
 
+/// A command and the mark its actor sets when it starts on it (ADR-080). The fields are private
+/// to this module, so an actor (any engine's, present or future) can only reach the command
+/// through [`open`](Envelope::open), which starts the step's clock.
+mod envelope {
+    pub(crate) struct Envelope {
+        cmd: super::Command,
+        started: Option<crate::timing::Mark>,
+    }
+
+    impl Envelope {
+        pub(super) fn new(cmd: super::Command, started: Option<crate::timing::Mark>) -> Self {
+            Self { cmd, started }
+        }
+
+        /// The command, with its start marked now: call it when taking the command off the queue.
+        pub(super) fn open(self) -> super::Command {
+            crate::timing::mark_started(&self.started);
+            self.cmd
+        }
+    }
+}
+pub(crate) use envelope::Envelope;
+
 /// Aborts the wrapped task when dropped: dropping a GPUI task that awaits a connect also stops
 /// the connect future on the driver runtime.
 struct AbortOnDrop(JoinHandle<()>);
@@ -311,7 +334,7 @@ impl RowStream {
 /// When the last handle is dropped the actor stops and the connection closes.
 #[derive(Clone)]
 pub struct SessionHandle {
-    tx: mpsc::Sender<Command>,
+    tx: mpsc::Sender<Envelope>,
     cancel: Canceller,
     state: watch::Receiver<SessionState>,
     info: Arc<ServerInfo>,
@@ -329,12 +352,31 @@ impl SessionHandle {
         profile: &ConnectionProfile,
         password: Option<Secret>,
     ) -> Result<Self, CoreError> {
+        Self::connect_in(rt, profile, password, None).await
+    }
+
+    /// [`connect`](Self::connect), timed as a step of the user action `action` (ADR-080). The
+    /// returned handle is not tagged: tag the clones that do the action's work.
+    pub async fn connect_in(
+        rt: &DriverRuntime,
+        profile: &ConnectionProfile,
+        password: Option<Secret>,
+        action: Option<&saveslot_core::timing::ActionTag>,
+    ) -> Result<Self, CoreError> {
         let timing = crate::timing::Timing {
             sink: rt.timing_sink(),
             connection: Arc::from(profile.name.as_str()),
             ..Default::default()
         };
-        let timer = timing.start(saveslot_core::timing::OpKind::Connect, None);
+        let timer = crate::timing::Timing {
+            action: action.cloned(),
+            ..timing.clone()
+        }
+        .start(
+            saveslot_core::timing::OpKind::Connect,
+            None,
+            Default::default(),
+        );
         let res = Self::connect_untracked(rt, profile, password).await;
         if let Some(t) = timer {
             t.finish(res.is_ok());
@@ -402,7 +444,7 @@ impl SessionHandle {
                 .map_err(as_connect_error)?,
         );
 
-        let (tx, mut rx) = mpsc::channel::<Command>(16);
+        let (tx, mut rx) = mpsc::channel::<Envelope>(16);
         let tx_status = Arc::new(AtomicU8::new(0));
         let (actor_tx_status, actor_cancel) = (tx_status.clone(), cancel.clone());
         let crdb = info.engine == EngineKind::Cockroach;
@@ -426,8 +468,10 @@ impl SessionHandle {
                     },
                     None => rx.recv().await,
                 };
-                let Some(cmd) = next else { break };
-                match cmd {
+                let Some(envelope) = next else {
+                    break;
+                };
+                match envelope.open() {
                     Command::Exec {
                         sql,
                         binds,
@@ -584,14 +628,14 @@ impl SessionHandle {
 
     /// A session with no database behind it: `sleep` waits then answers. For UI demos/tests.
     pub fn fake(rt: &DriverRuntime) -> Self {
-        let (tx, mut rx) = mpsc::channel::<Command>(16);
+        let (tx, mut rx) = mpsc::channel::<Envelope>(16);
         let (_state_tx, state_rx) = watch::channel(SessionState::Idle);
         let cancelled = Arc::new(AtomicBool::new(false));
         let tx_status = Arc::new(AtomicU8::new(0));
         let (fake_cancelled, fake_tx) = (cancelled.clone(), tx_status.clone());
         rt.spawn(async move {
-            while let Some(cmd) = rx.recv().await {
-                match cmd {
+            while let Some(envelope) = rx.recv().await {
+                match envelope.open() {
                     Command::Apply { plan, reply, .. } => {
                         let _ = reply.send(Ok(saveslot_core::ApplyOutcome {
                             statements: plan.statements.len(),
@@ -764,40 +808,90 @@ impl SessionHandle {
         s
     }
 
-    /// A clone that reports nothing: the statements inside an operation timed as a whole.
+    /// A clone whose operations are steps of the user action `tag` (ADR-080). Keep it for that
+    /// action's work only: the handle it came from stays untagged.
+    pub fn in_action(&self, tag: &saveslot_core::timing::ActionTag) -> Self {
+        let mut s = self.clone();
+        s.timing.action = Some(tag.clone());
+        s
+    }
+
+    /// A clone whose operations are reported as the step `name` (*Read columns*) of whatever
+    /// action they belong to. Like the other clones, keep it for that work only.
+    pub fn step(&self, name: impl Into<Arc<str>>) -> Self {
+        let mut s = self.clone();
+        s.timing.step = Some(name.into());
+        s
+    }
+
+    /// A clone that reports nothing: the statements inside an operation timed as a whole. Its
+    /// commands share one start mark, which [`as_one`](Self::as_one) times from.
     pub(crate) fn untimed(&self) -> Self {
         let mut s = self.clone();
         s.timing.sink = None;
+        s.timing.mark = Some(Default::default());
         s
     }
 
     /// Run `fut` as one operation: `kind` on `target`, however many statements it sends. Build
-    /// `fut` on [`untimed`](Self::untimed) so they are not reported one by one.
+    /// `fut` on `quiet`, an [`untimed`](Self::untimed) clone of this handle, so they are not
+    /// reported one by one and the operation is timed from the first one's start.
     pub(crate) async fn as_one<T, E>(
         &self,
         kind: saveslot_core::timing::OpKind,
         target: Option<&str>,
+        quiet: &SessionHandle,
         fut: impl std::future::Future<Output = Result<T, E>>,
     ) -> Result<T, E> {
-        self.labelled(kind, target)
-            .timed(kind, None, |r| r.is_ok(), fut)
-            .await
+        let mark = quiet.timing.mark.clone().unwrap_or_default();
+        let timer = self.labelled(kind, target).timing.start(kind, None, mark);
+        let out = fut.await;
+        if let Some(t) = timer {
+            t.finish(out.is_ok());
+        }
+        out
     }
 
-    /// Run `fut`, reporting it as `kind` (or this clone's label) once it ends.
-    async fn timed<T>(
+    /// Run the future `op` builds, reporting it as `kind` (or this clone's label) once it ends.
+    /// `op` gets the start mark to send its command with.
+    async fn timed<T, F: std::future::Future<Output = T>>(
         &self,
         kind: saveslot_core::timing::OpKind,
         sql: Option<&str>,
         ok: impl FnOnce(&T) -> bool,
-        fut: impl std::future::Future<Output = T>,
+        op: impl FnOnce(Option<crate::timing::Mark>) -> F,
     ) -> T {
-        let timer = self.timing.start(kind, sql);
-        let out = fut.await;
+        let (timer, mark) = self.start_timer(kind, sql);
+        let out = op(mark).await;
         if let Some(t) = timer {
             t.finish(ok(&out));
         }
         out
+    }
+
+    /// A timer for one operation and the mark its command carries: this clone's shared mark when
+    /// it is untimed, else a fresh one.
+    fn start_timer(
+        &self,
+        kind: saveslot_core::timing::OpKind,
+        sql: Option<&str>,
+    ) -> (Option<crate::timing::Timer>, Option<crate::timing::Mark>) {
+        if self.timing.mark.is_some() {
+            return (None, self.timing.mark.clone());
+        }
+        let mark = crate::timing::Mark::default();
+        match self.timing.start(kind, sql, mark.clone()) {
+            Some(t) => (Some(t), Some(mark)),
+            None => (None, None),
+        }
+    }
+
+    /// Queue `cmd` for the actor, with the start mark it sets. `Err` when the actor is gone.
+    async fn send(&self, cmd: Command, started: Option<crate::timing::Mark>) -> Result<(), ()> {
+        self.tx
+            .send(Envelope::new(cmd, started))
+            .await
+            .map_err(|_| ())
     }
 
     pub fn info(&self) -> &Arc<ServerInfo> {
@@ -818,11 +912,10 @@ impl SessionHandle {
         self.timed(
             saveslot_core::timing::OpKind::Ping,
             None,
-            |r| r.is_ok(),
-            async {
+            Result::is_ok,
+            move |mark| async move {
                 let (reply, rx) = oneshot::channel();
-                self.tx
-                    .send(Command::Ping { reply })
+                self.send(Command::Ping { reply }, mark)
                     .await
                     .map_err(|_| CoreError::SessionClosed)?;
                 rx.await.map_err(|_| CoreError::SessionClosed)?
@@ -846,18 +939,20 @@ impl SessionHandle {
         self.timed(
             saveslot_core::timing::OpKind::Query,
             Some(sql),
-            |r| r.is_ok(),
-            async {
+            Result::is_ok,
+            move |mark| async move {
                 let (reply, rx) = oneshot::channel();
-                self.tx
-                    .send(Command::Query {
+                self.send(
+                    Command::Query {
                         sql: sql.to_owned(),
                         max_rows,
                         timeout,
                         reply,
-                    })
-                    .await
-                    .map_err(|_| CoreError::SessionClosed)?;
+                    },
+                    mark,
+                )
+                .await
+                .map_err(|_| CoreError::SessionClosed)?;
                 rx.await.map_err(|_| CoreError::SessionClosed)?
             },
         )
@@ -875,20 +970,20 @@ impl SessionHandle {
         batch_rows: usize,
         snapshot: bool,
     ) -> Result<RowStream, CoreError> {
-        let timer = self
-            .timing
-            .start(saveslot_core::timing::OpKind::Stream, Some(sql));
+        let (timer, mark) = self.start_timer(saveslot_core::timing::OpKind::Stream, Some(sql));
         let (out, rx) = mpsc::channel(2);
-        self.tx
-            .send(Command::Stream {
+        self.send(
+            Command::Stream {
                 sql: sql.to_owned(),
                 params,
                 batch_rows,
                 snapshot,
                 out,
-            })
-            .await
-            .map_err(|_| CoreError::SessionClosed)?;
+            },
+            mark,
+        )
+        .await
+        .map_err(|_| CoreError::SessionClosed)?;
         Ok(RowStream { rx, timer })
     }
 
@@ -913,21 +1008,23 @@ impl SessionHandle {
         self.timed(
             saveslot_core::timing::OpKind::Statement,
             Some(sql),
-            |r| {
+            |r: &Result<saveslot_core::ExecResult, CoreError>| {
                 r.as_ref()
                     .is_ok_and(|e| !matches!(e.outcome, saveslot_core::StatementOutcome::Error(_)))
             },
-            async {
+            move |mark| async move {
                 let (reply, rx) = oneshot::channel();
-                self.tx
-                    .send(Command::Exec {
+                self.send(
+                    Command::Exec {
                         sql: sql.to_owned(),
                         binds,
                         opts,
                         reply,
-                    })
-                    .await
-                    .map_err(|_| CoreError::SessionClosed)?;
+                    },
+                    mark,
+                )
+                .await
+                .map_err(|_| CoreError::SessionClosed)?;
                 rx.await.map_err(|_| CoreError::SessionClosed)
             },
         )
@@ -944,14 +1041,13 @@ impl SessionHandle {
         self.timed(
             saveslot_core::timing::OpKind::ApplyChanges,
             None,
-            |r| r.is_ok(),
-            async {
+            Result::is_ok,
+            move |mark| async move {
                 if self.info().read_only {
                     return Err(saveslot_core::ApplyError::ReadOnly);
                 }
                 let (reply, rx) = oneshot::channel();
-                self.tx
-                    .send(Command::Apply { plan, opts, reply })
+                self.send(Command::Apply { plan, opts, reply }, mark)
                     .await
                     .map_err(|_| {
                         saveslot_core::ApplyError::Session("the session is closed".into())
@@ -975,8 +1071,8 @@ impl SessionHandle {
         self.timed(
             saveslot_core::timing::OpKind::SchemaChange,
             None,
-            |r| r.is_ok(),
-            async {
+            Result::is_ok,
+            move |mark| async move {
                 use saveslot_core::SchemaError;
                 if self.info().read_only {
                     return Err(SchemaError::ReadOnly);
@@ -991,14 +1087,16 @@ impl SessionHandle {
                     saveslot_core::runs_in_one_transaction(&statements, self.info().capabilities);
                 let closed = || SchemaError::Session("the session is closed".into());
                 let (reply, rx) = oneshot::channel();
-                self.tx
-                    .send(Command::RunSchema {
+                self.send(
+                    Command::RunSchema {
                         statements,
                         atomic,
                         reply,
-                    })
-                    .await
-                    .map_err(|_| closed())?;
+                    },
+                    mark,
+                )
+                .await
+                .map_err(|_| closed())?;
                 rx.await.map_err(|_| closed())?
             },
         )
@@ -1018,11 +1116,10 @@ impl SessionHandle {
             ));
         }
         crate::load::check_spec(&spec)?;
-        let timer = self.timing.start(saveslot_core::timing::OpKind::Load, None);
+        let (timer, mark) = self.start_timer(saveslot_core::timing::OpKind::Load, None);
         let (tx, rx) = mpsc::channel(1);
         let (ready, ready_rx) = oneshot::channel();
-        self.tx
-            .send(Command::Load { spec, rx, ready })
+        self.send(Command::Load { spec, rx, ready }, mark)
             .await
             .map_err(|_| CoreError::SessionClosed)?;
         ready_rx.await.map_err(|_| CoreError::SessionClosed)??;
@@ -1043,17 +1140,19 @@ impl SessionHandle {
         self.timed(
             saveslot_core::timing::OpKind::Query,
             Some(sql),
-            |r| r.is_ok(),
-            async {
+            Result::is_ok,
+            move |mark| async move {
                 let (reply, rx) = oneshot::channel();
-                self.tx
-                    .send(Command::Params {
+                self.send(
+                    Command::Params {
                         sql: sql.to_owned(),
                         params,
                         reply,
-                    })
-                    .await
-                    .map_err(|_| CoreError::SessionClosed)?;
+                    },
+                    mark,
+                )
+                .await
+                .map_err(|_| CoreError::SessionClosed)?;
                 rx.await.map_err(|_| CoreError::SessionClosed)?
             },
         )
@@ -1064,11 +1163,10 @@ impl SessionHandle {
         self.timed(
             saveslot_core::timing::OpKind::Query,
             None,
-            |r| r.is_ok(),
-            async {
+            Result::is_ok,
+            move |mark| async move {
                 let (reply, rx) = oneshot::channel();
-                self.tx
-                    .send(Command::Sleep { dur, reply })
+                self.send(Command::Sleep { dur, reply }, mark)
                     .await
                     .map_err(|_| CoreError::SessionClosed)?;
                 rx.await.map_err(|_| CoreError::SessionClosed)?
@@ -1127,7 +1225,7 @@ impl SessionHandle {
 
     /// Ask the actor to stop (best effort, never blocks).
     pub fn close(&self) {
-        let _ = self.tx.try_send(Command::Close);
+        let _ = self.tx.try_send(Envelope::new(Command::Close, None));
     }
 }
 

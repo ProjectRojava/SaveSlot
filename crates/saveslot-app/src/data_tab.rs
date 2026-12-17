@@ -16,6 +16,7 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, Window, div, px,
 };
+use saveslot_core::timing::ActionTag;
 use saveslot_core::{CellRange, RelationRef, ValueFilter, ValueOp, format_range};
 use saveslot_pg::SessionHandle;
 use saveslot_store::{ColumnLayouts, FilterHistory};
@@ -116,6 +117,10 @@ pub struct DataTab {
     notified_read_only: bool,
     applying: bool,
     apply_task: Option<Task<()>>,
+    /// The action of the apply or submit in flight: its re-read is a step of it (ADR-080).
+    apply_action: Option<ActionTag>,
+    /// The action of opening this tab, until the grid takes it for its first pages.
+    open_action: Option<ActionTag>,
     last_apply: Option<saveslot_core::ApplyOutcome>,
     /// The "Changes applied" confirmation on display: its number, so each apply replays the
     /// animation, and the timer that takes it away.
@@ -131,6 +136,7 @@ impl DataTab {
         conns: Entity<ProfileConnections>,
         tab_id: u64,
         object: RelationRef,
+        open: Option<ActionTag>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -204,6 +210,8 @@ impl DataTab {
             notified_read_only: false,
             applying: false,
             apply_task: None,
+            apply_action: None,
+            open_action: None,
             last_apply: None,
             saved: None,
             saved_count: 0,
@@ -211,17 +219,24 @@ impl DataTab {
             last_edit_error: None,
             _subs: vec![sub, order_sub],
         };
-        this.init(window, cx);
+        this.init(
+            open.unwrap_or_else(|| open_action(&this.object)),
+            window,
+            cx,
+        );
         this
     }
 
-    /// Open the dedicated data session, read the column metadata and build the grid.
-    fn init(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Open the dedicated data session, read the column metadata and build the grid, as steps of
+    /// `tag`.
+    fn init(&mut self, tag: ActionTag, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_action = Some(tag.clone());
         let object = self.object.clone();
         let (profile, password) = self.conns.read(cx).connection_params(&object.database);
         let rt = cx.global::<AppState>().runtime.clone();
         self.init_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let session = match SessionHandle::connect(&rt, &profile, password).await {
+            let session = match SessionHandle::connect_in(&rt, &profile, password, Some(&tag)).await
+            {
                 Ok(s) => s,
                 Err(e) => {
                     let msg = crate::grid::error_text(&e);
@@ -233,7 +248,11 @@ impl DataTab {
                     return;
                 }
             };
-            let cols = session.table_columns(&object.schema, &object.name).await;
+            let session_in = session.in_action(&tag);
+            let cols = session_in
+                .step(t!("step-read-columns"))
+                .table_columns(&object.schema, &object.name)
+                .await;
             // Enum labels for the value editor (ADR-041), read once per tab. User-defined types
             // have oids from 16384 up (PostgreSQL's FirstNormalObjectId; CockroachDB's are higher
             // still), so built-in types cost no query; SQLite reports no oids.
@@ -245,7 +264,10 @@ impl DataTab {
                     .filter(|o| *o >= 16384)
                     .collect();
                 for oid in oids {
-                    if let Ok(labels) = session.enum_labels(oid).await
+                    if let Ok(labels) = session_in
+                        .step(t!("step-enum-labels"))
+                        .enum_labels(oid)
+                        .await
                         && !labels.is_empty()
                     {
                         enum_labels.insert(oid, labels);
@@ -254,12 +276,14 @@ impl DataTab {
             }
             // The full description decides editability; the grid still works without it (read-only).
             let described = std::time::Instant::now();
-            let desc = session
+            let desc = session_in
+                .step(t!("step-check-editable"))
                 .describe_table(&object.database, &object.schema, &object.name)
                 .await
                 .map_err(|e| crate::grid::error_text(&e).to_string());
             crate::perf::since("describe", described);
-            let estimate = session
+            let estimate = session_in
+                .step(t!("step-estimate"))
                 .estimate_rows(&object.schema, &object.name)
                 .await
                 .ok()
@@ -352,6 +376,9 @@ impl DataTab {
             delegate.value_filters = filters;
         }
         delegate.set_virtual_columns(self.virtual_columns(cx));
+        if let Some(tag) = self.open_action.take() {
+            delegate.begin_action(tag);
+        }
         let state = cx.new(|cx| TableState::new(delegate, window, cx).cell_selectable(true));
         self._subs
             .push(cx.subscribe_in(&state, window, Self::on_table_event));
@@ -394,6 +421,10 @@ impl DataTab {
         };
         let object = self.object.clone();
         let read_only_profile = self.conns.read(cx).profile.read_only || session.info().read_only;
+        let session = session.in_action(&ActionTag::new(t!(
+            "action-describe",
+            target = format!("{}.{}", object.schema, object.name)
+        )));
         self.describe_task = Some(cx.spawn(async move |this, cx| {
             let res = session
                 .describe_table(&object.database, &object.schema, &object.name)
@@ -1092,6 +1123,10 @@ impl DataTab {
         let value_filters = table.read(cx).delegate().value_filters.clone();
         let object = self.object.clone();
         self.counting = true;
+        let session = session.in_action(&ActionTag::new(t!(
+            "action-count",
+            target = format!("{}.{}", object.schema, object.name)
+        )));
         self.count_task = Some(cx.spawn(async move |this, cx| {
             let res = session.count_exact(&object, &filter, &value_filters).await;
             this.update(cx, |t, cx| {
@@ -1959,4 +1994,12 @@ const EMPTY_STATE_TOP: f32 = 34.;
 
 fn fmt_elapsed(d: Duration) -> String {
     format!("{} ms", d.as_millis())
+}
+
+/// The action of opening `object`'s tab (ADR-080).
+pub(crate) fn open_action(object: &RelationRef) -> ActionTag {
+    ActionTag::new(t!(
+        "action-open",
+        target = format!("{}.{}", object.schema, object.name)
+    ))
 }

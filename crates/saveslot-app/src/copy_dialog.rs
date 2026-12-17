@@ -7,6 +7,7 @@
 //! Guard rails apply to the target, as for edits: a read-only target is refused, a production
 //! target and replacing a table must be confirmed.
 
+use crate::i18n::t;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -25,12 +26,12 @@ use saveslot_core::table_copy::{
     CopyColumn, CopyExtras, CopyMode, SourceShape, copy_ddl, load_target, map_columns,
     map_result_columns, select_sql,
 };
+use saveslot_core::timing::ActionTag;
 use saveslot_core::type_map::Fidelity;
 use saveslot_core::{
     AuthMethod, AuthSource, ColumnDef, ConnectionProfile, EngineKind, EnvTag, RelationRef, Secret,
     dialect_for,
 };
-use saveslot_pg::SessionHandle;
 use saveslot_transfer::ErrorPolicy;
 
 use crate::import::{CopyStep, ImportJob, ImportTasks, JobSource};
@@ -229,7 +230,13 @@ impl CopyDialog {
         self.loading = 1;
         cx.spawn_in(window, async move |this, cx| {
             let items = async {
-                let s = SessionHandle::connect(&rt, &profile, password).await?;
+                let s = crate::op_log::connect_in(
+                    &rt,
+                    &profile,
+                    password,
+                    &ActionTag::new(t!("action-prepare-copy")),
+                )
+                .await?;
                 let mut items = Vec::new();
                 match &source {
                     CopySource::Tables { schema, tables } => {
@@ -393,9 +400,14 @@ impl CopyDialog {
                 } else {
                     password
                 };
-                let s = SessionHandle::connect(&rt, &profile, password.clone())
-                    .await
-                    .map_err(|e| e.to_string())?;
+                let s = crate::op_log::connect_in(
+                    &rt,
+                    &profile,
+                    password.clone(),
+                    &ActionTag::new(t!("action-test-connection-plain")),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
                 let engine = s.info().engine;
                 s.close();
                 Ok::<_, String>((engine, password))

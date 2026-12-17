@@ -7,6 +7,7 @@ use gpui_kit::component::v_flex;
 use gpui_kit::{
     Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Task, Window, div,
 };
+use saveslot_core::timing::ActionTag;
 use saveslot_core::{RelationRef, dialect_for, format_age, format_size, group_digits};
 use saveslot_model::RelationStats;
 
@@ -50,8 +51,13 @@ impl InfoTab {
         let weak = self.conns.downgrade();
         let o = self.object.clone();
         self._task = Some(cx.spawn(async move |this, cx| {
+            let tag = ActionTag::new(t!(
+                "action-read-sizes",
+                target = format!("{}.{}", o.schema, o.name)
+            ));
             let res =
-                ProfileConnections::relation_info(&weak, cx, &o.database, &o.schema, &o.name).await;
+                ProfileConnections::relation_info(&weak, cx, &o.database, &o.schema, &o.name, &tag)
+                    .await;
             this.update(cx, |t, cx| {
                 t.stats = match res {
                     Ok((s, e)) => Stats::Ready(s, e),

@@ -2,6 +2,8 @@
 //! The dependencies are read from the server when the dialog opens and nothing is sent before Run.
 //! Production-tagged profiles also need the confirmation box; read-only ones cannot run.
 
+use crate::i18n::t;
+use saveslot_core::timing::ActionTag;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -115,35 +117,37 @@ impl DropDialog {
         let weak = conns.downgrade();
         let wanted = target.clone();
         cx.spawn(async move |this, cx| {
-            let state = match ProfileConnections::read_for_drop(&weak, cx, &wanted.database).await {
-                Ok((session, model)) => {
-                    let dialect = dialect_for(session.info().engine);
-                    let index = ModelIndex::build(&model, dialect);
-                    let found = index.locate(&model, &wanted.id);
-                    let statements = found.map(|(schema, object)| {
-                        let sql = |cascade| drop_statement(dialect, schema, object, cascade);
-                        (sql(false), sql(true))
-                    });
-                    match statements {
-                        None => State::Failed("The object no longer exists.".into()),
-                        Some((Ok(Some(restrict)), Ok(Some(cascade)))) => {
-                            let dependents = drop_preview(&model, &index, dialect, &wanted.id);
-                            State::Ready(Box::new(Preview {
-                                session,
-                                dependents,
-                                restrict,
-                                cascade,
-                            }))
+            let tag = ActionTag::new(t!("action-prepare-drop"));
+            let state =
+                match ProfileConnections::read_for_drop(&weak, cx, &wanted.database, &tag).await {
+                    Ok((session, model)) => {
+                        let dialect = dialect_for(session.info().engine);
+                        let index = ModelIndex::build(&model, dialect);
+                        let found = index.locate(&model, &wanted.id);
+                        let statements = found.map(|(schema, object)| {
+                            let sql = |cascade| drop_statement(dialect, schema, object, cascade);
+                            (sql(false), sql(true))
+                        });
+                        match statements {
+                            None => State::Failed("The object no longer exists.".into()),
+                            Some((Ok(Some(restrict)), Ok(Some(cascade)))) => {
+                                let dependents = drop_preview(&model, &index, dialect, &wanted.id);
+                                State::Ready(Box::new(Preview {
+                                    session,
+                                    dependents,
+                                    restrict,
+                                    cascade,
+                                }))
+                            }
+                            Some((Err(e), _)) | Some((_, Err(e))) => State::Failed(e.to_string()),
+                            Some(_) => State::Failed(format!(
+                                "SaveSlot cannot drop a {} yet.",
+                                wanted.kind.label()
+                            )),
                         }
-                        Some((Err(e), _)) | Some((_, Err(e))) => State::Failed(e.to_string()),
-                        Some(_) => State::Failed(format!(
-                            "SaveSlot cannot drop a {} yet.",
-                            wanted.kind.label()
-                        )),
                     }
-                }
-                Err(e) => State::Failed(crate::grid::error_text(&e)),
-            };
+                    Err(e) => State::Failed(crate::grid::error_text(&e)),
+                };
             this.update(cx, |t, cx| {
                 t.state = state;
                 cx.notify();
@@ -222,7 +226,9 @@ impl DropDialog {
         let State::Ready(preview) = &self.state else {
             return;
         };
-        let session = preview.session.clone();
+        let session = preview
+            .session
+            .in_action(&ActionTag::new(t!("action-run-change")));
         // Every schema that can have changed, to be read again.
         let mut schemas: Vec<String> = preview
             .dependents

@@ -17,10 +17,12 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, Global, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
-    Window, div, px,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
+    px,
 };
-use saveslot_core::timing::{OpKind, OpLog, OpRecord, SLOW, duration_label};
+use std::time::Duration;
+
+use saveslot_core::timing::{ActionTag, LogEntry, OpKind, OpLog, OpRecord, SLOW, duration_label};
 use saveslot_pg::DriverRuntime;
 
 use crate::i18n::t;
@@ -34,7 +36,19 @@ struct Inbox {
 
 pub struct OpLogView {
     log: OpLog,
+    open: Open,
     _drain: Task<()>,
+}
+
+/// One log entry as tests see it.
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub struct TestEntry {
+    pub action: Option<String>,
+    /// Kind, target and step name of each kept step.
+    pub steps: Vec<(OpKind, Option<String>, Option<String>)>,
+    pub ok: bool,
+    pub background: bool,
 }
 
 struct GlobalOpLog(Entity<OpLogView>);
@@ -61,6 +75,7 @@ pub fn install(runtime: &DriverRuntime, cx: &mut App) {
     }));
     let view = cx.new(|cx| OpLogView {
         log: OpLog::default(),
+        open: Open::Newest,
         _drain: cx.spawn(async move |this, cx| {
             loop {
                 let (taken, wait) = {
@@ -94,6 +109,21 @@ pub fn install(runtime: &DriverRuntime, cx: &mut App) {
     cx.set_global(GlobalOpLog(view));
 }
 
+/// Connect as a step of `tag`, returning a session tagged for the rest of the action (ADR-080).
+/// For a session that outlives the action, use `SessionHandle::connect_in` and tag clones.
+pub async fn connect_in(
+    rt: &DriverRuntime,
+    profile: &saveslot_core::ConnectionProfile,
+    password: Option<saveslot_core::Secret>,
+    tag: &ActionTag,
+) -> Result<saveslot_pg::SessionHandle, saveslot_core::CoreError> {
+    Ok(
+        saveslot_pg::SessionHandle::connect_in(rt, profile, password, Some(tag))
+            .await?
+            .in_action(tag),
+    )
+}
+
 fn kind_label(kind: OpKind) -> String {
     match kind {
         OpKind::Connect => t!("op-connect"),
@@ -106,19 +136,50 @@ fn kind_label(kind: OpKind) -> String {
         OpKind::SchemaLoad => t!("op-schema-load"),
         OpKind::Stream => t!("op-stream"),
         OpKind::Load => t!("op-load"),
-        OpKind::SqliteJob => t!("op-sqlite-job"),
+        OpKind::EngineCall => t!("op-engine-call"),
     }
 }
 
-/// The status bar text for `r`: `Page fetch · 42 ms`.
-fn status_text(r: &OpRecord) -> String {
-    format!("{} · {}", kind_label(r.kind), duration_label(r.elapsed))
+/// The status bar text for `e`: `Open public.orders · 412 ms`, or `Page fetch · 42 ms` for an
+/// operation run outside any action.
+fn status_text(e: &LogEntry) -> String {
+    let name = e
+        .action
+        .as_deref()
+        .map_or_else(|| kind_label(e.first().kind), str::to_owned);
+    format!("{name} · {}", duration_label(e.total))
 }
 
-fn clock(r: &OpRecord) -> String {
-    chrono::DateTime::<chrono::Local>::from(r.finished)
+/// A step's name (*Read columns*), or its kind when the code that ran it gave none.
+fn step_label(r: &OpRecord) -> String {
+    r.step
+        .as_deref()
+        .map_or_else(|| kind_label(r.kind), str::to_owned)
+}
+
+/// The line under an action: `connection · 17:03:46 · 11 steps`.
+fn meta_line(e: &LogEntry) -> String {
+    format!(
+        "{} · {} · {}",
+        e.first().connection,
+        clock(e),
+        t!("op-steps", count = e.steps.len() + e.more)
+    )
+}
+
+fn clock(e: &LogEntry) -> String {
+    chrono::DateTime::<chrono::Local>::from(e.finished())
         .format("%H:%M:%S")
         .to_string()
+}
+
+/// Which action the popover shows split into its steps.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Open {
+    /// The newest action, whichever that is when the list is drawn.
+    Newest,
+    Id(u64),
+    Closed,
 }
 
 impl OpLogView {
@@ -129,20 +190,31 @@ impl OpLogView {
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.log.clear();
+        self.open = Open::Newest;
         cx.notify();
     }
 
+    /// Each entry, newest first: the action's name (none for a single operation), its steps'
+    /// kinds and targets, success, and whether it is a background operation.
     #[cfg(test)]
-    pub fn entries_for_test(&self) -> Vec<(OpKind, Option<String>, bool, bool)> {
+    pub fn entries_for_test(&self) -> Vec<TestEntry> {
         self.log
             .newest_first()
-            .map(|r| {
-                (
-                    r.kind,
-                    r.target.as_deref().map(str::to_owned),
-                    r.ok,
-                    r.background,
-                )
+            .map(|e| TestEntry {
+                action: e.action.as_deref().map(str::to_owned),
+                steps: e
+                    .steps
+                    .iter()
+                    .map(|r| {
+                        (
+                            r.kind,
+                            r.target.as_deref().map(str::to_owned),
+                            r.step.as_deref().map(str::to_owned),
+                        )
+                    })
+                    .collect(),
+                ok: e.ok,
+                background: e.background,
             })
             .collect()
     }
@@ -152,66 +224,233 @@ impl OpLogView {
         self.log.latest_foreground().map(status_text)
     }
 
-    fn render_list(&self, this: Entity<Self>, cx: &App) -> gpui_kit::AnyElement {
+    fn toggle(&mut self, id: u64, newest: bool, cx: &mut Context<Self>) {
+        let shown = match self.open {
+            Open::Newest => newest,
+            Open::Id(open) => open == id,
+            Open::Closed => false,
+        };
+        self.open = if shown { Open::Closed } else { Open::Id(id) };
+        cx.notify();
+    }
+
+    /// The popover: each action as a run with its total, opened into splits whose bars show
+    /// where the time went. `width` is what the window leaves for it.
+    fn render_list(
+        &self,
+        this: Entity<Self>,
+        width: gpui_kit::Pixels,
+        cx: &App,
+    ) -> gpui_kit::AnyElement {
         let theme = cx.theme();
         let (muted, yellow, danger) = (theme.muted_foreground, theme.yellow, theme.danger);
-        let rows = self.log.newest_first().enumerate().map(|(i, r)| {
-            let color = if !r.ok {
+        let (track, bar, border) = (theme.muted, theme.muted_foreground, theme.border);
+        let mono = theme.mono_font_family.clone();
+        let tint = |ok: bool, elapsed: Duration| {
+            if !ok {
                 Some(danger)
-            } else if r.elapsed >= SLOW {
+            } else if elapsed >= SLOW {
                 Some(yellow)
-            } else if r.background {
-                Some(muted)
             } else {
                 None
+            }
+        };
+        // A fixed time column keeps every figure in view however narrow the panel gets.
+        let time = |d: Duration, ok: bool, strong: bool| {
+            div()
+                .w(px(64.))
+                .flex_shrink_0()
+                .text_right()
+                .font_family(mono.clone())
+                .when(strong, |el| {
+                    el.text_size(crate::ui::text::MD)
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                })
+                .when_some(tint(ok, d), |el, c| el.text_color(c))
+                .child(duration_label(d))
+        };
+        let newest_action = self
+            .log
+            .newest_first()
+            .find(|e| e.action.is_some())
+            .map(|e| e.id);
+        let mut rows: Vec<gpui_kit::AnyElement> = Vec::new();
+        for (n, e) in self.log.newest_first().enumerate() {
+            let id = e.id;
+            let entry = v_flex()
+                .id(("op-entry", id))
+                .py(px(5.))
+                .when(n > 0, |el| el.border_t_1().border_color(border));
+            let Some(action) = e.action.as_deref() else {
+                // A single operation: one line, grey when SaveSlot ran it on its own.
+                let first = e.first();
+                let what = match first.target.as_deref() {
+                    Some(t) => format!("{} · {t}", step_label(first)),
+                    None => step_label(first),
+                };
+                rows.push(
+                    entry
+                        .child(
+                            h_flex()
+                                .gap(px(8.))
+                                .pl(px(18.))
+                                .when(e.background, |el| el.text_color(muted))
+                                .when(!e.ok, |el| el.child(Icon::new(IconName::CircleX).size_3()))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .child(what),
+                                )
+                                .child(div().flex_shrink_0().text_color(muted).child(format!(
+                                    "{} · {}",
+                                    first.connection,
+                                    clock(e)
+                                )))
+                                .child(time(e.total, e.ok, false)),
+                        )
+                        .into_any_element(),
+                );
+                continue;
             };
-            h_flex()
-                .id(("op-row", i))
-                .gap(px(10.))
-                .py(px(2.))
-                .when_some(color, |el, c| el.text_color(c))
-                .child(div().w(px(56.)).flex_shrink_0().child(clock(r)))
+            let newest = newest_action == Some(id);
+            let expanded = match self.open {
+                Open::Newest => newest,
+                Open::Id(open) => open == id,
+                Open::Closed => false,
+            };
+            let view = this.clone();
+            let mut entry = entry
                 .child(
                     h_flex()
-                        .w(px(120.))
-                        .flex_shrink_0()
-                        .gap(px(4.))
-                        .when(!r.ok, |el| el.child(Icon::new(IconName::CircleX).size_3()))
-                        .child(kind_label(r.kind)),
+                        .id(("op-row", id))
+                        .gap(px(6.))
+                        .cursor_pointer()
+                        .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle(id, newest, cx)))
+                        .child(
+                            Icon::new(if expanded {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .size_3()
+                            .text_color(muted),
+                        )
+                        .when(!e.ok, |el| {
+                            el.child(Icon::new(IconName::CircleX).size_3().text_color(danger))
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .text_size(crate::ui::text::SM)
+                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                .child(action.to_owned()),
+                        )
+                        .child(time(e.total, e.ok, true)),
                 )
                 .child(
                     div()
-                        .w(px(110.))
-                        .flex_shrink_0()
+                        .pl(px(18.))
+                        .text_color(muted)
                         .overflow_hidden()
                         .text_ellipsis()
-                        .child(SharedString::from(r.connection.to_string())),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(r.target.as_deref().unwrap_or("").to_owned()),
-                )
-                .child(
-                    div()
-                        .w(px(56.))
-                        .flex_shrink_0()
-                        .text_right()
-                        .child(duration_label(r.elapsed)),
-                )
-        });
+                        .child(meta_line(e)),
+                );
+            if expanded {
+                const TRACK: f32 = 120.;
+                let splits = saveslot_core::timing::splits(e);
+                for (k, (r, sp)) in e.steps.iter().zip(&splits).enumerate() {
+                    let fill = if !r.ok {
+                        danger
+                    } else if sp.slowest {
+                        yellow
+                    } else {
+                        bar
+                    };
+                    entry = entry.child(
+                        h_flex()
+                            .id(("op-step", id * 1000 + k as u64))
+                            .gap(px(8.))
+                            .pl(px(30.))
+                            .pt(px(2.))
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(4.))
+                                    .overflow_hidden()
+                                    .when(!r.ok, |el| {
+                                        el.child(
+                                            Icon::new(IconName::CircleX)
+                                                .size_3()
+                                                .text_color(danger),
+                                        )
+                                    })
+                                    .child(div().flex_shrink_0().child(step_label(r)))
+                                    .when_some(r.target.as_deref(), |el, t| {
+                                        el.child(
+                                            div()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .text_color(muted)
+                                                .child(t.to_owned()),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .w(px(TRACK))
+                                    .h(px(6.))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(track)
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .rounded_full()
+                                            .bg(fill)
+                                            // A sliver stays visible for the quickest steps.
+                                            .w(px((sp.share * TRACK).max(2.))),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w(px(56.))
+                                    .flex_shrink_0()
+                                    .text_color(yellow)
+                                    .when(sp.slowest, |el| el.child(t!("op-slowest"))),
+                            )
+                            .child(time(r.elapsed, r.ok, false)),
+                    );
+                }
+                if e.more > 0 {
+                    entry = entry.child(
+                        div()
+                            .pl(px(30.))
+                            .pt(px(2.))
+                            .text_color(muted)
+                            .child(t!("op-more", count = e.more)),
+                    );
+                }
+            }
+            rows.push(entry.into_any_element());
+        }
         v_flex()
-            .w(px(520.))
-            .gap(px(6.))
+            .w(width)
+            .gap(px(4.))
             .text_size(crate::ui::text::XS)
             .child(
                 h_flex()
                     .justify_between()
                     .child(
                         div()
+                            .text_size(crate::ui::text::SM)
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .child(t!("op-log-title")),
                     )
@@ -229,7 +468,7 @@ impl OpLogView {
             .child(
                 v_flex()
                     .id("op-log-rows")
-                    .max_h(px(360.))
+                    .max_h(px(420.))
                     .overflow_y_scroll()
                     .children(rows),
             )
@@ -253,9 +492,12 @@ impl Render for OpLogView {
                     .label(status_text(latest))
                     .tooltip(t!("op-log-tip")),
             )
-            .content(move |_, _, cx| {
+            .content(move |_, window, cx| {
                 let view = this.clone();
-                this.read(cx).render_list(view, cx)
+                // The popover keeps to the window; its content must fit too, padding included.
+                let room = window.viewport_size().width - px(48.);
+                let width = px(560.).min(room).max(px(280.));
+                this.read(cx).render_list(view, width, cx)
             })
             .into_any_element()
     }
@@ -264,19 +506,58 @@ impl Render for OpLogView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, SystemTime};
+    use std::time::SystemTime;
 
-    #[test]
-    fn the_status_text_names_the_operation_and_its_time() {
-        let r = OpRecord {
-            kind: OpKind::PageFetch,
+    fn rec(kind: OpKind, ms: u64, action: Option<&ActionTag>) -> OpRecord {
+        OpRecord {
+            kind,
             connection: "c".into(),
             target: None,
             finished: SystemTime::UNIX_EPOCH,
-            elapsed: Duration::from_millis(42),
+            elapsed: Duration::from_millis(ms),
             ok: true,
             background: false,
+            action: action.cloned(),
+            step: None,
+        }
+    }
+
+    #[test]
+    fn the_status_text_names_a_single_operation_and_its_time() {
+        let mut log = OpLog::default();
+        log.push(rec(OpKind::PageFetch, 42, None));
+        let e = log.latest_foreground().expect("an entry");
+        assert_eq!(status_text(e), "Page fetch · 42 ms");
+    }
+
+    #[test]
+    fn the_status_text_of_an_action_is_its_name_and_total() {
+        let mut log = OpLog::default();
+        let tag = ActionTag::new("Open public.orders");
+        log.push(rec(OpKind::Connect, 180, Some(&tag)));
+        log.push(rec(OpKind::PageFetch, 85, Some(&tag)));
+        let e = log.latest_foreground().expect("an entry");
+        assert_eq!(status_text(e), "Open public.orders · 265 ms");
+    }
+
+    #[test]
+    fn a_step_reads_as_its_name_or_its_kind() {
+        let named = OpRecord {
+            step: Some("Read columns".into()),
+            ..rec(OpKind::Query, 5, None)
         };
-        assert_eq!(status_text(&r), "Page fetch · 42 ms");
+        assert_eq!(step_label(&named), "Read columns");
+        assert_eq!(step_label(&rec(OpKind::SchemaLoad, 5, None)), "Schema load");
+    }
+
+    #[test]
+    fn the_meta_line_counts_kept_and_dropped_steps() {
+        let mut log = OpLog::default();
+        let tag = ActionTag::new("Open public.orders");
+        log.push(rec(OpKind::Connect, 1, Some(&tag)));
+        log.push(rec(OpKind::Query, 1, Some(&tag)));
+        let e = log.latest_foreground().expect("an entry");
+        assert!(meta_line(e).starts_with("c · "), "{}", meta_line(e));
+        assert!(meta_line(e).ends_with(" · 2 steps"), "{}", meta_line(e));
     }
 }

@@ -3,6 +3,8 @@
 //! privilege is a note above the list, not an error. Nothing here changes server state except
 //! cancel and terminate, which are always confirmed.
 
+use crate::i18n::t;
+use saveslot_core::timing::ActionTag;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -157,16 +159,29 @@ impl AdminTab {
         let (profile, password) = self.conns.read(cx).connection_params(&db);
         let runtime = cx.global::<crate::state::AppState>().runtime.clone();
         let existing = self.session.clone();
+        // A refresh the user asked for is an action; an auto-refresh is background work.
+        let tag = (!background)
+            .then(|| ActionTag::new(t!("action-admin-refresh", target = view.title())));
         self._task = Some(cx.spawn(async move |this, cx| {
             let res: Result<(Data, saveslot_pg::SessionHandle), saveslot_core::CoreError> = async {
                 let s = match existing {
                     Some(s) => s,
                     None => {
-                        saveslot_pg::SessionHandle::connect(&runtime, &profile, password).await?
+                        saveslot_pg::SessionHandle::connect_in(
+                            &runtime,
+                            &profile,
+                            password,
+                            tag.as_ref(),
+                        )
+                        .await?
                     }
                 };
+                // The tab keeps the untagged session; this refresh uses a tagged clone.
                 let kept = s.clone();
-                let s = if background { s.background() } else { s };
+                let s = match &tag {
+                    Some(tag) => s.in_action(tag),
+                    None => s.background(),
+                };
                 let data = match view {
                     AdminView::Activity => Data::Activity(s.list_activity().await?),
                     AdminView::Locks => {
@@ -285,7 +300,8 @@ impl AdminTab {
         let db = self.database.clone();
         self._task = Some(cx.spawn(async move |this, cx| {
             let res = async {
-                let s = ProfileConnections::session_for(&weak, cx, &db).await?;
+                let tag = ActionTag::new(t!("action-admin-signal"));
+                let s = ProfileConnections::session_in(&weak, cx, &db, &tag).await?;
                 s.signal_session(&p.id, p.terminate).await
             }
             .await;

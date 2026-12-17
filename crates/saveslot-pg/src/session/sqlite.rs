@@ -9,7 +9,7 @@ use saveslot_core::{ApplyError, ConnectionProfile, CoreError, StreamEvent};
 use saveslot_sqlite::Engine;
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::{Canceller, Command, SessionHandle, SessionState};
+use super::{Canceller, Command, Envelope, SessionHandle, SessionState};
 
 /// Work for the engine's thread (introspection and other engine-specific calls).
 pub(crate) type SqliteJob = Box<dyn FnOnce(&mut Engine) + Send>;
@@ -22,7 +22,7 @@ impl SessionHandle {
         profile.validate()?;
         let profile = profile.clone();
         let (opened_tx, opened_rx) = oneshot::channel();
-        let (tx, rx) = mpsc::channel::<Command>(16);
+        let (tx, rx) = mpsc::channel::<Envelope>(16);
         let (state_tx, state_rx) = watch::channel(SessionState::Idle);
         let tx_status = Arc::new(AtomicU8::new(0));
         let thread_tx_status = tx_status.clone();
@@ -62,17 +62,21 @@ impl SessionHandle {
         &self,
         f: impl FnOnce(&mut Engine) -> Result<T, CoreError> + Send + 'static,
     ) -> Result<T, CoreError> {
-        self.timed(OpKind::SqliteJob, None, |r| r.is_ok(), async {
-            let (reply, rx) = oneshot::channel();
-            let job: SqliteJob = Box::new(move |engine| {
-                let _ = reply.send(f(engine));
-            });
-            self.tx
-                .send(Command::Sqlite(job))
-                .await
-                .map_err(|_| CoreError::SessionClosed)?;
-            rx.await.map_err(|_| CoreError::SessionClosed)?
-        })
+        self.timed(
+            OpKind::EngineCall,
+            None,
+            Result::is_ok,
+            move |mark| async move {
+                let (reply, rx) = oneshot::channel();
+                let job: SqliteJob = Box::new(move |engine| {
+                    let _ = reply.send(f(engine));
+                });
+                self.send(Command::Sqlite(job), mark)
+                    .await
+                    .map_err(|_| CoreError::SessionClosed)?;
+                rx.await.map_err(|_| CoreError::SessionClosed)?
+            },
+        )
         .await
     }
 }
@@ -133,11 +137,12 @@ impl SessionHandle {
 /// The engine thread's loop: one command at a time, until every handle is gone or `Close`.
 fn serve(
     mut engine: Engine,
-    mut rx: mpsc::Receiver<Command>,
+    mut rx: mpsc::Receiver<Envelope>,
     state: &watch::Sender<SessionState>,
     tx_status: &AtomicU8,
 ) {
-    while let Some(cmd) = rx.blocking_recv() {
+    while let Some(envelope) = rx.blocking_recv() {
+        let cmd = envelope.open();
         if matches!(cmd, Command::Close) {
             break;
         }

@@ -105,5 +105,5 @@ fn an_auto_refresh_is_logged_as_background_work(cx: &mut TestAppContext) {
         log.read_with(cx, |l, _| !l.entries_for_test().is_empty())
     });
     let entries = log.read_with(cx, |l, _| l.entries_for_test());
-    assert!(entries.iter().all(|e| e.3), "{entries:?}");
+    assert!(entries.iter().all(|e| e.background), "{entries:?}");
 }

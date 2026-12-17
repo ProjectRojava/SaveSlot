@@ -1366,66 +1366,139 @@ fn op_log(cx: &mut TestAppContext) -> Entity<crate::op_log::OpLogView> {
         .expect("the operation log is installed")
 }
 
+/// The newest entry named `name` once one has steps of `kind`, with the status bar text.
+fn wait_for_action(
+    cx: &mut TestAppContext,
+    name: &str,
+    kind: saveslot_core::timing::OpKind,
+) -> (crate::op_log::TestEntry, Option<String>) {
+    let log = op_log(cx);
+    let find = |l: &crate::op_log::OpLogView| {
+        l.entries_for_test()
+            .into_iter()
+            .find(|e| e.action.as_deref() == Some(name) && e.steps.iter().any(|s| s.0 == kind))
+    };
+    wait_for(cx, &format!("the action {name:?} is logged"), |cx| {
+        log.read_with(cx, |l, _| find(l).is_some())
+    });
+    log.read_with(cx, |l, _| {
+        (find(l).expect("found just now"), l.status_text_for_test())
+    })
+}
+
 #[gpui_kit::test]
-fn opening_a_table_shows_a_page_fetch_in_the_status_bar(cx: &mut TestAppContext) {
+fn opening_a_table_is_one_action_with_its_steps(cx: &mut TestAppContext) {
     use saveslot_core::timing::OpKind;
     for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
         let Some(c) = connect_workspace(cx, var) else {
             continue;
         };
         let _ = open_table(cx, &c, "big");
-        let log = op_log(cx);
-        wait_for(cx, "a page fetch is logged", |cx| {
-            log.read_with(cx, |l, _| {
-                l.entries_for_test().iter().any(|(k, target, ok, bg)| {
-                    *k == OpKind::PageFetch
-                        && *ok
-                        && !*bg
-                        && target.as_deref() == Some("public.big")
-                })
-            })
-        });
-        // The item shows the newest foreground operation (the connect's model load may land after
-        // the page).
-        let (entries, text) =
-            log.read_with(cx, |l, _| (l.entries_for_test(), l.status_text_for_test()));
-        let newest_foreground = entries.iter().find(|e| !e.3).map(|e| e.0);
-        assert!(text.is_some() && newest_foreground.is_some(), "{text:?}");
+        let (open, _) = wait_for_action(cx, "Open public.big", OpKind::PageFetch);
+        let kinds: Vec<_> = open.steps.iter().map(|s| s.0).collect();
+        assert_eq!(kinds.first(), Some(&OpKind::Connect), "{open:?}");
+        assert!(kinds.contains(&OpKind::SchemaLoad), "{open:?}");
+        assert!(
+            open.steps
+                .iter()
+                .any(|s| s.0 == OpKind::PageFetch && s.1.as_deref() == Some("public.big")),
+            "{open:?}"
+        );
+        assert!(open.ok, "{open:?}");
     }
 }
 
 #[gpui_kit::test]
-fn scrolling_prefetches_are_logged_but_do_not_replace_the_status_item(cx: &mut TestAppContext) {
+fn opening_a_table_names_its_steps(cx: &mut TestAppContext) {
+    use saveslot_core::timing::OpKind;
+    for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
+        let Some(c) = connect_workspace(cx, var) else {
+            continue;
+        };
+        let _ = open_table(cx, &c, "big");
+        let _ = wait_for_action(cx, "Open public.big", OpKind::PageFetch);
+        // The structure view's DDL read can land after the first page.
+        let log = cx
+            .update(|cx| crate::op_log::OpLogView::global(cx))
+            .expect("the operation log is installed");
+        let open = |cx: &mut TestAppContext| {
+            log.read_with(cx, |l, _| {
+                l.entries_for_test()
+                    .into_iter()
+                    .find(|e| e.action.as_deref() == Some("Open public.big"))
+                    .expect("the open action is logged")
+            })
+        };
+        wait_for(cx, "the DDL read is logged", |cx| {
+            open(cx)
+                .steps
+                .iter()
+                .any(|s| s.2.as_deref() == Some("Read DDL"))
+        });
+        let open = open(cx);
+        let names: Vec<&str> = open.steps.iter().filter_map(|s| s.2.as_deref()).collect();
+        for want in [
+            "Read columns",
+            "Check editable",
+            "Estimate rows",
+            "Describe table",
+            "Read DDL",
+        ] {
+            assert!(names.contains(&want), "{var}: no {want:?} in {names:?}");
+        }
+        assert!(
+            names.iter().any(|n| n.starts_with("Rows 1–")),
+            "{var}: no first page in {names:?}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn scrolling_is_an_action_of_its_own(cx: &mut TestAppContext) {
     use saveslot_core::timing::OpKind;
     let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let (_data, table) = open_table(cx, &c, "big");
-    let log = op_log(cx);
+    let _ = wait_for_action(cx, "Open public.big", OpKind::PageFetch);
+    // Let the open's prefetches settle, so the scroll starts an action of its own.
+    wait_for(cx, "the open's pages are in", |cx| {
+        table.read_with(cx, |t, _| !t.delegate().is_loading())
+    });
+    std::thread::sleep(std::time::Duration::from_millis(600));
     scroll_to(cx, &c, &table, 500_000);
     wait_for(cx, "prefetch around the jump", |cx| {
         frame(cx, &c);
         val(cx, &table, 499_600, 0).is_some() && val(cx, &table, 500_600, 0).is_some()
     });
-    wait_for(cx, "a background page fetch is logged", |cx| {
-        log.read_with(cx, |l, _| {
-            l.entries_for_test()
-                .iter()
-                .any(|(k, _, _, bg)| *k == OpKind::PageFetch && *bg)
-        })
-    });
-    // The background fetches never become the item: it names the newest foreground entry.
-    let (entries, text) =
-        log.read_with(cx, |l, _| (l.entries_for_test(), l.status_text_for_test()));
-    let fg = entries.iter().find(|e| !e.3).expect("a foreground entry");
-    assert_ne!(entries.iter().position(|e| e.3), None);
+    let (scroll, text) = wait_for_action(cx, "Scroll public.big", OpKind::PageFetch);
+    assert!(scroll.steps.len() >= 2, "{scroll:?}");
     assert!(
-        text.as_deref().is_some_and(|t| t.starts_with(match fg.0 {
-            OpKind::PageFetch => "Page fetch",
-            OpKind::SchemaLoad => "Schema load",
-            _ => "",
-        })),
-        "{text:?} vs {fg:?}"
+        text.as_deref()
+            .is_some_and(|t| t.starts_with("Scroll public.big · ")),
+        "{text:?} {:#?}",
+        op_log(cx).read_with(cx, |l, _| l.entries_for_test())
+    );
+}
+
+#[gpui_kit::test]
+fn sorting_is_an_action_of_its_own(cx: &mut TestAppContext) {
+    use saveslot_core::timing::OpKind;
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let (_data, table) = open_table(cx, &c, "big");
+    let _ = wait_for_action(cx, "Open public.big", OpKind::PageFetch);
+    table.update(cx, |t, cx| {
+        t.delegate_mut()
+            .reload(None, vec![("id".into(), saveslot_core::Dir::Desc)], cx)
+    });
+    let (sort, text) = wait_for_action(cx, "Sort public.big", OpKind::PageFetch);
+    assert!(sort.ok, "{sort:?}");
+    assert!(
+        text.as_deref()
+            .is_some_and(|t| t.starts_with("Sort public.big · ")),
+        "{text:?}"
     );
 }
 

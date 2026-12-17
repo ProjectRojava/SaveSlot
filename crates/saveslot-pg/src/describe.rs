@@ -60,6 +60,7 @@ impl SessionHandle {
         self.as_one(
             saveslot_core::timing::OpKind::SchemaLoad,
             Some(&target),
+            &quiet,
             quiet.describe_table_unlabelled(database, schema, table),
         )
         .await

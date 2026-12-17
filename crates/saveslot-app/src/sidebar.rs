@@ -7,6 +7,7 @@
 //! state stable across refreshes. Opening a database loads its model (the local cache first, then
 //! the server); the sidebar never queries the server itself.
 
+use saveslot_core::timing::ActionTag;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -673,9 +674,19 @@ impl SchemaSidebar {
         let task = relation_kind_of(o.kind).map(|_| {
             let weak = self.conns.downgrade();
             cx.spawn(async move |this, cx| {
-                let res =
-                    ProfileConnections::relation_info(&weak, cx, &o.database, &o.schema, &o.name)
-                        .await;
+                let tag = ActionTag::new(t!(
+                    "action-read-sizes",
+                    target = format!("{}.{}", o.schema, o.name)
+                ));
+                let res = ProfileConnections::relation_info(
+                    &weak,
+                    cx,
+                    &o.database,
+                    &o.schema,
+                    &o.name,
+                    &tag,
+                )
+                .await;
                 this.update(cx, |t, cx| {
                     if let (Some(q), Ok((stats, estimate))) = (t.quick.as_mut(), res) {
                         if let Some(e) = estimate {

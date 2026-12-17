@@ -3,6 +3,7 @@
 //! The job id opens in the jobs tab. What was typed lives only in this dialog: the preview, the
 //! history and every message use the masked text.
 
+use crate::i18n::t;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
@@ -15,6 +16,7 @@ use gpui_kit::{
     AppContext as _, ClipboardItem, Context, Entity, EventEmitter, IntoElement, ParentElement as _,
     Render, SharedString, Styled as _, Task, Window, div, px,
 };
+use saveslot_core::timing::ActionTag;
 use saveslot_core::{EnvTag, RelationRef};
 use saveslot_schema::{
     BackupOptions, Built, ExportFormat, ImportFormat, JobScope, RestoreOptions, scrub, show_backups,
@@ -216,7 +218,8 @@ impl CockroachJobDialog {
         self.message = Some("Listing backups…".into());
         self._task = Some(cx.spawn(async move |this, cx| {
             let res = async {
-                let s = ProfileConnections::session_for(&weak, cx, &db).await?;
+                let tag = ActionTag::new(t!("action-list-backups"));
+                let s = ProfileConnections::session_in(&weak, cx, &db, &tag).await?;
                 s.query(&b.run, 500).await
             }
             .await;
@@ -278,7 +281,8 @@ impl CockroachJobDialog {
         let run = b.run;
         self._task = Some(cx.spawn(async move |this, cx| {
             let res = async {
-                let s = ProfileConnections::session_for(&weak, cx, &db).await?;
+                let tag = ActionTag::new(t!("action-start-job"));
+                let s = ProfileConnections::session_in(&weak, cx, &db, &tag).await?;
                 s.query(&run, 5).await
             }
             .await;

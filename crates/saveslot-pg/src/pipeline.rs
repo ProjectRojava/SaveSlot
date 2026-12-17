@@ -72,6 +72,7 @@ impl SessionHandle {
         self.as_one(
             saveslot_core::timing::OpKind::SchemaLoad,
             Some(database),
+            &quiet,
             quiet.introspect_database_unlabelled(database, prior, opts, now, cancel, on_progress),
         )
         .await

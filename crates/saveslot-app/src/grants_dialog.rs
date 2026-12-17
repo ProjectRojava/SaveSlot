@@ -2,6 +2,8 @@
 //! grant option and column privileges. The `GRANT`/`REVOKE` statements update as cells change;
 //! Execute runs exactly that text through the schema runner, so a failure rolls everything back.
 
+use crate::i18n::t;
+use saveslot_core::timing::ActionTag;
 use std::time::Instant;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -140,7 +142,8 @@ impl GrantsDialog {
         self._task = Some(cx.spawn(async move |this, cx| {
             let res: Result<(GrantsEditor, Vec<DefaultPrivilege>), String> = async {
                 let text = |e| crate::grid::error_text(&e);
-                let s = ProfileConnections::session_for(&weak, cx, &t.database)
+                let tag = ActionTag::new(t!("action-read-grants"));
+                let s = ProfileConnections::session_in(&weak, cx, &t.database, &tag)
                     .await
                     .map_err(text)?;
                 let caps = s.info().capabilities;
@@ -253,7 +256,8 @@ impl GrantsDialog {
         cx.spawn(async move |this, cx| {
             let started = Instant::now();
             let res = async {
-                let s = ProfileConnections::session_for(&weak, cx, &t.database)
+                let tag = ActionTag::new(t!("action-run-change"));
+                let s = ProfileConnections::session_in(&weak, cx, &t.database, &tag)
                     .await
                     .map_err(|e| SchemaError::Session(e.to_string()))?;
                 s.run_schema(statements).await

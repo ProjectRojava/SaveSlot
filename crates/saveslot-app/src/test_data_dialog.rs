@@ -7,6 +7,7 @@
 //! Generating writes: a read-only connection refuses it, and a production one needs a
 //! confirmation.
 
+use crate::i18n::t;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
@@ -21,6 +22,7 @@ use gpui_kit::{
 };
 use saveslot_core::tasks::TaskKind;
 use saveslot_core::test_data::{GenKind, Generator, TablePlan, plan_table};
+use saveslot_core::timing::ActionTag;
 use saveslot_core::{Cell, ConnectionProfile, EnvTag, RelationRef, Secret};
 use saveslot_pg::SessionHandle;
 use saveslot_transfer::generate::{GenerateJob, preview};
@@ -116,7 +118,7 @@ impl TestDataDialog {
         let runtime = cx.global::<AppState>().runtime.clone();
         let (p, pw) = (self.req.profile.clone(), self.req.password.clone());
         async move {
-            SessionHandle::connect(&runtime, &p, pw)
+            crate::op_log::connect_in(&runtime, &p, pw, &ActionTag::new(t!("action-test-data")))
                 .await
                 .map_err(|e| e.to_string())
         }

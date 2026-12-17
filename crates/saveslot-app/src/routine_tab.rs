@@ -4,6 +4,8 @@
 //! What to run is `saveslot_schema::routine`; this file only shows it and runs what it returns.
 //! Read-only connections cannot compile; production ones need the confirmation box.
 
+use crate::i18n::t;
+use saveslot_core::timing::ActionTag;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -241,7 +243,9 @@ impl RoutineTab {
         let weak = self.conns.downgrade();
         let (database, schema) = (self.database.clone(), self.schema.clone());
         cx.spawn(async move |this, cx| {
-            let read = ProfileConnections::read_table_schema(&weak, cx, &database, &schema).await;
+            let tag = ActionTag::new(t!("action-read-schema", target = schema.clone()));
+            let read =
+                ProfileConnections::read_table_schema(&weak, cx, &database, &schema, &tag).await;
             this.update(cx, |t, cx| {
                 match read {
                     Ok((_, schema)) => t.found(&schema, replace_text, cx),
@@ -493,7 +497,8 @@ impl RoutineTab {
                 .map(|s| s.sql.as_str())
                 .collect::<Vec<_>>()
                 .join(";\n");
-            let res = match ProfileConnections::session_for(&weak, cx, &database).await {
+            let tag = ActionTag::new(t!("action-compile"));
+            let res = match ProfileConnections::session_in(&weak, cx, &database, &tag).await {
                 Ok(session) => session.run_schema(statements.clone()).await,
                 Err(e) => Err(SchemaError::Session(crate::grid::error_text(&e))),
             };

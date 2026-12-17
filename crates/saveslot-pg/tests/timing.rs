@@ -168,3 +168,66 @@ fn a_labelled_schema_load_is_one_record_however_many_queries_it_runs() {
     assert_eq!(v[0].kind, OpKind::SchemaLoad);
     assert_eq!(v[0].target.as_deref(), Some("main"));
 }
+
+#[test]
+fn a_tagged_clone_reports_its_action_and_the_original_stays_untagged() {
+    let f = fixture();
+    let tag = saveslot_core::timing::ActionTag::new("Open main.t");
+    common::block_on(f.s.in_action(&tag).query("select 1", 10)).expect("tagged query");
+    common::block_on(f.s.query("select 2", 10)).expect("plain query");
+    let v = wait_for(&f.seen, |v| v.len() >= 2);
+    assert_eq!(v.len(), 2, "{v:?}");
+    assert_eq!(v[0].action.as_ref().map(|a| a.id), Some(tag.id));
+    assert_eq!(v[1].action, None);
+}
+
+#[test]
+fn a_named_clone_names_its_steps_and_the_original_stays_unnamed() {
+    let f = fixture();
+    common::block_on(f.s.step("Read columns").query("select 1", 10)).expect("named query");
+    common::block_on(f.s.query("select 2", 10)).expect("plain query");
+    let v = wait_for(&f.seen, |v| v.len() >= 2);
+    assert_eq!(v.len(), 2, "{v:?}");
+    assert_eq!(v[0].step.as_deref(), Some("Read columns"));
+    assert_eq!(v[1].step, None);
+}
+
+#[test]
+fn connect_in_tags_the_connect_but_not_the_handle() {
+    let f = fixture();
+    let tag = saveslot_core::timing::ActionTag::new("Open main.t");
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let mut settings = SqliteSettings::new(dir.path().join("tagged.sqlite"));
+    settings.open_mode = SqliteOpenMode::Create;
+    let p = ConnectionProfile::sqlite("tagged", settings);
+    let s =
+        common::block_on(SessionHandle::connect_in(&f.rt, &p, None, Some(&tag))).expect("connect");
+    common::block_on(s.query("select 1", 10)).expect("query");
+    let v = wait_for(&f.seen, |v| v.len() >= 2);
+    assert_eq!(v[0].kind, OpKind::Connect);
+    assert_eq!(v[0].action.as_ref().map(|a| a.id), Some(tag.id));
+    assert_eq!(v[1].action, None);
+}
+
+const SLOW: &str = "with recursive n(i) as (select 1 union all select i + 1 from n where i < 3000000) select count(*) from n";
+
+#[test]
+fn a_queued_command_is_timed_from_when_the_session_starts_on_it() {
+    let f = fixture();
+    let slow = f.s.clone();
+    let first = std::thread::spawn(move || common::block_on(slow.query(SLOW, 1)));
+    std::thread::sleep(Duration::from_millis(30));
+    common::block_on(f.s.query("select 1", 1)).expect("quick query");
+    first.join().expect("thread").expect("slow query");
+    let v = wait_for(&f.seen, |v| v.len() >= 2);
+    let quick = v
+        .iter()
+        .find(|r| r.elapsed < Duration::from_millis(50))
+        .map(|r| r.elapsed);
+    let slowest = v.iter().map(|r| r.elapsed).max().unwrap_or_default();
+    assert!(
+        slowest >= Duration::from_millis(100),
+        "the slow query was too quick: {v:?}"
+    );
+    assert!(quick.is_some(), "the queued query counted its wait: {v:?}");
+}

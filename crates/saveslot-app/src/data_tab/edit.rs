@@ -1,6 +1,7 @@
 //! Editing in the data tab: cell edits, row operations, review & apply, and the guard rails that
 //! stop pending changes from being lost silently (design §10).
 
+use saveslot_core::timing::ActionTag;
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
@@ -489,6 +490,14 @@ impl DataTab {
         });
     }
 
+    /// The action of applying this tab's changes (ADR-080).
+    pub(super) fn new_apply_action(&self) -> ActionTag {
+        ActionTag::new(t!(
+            "action-apply",
+            target = format!("{}.{}", self.object.schema, self.object.name)
+        ))
+    }
+
     /// Run the plan in one transaction on the tab's session.
     pub fn apply(&mut self, plan: EditPlan, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.session.clone() else {
@@ -496,6 +505,9 @@ impl DataTab {
         };
         self.applying = true;
         cx.notify();
+        let tag = self.new_apply_action();
+        let session = session.in_action(&tag);
+        self.apply_action = Some(tag);
         self.apply_task = Some(cx.spawn_in(window, async move |this, cx| {
             let res = session.apply(plan.clone(), ApplyOptions::default()).await;
             this.update_in(cx, |t, window, cx| t.on_applied(plan, res, window, cx))
@@ -512,6 +524,7 @@ impl DataTab {
     ) {
         self.applying = false;
         self.apply_task = None;
+        let tag = self.apply_action.take();
         let Some(table) = self.table().cloned() else {
             return;
         };
@@ -519,9 +532,13 @@ impl DataTab {
             Ok(out) => {
                 self.record_applied(&plan, cx);
                 let n = table.read(cx).delegate().pending_count();
+                // The re-read is part of applying (ADR-080).
                 table.update(cx, |t, tcx| {
                     t.delegate_mut().discard_changes();
-                    t.delegate_mut().refresh(tcx);
+                    match tag {
+                        Some(tag) => t.delegate_mut().refresh_in(tag, tcx),
+                        None => t.delegate_mut().refresh(tcx),
+                    }
                 });
                 // Estimates (row counts) may have changed.
                 let o = &self.object;

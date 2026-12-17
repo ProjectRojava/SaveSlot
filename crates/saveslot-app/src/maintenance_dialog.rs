@@ -2,6 +2,7 @@
 //! its options, read the exact statement, then copy it, open it in a console, or run it as a
 //! background task. What runs is the previewed text.
 
+use crate::i18n::t;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
@@ -18,6 +19,7 @@ use saveslot_core::maintenance::{
     Action, Refusal, Statement, Target, VacuumOptions, offered, statement,
 };
 use saveslot_core::tasks::TaskKind;
+use saveslot_core::timing::ActionTag;
 use saveslot_core::{Capabilities, EngineKind, EnvTag, RelationKind, RelationRef};
 use saveslot_store::HistoryEntry;
 
@@ -192,7 +194,8 @@ impl MaintenanceDialog {
         );
         cx.spawn(async move |this, cx| {
             let found = async {
-                let s = ProfileConnections::session_for(&weak, cx, &db).await?;
+                let tag = ActionTag::new(t!("action-check-table", target = name.clone()));
+                let s = ProfileConnections::session_in(&weak, cx, &db, &tag).await?;
                 s.has_unique_index(&schema, &name).await
             }
             .await

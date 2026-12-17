@@ -934,3 +934,60 @@ fn the_tab_key_reaches_the_template_expansion_from_the_focused_editor(cx: &mut T
     cx.simulate_keystrokes(c.window, "tab");
     assert_eq!(q.read_with(cx, |q, cx| q.text(cx)), "banana  ");
 }
+
+#[gpui_kit::test]
+fn running_a_script_is_one_action_with_a_step_per_statement(cx: &mut TestAppContext) {
+    use saveslot_core::timing::OpKind;
+    let (window, _ws, q) = fake_workspace(cx);
+    set_text(cx, window, &q, "select 1;\nselect 2;\nselect 3;", 0);
+    run(cx, window, &q, RunScope::All);
+    finished(cx, &q);
+    let log = cx
+        .update(|cx| crate::op_log::OpLogView::global(cx))
+        .expect("the operation log is installed");
+    wait_for(cx, "the run is logged", |cx| {
+        log.read_with(cx, |l, _| {
+            l.entries_for_test().iter().any(|e| {
+                e.action.as_deref() == Some("Run 3 statements")
+                    && e.steps.iter().filter(|s| s.0 == OpKind::Statement).count() == 3
+            })
+        })
+    });
+    let text = log.read_with(cx, |l, _| l.status_text_for_test());
+    assert!(
+        text.as_deref()
+            .is_some_and(|t| t.starts_with("Run 3 statements · ")),
+        "{text:?} {:?}",
+        log.read_with(cx, |l, _| l.entries_for_test())
+    );
+}
+
+#[gpui_kit::test]
+fn the_first_loads_after_a_connect_count_towards_it(cx: &mut TestAppContext) {
+    use saveslot_core::timing::{ActionTag, OpKind};
+    setup(cx);
+    cx.executor().allow_parking();
+    let (window, view): (AnyWindowHandle, Entity<AppView>) = open(cx);
+    let rt = cx.update(|cx| cx.global::<AppState>().runtime.clone());
+    let tag = ActionTag::new("Connect fake");
+    let fake = SessionHandle::fake(&rt);
+    let profile = ConnectionProfile::new("fake");
+    cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| {
+            v.open_workspace_in(profile, None, fake, Some(tag.clone()), w, cx)
+        })
+    })
+    .unwrap();
+    let log = cx
+        .update(|cx| crate::op_log::OpLogView::global(cx))
+        .expect("the operation log is installed");
+    wait_for(cx, "the connect's object load is logged", |cx| {
+        log.read_with(cx, |l, _| {
+            l.entries_for_test().iter().any(|e| {
+                e.action.as_deref() == Some("Connect fake")
+                    && e.steps.iter().any(|s| s.0 == OpKind::SchemaLoad)
+                    && e.steps.iter().any(|s| s.0 == OpKind::Query)
+            })
+        })
+    });
+}

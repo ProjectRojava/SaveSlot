@@ -1,6 +1,6 @@
 # ADR-079: Operation timings
 
-Status: accepted
+Status: accepted. §2 and §6 amended by ADR-080 (action timings).
 
 ## Context
 

@@ -1,6 +1,8 @@
 //! Explain and Explain Analyze in the console (Phase 15k, ADR-075): the plan as a tree with
 //! advice, and the wrapping that lets `EXPLAIN ANALYZE` of a write leave the data alone.
 
+use crate::i18n::t;
+use saveslot_core::timing::ActionTag;
 use std::collections::HashMap;
 
 use saveslot_core::plan::{self, Advice, ExplainPlan, Plan};
@@ -136,7 +138,8 @@ impl QueryTab {
         let session = self
             .session
             .clone()
-            .unwrap_or_else(|| self.conns.read(cx).session.clone());
+            .unwrap_or_else(|| self.conns.read(cx).session.clone())
+            .in_action(&ActionTag::new(t!("action-explain")));
         let engine = self.conns.read(cx).session.info().engine;
         let began = std::time::Instant::now();
         self.explain_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -767,7 +770,8 @@ impl QueryTab {
         let session = self
             .session
             .clone()
-            .unwrap_or_else(|| self.conns.read(cx).session.clone());
+            .unwrap_or_else(|| self.conns.read(cx).session.clone())
+            .in_action(&ActionTag::new(t!("action-distsql")));
         let _ = window;
         cx.spawn(async move |this, cx| {
             let found = session.query(&request, 100).await;

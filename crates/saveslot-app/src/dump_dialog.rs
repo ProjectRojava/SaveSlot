@@ -7,6 +7,8 @@
 //! Restores write: a read-only connection refuses, a production one needs a confirmation, and so
 //! does "clean" (which drops objects first) and every SQLite restore.
 
+use crate::i18n::t;
+use saveslot_core::timing::ActionTag;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1131,7 +1133,7 @@ impl ToolRuns {
                     if let Ok(mut b) = stop.backup.lock() {
                         *b = Some(progress.clone());
                     }
-                    match SessionHandle::connect(&runtime, &profile, password).await {
+                    match crate::op_log::connect_in(&runtime, &profile, password, &ActionTag::new(t!("action-backup"))).await {
                         Err(e) => Err(e.to_string()),
                         Ok(s) => {
                             let job = s.sqlite_backup(path.clone(), progress.clone());
@@ -1155,7 +1157,7 @@ impl ToolRuns {
                     profile,
                     password,
                     path,
-                } => match SessionHandle::connect(&runtime, &profile, password).await {
+                } => match crate::op_log::connect_in(&runtime, &profile, password, &ActionTag::new(t!("action-restore"))).await {
                     Err(e) => Err(e.to_string()),
                     Ok(s) => {
                         if let Ok(mut g) = stop.session.lock() {
@@ -1255,9 +1257,14 @@ async fn run_script_job(
         .options
         .remove(saveslot_core::OPT_STATEMENT_TIMEOUT_MS);
     let total = std::fs::metadata(&path).map(|m| m.len()).ok();
-    let session = SessionHandle::connect(runtime, &profile, password)
-        .await
-        .map_err(|e| e.to_string())?;
+    let session = crate::op_log::connect_in(
+        runtime,
+        &profile,
+        password,
+        &ActionTag::new(t!("action-run-script-file")),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     if let Ok(mut g) = stop.session.lock() {
         *g = Some((session.clone(), runtime.clone()));
     }
@@ -1333,9 +1340,14 @@ async fn run_statements_job(
     profile
         .options
         .remove(saveslot_core::OPT_STATEMENT_TIMEOUT_MS);
-    let session = SessionHandle::connect(runtime, &profile, password)
-        .await
-        .map_err(|e| e.to_string())?;
+    let session = crate::op_log::connect_in(
+        runtime,
+        &profile,
+        password,
+        &ActionTag::new(t!("action-run-statements")),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     if let Ok(mut g) = stop.session.lock() {
         *g = Some((session.clone(), runtime.clone()));
     }
@@ -1402,9 +1414,14 @@ async fn run_test_data_job(
     profile
         .options
         .remove(saveslot_core::OPT_STATEMENT_TIMEOUT_MS);
-    let session = SessionHandle::connect(runtime, &profile, password)
-        .await
-        .map_err(|e| e.to_string())?;
+    let session = crate::op_log::connect_in(
+        runtime,
+        &profile,
+        password,
+        &ActionTag::new(t!("action-test-data")),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     if let Ok(mut g) = stop.session.lock() {
         *g = Some((session.clone(), runtime.clone()));
     }
