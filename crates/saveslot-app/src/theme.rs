@@ -220,6 +220,15 @@ pub fn is_pixel(cx: &App) -> bool {
     is_pixel_name(Theme::global(cx).theme_name())
 }
 
+/// Whether SaveSlot's own labels use the pixel font: a pixel theme, unless the user asked for the
+/// regular font. False without `AppState`.
+pub fn pixel_labels(cx: &App) -> bool {
+    is_pixel(cx)
+        && cx
+            .try_global::<crate::state::AppState>()
+            .is_some_and(|s| !s.settings.user.general.regular_label_font)
+}
+
 pub fn is_dark(cx: &App) -> bool {
     Theme::global(cx).mode.is_dark()
 }

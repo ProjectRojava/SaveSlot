@@ -180,7 +180,7 @@ pub(crate) const SETTINGS: &[Setting] = &[
         Page::Appearance,
         "Interface",
         "Interface size",
-        "Scales all text and controls.",
+        "Scales all text and controls. With a SaveSlot Pixel theme, 100 % and 200 % are the sharpest.",
     ),
     row(
         "general.reduce_motion",
@@ -188,6 +188,13 @@ pub(crate) const SETTINGS: &[Setting] = &[
         "Interface",
         "Reduce motion",
         "Show the loading, saving and other animations as still pictures.",
+    ),
+    row(
+        "general.regular_label_font",
+        Page::Appearance,
+        "Interface",
+        "Regular font for labels",
+        "With a SaveSlot Pixel theme, show buttons, tabs and headers in the regular font instead of the pixel font.",
     ),
     row(
         "general.splash_screen",
@@ -868,6 +875,8 @@ impl SettingsView {
 /// Apply the settings that take effect without a restart.
 fn apply(s: &UserSettings, window: &mut Window, cx: &mut gpui_kit::App) {
     cx.set_reduce_motion(s.general.reduce_motion);
+    // The label font is read at render time; the setting is already in `AppState` by now.
+    cx.refresh_windows();
     match s.general.theme {
         ThemeChoice::Light | ThemeChoice::Dark => {
             let dark = s.general.theme == ThemeChoice::Dark;
@@ -1179,6 +1188,12 @@ impl SettingsView {
                 d.general.reduce_motion,
                 cx,
                 |d, v| d.general.reduce_motion = v,
+            )),
+            (Some("general.regular_label_font"), _) => line(Self::switch(
+                "regular-label-font",
+                d.general.regular_label_font,
+                cx,
+                |d, v| d.general.regular_label_font = v,
             )),
             (Some("general.splash_screen"), _) => line(Self::switch(
                 "splash-screen",

@@ -18,6 +18,48 @@ use gpui_kit::{
 
 use crate::anim::{self, Art};
 
+/// Family name of the bundled pixel font (Departure Mono, OFL 1.1).
+pub const PIXEL_FONT: &str = "Departure Mono";
+
+pub(crate) const DEPARTURE_MONO: &[u8] =
+    include_bytes!("../assets/fonts/DepartureMono-Regular.otf");
+
+/// Registers the bundled pixel font. A failure only costs the font, so it is logged, not fatal.
+pub fn load_fonts(cx: &mut App) {
+    if let Err(e) = cx
+        .text_system()
+        .add_fonts(vec![std::borrow::Cow::Borrowed(DEPARTURE_MONO)])
+    {
+        tracing::warn!(error = %e, "could not load the pixel font");
+    }
+}
+
+/// A short SaveSlot label in the pixel font (11 px) when the pixel labels are on.
+#[expect(
+    dead_code,
+    reason = "wired into the shared builders by the next pixel-theme task"
+)]
+pub fn label_font<E: gpui_kit::Styled>(el: E, cx: &App) -> E {
+    if crate::theme::pixel_labels(cx) {
+        el.font_family(PIXEL_FONT).text_size(text::XS)
+    } else {
+        el
+    }
+}
+
+/// A heading in the pixel font (22 px) when the pixel labels are on.
+#[expect(
+    dead_code,
+    reason = "wired into the shared builders by the next pixel-theme task"
+)]
+pub fn heading_font<E: gpui_kit::Styled>(el: E, cx: &App) -> E {
+    if crate::theme::pixel_labels(cx) {
+        el.font_family(PIXEL_FONT).text_size(rems(22. / 14.))
+    } else {
+        el
+    }
+}
+
 /// Spacing scale (4 px grid). Use these instead of ad-hoc paddings and gaps.
 pub mod space {
     use gpui_kit::{Pixels, px};

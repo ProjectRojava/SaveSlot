@@ -221,6 +221,7 @@ fn main() {
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     app.run(move |cx| {
         gpui_kit::init(cx);
+        ui::load_fonts(cx);
         cx.set_reduce_motion(user_settings.general.reduce_motion);
         cx.set_global(AppState {
             store: store.clone(),

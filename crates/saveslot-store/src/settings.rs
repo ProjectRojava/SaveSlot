@@ -51,6 +51,8 @@ pub struct General {
     pub ui_font_percent: u32,
     /// Show animations as still pictures (ADR-057).
     pub reduce_motion: bool,
+    /// Show labels in the regular font even with a SaveSlot Pixel theme.
+    pub regular_label_font: bool,
     /// Play the splash screen when SaveSlot starts.
     pub splash_screen: bool,
 }
@@ -172,6 +174,7 @@ impl Default for General {
             pastel_hue: DEFAULT_PASTEL_HUE,
             ui_font_percent: 100,
             reduce_motion: false,
+            regular_label_font: false,
             splash_screen: true,
         }
     }

@@ -118,6 +118,7 @@ fn saving_settings_persists_applies_and_clamps(cx: &mut TestAppContext) {
             s.general.theme = ThemeChoice::Dark;
             s.general.ui_font_percent = 150;
             s.general.reduce_motion = true;
+            s.general.regular_label_font = true;
         })
     });
     cx.update_window(window, |_, w, cx| {
@@ -139,6 +140,7 @@ fn saving_settings_persists_applies_and_clamps(cx: &mut TestAppContext) {
     let saved = store.load_settings().settings;
     assert_eq!(saved.general.theme, ThemeChoice::Dark);
     assert!(saved.general.reduce_motion);
+    assert!(saved.general.regular_label_font);
     assert!(
         cx.update(|cx| cx.reduce_motion()),
         "applies at once: animations stand still"
@@ -414,5 +416,46 @@ fn settings_pages_search_and_the_modified_filter_show_the_right_rows(cx: &mut Te
     assert_eq!(
         view.read_with(cx, |v, cx| v.unsaved_for_test(cx)),
         ["connections.statement_timeout_secs"]
+    );
+}
+
+#[gpui_kit::test]
+fn pixel_labels_follow_the_theme_and_the_setting(cx: &mut TestAppContext) {
+    setup(cx);
+    for (theme_name, regular, expected) in [
+        (saveslot_store::PIXEL_DARK_THEME, false, true),
+        (saveslot_store::PIXEL_DARK_THEME, true, false),
+        ("Nord", false, false),
+        ("Nord", true, false),
+    ] {
+        cx.update(|cx| {
+            let s = &mut cx.global_mut::<AppState>().settings.user.general;
+            s.theme = ThemeChoice::Dark;
+            s.dark_theme = theme_name.into();
+            s.regular_label_font = regular;
+            crate::theme::set_dark(true, cx);
+            assert_eq!(
+                crate::theme::pixel_labels(cx),
+                expected,
+                "{theme_name} regular_label_font={regular}"
+            );
+        });
+    }
+}
+
+/// GPUI's headless test platform has a no-op text system (it lists no fonts), so this checks what
+/// `load_fonts` hands to it: an OpenType font named after `PIXEL_FONT`. Rendering with the font is
+/// not covered by tests.
+#[gpui_kit::test]
+fn departure_mono_is_available_after_load_fonts(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(crate::ui::load_fonts);
+    let bytes = crate::ui::DEPARTURE_MONO;
+    let family = crate::ui::PIXEL_FONT;
+    assert_eq!(&bytes[..4], b"OTTO", "an OpenType (CFF) font");
+    let utf16: Vec<u8> = family.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    assert!(
+        bytes.windows(utf16.len()).any(|w| w == utf16),
+        "the font's name table carries {family:?}"
     );
 }

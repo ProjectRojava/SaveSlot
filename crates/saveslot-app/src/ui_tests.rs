@@ -24,6 +24,7 @@ pub(crate) fn setup(cx: &mut TestAppContext) -> Store {
     let (db, _) = store.open_db();
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::ui::load_fonts(cx);
         cx.set_global(AppState {
             store: st,
             settings: Settings::default(),

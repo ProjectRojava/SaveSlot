@@ -6,6 +6,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Added
 
+- Setting **Regular font for labels** (Settings → Appearance), for the pixel themes.
 - Two new themes, **SaveSlot Pixel Dark** and **SaveSlot Pixel Light**, with square controls in the SaveSlot logo's colours.
 - The status bar shows how long the last database operation took. Click it to see the last 200 (statements, page loads, applying changes, schema loads, exports, imports, connecting), with slow ones in amber and failed ones in red. Nothing is saved to disk.
 - The **Recent actions** panel is easier to read. Each action shows its total like a run timer, and each step has a plain name (*Read columns*, *Estimate rows*, *Rows 1–500*, *Statement 2 of 3*) with a bar showing its share of the time. The slowest step is marked in gold. The panel narrows to fit the window, so times are no longer cut off.
@@ -44,6 +45,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Internal
 
+- Departure Mono (OFL 1.1) bundled.
 - Design for pixel themes (a retro look as the new default, with the current themes one choice away): `docs/superpowers/specs/2026-12-17-pixel-theme-design.md`. A throwaway font spike picked Departure Mono for labels. The implementation plan is `docs/superpowers/plans/2026-12-17-pixel-themes.md`. Nothing is built yet.
 - Timings are engine-neutral. A session's command envelope can only be opened through `Envelope::open`, which starts the step's clock, so a future engine's actor cannot skip it. `OpKind::SqliteJob` is now `OpKind::EngineCall`. New conformance tests (`saveslot-conformance/tests/timing.rs`) make every engine report an action's named steps and time a queued command from its start.
 - Recent actions redesign: `SessionHandle::step` and `OpRecord.step` name steps, and `saveslot_core::timing::splits` computes each step's bar share and the slowest step. The design and plan are in `docs/superpowers/`.
