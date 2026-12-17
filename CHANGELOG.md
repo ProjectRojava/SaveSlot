@@ -43,6 +43,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Internal
 
+- Design for pixel themes (a retro look as the new default, with the current themes one choice away): `docs/superpowers/specs/2026-12-17-pixel-theme-design.md`. A throwaway font spike picked Departure Mono for labels. The implementation plan is `docs/superpowers/plans/2026-12-17-pixel-themes.md`. Nothing is built yet.
 - Timings are engine-neutral. A session's command envelope can only be opened through `Envelope::open`, which starts the step's clock, so a future engine's actor cannot skip it. `OpKind::SqliteJob` is now `OpKind::EngineCall`. New conformance tests (`saveslot-conformance/tests/timing.rs`) make every engine report an action's named steps and time a queued command from its start.
 - Recent actions redesign: `SessionHandle::step` and `OpRecord.step` name steps, and `saveslot_core::timing::splits` computes each step's bar share and the slowest step. The design and plan are in `docs/superpowers/`.
 - ADR-080: operation timings are grouped by user action. `ActionTag` and the grouped `OpLog` in `saveslot-core::timing`, `SessionHandle::in_action` and `connect_in`, and a start mark on every session command, which each actor sets when it takes the command off its queue. Tests cover the grouping, the start-of-work timing and the open, scroll, sort, apply and run-script actions.
