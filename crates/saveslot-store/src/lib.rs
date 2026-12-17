@@ -43,7 +43,8 @@ pub use secrets::{
 };
 pub use settings::{
     Advanced, Connections, DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, DEFAULT_PASTEL_HUE, Data,
-    General, History, LoadedSettings, Map, SETTINGS_VERSION, ThemeChoice, UserSettings,
+    General, History, LoadedSettings, Map, PASTEL_DARK_THEME, PASTEL_LIGHT_THEME, PIXEL_DARK_THEME,
+    PIXEL_LIGHT_THEME, SETTINGS_VERSION, ThemeChoice, UserSettings,
 };
 pub use snapshots::{ModelSnapshots, SnapshotInfo};
 use std::path::{Path, PathBuf};

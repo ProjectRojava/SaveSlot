@@ -1,5 +1,6 @@
-//! Theming: the theme catalogue (built-in pastel themes plus the user's theme files), light/dark
-//! selection, the app-wide control-radius rule, and environment-tag colours (none/dev/staging/prod).
+//! Theming: the theme catalogue (built-in pastel and pixel themes plus the user's theme files),
+//! light/dark selection, the app-wide control-radius rule (square for the pixel family, the one
+//! exception to ADR-032 decision 3), and environment-tag colours (none/dev/staging/prod).
 //!
 //! Themes are gpui-component theme sets (JSON). SaveSlot keeps its own catalogue instead of the
 //! component library's `ThemeRegistry`, whose directory reload drops themes loaded from code (ADR-014).
@@ -10,7 +11,10 @@ use std::rc::Rc;
 use gpui_kit::component::theme::{Theme, ThemeConfig, ThemeMode, ThemeRegistry, ThemeSet};
 use gpui_kit::{App, Global, Hsla, SharedString, Window, hsla, px};
 use saveslot_core::EnvTag;
-use saveslot_store::{DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, DEFAULT_PASTEL_HUE};
+use saveslot_store::{
+    DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, DEFAULT_PASTEL_HUE, PIXEL_DARK_THEME,
+    PIXEL_LIGHT_THEME,
+};
 
 mod palette;
 pub use palette::CONTROL_RADIUS;
@@ -27,7 +31,7 @@ pub struct ThemeCatalog {
 impl Global for ThemeCatalog {}
 
 impl ThemeCatalog {
-    /// The SaveSlot pastel themes (generated from `pastel_hue`), the classic schemes,
+    /// The SaveSlot pastel themes (generated from `pastel_hue`), the pixel themes, the classic schemes,
     /// gpui-component's defaults, then the user's files in order. A name that is already taken is
     /// skipped (so a file cannot replace a built-in by reusing its name).
     pub fn build(
@@ -54,7 +58,13 @@ impl ThemeCatalog {
             palette::pastel(pastel_hue, false),
             palette::pastel(pastel_hue, true),
         ];
-        for p in pastels.iter().chain(palette::classics().iter()) {
+        // After the pastel pair: `set_pastel_hue` rewrites slots 0 and 1 by index.
+        let pixels = [palette::pixel(false), palette::pixel(true)];
+        for p in pastels
+            .iter()
+            .chain(pixels.iter())
+            .chain(palette::classics().iter())
+        {
             c.add(built(p), None);
         }
         for t in [base_light, base_dark] {
@@ -199,6 +209,17 @@ pub fn init_theme(window: &mut Window, saved_dark: Option<bool>, cx: &mut App) {
     set_dark(dark, cx);
 }
 
+/// Whether `name` is one of the two built-in pixel themes. A user file cannot take these names
+/// (the catalogue refuses taken names), so the name alone identifies the built-in.
+pub fn is_pixel_name(name: &str) -> bool {
+    name == PIXEL_LIGHT_THEME || name == PIXEL_DARK_THEME
+}
+
+/// Whether the live theme is a pixel theme.
+pub fn is_pixel(cx: &App) -> bool {
+    is_pixel_name(Theme::global(cx).theme_name())
+}
+
 pub fn is_dark(cx: &App) -> bool {
     Theme::global(cx).mode.is_dark()
 }
@@ -251,8 +272,13 @@ pub fn set_dark(dark: bool, cx: &mut App) {
         cx,
     );
     // One corner radius for every control, whatever a theme file says (ADR-032): small rounding on
-    // buttons, inputs and popovers; `radius_full` follows `radius`. The window stays square.
-    let r = px(f32::from(CONTROL_RADIUS));
+    // buttons, inputs and popovers; `radius_full` follows `radius`. The pixel themes are square.
+    // The window stays square.
+    let r = if is_pixel(cx) {
+        px(0.)
+    } else {
+        px(f32::from(CONTROL_RADIUS))
+    };
     Theme::update(cx, |t| {
         t.radius = r;
         t.radius_lg = r;
@@ -343,6 +369,7 @@ mod tests {
             };
             let before = primary(&c, DEFAULT_DARK_THEME, true);
             let nord = primary(&c, "Nord", true);
+            let pixel_primary = primary(&c, PIXEL_DARK_THEME, true);
             c.set_pastel_hue(120, cx);
             assert_ne!(primary(&c, DEFAULT_DARK_THEME, true), before);
             assert_eq!(primary(&c, "Nord", true), nord);
@@ -350,6 +377,7 @@ mod tests {
                 c.names(true).len(),
                 ThemeCatalog::build(Vec::new(), 120, cx).names(true).len()
             );
+            assert_eq!(primary(&c, PIXEL_DARK_THEME, true), pixel_primary);
         });
     }
 
@@ -372,6 +400,51 @@ mod tests {
             // Each built-in brings its own syntax colours, so switching modes never keeps the
             // other mode's highlighting.
             assert!(t.highlight.is_some());
+        }
+    }
+
+    #[test]
+    fn the_pixel_themes_are_square_and_the_rest_keep_the_control_radius() {
+        let c = catalog(Vec::new());
+        let radii = |name: &str, dark: bool| {
+            let t = c.resolve(name, dark);
+            (t.radius, t.radius_lg, t.window_radius)
+        };
+        let square = (Some(0), Some(0), Some(0));
+        let round = (
+            Some(CONTROL_RADIUS.into()),
+            Some(CONTROL_RADIUS.into()),
+            Some(0),
+        );
+        assert_eq!(radii(PIXEL_DARK_THEME, true), square);
+        assert_eq!(radii(PIXEL_LIGHT_THEME, false), square);
+        assert_eq!(radii("Nord", true), round);
+        assert_eq!(radii(DEFAULT_DARK_THEME, true), round);
+        assert_eq!(radii(DEFAULT_LIGHT_THEME, false), round);
+    }
+
+    #[test]
+    fn a_user_file_cannot_claim_a_pixel_name() {
+        let clash = format!(
+            r##"{{"name":"X","themes":[{{"name":"{PIXEL_DARK_THEME}","mode":"dark","colors":{{"background":"#123456"}}}}]}}"##
+        );
+        let c = catalog(vec![(PathBuf::from("clash.json"), Ok(clash))]);
+        assert_eq!(c.problems.len(), 1, "{:?}", c.problems);
+        let bg = c.resolve(PIXEL_DARK_THEME, true).colors.background.clone();
+        assert_ne!(bg.map(|b| b.to_lowercase()).as_deref(), Some("#123456"));
+    }
+
+    #[test]
+    fn is_pixel_name_matches_only_the_two_built_ins() {
+        assert!(is_pixel_name(PIXEL_DARK_THEME) && is_pixel_name(PIXEL_LIGHT_THEME));
+        for n in [
+            DEFAULT_DARK_THEME,
+            DEFAULT_LIGHT_THEME,
+            "Nord",
+            "SaveSlot Pixel Dark (copy)",
+            "",
+        ] {
+            assert!(!is_pixel_name(n), "{n:?}");
         }
     }
 

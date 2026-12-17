@@ -6,6 +6,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Added
 
+- Two new themes, **SaveSlot Pixel Dark** and **SaveSlot Pixel Light**, with square controls in the SaveSlot logo's colours.
 - The status bar shows how long the last database operation took. Click it to see the last 200 (statements, page loads, applying changes, schema loads, exports, imports, connecting), with slow ones in amber and failed ones in red. Nothing is saved to disk.
 - The **Recent actions** panel is easier to read. Each action shows its total like a run timer, and each step has a plain name (*Read columns*, *Estimate rows*, *Rows 1–500*, *Statement 2 of 3*) with a bar showing its share of the time. The slowest step is marked in gold. The panel narrows to fit the window, so times are no longer cut off.
 - The status bar's time now covers your whole last action: opening a table shows the sum of its connect, column read, describe, row estimate and page loads (*Open public.orders · 412 ms*), and clicking it splits the total into those steps. Scrolling, sorting, filtering, applying changes, running a script, Explain, connecting, the object dialogs, exports, imports and dumps each count as one action. Steps are timed from when the database starts on them, so work queued behind other work is not counted twice.

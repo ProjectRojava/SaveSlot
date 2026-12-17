@@ -22,10 +22,16 @@ pub enum ThemeChoice {
     Dark,
 }
 
+/// The built-in SaveSlot Pixel themes (square controls, the logo's colours).
+pub const PIXEL_LIGHT_THEME: &str = "SaveSlot Pixel Light";
+pub const PIXEL_DARK_THEME: &str = "SaveSlot Pixel Dark";
+/// The built-in SaveSlot Pastel themes, generated from `general.pastel_hue`.
+pub const PASTEL_LIGHT_THEME: &str = "SaveSlot Pastel Light";
+pub const PASTEL_DARK_THEME: &str = "SaveSlot Pastel Dark";
 /// Built-in theme used in light mode unless `general.light_theme` names another.
-pub const DEFAULT_LIGHT_THEME: &str = "SaveSlot Pastel Light";
+pub const DEFAULT_LIGHT_THEME: &str = PASTEL_LIGHT_THEME;
 /// Built-in theme used in dark mode unless `general.dark_theme` names another.
-pub const DEFAULT_DARK_THEME: &str = "SaveSlot Pastel Dark";
+pub const DEFAULT_DARK_THEME: &str = PASTEL_DARK_THEME;
 /// Hue (degrees) of the SaveSlot pastel themes unless `general.pastel_hue` says otherwise (lavender).
 pub const DEFAULT_PASTEL_HUE: u16 = 250;
 /// Theme names longer than this are not real names (a pasted file, say): back to the default.
