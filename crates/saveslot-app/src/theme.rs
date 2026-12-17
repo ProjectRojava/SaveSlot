@@ -220,6 +220,19 @@ pub fn is_pixel(cx: &App) -> bool {
     is_pixel_name(Theme::global(cx).theme_name())
 }
 
+/// Draw the pixel icon set while a pixel theme is live, for SaveSlot's icons and the library's.
+/// The answer follows the live theme on every draw; `set_dark` refreshes the windows after a theme
+/// change, so icons switch without a restart.
+pub fn install_icon_resolver(cx: &mut App) {
+    gpui_kit::component::set_icon_resolver(cx, |path, cx| {
+        if is_pixel(cx) {
+            crate::assets::pixel_icon_path(path)
+        } else {
+            None
+        }
+    });
+}
+
 /// Whether SaveSlot's own labels use the pixel font: a pixel theme, unless the user asked for the
 /// regular font. False without `AppState`.
 pub fn pixel_labels(cx: &App) -> bool {

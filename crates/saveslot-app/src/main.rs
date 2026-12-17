@@ -11,6 +11,7 @@ mod admin_tab;
 mod admin_ui_tests;
 mod anim;
 mod app_view;
+mod assets;
 #[cfg(test)]
 mod auth_ui_tests;
 #[cfg(test)]
@@ -218,9 +219,10 @@ fn main() {
     let window_state = saved.window.unwrap_or_default();
     let saved_dark = saved.dark_mode;
 
-    let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+    let app = gpui_kit::application().with_assets(assets::Assets);
     app.run(move |cx| {
         gpui_kit::init(cx);
+        theme::install_icon_resolver(cx);
         ui::load_fonts(cx);
         cx.set_reduce_motion(user_settings.general.reduce_motion);
         cx.set_global(AppState {

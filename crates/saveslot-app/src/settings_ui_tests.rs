@@ -443,6 +443,44 @@ fn pixel_labels_follow_the_theme_and_the_setting(cx: &mut TestAppContext) {
     }
 }
 
+/// GPUI caches a drawn SVG by its path, so the icon style switches only if the resolver's answer
+/// follows the live theme. The headless harness has no asset source, so the pixel path is loaded
+/// through SaveSlot's directly.
+#[gpui_kit::test]
+fn switching_to_a_classic_theme_switches_icons_back(cx: &mut TestAppContext) {
+    use gpui_kit::AssetSource as _;
+    use gpui_kit::component::resolve_icon_path;
+    use gpui_kit::component::theme::Theme;
+
+    setup(cx);
+    cx.update(|cx| {
+        for (theme_name, icon, radius) in [
+            (
+                saveslot_store::PIXEL_DARK_THEME,
+                "icons/pixel/check.svg",
+                gpui_kit::px(0.),
+            ),
+            (
+                "Nord",
+                "icons/check.svg",
+                gpui_kit::px(f32::from(crate::theme::CONTROL_RADIUS)),
+            ),
+        ] {
+            let s = &mut cx.global_mut::<AppState>().settings.user.general;
+            s.theme = ThemeChoice::Dark;
+            s.dark_theme = theme_name.into();
+            crate::theme::set_dark(true, cx);
+            let resolved = resolve_icon_path("icons/check.svg".into(), cx);
+            assert_eq!(resolved.as_ref(), icon, "{theme_name}");
+            assert!(
+                matches!(crate::assets::Assets.load(&resolved), Ok(Some(_))),
+                "{theme_name}: {resolved} loads"
+            );
+            assert_eq!(Theme::global(cx).radius, radius, "{theme_name}");
+        }
+    });
+}
+
 /// GPUI's headless test platform has a no-op text system (it lists no fonts), so this checks what
 /// `load_fonts` hands to it: an OpenType font named after `PIXEL_FONT`. Rendering with the font is
 /// not covered by tests.

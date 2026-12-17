@@ -24,6 +24,9 @@ pub(crate) fn setup(cx: &mut TestAppContext) -> Store {
     let (db, _) = store.open_db();
     cx.update(|cx| {
         gpui_kit::init(cx);
+        // As in `main`. The headless harness has a fixed empty asset source (no way to hand it
+        // `assets::Assets`), so drawn icons load nothing here; tests load paths directly.
+        theme::install_icon_resolver(cx);
         crate::ui::load_fonts(cx);
         cx.set_global(AppState {
             store: st,
