@@ -229,7 +229,7 @@ impl ConnectionManager {
                 ),
             )
             .child(ui::caption(t!("connections-folder-count", n = count), cx))
-            .children(env_badge(own, dark))
+            .children(env_badge(own, dark, cx))
             .child(ui::spacer())
             .child(
                 Button::new(("folder-add", n))
@@ -308,7 +308,7 @@ impl ConnectionManager {
             .min_w_0()
             .gap(ui::space::SM)
             .child(div().min_w_0().truncate().child(p.name.clone()))
-            .children(env_badge(shown, dark))
+            .children(env_badge(shown, dark, cx))
             .children(p.read_only.then(|| {
                 Icon::new(IconName::Lock)
                     .size_3()

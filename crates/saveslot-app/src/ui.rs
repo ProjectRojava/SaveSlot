@@ -35,10 +35,6 @@ pub fn load_fonts(cx: &mut App) {
 }
 
 /// A short SaveSlot label in the pixel font (11 px) when the pixel labels are on.
-#[expect(
-    dead_code,
-    reason = "wired into the shared builders by the next pixel-theme task"
-)]
 pub fn label_font<E: gpui_kit::Styled>(el: E, cx: &App) -> E {
     if crate::theme::pixel_labels(cx) {
         el.font_family(PIXEL_FONT).text_size(text::XS)
@@ -48,10 +44,6 @@ pub fn label_font<E: gpui_kit::Styled>(el: E, cx: &App) -> E {
 }
 
 /// A heading in the pixel font (22 px) when the pixel labels are on.
-#[expect(
-    dead_code,
-    reason = "wired into the shared builders by the next pixel-theme task"
-)]
 pub fn heading_font<E: gpui_kit::Styled>(el: E, cx: &App) -> E {
     if crate::theme::pixel_labels(cx) {
         el.font_family(PIXEL_FONT).text_size(rems(22. / 14.))
@@ -95,6 +87,30 @@ pub const FOOTER_HEIGHT: Pixels = px(26.);
 /// Corner radius of controls (buttons, inputs, popovers); panels stay square (ADR-032).
 pub const RADIUS: Pixels = px(crate::theme::CONTROL_RADIUS as f32);
 
+/// Border thickness of chrome: 2 px in the pixel themes, a 1 px hairline otherwise. It is drawn
+/// inside the fixed chrome heights, so those do not change.
+pub fn border_width(cx: &App) -> Pixels {
+    if crate::theme::is_pixel(cx) {
+        px(2.)
+    } else {
+        px(1.)
+    }
+}
+
+/// Steps the corners of `el` in the pixel themes: four 2 px squares in `backdrop`, the colour of
+/// the surface behind `el`, cover its corners. Other themes get `el` unchanged.
+pub fn notch(el: Div, backdrop: Hsla, cx: &App) -> Div {
+    if !crate::theme::is_pixel(cx) {
+        return el;
+    }
+    let square = || div().absolute().size(px(2.)).bg(backdrop);
+    el.relative()
+        .child(square().top_0().left_0())
+        .child(square().top_0().right_0())
+        .child(square().bottom_0().left_0())
+        .child(square().bottom_0().right_0())
+}
+
 /// A toolbar row: fixed height, horizontal padding, items centred and spaced on the grid, a hairline
 /// below. Content and order are up to the screen; use [`separator`] between groups.
 pub fn toolbar(cx: &App) -> Div {
@@ -104,7 +120,7 @@ pub fn toolbar(cx: &App) -> Div {
         .px(space::SM)
         .gap(space::XS)
         .items_center()
-        .border_b_1()
+        .border_b(border_width(cx))
         .border_color(cx.theme().border)
         .bg(cx.theme().background)
 }
@@ -163,16 +179,21 @@ pub fn caption(text: impl Into<SharedString>, cx: &App) -> Label {
 }
 
 /// A small coloured badge (environment tag, counts, states): tinted fill, coloured text.
-pub fn badge(text: impl Into<SharedString>, color: Hsla) -> Div {
-    div()
+pub fn badge(text: impl Into<SharedString>, color: Hsla, cx: &App) -> Div {
+    let el = div()
         .flex_shrink_0()
         .px(px(6.))
         .py(px(1.))
-        .rounded(RADIUS)
+        .rounded(if crate::theme::is_pixel(cx) {
+            px(0.)
+        } else {
+            RADIUS
+        })
         .bg(color.opacity(0.18))
         .text_color(color)
         .text_size(text::XS)
-        .child(text.into())
+        .child(text.into());
+    notch(label_font(el, cx), cx.theme().background, cx)
 }
 
 /// A count shown after a tab label ("Problems 3"); nothing when zero.
@@ -269,11 +290,12 @@ pub fn empty_state_with_art(
                 .gap(space::SM)
                 .p(space::XL)
                 .child(div().mb(space::XS).child(art))
-                .child(
+                .child(heading_font(
                     Label::new(title)
                         .text_size(text::XL)
                         .text_color(cx.theme().foreground),
-                )
+                    cx,
+                ))
                 .child(
                     div()
                         .text_center()
@@ -348,7 +370,7 @@ pub fn strip_tab(
                         .bottom_0()
                         .left_0()
                         .right_0()
-                        .h(px(2.))
+                        .h(border_width(cx))
                         .bg(t.primary),
                 )
             } else {
@@ -357,5 +379,76 @@ pub fn strip_tab(
             }
         })
         .child(Icon::new(icon).size_3p5())
-        .child(label.into())
+        .child(label_font(div().child(label.into()), cx))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{Position, TestAppContext, div, px};
+
+    use super::*;
+    use crate::state::AppState;
+    use saveslot_store::ThemeChoice;
+
+    fn use_theme(name: &str, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let s = &mut cx.global_mut::<AppState>().settings.user.general;
+            s.theme = ThemeChoice::Dark;
+            s.dark_theme = name.into();
+            crate::theme::set_dark(true, cx);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn toolbars_have_a_two_pixel_border_only_in_pixel_themes(cx: &mut TestAppContext) {
+        crate::ui_tests::setup(cx);
+        for (theme, width) in [(saveslot_store::PIXEL_DARK_THEME, px(2.)), ("Nord", px(1.))] {
+            use_theme(theme, cx);
+            cx.update(|cx| {
+                let mut bar = toolbar(cx);
+                assert_eq!(
+                    bar.style().border_widths.bottom,
+                    Some(width.into()),
+                    "{theme}"
+                );
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn notch_changes_nothing_outside_pixel_themes(cx: &mut TestAppContext) {
+        crate::ui_tests::setup(cx);
+        let red = gpui_kit::hsla(0., 1., 0.5, 1.);
+        for (theme, position) in [
+            (saveslot_store::PIXEL_DARK_THEME, Some(Position::Relative)),
+            ("Nord", None),
+        ] {
+            use_theme(theme, cx);
+            cx.update(|cx| {
+                let mut el = notch(div(), red, cx);
+                assert_eq!(el.style().position, position, "{theme}");
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn badge_text_is_pixel_only_in_pixel_themes(cx: &mut TestAppContext) {
+        crate::ui_tests::setup(cx);
+        for (theme, family) in [
+            (saveslot_store::PIXEL_DARK_THEME, Some(PIXEL_FONT)),
+            ("Nord", None),
+        ] {
+            use_theme(theme, cx);
+            cx.update(|cx| {
+                let mut b = badge("TAG", gpui_kit::hsla(0., 1., 0.5, 1.), cx);
+                let got = b
+                    .style()
+                    .text_style()
+                    .font_family
+                    .as_ref()
+                    .map(|f| f.to_string());
+                assert_eq!(got.as_deref(), family, "{theme}");
+            });
+        }
+    }
 }

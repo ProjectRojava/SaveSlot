@@ -1845,7 +1845,7 @@ impl Render for DataTab {
                 }
                 if pending > 0 {
                     edit_row = edit_row
-                        .child(ui::badge(t!("data-pending", count = pending), warning))
+                        .child(ui::badge(t!("data-pending", count = pending), warning, cx))
                         .child(
                             Button::new("discard")
                                 .small()
@@ -1886,7 +1886,7 @@ impl Render for DataTab {
         let status_bar = self.status_segments(&status, cx);
         let mut status_bar = status_bar;
         if self.auto_submit() {
-            status_bar = status_bar.child(ui::badge(t!("auto-submit"), cx.theme().warning));
+            status_bar = status_bar.child(ui::badge(t!("auto-submit"), cx.theme().warning, cx));
         }
         status_bar = status_bar.child(ui::spacer());
         let this = cx.entity().downgrade();

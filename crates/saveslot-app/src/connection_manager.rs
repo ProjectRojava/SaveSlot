@@ -1198,8 +1198,8 @@ impl Render for ConnectionManager {
 }
 
 /// The environment tag as a coloured badge; nothing for untagged.
-fn env_badge(tag: EnvTag, dark: bool) -> Option<gpui_kit::Div> {
-    env_color(tag, dark).map(|c| ui::badge(env_label(tag), c))
+fn env_badge(tag: EnvTag, dark: bool, cx: &gpui_kit::App) -> Option<gpui_kit::Div> {
+    env_color(tag, dark).map(|c| ui::badge(env_label(tag), c, cx))
 }
 
 /// Engine glyph of a profile: a file for SQLite, a server for networked engines.

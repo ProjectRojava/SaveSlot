@@ -2105,10 +2105,10 @@ impl Workspace {
                             .text_size(ui::text::MD)
                             .font_semibold(),
                     )
-                    .children(env.map(|c| ui::badge(env_label(profile.color), c)))
+                    .children(env.map(|c| ui::badge(env_label(profile.color), c, cx)))
                     .children(
                         info.read_only
-                            .then(|| ui::badge(t!("workspace-read-only"), cx.theme().warning)),
+                            .then(|| ui::badge(t!("workspace-read-only"), cx.theme().warning, cx)),
                     ),
             )
             .child(Icon::new(IconName::ChevronRight).size_3().text_color(muted))

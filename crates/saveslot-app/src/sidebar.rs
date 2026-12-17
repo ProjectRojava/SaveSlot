@@ -1375,7 +1375,7 @@ fn render_row(
 
     // Trailing markers: tags, row-level security, lock, favorite, then the count.
     for tag in badge_tags(&row.kind, &row.badges) {
-        el = el.child(ui::badge(tag, muted));
+        el = el.child(ui::badge(tag, muted, cx));
     }
     if row.badges.contains(&Badge::RowSecurity) {
         el = el.child(
