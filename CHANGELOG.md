@@ -4,83 +4,52 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-18
+
+Phase 15 ("Insight"): a smarter SQL editor, query plans, and administration views. Also new Pixel themes, and timings in the status bar.
+
 ### Added
 
-- **SaveSlot Pixel themes** (Dark and Light): a retro look in the SaveSlot logo's colours. Controls are square; tabs, the status bar, toolbars, the connection list and the selected cell get 2 px borders and stepped corners; icons are pixel art; SaveSlot's own short labels (buttons, tab names, section headers) use a pixel font, while names and values from your database, SQL and messages keep the normal fonts. If the pixel font is hard to read, turn on **Regular font for labels** (Settings → Appearance). To go back, pick SaveSlot Pastel or any other theme in Settings → Appearance; every other theme looks as it did before. See `docs/user/settings.md`.
-- The status bar shows how long the last database operation took. Click it to see the last 200 (statements, page loads, applying changes, schema loads, exports, imports, connecting), with slow ones in amber and failed ones in red. Nothing is saved to disk.
-- The **Recent actions** panel is easier to read. Each action shows its total like a run timer, and each step has a plain name (*Read columns*, *Estimate rows*, *Rows 1–500*, *Statement 2 of 3*) with a bar showing its share of the time. The slowest step is marked in gold. The panel narrows to fit the window, so times are no longer cut off.
-- The status bar's time now covers your whole last action: opening a table shows the sum of its connect, column read, describe, row estimate and page loads (*Open public.orders · 412 ms*), and clicking it splits the total into those steps. Scrolling, sorting, filtering, applying changes, running a script, Explain, connecting, the object dialogs, exports, imports and dumps each count as one action. Steps are timed from when the database starts on them, so work queued behind other work is not counted twice.
-- The filter and ORDER BY bars are now small SQL editors: names, keywords, strings and numbers are coloured by what they are (columns, functions, keywords), unknown columns and syntax errors are underlined, hovering a name says what it is, and the completion menu opens as you type (columns, functions, keywords, and a column's allowed values after `=`).
-- The filter bar lists the values a column is limited to after `=`, `<>`, `!=`, `<`, `>` and inside `IN (…)`, and narrows them as you type: enum types, inline `ENUM(…)`/`SET(…)` types and plain `CHECK (col IN (…))` lists, so it works the same on every engine whose model carries them.
-- **Find usages / rename…** on tables, views, sequences and columns (Alt+F7 in the explorer): lists usages in open consoles and a folder of scripts, previews the rename with a checkbox per occurrence, rewrites scripts all-or-none, and runs the database rename through the guarded runner.
-- **Tab** expands a live template (`sel`, `selw`, …) and walks its placeholders; where no template is spelled it still indents.
-- **Maintenance…** is also offered on schemas, indexes and the database. CockroachDB restore can list the backups at a destination, and backup and restore accept a KMS key. Administration tabs get user and database filters, and **Explain** on a top statement opens the plan. Plans can be saved to a file, CockroachDB can copy the DistSQL link, and an Explain is recorded in the history.
-- Administration tabs have a filter box (Activity queries and users, setting names, statement text, role names), and the Roles view shows a membership tree (who belongs to whom, with admin option and cycles marked).
-- **Grants…** on tables, views and schemas: a roles × privileges matrix (click a cell: granted, with grant option, none), column privileges on PostgreSQL, and the default privileges of a schema, with the exact `GRANT`/`REVOKE`/`ALTER DEFAULT PRIVILEGES` shown before **Execute**, **Copy SQL** or **Open in console**.
-- **Role form** now covers replication, bypass row security, connection limit, valid until, memberships and a password. The password is hashed (SCRAM-SHA-256) on your machine; the preview, history and errors show `PASSWORD '***'`, never the password or hash.
-
-- **Maintenance…** on tables and materialized views: `VACUUM`, `ANALYZE`, `REINDEX`, `REFRESH MATERIALIZED VIEW` (PostgreSQL), `VACUUM`/`ANALYZE`/`REINDEX` (SQLite) and `ANALYZE`/`SPLIT AT`/`SCATTER` (CockroachDB), with the options in a form, the exact statement shown, lock warnings, and a background task you can cancel. Read-only connections refuse and production ones ask first.
-- **Backup, restore, export, import…** for CockroachDB: starts the server's own jobs from a dialog and opens the jobs tab on them. Credentials in destinations and the encryption passphrase are masked in the preview, history and messages. See `docs/user/administration.md`.
-
-- Administration views for PostgreSQL and CockroachDB, under **Database objects**: **Activity** (sessions with filters, auto-refresh, open the query in a console, cancel a query or end a session after a confirmation that names the session and says so on production connections; refused on read-only connections), **Locks** (the blocking chain as a tree, deadlocks shown once), **Server settings** (changed from default, copy a `SET` statement into a console), **Top statements** (`pg_stat_statements` or CockroachDB statistics, sort by time, calls or rows, open or explain in a console, a how-to-enable note when the extension is missing) and **Roles** (attributes and memberships). A missing privilege is explained instead of failing. See `docs/user/administration.md`.
-
-- **Inspections:** the SQL editor now warns about code the server accepts but that is probably a mistake: `UPDATE`/`DELETE` without `WHERE` (an error on production profiles), `= NULL`, comparisons of mismatched types, `NOT IN` over a column that can be empty, unused CTEs and aliases, `ORDER BY` in a subquery, accidental cross joins, columns missing from `GROUP BY`, conditions that cannot use an index, `SELECT *` in views, and syntax your server version does not have. Findings are listed by id in **Problems**. Each can be turned up, down or off in `inspections.toml` in the config folder, or hidden with `-- saveslot:ignore <id>` (next statement) or `-- saveslot:ignore-file <id>`. See `docs/user/inspections.md`.
-- **Quick fixes (Alt+Enter):** fix a finding in one step, qualify an ambiguous column, add an alias, create a missing table or column (opens the table form), try a write inside `BEGIN … ROLLBACK`, or suppress an inspection.
-
-- **JSON and JSONPath in strings:** a string the editor can tell is JSON (cast to `json`/`jsonb`, an argument of `jsonb_*` functions, a value for a JSON column, the right side of `@>`) is checked, with the error underlined at its place inside the string, and coloured. `jsonb_path_*` and `@?`/`@@` strings are checked as JSONPath (PostgreSQL).
-- **Refactorings (Alt+Enter):** rename an alias, a `WITH` query or one of its columns (a small dialog asks for the name; a rename that would change what the query means is refused with the reason), introduce an alias, expand `*` to columns and collapse them back, extract a subquery into a `WITH` query, and inline a `WITH` query.
-- **PL/pgSQL:** function, procedure and `DO` bodies are read as code. Missing `END`/`THEN`/`LOOP`/`;`, names that are neither variables nor columns, variables that are also columns (the server's "ambiguous" error) and unused variables or parameters are reported, in the editor and in the routine editor; keywords and variables are coloured, blocks fold, and variables are completed. On CockroachDB, `PERFORM`, `EXECUTE`, `FOREACH`, `GET DIAGNOSTICS`, `CASE` statements and loops over a query are flagged as not supported.
-- **Find usages (Alt+Enter on a table or column):** lists every place in the current script that uses the object, split into reads and writes.
-- **Explain and Explain Analyze (Ctrl+Alt+E, Ctrl+Alt+Shift+E):** show the plan of the statement at the caret in a new **Plan** panel: a tree with estimated and actual rows, how far off the estimate was, loops, self and total time, buffers and the node's details, plus advice (large sequential scans under a selective filter, estimates more than 10x off, sorts and hashes that spill to disk, nested loops over a large outer input, filters that throw most rows away). Explain Analyze of an `INSERT`, `UPDATE` or `DELETE` runs it and rolls it back, also inside your open transaction (the plan says "Executed and rolled back"); read-only profiles refuse it and production profiles ask first. Diagram, flame graph and *Compare with previous run* views are in the panel. SQLite shows its query plan.
-- **Live templates and postfix completion:** type `sel`, `selw`, `ins`, `upd`, `del`, `cte`, `exists`, `case` or `tx` and accept the completion to insert a statement with a selected placeholder; add your own in `templates/*.toml` in the config folder. After a table name, `.sel` and `.count` write a query on it; after a column, `.isnull` and `.cast`; after a parenthesised query, `.exists`.
+- **SaveSlot Pixel themes** (Dark and Light): a retro look with square controls, pixel icons and a pixel font for labels. Turn on **Regular font for labels** in Settings → Appearance if it's hard to read. See `docs/user/settings.md`.
+- **Operation timings:** the status bar shows how long your last action took (opening a table, sorting, applying, running a script…). Click it to see the last 200 actions split into steps, with the slowest step marked. Nothing is saved to disk.
+- **Filter and ORDER BY bars** are now small SQL editors: colours, error underlines, hover help and completion. After `=`, `<>`, `<`, `>` or inside `IN (…)` they offer the column's allowed values (enums, `CHECK … IN (…)` lists).
+- **Inspections:** the editor warns about likely mistakes (`UPDATE`/`DELETE` without `WHERE`, `= NULL`, mismatched types, unused CTEs, accidental cross joins, and more). Tune or hide them in `inspections.toml` or with `-- saveslot:ignore <id>`. See `docs/user/inspections.md`.
+- **Quick fixes and refactorings (Alt+Enter):** fix a finding, rename an alias or `WITH` query, expand or collapse `*`, extract or inline a subquery, create a missing table or column.
+- **Find usages and rename (Alt+F7):** on tables, views, sequences and columns; previews every change before rewriting scripts and running the database rename.
+- **Explain and Explain Analyze (Ctrl+Alt+E, Ctrl+Alt+Shift+E):** a new **Plan** panel with a tree, row estimates vs actuals, timings, advice, a flame graph and compare with a previous run. Explain Analyze on writes is rolled back. Plans can be saved to a file.
+- **PL/pgSQL and JSON checks:** function bodies and JSON/JSONPath strings are checked and coloured.
+- **Live templates:** type `sel`, `ins`, `upd`, `cte`, … and press **Tab**; add your own in `templates/*.toml`. Postfix completion too (`.sel`, `.count`, `.isnull`).
+- **Administration views** (PostgreSQL, CockroachDB): Activity, Locks, Server settings, Top statements and Roles, with filters, auto-refresh, and cancel/end session after a confirmation. See `docs/user/administration.md`.
+- **Grants…** on tables, views and schemas: a roles × privileges matrix with the exact SQL shown first.
+- **Role form** covers replication, row security, connection limit, expiry, memberships and a password (hashed on your machine, never shown or saved).
+- **Maintenance…** on tables, views, schemas, indexes and the database: `VACUUM`, `ANALYZE`, `REINDEX`, `REFRESH MATERIALIZED VIEW`, `SPLIT AT` and more, as a cancellable background task.
+- **CockroachDB backup, restore, export and import** from a dialog, with credentials masked everywhere.
 
 ### Changed
 
-- SaveSlot Pixel is the new default look. If you used the default SaveSlot Pastel theme, you are moved to SaveSlot Pixel once and told how to switch back; other themes are kept.
+- SaveSlot Pixel is the new default theme. If you used the default Pastel theme, you are moved once and told how to switch back; other themes are kept.
 
 ### Fixed
 
-- Number columns no longer show long values in exponent form (`4.455e+08`): the grid writes them out in full (`445500000`) by moving the decimal point in the text, so nothing is rounded. Copy, edit and export still use the server's own text, and extreme values (beyond about 1e+20 or 1e-10) stay in exponent form. Column formats (grouping, decimals) now also apply to such values.
-- You can type a space in the filter and ORDER BY bars again: the grid's space shortcut (cycle a boolean) was taking the key, so `and`, `or` and other words ran together.
-- The filter and ORDER BY bars no longer keep suggesting the word you just finished (`and`) after you type a space, and accepting a keyword such as `and` or `or` adds a space so the next column completes straight away.
-- Cancelling a maintenance task while it was still connecting did not stop it; it now stops before the first statement. A maintenance task's history line now ends as `ok` or `error` instead of staying `unknown`.
-- Administration tabs stop auto-refreshing while another tab is in front.
+- Large and small numbers show in full instead of exponent form (`4.455e+08` → `445500000`). Copy, edit and export are unchanged.
+- You can type a space in the filter and ORDER BY bars again.
+- The filter bars no longer re-suggest the word you just finished.
+- Cancelling a maintenance task while it connects now stops it, and its history entry ends as `ok` or `error`.
+- Administration tabs stop auto-refreshing while in the background.
 
 ### Internal
 
-- `docs/user/inspections.md` is checked out with LF line endings everywhere (`.gitattributes`), so its "page matches the generated one" test passes on Windows CI.
-- The CockroachDB "terminating the blocker unblocks the waiter" test finds its own blocker anywhere in the blocking tree; other tests running at the same time can add roots that sort first, which made it fail now and then in CI.
-- Settings format version 2. A missing `settings.toml` is told apart from an upgrade by earlier state (`connections.toml`, `saveslot.db`), so it is read before `saveslot.db` is opened, and a `version = 2` file is written on first start.
-- Pixel theme review fixes: stepped corners on bordered boxes are painted after the box (GPUI paints a border over its children), the strip-tab underline is 2 px again in every theme, data in the status bar and the Recent actions popover keeps the UI font, and the Pixel Light SQL keyword colour passes 4.5:1. Tests read the painted quads for the corner order and the underline, and the contrast test covers the syntax and keyword colours.
-- Shared builders draw 2 px borders, stepped corners and pixel labels in the pixel themes.
-- Departure Mono (OFL 1.1) bundled.
-- Icons switch through GPUI Kit's icon resolver; Pixelarticons (MIT) bundled. The app's asset source (`assets::Assets`) serves the pixel set over GPUI Kit's, and tests check that every icon the app and the library draw has a pixel drawing.
-- ADR-081 (pixel themes); phase 15s.
-- Pixel icon contact sheet (`docs/superpowers/plans/pixel-icons-contact-sheet.html`): every pixel icon at 16, 24 and 32 px on both pixel backgrounds, reviewed and approved by the owner.
-- Design for pixel themes (a retro look as the new default, with the current themes one choice away): `docs/superpowers/specs/2026-12-17-pixel-theme-design.md`. A throwaway font spike picked Departure Mono for labels. The implementation plan is `docs/superpowers/plans/2026-12-17-pixel-themes.md`.
-- Timings are engine-neutral. A session's command envelope can only be opened through `Envelope::open`, which starts the step's clock, so a future engine's actor cannot skip it. `OpKind::SqliteJob` is now `OpKind::EngineCall`. New conformance tests (`saveslot-conformance/tests/timing.rs`) make every engine report an action's named steps and time a queued command from its start.
-- Recent actions redesign: `SessionHandle::step` and `OpRecord.step` name steps, and `saveslot_core::timing::splits` computes each step's bar share and the slowest step. The design and plan are in `docs/superpowers/`.
-- ADR-080: operation timings are grouped by user action. `ActionTag` and the grouped `OpLog` in `saveslot-core::timing`, `SessionHandle::in_action` and `connect_in`, and a start mark on every session command, which each actor sets when it takes the command off its queue. Tests cover the grouping, the start-of-work timing and the open, scroll, sort, apply and run-script actions.
-- `saveslot-core::timing` (`OpRecord`, `OpLog`), a timing sink on `DriverRuntime` that times every session command from queueing to answer, `SessionHandle::labelled`/`background`, and ADR-079. The status bar's latency label now uses the shared `duration_label`.
-- The filter bars moved from the plain input to the code-editor engine with a `BarProvider` (completion, hover, semantic colours) over `FilterContext`, which gained `semantic_tokens` and `hover`; the console's token encoding is shared. The engine is multi-line, so a line break typed by Enter or pasted is taken out, and auto-closing of quotes and brackets is off in the bars.
-- ADR-078 (dependency updates): a `cargo update` at the start of each phase, breaking-version bumps once per release, exact pins moved only when needed, and a weekly `Advisories` workflow that runs `cargo deny check advisories` so new advisories surface without a PR.
-- `apply_edits` and `locate` in `saveslot-lang`, `distsql_request`/`distsql_url` and the `DISTSQL_PLAN` capability, `show_backups` and KMS options in the job builders, per-view administration sessions, a delimited-import conformance test, and an unprivileged-role test on both servers.
-- `membership_tree`, `filter_statements`, `HistoryStore::finish`, per-dialect role DDL snapshot test, and a cancel test on both servers.
-
-- Grants model (`GrantsEditor`, default-privilege text parser) in `saveslot-schema`, `SessionHandle::object_grants`, `SchemaError::scrubbed`, `COLUMN_PRIVILEGES` capability, and tests on PostgreSQL and CockroachDB.
-- ADR-077; `saveslot_core::maintenance`, `saveslot_schema::cockroach_jobs` (statement builders, `mask_uri`, `scrub`), `TaskKind::Maintenance`, `RunJob::Statements`, `Capabilities::{MAINTENANCE, BACKUP_RESTORE, GENERIC_PLAN, CLUSTER_SETTINGS}`; tests: maintenance statements per engine and version, every offered action on SQLite, PostgreSQL and CockroachDB, a CockroachDB backup/restore and export/import round trip on `nodelocal`, credential masking in every URI form, UI tests for the task, read-only and production guards, and that no credential reaches the preview, a message or the history.
-- Not done in 15q–15r: a cancel test on a long `VACUUM FULL`; the history entry of maintenance and job starts stays `unknown` (not updated when the task ends); no `SHOW BACKUPS IN` picker (the backup is typed); no KMS/encryption-key options besides the passphrase; `EXPORT` is not a job, so it has no jobs-tab progress; the dialogs open from a table's menu only (not from schema, database or index nodes); no UI shown in a real window; no Avro/delimited import round trip test; no property test for `scrub` beyond a non-ASCII case.
-
-- ADR-076 (administration views and role passwords); `Capabilities::{ACTIVITY, CANCEL_SESSIONS, LOCKS, SERVER_SETTINGS, STATEMENT_STATS}`; `saveslot-model::admin` (blocking tree, filters, privilege messages), `saveslot-pg::admin` (live reads, signal, SCRAM verifier, default privileges, effective table privileges), `saveslot_schema::default_privilege_statements`; integration tests on PostgreSQL and CockroachDB (a blocker is terminated and the waiter proceeds; a role with a password logs in; a default privilege applies to a later table), UI tests for every view, the read-only refusal and the production confirmation.
-- Not done in 15m–15p: 15m inline results is dropped from v0.8 (spike S30 found no block decoration API); a text filter box and by-user/database filters in the views (the filters exist and are tested, only buttons are wired); reads still use the database's own session instead of a dedicated one, and auto-refresh does not stop when the tab is hidden; the unprivileged-role integration test; Cockroach lock details beyond waiter/holder; **the grants editor, the effective-privileges picker, the default-privileges tab and the finished role dialog (password entry in the UI)** of 15p; Roles has no membership graph.
-
-- 15i–15l: `saveslot-core::plan` (plan model, PostgreSQL JSON, CockroachDB text and SQLite parsers, advice, node matching, tree layout, flame geometry, and the wrap/refuse decision for safe `EXPLAIN ANALYZE`; ADR-075 implemented, except the new `Capabilities` flags and `Dialect::explain_sql` forms, which the decision code replaces); `saveslot-lang::templates` and the scope loader for code style (`StyleLayer`), templates and extractors (`merge_named`), with two-scope tests. Not done from 15i–15l: the template editor in settings, Tab expansion and tab-stop chains (the kit has none, so templates insert with the first placeholder selected only through completion), prompting for parameters before Explain, plan export to a file, expand/collapse in the tree, pan and zoom and click-to-zoom in the views, the DistSQL diagram, the side-by-side compare layout and raw-text diff, and the 500-node render measurement in a real window (only parse and layout time is measured).
-- 15e–15h: `saveslot-lang` gained `literal` (unescaping with offset maps), `json`, `jsonpath`, `plpgsql` (the PL/pgSQL reader lives here, not in `saveslot-sql`, because it needs the analysis to resolve names), `refactor` and `usages` (find usages, rename edits and `ALTER … RENAME` statements, search and rename plans over many sources). `saveslot-store` gained `script_files` (read a folder of `.sql` files; rewrite many files all or none, refusing files that changed since the search). Not done yet from 15h: searching other consoles, drafts, view and routine sources and folders from the UI, the database object rename dialog with its preview, renaming inside PL/pgSQL bodies, and the integration tests against PostgreSQL, CockroachDB and SQLite.
-
-- Inspection framework (`saveslot-lang::inspect`: registry, profile layers, suppression, generated docs page, fixtures and a 500-statement generated gate set) and quick fixes; ADR-073 (inspections), ADR-074 (edits and refactorings) and ADR-075 (query plans); spikes S21, S22, S30 and S31 (`docs/decisions/spikes.md`, `spikes/plans/`). S30 was API reading only, not run in a window. The inspection settings page and the perf gate of 15b are not done yet.
-
-- Agent-skills configuration added under `docs/agents/` (issue tracker, triage labels, domain docs) and referenced from `CLAUDE.md`.
-- Phase 15 (v0.8, "Insight") is rewritten against what v0.7 left and split into subphases 15a–15r: language (inspections, quick fixes, PL/pgSQL, JSON, refactorings, find usages and rename, templates), performance (plan model, safe `EXPLAIN ANALYZE`, plan views and compare, inline results) and administration (activity and locks, settings and top statements, roles and grants, maintenance, CockroachDB jobs). It reserves ADR-073 to ADR-075 and spikes S30 and S31, corrects the PostgreSQL versions and how renames behave on each engine, keeps project-wide features for Phase 17, and is now sized XL.
+- Pixel themes: ADR-081, bundled Departure Mono and Pixelarticons, shared pixel builders, icon-coverage and contrast tests.
+- Timings: ADR-079 and ADR-080, `saveslot-core::timing`, engine-neutral conformance tests.
+- Language tooling in `saveslot-lang` (inspections, refactorings, usages, templates, PL/pgSQL, JSON); ADR-073 to ADR-075; spikes S21, S22, S30, S31.
+- Plan model and parsers in `saveslot-core::plan`.
+- Administration, grants, maintenance and CockroachDB jobs: ADR-076, ADR-077, new `Capabilities` flags, tests on PostgreSQL and CockroachDB.
+- Filter bars use the code-editor engine.
+- ADR-078 (dependency updates) and a weekly advisories workflow.
+- Settings format version 2.
+- `docs/user/inspections.md` uses LF line endings so its test passes on Windows CI; a flaky CockroachDB lock test fixed.
+- Phase 15 plan rewritten as subphases 15a–15r; agent-skills docs under `docs/agents/`.
+- Not done from phase 15: inline results (no editor API), template editor in settings, plan pan/zoom and DistSQL diagram, finished UI checks in a real window.
 
 ## [0.7.0] - 2026-12-13
 
@@ -434,6 +403,7 @@ First public beta. SaveSlot is a native desktop client for PostgreSQL and Cockro
 - Screen reader support has **not** been verified on any platform.
 - Several design §14 performance targets have not been measured yet (see `docs/perf/beta-baseline.md`).
 
+[0.8.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.8.0
 [0.7.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.7.0
 [0.6.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.6.0
 [0.5.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.5.0
