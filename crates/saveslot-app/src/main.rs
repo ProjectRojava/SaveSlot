@@ -11,6 +11,7 @@ mod admin_tab;
 mod admin_ui_tests;
 mod anim;
 mod app_view;
+mod assets;
 #[cfg(test)]
 mod auth_ui_tests;
 #[cfg(test)]
@@ -186,8 +187,10 @@ fn main() {
         let tmp = std::env::temp_dir().join("saveslot");
         Store::new(tmp.join("config"), tmp.join("data"))
     });
-    let (db, db_notice) = store.open_db();
+    // Settings first: a missing settings.toml is told apart from an upgrade by whether
+    // saveslot.db already exists, and `open_db` creates it.
     let loaded_settings = store.load_settings();
+    let (db, db_notice) = store.open_db();
     let user_settings = loaded_settings.settings.clone();
     let _log_guard =
         logging::init_logging(&store.log_dir(), verbose, &user_settings.advanced.log_level);
@@ -218,9 +221,11 @@ fn main() {
     let window_state = saved.window.unwrap_or_default();
     let saved_dark = saved.dark_mode;
 
-    let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+    let app = gpui_kit::application().with_assets(assets::Assets);
     app.run(move |cx| {
         gpui_kit::init(cx);
+        theme::install_icon_resolver(cx);
+        ui::load_fonts(cx);
         cx.set_reduce_motion(user_settings.general.reduce_motion);
         cx.set_global(AppState {
             store: store.clone(),
@@ -277,6 +282,22 @@ fn main() {
                             window,
                             cx,
                             Notice::new(Severity::Warning, "Settings were reset", why),
+                        );
+                    });
+                });
+            }
+            if loaded_settings.moved_to_pixel {
+                let view = view.clone();
+                window.defer(cx, move |window, cx| {
+                    view.update(cx, |_, cx| {
+                        notify(
+                            window,
+                            cx,
+                            Notice::new(
+                                Severity::Info,
+                                "SaveSlot has a new look",
+                                "Your theme moved from SaveSlot Pastel to SaveSlot Pixel. To go back, pick SaveSlot Pastel in Settings \u{2192} Appearance.",
+                            ),
                         );
                     });
                 });

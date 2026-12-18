@@ -204,6 +204,19 @@ pub struct PagedTableDelegate {
 const SCROLL_GAP: Duration = Duration::from_millis(500);
 
 impl PagedTableDelegate {
+    /// The box `render_td` draws for a loaded cell, for reading its style.
+    #[cfg(test)]
+    pub(crate) fn cell_frame_for_test(
+        &self,
+        row_ix: usize,
+        col_ix: usize,
+        cx: &App,
+    ) -> Option<gpui_kit::Div> {
+        let in_range = self.range().is_some_and(|r| r.contains(row_ix, col_ix));
+        let v = self.cell_view(row_ix, col_ix)?;
+        Some(super::cell::cell_frame(&v.state, in_range, cx))
+    }
+
     pub fn new(
         table: RelationRef,
         meta: Vec<TableColumn>,

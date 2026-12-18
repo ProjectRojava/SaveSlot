@@ -190,6 +190,7 @@ This phase is too large for one change. It is implemented as the subphases below
 | [15p](phase-15p-roles-and-grants.md) | Roles, grants editor, default privileges, role dialog (AD-1, AD-2) | 15n | L |
 | [15q](phase-15q-maintenance.md) | Maintenance actions (AD-7) | 15n | M |
 | [15r](phase-15r-cockroachdb-jobs.md) | CockroachDB backup, restore, export, import (IO-8) | 15n | M |
+| [15s](phase-15s-pixel-themes.md) | Pixel themes (SaveSlot Pixel Dark and Light as the default look) | — | M |
 
 Suggested order:
 

@@ -11,6 +11,7 @@ use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{
     Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
@@ -1067,6 +1068,7 @@ impl DataTab {
                     Button::new("cancel-load")
                         .xsmall()
                         .ghost()
+                        .map(|b| ui::label_font(b, cx))
                         .label(t!("data-cancel-load"))
                         .on_click(cx.listener(|this, _, _, cx| this.cancel_load(cx))),
                 ),
@@ -1593,6 +1595,7 @@ impl Render for DataTab {
                         Button::new("apply")
                             .small()
                             .outline()
+                            .map(|b| ui::label_font(b, cx))
                             .label(t!("data-apply-filter"))
                             .on_click(cx.listener(|this, _, w, cx| this.apply_filter(w, cx))),
                     )
@@ -1824,6 +1827,7 @@ impl Render for DataTab {
                             .small()
                             .ghost()
                             .icon(IconName::Zap)
+                            .map(|b| ui::label_font(b, cx))
                             .label(t!("auto-submit"))
                             .selected(self.auto_submit())
                             .tooltip(t!("auto-submit-tooltip"))
@@ -1845,11 +1849,12 @@ impl Render for DataTab {
                 }
                 if pending > 0 {
                     edit_row = edit_row
-                        .child(ui::badge(t!("data-pending", count = pending), warning))
+                        .child(ui::badge(t!("data-pending", count = pending), warning, cx))
                         .child(
                             Button::new("discard")
                                 .small()
                                 .ghost()
+                                .map(|b| ui::label_font(b, cx))
                                 .label(t!("data-discard"))
                                 .tooltip_with_action(t!("data-discard"), &DiscardChanges, None)
                                 .on_click(cx.listener(|this, _, w, cx| {
@@ -1861,6 +1866,7 @@ impl Render for DataTab {
                                 .small()
                                 .primary()
                                 .icon(IconName::Check)
+                                .map(|b| ui::label_font(b, cx))
                                 .label(t!("data-review-apply"))
                                 .tooltip_with_action(t!("data-review-apply"), &ApplyChanges, None)
                                 .disabled(self.applying)
@@ -1886,7 +1892,7 @@ impl Render for DataTab {
         let status_bar = self.status_segments(&status, cx);
         let mut status_bar = status_bar;
         if self.auto_submit() {
-            status_bar = status_bar.child(ui::badge(t!("auto-submit"), cx.theme().warning));
+            status_bar = status_bar.child(ui::badge(t!("auto-submit"), cx.theme().warning, cx));
         }
         status_bar = status_bar.child(ui::spacer());
         let this = cx.entity().downgrade();
@@ -1935,6 +1941,7 @@ impl Render for DataTab {
                         Button::new("empty-add-row")
                             .primary()
                             .icon(IconName::Plus)
+                            .map(|b| ui::label_font(b, cx))
                             .label(t!("data-add-row"))
                             .tooltip_with_action(t!("data-add-row"), &InsertRow, None)
                             .on_click(cx.listener(|this, _, w, cx| this.insert_row(w, cx)))
@@ -1959,6 +1966,7 @@ impl Render for DataTab {
                     vec![
                         Button::new("empty-clear-filter")
                             .icon(IconName::FunnelX)
+                            .map(|b| ui::label_font(b, cx))
                             .label(t!("data-clear-filter"))
                             .on_click(cx.listener(|this, _, w, cx| this.clear_filter(w, cx)))
                             .into_any_element(),

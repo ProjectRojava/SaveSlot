@@ -7,3 +7,5 @@ crates/saveslot-pg/tests/golden/** text eol=lf
 dev/fixtures/** text eol=lf
 dev/seed/** text eol=lf
 crates/saveslot-transfer/src/template/examples/* text eol=lf
+# Generated user pages are compared byte for byte with what the code generates.
+docs/user/inspections.md text eol=lf

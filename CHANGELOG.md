@@ -6,6 +6,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Added
 
+- **SaveSlot Pixel themes** (Dark and Light): a retro look in the SaveSlot logo's colours. Controls are square; tabs, the status bar, toolbars, the connection list and the selected cell get 2 px borders and stepped corners; icons are pixel art; SaveSlot's own short labels (buttons, tab names, section headers) use a pixel font, while names and values from your database, SQL and messages keep the normal fonts. If the pixel font is hard to read, turn on **Regular font for labels** (Settings → Appearance). To go back, pick SaveSlot Pastel or any other theme in Settings → Appearance; every other theme looks as it did before. See `docs/user/settings.md`.
 - The status bar shows how long the last database operation took. Click it to see the last 200 (statements, page loads, applying changes, schema loads, exports, imports, connecting), with slow ones in amber and failed ones in red. Nothing is saved to disk.
 - The **Recent actions** panel is easier to read. Each action shows its total like a run timer, and each step has a plain name (*Read columns*, *Estimate rows*, *Rows 1–500*, *Statement 2 of 3*) with a bar showing its share of the time. The slowest step is marked in gold. The panel narrows to fit the window, so times are no longer cut off.
 - The status bar's time now covers your whole last action: opening a table shows the sum of its connect, column read, describe, row estimate and page loads (*Open public.orders · 412 ms*), and clicking it splits the total into those steps. Scrolling, sorting, filtering, applying changes, running a script, Explain, connecting, the object dialogs, exports, imports and dumps each count as one action. Steps are timed from when the database starts on them, so work queued behind other work is not counted twice.
@@ -33,6 +34,10 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - **Explain and Explain Analyze (Ctrl+Alt+E, Ctrl+Alt+Shift+E):** show the plan of the statement at the caret in a new **Plan** panel: a tree with estimated and actual rows, how far off the estimate was, loops, self and total time, buffers and the node's details, plus advice (large sequential scans under a selective filter, estimates more than 10x off, sorts and hashes that spill to disk, nested loops over a large outer input, filters that throw most rows away). Explain Analyze of an `INSERT`, `UPDATE` or `DELETE` runs it and rolls it back, also inside your open transaction (the plan says "Executed and rolled back"); read-only profiles refuse it and production profiles ask first. Diagram, flame graph and *Compare with previous run* views are in the panel. SQLite shows its query plan.
 - **Live templates and postfix completion:** type `sel`, `selw`, `ins`, `upd`, `del`, `cte`, `exists`, `case` or `tx` and accept the completion to insert a statement with a selected placeholder; add your own in `templates/*.toml` in the config folder. After a table name, `.sel` and `.count` write a query on it; after a column, `.isnull` and `.cast`; after a parenthesised query, `.exists`.
 
+### Changed
+
+- SaveSlot Pixel is the new default look. If you used the default SaveSlot Pastel theme, you are moved to SaveSlot Pixel once and told how to switch back; other themes are kept.
+
 ### Fixed
 
 - Number columns no longer show long values in exponent form (`4.455e+08`): the grid writes them out in full (`445500000`) by moving the decimal point in the text, so nothing is rounded. Copy, edit and export still use the server's own text, and extreme values (beyond about 1e+20 or 1e-10) stay in exponent form. Column formats (grouping, decimals) now also apply to such values.
@@ -43,6 +48,16 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Internal
 
+- `docs/user/inspections.md` is checked out with LF line endings everywhere (`.gitattributes`), so its "page matches the generated one" test passes on Windows CI.
+- The CockroachDB "terminating the blocker unblocks the waiter" test finds its own blocker anywhere in the blocking tree; other tests running at the same time can add roots that sort first, which made it fail now and then in CI.
+- Settings format version 2. A missing `settings.toml` is told apart from an upgrade by earlier state (`connections.toml`, `saveslot.db`), so it is read before `saveslot.db` is opened, and a `version = 2` file is written on first start.
+- Pixel theme review fixes: stepped corners on bordered boxes are painted after the box (GPUI paints a border over its children), the strip-tab underline is 2 px again in every theme, data in the status bar and the Recent actions popover keeps the UI font, and the Pixel Light SQL keyword colour passes 4.5:1. Tests read the painted quads for the corner order and the underline, and the contrast test covers the syntax and keyword colours.
+- Shared builders draw 2 px borders, stepped corners and pixel labels in the pixel themes.
+- Departure Mono (OFL 1.1) bundled.
+- Icons switch through GPUI Kit's icon resolver; Pixelarticons (MIT) bundled. The app's asset source (`assets::Assets`) serves the pixel set over GPUI Kit's, and tests check that every icon the app and the library draw has a pixel drawing.
+- ADR-081 (pixel themes); phase 15s.
+- Pixel icon contact sheet (`docs/superpowers/plans/pixel-icons-contact-sheet.html`): every pixel icon at 16, 24 and 32 px on both pixel backgrounds, reviewed and approved by the owner.
+- Design for pixel themes (a retro look as the new default, with the current themes one choice away): `docs/superpowers/specs/2026-12-17-pixel-theme-design.md`. A throwaway font spike picked Departure Mono for labels. The implementation plan is `docs/superpowers/plans/2026-12-17-pixel-themes.md`.
 - Timings are engine-neutral. A session's command envelope can only be opened through `Envelope::open`, which starts the step's clock, so a future engine's actor cannot skip it. `OpKind::SqliteJob` is now `OpKind::EngineCall`. New conformance tests (`saveslot-conformance/tests/timing.rs`) make every engine report an action's named steps and time a queued command from its start.
 - Recent actions redesign: `SessionHandle::step` and `OpRecord.step` name steps, and `saveslot_core::timing::splits` computes each step's bar share and the slowest step. The design and plan are in `docs/superpowers/`.
 - ADR-080: operation timings are grouped by user action. `ActionTag` and the grouped `OpLog` in `saveslot-core::timing`, `SessionHandle::in_action` and `connect_in`, and a start mark on every session command, which each actor sets when it takes the command off its queue. Tests cover the grouping, the start-of-work timing and the open, scroll, sort, apply and run-script actions.

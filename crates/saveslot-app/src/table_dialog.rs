@@ -1346,8 +1346,8 @@ impl TableDialog {
         let mut any = false;
         for (i, c) in r.draft.constraints.iter().enumerate() {
             let kind = match c.kind {
-                ConstraintKind::PrimaryKey => ui::badge("PRIMARY KEY", warning),
-                ConstraintKind::Unique => ui::badge("UNIQUE", primary),
+                ConstraintKind::PrimaryKey => ui::badge("PRIMARY KEY", warning, cx),
+                ConstraintKind::Unique => ui::badge("UNIQUE", primary, cx),
                 _ => continue,
             };
             any = true;
@@ -1831,7 +1831,7 @@ impl TableDialog {
                     .child(ui::caption(format!("{}.", r.draft.schema_name()), cx))
                     .child(self.input(Field::Name, 260.))
                     .child(ui::spacer())
-                    .child(ui::badge(status, colour)),
+                    .child(ui::badge(status, colour, cx)),
             )
             .child(
                 h_flex()

@@ -19,7 +19,7 @@ use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
+    AnyElement, AnyView, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, ModifiersChangedEvent, MouseButton,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, Window, div, px,
@@ -2078,12 +2078,57 @@ impl Focusable for Workspace {
     }
 }
 
+/// The tab strip's box: chrome colour, ruled below. A div's own border is painted after its
+/// children, so in the pixel themes (2 px rule) the rule is a child drawn before the tab row; the
+/// selected tab then covers it and joins the content below.
+fn tab_strip_frame(cx: &App) -> Div {
+    let frame = h_flex()
+        .flex_shrink_0()
+        .w_full()
+        // Kept at its height with no tab open, so the content below does not move.
+        .min_h(ui::TAB_HEIGHT)
+        .bg(cx.theme().tab_bar);
+    if crate::theme::is_pixel(cx) {
+        frame.relative().child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(ui::border_width(cx))
+                .bg(cx.theme().border),
+        )
+    } else {
+        frame.border_b_1().border_color(cx.theme().border)
+    }
+}
+
+#[cfg(test)]
+impl Workspace {
+    /// The tab strip as drawn, for reading its style.
+    pub(crate) fn tab_strip_for_test(&self, cx: &mut Context<Self>) -> Div {
+        self.render_tab_strip(cx)
+    }
+
+    /// The status bar as drawn, for reading its style.
+    pub(crate) fn status_bar_for_test(&self, cx: &mut Context<Self>) -> gpui_kit::Stateful<Div> {
+        self.render_status_bar(cx)
+    }
+
+    /// The status bar's server item, for reading its style.
+    pub(crate) fn status_server_for_test(&self, cx: &App) -> gpui_kit::Stateful<Div> {
+        self.server_item(cx)
+    }
+}
+
 impl Workspace {
     /// What the window's title bar shows while connected (ADR-032): the connection with its
     /// environment colour, the database picker, then the workspace and app commands as icon buttons.
     pub fn title_bar_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
+        // The badges' pixel corners must match the bar they sit on, not the window background.
+        let title_bar = cx.theme().title_bar;
         let c = self.conns.read(cx);
         let (profile, info) = (c.profile.clone(), c.session.info().clone());
         let dark = is_dark(cx);
@@ -2105,11 +2150,10 @@ impl Workspace {
                             .text_size(ui::text::MD)
                             .font_semibold(),
                     )
-                    .children(env.map(|c| ui::badge(env_label(profile.color), c)))
-                    .children(
-                        info.read_only
-                            .then(|| ui::badge(t!("workspace-read-only"), cx.theme().warning)),
-                    ),
+                    .children(env.map(|c| ui::badge_on(env_label(profile.color), c, title_bar, cx)))
+                    .children(info.read_only.then(|| {
+                        ui::badge_on(t!("workspace-read-only"), cx.theme().warning, title_bar, cx)
+                    })),
             )
             .child(Icon::new(IconName::ChevronRight).size_3().text_color(muted))
             .child(
@@ -2182,7 +2226,9 @@ impl Workspace {
         }
     }
 
-    fn render_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_tab_strip(&self, cx: &mut Context<Self>) -> Div {
+        let pixel = crate::theme::is_pixel(cx);
+        let bw = ui::border_width(cx);
         let theme = cx.theme();
         let (muted, border, fg, bg, chrome, primary, warning, hover) = (
             theme.muted_foreground,
@@ -2217,34 +2263,43 @@ impl Workspace {
                                 this.request_close_tab(ix, window, cx)
                             })),
                     );
-                h_flex()
+                let tab = h_flex()
                     .id(("tab", t.id))
                     .group(group)
                     .gap(ui::space::SM)
                     .pl(ui::space::MD)
                     .pr(ui::space::XS)
-                    .h(ui::TAB_HEIGHT)
+                    .h(if pixel && !active {
+                        ui::TAB_HEIGHT - bw
+                    } else {
+                        ui::TAB_HEIGHT
+                    })
                     .max_w(px(260.))
                     .flex_shrink_0()
-                    .border_r_1()
-                    .border_color(border)
+                    .when(!pixel, |el| el.border_r_1().border_color(border))
                     .relative()
                     .cursor_pointer()
-                    .map(|el| {
-                        if active {
-                            // The active tab joins the content below and carries an accent line.
-                            el.bg(bg).text_color(fg).child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .right_0()
-                                    .h(px(2.))
-                                    .bg(primary),
-                            )
-                        } else {
-                            el.text_color(muted).hover(|s| s.bg(hover))
-                        }
+                    .map(|el| match (active, pixel) {
+                        // A box on top and sides in the content colour, notched against the chrome
+                        // at the top corners only: its bottom joins the content below.
+                        (true, true) => el
+                            .bg(bg)
+                            .text_color(fg)
+                            .border_t(bw)
+                            .border_l(bw)
+                            .border_r(bw)
+                            .border_color(border),
+                        // The active tab joins the content below and carries an accent line.
+                        (true, false) => el.bg(bg).text_color(fg).child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .h(px(2.))
+                                .bg(primary),
+                        ),
+                        (false, _) => el.text_color(muted).hover(|s| s.bg(hover)),
                     })
                     .child(Icon::new(Self::tab_icon(t)).size_3p5())
                     .child(
@@ -2273,25 +2328,26 @@ impl Workspace {
                         cx.listener(move |this, _, window, cx| {
                             this.request_close_tab(ix, window, cx)
                         }),
-                    )
+                    );
+                if active && pixel {
+                    // The box's top corners are notched against the chrome; the wrapper sits in
+                    // the strip in the tab's place.
+                    ui::notch_top(tab, h_flex().flex_shrink_0(), chrome, cx)
+                } else {
+                    tab.into_any_element()
+                }
             })
             .collect();
-        h_flex()
-            .flex_shrink_0()
-            .w_full()
-            // Kept at its height with no tab open, so the content below does not move.
-            .min_h(ui::TAB_HEIGHT)
-            .bg(chrome)
-            .border_b_1()
-            .border_color(border)
-            .child(
-                h_flex()
-                    .id("tab-strip")
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_x_scroll()
-                    .children(tabs),
-            )
+        tab_strip_frame(cx).child(
+            h_flex()
+                .id("tab-strip")
+                .flex_1()
+                .min_w_0()
+                .overflow_x_scroll()
+                // The pixel strip's selected tab covers the rule under the row.
+                .when(pixel, |el| el.items_start())
+                .children(tabs),
+        )
     }
 
     fn render_no_tab(&self, window: &Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {

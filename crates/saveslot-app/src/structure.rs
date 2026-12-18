@@ -490,7 +490,7 @@ impl StructureTab {
             Cell::Badges(b) => h_flex()
                 .gap(ui::space::XS)
                 .flex_wrap()
-                .children(b.into_iter().map(|(t, c)| ui::badge(t, c)))
+                .children(b.into_iter().map(|(t, c)| ui::badge(t, c, cx)))
                 .into_any_element(),
             Cell::Link {
                 text,
@@ -546,7 +546,7 @@ impl StructureTab {
                             .when(hidden, |d| d.text_color(theme.muted_foreground)),
                     )
                     .when(hidden, |d| {
-                        d.child(ui::badge("hidden", theme.muted_foreground))
+                        d.child(ui::badge("hidden", theme.muted_foreground, cx))
                     })
                     .into_any_element()
             }
@@ -620,7 +620,7 @@ impl StructureTab {
                             .child(d.object.name.clone()),
                     )
                     .child(ui::caption(d.object.schema.clone(), cx))
-                    .child(ui::badge(kind, theme.muted_foreground))
+                    .child(ui::badge(kind, theme.muted_foreground, cx))
                     .child(div().flex_1())
                     .when(
                         matches!(d.kind, RelationKind::Table | RelationKind::PartitionedTable),

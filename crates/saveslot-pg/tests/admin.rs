@@ -66,12 +66,21 @@ fn blocked_and_terminated(url: Option<String>, cockroach: bool, table: &'static 
             }
             std::thread::sleep(Duration::from_millis(200));
         }
-        assert_eq!(
-            tree.first().map(|r| (r.id.as_str(), r.depth)),
-            Some((ida.as_str(), 0)),
-            "{tree:?}"
+        // Other tests in this file run at the same time and can block each other (CockroachDB role
+        // changes contend on `system.users`), and roots are ordered by id, so `a` need not be the
+        // first root: find it and check that `b` waits directly under it.
+        let root = tree
+            .iter()
+            .position(|r| r.id == ida && r.depth == 0)
+            .unwrap_or_else(|| panic!("`a` is a root: {tree:?}"));
+        assert!(
+            tree.get(root + 1..)
+                .unwrap_or_default()
+                .iter()
+                .take_while(|r| r.depth > 0)
+                .any(|r| r.id == idb && r.depth == 1),
+            "`b` waits on `a`: {tree:?}"
         );
-        assert!(tree.iter().any(|r| r.id == idb && r.depth == 1), "{tree:?}");
         let act = admin.list_activity().await.unwrap();
         assert!(act.rows.iter().any(|r| r.id == ida) && act.rows.iter().any(|r| r.id == idb));
         assert!(act.rows.iter().any(|r| r.this_session && r.id != ida));

@@ -1375,7 +1375,13 @@ fn render_row(
 
     // Trailing markers: tags, row-level security, lock, favorite, then the count.
     for tag in badge_tags(&row.kind, &row.badges) {
-        el = el.child(ui::badge(tag, muted));
+        // The badge's pixel corners match the sidebar, plus the selection tint on the selected row.
+        let surface = if selected {
+            theme.sidebar.blend(active_bg)
+        } else {
+            theme.sidebar
+        };
+        el = el.child(ui::badge_on(tag, muted, surface, cx));
     }
     if row.badges.contains(&Badge::RowSecurity) {
         el = el.child(
