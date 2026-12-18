@@ -223,13 +223,13 @@ fn a_classic_theme_and_the_pastel_hue_apply_from_settings(cx: &mut TestAppContex
 
     save(
         cx,
-        |s| s.general.dark_theme = saveslot_store::DEFAULT_DARK_THEME.into(),
+        |s| s.general.dark_theme = saveslot_store::PASTEL_DARK_THEME.into(),
         "250",
     );
     let (_, _, lavender, _) = colors(cx);
     save(cx, |_| {}, "145");
     let (name, _, mint, _) = colors(cx);
-    assert_eq!(name, saveslot_store::DEFAULT_DARK_THEME);
+    assert_eq!(name, saveslot_store::PASTEL_DARK_THEME);
     assert_ne!(lavender, mint, "the hue changes the pastel primary");
     assert!(
         (mint.h * 360.0 - 145.0).abs() < 2.0,

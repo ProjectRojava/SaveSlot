@@ -15,6 +15,8 @@ use saveslot_store::{
     DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, DEFAULT_PASTEL_HUE, PIXEL_DARK_THEME,
     PIXEL_LIGHT_THEME,
 };
+#[cfg(test)]
+use saveslot_store::{PASTEL_DARK_THEME, PASTEL_LIGHT_THEME};
 
 mod palette;
 pub use palette::CONTROL_RADIUS;
@@ -389,11 +391,11 @@ mod tests {
             let primary = |c: &ThemeCatalog, name: &str, dark: bool| {
                 c.resolve(name, dark).colors.primary.clone()
             };
-            let before = primary(&c, DEFAULT_DARK_THEME, true);
+            let before = primary(&c, PASTEL_DARK_THEME, true);
             let nord = primary(&c, "Nord", true);
             let pixel_primary = primary(&c, PIXEL_DARK_THEME, true);
             c.set_pastel_hue(120, cx);
-            assert_ne!(primary(&c, DEFAULT_DARK_THEME, true), before);
+            assert_ne!(primary(&c, PASTEL_DARK_THEME, true), before);
             assert_eq!(primary(&c, "Nord", true), nord);
             assert_eq!(
                 c.names(true).len(),
@@ -404,20 +406,31 @@ mod tests {
     }
 
     #[test]
-    fn the_built_in_themes_are_pastel_with_the_control_radius_and_cover_both_modes() {
+    fn the_default_themes_are_pixel_the_pastel_ones_keep_the_control_radius_and_both_cover_both_modes()
+     {
         let c = catalog(Vec::new());
         assert!(c.problems.is_empty(), "{:?}", c.problems);
-        for (name, dark) in [(DEFAULT_LIGHT_THEME, false), (DEFAULT_DARK_THEME, true)] {
+        assert_eq!(
+            (DEFAULT_LIGHT_THEME, DEFAULT_DARK_THEME),
+            (PIXEL_LIGHT_THEME, PIXEL_DARK_THEME)
+        );
+        for (name, dark) in [
+            (DEFAULT_LIGHT_THEME, false),
+            (DEFAULT_DARK_THEME, true),
+            (PASTEL_LIGHT_THEME, false),
+            (PASTEL_DARK_THEME, true),
+        ] {
             let t = c.resolve(name, dark);
             assert_eq!(t.name.as_ref(), name);
             assert_eq!(t.mode.is_dark(), dark);
+            let radius = if is_pixel_name(name) {
+                0
+            } else {
+                CONTROL_RADIUS
+            };
             assert_eq!(
                 (t.radius, t.radius_lg, t.window_radius),
-                (
-                    Some(CONTROL_RADIUS.into()),
-                    Some(CONTROL_RADIUS.into()),
-                    Some(0)
-                )
+                (Some(radius.into()), Some(radius.into()), Some(0))
             );
             // Each built-in brings its own syntax colours, so switching modes never keeps the
             // other mode's highlighting.
@@ -441,8 +454,8 @@ mod tests {
         assert_eq!(radii(PIXEL_DARK_THEME, true), square);
         assert_eq!(radii(PIXEL_LIGHT_THEME, false), square);
         assert_eq!(radii("Nord", true), round);
-        assert_eq!(radii(DEFAULT_DARK_THEME, true), round);
-        assert_eq!(radii(DEFAULT_LIGHT_THEME, false), round);
+        assert_eq!(radii(PASTEL_DARK_THEME, true), round);
+        assert_eq!(radii(PASTEL_LIGHT_THEME, false), round);
     }
 
     #[test]
@@ -460,8 +473,8 @@ mod tests {
     fn is_pixel_name_matches_only_the_two_built_ins() {
         assert!(is_pixel_name(PIXEL_DARK_THEME) && is_pixel_name(PIXEL_LIGHT_THEME));
         for n in [
-            DEFAULT_DARK_THEME,
-            DEFAULT_LIGHT_THEME,
+            PASTEL_DARK_THEME,
+            PASTEL_LIGHT_THEME,
             "Nord",
             "SaveSlot Pixel Dark (copy)",
             "",

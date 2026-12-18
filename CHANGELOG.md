@@ -37,6 +37,10 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - **Explain and Explain Analyze (Ctrl+Alt+E, Ctrl+Alt+Shift+E):** show the plan of the statement at the caret in a new **Plan** panel: a tree with estimated and actual rows, how far off the estimate was, loops, self and total time, buffers and the node's details, plus advice (large sequential scans under a selective filter, estimates more than 10x off, sorts and hashes that spill to disk, nested loops over a large outer input, filters that throw most rows away). Explain Analyze of an `INSERT`, `UPDATE` or `DELETE` runs it and rolls it back, also inside your open transaction (the plan says "Executed and rolled back"); read-only profiles refuse it and production profiles ask first. Diagram, flame graph and *Compare with previous run* views are in the panel. SQLite shows its query plan.
 - **Live templates and postfix completion:** type `sel`, `selw`, `ins`, `upd`, `del`, `cte`, `exists`, `case` or `tx` and accept the completion to insert a statement with a selected placeholder; add your own in `templates/*.toml` in the config folder. After a table name, `.sel` and `.count` write a query on it; after a column, `.isnull` and `.cast`; after a parenthesised query, `.exists`.
 
+### Changed
+
+- SaveSlot Pixel is the new default look. If you used the default SaveSlot Pastel theme, you are moved to SaveSlot Pixel once and told how to switch back; other themes are kept.
+
 ### Fixed
 
 - Number columns no longer show long values in exponent form (`4.455e+08`): the grid writes them out in full (`445500000`) by moving the decimal point in the text, so nothing is rounded. Copy, edit and export still use the server's own text, and extreme values (beyond about 1e+20 or 1e-10) stay in exponent form. Column formats (grouping, decimals) now also apply to such values.
@@ -47,6 +51,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Internal
 
+- Settings format version 2.
 - Shared builders draw 2 px borders, stepped corners and pixel labels in the pixel themes.
 - Departure Mono (OFL 1.1) bundled.
 - Icons switch through GPUI Kit's icon resolver; Pixelarticons (MIT) bundled. The app's asset source (`assets::Assets`) serves the pixel set over GPUI Kit's, and tests check that every icon the app and the library draw has a pixel drawing.

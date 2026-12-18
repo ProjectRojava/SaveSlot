@@ -111,8 +111,8 @@ fn toggling_the_theme_is_saved_and_loads_the_named_theme_with_the_control_radius
     assert_eq!(name(cx), DEFAULT_DARK_THEME);
     assert_eq!(
         cx.read(|cx| f32::from(Theme::global(cx).radius)),
-        4.0,
-        "the one control radius, whatever the theme says"
+        0.0,
+        "the default pixel themes are square"
     );
 
     cx.dispatch_action(window, ToggleTheme);

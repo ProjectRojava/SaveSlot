@@ -284,6 +284,22 @@ fn main() {
                     });
                 });
             }
+            if loaded_settings.moved_to_pixel {
+                let view = view.clone();
+                window.defer(cx, move |window, cx| {
+                    view.update(cx, |_, cx| {
+                        notify(
+                            window,
+                            cx,
+                            Notice::new(
+                                Severity::Info,
+                                "SaveSlot has a new look",
+                                "Your theme moved from SaveSlot Pastel to SaveSlot Pixel. To go back, pick SaveSlot Pastel in Settings \u{2192} Appearance.",
+                            ),
+                        );
+                    });
+                });
+            }
             if !pending_crashes.is_empty() {
                 let n = pending_crashes.len();
                 let store = cx.global::<AppState>().store.clone();

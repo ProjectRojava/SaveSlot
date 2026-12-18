@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Store, StoreError, atomic_write};
 
-pub const SETTINGS_VERSION: u32 = 1;
+/// Version 2: the default theme moved from SaveSlot Pastel to SaveSlot Pixel (see `migrate`).
+pub const SETTINGS_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -29,9 +30,9 @@ pub const PIXEL_DARK_THEME: &str = "SaveSlot Pixel Dark";
 pub const PASTEL_LIGHT_THEME: &str = "SaveSlot Pastel Light";
 pub const PASTEL_DARK_THEME: &str = "SaveSlot Pastel Dark";
 /// Built-in theme used in light mode unless `general.light_theme` names another.
-pub const DEFAULT_LIGHT_THEME: &str = PASTEL_LIGHT_THEME;
+pub const DEFAULT_LIGHT_THEME: &str = PIXEL_LIGHT_THEME;
 /// Built-in theme used in dark mode unless `general.dark_theme` names another.
-pub const DEFAULT_DARK_THEME: &str = PASTEL_DARK_THEME;
+pub const DEFAULT_DARK_THEME: &str = PIXEL_DARK_THEME;
 /// Hue (degrees) of the SaveSlot pastel themes unless `general.pastel_hue` says otherwise (lavender).
 pub const DEFAULT_PASTEL_HUE: u16 = 250;
 /// Theme names longer than this are not real names (a pasted file, say): back to the default.
@@ -378,6 +379,42 @@ pub struct LoadedSettings {
     pub settings: UserSettings,
     /// Set when the file could not be used, for the UI to show once.
     pub notice: Option<String>,
+    /// Set when a version 1 file named a pastel theme and was moved to pixel, for the UI to tell the user once.
+    pub moved_to_pixel: bool,
+}
+
+/// Just the format version, which `UserSettings` defaults when the key is missing.
+#[derive(Deserialize)]
+struct RawVersion {
+    version: Option<u32>,
+}
+
+/// Bring a settings file written by an older SaveSlot up to date. Returns whether a value changed.
+///
+/// Version 1 to 2: someone who had the old default (SaveSlot Pastel) in a slot moves to SaveSlot
+/// Pixel, each slot on its own. Any other theme, and every version 2 file, is left alone.
+fn migrate(settings: &mut UserSettings, from_version: u32) -> bool {
+    let mut changed = false;
+    if from_version < 2 {
+        for (slot, pastel, pixel) in [
+            (
+                &mut settings.general.light_theme,
+                PASTEL_LIGHT_THEME,
+                PIXEL_LIGHT_THEME,
+            ),
+            (
+                &mut settings.general.dark_theme,
+                PASTEL_DARK_THEME,
+                PIXEL_DARK_THEME,
+            ),
+        ] {
+            if slot == pastel {
+                *slot = pixel.into();
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 impl Store {
@@ -394,14 +431,30 @@ impl Store {
                 return LoadedSettings {
                     settings: UserSettings::default(),
                     notice: Some(format!("Could not read settings.toml: {e}")),
+                    moved_to_pixel: false,
                 };
             }
         };
         match toml::from_str::<UserSettings>(&text) {
-            Ok(s) if s.version <= SETTINGS_VERSION => LoadedSettings {
-                settings: s.sanitized(),
-                notice: None,
-            },
+            Ok(s) if s.version <= SETTINGS_VERSION => {
+                // `sanitized` stamps the current version, so read where the file came from first.
+                // A file without a `version` key predates the key: treat it as version 1.
+                let from_version = toml::from_str::<RawVersion>(&text)
+                    .ok()
+                    .and_then(|r| r.version)
+                    .unwrap_or(1);
+                let mut settings = s.sanitized();
+                let moved_to_pixel = migrate(&mut settings, from_version);
+                if moved_to_pixel && let Err(e) = self.save_settings(&settings) {
+                    // The next start migrates again, which is safe.
+                    tracing::warn!("could not write the migrated settings.toml: {e}");
+                }
+                LoadedSettings {
+                    settings,
+                    notice: None,
+                    moved_to_pixel,
+                }
+            }
             other => {
                 let why = match other {
                     Ok(s) => format!(
@@ -426,6 +479,7 @@ impl Store {
                             .and_then(|n| n.to_str())
                             .unwrap_or("a .corrupt file")
                     )),
+                    moved_to_pixel: false,
                 }
             }
         }
@@ -545,6 +599,93 @@ mod tests {
         s.save_settings(&st).unwrap();
         assert_eq!(s.load_settings().settings, st);
         assert!(!s.config_dir.join("settings.toml.tmp").exists());
+    }
+
+    fn write_settings(s: &Store, text: &str) -> std::path::PathBuf {
+        fs::create_dir_all(&s.config_dir).unwrap();
+        let path = s.config_dir.join("settings.toml");
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_version_1_file_on_pastel_moves_both_slots_to_pixel() {
+        let (_d, s) = store();
+        let path = write_settings(
+            &s,
+            "version = 1\n[general]\nlight_theme = \"SaveSlot Pastel Light\"\ndark_theme = \"SaveSlot Pastel Dark\"\n",
+        );
+        let l = s.load_settings();
+        assert_eq!(l.settings.general.light_theme, PIXEL_LIGHT_THEME);
+        assert_eq!(l.settings.general.dark_theme, PIXEL_DARK_THEME);
+        assert!(l.moved_to_pixel);
+        let text = fs::read_to_string(path).unwrap();
+        assert!(text.contains("version = 2"), "{text}");
+        assert!(text.contains(PIXEL_LIGHT_THEME), "{text}");
+        assert!(text.contains(PIXEL_DARK_THEME), "{text}");
+        assert!(!text.contains("Pastel"), "{text}");
+    }
+
+    #[test]
+    fn only_the_pastel_slot_moves() {
+        let (_d, s) = store();
+        write_settings(
+            &s,
+            "version = 1\n[general]\nlight_theme = \"SaveSlot Pastel Light\"\ndark_theme = \"Nord\"\n",
+        );
+        let l = s.load_settings();
+        assert_eq!(l.settings.general.light_theme, PIXEL_LIGHT_THEME);
+        assert_eq!(l.settings.general.dark_theme, "Nord");
+        assert!(l.moved_to_pixel);
+    }
+
+    #[test]
+    fn other_themes_are_untouched() {
+        let (_d, s) = store();
+        let path = write_settings(
+            &s,
+            "version = 1\n[general]\nlight_theme = \"Solarized Light\"\ndark_theme = \"Dracula\"\n",
+        );
+        let before = fs::metadata(&path).unwrap().modified().unwrap();
+        let l = s.load_settings();
+        assert_eq!(l.settings.general.light_theme, "Solarized Light");
+        assert_eq!(l.settings.general.dark_theme, "Dracula");
+        assert!(!l.moved_to_pixel);
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), before);
+    }
+
+    #[test]
+    fn a_version_2_file_is_not_migrated_again() {
+        let (_d, s) = store();
+        write_settings(
+            &s,
+            "version = 2\n[general]\nlight_theme = \"SaveSlot Pastel Light\"\ndark_theme = \"SaveSlot Pastel Dark\"\n",
+        );
+        let l = s.load_settings();
+        assert_eq!(l.settings.general.light_theme, PASTEL_LIGHT_THEME);
+        assert_eq!(l.settings.general.dark_theme, PASTEL_DARK_THEME);
+        assert!(!l.moved_to_pixel);
+    }
+
+    #[test]
+    fn a_version_1_file_without_theme_keys_gets_the_new_defaults() {
+        let (_d, s) = store();
+        write_settings(&s, "version = 1\n[data]\npage_size = 250\n");
+        let l = s.load_settings();
+        assert_eq!(l.settings.general.light_theme, PIXEL_LIGHT_THEME);
+        assert_eq!(l.settings.general.dark_theme, PIXEL_DARK_THEME);
+        assert!(!l.moved_to_pixel);
+    }
+
+    #[test]
+    fn the_second_load_after_a_migration_shows_no_notice() {
+        let (_d, s) = store();
+        write_settings(
+            &s,
+            "version = 1\n[general]\nlight_theme = \"SaveSlot Pastel Light\"\n",
+        );
+        assert!(s.load_settings().moved_to_pixel);
+        assert!(!s.load_settings().moved_to_pixel);
     }
 
     #[test]
