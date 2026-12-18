@@ -48,6 +48,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Internal
 
+- `docs/user/inspections.md` is checked out with LF line endings everywhere (`.gitattributes`), so its "page matches the generated one" test passes on Windows CI.
 - Settings format version 2. A missing `settings.toml` is told apart from an upgrade by earlier state (`connections.toml`, `saveslot.db`), so it is read before `saveslot.db` is opened, and a `version = 2` file is written on first start.
 - Pixel theme review fixes: stepped corners on bordered boxes are painted after the box (GPUI paints a border over its children), the strip-tab underline is 2 px again in every theme, data in the status bar and the Recent actions popover keeps the UI font, and the Pixel Light SQL keyword colour passes 4.5:1. Tests read the painted quads for the corner order and the underline, and the contrast test covers the syntax and keyword colours.
 - Shared builders draw 2 px borders, stepped corners and pixel labels in the pixel themes.
