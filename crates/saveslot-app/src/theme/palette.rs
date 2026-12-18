@@ -436,7 +436,7 @@ pub fn pixel(dark: bool) -> Palette {
             on_status: "#ffffff".into(),
             status: a.clone(),
             syntax: a,
-            keyword: "#cf4420".into(),
+            keyword: "#b5381b".into(),
             pixel: true,
         }
     }
@@ -740,6 +740,10 @@ mod tests {
                 ("yellow", &s.yellow, &p.bg),
                 ("green", &s.green, &p.bg),
                 ("blue", &s.blue, &p.bg),
+                ("cyan", &s.cyan, &p.bg),
+                ("orange", &s.orange, &p.bg),
+                ("magenta", &s.magenta, &p.bg),
+                ("keyword", &p.keyword, &p.bg),
             ];
             for (role, fg, bg) in pairs {
                 let r = contrast(fg, bg);

@@ -1,6 +1,7 @@
 //! `settings.toml`: user preferences. Versioned, atomically written, and forgiving: a missing file
-//! gives defaults, unknown or missing keys are ignored/filled, out-of-range values are clamped, and
-//! an unreadable file is moved aside (never silently overwritten) while defaults are used.
+//! gives defaults (and a file holding only the version is written, see `load_settings`), unknown or
+//! missing keys are ignored/filled, out-of-range values are clamped, and an unreadable file is
+//! moved aside (never silently overwritten) while defaults are used.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -379,42 +380,58 @@ pub struct LoadedSettings {
     pub settings: UserSettings,
     /// Set when the file could not be used, for the UI to show once.
     pub notice: Option<String>,
-    /// Set when a version 1 file named a pastel theme and was moved to pixel, for the UI to tell the user once.
+    /// Set when an upgrading user on SaveSlot Pastel (the old default) was moved to SaveSlot
+    /// Pixel, for the UI to tell them once.
     pub moved_to_pixel: bool,
 }
 
-/// Just the format version, which `UserSettings` defaults when the key is missing.
+/// What `UserSettings` cannot tell once defaults are filled in: the file's format version and
+/// which theme slots it names.
 #[derive(Deserialize)]
-struct RawVersion {
+struct RawFile {
     version: Option<u32>,
+    #[serde(default)]
+    general: RawGeneral,
 }
 
-/// Bring a settings file written by an older SaveSlot up to date. Returns whether a value changed.
+#[derive(Deserialize, Default)]
+struct RawGeneral {
+    light_theme: Option<String>,
+    dark_theme: Option<String>,
+}
+
+/// Bring a settings file written by an older SaveSlot up to date. Returns whether the user was
+/// moved to SaveSlot Pixel.
 ///
-/// Version 1 to 2: someone who had the old default (SaveSlot Pastel) in a slot moves to SaveSlot
-/// Pixel, each slot on its own. Any other theme, and every version 2 file, is left alone.
-fn migrate(settings: &mut UserSettings, from_version: u32) -> bool {
-    let mut changed = false;
-    if from_version < 2 {
-        for (slot, pastel, pixel) in [
-            (
-                &mut settings.general.light_theme,
-                PASTEL_LIGHT_THEME,
-                PIXEL_LIGHT_THEME,
-            ),
-            (
-                &mut settings.general.dark_theme,
-                PASTEL_DARK_THEME,
-                PIXEL_DARK_THEME,
-            ),
-        ] {
-            if slot == pastel {
-                *slot = pixel.into();
-                changed = true;
-            }
+/// Version 1 to 2: a slot on the old default, SaveSlot Pastel, moves to SaveSlot Pixel, each slot
+/// on its own. A slot the file does not name was on the default too; it already reads as Pixel (the
+/// new default) but counts as moved. Any other theme, and every version 2 file, is left alone. A
+/// file without a `version` key predates the key: version 1.
+fn migrate(settings: &mut UserSettings, raw: &RawFile) -> bool {
+    if raw.version.unwrap_or(1) >= 2 {
+        return false;
+    }
+    let mut moved = false;
+    for (slot, named, pastel, pixel) in [
+        (
+            &mut settings.general.light_theme,
+            raw.general.light_theme.is_some(),
+            PASTEL_LIGHT_THEME,
+            PIXEL_LIGHT_THEME,
+        ),
+        (
+            &mut settings.general.dark_theme,
+            raw.general.dark_theme.is_some(),
+            PASTEL_DARK_THEME,
+            PIXEL_DARK_THEME,
+        ),
+    ] {
+        if !named || slot == pastel {
+            *slot = pixel.into();
+            moved = true;
         }
     }
-    changed
+    moved
 }
 
 impl Store {
@@ -422,11 +439,32 @@ impl Store {
         self.config_dir.join("settings.toml")
     }
 
+    /// Defaults when there is no `settings.toml`. Version 1 wrote the file only when the user saved
+    /// settings, so earlier SaveSlot state without one (`connections.toml`, `saveslot.db`) is a
+    /// user on the old default theme, SaveSlot Pastel: moved to Pixel. A brand-new install starts
+    /// on Pixel with nothing to tell. Either way a file holding only the version is written (the
+    /// settings stay defaults), so the next start, when `saveslot.db` exists, is not taken for an
+    /// upgrade. Call it before `open_db`, which creates `saveslot.db`.
+    fn first_settings(&self) -> LoadedSettings {
+        let moved_to_pixel = self.config_dir.join("connections.toml").exists()
+            || self.data_dir.join("saveslot.db").exists();
+        let marker = format!("version = {SETTINGS_VERSION}\n");
+        if let Err(e) = atomic_write(&self.settings_path(), marker.as_bytes(), false) {
+            // The next start decides again, which is safe.
+            tracing::warn!("could not write settings.toml: {e}");
+        }
+        LoadedSettings {
+            settings: UserSettings::default(),
+            notice: None,
+            moved_to_pixel,
+        }
+    }
+
     pub fn load_settings(&self) -> LoadedSettings {
         let path = self.settings_path();
         let text = match fs::read_to_string(&path) {
             Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return LoadedSettings::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return self.first_settings(),
             Err(e) => {
                 return LoadedSettings {
                     settings: UserSettings::default(),
@@ -438,13 +476,12 @@ impl Store {
         match toml::from_str::<UserSettings>(&text) {
             Ok(s) if s.version <= SETTINGS_VERSION => {
                 // `sanitized` stamps the current version, so read where the file came from first.
-                // A file without a `version` key predates the key: treat it as version 1.
-                let from_version = toml::from_str::<RawVersion>(&text)
-                    .ok()
-                    .and_then(|r| r.version)
-                    .unwrap_or(1);
+                let raw = toml::from_str::<RawFile>(&text).unwrap_or(RawFile {
+                    version: Some(SETTINGS_VERSION),
+                    general: RawGeneral::default(),
+                });
                 let mut settings = s.sanitized();
-                let moved_to_pixel = migrate(&mut settings, from_version);
+                let moved_to_pixel = migrate(&mut settings, &raw);
                 if moved_to_pixel && let Err(e) = self.save_settings(&settings) {
                     // The next start migrates again, which is safe.
                     tracing::warn!("could not write the migrated settings.toml: {e}");
@@ -667,14 +704,66 @@ mod tests {
         assert!(!l.moved_to_pixel);
     }
 
+    /// Version 1 had pastel as the default, so a slot the file does not name was pastel.
     #[test]
-    fn a_version_1_file_without_theme_keys_gets_the_new_defaults() {
+    fn a_version_1_file_without_theme_keys_was_on_pastel_and_moves_once() {
         let (_d, s) = store();
-        write_settings(&s, "version = 1\n[data]\npage_size = 250\n");
+        let path = write_settings(&s, "version = 1\n[data]\npage_size = 250\n");
         let l = s.load_settings();
         assert_eq!(l.settings.general.light_theme, PIXEL_LIGHT_THEME);
         assert_eq!(l.settings.general.dark_theme, PIXEL_DARK_THEME);
+        assert_eq!(l.settings.data.page_size, 250);
+        assert!(l.moved_to_pixel);
+        let text = fs::read_to_string(path).unwrap();
+        assert!(text.contains("version = 2"), "{text}");
+        assert!(text.contains("page_size = 250"), "{text}");
+        assert!(!s.load_settings().moved_to_pixel);
+    }
+
+    #[test]
+    fn a_version_1_file_naming_one_slot_moves_the_unnamed_one() {
+        let (_d, s) = store();
+        write_settings(&s, "version = 1\n[general]\nlight_theme = \"Nord\"\n");
+        let l = s.load_settings();
+        assert_eq!(l.settings.general.light_theme, "Nord");
+        assert_eq!(l.settings.general.dark_theme, PIXEL_DARK_THEME);
+        assert!(l.moved_to_pixel);
+    }
+
+    /// A brand-new install starts on pixel with no notice, and writes a version 2 file so the
+    /// next start (when `saveslot.db` exists) does not take it for an upgrading pastel user.
+    #[test]
+    fn a_fresh_install_gets_pixel_without_the_notice() {
+        let (_d, s) = store();
+        let l = s.load_settings();
+        assert_eq!(l.settings, UserSettings::default());
         assert!(!l.moved_to_pixel);
+        let text = fs::read_to_string(s.config_dir.join("settings.toml")).unwrap();
+        assert!(text.contains("version = 2"), "{text}");
+        fs::create_dir_all(&s.data_dir).unwrap();
+        fs::write(s.data_dir.join("saveslot.db"), b"").unwrap();
+        assert!(!s.load_settings().moved_to_pixel, "the second start");
+    }
+
+    /// No `settings.toml`, but SaveSlot ran before: that user had the old default, pastel.
+    #[test]
+    fn earlier_state_without_a_settings_file_means_a_pastel_user() {
+        for earlier in ["connections.toml", "saveslot.db"] {
+            let (_d, s) = store();
+            let dir = if earlier == "saveslot.db" {
+                &s.data_dir
+            } else {
+                &s.config_dir
+            };
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join(earlier), b"").unwrap();
+            let l = s.load_settings();
+            assert_eq!(l.settings.general.dark_theme, PIXEL_DARK_THEME, "{earlier}");
+            assert!(l.moved_to_pixel, "{earlier}");
+            let text = fs::read_to_string(s.config_dir.join("settings.toml")).unwrap();
+            assert!(text.contains("version = 2"), "{earlier}: {text}");
+            assert!(!s.load_settings().moved_to_pixel, "{earlier}: notice once");
+        }
     }
 
     #[test]

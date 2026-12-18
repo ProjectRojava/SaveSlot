@@ -43,6 +43,13 @@ pub fn label_font<E: gpui_kit::Styled>(el: E, cx: &App) -> E {
     }
 }
 
+/// Names and values from the user or the server, and sentences, in the UI font even inside a
+/// surface set in the label font (the status bar). Popovers take the text style of the place they
+/// open from, so their content needs it too.
+pub fn data_font<E: gpui_kit::Styled>(el: E, cx: &App) -> E {
+    el.font_family(cx.theme().font_family.clone())
+}
+
 /// A heading in the pixel font (22 px) when the pixel labels are on.
 pub fn heading_font<E: gpui_kit::Styled>(el: E, cx: &App) -> E {
     if crate::theme::pixel_labels(cx) {
@@ -107,55 +114,54 @@ pub fn border_width(cx: &App) -> Pixels {
 }
 
 /// Steps the corners of `el` in the pixel themes: four 2 px squares in `backdrop`, the colour of
-/// the surface behind `el`, cover its corners. Other themes get `el` unchanged.
+/// the surface behind `el`, cover its corners. Other themes get `el` unchanged. Only for an element
+/// without a border: see [`notch_bordered`].
 pub fn notch<E: gpui_kit::Styled + gpui_kit::ParentElement>(el: E, backdrop: Hsla, cx: &App) -> E {
-    notch_corners(el, backdrop, px(0.), true, cx)
-}
-
-/// [`notch`] for an element that has a border of `border` on every notched side: absolutely
-/// placed children start inside the border, so the squares are pushed out by its width to sit on
-/// the outer corners.
-pub fn notch_bordered<E: gpui_kit::Styled + gpui_kit::ParentElement>(
-    el: E,
-    backdrop: Hsla,
-    border: Pixels,
-    cx: &App,
-) -> E {
-    notch_corners(el, backdrop, border, true, cx)
-}
-
-/// Only the two top corners, for a box that joins the surface below (the selected editor tab).
-pub fn notch_top<E: gpui_kit::Styled + gpui_kit::ParentElement>(
-    el: E,
-    backdrop: Hsla,
-    border: Pixels,
-    cx: &App,
-) -> E {
-    notch_corners(el, backdrop, border, false, cx)
-}
-
-fn notch_corners<E: gpui_kit::Styled + gpui_kit::ParentElement>(
-    el: E,
-    backdrop: Hsla,
-    border: Pixels,
-    bottom: bool,
-    cx: &App,
-) -> E {
     if !crate::theme::is_pixel(cx) {
         return el;
     }
-    let square = || div().absolute().size(px(2.)).bg(backdrop);
-    let out = -border;
-    let el = el
-        .relative()
-        .child(square().top(out).left(out))
-        .child(square().top(out).right(out));
-    if bottom {
-        el.child(square().bottom(out).left(out))
-            .child(square().bottom(out).right(out))
-    } else {
-        el
+    el.relative().children(corner_squares(backdrop, true))
+}
+
+/// [`notch`] for an element with a border. GPUI paints a border after the element's children, so
+/// squares inside it would be covered: they are painted after it instead, as its siblings in
+/// `wrapper`. The wrapper takes the element's place in its parent, so give it the sizing the
+/// element had there; its box must be the element's border box. Other themes get `el` alone.
+pub fn notch_bordered(el: impl IntoElement, wrapper: Div, backdrop: Hsla, cx: &App) -> AnyElement {
+    notch_over(el, wrapper, backdrop, true, cx)
+}
+
+/// [`notch_bordered`] at the two top corners only, for a box that joins the surface below (the
+/// selected editor tab).
+pub fn notch_top(el: impl IntoElement, wrapper: Div, backdrop: Hsla, cx: &App) -> AnyElement {
+    notch_over(el, wrapper, backdrop, false, cx)
+}
+
+fn notch_over(
+    el: impl IntoElement,
+    wrapper: Div,
+    backdrop: Hsla,
+    bottom: bool,
+    cx: &App,
+) -> AnyElement {
+    if !crate::theme::is_pixel(cx) {
+        return el.into_any_element();
     }
+    wrapper
+        .relative()
+        .child(el)
+        .children(corner_squares(backdrop, bottom))
+        .into_any_element()
+}
+
+/// 2 px squares on the corners of the nearest `relative` box: all four, or the top two.
+fn corner_squares(backdrop: Hsla, bottom: bool) -> Vec<Div> {
+    let square = || div().absolute().size(px(2.)).bg(backdrop);
+    let mut squares = vec![square().top_0().left_0(), square().top_0().right_0()];
+    if bottom {
+        squares.extend([square().bottom_0().left_0(), square().bottom_0().right_0()]);
+    }
+    squares
 }
 
 /// A toolbar row: fixed height, horizontal padding, items centred and spaced on the grid, a hairline
@@ -419,7 +425,7 @@ pub fn strip_tab(
                         .bottom_0()
                         .left_0()
                         .right_0()
-                        .h(border_width(cx))
+                        .h(px(2.))
                         .bg(t.primary),
                 )
             } else {
@@ -438,6 +444,27 @@ mod tests {
     use super::*;
     use crate::state::AppState;
     use saveslot_store::ThemeChoice;
+
+    /// A window that draws what `build` returns, for reading what was painted.
+    struct Probe(Box<dyn Fn(&App) -> AnyElement>);
+
+    impl gpui_kit::Render for Probe {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+            h_flex().items_start().p(px(10.)).child((self.0)(cx))
+        }
+    }
+
+    /// The quads painted for `build`'s element, and the window's scale factor.
+    fn painted(
+        cx: &mut TestAppContext,
+        build: impl Fn(&App) -> AnyElement + 'static,
+    ) -> (Vec<gpui_kit::Quad>, f32) {
+        let window = cx.add_window(|_, _| Probe(Box::new(build)));
+        cx.run_until_parked();
+        window
+            .update(cx, |_, w, _| (w.painted_quads(), w.scale_factor()))
+            .unwrap()
+    }
 
     fn use_theme(name: &str, cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -478,6 +505,71 @@ mod tests {
                 assert_eq!(el.style().position, position, "{theme}");
             });
         }
+    }
+
+    /// GPUI paints a border after the element's children: squares drawn inside a bordered element
+    /// are covered by it, so the corners must be painted after the element to show.
+    #[gpui_kit::test]
+    fn bordered_notch_squares_are_painted_over_the_border(cx: &mut TestAppContext) {
+        crate::ui_tests::setup(cx);
+        use_theme(saveslot_store::PIXEL_DARK_THEME, cx);
+        let red = gpui_kit::hsla(0., 1., 0.5, 1.);
+        let blue = gpui_kit::hsla(0.6, 1., 0.5, 1.);
+        let (quads, _) = painted(cx, move |cx| {
+            let boxed = div().size(px(40.)).border(px(2.)).border_color(blue);
+            notch_bordered(boxed, div().flex_none(), red, cx)
+        });
+        // The scene draws quads in the order of this list (sorted by draw order, then by when
+        // they were painted).
+        let (at, border) = quads
+            .iter()
+            .enumerate()
+            .find(|(_, q)| q.border_color == blue)
+            .expect("the border is painted");
+        let b = border.bounds;
+        let squares: Vec<_> = quads
+            .iter()
+            .enumerate()
+            .filter(|(_, q)| q.background == red.into())
+            .collect();
+        assert_eq!(squares.len(), 4, "four corner squares");
+        for (i, q) in squares {
+            assert!(
+                i > at,
+                "a corner square is drawn after the border ({i} <= {at})"
+            );
+            let (o, end) = (q.bounds.origin, q.bounds.bottom_right());
+            assert!(
+                (o.x == b.origin.x || end.x == b.bottom_right().x)
+                    && (o.y == b.origin.y || end.y == b.bottom_right().y),
+                "a square sits on a corner of the border: {:?} in {b:?}",
+                q.bounds
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_strip_tab_underline_stays_two_pixels_outside_pixel_themes(cx: &mut TestAppContext) {
+        crate::ui_tests::setup(cx);
+        use_theme("Nord", cx);
+        let primary = cx.update(|cx| cx.theme().primary);
+        let (quads, scale) = painted(cx, |cx| {
+            div()
+                .h(TAB_HEIGHT)
+                .child(strip_tab(
+                    "t",
+                    gpui_kit::assets::IconName::Table,
+                    "Data",
+                    true,
+                    cx,
+                ))
+                .into_any_element()
+        });
+        let line = quads
+            .iter()
+            .find(|q| q.background == primary.into())
+            .expect("the selected tab's underline is painted");
+        assert_eq!(line.bounds.size.height.as_f32(), 2. * scale);
     }
 
     #[gpui_kit::test]

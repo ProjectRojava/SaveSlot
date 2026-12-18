@@ -23,8 +23,8 @@ Two built-in themes, *SaveSlot Pixel Dark* and *SaveSlot Pixel Light*, with squa
 
 ## Tests
 
-- Unit: palette contrast (4.5:1 for text roles), pixel-name detection, label-font truth table, settings migration (both slots, mixed, untouched, already v2).
-- UI: radius, icons and label font switch between a pixel and a non-pixel theme at run time; every icon in use has a pixel drawing.
+- Unit: palette contrast (4.5:1 for text roles), pixel-name detection, label-font truth table, settings migration (both slots, mixed, untouched, already v2, a v1 file without theme keys, no file after an earlier SaveSlot, a fresh install).
+- UI: radius, icons and label font switch between a pixel and a non-pixel theme at run time; every icon in use has a pixel drawing; bordered corner squares are painted over the border; the strip-tab underline stays 2 px in other themes; data in the status bar and the Recent actions popover keeps the UI font.
 
 ## Acceptance
 
@@ -36,4 +36,4 @@ Both pixel themes are the default for new and pastel-default users, every other 
 
 ## Status
 
-Not complete. Work items 1 to 7 are built on the `pixel-themes` branch; not yet seen in a real window by the owner.
+Not complete. Work items 1 to 7 are built on the `pixel-themes` branch; the owner looked at it in a real window on 2026-12-18 and said it looks good.

@@ -2114,6 +2114,11 @@ impl Workspace {
     pub(crate) fn status_bar_for_test(&self, cx: &mut Context<Self>) -> gpui_kit::Stateful<Div> {
         self.render_status_bar(cx)
     }
+
+    /// The status bar's server item, for reading its style.
+    pub(crate) fn status_server_for_test(&self, cx: &App) -> gpui_kit::Stateful<Div> {
+        self.server_item(cx)
+    }
 }
 
 impl Workspace {
@@ -2258,7 +2263,7 @@ impl Workspace {
                                 this.request_close_tab(ix, window, cx)
                             })),
                     );
-                h_flex()
+                let tab = h_flex()
                     .id(("tab", t.id))
                     .group(group)
                     .gap(ui::space::SM)
@@ -2283,8 +2288,7 @@ impl Workspace {
                             .border_t(bw)
                             .border_l(bw)
                             .border_r(bw)
-                            .border_color(border)
-                            .map(|el| ui::notch_top(el, chrome, bw, cx)),
+                            .border_color(border),
                         // The active tab joins the content below and carries an accent line.
                         (true, false) => el.bg(bg).text_color(fg).child(
                             div()
@@ -2324,7 +2328,14 @@ impl Workspace {
                         cx.listener(move |this, _, window, cx| {
                             this.request_close_tab(ix, window, cx)
                         }),
-                    )
+                    );
+                if active && pixel {
+                    // The box's top corners are notched against the chrome; the wrapper sits in
+                    // the strip in the tab's place.
+                    ui::notch_top(tab, h_flex().flex_shrink_0(), chrome, cx)
+                } else {
+                    tab.into_any_element()
+                }
             })
             .collect();
         tab_strip_frame(cx).child(

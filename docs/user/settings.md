@@ -50,9 +50,9 @@ Built-in themes:
 
 ### SaveSlot Pixel
 
-The SaveSlot Pixel themes are the default look: square controls, 2 px borders with stepped corners on SaveSlot's own panels, tabs and badges, pixel icons, and a pixel font for SaveSlot's own short labels (buttons, tab names, section headers). Names and values from your database, SQL, error messages and input fields keep the normal fonts.
+The SaveSlot Pixel themes are the default look: square controls, 2 px borders on SaveSlot's own toolbars, tab strip, status bar and connection list, stepped corners on its badges, connection entries and the selected tab, a 2 px underline on the selected Data / Structure / DDL / Info and result tabs, pixel icons, and a pixel font for SaveSlot's own short labels (buttons, tab names, section headers). Names and values from your database, SQL, error messages and input fields keep the normal fonts.
 
-- **Going back:** pick **SaveSlot Pastel Light** or **SaveSlot Pastel Dark**, or any other theme, under **Light theme** and **Dark theme**. Every other theme looks exactly as it did before. If you were using a SaveSlot Pastel theme when you updated, SaveSlot moved you to the matching pixel theme once and told you so; themes you picked yourself were kept.
+- **Going back:** pick **SaveSlot Pastel Light** or **SaveSlot Pastel Dark**, or any other theme, under **Light theme** and **Dark theme**. Every other theme looks exactly as it did before. If you were using a SaveSlot Pastel theme when you updated, including the old default you never changed, SaveSlot moved you to the matching pixel theme once and told you so; other themes you picked yourself were kept.
 - **Regular font for labels** (Settings → Appearance) turns the pixel font off in the pixel themes if you find it hard to read. Icons and shapes stay pixel. It changes nothing in other themes.
 - **Interface scale:** the pixel font is sharpest at 100 % and 200 %. In-between sizes look softer.
 - **Your own themes** cannot be pixel themes, and a theme file that reuses the name *SaveSlot Pixel Dark* or *SaveSlot Pixel Light* is listed as a conflict.
@@ -65,7 +65,7 @@ Ctrl/Cmd+Alt+T switches between light and dark. When Theme is set to Light or Da
 2. Add a theme file (`.json`). The format is the gpui-component theme format: a set with a `name` and a `themes` list. Each theme has a `name`, a `mode` (`light` or `dark`) and `colors`. The default theme in the [gpui-kit repository](https://github.com/longbridge/gpui-kit) (`default-theme.json`) is a good starting point. Keys a file leaves out keep the library defaults.
 3. Reopen Settings and pick the theme under **Light theme** or **Dark theme**. Each theme is shown as a small preview of its background, text and accent colours.
 
-Corners are always square, whatever a theme file says. A file that cannot be read or parsed is listed in Settings, and so is a theme that reuses an existing name; the rest still load. If the theme named in `settings.toml` is missing, the built-in theme for that mode is used.
+A theme file cannot change corners: the SaveSlot Pixel themes are square, and every other theme, your own included, uses 4 px rounded corners. A file that cannot be read or parsed is listed in Settings, and so is a theme that reuses an existing name; the rest still load. If the theme named in `settings.toml` is missing, the built-in theme for that mode is used.
 
 ## Keyboard shortcuts
 

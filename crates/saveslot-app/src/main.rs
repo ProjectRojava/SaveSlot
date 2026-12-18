@@ -187,8 +187,10 @@ fn main() {
         let tmp = std::env::temp_dir().join("saveslot");
         Store::new(tmp.join("config"), tmp.join("data"))
     });
-    let (db, db_notice) = store.open_db();
+    // Settings first: a missing settings.toml is told apart from an upgrade by whether
+    // saveslot.db already exists, and `open_db` creates it.
     let loaded_settings = store.load_settings();
+    let (db, db_notice) = store.open_db();
     let user_settings = loaded_settings.settings.clone();
     let _log_guard =
         logging::init_logging(&store.log_dir(), verbose, &user_settings.advanced.log_level);

@@ -6,10 +6,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Added
 
-- Setting **Regular font for labels** (Settings → Appearance), for the pixel themes.
-- Two new themes, **SaveSlot Pixel Dark** and **SaveSlot Pixel Light**, with square controls in the SaveSlot logo's colours.
-- The pixel themes use pixel-art icons.
-- In the pixel themes, tabs, the status bar, toolbars, the connection list and the selected cell take the pixel look.
+- **SaveSlot Pixel themes** (Dark and Light): a retro look in the SaveSlot logo's colours. Controls are square; tabs, the status bar, toolbars, the connection list and the selected cell get 2 px borders and stepped corners; icons are pixel art; SaveSlot's own short labels (buttons, tab names, section headers) use a pixel font, while names and values from your database, SQL and messages keep the normal fonts. If the pixel font is hard to read, turn on **Regular font for labels** (Settings → Appearance). To go back, pick SaveSlot Pastel or any other theme in Settings → Appearance; every other theme looks as it did before. See `docs/user/settings.md`.
 - The status bar shows how long the last database operation took. Click it to see the last 200 (statements, page loads, applying changes, schema loads, exports, imports, connecting), with slow ones in amber and failed ones in red. Nothing is saved to disk.
 - The **Recent actions** panel is easier to read. Each action shows its total like a run timer, and each step has a plain name (*Read columns*, *Estimate rows*, *Rows 1–500*, *Statement 2 of 3*) with a bar showing its share of the time. The slowest step is marked in gold. The panel narrows to fit the window, so times are no longer cut off.
 - The status bar's time now covers your whole last action: opening a table shows the sum of its connect, column read, describe, row estimate and page loads (*Open public.orders · 412 ms*), and clicking it splits the total into those steps. Scrolling, sorting, filtering, applying changes, running a script, Explain, connecting, the object dialogs, exports, imports and dumps each count as one action. Steps are timed from when the database starts on them, so work queued behind other work is not counted twice.
@@ -51,7 +48,8 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Internal
 
-- Settings format version 2.
+- Settings format version 2. A missing `settings.toml` is told apart from an upgrade by earlier state (`connections.toml`, `saveslot.db`), so it is read before `saveslot.db` is opened, and a `version = 2` file is written on first start.
+- Pixel theme review fixes: stepped corners on bordered boxes are painted after the box (GPUI paints a border over its children), the strip-tab underline is 2 px again in every theme, data in the status bar and the Recent actions popover keeps the UI font, and the Pixel Light SQL keyword colour passes 4.5:1. Tests read the painted quads for the corner order and the underline, and the contrast test covers the syntax and keyword colours.
 - Shared builders draw 2 px borders, stepped corners and pixel labels in the pixel themes.
 - Departure Mono (OFL 1.1) bundled.
 - Icons switch through GPUI Kit's icon resolver; Pixelarticons (MIT) bundled. The app's asset source (`assets::Assets`) serves the pixel set over GPUI Kit's, and tests check that every icon the app and the library draw has a pixel drawing.

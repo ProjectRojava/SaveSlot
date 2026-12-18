@@ -236,12 +236,7 @@ impl OpLogView {
 
     /// The popover: each action as a run with its total, opened into splits whose bars show
     /// where the time went. `width` is what the window leaves for it.
-    fn render_list(
-        &self,
-        this: Entity<Self>,
-        width: gpui_kit::Pixels,
-        cx: &App,
-    ) -> gpui_kit::AnyElement {
+    fn render_list(&self, this: Entity<Self>, width: gpui_kit::Pixels, cx: &App) -> gpui_kit::Div {
         let theme = cx.theme();
         let (muted, yellow, danger) = (theme.muted_foreground, theme.yellow, theme.danger);
         let (track, bar, border) = (theme.muted, theme.muted_foreground, theme.border);
@@ -444,7 +439,9 @@ impl OpLogView {
             }
             rows.push(entry.into_any_element());
         }
-        v_flex()
+        // Object names and sentences: the UI font, though the bar it opens from has the label
+        // font. The title and the Clear button set the label font back.
+        crate::ui::data_font(v_flex(), cx)
             .w(width)
             .gap(px(4.))
             .text_size(crate::ui::text::XS)
@@ -476,7 +473,12 @@ impl OpLogView {
                     .overflow_y_scroll()
                     .children(rows),
             )
-            .into_any_element()
+    }
+
+    /// The popover's content, for reading its style.
+    #[cfg(test)]
+    pub fn list_for_test(&self, this: Entity<Self>, cx: &App) -> gpui_kit::Div {
+        self.render_list(this, px(560.), cx)
     }
 }
 
@@ -492,6 +494,8 @@ impl Render for OpLogView {
                 Button::new("op-log-item")
                     .ghost()
                     .xsmall()
+                    // It names the object the operation was on.
+                    .map(|b| crate::ui::data_font(b, cx))
                     .icon(IconName::Clock)
                     .label(status_text(latest))
                     .tooltip(t!("op-log-tip")),

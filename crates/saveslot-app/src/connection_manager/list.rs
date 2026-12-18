@@ -420,7 +420,9 @@ impl ConnectionManager {
                     .separator()
                     .menu(t!("connections-delete"), Box::new(DeleteConnection))
             });
-        ui::notch_bordered(row, cx.theme().background, ui::border_width(cx), cx)
+        // The wrapper takes the row's place in the line: it grows, the row fills it.
+        let wrapper = h_flex().flex_1().min_w_0();
+        ui::notch_bordered(row, wrapper, cx.theme().background, cx)
     }
 
     /// Move what was dragged into the folder `target` (`None`: out of all folders).

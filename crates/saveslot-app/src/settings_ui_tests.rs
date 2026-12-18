@@ -531,8 +531,8 @@ fn the_pixel_theme_reaches_the_tab_strip_and_status_bar(cx: &mut TestAppContext)
     let c = crate::ui_tests::connect_profile(cx, profile, None, |_| {});
     let session = c.conns.read_with(cx, |p, _| p.session.clone());
     for sql in [
-        "CREATE TABLE phase5_pixel (id INTEGER PRIMARY KEY, name TEXT)",
-        "INSERT INTO phase5_pixel VALUES (1, 'a')",
+        "CREATE TABLE phase15_pixel (id INTEGER PRIMARY KEY, name TEXT)",
+        "INSERT INTO phase15_pixel VALUES (1, 'a')",
     ] {
         assert!(
             crate::table_dialog_ui_tests::run_sql(cx, &session, sql),
@@ -550,11 +550,11 @@ fn the_pixel_theme_reaches_the_tab_strip_and_status_bar(cx: &mut TestAppContext)
                     m.schemas
                         .iter()
                         .flat_map(|s| &s.objects)
-                        .any(|o| o.meta.name == "phase5_pixel")
+                        .any(|o| o.meta.name == "phase15_pixel")
                 })
         })
     });
-    let (_data, table) = open_relation_no_wait(cx, &c, "main", "phase5_pixel");
+    let (_data, table) = open_relation_no_wait(cx, &c, "main", "phase15_pixel");
     wait_for(cx, "first page", |cx| {
         table.read_with(cx, |t, _| t.delegate().raw_value(0, 0).is_some())
     });
@@ -583,6 +583,26 @@ fn the_pixel_theme_reaches_the_tab_strip_and_status_bar(cx: &mut TestAppContext)
             pixel.then_some(crate::ui::PIXEL_FONT),
             "status bar font, pixel={pixel}"
         );
+        // The server's version and the Recent actions popover carry data (names, versions,
+        // sentences): they stay in the UI font inside the label-font bar.
+        if pixel {
+            let ui_font = cx.update(|cx| cx.theme().font_family.clone());
+            let mut server = c.ws.update(cx, |ws, cx| ws.status_server_for_test(cx));
+            assert_eq!(
+                server.style().text.font_family.as_ref(),
+                Some(&ui_font),
+                "status-server font"
+            );
+            let log = cx
+                .update(|cx| crate::op_log::OpLogView::global(cx))
+                .expect("the op log is installed");
+            let mut list = cx.update(|cx| log.read(cx).list_for_test(log.clone(), cx));
+            assert_eq!(
+                list.style().text.font_family.as_ref(),
+                Some(&ui_font),
+                "Recent actions popover font"
+            );
+        }
         let (mut selected, mut other, accent) = cx.update(|cx| {
             table.read_with(cx, |t, cx| {
                 (
