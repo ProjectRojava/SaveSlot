@@ -3,12 +3,21 @@
 
 mod common;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use saveslot_core::ExecOptions;
 use saveslot_model::{Needs, blocking_tree};
 use saveslot_pg::DriverRuntime;
+
+/// Roles are server-wide and tests run in parallel: listing roles while another test drops one
+/// fails on CockroachDB ("role does not exist"), so every test that creates, drops or lists
+/// roles holds this lock.
+static ROLES: Mutex<()> = Mutex::new(());
+
+fn roles_lock() -> MutexGuard<'static, ()> {
+    ROLES.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 async fn exec(s: &saveslot_pg::SessionHandle, sql: &str) {
     let done = s.execute(sql, ExecOptions::default()).await.unwrap();
@@ -103,6 +112,7 @@ fn cockroach_terminating_the_blocker_unblocks_the_waiter() {
 }
 
 fn settings_and_statements(url: Option<String>, cockroach: bool) {
+    let _roles = roles_lock();
     let Some(url) = url else { return };
     common::block_on(async move {
         let rt = Arc::new(DriverRuntime::with_defaults().unwrap());
@@ -149,6 +159,7 @@ fn password_login_and_default_privileges(
     role: &'static str,
     table: &'static str,
 ) {
+    let _roles = roles_lock();
     let Some(url) = url else { return };
     common::block_on(async move {
         let rt = Arc::new(DriverRuntime::with_defaults().unwrap());
@@ -270,6 +281,7 @@ fn grants_round_trip(
     role: &'static str,
     table: &'static str,
 ) {
+    let _roles = roles_lock();
     let Some(url) = url else { return };
     common::block_on(async move {
         let rt = Arc::new(DriverRuntime::with_defaults().unwrap());
@@ -371,6 +383,7 @@ fn cockroach_grants_read_back_what_was_granted() {
 /// A role with no privileges reads every administration view without an error: other sessions'
 /// text is hidden, and a missing privilege is reported as a need, not as a failure.
 fn unprivileged_role_reads_the_views(url: Option<String>, cockroach: bool, role: &'static str) {
+    let _roles = roles_lock();
     let Some(url) = url else { return };
     common::block_on(async move {
         let rt = Arc::new(DriverRuntime::with_defaults().unwrap());

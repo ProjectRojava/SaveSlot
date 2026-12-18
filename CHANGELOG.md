@@ -4,6 +4,10 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Internal
+
+- Admin integration tests that create, drop or list roles now run one at a time; listing roles while another test dropped one failed CI on CockroachDB.
+
 ## [0.8.0] - 2026-12-18
 
 Phase 15 ("Insight"): a smarter SQL editor, query plans, and administration views. Also new Pixel themes, and timings in the status bar.
