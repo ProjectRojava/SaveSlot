@@ -4,6 +4,57 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Internal
+
+- Admin integration tests that create, drop or list roles now run one at a time; listing roles while another test dropped one failed CI on CockroachDB.
+
+## [0.8.0] - 2026-12-18
+
+Phase 15 ("Insight"): a smarter SQL editor, query plans, and administration views. Also new Pixel themes, and timings in the status bar.
+
+### Added
+
+- **SaveSlot Pixel themes** (Dark and Light): a retro look with square controls, pixel icons and a pixel font for labels. Turn on **Regular font for labels** in Settings → Appearance if it's hard to read. See `docs/user/settings.md`.
+- **Operation timings:** the status bar shows how long your last action took (opening a table, sorting, applying, running a script…). Click it to see the last 200 actions split into steps, with the slowest step marked. Nothing is saved to disk.
+- **Filter and ORDER BY bars** are now small SQL editors: colours, error underlines, hover help and completion. After `=`, `<>`, `<`, `>` or inside `IN (…)` they offer the column's allowed values (enums, `CHECK … IN (…)` lists).
+- **Inspections:** the editor warns about likely mistakes (`UPDATE`/`DELETE` without `WHERE`, `= NULL`, mismatched types, unused CTEs, accidental cross joins, and more). Tune or hide them in `inspections.toml` or with `-- saveslot:ignore <id>`. See `docs/user/inspections.md`.
+- **Quick fixes and refactorings (Alt+Enter):** fix a finding, rename an alias or `WITH` query, expand or collapse `*`, extract or inline a subquery, create a missing table or column.
+- **Find usages and rename (Alt+F7):** on tables, views, sequences and columns; previews every change before rewriting scripts and running the database rename.
+- **Explain and Explain Analyze (Ctrl+Alt+E, Ctrl+Alt+Shift+E):** a new **Plan** panel with a tree, row estimates vs actuals, timings, advice, a flame graph and compare with a previous run. Explain Analyze on writes is rolled back. Plans can be saved to a file.
+- **PL/pgSQL and JSON checks:** function bodies and JSON/JSONPath strings are checked and coloured.
+- **Live templates:** type `sel`, `ins`, `upd`, `cte`, … and press **Tab**; add your own in `templates/*.toml`. Postfix completion too (`.sel`, `.count`, `.isnull`).
+- **Administration views** (PostgreSQL, CockroachDB): Activity, Locks, Server settings, Top statements and Roles, with filters, auto-refresh, and cancel/end session after a confirmation. See `docs/user/administration.md`.
+- **Grants…** on tables, views and schemas: a roles × privileges matrix with the exact SQL shown first.
+- **Role form** covers replication, row security, connection limit, expiry, memberships and a password (hashed on your machine, never shown or saved).
+- **Maintenance…** on tables, views, schemas, indexes and the database: `VACUUM`, `ANALYZE`, `REINDEX`, `REFRESH MATERIALIZED VIEW`, `SPLIT AT` and more, as a cancellable background task.
+- **CockroachDB backup, restore, export and import** from a dialog, with credentials masked everywhere.
+
+### Changed
+
+- SaveSlot Pixel is the new default theme. If you used the default Pastel theme, you are moved once and told how to switch back; other themes are kept.
+
+### Fixed
+
+- Large and small numbers show in full instead of exponent form (`4.455e+08` → `445500000`). Copy, edit and export are unchanged.
+- You can type a space in the filter and ORDER BY bars again.
+- The filter bars no longer re-suggest the word you just finished.
+- Cancelling a maintenance task while it connects now stops it, and its history entry ends as `ok` or `error`.
+- Administration tabs stop auto-refreshing while in the background.
+
+### Internal
+
+- Pixel themes: ADR-081, bundled Departure Mono and Pixelarticons, shared pixel builders, icon-coverage and contrast tests.
+- Timings: ADR-079 and ADR-080, `saveslot-core::timing`, engine-neutral conformance tests.
+- Language tooling in `saveslot-lang` (inspections, refactorings, usages, templates, PL/pgSQL, JSON); ADR-073 to ADR-075; spikes S21, S22, S30, S31.
+- Plan model and parsers in `saveslot-core::plan`.
+- Administration, grants, maintenance and CockroachDB jobs: ADR-076, ADR-077, new `Capabilities` flags, tests on PostgreSQL and CockroachDB.
+- Filter bars use the code-editor engine.
+- ADR-078 (dependency updates) and a weekly advisories workflow.
+- Settings format version 2.
+- `docs/user/inspections.md` uses LF line endings so its test passes on Windows CI; a flaky CockroachDB lock test fixed.
+- Phase 15 plan rewritten as subphases 15a–15r; agent-skills docs under `docs/agents/`.
+- Not done from phase 15: inline results (no editor API), template editor in settings, plan pan/zoom and DistSQL diagram, finished UI checks in a real window.
+
 ## [0.7.0] - 2026-12-13
 
 Phase 14 ("Schema tools"): create, change, compare and draw your database's structure, always seeing the exact SQL before anything runs. Also easier-to-read data grids, a clearer table form and connections screen, and a black SaveSlot Pastel Dark theme.
@@ -356,6 +407,7 @@ First public beta. SaveSlot is a native desktop client for PostgreSQL and Cockro
 - Screen reader support has **not** been verified on any platform.
 - Several design §14 performance targets have not been measured yet (see `docs/perf/beta-baseline.md`).
 
+[0.8.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.8.0
 [0.7.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.7.0
 [0.6.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.6.0
 [0.5.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.5.0

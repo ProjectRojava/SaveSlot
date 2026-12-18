@@ -4,6 +4,8 @@
 //! What to run is `saveslot_schema::routine`; this file only shows it and runs what it returns.
 //! Read-only connections cannot compile; production ones need the confirmation box.
 
+use crate::i18n::t;
+use saveslot_core::timing::ActionTag;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -78,6 +80,9 @@ pub struct RoutineTab {
     /// Text to put into the editor at the next render.
     pending_text: Option<String>,
     editor: Option<Entity<EditorState>>,
+    /// What the PL/pgSQL inspections found in the text last analysed.
+    #[cfg(test)]
+    plpgsql_findings: Vec<(&'static str, std::ops::Range<usize>)>,
     _editor_events: Option<Subscription>,
     /// The call a Run button opens.
     call: Option<String>,
@@ -146,6 +151,8 @@ impl RoutineTab {
             compiled: String::new(),
             pending_text: None,
             editor: None,
+            #[cfg(test)]
+            plpgsql_findings: Vec::new(),
             _editor_events: None,
             call: None,
             dirty: false,
@@ -236,7 +243,9 @@ impl RoutineTab {
         let weak = self.conns.downgrade();
         let (database, schema) = (self.database.clone(), self.schema.clone());
         cx.spawn(async move |this, cx| {
-            let read = ProfileConnections::read_table_schema(&weak, cx, &database, &schema).await;
+            let tag = ActionTag::new(t!("action-read-schema", target = schema.clone()));
+            let read =
+                ProfileConnections::read_table_schema(&weak, cx, &database, &schema, &tag).await;
             this.update(cx, |t, cx| {
                 match read {
                     Ok((_, schema)) => t.found(&schema, replace_text, cx),
@@ -365,7 +374,67 @@ impl RoutineTab {
     fn edited(&mut self, cx: &mut Context<Self>) {
         let dirty = self.name.is_none() || self.text(cx) != self.compiled;
         self.set_dirty(dirty, cx);
+        self.underline_plpgsql(cx);
         cx.notify();
+    }
+
+    /// Underlines what the PL/pgSQL inspections find in the definition (Phase 15e). The text is
+    /// one routine, so this runs on the main thread; a server error from Compile is replaced by
+    /// the next edit, as it always was.
+    fn underline_plpgsql(&mut self, cx: &mut Context<Self>) {
+        let text = self.text(cx);
+        let conns = self.conns.read(cx);
+        let engine = conns.session.info().engine;
+        let model = conns
+            .models
+            .get(&self.database)
+            .and_then(|m| m.model.clone());
+        let snapshot = std::sync::Arc::new(match model {
+            Some(m) => saveslot_lang::ModelSnapshot::new(engine, m),
+            None => saveslot_lang::ModelSnapshot::empty(engine),
+        });
+        let dialect = saveslot_lang::sql_dialect(engine);
+        let version = saveslot_lang::parse_server_version(&conns.session.info().server_version);
+        let analysis = saveslot_lang::Analysis::new(
+            &text,
+            dialect,
+            snapshot,
+            saveslot_lang::FileContext {
+                server_version: version,
+                ..Default::default()
+            },
+        );
+        let findings = saveslot_lang::plpgsql_findings(&analysis);
+        #[cfg(test)]
+        {
+            self.plpgsql_findings = findings
+                .iter()
+                .map(|f| (f.inspection, f.range.clone()))
+                .collect();
+        }
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        editor.update(cx, |e, cx| {
+            let rope = e.text().clone();
+            if let Some(set) = e.diagnostics_mut() {
+                set.clear();
+                for f in &findings {
+                    let mut d = Diagnostic::new(
+                        rope.offset_to_position(f.range.start)
+                            ..rope.offset_to_position(f.range.end),
+                        format!("{} ({})", f.message, f.inspection),
+                    );
+                    d.severity = match f.severity {
+                        saveslot_lang::Severity::Error => DiagnosticSeverity::Error,
+                        saveslot_lang::Severity::Warning => DiagnosticSeverity::Warning,
+                        saveslot_lang::Severity::WeakWarning => DiagnosticSeverity::Hint,
+                    };
+                    set.push(d);
+                }
+            }
+            cx.notify();
+        });
     }
 
     /// Whether the guard rules ask or refuse.
@@ -428,7 +497,8 @@ impl RoutineTab {
                 .map(|s| s.sql.as_str())
                 .collect::<Vec<_>>()
                 .join(";\n");
-            let res = match ProfileConnections::session_for(&weak, cx, &database).await {
+            let tag = ActionTag::new(t!("action-compile"));
+            let res = match ProfileConnections::session_in(&weak, cx, &database, &tag).await {
                 Ok(session) => session.run_schema(statements.clone()).await,
                 Err(e) => Err(SchemaError::Session(crate::grid::error_text(&e))),
             };
@@ -726,6 +796,11 @@ impl RoutineTab {
     pub fn set_text_for_test(&mut self, text: &str, cx: &mut Context<Self>) {
         self.pending_text = Some(text.to_owned());
         self.edited(cx);
+    }
+
+    #[cfg(test)]
+    pub fn plpgsql_findings_for_test(&self) -> Vec<(&'static str, std::ops::Range<usize>)> {
+        self.plpgsql_findings.clone()
     }
 
     #[cfg(test)]

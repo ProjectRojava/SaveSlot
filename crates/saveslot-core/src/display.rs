@@ -79,6 +79,7 @@ pub fn display_value(cell: &Cell, class: TypeClass) -> DisplayCell {
             other => other.to_owned(),
         },
         TypeClass::Bytea => bytea_summary(raw),
+        TypeClass::Number => expand_exponent(raw).unwrap_or_else(|| single_line(raw)),
         TypeClass::Json => single_line(&json_compact(raw)),
         _ => single_line(raw),
     };
@@ -87,6 +88,55 @@ pub fn display_value(cell: &Cell, class: TypeClass) -> DisplayCell {
         is_null: false,
         right: class.right_aligned(),
     }
+}
+
+/// Largest power of ten written out in full: `4.455e+08` becomes `445500000`, `1e+30` stays.
+const MAX_EXPANDED_UP: i64 = 20;
+/// Smallest: `1.5e-07` becomes `0.00000015`.
+const MAX_EXPANDED_DOWN: i64 = 10;
+
+/// A float the server printed in exponent form (`1.5453025e+07`) as the plain decimal it stands for,
+/// by moving the decimal point in the text: exact, nothing is parsed as a float. `None` for
+/// anything else (`NaN`, plain numbers, a power too large or small to read as digits).
+pub fn expand_exponent(raw: &str) -> Option<String> {
+    let (neg, body) = match raw.strip_prefix('-') {
+        Some(b) => (true, b),
+        None => (false, raw),
+    };
+    let (mantissa, exp) = body.split_once(['e', 'E'])?;
+    let exp: i64 = exp.strip_prefix('+').unwrap_or(exp).parse().ok()?;
+    if !(-MAX_EXPANDED_DOWN..=MAX_EXPANDED_UP).contains(&exp) {
+        return None;
+    }
+    let (int, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if int.is_empty() || !digits(int) || !digits(frac) {
+        return None;
+    }
+    let all = format!("{int}{frac}");
+    let point = int.len() as i64 + exp;
+    let mut out = if point <= 0 {
+        format!("0.{}{all}", "0".repeat(point.unsigned_abs() as usize))
+    } else if point as usize >= all.len() {
+        format!("{all}{}", "0".repeat(point as usize - all.len()))
+    } else {
+        format!("{}.{}", &all[..point as usize], &all[point as usize..])
+    };
+    if out.contains('.') {
+        out.truncate(out.trim_end_matches('0').trim_end_matches('.').len());
+    }
+    // `0003.5e+2`-style leading zeros are not what a float prints, but keep the output tidy anyway.
+    let trimmed = out.trim_start_matches('0');
+    let out = if trimmed.is_empty() || trimmed.starts_with('.') {
+        format!("0{trimmed}")
+    } else {
+        trimmed.to_owned()
+    };
+    Some(if neg && out != "0" {
+        format!("-{out}")
+    } else {
+        out
+    })
 }
 
 /// Newlines shown as `⏎`, tabs as spaces.
@@ -426,5 +476,40 @@ mod tests {
             "{1,2,NULL}"
         );
         assert_eq!(display_value(&t("[1,5)"), TypeClass::Other).text, "[1,5)");
+    }
+
+    #[test]
+    fn exponent_text_is_written_out_exactly_within_a_readable_range() {
+        for (raw, want) in [
+            ("4.455e+08", "445500000"),
+            ("1.5453025e+07", "15453025"),
+            ("-6.0327664e+07", "-60327664"),
+            ("1.232e+08", "123200000"),
+            ("1.2491415563182161e+10", "12491415563.182161"),
+            ("1e+20", "100000000000000000000"),
+            ("1.5e-07", "0.00000015"),
+            ("1e-05", "0.00001"),
+            ("2.5E+1", "25"),
+            ("1.0e+3", "1000"),
+            ("0e+00", "0"),
+        ] {
+            assert_eq!(expand_exponent(raw).as_deref(), Some(want), "{raw}");
+        }
+        for raw in [
+            "1e+30", "1e-11", "NaN", "Infinity", "12.5", "5", "e+5", "1.2.3e+4", "abc", "1e",
+            "1e+x", "",
+        ] {
+            assert_eq!(expand_exponent(raw), None, "{raw}");
+        }
+        // Only number columns are rewritten; text that looks like one is left alone.
+        assert_eq!(
+            display_value(&t("4.455e+08"), TypeClass::Number).text,
+            "445500000"
+        );
+        assert_eq!(
+            display_value(&t("4.455e+08"), TypeClass::Text).text,
+            "4.455e+08"
+        );
+        assert_eq!(display_value(&t("1e+30"), TypeClass::Number).text, "1e+30");
     }
 }

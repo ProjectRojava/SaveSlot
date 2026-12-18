@@ -1,7 +1,7 @@
 # SaveSlot
 
 Native Rust database client for PostgreSQL, CockroachDB and SQLite, built on GPUI + GPUI Kit (`gpui-kit =0.12.0`). Work is planned phase by phase in `docs/phases/vX.Y/phase-N-*.md` (one folder per release; v0.1 is phases 0–8);
-design lives in `docs/design.md`; decisions in `docs/decisions/ADR-NNN-*.md` (next free number: ADR-073). User docs in `docs/user/`.
+design lives in `docs/design.md`; decisions in `docs/decisions/ADR-NNN-*.md` (next free number: ADR-082). User docs in `docs/user/`.
 
 ## Commands
 
@@ -94,3 +94,17 @@ Crates and their direction of dependency (arrows = "may depend on"):
 - Don't commit `.env`, credentials, or local settings. Check `git status` before committing; don't force-push or rewrite pushed history without being asked.
 - Before deleting or overwriting files or data, look at the target first.
 - Run long or hanging commands in the background with a timeout; cancel stale database sessions that would hang later tests.
+
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues on `ProjectRojava/SaveSlot`, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `CONTEXT.md` at the root; ADRs live in `docs/decisions/` (not `docs/adr/`). See `docs/agents/domain.md`.

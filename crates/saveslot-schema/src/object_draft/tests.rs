@@ -242,3 +242,120 @@ fn a_role_has_no_password_and_alters_only_what_changed() {
     assert_eq!(sql(Some(&old), &old), Vec::<String>::new());
     assert!(!sql(None, &new).concat().contains("PASSWORD"));
 }
+
+#[test]
+fn a_role_form_writes_attributes_limits_memberships_and_a_masked_password() {
+    let mut draft = RoleDraft::new(EngineKind::Postgres, Vec::new());
+    let at = |d: &RoleDraft, label: &str| d.fields().iter().position(|f| f.label == label).unwrap();
+    for (label, v) in [
+        ("Name", "app"),
+        ("Can log in", "true"),
+        ("Can replicate", "true"),
+        ("Connection limit", "5"),
+        ("Valid until", "2030-01-01"),
+        ("Member of", "readers, writers"),
+        ("Password", "Sup3r secret!"),
+    ] {
+        let i = at(&draft, label);
+        draft.set(i, v);
+    }
+    let sql: Vec<String> = draft
+        .statements()
+        .unwrap()
+        .into_iter()
+        .map(|s| s.sql)
+        .collect();
+    assert_eq!(
+        sql,
+        [
+            "CREATE ROLE \"app\" WITH LOGIN REPLICATION CONNECTION LIMIT 5 VALID UNTIL '2030-01-01' PASSWORD '***'",
+            "GRANT \"readers\" TO \"app\"",
+            "GRANT \"writers\" TO \"app\"",
+        ]
+    );
+    // No generated text that leaves the draft holds the password.
+    assert!(!sql.concat().contains("secret"));
+    assert_eq!(draft.password(), Some("Sup3r secret!"));
+    assert!(!format!("{:?}", draft.statements().unwrap()).contains("Sup3r"));
+}
+
+#[test]
+fn an_existing_role_changes_memberships_and_limits_only_where_they_differ() {
+    let old = Role {
+        name: "r".into(),
+        login: true,
+        member_of: vec!["a".into(), "b".into()],
+        connection_limit: Some(3),
+        ..Role::default()
+    };
+    let new = Role {
+        member_of: vec!["b".into(), "c".into()],
+        connection_limit: None,
+        ..old.clone()
+    };
+    let sql: Vec<String> = role_statements(EngineKind::Postgres, Some(&old), &new)
+        .unwrap()
+        .into_iter()
+        .map(|s| s.sql)
+        .collect();
+    assert_eq!(
+        sql,
+        [
+            "ALTER ROLE \"r\" WITH CONNECTION LIMIT -1",
+            "GRANT \"c\" TO \"r\"",
+            "REVOKE \"a\" FROM \"r\""
+        ]
+    );
+    assert!(
+        role_statements(
+            EngineKind::Cockroach,
+            None,
+            &Role {
+                name: "x".into(),
+                connection_limit: Some(1),
+                ..Role::default()
+            }
+        )
+        .is_err()
+    );
+    let bad = RoleDraft::new(EngineKind::Postgres, Vec::new());
+    let _ = bad;
+}
+
+/// The role DDL as each dialect writes it, side by side, so a change to either shows up here.
+#[test]
+fn role_ddl_per_dialect_snapshots() {
+    let role = Role {
+        name: "app".into(),
+        login: true,
+        create_database: true,
+        valid_until: Some("2030-01-01".into()),
+        member_of: vec!["readers".into()],
+        ..Role::default()
+    };
+    let sql = |e| -> Vec<String> {
+        role_statements(e, None, &role)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.sql)
+            .collect()
+    };
+    assert_eq!(
+        sql(EngineKind::Postgres),
+        [
+            "CREATE ROLE \"app\" WITH LOGIN CREATEDB VALID UNTIL '2030-01-01'",
+            "GRANT \"readers\" TO \"app\"",
+        ]
+    );
+    assert_eq!(sql(EngineKind::Cockroach), sql(EngineKind::Postgres));
+    let limited = Role {
+        connection_limit: Some(2),
+        ..role
+    };
+    assert!(
+        role_statements(EngineKind::Postgres, None, &limited).unwrap()[0]
+            .sql
+            .contains("CONNECTION LIMIT 2")
+    );
+    assert!(role_statements(EngineKind::Cockroach, None, &limited).is_err());
+}

@@ -118,6 +118,7 @@ fn saving_settings_persists_applies_and_clamps(cx: &mut TestAppContext) {
             s.general.theme = ThemeChoice::Dark;
             s.general.ui_font_percent = 150;
             s.general.reduce_motion = true;
+            s.general.regular_label_font = true;
         })
     });
     cx.update_window(window, |_, w, cx| {
@@ -139,6 +140,7 @@ fn saving_settings_persists_applies_and_clamps(cx: &mut TestAppContext) {
     let saved = store.load_settings().settings;
     assert_eq!(saved.general.theme, ThemeChoice::Dark);
     assert!(saved.general.reduce_motion);
+    assert!(saved.general.regular_label_font);
     assert!(
         cx.update(|cx| cx.reduce_motion()),
         "applies at once: animations stand still"
@@ -221,13 +223,13 @@ fn a_classic_theme_and_the_pastel_hue_apply_from_settings(cx: &mut TestAppContex
 
     save(
         cx,
-        |s| s.general.dark_theme = saveslot_store::DEFAULT_DARK_THEME.into(),
+        |s| s.general.dark_theme = saveslot_store::PASTEL_DARK_THEME.into(),
         "250",
     );
     let (_, _, lavender, _) = colors(cx);
     save(cx, |_| {}, "145");
     let (name, _, mint, _) = colors(cx);
-    assert_eq!(name, saveslot_store::DEFAULT_DARK_THEME);
+    assert_eq!(name, saveslot_store::PASTEL_DARK_THEME);
     assert_ne!(lavender, mint, "the hue changes the pastel primary");
     assert!(
         (mint.h * 360.0 - 145.0).abs() < 2.0,
@@ -415,4 +417,213 @@ fn settings_pages_search_and_the_modified_filter_show_the_right_rows(cx: &mut Te
         view.read_with(cx, |v, cx| v.unsaved_for_test(cx)),
         ["connections.statement_timeout_secs"]
     );
+}
+
+#[gpui_kit::test]
+fn pixel_labels_follow_the_theme_and_the_setting(cx: &mut TestAppContext) {
+    setup(cx);
+    for (theme_name, regular, expected) in [
+        (saveslot_store::PIXEL_DARK_THEME, false, true),
+        (saveslot_store::PIXEL_DARK_THEME, true, false),
+        ("Nord", false, false),
+        ("Nord", true, false),
+    ] {
+        cx.update(|cx| {
+            let s = &mut cx.global_mut::<AppState>().settings.user.general;
+            s.theme = ThemeChoice::Dark;
+            s.dark_theme = theme_name.into();
+            s.regular_label_font = regular;
+            crate::theme::set_dark(true, cx);
+            assert_eq!(
+                crate::theme::pixel_labels(cx),
+                expected,
+                "{theme_name} regular_label_font={regular}"
+            );
+        });
+    }
+}
+
+/// GPUI caches a drawn SVG by its path, so the icon style switches only if the resolver's answer
+/// follows the live theme. The headless harness has no asset source, so the pixel path is loaded
+/// through SaveSlot's directly.
+#[gpui_kit::test]
+fn switching_to_a_classic_theme_switches_icons_back(cx: &mut TestAppContext) {
+    use gpui_kit::AssetSource as _;
+    use gpui_kit::component::resolve_icon_path;
+    use gpui_kit::component::theme::Theme;
+
+    setup(cx);
+    cx.update(|cx| {
+        for (theme_name, icon, radius) in [
+            (
+                saveslot_store::PIXEL_DARK_THEME,
+                "icons/pixel/check.svg",
+                gpui_kit::px(0.),
+            ),
+            (
+                "Nord",
+                "icons/check.svg",
+                gpui_kit::px(f32::from(crate::theme::CONTROL_RADIUS)),
+            ),
+        ] {
+            let s = &mut cx.global_mut::<AppState>().settings.user.general;
+            s.theme = ThemeChoice::Dark;
+            s.dark_theme = theme_name.into();
+            crate::theme::set_dark(true, cx);
+            let resolved = resolve_icon_path("icons/check.svg".into(), cx);
+            assert_eq!(resolved.as_ref(), icon, "{theme_name}");
+            assert!(
+                matches!(crate::assets::Assets.load(&resolved), Ok(Some(_))),
+                "{theme_name}: {resolved} loads"
+            );
+            assert_eq!(Theme::global(cx).radius, radius, "{theme_name}");
+        }
+    });
+}
+
+/// GPUI's headless test platform has a no-op text system (it lists no fonts), so this checks what
+/// `load_fonts` hands to it: an OpenType font named after `PIXEL_FONT`. Rendering with the font is
+/// not covered by tests.
+#[gpui_kit::test]
+fn departure_mono_is_available_after_load_fonts(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(crate::ui::load_fonts);
+    let bytes = crate::ui::DEPARTURE_MONO;
+    let family = crate::ui::PIXEL_FONT;
+    assert_eq!(&bytes[..4], b"OTTO", "an OpenType (CFF) font");
+    let utf16: Vec<u8> = family.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    assert!(
+        bytes.windows(utf16.len()).any(|w| w == utf16),
+        "the font's name table carries {family:?}"
+    );
+}
+
+/// The real screens read the live theme: a workspace on a SQLite file with a selected cell in an
+/// open table. Under the pixel theme the tab strip has no border of its own (its 2 px rule is a
+/// child, so the selected tab can cover it), the status bar uses the pixel label font and the
+/// selected cell has a 2 px primary outline; under Nord the strip has its 1 px border, the bar the
+/// UI font and the cell today's accent fill. Switching themes at run time must flip all of it.
+#[gpui_kit::test]
+fn the_pixel_theme_reaches_the_tab_strip_and_status_bar(cx: &mut TestAppContext) {
+    use gpui_kit::component::theme::ActiveTheme as _;
+    use gpui_kit::{AbsoluteLength, Pixels, Styled as _, px};
+    use saveslot_core::{ConnectionProfile, SqliteOpenMode, SqliteSettings};
+
+    use crate::data_ui_tests::open_relation_no_wait;
+
+    fn width(w: Option<AbsoluteLength>) -> Option<Pixels> {
+        match w {
+            Some(AbsoluteLength::Pixels(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let profile = ConnectionProfile::sqlite(
+        "pixel-frame",
+        SqliteSettings {
+            path: dir.path().join("pixel.sqlite"),
+            open_mode: SqliteOpenMode::Create,
+            journal_mode: Default::default(),
+            foreign_keys: true,
+        },
+    );
+    let c = crate::ui_tests::connect_profile(cx, profile, None, |_| {});
+    let session = c.conns.read_with(cx, |p, _| p.session.clone());
+    for sql in [
+        "CREATE TABLE phase15_pixel (id INTEGER PRIMARY KEY, name TEXT)",
+        "INSERT INTO phase15_pixel VALUES (1, 'a')",
+    ] {
+        assert!(
+            crate::table_dialog_ui_tests::run_sql(cx, &session, sql),
+            "{sql}"
+        );
+    }
+    let db = c.conns.read_with(cx, |p, _| p.primary_database());
+    c.conns.update(cx, |p, cx| p.load_model(&db, true, cx));
+    wait_for(cx, "the table is in the model", |cx| {
+        c.conns.read_with(cx, |p, _| {
+            p.models
+                .get(&db)
+                .and_then(|m| m.model.as_ref())
+                .is_some_and(|m| {
+                    m.schemas
+                        .iter()
+                        .flat_map(|s| &s.objects)
+                        .any(|o| o.meta.name == "phase15_pixel")
+                })
+        })
+    });
+    let (_data, table) = open_relation_no_wait(cx, &c, "main", "phase15_pixel");
+    wait_for(cx, "first page", |cx| {
+        table.read_with(cx, |t, _| t.delegate().raw_value(0, 0).is_some())
+    });
+    table.update(cx, |t, _| t.delegate_mut().select_cell(0, 0, false));
+
+    for pixel in [true, false] {
+        cx.update(|cx| {
+            let s = &mut cx.global_mut::<AppState>().settings.user.general;
+            s.theme = ThemeChoice::Dark;
+            s.dark_theme = if pixel {
+                saveslot_store::PIXEL_DARK_THEME.into()
+            } else {
+                "Nord".into()
+            };
+            crate::theme::set_dark(true, cx);
+        });
+        let mut strip = c.ws.update(cx, |ws, cx| ws.tab_strip_for_test(cx));
+        assert_eq!(
+            width(strip.style().border_widths.bottom),
+            (!pixel).then_some(px(1.)),
+            "tab strip border, pixel={pixel}"
+        );
+        let mut bar = c.ws.update(cx, |ws, cx| ws.status_bar_for_test(cx));
+        assert_eq!(
+            bar.style().text.font_family.as_ref().map(|f| f.as_ref()),
+            pixel.then_some(crate::ui::PIXEL_FONT),
+            "status bar font, pixel={pixel}"
+        );
+        // The server's version and the Recent actions popover carry data (names, versions,
+        // sentences): they stay in the UI font inside the label-font bar.
+        if pixel {
+            let ui_font = cx.update(|cx| cx.theme().font_family.clone());
+            let mut server = c.ws.update(cx, |ws, cx| ws.status_server_for_test(cx));
+            assert_eq!(
+                server.style().text.font_family.as_ref(),
+                Some(&ui_font),
+                "status-server font"
+            );
+            let log = cx
+                .update(|cx| crate::op_log::OpLogView::global(cx))
+                .expect("the op log is installed");
+            let mut list = cx.update(|cx| log.read(cx).list_for_test(log.clone(), cx));
+            assert_eq!(
+                list.style().text.font_family.as_ref(),
+                Some(&ui_font),
+                "Recent actions popover font"
+            );
+        }
+        let (mut selected, mut other, accent) = cx.update(|cx| {
+            table.read_with(cx, |t, cx| {
+                (
+                    t.delegate().cell_frame_for_test(0, 0, cx).unwrap(),
+                    t.delegate().cell_frame_for_test(0, 1, cx).unwrap(),
+                    cx.theme().accent.opacity(0.35),
+                )
+            })
+        });
+        let st = selected.style();
+        assert_eq!(
+            width(st.border_widths.top),
+            pixel.then_some(px(2.)),
+            "selected cell outline, pixel={pixel}"
+        );
+        assert_eq!(
+            st.background,
+            (!pixel).then(|| accent.into()),
+            "selected cell fill, pixel={pixel}"
+        );
+        assert_eq!(width(other.style().border_widths.top), None);
+        assert_eq!(other.style().background, None);
+    }
 }

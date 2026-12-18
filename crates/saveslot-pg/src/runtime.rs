@@ -4,10 +4,14 @@ use std::time::Duration;
 
 use tokio::runtime::{Builder, Handle, Runtime};
 
+use crate::timing::TimingSink;
+
 /// The tokio runtime that owns all database I/O.
 pub struct DriverRuntime {
     rt: Mutex<Option<Runtime>>,
     handle: Handle,
+    /// Where sessions opened from now on report their operations (ADR-079).
+    timing: Mutex<Option<TimingSink>>,
 }
 
 impl DriverRuntime {
@@ -22,12 +26,25 @@ impl DriverRuntime {
         Ok(Self {
             rt: Mutex::new(Some(rt)),
             handle,
+            timing: Mutex::new(None),
         })
     }
 
     /// Default configuration: 2 worker threads.
     pub fn with_defaults() -> std::io::Result<Self> {
         Self::new(2)
+    }
+
+    /// Report every operation of sessions opened after this call to `sink` (ADR-079).
+    pub fn set_timing_sink(&self, sink: TimingSink) {
+        *self.timing.lock().unwrap_or_else(|e| e.into_inner()) = Some(sink);
+    }
+
+    pub(crate) fn timing_sink(&self) -> Option<TimingSink> {
+        self.timing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn handle(&self) -> &Handle {

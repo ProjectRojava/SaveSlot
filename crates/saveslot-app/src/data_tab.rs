@@ -4,19 +4,20 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::list::ListState;
+use gpui_kit::component::input::{EditorState, InputEvent};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{
     Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, Window, div, px,
 };
+use saveslot_core::timing::ActionTag;
 use saveslot_core::{CellRange, RelationRef, ValueFilter, ValueOp, format_range};
 use saveslot_pg::SessionHandle;
 use saveslot_store::{ColumnLayouts, FilterHistory};
@@ -26,7 +27,7 @@ mod columns;
 mod edit;
 mod fk;
 pub use fk::{DataTabEvent, detail_tab_id};
-mod filter_suggest;
+mod filter_editor;
 
 use crate::actions::*;
 use crate::grid::{
@@ -54,13 +55,17 @@ pub struct DataTab {
     pub object: RelationRef,
     phase: Phase,
     session: Option<SessionHandle>,
-    filter: Entity<InputState>,
-    /// The filter bar's completion list and problems, once the session (and so the engine) is
+    filter: Entity<EditorState>,
+    /// What the filter bar completes and colours from, once the session (and so the engine) is
     /// known.
-    suggest: Option<Entity<ListState<filter_suggest::FilterSuggest>>>,
+    filter_provider: Option<std::rc::Rc<filter_editor::BarProvider>>,
+    /// The text of each bar last analysed and its first problem; the bar may have been set since
+    /// (a recent filter chip), so the line under the bars shows it only while the text matches.
+    filter_problem: Option<(String, String)>,
+    order_problem: Option<(String, String)>,
     /// The `ORDER BY` bar: the grid's sort as text, kept in step with header clicks.
-    order_input: Entity<InputState>,
-    order_suggest: Option<Entity<ListState<filter_suggest::FilterSuggest>>>,
+    order_input: Entity<EditorState>,
+    order_provider: Option<std::rc::Rc<filter_editor::BarProvider>>,
     /// The sort the `ORDER BY` bar last showed, to refresh its text only when the order changed.
     shown_order: Vec<(String, saveslot_core::Dir)>,
     /// Why the `ORDER BY` bar's text was not applied.
@@ -113,6 +118,10 @@ pub struct DataTab {
     notified_read_only: bool,
     applying: bool,
     apply_task: Option<Task<()>>,
+    /// The action of the apply or submit in flight: its re-read is a step of it (ADR-080).
+    apply_action: Option<ActionTag>,
+    /// The action of opening this tab, until the grid takes it for its first pages.
+    open_action: Option<ActionTag>,
     last_apply: Option<saveslot_core::ApplyOutcome>,
     /// The "Changes applied" confirmation on display: its number, so each apply replays the
     /// animation, and the timer that takes it away.
@@ -128,26 +137,28 @@ impl DataTab {
         conns: Entity<ProfileConnections>,
         tab_id: u64,
         object: RelationRef,
+        open: Option<ActionTag>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let filter = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("WHERE …  (Enter to apply, Esc to revert)")
-        });
-        let sub = cx.subscribe_in(&filter, window, |this, _, ev: &InputEvent, window, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. }) {
-                this.apply_filter(window, cx);
-            }
-        });
-        let order_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("ORDER BY …  (Enter to apply)"));
+        let filter = filter_editor::new_bar("WHERE …  (Enter to apply, Esc to revert)", window, cx);
+        let sub = cx.subscribe_in(
+            &filter,
+            window,
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::PressEnter { .. } => this.apply_filter(window, cx),
+                InputEvent::Change => this.bar_edited(true, window, cx),
+                _ => {}
+            },
+        );
+        let order_input = filter_editor::new_bar("ORDER BY …  (Enter)", window, cx);
         let order_sub = cx.subscribe_in(
             &order_input,
             window,
-            |this, _, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    this.apply_order(window, cx);
-                }
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::PressEnter { .. } => this.apply_order(window, cx),
+                InputEvent::Change => this.bar_edited(false, window, cx),
+                _ => {}
             },
         );
         let profile_id = conns.read(cx).profile.id;
@@ -162,9 +173,11 @@ impl DataTab {
             phase: Phase::Loading,
             session: None,
             filter,
-            suggest: None,
+            filter_provider: None,
+            filter_problem: None,
+            order_problem: None,
             order_input,
-            order_suggest: None,
+            order_provider: None,
             shown_order: Vec::new(),
             order_error: None,
             quick: None,
@@ -198,6 +211,8 @@ impl DataTab {
             notified_read_only: false,
             applying: false,
             apply_task: None,
+            apply_action: None,
+            open_action: None,
             last_apply: None,
             saved: None,
             saved_count: 0,
@@ -205,17 +220,24 @@ impl DataTab {
             last_edit_error: None,
             _subs: vec![sub, order_sub],
         };
-        this.init(window, cx);
+        this.init(
+            open.unwrap_or_else(|| open_action(&this.object)),
+            window,
+            cx,
+        );
         this
     }
 
-    /// Open the dedicated data session, read the column metadata and build the grid.
-    fn init(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Open the dedicated data session, read the column metadata and build the grid, as steps of
+    /// `tag`.
+    fn init(&mut self, tag: ActionTag, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_action = Some(tag.clone());
         let object = self.object.clone();
         let (profile, password) = self.conns.read(cx).connection_params(&object.database);
         let rt = cx.global::<AppState>().runtime.clone();
         self.init_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let session = match SessionHandle::connect(&rt, &profile, password).await {
+            let session = match SessionHandle::connect_in(&rt, &profile, password, Some(&tag)).await
+            {
                 Ok(s) => s,
                 Err(e) => {
                     let msg = crate::grid::error_text(&e);
@@ -227,7 +249,11 @@ impl DataTab {
                     return;
                 }
             };
-            let cols = session.table_columns(&object.schema, &object.name).await;
+            let session_in = session.in_action(&tag);
+            let cols = session_in
+                .step(t!("step-read-columns"))
+                .table_columns(&object.schema, &object.name)
+                .await;
             // Enum labels for the value editor (ADR-041), read once per tab. User-defined types
             // have oids from 16384 up (PostgreSQL's FirstNormalObjectId; CockroachDB's are higher
             // still), so built-in types cost no query; SQLite reports no oids.
@@ -239,7 +265,10 @@ impl DataTab {
                     .filter(|o| *o >= 16384)
                     .collect();
                 for oid in oids {
-                    if let Ok(labels) = session.enum_labels(oid).await
+                    if let Ok(labels) = session_in
+                        .step(t!("step-enum-labels"))
+                        .enum_labels(oid)
+                        .await
                         && !labels.is_empty()
                     {
                         enum_labels.insert(oid, labels);
@@ -248,12 +277,14 @@ impl DataTab {
             }
             // The full description decides editability; the grid still works without it (read-only).
             let described = std::time::Instant::now();
-            let desc = session
+            let desc = session_in
+                .step(t!("step-check-editable"))
                 .describe_table(&object.database, &object.schema, &object.name)
                 .await
                 .map_err(|e| crate::grid::error_text(&e).to_string());
             crate::perf::since("describe", described);
-            let estimate = session
+            let estimate = session_in
+                .step(t!("step-estimate"))
                 .estimate_rows(&object.schema, &object.name)
                 .await
                 .ok()
@@ -303,7 +334,7 @@ impl DataTab {
             c.register_data_session(self.tab_id, session.clone(), cx)
         });
         self.session = Some(session.clone());
-        let target = |clause| filter_suggest::Target {
+        let target = |clause| filter_editor::Target {
             clause,
             conns: self.conns.clone(),
             database: self.object.database.clone(),
@@ -311,16 +342,15 @@ impl DataTab {
             table: self.object.name.clone(),
             engine: session.info().engine,
         };
-        let suggest = filter_suggest::FilterSuggest::new(
-            self.filter.clone(),
-            target(saveslot_lang::Clause::Where),
-        );
-        let order_suggest = filter_suggest::FilterSuggest::new(
-            self.order_input.clone(),
-            target(saveslot_lang::Clause::OrderBy),
-        );
-        self.suggest = Some(cx.new(|cx| ListState::new(suggest, window, cx)));
-        self.order_suggest = Some(cx.new(|cx| ListState::new(order_suggest, window, cx)));
+        let filter_provider = filter_editor::BarProvider::new(target(saveslot_lang::Clause::Where));
+        let order_provider =
+            filter_editor::BarProvider::new(target(saveslot_lang::Clause::OrderBy));
+        filter_editor::install(&self.filter, &filter_provider, cx);
+        filter_editor::install(&self.order_input, &order_provider, cx);
+        self.filter_provider = Some(filter_provider);
+        self.order_provider = Some(order_provider);
+        self.bar_changed(true, cx);
+        self.bar_changed(false, cx);
         let read_only_profile = self.conns.read(cx).profile.read_only || session.info().read_only;
         let layout = ColumnLayouts::new(cx.global::<AppState>().db.clone()).get(&self.key);
         let mut delegate = PagedTableDelegate::new(
@@ -347,6 +377,9 @@ impl DataTab {
             delegate.value_filters = filters;
         }
         delegate.set_virtual_columns(self.virtual_columns(cx));
+        if let Some(tag) = self.open_action.take() {
+            delegate.begin_action(tag);
+        }
         let state = cx.new(|cx| TableState::new(delegate, window, cx).cell_selectable(true));
         self._subs
             .push(cx.subscribe_in(&state, window, Self::on_table_event));
@@ -371,8 +404,12 @@ impl DataTab {
         self._subs.push(cx.observe(&state, |_, _, cx| cx.notify()));
         // Virtual columns are declared elsewhere, and can change while the table is open.
         let conns = self.conns.clone();
-        self._subs
-            .push(cx.observe(&conns, |this, _, cx| this.follow_virtual_columns(cx)));
+        self._subs.push(cx.observe(&conns, |this, _, cx| {
+            this.follow_virtual_columns(cx);
+            // The model of the table's database may have just arrived or changed.
+            this.bar_changed(true, cx);
+            this.bar_changed(false, cx);
+        }));
         state.update(cx, |t, cx| t.delegate_mut().ensure_pages(cx));
         self.phase = Phase::Ready(state);
         cx.notify();
@@ -385,6 +422,10 @@ impl DataTab {
         };
         let object = self.object.clone();
         let read_only_profile = self.conns.read(cx).profile.read_only || session.info().read_only;
+        let session = session.in_action(&ActionTag::new(t!(
+            "action-describe",
+            target = format!("{}.{}", object.schema, object.name)
+        )));
         self.describe_task = Some(cx.spawn(async move |this, cx| {
             let res = session
                 .describe_table(&object.database, &object.schema, &object.name)
@@ -560,6 +601,74 @@ impl DataTab {
     }
 
     // ---- filter ------------------------------------------------------------------------------
+
+    /// The user edited a bar. A bar is one line, but the editor engine is a multi-line one that
+    /// types the Enter key's own line break after the bar has applied itself, and a paste can
+    /// bring several lines: take the breaks out, keeping the caret where it was, then analyse.
+    fn bar_edited(&mut self, filter: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let state = if filter {
+            &self.filter
+        } else {
+            &self.order_input
+        };
+        let (text, caret) = {
+            let s = state.read(cx);
+            (s.value().to_string(), s.cursor())
+        };
+        if text.contains(['\n', '\r']) {
+            // A break at the very end is the Enter key's; one inside joins two lines of a paste.
+            let one_line = |s: &str, whole: bool| {
+                let s = if whole {
+                    s.trim_end_matches(['\n', '\r'])
+                } else {
+                    s
+                };
+                s.replace("\r\n", " ").replace(['\n', '\r'], " ")
+            };
+            let caret = caret.min(text.len());
+            let kept = one_line(&text[..caret], caret == text.len())
+                .chars()
+                .count();
+            let flat = one_line(&text, true);
+            state.update(cx, |s, cx| {
+                s.set_value(flat, window, cx);
+                s.set_cursor_position(
+                    gpui_kit::component::input::Position::new(0, kept as u32),
+                    window,
+                    cx,
+                );
+            });
+            // The edit above reports itself as a change, which analyses the flat text.
+            return;
+        }
+        self.bar_changed(filter, cx);
+    }
+
+    /// A bar's text changed (or its table's model did): underline what is wrong in it and keep
+    /// the first message for the line under the bars.
+    fn bar_changed(&mut self, filter: bool, cx: &mut Context<Self>) {
+        let (state, provider) = if filter {
+            (&self.filter, &self.filter_provider)
+        } else {
+            (&self.order_input, &self.order_provider)
+        };
+        let Some(provider) = provider.clone() else {
+            return;
+        };
+        let (text, caret) = {
+            let s = state.read(cx);
+            (s.value().to_string(), s.cursor())
+        };
+        let problems = provider.problems(&text, caret.min(text.len()), cx);
+        let first = problems.first().map(|p| (text.clone(), p.message.clone()));
+        filter_editor::show_problems(&state.clone(), &problems, cx);
+        if filter {
+            self.filter_problem = first;
+        } else {
+            self.order_problem = first;
+        }
+        cx.notify();
+    }
 
     pub fn apply_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.filter.read(cx).value().to_string();
@@ -775,15 +884,24 @@ impl DataTab {
     /// The labels the filter bar's list offers, and the message of the problem it shows.
     #[cfg(test)]
     pub fn filter_suggestions_for_test(&self, cx: &gpui_kit::App) -> (Vec<String>, Option<String>) {
-        let Some(list) = &self.suggest else {
+        let Some(provider) = &self.filter_provider else {
             return (Vec::new(), None);
         };
-        let d = list.read(cx).delegate();
-        let text = self.filter.read(cx).value().to_string();
-        (
-            d.labels_for_test(),
-            d.problem(&text).map(|p| p.message.clone()),
-        )
+        let (text, caret) = {
+            let s = self.filter.read(cx);
+            (s.value().to_string(), s.cursor())
+        };
+        let labels = provider
+            .completions(&text, caret.min(text.len()), cx)
+            .into_iter()
+            .map(|c| c.label)
+            .collect();
+        let problem = self
+            .filter_problem
+            .as_ref()
+            .filter(|(t, _)| *t == text)
+            .map(|(_, m)| m.clone());
+        (labels, problem)
     }
 
     /// The `ORDER BY` bar's text and the reason it was last refused.
@@ -806,6 +924,13 @@ impl DataTab {
         self.order_input
             .update(cx, |s, cx| s.set_value(text, window, cx));
         self.apply_order(window, cx);
+    }
+
+    /// How many underlines the filter bar shows.
+    #[cfg(test)]
+    pub fn filter_squiggles_for_test(&self, cx: &mut gpui_kit::App) -> usize {
+        self.filter
+            .update(cx, |e, _| e.diagnostics_mut().map_or(0, |d| d.len()))
     }
 
     #[cfg(test)]
@@ -943,6 +1068,7 @@ impl DataTab {
                     Button::new("cancel-load")
                         .xsmall()
                         .ghost()
+                        .map(|b| ui::label_font(b, cx))
                         .label(t!("data-cancel-load"))
                         .on_click(cx.listener(|this, _, _, cx| this.cancel_load(cx))),
                 ),
@@ -999,6 +1125,10 @@ impl DataTab {
         let value_filters = table.read(cx).delegate().value_filters.clone();
         let object = self.object.clone();
         self.counting = true;
+        let session = session.in_action(&ActionTag::new(t!(
+            "action-count",
+            target = format!("{}.{}", object.schema, object.name)
+        )));
         self.count_task = Some(cx.spawn(async move |this, cx| {
             let res = session.count_exact(&object, &filter, &value_filters).await;
             this.update(cx, |t, cx| {
@@ -1221,7 +1351,7 @@ impl Focusable for DataTab {
 }
 
 impl Render for DataTab {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
         let border = cx.theme().border;
@@ -1431,25 +1561,24 @@ impl Render for DataTab {
                             .on_action(cx.listener(|this, _: &RevertFilter, w, cx| {
                                 this.revert_filter(w, cx)
                             }))
-                            .child({
-                                let input = Input::new(&self.filter)
-                                    .small()
-                                    .prefix(Icon::new(IconName::Funnel).size_3().text_color(muted));
-                                match &self.suggest {
-                                    Some(list) => input.list(list),
-                                    None => input,
-                                }
-                            }),
+                            .child(filter_editor::render_bar(
+                                &self.filter,
+                                IconName::Funnel,
+                                window,
+                                cx,
+                            )),
                     )
-                    .child(div().w(px(220.)).flex_shrink_0().child({
-                        let input = Input::new(&self.order_input)
-                            .small()
-                            .prefix(Icon::new(IconName::ArrowUpDown).size_3().text_color(muted));
-                        match &self.order_suggest {
-                            Some(list) => input.list(list),
-                            None => input,
-                        }
-                    }))
+                    .child(
+                        div()
+                            .w(px(280.))
+                            .flex_shrink_0()
+                            .child(filter_editor::render_bar(
+                                &self.order_input,
+                                IconName::ArrowUpDown,
+                                window,
+                                cx,
+                            )),
+                    )
                     .child(
                         ui::icon_button(
                             "recent",
@@ -1466,6 +1595,7 @@ impl Render for DataTab {
                         Button::new("apply")
                             .small()
                             .outline()
+                            .map(|b| ui::label_font(b, cx))
                             .label(t!("data-apply-filter"))
                             .on_click(cx.listener(|this, _, w, cx| this.apply_filter(w, cx))),
                     )
@@ -1565,16 +1695,16 @@ impl Render for DataTab {
         }
         let filter_text = self.filter.read(cx).value().to_string();
         let order_text = self.order_input.read(cx).value().to_string();
-        let problem = self
-            .suggest
-            .as_ref()
-            .and_then(|s| s.read(cx).delegate().problem(&filter_text))
-            .or_else(|| {
-                self.order_suggest
-                    .as_ref()
-                    .and_then(|s| s.read(cx).delegate().problem(&order_text))
-            })
-            .map(|p| p.message.clone());
+        let problem = [
+            (&self.filter_problem, &filter_text),
+            (&self.order_problem, &order_text),
+        ]
+        .into_iter()
+        .find_map(|(p, text)| {
+            p.as_ref()
+                .filter(|(t, _)| t == text)
+                .map(|(_, m)| m.clone())
+        });
         if let Some(e) = &self.order_error {
             bar = bar.child(
                 h_flex()
@@ -1697,6 +1827,7 @@ impl Render for DataTab {
                             .small()
                             .ghost()
                             .icon(IconName::Zap)
+                            .map(|b| ui::label_font(b, cx))
                             .label(t!("auto-submit"))
                             .selected(self.auto_submit())
                             .tooltip(t!("auto-submit-tooltip"))
@@ -1718,11 +1849,12 @@ impl Render for DataTab {
                 }
                 if pending > 0 {
                     edit_row = edit_row
-                        .child(ui::badge(t!("data-pending", count = pending), warning))
+                        .child(ui::badge(t!("data-pending", count = pending), warning, cx))
                         .child(
                             Button::new("discard")
                                 .small()
                                 .ghost()
+                                .map(|b| ui::label_font(b, cx))
                                 .label(t!("data-discard"))
                                 .tooltip_with_action(t!("data-discard"), &DiscardChanges, None)
                                 .on_click(cx.listener(|this, _, w, cx| {
@@ -1734,6 +1866,7 @@ impl Render for DataTab {
                                 .small()
                                 .primary()
                                 .icon(IconName::Check)
+                                .map(|b| ui::label_font(b, cx))
                                 .label(t!("data-review-apply"))
                                 .tooltip_with_action(t!("data-review-apply"), &ApplyChanges, None)
                                 .disabled(self.applying)
@@ -1759,7 +1892,7 @@ impl Render for DataTab {
         let status_bar = self.status_segments(&status, cx);
         let mut status_bar = status_bar;
         if self.auto_submit() {
-            status_bar = status_bar.child(ui::badge(t!("auto-submit"), cx.theme().warning));
+            status_bar = status_bar.child(ui::badge(t!("auto-submit"), cx.theme().warning, cx));
         }
         status_bar = status_bar.child(ui::spacer());
         let this = cx.entity().downgrade();
@@ -1808,6 +1941,7 @@ impl Render for DataTab {
                         Button::new("empty-add-row")
                             .primary()
                             .icon(IconName::Plus)
+                            .map(|b| ui::label_font(b, cx))
                             .label(t!("data-add-row"))
                             .tooltip_with_action(t!("data-add-row"), &InsertRow, None)
                             .on_click(cx.listener(|this, _, w, cx| this.insert_row(w, cx)))
@@ -1832,6 +1966,7 @@ impl Render for DataTab {
                     vec![
                         Button::new("empty-clear-filter")
                             .icon(IconName::FunnelX)
+                            .map(|b| ui::label_font(b, cx))
                             .label(t!("data-clear-filter"))
                             .on_click(cx.listener(|this, _, w, cx| this.clear_filter(w, cx)))
                             .into_any_element(),
@@ -1867,4 +2002,12 @@ const EMPTY_STATE_TOP: f32 = 34.;
 
 fn fmt_elapsed(d: Duration) -> String {
     format!("{} ms", d.as_millis())
+}
+
+/// The action of opening `object`'s tab (ADR-080).
+pub(crate) fn open_action(object: &RelationRef) -> ActionTag {
+    ActionTag::new(t!(
+        "action-open",
+        target = format!("{}.{}", object.schema, object.name)
+    ))
 }

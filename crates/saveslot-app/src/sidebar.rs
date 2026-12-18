@@ -7,6 +7,7 @@
 //! state stable across refreshes. Opening a database loads its model (the local cache first, then
 //! the server); the sidebar never queries the server itself.
 
+use saveslot_core::timing::ActionTag;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -115,6 +116,19 @@ pub enum SidebarEvent {
     },
     /// Fill a table with generated test rows.
     GenerateTestData(RelationRef),
+    Maintenance(crate::maintenance_dialog::Origin),
+    FindUsages {
+        database: String,
+        schema: String,
+        target: saveslot_lang::UsageTarget,
+        label: String,
+    },
+    EditGrants {
+        database: String,
+        schema: String,
+        name: Option<String>,
+    },
+    ClusterJob(RelationRef),
     /// Search the data of `database` (all schemas, or `schema`).
     SearchData {
         database: String,
@@ -152,6 +166,10 @@ pub enum SidebarEvent {
     /// Drop the object, after showing what depends on it.
     Drop(ObjectRef),
     /// Open the server's job list of a database.
+    OpenAdmin {
+        database: String,
+        view: saveslot_model::AdminView,
+    },
     OpenJobs {
         database: String,
     },
@@ -275,6 +293,25 @@ impl SchemaSidebar {
                     favorites: &self.favorites,
                     all_databases: self.all_databases,
                     jobs: c.session.info().capabilities.contains(Capabilities::JOBS),
+                    admin: {
+                        let caps = c.session.info().capabilities;
+                        saveslot_model::AdminView::ALL
+                            .into_iter()
+                            .filter(|v| {
+                                caps.contains(match v {
+                                    saveslot_model::AdminView::Activity => Capabilities::ACTIVITY,
+                                    saveslot_model::AdminView::Locks => Capabilities::LOCKS,
+                                    saveslot_model::AdminView::Settings => {
+                                        Capabilities::SERVER_SETTINGS
+                                    }
+                                    saveslot_model::AdminView::Statements => {
+                                        Capabilities::STATEMENT_STATS
+                                    }
+                                    saveslot_model::AdminView::Roles => Capabilities::ROLES,
+                                })
+                            })
+                            .collect()
+                    },
                 },
                 Some(&pinned),
             )
@@ -470,7 +507,11 @@ impl SchemaSidebar {
         let Some(row) = self.selected_row() else {
             return;
         };
-        if row.kind == NodeKind::Jobs {
+        if let NodeKind::Admin(view) = row.kind {
+            if let Some(database) = row.database {
+                cx.emit(SidebarEvent::OpenAdmin { database, view });
+            }
+        } else if row.kind == NodeKind::Jobs {
             if let Some(database) = row.database {
                 cx.emit(SidebarEvent::OpenJobs { database });
             }
@@ -633,9 +674,19 @@ impl SchemaSidebar {
         let task = relation_kind_of(o.kind).map(|_| {
             let weak = self.conns.downgrade();
             cx.spawn(async move |this, cx| {
-                let res =
-                    ProfileConnections::relation_info(&weak, cx, &o.database, &o.schema, &o.name)
-                        .await;
+                let tag = ActionTag::new(t!(
+                    "action-read-sizes",
+                    target = format!("{}.{}", o.schema, o.name)
+                ));
+                let res = ProfileConnections::relation_info(
+                    &weak,
+                    cx,
+                    &o.database,
+                    &o.schema,
+                    &o.name,
+                    &tag,
+                )
+                .await;
                 this.update(cx, |t, cx| {
                     if let (Some(q), Ok((stats, estimate))) = (t.quick.as_mut(), res) {
                         if let Some(e) = estimate {
@@ -1047,7 +1098,7 @@ fn row_icon(kind: &NodeKind, expanded: Option<bool>, badges: &[Badge]) -> (IconN
         NodeKind::Spinner => (IconName::Loader, Tone::Neutral),
         NodeKind::Error { .. } => (IconName::TriangleAlert, Tone::Danger),
         NodeKind::Hint => (IconName::Info, Tone::Neutral),
-        NodeKind::Jobs => (IconName::Activity, Tone::Neutral),
+        NodeKind::Jobs | NodeKind::Admin(_) => (IconName::Activity, Tone::Neutral),
     }
 }
 
@@ -1171,6 +1222,9 @@ fn can_modify(kind: ObjectKind, caps: Capabilities) -> bool {
 }
 
 fn database_menu(mut menu: PopupMenu, caps: Capabilities) -> PopupMenu {
+    if caps.contains(Capabilities::MAINTENANCE) {
+        menu = menu.menu("Maintenance…", Box::new(MaintenanceDialog));
+    }
     if caps.contains(Capabilities::USER_TYPES) {
         menu = menu.menu("New schema…", Box::new(NewSchema));
     }
@@ -1321,7 +1375,13 @@ fn render_row(
 
     // Trailing markers: tags, row-level security, lock, favorite, then the count.
     for tag in badge_tags(&row.kind, &row.badges) {
-        el = el.child(ui::badge(tag, muted));
+        // The badge's pixel corners match the sidebar, plus the selection tint on the selected row.
+        let surface = if selected {
+            theme.sidebar.blend(active_bg)
+        } else {
+            theme.sidebar
+        };
+        el = el.child(ui::badge_on(tag, muted, surface, cx));
     }
     if row.badges.contains(&Badge::RowSecurity) {
         el = el.child(
@@ -1465,6 +1525,8 @@ fn render_row(
                     Box::new(ResetSchemaLevel),
                 )
                 .menu("Export tables…", Box::new(ExportSchemaTables))
+                .menu("Grants…", Box::new(EditGrants))
+                .menu("Maintenance…", Box::new(MaintenanceDialog))
                 .menu("New table…", Box::new(NewTable))
                 .menu("Import into new table…", Box::new(ImportIntoNewTable))
                 .menu("Copy tables to…", Box::new(CopySchemaTablesTo));
@@ -1503,7 +1565,8 @@ fn render_row(
         MenuKind::Relation => {
             let m = menu
                 .menu("Open data", Box::new(OpenData))
-                .menu("Open structure", Box::new(OpenStructure));
+                .menu("Open structure", Box::new(OpenStructure))
+                .menu("Find usages / rename…", Box::new(FindUsages));
             let m = if is_table {
                 let m = m
                     .menu("Modify table…", Box::new(ModifyTable))
@@ -1546,12 +1609,19 @@ fn render_row(
                 .menu("Export…", Box::new(ExportRelation))
                 .menu("Import data…", Box::new(ImportIntoTable))
                 .menu("Generate test data…", Box::new(GenerateTestData))
+                .menu("Maintenance…", Box::new(MaintenanceDialog))
+                .menu("Grants…", Box::new(EditGrants))
+                .menu(
+                    "Backup, restore, export, import…",
+                    Box::new(CockroachJobDialog),
+                )
                 .menu("Copy to…", Box::new(CopyRelationTo))
                 .menu("Drop…", Box::new(DropObject))
                 .menu("Refresh", Box::new(Refresh))
         }
         MenuKind::Index => menu
             .menu("Modify index…", Box::new(ModifyObject))
+            .menu("Maintenance…", Box::new(MaintenanceDialog))
             .menu("Copy name", Box::new(CopyName))
             .menu("Refresh", Box::new(Refresh)),
         MenuKind::Object => if modifiable {
@@ -1581,7 +1651,9 @@ fn render_row(
             .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
             .menu("Drop…", Box::new(DropObject))
             .menu("Refresh", Box::new(Refresh)),
-        MenuKind::Column => menu.menu("Edit comment…", Box::new(EditComment)),
+        MenuKind::Column => menu
+            .menu("Edit comment…", Box::new(EditComment))
+            .menu("Find usages / rename…", Box::new(FindUsages)),
         MenuKind::Other => menu.menu("Refresh", Box::new(Refresh)),
     })
     .into_any_element()
@@ -1672,6 +1744,65 @@ impl Render for SchemaSidebar {
                         schema,
                         tables,
                     });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CockroachJobDialog, _, cx| {
+                if let Some(t) = this.selected_target() {
+                    cx.emit(SidebarEvent::ClusterJob(t));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FindUsages, _, cx| {
+                let Some(row) = this.selected_row() else { return };
+                let (target, schema, database, label) = if row.kind == NodeKind::Column {
+                    let Some(t) = this.column_parent(&row, cx) else { return };
+                    let label = format!("{}.{}.{}", t.schema, t.name, row.label);
+                    (
+                        saveslot_lang::UsageTarget::Column { owner: t.id, name: row.label.clone() },
+                        t.schema,
+                        t.database,
+                        label,
+                    )
+                } else if let Some(o) = this.selected_object() {
+                    (
+                        saveslot_lang::UsageTarget::Object { id: o.id, name: o.name.clone() },
+                        o.schema.clone(),
+                        o.database,
+                        format!("{}.{}", o.schema, o.name),
+                    )
+                } else {
+                    return;
+                };
+                cx.emit(SidebarEvent::FindUsages { database, schema, target, label });
+            }))
+            .on_action(cx.listener(|this, _: &EditGrants, _, cx| {
+                if let Some(t) = this.selected_target() {
+                    cx.emit(SidebarEvent::EditGrants { database: t.database, schema: t.schema, name: Some(t.name) });
+                } else if let Some((database, schema)) = this.selected_schema() {
+                    cx.emit(SidebarEvent::EditGrants { database, schema, name: None });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &MaintenanceDialog, _, cx| {
+                use crate::maintenance_dialog::Origin;
+                let origin = if let Some(row) = this.selected_row().filter(|r| r.kind == NodeKind::Index)
+                {
+                    this.column_parent(&row, cx).map(|t| Origin::Index {
+                        database: t.database,
+                        schema: t.schema,
+                        table: t.name,
+                        name: row.label.clone(),
+                    })
+                } else if let Some(t) = this.selected_target() {
+                    Some(Origin::Relation(t))
+                } else if let Some((database, schema)) = this.selected_schema() {
+                    Some(Origin::Schema { database, schema })
+                } else {
+                    this.selected_row()
+                        .filter(|r| r.kind == NodeKind::Database)
+                        .and_then(|r| r.database.or(Some(r.label)))
+                        .map(Origin::Database)
+                };
+                if let Some(o) = origin {
+                    cx.emit(SidebarEvent::Maintenance(o));
                 }
             }))
             .on_action(cx.listener(|this, _: &GenerateTestData, window, cx| {

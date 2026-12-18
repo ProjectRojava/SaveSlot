@@ -6,7 +6,7 @@ use std::sync::Arc;
 use saveslot_core::EngineKind;
 use saveslot_model::{
     Body, Column, Constraint, ConstraintKind, DatabaseModel, ForeignRef, Level, Object, ObjectId,
-    ObjectKind, RoutineBody, SchemaModel, TableBody, ViewBody,
+    ObjectKind, RoutineBody, SchemaModel, TableBody, TypeBody, TypeShape, ViewBody,
 };
 
 use crate::ModelSnapshot;
@@ -77,6 +77,42 @@ impl ModelBuilder {
             ..TableBody::default()
         });
         self.add(schema, name, ObjectKind::Table, Level::Structure, body)
+    }
+
+    /// An enum type with its labels in sort order.
+    pub fn enum_type(self, schema: &str, name: &str, labels: &[&str]) -> Self {
+        let body = Body::Type(TypeBody {
+            shape: TypeShape::Enum(labels.iter().map(|l| (*l).to_owned()).collect()),
+            source: None,
+        });
+        self.add(schema, name, ObjectKind::Type, Level::Structure, body)
+    }
+
+    /// A check constraint on `table` (in `schema`), as the engine would give its expression.
+    pub fn check(mut self, schema: &str, table: &str, expr: &str) -> Self {
+        for object in self
+            .db
+            .schemas
+            .iter_mut()
+            .filter(|s| s.name == schema)
+            .flat_map(|s| s.objects.iter_mut())
+            .filter(|o| o.meta.name == table)
+        {
+            if let Body::Table(t) = &mut object.body {
+                t.constraints.push(Constraint {
+                    name: format!("{table}_check{}", t.constraints.len() + 1),
+                    kind: ConstraintKind::Check,
+                    columns: Vec::new(),
+                    definition: format!("CHECK ({expr})"),
+                    foreign: None,
+                    deferrable: false,
+                    initially_deferred: false,
+                    validated: true,
+                    check_expr: Some(expr.to_owned()),
+                });
+            }
+        }
+        self
     }
 
     /// A table the model knows by name only: its columns are not loaded.

@@ -2,6 +2,8 @@
 //! model snapshot or a folder of DDL files; the differences with each object's DDL side by side;
 //! and a migration script of the ticked changes. The script is never run from here.
 
+use crate::i18n::t;
+use saveslot_core::timing::ActionTag;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -422,6 +424,7 @@ impl SchemaCompareTab {
         self.compared = None;
         self.selected = None;
         self.diff = None;
+        let tag = ActionTag::new(t!("action-compare"));
         self.busy = Some(cx.spawn(async move |this, cx| {
             let done = async {
                 let mut sides: [Option<Loaded>; 2] = [None, None];
@@ -430,7 +433,7 @@ impl SchemaCompareTab {
                 for (i, want) in wanted.iter().enumerate() {
                     sides[i] = match want {
                         Wanted::Database(db, schema) => {
-                            let session = ProfileConnections::session_for(&conns, cx, db)
+                            let session = ProfileConnections::session_in(&conns, cx, db, &tag)
                                 .await
                                 .map_err(|e| crate::grid::error_text(&e))?;
                             this.update(cx, |t, cx| {
@@ -439,7 +442,7 @@ impl SchemaCompareTab {
                             })
                             .ok();
                             let (session, read) =
-                                ProfileConnections::read_table_schema(&conns, cx, db, schema)
+                                ProfileConnections::read_table_schema(&conns, cx, db, schema, &tag)
                                     .await
                                     .map_err(|e| crate::grid::error_text(&e))?;
                             Some(Loaded {

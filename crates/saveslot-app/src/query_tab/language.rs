@@ -11,8 +11,8 @@ use std::rc::Rc;
 
 use gpui_kit::Result;
 use gpui_kit::component::input::{
-    CompletionProvider, DefinitionProvider, DocumentRangeSemanticTokensProvider, FoldRange,
-    HoverProvider, Rope,
+    CodeActionProvider, CompletionProvider, DefinitionProvider,
+    DocumentRangeSemanticTokensProvider, EditorState, FoldRange, HoverProvider, Rope,
 };
 use lsp_types as lsp;
 use saveslot_core::VirtualSchema;
@@ -40,6 +40,31 @@ pub(super) struct Shared {
     patterns: ParamPatterns,
     /// The console's `search_path`, when the user chose a schema.
     search_path: Vec<String>,
+    /// What inspections need to know about the connection (ADR-073).
+    production: bool,
+    server_version: Option<(u32, u32)>,
+    /// Where `inspections.toml` is read from, on the analysis thread.
+    config_dir: std::path::PathBuf,
+    /// The inspection findings of the newest analysis, for the code actions.
+    findings: Vec<saveslot_lang::Finding>,
+    /// The problems reported while reading `inspections.toml`, so they are logged once.
+    profile_problems: Vec<String>,
+    /// The shipped templates and the user's `templates/*.toml`, read with each analysis.
+    templates: Arc<saveslot_lang::TemplateSet>,
+}
+
+impl Language {
+    /// See [`SqlProvider::template_at`].
+    pub(super) fn template_at(
+        &self,
+        text: &str,
+        offset: usize,
+    ) -> Option<(Range<usize>, saveslot_lang::Expansion)> {
+        SqlProvider {
+            shared: self.shared.clone(),
+        }
+        .template_at(text, offset)
+    }
 }
 
 pub(super) struct Language {
@@ -56,6 +81,11 @@ pub(super) struct Language {
     pub(super) hints_on: bool,
     /// Selections Extend walked through, so Shrink can walk back.
     pub(super) selection_stack: Vec<Range<usize>>,
+    /// The placeholders of the last template expanded: where `Tab` goes next, and the span of
+    /// the expansion (leaving it forgets them).
+    pub(super) tab_stops: Vec<Range<usize>>,
+    pub(super) tab_stop_next: usize,
+    pub(super) tab_stop_span: Range<usize>,
 }
 
 impl Language {
@@ -63,6 +93,9 @@ impl Language {
         engine: saveslot_core::EngineKind,
         dialect: SqlDialect,
         patterns: ParamPatterns,
+        production: bool,
+        server_version: Option<(u32, u32)>,
+        config_dir: std::path::PathBuf,
     ) -> Self {
         Self {
             shared: Rc::new(RefCell::new(Shared {
@@ -73,12 +106,21 @@ impl Language {
                 dialect,
                 patterns,
                 search_path: Vec::new(),
+                production,
+                server_version,
+                config_dir,
+                findings: Vec::new(),
+                profile_problems: Vec::new(),
+                templates: Arc::new(saveslot_lang::TemplateSet::shipped()),
             })),
             version: 0,
             task: None,
             problems: Vec::new(),
             structure: Vec::new(),
             caret_row: None,
+            tab_stops: Vec::new(),
+            tab_stop_next: 0,
+            tab_stop_span: 0..0,
             hint: None,
             hints_on: true,
             selection_stack: Vec::new(),
@@ -132,6 +174,28 @@ struct Job {
     cached: Option<Arc<ModelSnapshot>>,
     search_path: Vec<String>,
     version: u64,
+    production: bool,
+    server_version: Option<(u32, u32)>,
+    config_dir: std::path::PathBuf,
+}
+
+/// The shipped templates with the user's `templates/*.toml` over them, files in name order. A
+/// missing folder is the normal case.
+fn read_templates(config_dir: &std::path::Path) -> saveslot_lang::TemplateSet {
+    let mut files: Vec<_> = std::fs::read_dir(config_dir.join("templates"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .collect();
+    files.sort();
+    let texts: Vec<String> = files
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .collect();
+    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    saveslot_lang::TemplateSet::from_layers(&refs)
 }
 
 struct Done {
@@ -139,6 +203,10 @@ struct Done {
     snapshot: Arc<ModelSnapshot>,
     key: usize,
     diagnostics: Vec<saveslot_lang::Diagnostic>,
+    findings: Vec<saveslot_lang::Finding>,
+    /// What was wrong with `inspections.toml`, if anything.
+    profile_problems: Vec<String>,
+    templates: Arc<saveslot_lang::TemplateSet>,
     outline: Vec<saveslot_lang::OutlineItem>,
     folds: Vec<Range<usize>>,
 }
@@ -155,18 +223,40 @@ impl Job {
         let context = FileContext {
             search_path: self.search_path,
             version: self.version,
+            production: self.production,
+            server_version: self.server_version,
             ..FileContext::default()
         };
+        // Read here, off the main thread: a missing file is the normal case.
+        let (profile, profile_problems) =
+            match std::fs::read_to_string(self.config_dir.join("inspections.toml")) {
+                Ok(text) => saveslot_lang::InspectionProfile::read(&text),
+                Err(_) => Default::default(),
+            };
+        let templates = Arc::new(read_templates(&self.config_dir));
         let analysis = Arc::new(Analysis::new(
             &self.masked,
             self.dialect,
             snapshot.clone(),
             context,
         ));
+        let findings = saveslot_lang::inspect(&analysis, &profile);
+        let mut diagnostics = saveslot_lang::diagnostics(&analysis);
+        diagnostics.extend(findings.iter().map(saveslot_lang::Finding::to_diagnostic));
+        diagnostics.sort_by_key(|d| (d.range.start, d.range.end));
         Done {
             outline: saveslot_lang::outline(&self.masked, self.dialect),
-            folds: saveslot_lang::fold_ranges(&self.masked, self.dialect),
-            diagnostics: saveslot_lang::diagnostics(&analysis),
+            folds: {
+                let mut folds = saveslot_lang::fold_ranges(&self.masked, self.dialect);
+                folds.extend(saveslot_lang::plpgsql_folds(&analysis));
+                folds.sort_by_key(|r| (r.start, std::cmp::Reverse(r.end)));
+                folds.dedup();
+                folds
+            },
+            diagnostics,
+            findings,
+            profile_problems,
+            templates,
             analysis,
             snapshot,
             key: self.key,
@@ -181,7 +271,198 @@ struct SqlProvider {
     shared: Rc<RefCell<Shared>>,
 }
 
+/// Quick fixes and code actions (Phase 15d): `Alt+Enter` or the code-action key opens the list.
+struct FixProvider {
+    shared: Rc<RefCell<Shared>>,
+    tab: gpui_kit::WeakEntity<QueryTab>,
+    /// What the last request offered; a performed action is looked up here by the index in its `data`.
+    offered: RefCell<Vec<saveslot_lang::CodeAction>>,
+}
+
+impl FixProvider {
+    fn offer(
+        &self,
+        text: &Rope,
+        range: Range<usize>,
+        tx_blocks_wrap: bool,
+    ) -> Vec<saveslot_lang::CodeAction> {
+        let s = self.shared.borrow();
+        let masked = mask_params(&text.to_string(), s.dialect, s.patterns);
+        // The findings belong to the newest analysis; a stale one would put edits in the wrong place.
+        let Some(a) = s.analysis.as_ref().filter(|a| a.text() == masked) else {
+            return Vec::new();
+        };
+        let mut actions = saveslot_lang::code_actions(a, &s.findings, range);
+        actions
+            .retain(|c| c.kind != saveslot_lang::ActionKind::WrapInTransaction || !tx_blocks_wrap);
+        actions
+    }
+}
+
+impl CodeActionProvider for FixProvider {
+    fn id(&self) -> gpui_kit::SharedString {
+        "saveslot-fixes".into()
+    }
+
+    fn code_actions(
+        &self,
+        state: gpui_kit::Entity<EditorState>,
+        range: Range<usize>,
+        _window: &mut Window,
+        cx: &mut gpui_kit::App,
+    ) -> Task<Result<Vec<lsp::CodeAction>>> {
+        // A transaction already open, or an engine without transactions, makes the wrap meaningless.
+        let tx_blocks_wrap = self
+            .tab
+            .read_with(cx, |t, cx| {
+                t.tx_open()
+                    || !t
+                        .conns
+                        .read(cx)
+                        .session
+                        .info()
+                        .capabilities
+                        .contains(saveslot_core::Capabilities::TRANSACTIONS)
+            })
+            .unwrap_or(true);
+        let text = state.read(cx).text().clone();
+        let actions = self.offer(&text, range, tx_blocks_wrap);
+        let items = actions
+            .iter()
+            .enumerate()
+            .map(|(i, c)| lsp::CodeAction {
+                title: c.title.clone(),
+                kind: Some(match c.kind {
+                    saveslot_lang::ActionKind::QuickFix => lsp::CodeActionKind::QUICKFIX,
+                    _ => lsp::CodeActionKind::REFACTOR,
+                }),
+                data: Some(i.into()),
+                ..Default::default()
+            })
+            .collect();
+        *self.offered.borrow_mut() = actions;
+        Task::ready(Ok(items))
+    }
+
+    fn perform_code_action(
+        &self,
+        state: gpui_kit::Entity<EditorState>,
+        action: lsp::CodeAction,
+        _push_to_history: bool,
+        window: &mut Window,
+        cx: &mut gpui_kit::App,
+    ) -> Task<Result<()>> {
+        let chosen = action
+            .data
+            .as_ref()
+            .and_then(|d| d.as_u64())
+            .and_then(|i| self.offered.borrow().get(i as usize).cloned());
+        let Some(chosen) = chosen else {
+            return Task::ready(Ok(()));
+        };
+        if let Some(why) = chosen.refusal {
+            let _ = self.tab.update(cx, |t, cx| {
+                t.log(true, why);
+                t.show_panel(super::editing::Panel::Output, cx);
+            });
+            return Task::ready(Ok(()));
+        }
+        if let Some(saveslot_lang::Request::FindUsages(target)) = &chosen.request {
+            let target = target.clone();
+            let _ = self.tab.update(cx, |t, cx| t.find_usages(&target, cx));
+            return Task::ready(Ok(()));
+        }
+        if let Some(saveslot_lang::Request::Rename(target)) = &chosen.request {
+            let target = target.clone();
+            let tab = self.tab.clone();
+            if let Some(tab) = tab.upgrade() {
+                crate::rename_dialog::open(tab, target, window, cx);
+            }
+            return Task::ready(Ok(()));
+        }
+        if let Some(request) = chosen.request {
+            let target = self.tab.read_with(cx, |t, cx| {
+                let conns = t.conns.read(cx);
+                let default_schema =
+                    saveslot_core::dialect_for(conns.session.info().engine).default_schema();
+                let database = t.database.clone();
+                match request {
+                    saveslot_lang::Request::CreateTable { schema, .. } => {
+                        crate::table_dialog::TableTarget {
+                            database,
+                            schema: schema.unwrap_or_else(|| default_schema.to_owned()),
+                            table: None,
+                        }
+                    }
+                    saveslot_lang::Request::CreateColumn { schema, table, .. } => {
+                        crate::table_dialog::TableTarget {
+                            database,
+                            schema,
+                            table: Some(table),
+                        }
+                    }
+                    // Handled above: a rename asks for a name, not for a table.
+                    saveslot_lang::Request::Rename(_) | saveslot_lang::Request::FindUsages(_) => {
+                        crate::table_dialog::TableTarget {
+                            database,
+                            schema: default_schema.to_owned(),
+                            table: None,
+                        }
+                    }
+                }
+            });
+            if let Ok(target) = target {
+                let _ = self
+                    .tab
+                    .update(cx, |_, cx| cx.emit(QueryEvent::OpenTableDialog(target)));
+            }
+            return Task::ready(Ok(()));
+        }
+        // Later edits first, so the positions of the earlier ones stay valid; all of them are
+        // applied in this one call.
+        let mut edits = chosen.edits;
+        edits.sort_by_key(|e| std::cmp::Reverse(e.range.start));
+        let select = chosen.select;
+        state.update(cx, |s, cx| {
+            let text = s.text().clone();
+            let lsp_edits: Vec<lsp::TextEdit> = edits
+                .iter()
+                .map(|e| lsp::TextEdit::new(lsp_range(&text, &e.range), e.text.clone()))
+                .collect();
+            s.apply_lsp_edits(&lsp_edits, window, cx);
+            if let Some(r) = select {
+                s.set_selected_range(r, cx);
+            }
+        });
+        Task::ready(Ok(()))
+    }
+}
+
 impl SqlProvider {
+    /// The template whose abbreviation is exactly the word before `offset`, in the place it
+    /// belongs, expanded for the caret: the word's range and what replaces it.
+    pub(super) fn template_at(
+        &self,
+        text: &str,
+        offset: usize,
+    ) -> Option<(Range<usize>, saveslot_lang::Expansion)> {
+        let analysis = self.analysis_for(text);
+        let (ctx, word) = saveslot_lang::context_at(&analysis, offset);
+        let typed = text.get(word.clone())?.to_ascii_lowercase();
+        if typed.is_empty() {
+            return None;
+        }
+        let templates = self.shared.borrow().templates.clone();
+        let t = templates
+            .iter()
+            .find(|t| t.contexts.contains(&ctx) && t.abbreviation.eq_ignore_ascii_case(&typed))?;
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        Some((
+            word,
+            saveslot_lang::expand_template(t, &analysis, offset, &today),
+        ))
+    }
+
     fn analysis_for(&self, text: &str) -> Arc<Analysis> {
         let s = self.shared.borrow();
         let masked = mask_params(text, s.dialect, s.patterns);
@@ -197,14 +478,14 @@ impl SqlProvider {
     }
 }
 
-fn lsp_range(text: &Rope, r: &Range<usize>) -> lsp::Range {
+pub(crate) fn lsp_range(text: &Rope, r: &Range<usize>) -> lsp::Range {
     lsp::Range::new(
         text.offset_to_position(r.start),
         text.offset_to_position(r.end),
     )
 }
 
-fn lsp_kind(k: saveslot_lang::CompletionKind) -> lsp::CompletionItemKind {
+pub(crate) fn lsp_kind(k: saveslot_lang::CompletionKind) -> lsp::CompletionItemKind {
     use saveslot_lang::CompletionKind as K;
     match k {
         K::Keyword => lsp::CompletionItemKind::KEYWORD,
@@ -215,6 +496,7 @@ fn lsp_kind(k: saveslot_lang::CompletionKind) -> lsp::CompletionItemKind {
         K::Function => lsp::CompletionItemKind::FUNCTION,
         K::Alias => lsp::CompletionItemKind::VARIABLE,
         K::Snippet => lsp::CompletionItemKind::SNIPPET,
+        K::Value => lsp::CompletionItemKind::ENUM_MEMBER,
     }
 }
 
@@ -228,7 +510,15 @@ impl CompletionProvider for SqlProvider {
         _cx: &mut gpui_kit::App,
     ) -> Task<Result<lsp::CompletionResponse>> {
         let analysis = self.analysis_for(&text.to_string());
-        let items = saveslot_lang::completions(&analysis, offset)
+        let templates = self.shared.borrow().templates.clone();
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let mut found = saveslot_lang::completions(&analysis, offset);
+        // Templates and postfix items lead the list: they were typed deliberately.
+        let mut leading =
+            saveslot_lang::template_completions(&analysis, offset, &templates, &today);
+        leading.extend(saveslot_lang::postfix_completions(&analysis, offset));
+        leading.append(&mut found);
+        let items = leading
             .into_iter()
             .enumerate()
             .map(|(i, c)| lsp::CompletionItem {
@@ -291,7 +581,7 @@ impl HoverProvider for SqlProvider {
 
 /// The theme's name for each [`saveslot_lang::SemanticKind`], in the order of `TOKEN_LEGEND`.
 /// `unresolved` has none: the diagnostic underline says it, and the syntax colour shows through.
-const THEME_NAMES: [&str; 10] = [
+pub(crate) const THEME_NAMES: [&str; 13] = [
     "type",
     "enum",
     "property",
@@ -302,6 +592,9 @@ const THEME_NAMES: [&str; 10] = [
     "keyword",
     "hint",
     "type",
+    "property",
+    "string",
+    "number",
 ];
 
 impl DocumentRangeSemanticTokensProvider for SqlProvider {
@@ -332,33 +625,42 @@ impl DocumentRangeSemanticTokensProvider for SqlProvider {
 impl SqlProvider {
     fn token_data(&self, text: &Rope) -> Vec<lsp::SemanticToken> {
         let analysis = self.analysis_for(&text.to_string());
-        let mut data = Vec::new();
-        let (mut prev_line, mut prev_start) = (0, 0);
-        for t in saveslot_lang::semantic_tokens(&analysis) {
-            if t.kind == saveslot_lang::SemanticKind::Unresolved {
-                continue;
-            }
-            let start = text.offset_to_position(t.range.start);
-            let end = text.offset_to_position(t.range.end);
-            // Names and keywords are one line; the kit decodes single-line tokens only.
-            if start.line != end.line || end.character <= start.character {
-                continue;
-            }
-            data.push(lsp::SemanticToken {
-                delta_line: start.line - prev_line,
-                delta_start: if start.line == prev_line {
-                    start.character - prev_start
-                } else {
-                    start.character
-                },
-                length: end.character - start.character,
-                token_type: t.kind as u32,
-                token_modifiers_bitset: t.modifiers,
-            });
-            (prev_line, prev_start) = (start.line, start.character);
-        }
-        data
+        encode_semantic_tokens(text, saveslot_lang::semantic_tokens(&analysis))
     }
+}
+
+/// The analysis' tokens in the protocol's delta encoding. Names and keywords are one line; the kit
+/// decodes single-line tokens only, and the ones the analysis could not decide are left out so
+/// the syntax colours show through.
+pub(crate) fn encode_semantic_tokens(
+    text: &Rope,
+    tokens: Vec<saveslot_lang::SemanticToken>,
+) -> Vec<lsp::SemanticToken> {
+    let mut data = Vec::new();
+    let (mut prev_line, mut prev_start) = (0, 0);
+    for t in tokens {
+        if t.kind == saveslot_lang::SemanticKind::Unresolved {
+            continue;
+        }
+        let start = text.offset_to_position(t.range.start);
+        let end = text.offset_to_position(t.range.end);
+        if start.line != end.line || end.character <= start.character {
+            continue;
+        }
+        data.push(lsp::SemanticToken {
+            delta_line: start.line - prev_line,
+            delta_start: if start.line == prev_line {
+                start.character - prev_start
+            } else {
+                start.character
+            },
+            length: end.character - start.character,
+            token_type: t.kind as u32,
+            token_modifiers_bitset: t.modifiers,
+        });
+        (prev_line, prev_start) = (start.line, start.character);
+    }
+    data
 }
 
 /// Scheme of the locations that name a model object: the host opens it in the explorer
@@ -399,6 +701,7 @@ fn lsp_severity(s: saveslot_lang::Severity) -> DiagnosticSeverity {
     match s {
         saveslot_lang::Severity::Error => DiagnosticSeverity::Error,
         saveslot_lang::Severity::Warning => DiagnosticSeverity::Warning,
+        saveslot_lang::Severity::WeakWarning => DiagnosticSeverity::Hint,
     }
 }
 
@@ -409,12 +712,18 @@ impl QueryTab {
         let provider = Rc::new(SqlProvider {
             shared: self.language.shared.clone(),
         });
+        let fixes: Rc<dyn CodeActionProvider> = Rc::new(FixProvider {
+            shared: self.language.shared.clone(),
+            tab: weak.clone(),
+            offered: RefCell::new(Vec::new()),
+        });
         self.editor.update(cx, |e, _| {
             let lsp = e.lsp_mut();
             lsp.completion_provider = Some(provider.clone());
             lsp.hover_provider = Some(provider.clone());
             lsp.semantic_tokens_provider = Some(provider.clone());
             lsp.definition_provider = Some(provider);
+            lsp.code_action_providers.push(fixes.clone());
             let weak = weak.clone();
             lsp.show_document = Some(Rc::new(move |params, window, cx| {
                 let Some(offset) = params
@@ -484,6 +793,9 @@ impl QueryTab {
             cached: (key == s.model_key).then(|| s.snapshot.clone()),
             search_path: s.search_path.clone(),
             version,
+            production: s.production,
+            server_version: s.server_version,
+            config_dir: s.config_dir.clone(),
         })
     }
 
@@ -496,6 +808,14 @@ impl QueryTab {
             s.analysis = Some(done.analysis);
             s.snapshot = done.snapshot;
             s.model_key = done.key;
+            s.findings = done.findings;
+            s.templates = done.templates;
+        }
+        if done.profile_problems != self.language.shared.borrow().profile_problems {
+            for p in &done.profile_problems {
+                self.log(true, format!("inspections.toml: {p}"));
+            }
+            self.language.shared.borrow_mut().profile_problems = done.profile_problems;
         }
         let text = self.text(cx);
         let (dialect, patterns) = {
@@ -522,6 +842,7 @@ impl QueryTab {
                     line: line + 1,
                     column: column + 1,
                     severity: d.severity,
+                    code: d.code,
                     message: d.message.clone(),
                 }
             })
@@ -595,6 +916,101 @@ impl QueryTab {
     }
 
     /// Open the completion menu at the caret.
+    /// Renames what is at `offset` in the current analysis (Phase 15g). The error is the reason
+    /// the dialog shows; nothing changes unless it is `Ok`.
+    pub fn rename_at(
+        &mut self,
+        offset: usize,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> std::result::Result<(), String> {
+        let analysis = {
+            let s = self.language.shared.borrow();
+            let masked = mask_params(&self.text(cx), s.dialect, s.patterns);
+            s.analysis.clone().filter(|a| a.text() == masked)
+        };
+        let Some(analysis) = analysis else {
+            return Err("The script is still being analysed. Try again in a moment.".into());
+        };
+        let edits = saveslot_lang::rename(&analysis, offset, name).map_err(|r| r.0)?;
+        self.apply_edits(edits, window, cx);
+        Ok(())
+    }
+
+    /// Lists the usages of `target` in this script in the Output panel (Phase 15h). Other
+    /// consoles, drafts and folders are not searched yet.
+    pub(super) fn find_usages(
+        &mut self,
+        target: &saveslot_lang::UsageTarget,
+        cx: &mut Context<Self>,
+    ) {
+        let analysis = {
+            let s = self.language.shared.borrow();
+            let masked = mask_params(&self.text(cx), s.dialect, s.patterns);
+            s.analysis.clone().filter(|a| a.text() == masked)
+        };
+        let Some(analysis) = analysis else {
+            self.log(
+                true,
+                "The script is still being analysed. Try again in a moment.",
+            );
+            return;
+        };
+        let found = saveslot_lang::usages(&analysis, target);
+        let text = analysis.text().to_owned();
+        let line_of = |at: usize| {
+            let before = &text[..at.min(text.len())];
+            (
+                before.matches('\n').count() + 1,
+                before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1,
+            )
+        };
+        if found.is_empty() {
+            self.log(false, "No usages in this script.");
+        }
+        for u in found {
+            let (line, col) = line_of(u.range.start);
+            let kind = match (u.possible, u.access) {
+                (true, _) => "possible",
+                (false, saveslot_lang::Access::Write) => "write",
+                (false, saveslot_lang::Access::Read) => "read",
+            };
+            let source_line = text.lines().nth(line - 1).unwrap_or("").trim();
+            self.log(false, format!("{line}:{col} [{kind}] {source_line}"));
+        }
+        self.show_panel(super::editing::Panel::Output, cx);
+    }
+
+    /// Applies text edits to the editor together, later ones first so the positions stay valid.
+    pub(super) fn apply_edits(
+        &mut self,
+        mut edits: Vec<saveslot_lang::TextEdit>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        edits.sort_by_key(|e| std::cmp::Reverse(e.range.start));
+        self.editor.update(cx, |s, cx| {
+            let text = s.text().clone();
+            let lsp_edits: Vec<lsp::TextEdit> = edits
+                .iter()
+                .map(|e| lsp::TextEdit::new(lsp_range(&text, &e.range), e.text.clone()))
+                .collect();
+            s.apply_lsp_edits(&lsp_edits, window, cx);
+        });
+    }
+
+    /// `Alt+Enter`: the kit's code-action menu, which asks [`FixProvider`] for the entries.
+    pub fn show_code_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::Action as _;
+        let focus = self.editor.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        window.dispatch_action(
+            gpui_kit::component::input::ToggleCodeActions.boxed_clone(),
+            cx,
+        );
+    }
+
     pub fn trigger_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor
             .update(cx, |e, cx| e.show_completions(window, cx));
@@ -609,10 +1025,14 @@ impl QueryTab {
             .config_dir
             .join("code-style.toml");
         match std::fs::read_to_string(&path) {
-            Ok(text) => FormatStyle::from_toml(&text).unwrap_or_else(|e| {
-                self.log(true, format!("code-style.toml was not used: {e}"));
-                FormatStyle::default()
-            }),
+            Ok(text) => {
+                let (layer, problems): (saveslot_lang::StyleLayer, _) =
+                    saveslot_lang::load_layers(&[&text]);
+                for p in problems {
+                    self.log(true, p);
+                }
+                layer.style()
+            }
             Err(_) => FormatStyle::default(),
         }
     }
@@ -716,9 +1136,10 @@ impl QueryTab {
             shared: self.language.shared.clone(),
         };
         let a = p.analysis_for(text);
-        saveslot_lang::completions(&a, offset)
-            .into_iter()
-            .map(|c| c.label)
-            .collect()
+        let templates = p.shared.borrow().templates.clone();
+        let mut all = saveslot_lang::template_completions(&a, offset, &templates, "2026-12-14");
+        all.extend(saveslot_lang::postfix_completions(&a, offset));
+        all.extend(saveslot_lang::completions(&a, offset));
+        all.into_iter().map(|c| c.label).collect()
     }
 }

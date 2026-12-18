@@ -9,6 +9,7 @@
 use saveslot_core::result_edit::{
     NotEditable, OriginTable, origin_columns, origin_table, result_edit,
 };
+use saveslot_core::timing::ActionTag;
 use saveslot_core::{
     ApplyError, ApplyOptions, ApplyOutcome, CellInput, ColumnOrigin, EditPlan, PlanOptions,
     value_edit::editor_kind,
@@ -16,6 +17,7 @@ use saveslot_core::{
 
 use super::*;
 use crate::grid::ResultEditing;
+use crate::i18n::t;
 use crate::review::{ReviewDialog, ReviewEvent};
 use crate::value_editor::{SaveFn, ValueEditor};
 
@@ -81,6 +83,11 @@ impl QueryTab {
         let Some(session) = self.session.clone() else {
             return;
         };
+        let session = match self.check_action.take() {
+            Some(tag) => session.in_action(&tag),
+            None => session,
+        }
+        .step(t!("step-check-editable"));
         let engine = self.conns.read(cx).session.info().engine;
         let todo: Vec<_> = self
             .results
@@ -417,11 +424,16 @@ impl QueryTab {
             _ => None,
         });
         let max_rows = self.max_rows;
+        // The apply and the re-run that shows its result are one action (ADR-080).
+        let tag = ActionTag::new(t!("action-apply-results"));
+        let session = session.in_action(&tag);
+        self.check_action = Some(tag);
         self.edit_apply_task = Some(cx.spawn_in(window, async move |this, cx| {
             let res = session.apply(plan.clone(), ApplyOptions::default()).await;
             let rerun = match (&res, sql) {
                 (Ok(_), Some(sql)) => Some(
                     session
+                        .step(t!("step-rerun"))
                         .execute(
                             &sql,
                             ExecOptions {
@@ -657,6 +669,7 @@ impl QueryTab {
                             Button::new(("result-edit-discard", tab))
                                 .xsmall()
                                 .ghost()
+                                .map(|b| ui::label_font(b, cx))
                                 .label(t!("result-edit-discard"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.discard_result_changes(tab, cx)
@@ -666,6 +679,7 @@ impl QueryTab {
                             Button::new(("result-edit-review", tab))
                                 .xsmall()
                                 .primary()
+                                .map(|b| ui::label_font(b, cx))
                                 .label(t!("result-edit-review"))
                                 .disabled(self.edit_apply_task.is_some())
                                 .on_click(cx.listener(move |this, _, w, cx| {

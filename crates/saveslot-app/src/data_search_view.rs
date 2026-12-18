@@ -6,6 +6,8 @@
 //! The workspace keeps the view, so closing the dialog to look at a row and opening "Search
 //! data…" again shows the same results.
 
+use crate::i18n::t;
+use saveslot_core::timing::ActionTag;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -148,7 +150,7 @@ impl DataSearchView {
         let runtime = cx.global::<AppState>().runtime.clone();
         let (p, pw) = (self.profile.clone(), self.password.clone());
         async move {
-            SessionHandle::connect(&runtime, &p, pw)
+            crate::op_log::connect_in(&runtime, &p, pw, &ActionTag::new(t!("action-search-data")))
                 .await
                 .map_err(|e| e.to_string())
         }

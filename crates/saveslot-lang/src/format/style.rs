@@ -210,3 +210,38 @@ fn boolean(key: &str, value: &Value) -> Result<bool, StyleError> {
         .as_bool()
         .ok_or_else(|| invalid(key, "true or false", value))
 }
+
+/// `code-style.toml` as a layer (CU-7): the raw keys, so a later layer overrides key by key and
+/// the nested `[wrap]` table merges too. [`StyleLayer::style`] reads the result strictly.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StyleLayer(toml::Table);
+
+impl crate::layers::Layer for StyleLayer {
+    fn parse(text: &str) -> Result<Self, String> {
+        // Strict: a typo is an error, not silently ignored.
+        FormatStyle::from_toml(text).map_err(|e| format!("code-style.toml was not used: {e}"))?;
+        text.parse::<toml::Table>()
+            .map(StyleLayer)
+            .map_err(|e| format!("code-style.toml was not used: {e}"))
+    }
+
+    fn overlay(&mut self, upper: Self) {
+        fn merge(into: &mut toml::Table, from: toml::Table) {
+            for (k, v) in from {
+                match (into.get_mut(&k), v) {
+                    (Some(Value::Table(a)), Value::Table(b)) => merge(a, b),
+                    (_, v) => {
+                        into.insert(k, v);
+                    }
+                }
+            }
+        }
+        merge(&mut self.0, upper.0);
+    }
+}
+
+impl StyleLayer {
+    pub fn style(&self) -> FormatStyle {
+        FormatStyle::from_toml(&self.0.to_string()).unwrap_or_default()
+    }
+}

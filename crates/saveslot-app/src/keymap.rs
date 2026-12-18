@@ -13,6 +13,9 @@ pub const CTX_SQL_EDITOR: &str = "SqlEditor";
 pub const CTX_DATA_GRID: &str = "DataGrid";
 pub const CTX_CELL_EDIT: &str = "CellEdit";
 pub const CTX_DATA_FILTER: &str = "DataFilter";
+/// The grid but not a text field inside it (the filter and order bars sit in the same tab): a
+/// bare `space` bound on the whole tab would be taken before the field could type it.
+pub const CTX_DATA_GRID_CELLS: &str = "DataGrid && !Input";
 pub const CTX_SIDEBAR: &str = "Sidebar";
 pub const CTX_CONNECTION_MANAGER: &str = "ConnectionManager";
 pub const CTX_PALETTE: &str = "SearchPalette";
@@ -223,6 +226,12 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
         Some(CTX_SIDEBAR),
         "Quick documentation",
     ),
+    b(
+        "alt-f7",
+        "FindUsages",
+        Some(CTX_SIDEBAR),
+        "Find usages and rename",
+    ),
     // Data grid
     b(
         m!("b"),
@@ -356,7 +365,7 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
     b(
         "space",
         "ToggleBool",
-        Some(CTX_DATA_GRID),
+        Some(CTX_DATA_GRID_CELLS),
         "Cycle a boolean: true, false, NULL",
     ),
     b(
@@ -415,6 +424,18 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
         "DryRun",
         Some(CTX_SQL_EDITOR),
         "Run in a transaction and roll it back (dry run)",
+    ),
+    b(
+        m!("ctrl-alt-e"),
+        "Explain",
+        Some(CTX_SQL_EDITOR),
+        "Show the query plan of the statement without running it",
+    ),
+    b(
+        m!("ctrl-alt-shift-e"),
+        "ExplainAnalyze",
+        Some(CTX_SQL_EDITOR),
+        "Run the statement and show the plan with real timings (writes are rolled back)",
     ),
     b(
         m!("alt-l"),
@@ -495,6 +516,14 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
         "Go to the declaration of the name",
     ),
     b(
+        "tab",
+        "ExpandTemplate",
+        // As specific as the editor's own `tab` binding, and registered after it, so this one
+        // answers; it hands the key back as an indent when no template is spelled.
+        Some("SqlEditor > Input"),
+        "Expand the template before the caret",
+    ),
+    b(
         "ctrl-q",
         "QuickDocumentation",
         Some(CTX_SQL_EDITOR),
@@ -523,6 +552,12 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
         "CancelQuery",
         Some(CTX_SQL_EDITOR),
         "Cancel the running query",
+    ),
+    b(
+        "alt-enter",
+        "ShowCodeActions",
+        Some(CTX_SQL_EDITOR),
+        "Show quick fixes and code actions",
     ),
     b(
         m!("alt-enter"),
@@ -625,6 +660,9 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("RunSqlScript", "tree context menu (database)"),
     ("SearchData", "tree context menu (database, schema)"),
     ("GenerateTestData", "tree context menu (table)"),
+    ("MaintenanceDialog", "tree context menu (table)"),
+    ("EditGrants", "tree context menu (table, schema)"),
+    ("CockroachJobDialog", "tree context menu (table)"),
     ("EditTemplates", "grid context menu and Export dialog"),
     ("ShowSource", "tree context menu"),
     ("CopyDdl", "tree context menu"),
@@ -732,7 +770,7 @@ pub fn context_title(ctx: Option<&str>) -> &'static str {
         Some(CTX_WORKSPACE) => "Workspace",
         Some(CTX_SIDEBAR) => "Schema tree",
         Some(CTX_PALETTE) => "Search",
-        Some(CTX_DATA_GRID) => "Data grid",
+        Some(CTX_DATA_GRID | CTX_DATA_GRID_CELLS) => "Data grid",
         Some(CTX_CELL_EDIT) => "While editing a cell",
         Some(CTX_DATA_FILTER) => "Filter bar",
         Some(CTX_SQL_EDITOR) => "SQL editor",

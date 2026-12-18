@@ -233,3 +233,11 @@ use crow's-foot notation, and [virtual foreign keys](#virtual-foreign-keys-and-c
 Views are not shown, and partitions appear as their parent table. A table in another schema that references
 yours may be missing; add it by name if you need it. Arrangements are saved in `diagrams.toml` in SaveSlot's
 configuration folder.
+
+## Renaming objects
+
+Renaming a table, view, sequence or column in the database, together with every script that uses it, is not available as a dialog yet. What exists today: **Find usages** in the SQL editor shows what a rename would touch, and the table form renames tables and columns in the database. A script that names the old name must be edited by hand.
+
+## Find usages and rename
+
+Right-click a table, view, sequence or column and choose **Find usages / rename…** (Alt+F7 in the explorer). The dialog lists where the name is used in the open consoles and, if you type one, a folder of `.sql` files; resolved uses are ticked, uses that only look alike are listed unticked and never rewritten. Type a new name and **Preview rename** to see each change; untick any you want kept. **Change scripts** rewrites the ticked occurrences (every file or none; a file that changed since the search stops it) and **Rename in database** runs the `ALTER … RENAME` through the usual guards (read-only profiles refuse, production asks). They are separate on purpose. Not yet: rewriting PL/pgSQL bodies, and on CockroachDB recreating dependent views.

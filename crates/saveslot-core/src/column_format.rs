@@ -98,6 +98,8 @@ impl ColumnFormat {
 /// `-1234567.891` with grouping and 2 decimals → `-1,234,567.89`. `None` for anything that is not
 /// a plain decimal (`NaN`, `Infinity`, exponents, `money` with its currency sign).
 pub fn format_number(raw: &str, grouping: bool, decimals: Option<u8>) -> Option<String> {
+    let expanded = crate::display::expand_exponent(raw);
+    let raw = expanded.as_deref().unwrap_or(raw);
     let (neg, body) = match raw.strip_prefix('-') {
         Some(b) => (true, b),
         None => (false, raw),
@@ -276,12 +278,17 @@ mod tests {
         assert_eq!(f("-0.004", false, Some(2)).as_deref(), Some("0.00"));
         assert_eq!(f("12", false, Some(3)).as_deref(), Some("12.000"));
         assert_eq!(f("123", true, None).as_deref(), Some("123"));
+        // Exponent text a float column holds is read as the number it is.
+        assert_eq!(
+            f("1.5453025e+07", true, Some(1)).as_deref(),
+            Some("15,453,025.0")
+        );
         assert_eq!(f("123456", true, None).as_deref(), Some("123,456"));
         for raw in [
             "NaN",
             "Infinity",
             "-Infinity",
-            "1e+20",
+            "1e+40",
             "$1,000.00",
             "",
             "-",

@@ -21,6 +21,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
     prelude::FluentBuilder as _, px,
 };
+use saveslot_core::timing::ActionTag;
 use saveslot_core::{
     CoreError, ForeignKeyDef, Generated, RelationKind, RelationRef, RowIdentity, TableDescription,
     format_bytes,
@@ -70,6 +71,8 @@ pub struct StructureTab {
     load_task: Option<Task<()>>,
     /// The table form, while the user is changing the table.
     editor: Option<(Entity<TableDialog>, Subscription)>,
+    /// The action the next load belongs to (opening the table), if not one of its own.
+    pending_action: Option<ActionTag>,
 }
 
 impl StructureTab {
@@ -84,7 +87,13 @@ impl StructureTab {
             ddl_editor: None,
             load_task: None,
             editor: None,
+            pending_action: None,
         }
+    }
+
+    /// Count the next load towards `tag`: the table being opened (ADR-080).
+    pub fn adopt_action(&mut self, tag: ActionTag) {
+        self.pending_action = Some(tag);
     }
 
     /// Show the table form in place of the structure. One already open is kept with its edits;
@@ -143,9 +152,22 @@ impl StructureTab {
         self.ddl_editor = None;
         let weak = self.conns.downgrade();
         let o = self.object.clone();
+        let tag = self.pending_action.take().unwrap_or_else(|| {
+            ActionTag::new(t!(
+                "action-describe",
+                target = format!("{}.{}", o.schema, o.name)
+            ))
+        });
         self.load_task = Some(cx.spawn(async move |this, cx| {
-            let res =
-                ProfileConnections::describe(&weak, cx, &o.database, &o.schema, &o.name).await;
+            let res = ProfileConnections::describe(
+                &weak,
+                cx,
+                &o.database,
+                &o.schema,
+                &o.name,
+                Some(&tag),
+            )
+            .await;
             this.update(cx, |t, cx| t.finish(res, cx)).ok();
         }));
         cx.notify();
@@ -468,7 +490,7 @@ impl StructureTab {
             Cell::Badges(b) => h_flex()
                 .gap(ui::space::XS)
                 .flex_wrap()
-                .children(b.into_iter().map(|(t, c)| ui::badge(t, c)))
+                .children(b.into_iter().map(|(t, c)| ui::badge(t, c, cx)))
                 .into_any_element(),
             Cell::Link {
                 text,
@@ -524,7 +546,7 @@ impl StructureTab {
                             .when(hidden, |d| d.text_color(theme.muted_foreground)),
                     )
                     .when(hidden, |d| {
-                        d.child(ui::badge("hidden", theme.muted_foreground))
+                        d.child(ui::badge("hidden", theme.muted_foreground, cx))
                     })
                     .into_any_element()
             }
@@ -598,7 +620,7 @@ impl StructureTab {
                             .child(d.object.name.clone()),
                     )
                     .child(ui::caption(d.object.schema.clone(), cx))
-                    .child(ui::badge(kind, theme.muted_foreground))
+                    .child(ui::badge(kind, theme.muted_foreground, cx))
                     .child(div().flex_1())
                     .when(
                         matches!(d.kind, RelationKind::Table | RelationKind::PartitionedTable),

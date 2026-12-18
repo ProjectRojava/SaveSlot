@@ -16,6 +16,11 @@ pub struct RoleInfo {
     pub superuser: bool,
     pub create_database: bool,
     pub create_role: bool,
+    pub replication: bool,
+    pub bypass_rls: bool,
+    pub connection_limit: Option<i64>,
+    pub valid_until: Option<String>,
+    pub member_of: Vec<String>,
 }
 
 fn text(result: &ResultSet, row: usize, column: usize) -> String {
@@ -30,8 +35,12 @@ impl SessionHandle {
     pub async fn roles(&self) -> Result<Vec<RoleInfo>, CoreError> {
         let result = self
             .query(
-                "SELECT rolname, rolcanlogin, rolsuper, rolcreatedb, rolcreaterole \
-                 FROM pg_catalog.pg_roles WHERE rolname NOT LIKE 'pg\\_%' ORDER BY rolname",
+                "SELECT rolname, rolcanlogin, rolsuper, rolcreatedb, rolcreaterole, rolreplication, \
+                 rolbypassrls, rolconnlimit, coalesce(rolvaliduntil::text, ''), \
+                 coalesce((SELECT string_agg(g.rolname, ',' ORDER BY g.rolname) \
+                           FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles g ON g.oid = m.roleid \
+                           WHERE m.member = r.oid), '') \
+                 FROM pg_catalog.pg_roles r WHERE rolname NOT LIKE 'pg\\_%' ORDER BY rolname",
                 MOST,
             )
             .await?;
@@ -43,6 +52,15 @@ impl SessionHandle {
                 superuser: flag(row, 2),
                 create_database: flag(row, 3),
                 create_role: flag(row, 4),
+                replication: flag(row, 5),
+                bypass_rls: flag(row, 6),
+                connection_limit: text(&result, row, 7).parse().ok().filter(|n: &i64| *n >= 0),
+                valid_until: Some(text(&result, row, 8)).filter(|v| !v.is_empty()),
+                member_of: text(&result, row, 9)
+                    .split(',')
+                    .filter(|r| !r.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
             })
             .collect())
     }

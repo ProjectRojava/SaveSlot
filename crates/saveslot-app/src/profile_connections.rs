@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use gpui_kit::{AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
 use saveslot_core::VirtualSchema;
+use saveslot_core::timing::ActionTag;
 use saveslot_core::{
     Capabilities, ConnectionProfile, CoreError, Load, PoolEntry, SchemaCache, Secret, pick_eviction,
 };
@@ -14,6 +15,7 @@ use saveslot_pg::{SessionHandle, SessionState};
 use std::sync::Arc;
 
 use crate::connect::describe_failure;
+use crate::i18n::t;
 use crate::state::AppState;
 
 mod model;
@@ -109,6 +111,10 @@ pub struct ProfileConnections {
     /// reconnect and request only, never on a timer (ADR-055).
     pub latency: Option<Duration>,
     latency_probe: Option<Task<()>>,
+    /// The connect's action, for the first object load (ADR-080).
+    pending_action: Option<ActionTag>,
+    /// The connect's action, for the first list of databases.
+    pending_list_action: Option<ActionTag>,
 }
 
 impl ProfileConnections {
@@ -158,12 +164,20 @@ impl ProfileConnections {
             load_tasks: Vec::new(),
             latency: None,
             latency_probe: None,
+            pending_action: None,
+            pending_list_action: None,
         };
         this.load_level_overrides(cx);
         this.watch(cx);
         this.start_refresh_timer(cx);
         this.check_latency(cx);
         this
+    }
+
+    /// Count the next object load towards `tag`: the connect that opened this profile (ADR-080).
+    pub fn adopt_action(&mut self, tag: ActionTag) {
+        self.pending_list_action = Some(tag.clone());
+        self.pending_action = Some(tag);
     }
 
     pub fn primary_database(&self) -> String {
@@ -355,8 +369,9 @@ impl ProfileConnections {
         self.reconnect_error = None;
         let rt = cx.global::<AppState>().runtime.clone();
         let (profile, password) = (self.profile.clone(), self.password.clone());
+        let tag = ActionTag::new(t!("action-reconnect", target = profile.name.clone()));
         self.reconnect_task = Some(cx.spawn(async move |this, cx| {
-            let res = SessionHandle::connect(&rt, &profile, password).await;
+            let res = SessionHandle::connect_in(&rt, &profile, password, Some(&tag)).await;
             this.update(cx, |this, cx| {
                 this.reconnecting = false;
                 match res {
@@ -377,7 +392,7 @@ impl ProfileConnections {
                         this.cache.mark_all_stale();
                         let opened: Vec<String> = this.models.keys().cloned().collect();
                         for db in opened {
-                            this.load_model(&db, true, cx);
+                            this.load_model_in(&db, true, tag.clone(), cx);
                         }
                         this.watch(cx);
                         this.check_latency(cx);
@@ -464,11 +479,26 @@ impl ProfileConnections {
         Ok(())
     }
 
-    /// Open (or reuse) the metadata session for `db`.
-    pub(crate) async fn session_for(
+    /// The metadata session for `db`, tagged with `action` (ADR-080): a connect it needs and all
+    /// it is used for count towards the action.
+    pub(crate) async fn session_in(
         this: &WeakEntity<Self>,
         cx: &mut AsyncApp,
         db: &str,
+        action: &ActionTag,
+    ) -> Result<SessionHandle, CoreError> {
+        Ok(Self::session_for_in(this, cx, db, Some(action))
+            .await?
+            .in_action(action))
+    }
+
+    /// Open (or reuse) the metadata session for `db`; a connect it makes is a step of `action`.
+    /// The session returned is not tagged.
+    pub(crate) async fn session_for_in(
+        this: &WeakEntity<Self>,
+        cx: &mut AsyncApp,
+        db: &str,
+        action: Option<&ActionTag>,
     ) -> Result<SessionHandle, CoreError> {
         let step = this.update(cx, |t, cx| {
             if let Some(s) = t.existing_session(db) {
@@ -493,7 +523,7 @@ impl ProfileConnections {
             Ok(Err(e)) => return Err(e),
             Err(_) => return Err(CoreError::Cancelled),
         };
-        let handle = SessionHandle::connect(&rt, &profile, password).await?;
+        let handle = SessionHandle::connect_in(&rt, &profile, password, action).await?;
         this.update(cx, |t, cx| {
             t.tick += 1;
             let tick = t.tick;
@@ -518,22 +548,34 @@ impl ProfileConnections {
         db: &str,
         schema: &str,
         table: &str,
+        action: Option<&ActionTag>,
     ) -> Result<(saveslot_core::TableDescription, Result<String, CoreError>), CoreError> {
-        let s = Self::session_for(this, cx, db).await?;
-        let d = s.describe_table(db, schema, table).await?;
+        let s = Self::session_for_in(this, cx, db, action).await?;
+        let s = match action {
+            Some(tag) => s.in_action(tag),
+            None => s,
+        };
+        let d = s
+            .step(t!("step-describe"))
+            .describe_table(db, schema, table)
+            .await?;
         let engine = s.info().engine;
-        let ddl = s.table_ddl(&d).await.and_then(|ddl| match ddl {
-            saveslot_pg::TableDdl::Text(text) => Ok(text),
-            saveslot_pg::TableDdl::Model(read) => {
-                let model = saveslot_model::DatabaseModel {
-                    name: db.to_owned(),
-                    schemas: vec![*read],
-                    shared: Vec::new(),
-                };
-                saveslot_schema::ddl_text(&model, engine, schema, table)
-                    .map_err(|e| CoreError::Invalid(e.to_string()))
-            }
-        });
+        let ddl = s
+            .step(t!("step-read-ddl"))
+            .table_ddl(&d)
+            .await
+            .and_then(|ddl| match ddl {
+                saveslot_pg::TableDdl::Text(text) => Ok(text),
+                saveslot_pg::TableDdl::Model(read) => {
+                    let model = saveslot_model::DatabaseModel {
+                        name: db.to_owned(),
+                        schemas: vec![*read],
+                        shared: Vec::new(),
+                    };
+                    saveslot_schema::ddl_text(&model, engine, schema, table)
+                        .map_err(|e| CoreError::Invalid(e.to_string()))
+                }
+            });
         Ok((d, ddl))
     }
 
@@ -591,9 +633,13 @@ impl ProfileConnections {
         }
         self.cache.databases = Load::Loading;
         let primary = self.primary_database();
+        let tag = self
+            .pending_list_action
+            .take()
+            .unwrap_or_else(|| ActionTag::new(t!("action-list-databases")));
         self.spawn_load(cx, move |this, mut cx| async move {
-            let res = match Self::session_for(&this, &mut cx, &primary).await {
-                Ok(s) => s.list_databases().await,
+            let res = match Self::session_in(&this, &mut cx, &primary, &tag).await {
+                Ok(s) => s.step(t!("step-list-databases")).list_databases().await,
                 Err(e) => Err(e),
             };
             this.update(&mut cx, |t, cx| {

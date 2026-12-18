@@ -167,6 +167,24 @@ impl HistoryStore {
         self.trim()
     }
 
+    /// Record how a background statement ended: the newest entry of that statement still marked
+    /// `unknown` gets its outcome and duration. No such entry (pruned, cleared) is not an error.
+    pub fn finish(
+        &self,
+        started: &HistoryEntry,
+        outcome: &str,
+        duration_ms: u64,
+    ) -> Result<(), StoreError> {
+        self.db.with(|c| {
+            c.execute(
+                "UPDATE history SET outcome = ?1, duration_ms = ?2 WHERE rowid = \
+                 (SELECT max(rowid) FROM history WHERE ts = ?3 AND profile_id = ?4 AND sql = ?5 AND outcome = 'unknown')",
+                params![outcome, duration_ms as i64, started.ts as i64, started.profile_id, started.sql],
+            )
+            .map(|_| ())
+        })
+    }
+
     /// Newest first. `profile` restricts to one profile; `query` is a case-insensitive substring of the SQL.
     pub fn search(&self, query: &str, profile: Option<&str>, limit: usize) -> Vec<HistoryEntry> {
         self.find(&HistoryQuery {
@@ -301,6 +319,31 @@ mod tests {
             rows: Some(1),
             truncated: false,
         }
+    }
+
+    #[test]
+    fn a_background_statement_gets_its_outcome_when_it_ends() {
+        let (_d, s) = store(10);
+        let mut e = entry("VACUUM t", "p", 7);
+        e.outcome = "unknown".into();
+        s.append(e.clone()).unwrap();
+        s.append(entry("VACUUM t", "p", 8)).unwrap();
+        s.finish(&e, "error", 1500).unwrap();
+        let rows = s.search("VACUUM", None, 10);
+        let done = rows.iter().find(|r| r.ts == 7).unwrap();
+        assert_eq!((done.outcome.as_str(), done.duration_ms), ("error", 1500));
+        assert_eq!(rows.iter().find(|r| r.ts == 8).unwrap().outcome, "ok");
+        // Finishing twice, or something that was never recorded, changes nothing.
+        s.finish(&e, "ok", 1).unwrap();
+        s.finish(&entry("other", "p", 9), "ok", 1).unwrap();
+        assert_eq!(
+            s.search("VACUUM", None, 10)
+                .iter()
+                .find(|r| r.ts == 7)
+                .unwrap()
+                .outcome,
+            "error"
+        );
     }
 
     fn store(max: usize) -> (tempfile::TempDir, HistoryStore) {

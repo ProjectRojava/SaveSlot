@@ -7,6 +7,8 @@
 //! Restores write: a read-only connection refuses, a production one needs a confirmation, and so
 //! does "clean" (which drops objects first) and every SQLite restore.
 
+use crate::i18n::t;
+use saveslot_core::timing::ActionTag;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -994,6 +996,13 @@ pub enum RunJob {
         job: GenerateJob,
         referenced_rows: Option<u64>,
     },
+    /// Maintenance statements (Phase 15q), run one after the other on a session of their own in
+    /// autocommit, so `VACUUM` and `REINDEX … CONCURRENTLY` work.
+    Statements {
+        profile: ConnectionProfile,
+        password: Option<Secret>,
+        statements: Vec<String>,
+    },
 }
 
 pub enum ToolRunEvent {
@@ -1008,6 +1017,8 @@ pub enum ToolRunEvent {
 #[derive(Default)]
 pub struct ToolRuns {
     tasks: HashMap<u64, Task<()>>,
+    /// Runs whose history entry is updated when they end, with when they began.
+    history: HashMap<u64, (saveslot_store::HistoryEntry, std::time::Instant)>,
 }
 
 impl EventEmitter<ToolRunEvent> for ToolRuns {}
@@ -1049,6 +1060,19 @@ impl Stop {
 }
 
 impl ToolRuns {
+    /// [`start`](Self::start), and when the run ends set the outcome and duration of `entry`
+    /// (written earlier as `unknown`) in the history.
+    pub fn start_recorded(
+        &mut self,
+        job: ToolJob,
+        entry: saveslot_store::HistoryEntry,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let id = self.start(job, cx);
+        self.history.insert(id, (entry, std::time::Instant::now()));
+        id
+    }
+
     pub fn global(cx: &mut App) -> Entity<Self> {
         if let Some(g) = cx.try_global::<GlobalRuns>() {
             return g.0.clone();
@@ -1068,6 +1092,7 @@ impl ToolRuns {
             RunJob::SqliteRestore { .. } => "SQLite restore".into(),
             RunJob::Script { path, .. } => file_name(path),
             RunJob::TestData { job, .. } => format!("{}.{}", job.plan.schema, job.plan.table),
+            RunJob::Statements { statements, .. } => statements.join("; "),
         };
         let unit = match &job.run {
             RunJob::Tool { .. } => "lines",
@@ -1075,6 +1100,7 @@ impl ToolRuns {
             RunJob::SqliteRestore { .. } => "tables",
             RunJob::Script { .. } => "bytes",
             RunJob::TestData { .. } => "rows",
+            RunJob::Statements { .. } => "statements",
         };
         let id = manager.update(cx, |m, cx| {
             let id = m.register(
@@ -1107,7 +1133,7 @@ impl ToolRuns {
                     if let Ok(mut b) = stop.backup.lock() {
                         *b = Some(progress.clone());
                     }
-                    match SessionHandle::connect(&runtime, &profile, password).await {
+                    match crate::op_log::connect_in(&runtime, &profile, password, &ActionTag::new(t!("action-backup"))).await {
                         Err(e) => Err(e.to_string()),
                         Ok(s) => {
                             let job = s.sqlite_backup(path.clone(), progress.clone());
@@ -1131,7 +1157,7 @@ impl ToolRuns {
                     profile,
                     password,
                     path,
-                } => match SessionHandle::connect(&runtime, &profile, password).await {
+                } => match crate::op_log::connect_in(&runtime, &profile, password, &ActionTag::new(t!("action-restore"))).await {
                     Err(e) => Err(e.to_string()),
                     Ok(s) => {
                         if let Ok(mut g) = stop.session.lock() {
@@ -1157,6 +1183,11 @@ impl ToolRuns {
                     path,
                     options,
                 } => run_script_job(&runtime, profile, password, path, options, &stop, id, &manager, cx).await,
+                RunJob::Statements {
+                    profile,
+                    password,
+                    statements,
+                } => run_statements_job(&runtime, profile, password, statements, &stop, id, &manager, cx).await,
                 RunJob::TestData {
                     profile,
                     password,
@@ -1187,6 +1218,13 @@ impl ToolRuns {
             cx.update(|cx| manager.update(cx, |m, cx| m.finish(id, state, cx)));
             this.update(cx, |r, cx| {
                 r.tasks.remove(&id);
+                if let Some((entry, began)) = r.history.remove(&id) {
+                    let word = if outcome.is_ok() { "ok" } else { "error" };
+                    let ms = began.elapsed().as_millis() as u64;
+                    if let Err(e) = cx.global::<AppState>().history.finish(&entry, word, ms) {
+                        tracing::warn!(error = %e, "could not update query history");
+                    }
+                }
                 cx.emit(ToolRunEvent::Finished {
                     kind,
                     database,
@@ -1219,9 +1257,14 @@ async fn run_script_job(
         .options
         .remove(saveslot_core::OPT_STATEMENT_TIMEOUT_MS);
     let total = std::fs::metadata(&path).map(|m| m.len()).ok();
-    let session = SessionHandle::connect(runtime, &profile, password)
-        .await
-        .map_err(|e| e.to_string())?;
+    let session = crate::op_log::connect_in(
+        runtime,
+        &profile,
+        password,
+        &ActionTag::new(t!("action-run-script-file")),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     if let Ok(mut g) = stop.session.lock() {
         *g = Some((session.clone(), runtime.clone()));
     }
@@ -1280,6 +1323,81 @@ async fn run_script_job(
     }
 }
 
+/// Run maintenance statements one by one; the server's notices (`VERBOSE` output) go to the log.
+/// It stops at the first failure.
+#[allow(clippy::too_many_arguments)]
+async fn run_statements_job(
+    runtime: &Arc<DriverRuntime>,
+    mut profile: ConnectionProfile,
+    password: Option<Secret>,
+    statements: Vec<String>,
+    stop: &Stop,
+    id: u64,
+    manager: &Entity<TaskManager>,
+    cx: &mut gpui_kit::AsyncApp,
+) -> Result<String, String> {
+    // Maintenance can take far longer than the statement timeout.
+    profile
+        .options
+        .remove(saveslot_core::OPT_STATEMENT_TIMEOUT_MS);
+    let session = crate::op_log::connect_in(
+        runtime,
+        &profile,
+        password,
+        &ActionTag::new(t!("action-run-statements")),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Ok(mut g) = stop.session.lock() {
+        *g = Some((session.clone(), runtime.clone()));
+    }
+    let total = statements.len() as u64;
+    let mut outcome = Ok(());
+    for (i, sql) in statements.iter().enumerate() {
+        // A cancel that came while connecting found no session to interrupt.
+        if stop.cancelled.load(Ordering::Relaxed) {
+            break;
+        }
+        cx.update(|cx| {
+            manager.update(cx, |m, cx| {
+                m.log(id, sql.clone(), cx);
+                m.set_progress(id, i as u64, Some(total), cx)
+            })
+        });
+        let s2 = session.clone();
+        let sql2 = sql.clone();
+        let res = cx
+            .background_spawn(async move {
+                s2.execute(&sql2, saveslot_core::ExecOptions::default())
+                    .await
+            })
+            .await;
+        match res {
+            Err(e) => {
+                outcome = Err(e.to_string());
+                break;
+            }
+            Ok(r) => {
+                let lines: Vec<String> = r.notices.iter().map(|n| n.message.clone()).collect();
+                cx.update(|cx| {
+                    manager.update(cx, |m, cx| {
+                        for l in lines {
+                            m.log(id, l, cx);
+                        }
+                    })
+                });
+                if let saveslot_core::StatementOutcome::Error(e) = r.outcome {
+                    outcome = Err(format!("{} ({})", e.message, e.sqlstate));
+                    break;
+                }
+            }
+        }
+    }
+    session.close();
+    cx.update(|cx| manager.update(cx, |m, cx| m.set_progress(id, total, Some(total), cx)));
+    outcome.map(|()| format!("{total} statement(s) ran."))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_test_data_job(
     runtime: &Arc<DriverRuntime>,
@@ -1296,9 +1414,14 @@ async fn run_test_data_job(
     profile
         .options
         .remove(saveslot_core::OPT_STATEMENT_TIMEOUT_MS);
-    let session = SessionHandle::connect(runtime, &profile, password)
-        .await
-        .map_err(|e| e.to_string())?;
+    let session = crate::op_log::connect_in(
+        runtime,
+        &profile,
+        password,
+        &ActionTag::new(t!("action-test-data")),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     if let Ok(mut g) = stop.session.lock() {
         *g = Some((session.clone(), runtime.clone()));
     }

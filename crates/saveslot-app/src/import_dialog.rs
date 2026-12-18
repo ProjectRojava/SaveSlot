@@ -7,6 +7,8 @@
 //! Guard rails as for edits: a read-only profile cannot open it, a production profile must be
 //! confirmed, and emptying the table first must be confirmed too.
 
+use crate::i18n::t;
+use saveslot_core::timing::ActionTag;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::Selectable as _;
@@ -245,7 +247,13 @@ impl ImportDialog {
         );
         cx.spawn(async move |this, cx| {
             let cols = async {
-                let s = saveslot_pg::SessionHandle::connect(&rt, &profile, password).await?;
+                let s = crate::op_log::connect_in(
+                    &rt,
+                    &profile,
+                    password,
+                    &ActionTag::new(t!("action-read-columns")),
+                )
+                .await?;
                 let cols = s.table_columns(&rel.schema, &rel.name).await;
                 s.close();
                 cols

@@ -123,8 +123,9 @@ fn local_offset(t: chrono::DateTime<chrono::Utc>) -> chrono::FixedOffset {
     chrono::Local.offset_from_utc_datetime(&t.naive_utc()).fix()
 }
 
-/// Draw one cell. NULL is a dimmed italic badge, distinct from the empty string.
-pub fn render_cell(cell: &GridCell, edit: &EditState, in_range: bool, cx: &App) -> AnyElement {
+/// A cell's box: its edit state's tint, and the selection. The pixel themes mark selected cells
+/// with a 2 px primary outline (a cursor) instead of the accent fill; the edit tints stay.
+pub(crate) fn cell_frame(edit: &EditState, in_range: bool, cx: &App) -> Div {
     let theme = cx.theme();
     let mut el = div()
         .size_full()
@@ -132,9 +133,6 @@ pub fn render_cell(cell: &GridCell, edit: &EditState, in_range: bool, cx: &App) 
         .flex()
         .items_center()
         .overflow_hidden();
-    if cell.right {
-        el = el.justify_end();
-    }
     el = match edit {
         EditState::Normal => el,
         EditState::Modified => el.bg(theme.warning.opacity(0.22)),
@@ -146,7 +144,21 @@ pub fn render_cell(cell: &GridCell, edit: &EditState, in_range: bool, cx: &App) 
             .border_color(theme.danger),
     };
     if in_range {
-        el = el.bg(theme.accent.opacity(0.35));
+        el = if crate::theme::is_pixel(cx) {
+            el.border_2().border_color(theme.primary)
+        } else {
+            el.bg(theme.accent.opacity(0.35))
+        };
+    }
+    el
+}
+
+/// Draw one cell. NULL is a dimmed italic badge, distinct from the empty string.
+pub fn render_cell(cell: &GridCell, edit: &EditState, in_range: bool, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let mut el = cell_frame(edit, in_range, cx);
+    if cell.right {
+        el = el.justify_end();
     }
     if cell.is_null {
         el.child(

@@ -14,6 +14,8 @@
 //! the explorer's model reads share the database's metadata connection, one request at a time,
 //! and on a remote server the form would wait behind them.
 
+use crate::i18n::t;
+use saveslot_core::timing::ActionTag;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
@@ -336,7 +338,10 @@ impl TableDialog {
         cx.spawn_in(window, async move |this, cx| {
             let started = std::time::Instant::now();
             let read = async {
-                let session = SessionHandle::connect(&rt, &profile, password).await?;
+                let tag = ActionTag::new(t!("action-open-editor"));
+                let session = SessionHandle::connect_in(&rt, &profile, password, Some(&tag))
+                    .await?
+                    .in_action(&tag);
                 let schema = session
                     .read_table_form_schema(
                         &wanted.schema,
@@ -846,7 +851,8 @@ impl TableDialog {
         let Ok(statements) = r.preview.clone() else {
             return;
         };
-        let (session, draft) = (r.session.clone(), r.draft.clone());
+        let tag = ActionTag::new(t!("action-run-change"));
+        let (session, draft) = (r.session.in_action(&tag), r.draft.clone());
         self.running = true;
         self.error = None;
         self.changed = None;
@@ -1340,8 +1346,8 @@ impl TableDialog {
         let mut any = false;
         for (i, c) in r.draft.constraints.iter().enumerate() {
             let kind = match c.kind {
-                ConstraintKind::PrimaryKey => ui::badge("PRIMARY KEY", warning),
-                ConstraintKind::Unique => ui::badge("UNIQUE", primary),
+                ConstraintKind::PrimaryKey => ui::badge("PRIMARY KEY", warning, cx),
+                ConstraintKind::Unique => ui::badge("UNIQUE", primary, cx),
                 _ => continue,
             };
             any = true;
@@ -1825,7 +1831,7 @@ impl TableDialog {
                     .child(ui::caption(format!("{}.", r.draft.schema_name()), cx))
                     .child(self.input(Field::Name, 260.))
                     .child(ui::spacer())
-                    .child(ui::badge(status, colour)),
+                    .child(ui::badge(status, colour, cx)),
             )
             .child(
                 h_flex()
