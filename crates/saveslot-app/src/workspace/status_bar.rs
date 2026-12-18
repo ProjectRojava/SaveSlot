@@ -124,9 +124,9 @@ fn rule(cx: &App) -> Div {
 }
 
 /// The bar's box and type: SaveSlot's own words (*Connected*, counts, durations) take the label
-/// font in the pixel themes. Server and user names and tooltips are data, set in the same bar, so
-/// they follow; only the font family and size change, never the layout.
-pub(crate) fn status_bar_frame(cx: &App) -> Stateful<Div> {
+/// font in the pixel themes. The user, database and file names are data and are set back to the
+/// UI font where they are built.
+pub(super) fn status_bar_frame(cx: &App) -> Stateful<Div> {
     ui::label_font(
         h_flex()
             .id("status-bar")
@@ -142,7 +142,7 @@ pub(crate) fn status_bar_frame(cx: &App) -> Stateful<Div> {
 }
 
 impl Workspace {
-    pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
         let (muted, fg, border) = (theme.muted_foreground, theme.foreground, theme.border);
         let (green, yellow, danger) = (theme.green, theme.yellow, theme.danger);
@@ -473,7 +473,6 @@ impl Workspace {
                     .text_color(fg)
                     .children(right),
             )
-            .into_any_element()
     }
 }
 

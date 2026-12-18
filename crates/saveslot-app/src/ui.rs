@@ -84,7 +84,6 @@ pub const TOOLBAR_HEIGHT: Pixels = px(38.);
 pub const TAB_HEIGHT: Pixels = px(32.);
 /// Height of the status bar and footers under grids.
 pub const FOOTER_HEIGHT: Pixels = px(26.);
-/// Corner radius of controls (buttons, inputs, popovers); panels stay square (ADR-032).
 /// Corner radius of SaveSlot-drawn surfaces: square in the pixel themes.
 pub fn radius(cx: &App) -> Pixels {
     if crate::theme::is_pixel(cx) {
@@ -94,6 +93,7 @@ pub fn radius(cx: &App) -> Pixels {
     }
 }
 
+/// Corner radius of controls (buttons, inputs, popovers); panels stay square (ADR-032).
 pub const RADIUS: Pixels = px(crate::theme::CONTROL_RADIUS as f32);
 
 /// Border thickness of chrome: 2 px in the pixel themes, a 1 px hairline otherwise. It is drawn
@@ -109,15 +109,53 @@ pub fn border_width(cx: &App) -> Pixels {
 /// Steps the corners of `el` in the pixel themes: four 2 px squares in `backdrop`, the colour of
 /// the surface behind `el`, cover its corners. Other themes get `el` unchanged.
 pub fn notch<E: gpui_kit::Styled + gpui_kit::ParentElement>(el: E, backdrop: Hsla, cx: &App) -> E {
+    notch_corners(el, backdrop, px(0.), true, cx)
+}
+
+/// [`notch`] for an element that has a border of `border` on every notched side: absolutely
+/// placed children start inside the border, so the squares are pushed out by its width to sit on
+/// the outer corners.
+pub fn notch_bordered<E: gpui_kit::Styled + gpui_kit::ParentElement>(
+    el: E,
+    backdrop: Hsla,
+    border: Pixels,
+    cx: &App,
+) -> E {
+    notch_corners(el, backdrop, border, true, cx)
+}
+
+/// Only the two top corners, for a box that joins the surface below (the selected editor tab).
+pub fn notch_top<E: gpui_kit::Styled + gpui_kit::ParentElement>(
+    el: E,
+    backdrop: Hsla,
+    border: Pixels,
+    cx: &App,
+) -> E {
+    notch_corners(el, backdrop, border, false, cx)
+}
+
+fn notch_corners<E: gpui_kit::Styled + gpui_kit::ParentElement>(
+    el: E,
+    backdrop: Hsla,
+    border: Pixels,
+    bottom: bool,
+    cx: &App,
+) -> E {
     if !crate::theme::is_pixel(cx) {
         return el;
     }
     let square = || div().absolute().size(px(2.)).bg(backdrop);
-    el.relative()
-        .child(square().top_0().left_0())
-        .child(square().top_0().right_0())
-        .child(square().bottom_0().left_0())
-        .child(square().bottom_0().right_0())
+    let out = -border;
+    let el = el
+        .relative()
+        .child(square().top(out).left(out))
+        .child(square().top(out).right(out));
+    if bottom {
+        el.child(square().bottom(out).left(out))
+            .child(square().bottom(out).right(out))
+    } else {
+        el
+    }
 }
 
 /// A toolbar row: fixed height, horizontal padding, items centred and spaced on the grid, a hairline

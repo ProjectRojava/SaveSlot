@@ -25,8 +25,6 @@ mod views;
 pub use aggregates::{AggregatePanel, PanelInput};
 #[cfg(test)]
 pub use cell::EditState;
-#[cfg(test)]
-pub(crate) use cell::cell_frame;
 pub use paged::{PagedTableDelegate, StatusInfo, TotalRows, error_text};
 #[cfg(test)]
 pub use quick_filter::QuickOp;

@@ -62,8 +62,6 @@ use gpui_kit::component::notification::Notification;
 use saveslot_model::ObjectKind;
 
 mod status_bar;
-#[cfg(test)]
-pub(crate) use status_bar::status_bar_frame;
 
 pub enum WorkspaceEvent {
     /// The user disconnected; return to the connection manager.
@@ -2080,21 +2078,42 @@ impl Focusable for Workspace {
     }
 }
 
-/// The tab strip's box: chrome colour, bordered below (2 px in the pixel themes).
-pub(crate) fn tab_strip_frame(cx: &App) -> Div {
-    h_flex()
+/// The tab strip's box: chrome colour, ruled below. A div's own border is painted after its
+/// children, so in the pixel themes (2 px rule) the rule is a child drawn before the tab row; the
+/// selected tab then covers it and joins the content below.
+fn tab_strip_frame(cx: &App) -> Div {
+    let frame = h_flex()
         .flex_shrink_0()
         .w_full()
         // Kept at its height with no tab open, so the content below does not move.
         .min_h(ui::TAB_HEIGHT)
-        .bg(cx.theme().tab_bar)
-        .border_b(ui::border_width(cx))
-        .border_color(cx.theme().border)
+        .bg(cx.theme().tab_bar);
+    if crate::theme::is_pixel(cx) {
+        frame.relative().child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(ui::border_width(cx))
+                .bg(cx.theme().border),
+        )
+    } else {
+        frame.border_b_1().border_color(cx.theme().border)
+    }
 }
 
-/// One of the two top corners left out of the selected pixel tab, painted in the chrome colour.
-fn corner(chrome: gpui_kit::Hsla) -> Div {
-    div().absolute().size(px(2.)).bg(chrome)
+#[cfg(test)]
+impl Workspace {
+    /// The tab strip as drawn, for reading its style.
+    pub(crate) fn tab_strip_for_test(&self, cx: &mut Context<Self>) -> Div {
+        self.render_tab_strip(cx)
+    }
+
+    /// The status bar as drawn, for reading its style.
+    pub(crate) fn status_bar_for_test(&self, cx: &mut Context<Self>) -> gpui_kit::Stateful<Div> {
+        self.render_status_bar(cx)
+    }
 }
 
 impl Workspace {
@@ -2202,7 +2221,7 @@ impl Workspace {
         }
     }
 
-    fn render_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_tab_strip(&self, cx: &mut Context<Self>) -> Div {
         let pixel = crate::theme::is_pixel(cx);
         let bw = ui::border_width(cx);
         let theme = cx.theme();
@@ -2265,8 +2284,7 @@ impl Workspace {
                             .border_l(bw)
                             .border_r(bw)
                             .border_color(border)
-                            .child(corner(chrome).top_0().left_0())
-                            .child(corner(chrome).top_0().right_0()),
+                            .map(|el| ui::notch_top(el, chrome, bw, cx)),
                         // The active tab joins the content below and carries an accent line.
                         (true, false) => el.bg(bg).text_color(fg).child(
                             div()
@@ -2315,8 +2333,8 @@ impl Workspace {
                 .flex_1()
                 .min_w_0()
                 .overflow_x_scroll()
-                // The pixel strip's selected tab overlaps the strip's bottom border.
-                .when(pixel, |el| el.items_start().mb(-bw))
+                // The pixel strip's selected tab covers the rule under the row.
+                .when(pixel, |el| el.items_start())
                 .children(tabs),
         )
     }

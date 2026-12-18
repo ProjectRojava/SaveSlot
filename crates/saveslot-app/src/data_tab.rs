@@ -1827,6 +1827,7 @@ impl Render for DataTab {
                             .small()
                             .ghost()
                             .icon(IconName::Zap)
+                            .map(|b| ui::label_font(b, cx))
                             .label(t!("auto-submit"))
                             .selected(self.auto_submit())
                             .tooltip(t!("auto-submit-tooltip"))

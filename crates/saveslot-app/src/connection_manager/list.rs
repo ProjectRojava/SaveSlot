@@ -300,8 +300,9 @@ impl ConnectionManager {
         let p = &self.profiles[i];
         let shown = folders::effective_color(p.color, p.folder.as_deref(), &self.folders);
         let is_sel = self.selected == Some(i);
-        // What the row's corners and badge corners must match: the list, plus the selection tint.
-        let row_backdrop = if is_sel {
+        // What the badges inside the row sit on: the list, plus the selection tint. The row's own
+        // corners are notched against the list alone.
+        let badge_backdrop = if is_sel {
             cx.theme().background.blend(selected_bg)
         } else {
             cx.theme().background
@@ -311,7 +312,7 @@ impl ConnectionManager {
             .flex_shrink_0()
             .w(px(3.))
             .h(px(28.))
-            .rounded(ui::RADIUS)
+            .rounded(ui::radius(cx))
             .bg(env_color(shown, dark).unwrap_or(cx.theme().transparent));
         let st = cx.global::<AppState>();
         let used = details::age(now, st.last_used(p.id));
@@ -323,7 +324,7 @@ impl ConnectionManager {
             .min_w_0()
             .gap(ui::space::SM)
             .child(div().min_w_0().truncate().child(p.name.clone()))
-            .children(env_badge(shown, dark, row_backdrop, cx))
+            .children(env_badge(shown, dark, badge_backdrop, cx))
             .children(p.read_only.then(|| {
                 Icon::new(IconName::Lock)
                     .size_3()
@@ -419,7 +420,7 @@ impl ConnectionManager {
                     .separator()
                     .menu(t!("connections-delete"), Box::new(DeleteConnection))
             });
-        ui::notch(row, row_backdrop, cx)
+        ui::notch_bordered(row, cx.theme().background, ui::border_width(cx), cx)
     }
 
     /// Move what was dragged into the folder `target` (`None`: out of all folders).

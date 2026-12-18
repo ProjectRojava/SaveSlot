@@ -2371,6 +2371,7 @@ impl Render for QueryTab {
                         .success()
                         .small()
                         .icon(IconName::Check)
+                        .map(|b| ui::label_font(b, cx))
                         .label(t!("query-commit"))
                         .tooltip_with_action(t!("query-commit"), &CommitTransaction, None)
                         .on_click(cx.listener(|this, _, w, cx| this.commit(w, cx))),
@@ -2380,6 +2381,7 @@ impl Render for QueryTab {
                         .small()
                         .outline()
                         .icon(IconName::Undo2)
+                        .map(|b| ui::label_font(b, cx))
                         .label(t!("query-rollback"))
                         .tooltip_with_action(t!("query-rollback"), &RollbackTransaction, None)
                         .on_click(cx.listener(|this, _, w, cx| this.rollback(w, cx))),

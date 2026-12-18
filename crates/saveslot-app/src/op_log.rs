@@ -452,7 +452,7 @@ impl OpLogView {
                 h_flex()
                     .justify_between()
                     .child(
-                        div()
+                        crate::ui::label_font(div(), cx)
                             .text_size(crate::ui::text::SM)
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .child(t!("op-log-title")),
@@ -461,6 +461,7 @@ impl OpLogView {
                         Button::new("op-log-clear")
                             .ghost()
                             .xsmall()
+                            .map(|b| crate::ui::label_font(b, cx))
                             .label(t!("op-log-clear"))
                             .on_click(move |_, _, cx| this.update(cx, |v, cx| v.clear(cx))),
                     ),
