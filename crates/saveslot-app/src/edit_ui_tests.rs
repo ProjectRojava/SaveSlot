@@ -979,3 +979,45 @@ fn the_full_editor_continues_the_inline_edit(cx: &mut TestAppContext) {
             .unwrap()
     );
 }
+
+#[gpui_kit::test]
+fn applying_changes_is_one_action_with_the_re_read(cx: &mut TestAppContext) {
+    use saveslot_core::timing::OpKind;
+    let tbl = "phase16_apply_timing";
+    let Some((c, d, t)) = open_editable(cx, "SAVESLOT_TEST_PG_URL", tbl, STD, STD_ROWS) else {
+        return;
+    };
+    t.update(cx, |t, _| {
+        t.delegate_mut()
+            .set_input(0, 1, CellInput::Value("uno".into()))
+            .unwrap()
+    });
+    let plan = d.read_with(cx, |d, cx| d.plan(cx)).unwrap();
+    cx.update_window(c.window, |_, w, cx| {
+        d.update(cx, |d, cx| d.apply(plan, w, cx))
+    })
+    .unwrap();
+    wait_for(cx, "applied", |cx| !d.read_with(cx, |d, _| d.applying()));
+    let log = cx
+        .update(|cx| crate::op_log::OpLogView::global(cx))
+        .expect("the operation log is installed");
+    let name = format!("Apply changes to public.{tbl}");
+    let found = |cx: &mut TestAppContext| {
+        log.read_with(cx, |l, _| {
+            l.entries_for_test()
+                .into_iter()
+                .find(|e| e.action.as_deref() == Some(name.as_str()))
+        })
+    };
+    wait_for(cx, "the apply and its re-read are logged", |cx| {
+        found(cx).is_some_and(|e| {
+            e.steps.iter().any(|s| s.0 == OpKind::ApplyChanges)
+                && e.steps.iter().any(|s| s.0 == OpKind::PageFetch)
+        })
+    });
+    run_sql(
+        cx,
+        "SAVESLOT_TEST_PG_URL",
+        "drop table if exists phase16_apply_timing",
+    );
+}

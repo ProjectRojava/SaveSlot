@@ -16,6 +16,7 @@ mod model_store;
 mod params;
 mod profile_file;
 mod routines;
+mod script_files;
 mod secrets;
 mod settings;
 mod snapshots;
@@ -36,12 +37,14 @@ pub use layouts::ColumnLayouts;
 pub use model_store::ModelStore;
 pub use params::{MAX_REMEMBERED, ParamStore};
 pub use routines::{MAX_VERSIONS, RoutineVersion, RoutineVersions};
+pub use script_files::{ScriptFile, ScriptFileError, read_folder, write_all_or_none};
 pub use secrets::{
     KeyringSecretStore, MemorySecretStore, SecretError, SecretStore, open_secret_store,
 };
 pub use settings::{
     Advanced, Connections, DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, DEFAULT_PASTEL_HUE, Data,
-    General, History, LoadedSettings, Map, SETTINGS_VERSION, ThemeChoice, UserSettings,
+    General, History, LoadedSettings, Map, PASTEL_DARK_THEME, PASTEL_LIGHT_THEME, PIXEL_DARK_THEME,
+    PIXEL_LIGHT_THEME, SETTINGS_VERSION, ThemeChoice, UserSettings,
 };
 pub use snapshots::{ModelSnapshots, SnapshotInfo};
 use std::path::{Path, PathBuf};

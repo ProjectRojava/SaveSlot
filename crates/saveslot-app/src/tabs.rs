@@ -94,11 +94,25 @@ impl TableTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let data = cx.new(|cx| DataTab::new(conns.clone(), tab_id, object.clone(), window, cx));
+        let open = crate::data_tab::open_action(&object);
+        let data = cx.new(|cx| {
+            DataTab::new(
+                conns.clone(),
+                tab_id,
+                object.clone(),
+                Some(open.clone()),
+                window,
+                cx,
+            )
+        });
         let info = cx.new(|_| InfoTab::new(conns.clone(), object.clone()));
         let structure = cx.new(|_| StructureTab::new(conns, object.clone()));
-        // The description is cheap and also feeds the sidebar's lock badge, so load it right away.
-        structure.update(cx, |s, cx| s.ensure_loaded(cx));
+        // The description is cheap and also feeds the sidebar's lock badge, so load it right away,
+        // as part of opening the table.
+        structure.update(cx, |s, cx| {
+            s.adopt_action(open);
+            s.ensure_loaded(cx)
+        });
         let sub_handle = cx.subscribe(&structure, |_, _, ev: &StructureEvent, cx| match ev {
             StructureEvent::Open(r) => cx.emit(TableTabEvent::Open(r.clone())),
             StructureEvent::Modify(r) => cx.emit(TableTabEvent::Modify(r.clone())),

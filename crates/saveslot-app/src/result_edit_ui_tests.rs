@@ -207,3 +207,58 @@ fn applying_is_refused_while_the_console_has_a_transaction_open(cx: &mut TestApp
     q.update(cx, |q, cx| q.discard_all_result_changes(cx));
     run_sql(cx, &c, &q, &format!("DROP TABLE {table}"));
 }
+
+#[gpui_kit::test]
+fn the_check_after_applying_results_counts_towards_the_apply(cx: &mut TestAppContext) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let table = "phase16_redit_timing";
+    let q = new_query(cx, c.window, &c.ws, None);
+    run_sql(
+        cx,
+        &c,
+        &q,
+        &format!(
+            "DROP TABLE IF EXISTS {table};\nCREATE TABLE {table} (id INT PRIMARY KEY, v TEXT);\n\
+             INSERT INTO {table} VALUES (1, 'old');"
+        ),
+    );
+    run_sql(cx, &c, &q, &format!("SELECT id, v FROM {table}"));
+    let log = cx
+        .update(|cx| crate::op_log::OpLogView::global(cx))
+        .expect("the operation log is installed");
+    let run_steps = |cx: &mut TestAppContext| {
+        log.read_with(cx, |l, _| {
+            l.entries_for_test()
+                .into_iter()
+                .find(|e| e.action.as_deref() == Some("Run statement"))
+                .map(|e| e.steps.len())
+        })
+    };
+    let before = run_steps(cx);
+    let t = q.read_with(cx, |q, _| q.result_table_for_test(0).unwrap());
+    t.update(cx, |t, _| {
+        t.delegate_mut()
+            .set_input(0, 1, CellInput::Value("new".into()))
+            .unwrap()
+    });
+    cx.update_window(c.window, |_, w, cx| {
+        q.update(cx, |q, cx| q.apply_result_for_test(0, w, cx))
+    })
+    .unwrap();
+    wait_for(cx, "applied and checked again", |cx| {
+        q.read_with(cx, |q, cx| {
+            !q.edit_busy_for_test() && q.pending_result_changes(cx) == 0
+        })
+    });
+    wait_for(cx, "the check is logged", |cx| {
+        log.read_with(cx, |l, _| {
+            l.entries_for_test().iter().any(|e| {
+                e.action.as_deref() == Some("Apply changes to results") && e.steps.len() > 2
+            })
+        })
+    });
+    assert_eq!(run_steps(cx), before, "the earlier run gained steps");
+    run_sql(cx, &c, &q, &format!("DROP TABLE {table}"));
+}

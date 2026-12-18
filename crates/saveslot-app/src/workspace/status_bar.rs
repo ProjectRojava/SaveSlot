@@ -20,6 +20,7 @@ use gpui_kit::{
     IntoElement, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Window, div, hsla, px,
 };
+use saveslot_core::timing::duration_label;
 use saveslot_core::{Capabilities, EnvTag, TlsState};
 
 use super::Workspace;
@@ -44,16 +45,6 @@ fn speed(latency: Duration) -> Speed {
         0..150 => Speed::Fast,
         150..500 => Speed::Fair,
         _ => Speed::Slow,
-    }
-}
-
-/// `38 ms`, `<1 ms`, `1.2 s`.
-fn latency_label(latency: Duration) -> String {
-    let ms = latency.as_millis();
-    match ms {
-        0 => "<1 ms".into(),
-        1..1000 => format!("{ms} ms"),
-        _ => format!("{:.1} s", latency.as_secs_f64()),
     }
 }
 
@@ -132,12 +123,46 @@ fn rule(cx: &App) -> Div {
         .bg(cx.theme().border)
 }
 
+/// The bar's box and type: SaveSlot's own words (*Connected*, counts, durations) take the label
+/// font in the pixel themes. Data (the server version, user, database, file and profile names, the
+/// Recent actions item) is set back to the UI font where it is built, with `ui::data_font`.
+pub(super) fn status_bar_frame(cx: &App) -> Stateful<Div> {
+    ui::label_font(
+        h_flex()
+            .id("status-bar")
+            .w_full()
+            .flex_shrink_0()
+            .h(ui::FOOTER_HEIGHT)
+            .pr(px(4.))
+            .gap(px(2.))
+            .bg(cx.theme().status_bar)
+            .text_size(ui::text::XS),
+        cx,
+    )
+}
+
 impl Workspace {
-    pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The engine and the server's version.
+    pub(super) fn server_item(&self, cx: &App) -> Stateful<Div> {
+        let info = self.conns.read(cx).session.info().clone();
+        let network = info.capabilities.contains(Capabilities::NETWORK);
+        let item = item(
+            "status-server",
+            if network {
+                IconName::Server
+            } else {
+                IconName::FileBox
+            },
+            format!("{} {}", info.engine.display_name(), info.server_version),
+        )
+        .tooltip(tip(info.version_string.clone()));
+        ui::data_font(item, cx)
+    }
+
+    pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
         let (muted, fg, border) = (theme.muted_foreground, theme.foreground, theme.border);
         let (green, yellow, danger) = (theme.green, theme.yellow, theme.danger);
-        let bar_bg = theme.status_bar;
         let dark = is_dark(cx);
         let c = self.conns.read(cx);
         let info = c.session.info().clone();
@@ -152,7 +177,8 @@ impl Workspace {
         // Environment: a solid block at the very start, the one thing meant to be seen at a
         // glance (above all on production).
         if let Some(color) = env {
-            let title = env_title(profile.color)
+            let named = env_title(profile.color);
+            let title = named
                 .map(str::to_owned)
                 .unwrap_or_else(|| profile.name.clone());
             let icon = match profile.color {
@@ -175,6 +201,8 @@ impl Workspace {
                     .bg(color)
                     .text_color(ink_on(color))
                     .font_weight(FontWeight::SEMIBOLD)
+                    // A custom colour shows the profile's name: data, not a label.
+                    .when(named.is_none(), |el| ui::data_font(el, cx))
                     .child(Icon::new(icon).size_3())
                     .child(title)
                     .tooltip(tip(tooltip))
@@ -216,12 +244,12 @@ impl Workspace {
                         Speed::Fair => yellow,
                         Speed::Slow => danger,
                     },
-                    latency_label(l),
+                    duration_label(l),
                 ),
                 None => (green, t!("status-connected")),
             };
             let tooltip = match latency {
-                Some(l) => t!("status-latency-tip", latency = latency_label(l)),
+                Some(l) => t!("status-latency-tip", latency = duration_label(l)),
                 None => t!("status-connected-tip"),
             };
             let conns = self.conns.clone();
@@ -252,19 +280,7 @@ impl Workspace {
         left.push(rule(cx).into_any_element());
 
         // Server, then who and where, then how the connection is protected.
-        left.push(
-            item(
-                "status-server",
-                if network {
-                    IconName::Server
-                } else {
-                    IconName::FileBox
-                },
-                format!("{} {}", info.engine.display_name(), info.server_version),
-            )
-            .tooltip(tip(info.version_string.clone()))
-            .into_any_element(),
-        );
+        left.push(self.server_item(cx).into_any_element());
         if network {
             left.push(
                 item(
@@ -272,6 +288,7 @@ impl Workspace {
                     IconName::User,
                     format!("{}@{}", info.current_user, info.current_database),
                 )
+                .map(|el| ui::data_font(el, cx))
                 .tooltip(tip(t!(
                     "status-user-tip",
                     user = info.current_user.clone(),
@@ -313,7 +330,11 @@ impl Workspace {
             );
         } else {
             left.push(
-                item("status-file", IconName::Database, profile.summary()).into_any_element(),
+                ui::data_font(
+                    item("status-file", IconName::Database, profile.summary()),
+                    cx,
+                )
+                .into_any_element(),
             );
         }
 
@@ -393,6 +414,10 @@ impl Workspace {
             right.push(rule(cx).into_any_element());
         }
 
+        // How long the last database operation took (ADR-079), and the recent ones on click.
+        if let Some(log) = crate::op_log::OpLogView::global(cx) {
+            right.push(log.into_any_element());
+        }
         // SaveSlot's own memory and CPU (its own view, notified when a sample changes).
         right.push(ResourceMonitor::global(cx).into_any_element());
 
@@ -438,15 +463,7 @@ impl Workspace {
                 .into_any_element()
         });
 
-        h_flex()
-            .id("status-bar")
-            .w_full()
-            .flex_shrink_0()
-            .h(ui::FOOTER_HEIGHT)
-            .pr(px(4.))
-            .gap(px(2.))
-            .bg(bar_bg)
-            .text_size(ui::text::XS)
+        status_bar_frame(cx)
             .text_color(muted)
             // The environment colour frames the bottom of the window, like the tab marker.
             .map(|el| match env {
@@ -464,21 +481,12 @@ impl Workspace {
                     .text_color(fg)
                     .children(right),
             )
-            .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn latency_reads_in_milliseconds_then_seconds() {
-        assert_eq!(latency_label(Duration::from_micros(300)), "<1 ms");
-        assert_eq!(latency_label(Duration::from_millis(38)), "38 ms");
-        assert_eq!(latency_label(Duration::from_millis(999)), "999 ms");
-        assert_eq!(latency_label(Duration::from_millis(1240)), "1.2 s");
-    }
 
     #[test]
     fn latency_speed_has_fast_fair_and_slow_bands() {

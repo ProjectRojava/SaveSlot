@@ -1,0 +1,74 @@
+planning time: 530µs
+execution time: 2ms
+distribution: local
+vectorized: true
+plan type: custom
+rows decoded from KV: 5,099 (198 KiB, 5,099 KVs, 2 gRPC calls)
+cumulative time spent in KV: 2ms
+maximum memory usage: 290 KiB
+DistSQL network usage: 0 B (0 messages)
+kv cpu time: 986µs
+sql cpu time: 2ms
+isolation level: serializable
+priority: normal
+quality of service: regular
+
+• hash join (inner)
+│ columns: (id, email, id, user_id, total)
+│ sql nodes: n1
+│ vectorized batch count: 14
+│ execution time: 211µs
+│ estimated max memory allocated: 70 KiB
+│ sql cpu time: 211µs
+│ actual row count: 296
+│ estimated row count: 247 (missing stats)
+│ equality: (id) = (user_id)
+│ left cols are key
+│
+├── • scan
+│     columns: (id, email)
+│     sql nodes: n1
+│     kv nodes: n1
+│     vectorized batch count: 7
+│     KV time: 114µs
+│     KV rows decoded: 99
+│     KV pairs read: 99
+│     KV bytes read: 3.3 KiB
+│     KV gRPC calls: 1
+│     estimated max memory allocated: 20 KiB
+│     sql cpu time: 28µs
+│     MVCC step count (ext/int): 99/99
+│     MVCC seek count (ext/int): 1/1
+│     actual row count: 99
+│     estimated row count: 333 (missing stats)
+│     table: spike_u@spike_u_pkey
+│     spans: -/100
+│
+└── • filter
+    │ columns: (id, user_id, total)
+    │ sql nodes: n1
+    │ vectorized batch count: 5
+    │ execution time: 157µs
+    │ sql cpu time: 157µs
+    │ actual row count: 296
+    │ estimated row count: 247
+    │ filter: user_id < 100
+    │
+    └── • scan
+          columns: (id, user_id, total)
+          sql nodes: n1
+          kv nodes: n1
+          vectorized batch count: 5
+          KV time: 2ms
+          KV rows decoded: 5,000
+          KV pairs read: 5,000
+          KV bytes read: 194 KiB
+          KV gRPC calls: 1
+          estimated max memory allocated: 260 KiB
+          sql cpu time: 710µs
+          MVCC step count (ext/int): 5,000/5,000
+          MVCC seek count (ext/int): 1/1
+          actual row count: 5,000
+          estimated row count: 5,000 (100% of the table; stats collected 0 seconds ago)
+          table: spike_o@spike_o_pkey
+          spans: FULL SCAN

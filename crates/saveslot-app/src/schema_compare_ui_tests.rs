@@ -89,6 +89,7 @@ fn a_database_is_migrated_to_match_its_ddl_files(cx: &mut TestAppContext) {
                     &mut cx,
                     &database,
                     "phase14_cmp",
+                    &saveslot_core::timing::ActionTag::new("test"),
                 )
                 .await;
                 *out.lock().expect("no panics hold the lock") = Some(read.map(|(_, s)| s));

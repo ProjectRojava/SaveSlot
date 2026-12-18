@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -21,6 +21,7 @@ use gpui_kit::{
 };
 use gpui_kit::{Focusable as _, MouseDownEvent};
 use saveslot_core::find::Needle;
+use saveslot_core::timing::ActionTag;
 use saveslot_core::{
     CellRange, ColumnFormat, ColumnLayout, CopyValue, CoreError, DEFAULT_PAGE_SIZE, Dir,
     KEEP_PAGES, KeyColumn, KeyValues, PREFETCH_PAGES, PageRequest, RelationRef, ResultSet, Seek,
@@ -191,9 +192,31 @@ pub struct PagedTableDelegate {
     offset_fetches: usize,
     /// Pending edits (design §10).
     pub edit: EditBuffer,
+    /// The user action this grid's fetches belong to, and when its last fetch started or landed
+    /// (ADR-080).
+    action: Option<(ActionTag, Instant)>,
+    /// Set by [`refresh_in`](Self::refresh_in): the reload belongs to that action rather than
+    /// starting its own.
+    action_pinned: bool,
 }
 
+/// Fetches closer together than this belong to one scroll.
+const SCROLL_GAP: Duration = Duration::from_millis(500);
+
 impl PagedTableDelegate {
+    /// The box `render_td` draws for a loaded cell, for reading its style.
+    #[cfg(test)]
+    pub(crate) fn cell_frame_for_test(
+        &self,
+        row_ix: usize,
+        col_ix: usize,
+        cx: &App,
+    ) -> Option<gpui_kit::Div> {
+        let in_range = self.range().is_some_and(|r| r.contains(row_ix, col_ix));
+        let v = self.cell_view(row_ix, col_ix)?;
+        Some(super::cell::cell_frame(&v.state, in_range, cx))
+    }
+
     pub fn new(
         table: RelationRef,
         meta: Vec<TableColumn>,
@@ -237,6 +260,8 @@ impl PagedTableDelegate {
             #[cfg(test)]
             offset_fetches: 0,
             edit: EditBuffer::default(),
+            action: None,
+            action_pinned: false,
         };
         this.recompute_shown();
         this
@@ -561,6 +586,31 @@ impl PagedTableDelegate {
         self.bounds.get(&page).is_some_and(|b| b.approximate)
     }
 
+    /// Make `tag` the action of the next fetches: the first pages of an opened table.
+    pub fn begin_action(&mut self, tag: ActionTag) {
+        self.action = Some((tag, Instant::now()));
+    }
+
+    /// `schema.table`, as action names show it.
+    fn action_target(&self) -> String {
+        format!("{}.{}", self.table.schema, self.table.name)
+    }
+
+    /// The action a fetch starting now belongs to: the current one while its fetches are in
+    /// flight or the last landed under [`SCROLL_GAP`] ago, else a new scroll.
+    fn fetch_action(&mut self) -> ActionTag {
+        let now = Instant::now();
+        if let Some((tag, last)) = &mut self.action
+            && (!self.loading.is_empty() || now.duration_since(*last) < SCROLL_GAP)
+        {
+            *last = now;
+            return tag.clone();
+        }
+        let tag = ActionTag::new(t!("action-scroll", target = self.action_target()));
+        self.action = Some((tag.clone(), now));
+        tag
+    }
+
     fn spawn_fetch(
         &mut self,
         page: usize,
@@ -574,7 +624,23 @@ impl PagedTableDelegate {
         if seek.is_none() && page > 0 {
             self.offset_fetches += 1;
         }
-        let (session, meta) = (self.session.clone(), self.meta.clone());
+        let tag = self.fetch_action();
+        let first = page * self.page_size;
+        let rows = match (&seek, self.end_row) {
+            (Some(Seek::End), None) => t!("step-last-rows"),
+            (Some(Seek::End), Some(end)) => t!(
+                "step-rows",
+                from = saveslot_core::paging::group_digits(first as i64 + 1),
+                to = saveslot_core::paging::group_digits(end as i64)
+            ),
+            _ => t!(
+                "step-rows",
+                from = saveslot_core::paging::group_digits(first as i64 + 1),
+                to = saveslot_core::paging::group_digits((first + self.page_size) as i64)
+            ),
+        };
+        let session = self.session.in_action(&tag).step(rows);
+        let meta = self.meta.clone();
         let Planned { mut req, keys } = planned;
         // Page 0 and the end are anchored; a seek inherits its neighbour's anchoring; any other
         // OFFSET read is a far-jump landing.
@@ -675,13 +741,17 @@ impl PagedTableDelegate {
         cx: &mut Context<TableState<Self>>,
     ) {
         let page = fetched.page;
-        // A response for a request that was superseded (sort/filter change, cancel) is ignored.
+        // A response for a request that was superseded (sort/filter change, cancel) is ignored,
+        // and does not extend the current action's scroll window either.
         let staged_match = self
             .staged
             .as_ref()
             .is_some_and(|s| s.generation == generation);
         if generation != self.generation && !staged_match {
             return;
+        }
+        if let Some((_, last)) = &mut self.action {
+            *last = Instant::now();
         }
         match res {
             Ok((rs, elapsed)) => {
@@ -798,6 +868,17 @@ impl PagedTableDelegate {
         // Whatever asked for it (a header, a saved view), a virtual column is never a sort key.
         let mut order = order;
         order.retain(|(name, _)| !self.is_virtual(name));
+        if !std::mem::take(&mut self.action_pinned) {
+            let target = self.action_target();
+            let name = if filter != self.filter || value_filters != self.value_filters {
+                t!("action-filter", target = target)
+            } else if order != self.order {
+                t!("action-sort", target = target)
+            } else {
+                t!("action-refresh", target = target)
+            };
+            self.action = Some((ActionTag::new(name), Instant::now()));
+        }
         self.generation += 1;
         let generation = self.generation;
         // Everything in flight belongs to the old request: drop it.
@@ -817,6 +898,13 @@ impl PagedTableDelegate {
 
     pub fn refresh(&mut self, cx: &mut Context<TableState<Self>>) {
         self.reload(self.filter.clone(), self.order.clone(), cx);
+    }
+
+    /// [`refresh`](Self::refresh) as a step of `tag` (the re-read after applying changes).
+    pub fn refresh_in(&mut self, tag: ActionTag, cx: &mut Context<TableState<Self>>) {
+        self.action = Some((tag, Instant::now()));
+        self.action_pinned = true;
+        self.refresh(cx);
     }
 
     /// Drop in-flight loads and cancel the server-side statement.

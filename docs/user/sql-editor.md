@@ -33,7 +33,9 @@ The editor reads your script as you type (after a short pause) and checks it aga
 - **Colours by meaning:** tables, views, columns, aliases, with-queries, functions, parameters and keywords get their own colours.
 - **Hints:** the line under the editor shows the parameters of the function call you are typing (the current one stands out), or the column a value belongs to inside `INSERT … VALUES`. **Run options** (the sliders button in the toolbar) switches it off, and also holds the number of rows to fetch and *Stop on error*.
 - **Go to declaration:** Ctrl/Cmd+B, or Ctrl/Cmd+click, on an alias or with-query selects where it is defined; on a table or view it opens it and shows it in the explorer. Ctrl+Q shows what the name is.
-- **Problems:** the **Problems** tab next to Output lists every underline with its line and column; click one to jump to it.
+- **Inspections:** beyond errors, SaveSlot warns about code the server accepts but that is probably a mistake (a `DELETE` without `WHERE`, `= NULL`, a `NOT IN` over a nullable column, an unused alias, and more). See [Inspections](inspections.md) for the list and for turning each one up, down or off.
+- **Quick fixes:** Alt+Enter (or Ctrl/Cmd+.) lists what can be done at the cursor: fix the finding, qualify an ambiguous column, add an alias, create a missing table or column (opens the table form), try a write inside a `BEGIN … ROLLBACK`, or suppress the inspection for this statement or file. A fix is applied together and nothing runs by itself.
+- **Problems:** the **Problems** tab next to Output lists every underline, grouped by its id (`syntax`, `null-comparison`, …) with the worst group first; click one to jump to it.
 - **Structure:** the **Structure** tab lists the statements of the script with their with-queries and subqueries, and marks the one the cursor is in; click to jump.
 - **Folding:** multi-line statements, with-queries, subqueries, `$$ … $$` bodies and block comments can be folded from the gutter. Ctrl/Cmd+Alt+Shift+[ folds everything, Ctrl/Cmd+Alt+Shift+] unfolds it.
 - **Editing commands:**
@@ -54,3 +56,25 @@ The editor reads your script as you type (after a short pause) and checks it aga
 - **Closing a console** that still holds a script asks first, because closing discards its saved text.
 
 The completion list shows the kind of each entry in its detail text rather than an icon.
+
+## JSON, refactorings and usages
+
+**JSON in strings.** Where the editor can tell a string is JSON (`'…'::jsonb`, `CAST('…' AS json)`, an argument of `jsonb_*` functions, a value for a JSON column, the right side of `@>`, `<@`, `=`), it is checked and the error is underlined at its place inside the string, also when the string uses `''` or `E'\n'` escapes. Keys, strings and numbers are coloured. Strings for `jsonb_path_*`, `@?` and `@@` are checked as JSONPath on PostgreSQL.
+
+**Refactorings.** Press **Alt+Enter** on a name:
+
+- *Rename alias / WITH query / WITH column* asks for the new name and rewrites every use. If the new name would collide with another source or change what the query returns, nothing changes and the reason is shown in the Output panel.
+- *Introduce alias*, *Expand `*` to columns*, *Collapse columns to `*`*.
+- *Extract subquery to WITH query* (not for subqueries that use the outer query) and *Inline WITH query* (not for `MATERIALIZED`, recursive or data-changing queries).
+
+**Find usages.** **Alt+Enter** on a table, view or column offers *Find usages of …*: the Output panel lists each use in the current script with its line, marked read or write. Names the loaded model cannot resolve are listed as *possible* and are never changed by a rename. Other consoles, drafts and folders are not searched yet.
+
+## Live templates and postfix completion
+
+Type an abbreviation and accept the completion: `sel` (SELECT … FROM), `selw`, `ins`, `upd`, `del`, `cte`, `tx` at the start of a statement; `exists` and `case` inside one. The first placeholder is selected only where the editor supports it; otherwise the caret is placed on it. After a table name, type `.sel` or `.count` to turn `users` into `SELECT * FROM users`; after a column, `.isnull` or `.cast`; after a parenthesised query, `.exists`. Postfix items appear only where the name resolves.
+
+Your own templates go in `templates/*.toml` in the config folder; one with the same abbreviation as a shipped one replaces it. Problems in a file are reported and the other templates still load. See `docs/user/settings.md`.
+
+## Templates with Tab
+
+Type a template's abbreviation (`sel`, `selw`, `ins`…) and press **Tab**: it expands and its first placeholder is selected; Tab moves to the next one. Where no template is spelled, Tab indents as before.

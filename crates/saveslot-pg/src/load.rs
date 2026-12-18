@@ -38,6 +38,8 @@ pub(crate) enum LoadMsg {
 /// load back (everything since the last commit).
 pub struct Loader {
     pub(crate) tx: mpsc::Sender<LoadMsg>,
+    /// Reports the load on `finish`, or as failed when dropped first (ADR-079).
+    pub(crate) timer: Option<crate::timing::Timer>,
 }
 
 impl Loader {
@@ -61,13 +63,21 @@ impl Loader {
     }
 
     /// Commit; returns the rows loaded in all.
-    pub async fn finish(self) -> Result<u64, CoreError> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(LoadMsg::Finish { reply })
-            .await
-            .map_err(|_| CoreError::SessionClosed)?;
-        rx.await.map_err(|_| CoreError::SessionClosed)?
+    pub async fn finish(mut self) -> Result<u64, CoreError> {
+        let timer = self.timer.take();
+        let res = async {
+            let (reply, rx) = oneshot::channel();
+            self.tx
+                .send(LoadMsg::Finish { reply })
+                .await
+                .map_err(|_| CoreError::SessionClosed)?;
+            rx.await.map_err(|_| CoreError::SessionClosed)?
+        }
+        .await;
+        if let Some(t) = timer {
+            t.finish(res.is_ok());
+        }
+        res
     }
 }
 

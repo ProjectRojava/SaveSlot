@@ -4,6 +4,8 @@
 //! goes to the task board a few times a second, and the summary (rows loaded and rejected, time,
 //! rate) is announced when it ends.
 
+use crate::i18n::t;
+use saveslot_core::timing::ActionTag;
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -204,7 +206,14 @@ impl ImportTasks {
             },
         );
         let task = cx.spawn(async move |this, cx| {
-            let session = match SessionHandle::connect(&runtime, &profile, password).await {
+            let session = match crate::op_log::connect_in(
+                &runtime,
+                &profile,
+                password,
+                &ActionTag::new(t!("action-import")),
+            )
+            .await
+            {
                 Ok(s) => s,
                 Err(e) => {
                     this.update(cx, |t, cx| {
@@ -217,7 +226,14 @@ impl ImportTasks {
             let source = match &j.source {
                 JobSource::Copy {
                     profile, password, ..
-                } => match SessionHandle::connect(&runtime, profile, password.clone()).await {
+                } => match crate::op_log::connect_in(
+                    &runtime,
+                    profile,
+                    password.clone(),
+                    &ActionTag::new(t!("action-import")),
+                )
+                .await
+                {
                     Ok(s) => Some(s),
                     Err(e) => {
                         session.close();

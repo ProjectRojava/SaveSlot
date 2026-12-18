@@ -19,6 +19,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use saveslot_core::folders::{self, Row};
+use saveslot_core::timing::ActionTag;
 use saveslot_core::{ConnectionProfile, CoreError, EnvTag, FolderMeta, Secret};
 use saveslot_pg::SessionHandle;
 use uuid::Uuid;
@@ -41,6 +42,8 @@ pub enum ManagerEvent {
         profile: ConnectionProfile,
         password: Option<Secret>,
         session: SessionHandle,
+        /// The connect, so the object load that follows counts towards it (ADR-080).
+        action: ActionTag,
     },
 }
 
@@ -787,9 +790,10 @@ impl ConnectionManager {
         self.failure = None;
         self.connecting = Some(profile.name.clone());
         let rt = cx.global::<AppState>().runtime.clone();
+        let tag = ActionTag::new(t!("action-connect", target = profile.name.clone()));
         self.connect_task = Some(cx.spawn(async move |this, cx| {
             let started = Instant::now();
-            let res = SessionHandle::connect(&rt, &profile, password.clone()).await;
+            let res = SessionHandle::connect_in(&rt, &profile, password.clone(), Some(&tag)).await;
             crate::perf::since("connect", started);
             this.update(cx, |this, cx| {
                 this.connecting = None;
@@ -807,6 +811,7 @@ impl ConnectionManager {
                             profile,
                             password,
                             session,
+                            action: tag,
                         });
                     }
                     Err(e) => this.show_failure(&e, profile.expected_flavor),
@@ -880,7 +885,8 @@ impl ConnectionManager {
                 password
             };
             let started = Instant::now();
-            let res = SessionHandle::connect(&rt, &profile, password).await;
+            let tag = ActionTag::new(t!("action-test-connection", target = profile.name.clone()));
+            let res = SessionHandle::connect_in(&rt, &profile, password, Some(&tag)).await;
             let out = match res {
                 Ok(s) => {
                     let msg = success_summary(s.info(), started.elapsed());
@@ -1191,9 +1197,14 @@ impl Render for ConnectionManager {
     }
 }
 
-/// The environment tag as a coloured badge; nothing for untagged.
-fn env_badge(tag: EnvTag, dark: bool) -> Option<gpui_kit::Div> {
-    env_color(tag, dark).map(|c| ui::badge(env_label(tag), c))
+/// The environment tag as a coloured badge on a surface of colour `backdrop`; nothing for untagged.
+fn env_badge(
+    tag: EnvTag,
+    dark: bool,
+    backdrop: gpui_kit::Hsla,
+    cx: &gpui_kit::App,
+) -> Option<gpui_kit::Div> {
+    env_color(tag, dark).map(|c| ui::badge_on(env_label(tag), c, backdrop, cx))
 }
 
 /// Engine glyph of a profile: a file for SQLite, a server for networked engines.

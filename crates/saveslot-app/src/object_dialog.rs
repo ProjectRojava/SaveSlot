@@ -3,6 +3,8 @@
 //! is what runs. An object that changed on the server while the form was open is not touched.
 //! Read-only connections cannot run; production ones need the confirmation box.
 
+use crate::i18n::t;
+use saveslot_core::timing::ActionTag;
 use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
@@ -185,9 +187,12 @@ async fn load(
     target: &ObjectTarget,
 ) -> Result<(SessionHandle, Draft), String> {
     let text = |e| crate::grid::error_text(&e);
-    let session = ProfileConnections::session_for(conns, cx, target.database())
+    let tag = ActionTag::new(t!("action-open-editor"));
+    // The dialog keeps the untagged handle: later clicks (Show columns, Run) are actions of their own.
+    let kept = ProfileConnections::session_for_in(conns, cx, target.database(), Some(&tag))
         .await
         .map_err(text)?;
+    let session = kept.in_action(&tag);
     let engine = session.info().engine;
     let caps = session.info().capabilities;
     let (database, schema, kind, name, object) = match target {
@@ -201,9 +206,15 @@ async fn load(
                     superuser: r.superuser,
                     create_database: r.create_database,
                     create_role: r.create_role,
+                    replication: r.replication,
+                    bypass_rls: r.bypass_rls,
+                    connection_limit: r.connection_limit,
+                    valid_until: r.valid_until,
+                    member_of: r.member_of,
+                    set_password: false,
                 })
                 .collect();
-            return Ok((session, Draft::Role(RoleDraft::new(engine, existing))));
+            return Ok((kept, Draft::Role(RoleDraft::new(engine, existing))));
         }
         ObjectTarget::New {
             database,
@@ -240,7 +251,7 @@ async fn load(
             dependencies: Vec::new(),
         }
     } else {
-        ProfileConnections::read_table_schema(conns, cx, database, schema)
+        ProfileConnections::read_table_schema(conns, cx, database, schema, &tag)
             .await
             .map_err(text)?
             .1
@@ -264,7 +275,7 @@ async fn load(
             .map_err(|e| e.to_string())?,
         None => ObjectDraft::create(engine, database, read, kind, context),
     };
-    Ok((session, Draft::Object(Box::new(draft))))
+    Ok((kept, Draft::Object(Box::new(draft))))
 }
 
 impl ObjectDialog {
@@ -322,12 +333,14 @@ impl ObjectDialog {
             .enumerate()
             .map(|(at, field)| match &field.value {
                 _ if field.locked => (FieldInput::None, None),
-                FieldValue::Line(value) => {
+                FieldValue::Line(value) | FieldValue::Secret(value) => {
                     let (value, hint) = (value.clone(), field.hint);
+                    let secret = matches!(field.value, FieldValue::Secret(_));
                     let input = cx.new(|cx| {
                         InputState::new(window, cx)
                             .default_value(value)
                             .placeholder(hint)
+                            .masked(secret)
                     });
                     let events = cx.subscribe_in(&input, window, move |t, i, ev, _, cx| {
                         if matches!(ev, InputEvent::Change) {
@@ -405,7 +418,8 @@ impl ObjectDialog {
         let Ok(statements) = r.preview.clone() else {
             return;
         };
-        let (session, draft) = (r.session.clone(), r.draft.clone());
+        let tag = ActionTag::new(t!("action-run-change"));
+        let (session, draft) = (r.session.in_action(&tag), r.draft.clone());
         self.running = true;
         self.error = None;
         let conns = self.conns.clone();
@@ -417,18 +431,24 @@ impl ObjectDialog {
             let stale = match &draft {
                 Draft::Object(d) if !d.is_new() => {
                     // A schema's own draft reads itself; everything else its schema.
-                    ProfileConnections::read_table_schema(&weak, cx, &database, d.schema_name())
-                        .await
-                        .map_err(|e| crate::grid::error_text(&e))
-                        .and_then(|(_, fresh)| {
-                            if d.changed_on_server(&fresh) {
-                                Err("It changed on the server while this was open, so nothing \
+                    ProfileConnections::read_table_schema(
+                        &weak,
+                        cx,
+                        &database,
+                        d.schema_name(),
+                        &tag,
+                    )
+                    .await
+                    .map_err(|e| crate::grid::error_text(&e))
+                    .and_then(|(_, fresh)| {
+                        if d.changed_on_server(&fresh) {
+                            Err("It changed on the server while this was open, so nothing \
                                      was run. Close this and open it again."
-                                    .into())
-                            } else {
-                                Ok(())
-                            }
-                        })
+                                .into())
+                        } else {
+                            Ok(())
+                        }
+                    })
                 }
                 _ => Ok(()),
             };
@@ -447,7 +467,30 @@ impl ObjectDialog {
                 .map(|s| s.sql.as_str())
                 .collect::<Vec<_>>()
                 .join(";\n");
+            // A role's password reaches the server as a SCRAM verifier computed here, only now;
+            // the history line and every message keep the masked text (ADR-076).
+            let verifier = match &draft {
+                Draft::Role(d) => d.password().map(saveslot_pg::scram_verifier),
+                _ => None,
+            };
+            let statements = match &verifier {
+                Some(v) => statements
+                    .into_iter()
+                    .map(|mut s| {
+                        s.sql = s.sql.replace(
+                            saveslot_schema::PASSWORD_MASK,
+                            &format!("PASSWORD {}", saveslot_core::quote_literal(v)),
+                        );
+                        s
+                    })
+                    .collect(),
+                None => statements,
+            };
             let res = session.run_schema(statements).await;
+            let res = match (&verifier, res) {
+                (Some(v), Err(e)) => Err(e.scrubbed(v)),
+                (_, res) => res,
+            };
             let duration = started.elapsed();
             let schema = draft.schema();
             cx.update(|cx| {
@@ -516,7 +559,9 @@ impl ObjectDialog {
         let Some(definition) = definition else {
             return;
         };
-        let session = r.session.clone();
+        let session = r
+            .session
+            .in_action(&ActionTag::new(t!("action-read-columns")));
         let probe = match columns_probe(session.info().engine, &definition) {
             Ok(probe) => probe,
             Err(e) => {
@@ -598,6 +643,7 @@ impl ObjectDialog {
                 .h(px(130.))
                 .child(Editor::new(editor).h(gpui_kit::relative(1.)))
                 .into_any_element(),
+            (FieldValue::Secret(_), _) => Label::new("••••••••").into_any_element(),
             (
                 FieldValue::Line(v) | FieldValue::Text(v) | FieldValue::Choice { value: v, .. },
                 _,

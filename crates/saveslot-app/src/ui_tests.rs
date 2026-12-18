@@ -24,16 +24,21 @@ pub(crate) fn setup(cx: &mut TestAppContext) -> Store {
     let (db, _) = store.open_db();
     cx.update(|cx| {
         gpui_kit::init(cx);
+        // As in `main`. The headless harness has a fixed empty asset source (no way to hand it
+        // `assets::Assets`), so drawn icons load nothing here; tests load paths directly.
+        theme::install_icon_resolver(cx);
+        crate::ui::load_fonts(cx);
         cx.set_global(AppState {
             store: st,
             settings: Settings::default(),
-            runtime,
+            runtime: runtime.clone(),
             secrets: Arc::new(MemorySecretStore::new()),
             keychain_persistent: false,
             session_secrets: Arc::new(MemorySecretStore::new()),
             db: db.clone(),
             history: Arc::new(store.history(db, 1000)),
         });
+        crate::op_log::install(&runtime, cx);
     });
     store
 }
@@ -106,8 +111,8 @@ fn toggling_the_theme_is_saved_and_loads_the_named_theme_with_the_control_radius
     assert_eq!(name(cx), DEFAULT_DARK_THEME);
     assert_eq!(
         cx.read(|cx| f32::from(Theme::global(cx).radius)),
-        4.0,
-        "the one control radius, whatever the theme says"
+        0.0,
+        "the default pixel themes are square"
     );
 
     cx.dispatch_action(window, ToggleTheme);

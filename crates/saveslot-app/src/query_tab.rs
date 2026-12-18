@@ -56,12 +56,16 @@ use crate::notify::{Notice as UiNotice, Severity, notify};
 use crate::profile_connections::ProfileConnections;
 use crate::state::AppState;
 use crate::ui;
+use saveslot_core::timing::ActionTag;
 
 mod compare;
 pub(crate) mod editing;
-mod language;
+pub(crate) mod language;
 mod output;
 mod params;
+mod plan;
+#[cfg(test)]
+pub(crate) use plan::PlanMode;
 mod result_edit;
 
 #[cfg(test)]
@@ -98,6 +102,8 @@ pub enum QueryEvent {
         database: String,
         schemas: Option<Vec<String>>,
     },
+    /// A code action asks for the table form (Create table, Create column).
+    OpenTableDialog(crate::table_dialog::TableTarget),
     /// Open `sql` in a new query tab (double-click in the history).
     OpenInNewTab { database: String, sql: String },
 }
@@ -245,6 +251,9 @@ pub struct QueryTab {
     pub messages: Vec<Message>,
     run: Option<RunState>,
     run_task: Option<Task<()>>,
+    /// The action of the run or result apply in flight: the editability checks that follow
+    /// it are its steps too, and take it (ADR-080).
+    check_action: Option<ActionTag>,
     tick_task: Option<Task<()>>,
     pub tx: TxStatus,
     /// When SaveSlot opens a transaction for the user (TX-1).
@@ -266,6 +275,10 @@ pub struct QueryTab {
     language: language::Language,
     /// What the lower panel shows while no result tab is selected.
     pub panel: editing::Panel,
+    plan: Option<plan::PlanState>,
+    last_plans: plan::LastPlans,
+    explaining: bool,
+    explain_task: Option<Task<()>>,
     /// The result tab being renamed, and its input.
     renaming: Option<(usize, Entity<InputState>)>,
     /// The schema chosen for this console (`SET search_path`), if any.
@@ -409,7 +422,17 @@ impl QueryTab {
         let language = {
             let engine = conns.read(cx).session.info().engine;
             let dialect = saveslot_lang::sql_dialect(engine);
-            language::Language::new(engine, dialect, Self::language_patterns(dialect, cx))
+            let info = conns.read(cx).session.info();
+            let server_version = saveslot_lang::parse_server_version(&info.server_version);
+            let config_dir = cx.global::<AppState>().store.config_dir.clone();
+            language::Language::new(
+                engine,
+                dialect,
+                Self::language_patterns(dialect, cx),
+                production,
+                server_version,
+                config_dir,
+            )
         };
         let mut this = Self {
             conns,
@@ -422,6 +445,7 @@ impl QueryTab {
             messages: Vec::new(),
             run: None,
             run_task: None,
+            check_action: None,
             tick_task: None,
             tx: TxStatus::Idle,
             tx_mode: TxMode::default_for(production),
@@ -431,6 +455,10 @@ impl QueryTab {
             pending_params: None,
             language,
             panel: editing::Panel::default(),
+            plan: None,
+            last_plans: Default::default(),
+            explaining: false,
+            explain_task: None,
             renaming: None,
             schema: None,
             schema_select,
@@ -532,6 +560,28 @@ impl QueryTab {
         });
         // Programmatic edits raise no `Change`; typing does.
         self.schedule_analysis(cx);
+    }
+
+    /// Replace the whole text (a rename rewrote the script) and analyse it again.
+    pub fn replace_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |e, cx| e.set_value(text, window, cx));
+        self.schedule_analysis(cx);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn selected_range_for_test(&self, cx: &gpui_kit::App) -> std::ops::Range<usize> {
+        self.editor.read(cx).selected_range()
+    }
+
+    #[cfg(test)]
+    pub fn expand_template_for_test(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.expand_template(window, cx)
     }
 
     pub fn text(&self, cx: &gpui_kit::App) -> String {
@@ -840,13 +890,19 @@ impl QueryTab {
         let existing = self.session.clone();
         let (max_rows, stop_on_error) = (self.max_rows, self.stop_on_error);
         let rt = cx.global::<AppState>().runtime.clone();
+        let tag = ActionTag::new(if total == 1 {
+            t!("action-run-statement")
+        } else {
+            t!("action-run-script", count = total)
+        });
+        self.check_action = Some(tag.clone());
         self.run_task = Some(cx.spawn_in(window, async move |this, cx| {
             // Lazily open this tab's own session on the first run (design §6.4).
             let session = match existing {
                 Some(s) => s,
                 None => {
                     let (profile, pw) = conns.read_with(cx, |c, _| c.connection_params(&db));
-                    match SessionHandle::connect(&rt, &profile, pw).await {
+                    match SessionHandle::connect_in(&rt, &profile, pw, Some(&tag)).await {
                         Ok(s) => {
                             conns
                                 .update(cx, |c, cx| c.register_data_session(tab_id, s.clone(), cx));
@@ -864,6 +920,8 @@ impl QueryTab {
                     }
                 }
             };
+            // Every statement of the run is a step of one action (ADR-080).
+            let session = session.in_action(&tag);
             if dry_run {
                 let r = session.execute("BEGIN", ExecOptions::default()).await;
                 let ok = this
@@ -928,7 +986,15 @@ impl QueryTab {
                         break;
                     }
                 }
-                let res = session.execute_bound(&send, binds, opts).await;
+                // A script's statements read as numbered steps; a single one needs no name.
+                let res = if total > 1 {
+                    session
+                        .step(t!("step-statement", n = i + 1, total = total))
+                        .execute_bound(&send, binds, opts)
+                        .await
+                } else {
+                    session.execute_bound(&send, binds, opts).await
+                };
                 let keep_going = this
                     .update_in(cx, |t, window, cx| {
                         t.on_result(sql, start, res, stop_on_error, window, cx)
@@ -2218,6 +2284,7 @@ impl Render for QueryTab {
                     .primary()
                     .small()
                     .icon(IconName::Play)
+                    .map(|b| ui::label_font(b, cx))
                     .label(t!("query-run"))
                     .tooltip_with_action(t!("query-run-tip"), &RunStatement, None)
                     .disabled(running.is_some())
@@ -2261,6 +2328,7 @@ impl Render for QueryTab {
                 .ghost()
                 .small()
                 .icon(IconName::ArrowRightLeft)
+                .map(|b| ui::label_font(b, cx))
                 .label(mode.label())
                 .dropdown_caret(true)
                 .tooltip(t!("query-transaction-tip"))
@@ -2303,6 +2371,7 @@ impl Render for QueryTab {
                         .success()
                         .small()
                         .icon(IconName::Check)
+                        .map(|b| ui::label_font(b, cx))
                         .label(t!("query-commit"))
                         .tooltip_with_action(t!("query-commit"), &CommitTransaction, None)
                         .on_click(cx.listener(|this, _, w, cx| this.commit(w, cx))),
@@ -2312,6 +2381,7 @@ impl Render for QueryTab {
                         .small()
                         .outline()
                         .icon(IconName::Undo2)
+                        .map(|b| ui::label_font(b, cx))
                         .label(t!("query-rollback"))
                         .tooltip_with_action(t!("query-rollback"), &RollbackTransaction, None)
                         .on_click(cx.listener(|this, _, w, cx| this.rollback(w, cx))),
@@ -2535,6 +2605,14 @@ impl Render for QueryTab {
                 0,
                 editing::Panel::Structure,
                 cx,
+            ))
+            .child(panel_tab(
+                "plan-tab",
+                IconName::ListTree,
+                "Plan".to_string(),
+                0,
+                editing::Panel::Plan,
+                cx,
             ));
         let mut strip = h_flex()
             .flex_shrink_0()
@@ -2616,6 +2694,7 @@ impl Render for QueryTab {
         let body: gpui_kit::AnyElement = match self.active.and_then(|i| self.results.get(i)) {
             None if self.panel == editing::Panel::Problems => self.render_problems(cx),
             None if self.panel == editing::Panel::Structure => self.render_structure(cx),
+            None if self.panel == editing::Panel::Plan => self.render_plan(cx),
             None => v_flex()
                 .id("messages")
                 .overflow_y_scroll()
@@ -3062,6 +3141,14 @@ impl Render for QueryTab {
             .on_action(
                 cx.listener(|this, _: &DryRun, w, cx| this.dry_run(RunScope::Statement, w, cx)),
             )
+            .on_action(cx.listener(|this, _: &ExpandTemplate, w, cx| {
+                // Not a template: the key does what it did before (indent).
+                if !this.expand_template(w, cx) {
+                    w.dispatch_action(Box::new(gpui_kit::component::input::IndentInline), cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Explain, w, cx| this.explain(false, w, cx)))
+            .on_action(cx.listener(|this, _: &ExplainAnalyze, w, cx| this.explain(true, w, cx)))
             .on_action(cx.listener(|this, _: &CancelQuery, w, cx| {
                 if this.is_running() {
                     this.cancel(w, cx);
@@ -3107,6 +3194,9 @@ impl Render for QueryTab {
             )
             .on_action(
                 cx.listener(|this, _: &TriggerCompletion, w, cx| this.trigger_completion(w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowCodeActions, w, cx| this.show_code_actions(w, cx)),
             )
             .on_action(cx.listener(|this, _: &ToggleHistory, _, cx| {
                 this.show_history = !this.show_history;

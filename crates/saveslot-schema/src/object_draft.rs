@@ -71,6 +71,8 @@ pub enum FieldValue {
     /// Several lines.
     Text(String),
     Flag(bool),
+    /// Typed but never shown, logged or kept: a password (ADR-076).
+    Secret(String),
     Choice {
         value: String,
         options: Vec<String>,
@@ -464,7 +466,9 @@ impl ObjectDraft {
             return;
         };
         match &mut field.value {
-            FieldValue::Line(v) | FieldValue::Text(v) => *v = value.to_owned(),
+            FieldValue::Line(v) | FieldValue::Text(v) | FieldValue::Secret(v) => {
+                *v = value.to_owned()
+            }
             FieldValue::Flag(v) => *v = value == "true",
             FieldValue::Choice { value: v, .. } => *v = value.to_owned(),
         }
@@ -797,8 +801,12 @@ pub fn columns_probe(engine: EngineKind, definition: &str) -> Result<String, Dra
     ))
 }
 
-/// A role's name and attributes. No password: Phase 15 sets those, so none can appear in a
-/// preview or in history.
+/// The text a password has in every statement that leaves the draft: the dialog swaps in the
+/// verifier only at the moment of running (ADR-076).
+pub const PASSWORD_MASK: &str = "PASSWORD '***'";
+
+/// A role's name and attributes. The password is not part of it: `set_password` only says that
+/// one is being set, and statements carry [`PASSWORD_MASK`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Role {
     pub name: String,
@@ -806,10 +814,19 @@ pub struct Role {
     pub superuser: bool,
     pub create_database: bool,
     pub create_role: bool,
+    pub replication: bool,
+    pub bypass_rls: bool,
+    /// PostgreSQL only; `None` is no limit.
+    pub connection_limit: Option<i64>,
+    pub valid_until: Option<String>,
+    /// The roles this one is a member of.
+    pub member_of: Vec<String>,
+    pub set_password: bool,
 }
 
-/// `CREATE ROLE`, or `ALTER ROLE` with only the attributes that differ from `old`.
-fn role_statements(
+/// `CREATE ROLE`, or `ALTER ROLE` with only what differs from `old`, then `GRANT`/`REVOKE` for the
+/// memberships that changed.
+pub fn role_statements(
     engine: EngineKind,
     old: Option<&Role>,
     new: &Role,
@@ -818,16 +835,23 @@ fn role_statements(
     if name.is_empty() {
         return Err(invalid("The role needs a name."));
     }
+    if new.connection_limit.is_some() && engine != EngineKind::Postgres {
+        return Err(invalid("This server has no connection limit for roles."));
+    }
+    let dialect = dialect_for(engine);
+    let quote = |n: &str| dialect.quote_ident(n).map_err(|e| invalid(e.to_string()));
     let attributes = |role: &Role| {
         [
             (role.login, "LOGIN"),
             (role.superuser, "SUPERUSER"),
             (role.create_database, "CREATEDB"),
             (role.create_role, "CREATEROLE"),
+            (role.replication, "REPLICATION"),
+            (role.bypass_rls, "BYPASSRLS"),
         ]
     };
     let was = old.map(attributes);
-    let words: Vec<String> = attributes(new)
+    let mut words: Vec<String> = attributes(new)
         .into_iter()
         .enumerate()
         .filter(|(i, (set, _))| match &was {
@@ -839,22 +863,60 @@ fn role_statements(
             format!("{no}{word}")
         })
         .collect();
-    if old.is_some() && words.is_empty() {
-        return Ok(Vec::new());
+    if new.connection_limit != old.and_then(|o| o.connection_limit)
+        && (old.is_some() || new.connection_limit.is_some())
+    {
+        words.push(format!(
+            "CONNECTION LIMIT {}",
+            new.connection_limit.unwrap_or(-1)
+        ));
     }
-    let quoted = dialect_for(engine)
-        .quote_ident(name)
-        .map_err(|e| invalid(e.to_string()))?;
-    let verb = if old.is_some() { "ALTER" } else { "CREATE" };
-    let with = if words.is_empty() {
-        String::new()
-    } else {
-        format!(" WITH {}", words.join(" "))
-    };
-    Ok(vec![SchemaStatement::new(
-        format!("{verb} ROLE {quoted}{with}"),
-        name,
-    )])
+    let until = new
+        .valid_until
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let old_until = old.and_then(|o| o.valid_until.as_deref());
+    if until != old_until && (old.is_some() || until.is_some()) {
+        words.push(format!(
+            "VALID UNTIL {}",
+            saveslot_core::quote_literal(until.unwrap_or("infinity"))
+        ));
+    }
+    if new.set_password {
+        words.push(PASSWORD_MASK.to_owned());
+    }
+    let mut out = Vec::new();
+    let quoted = quote(name)?;
+    if old.is_none() || !words.is_empty() {
+        let verb = if old.is_some() { "ALTER" } else { "CREATE" };
+        let with = if words.is_empty() {
+            String::new()
+        } else {
+            format!(" WITH {}", words.join(" "))
+        };
+        out.push(SchemaStatement::new(
+            format!("{verb} ROLE {quoted}{with}"),
+            name,
+        ));
+    }
+    let before: BTreeSet<&str> = old
+        .map(|o| o.member_of.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+    let after: BTreeSet<&str> = new.member_of.iter().map(String::as_str).collect();
+    for r in after.difference(&before) {
+        out.push(SchemaStatement::new(
+            format!("GRANT {} TO {quoted}", quote(r)?),
+            name,
+        ));
+    }
+    for r in before.difference(&after) {
+        out.push(SchemaStatement::new(
+            format!("REVOKE {} FROM {quoted}", quote(r)?),
+            name,
+        ));
+    }
+    Ok(out)
 }
 
 /// The role dialog's form: a new role, or the attributes of one that exists.
@@ -886,12 +948,12 @@ impl RoleDraft {
             ..line("Role", "", "")
         };
         draft.fields = std::iter::once(picker)
-            .chain(Self::attribute_fields(None))
+            .chain(Self::attribute_fields(engine, None))
             .collect();
         draft
     }
 
-    fn attribute_fields(role: Option<&Role>) -> Vec<FormField> {
+    fn attribute_fields(engine: EngineKind, role: Option<&Role>) -> Vec<FormField> {
         let mut name = line(NAME, role.map(|r| r.name.clone()).unwrap_or_default(), "");
         name.locked = role.is_some();
         let role = role.cloned().unwrap_or_default();
@@ -901,6 +963,33 @@ impl RoleDraft {
             flag("Superuser", role.superuser),
             flag("Can create databases", role.create_database),
             flag("Can create roles", role.create_role),
+            flag("Can replicate", role.replication),
+            flag("Bypasses row security", role.bypass_rls),
+            line(
+                "Connection limit",
+                role.connection_limit
+                    .map(|n| n.to_string())
+                    .unwrap_or_default(),
+                if engine == EngineKind::Postgres {
+                    "Blank for no limit"
+                } else {
+                    "Not available on this server"
+                },
+            ),
+            line(
+                "Valid until",
+                role.valid_until.clone().unwrap_or_default(),
+                "Blank for ever, e.g. 2030-01-01",
+            ),
+            line(
+                "Member of",
+                role.member_of.join(", "),
+                "Roles, comma-separated",
+            ),
+            FormField {
+                value: FieldValue::Secret(String::new()),
+                ..line("Password", "", "Blank keeps it; never shown or saved")
+            },
         ]
     }
 
@@ -926,34 +1015,73 @@ impl RoleDraft {
             return;
         };
         match &mut field.value {
-            FieldValue::Line(v) | FieldValue::Text(v) => *v = value.to_owned(),
+            FieldValue::Line(v) | FieldValue::Text(v) | FieldValue::Secret(v) => {
+                *v = value.to_owned()
+            }
             FieldValue::Flag(v) => *v = value == "true",
             FieldValue::Choice { value: v, .. } => *v = value.to_owned(),
         }
         if at == 0 {
-            let attributes = Self::attribute_fields(self.chosen());
+            let attributes = Self::attribute_fields(self.engine, self.chosen());
             self.fields.truncate(1);
             self.fields.extend(attributes);
         }
     }
 
     pub fn statements(&self) -> Result<Vec<SchemaStatement>, DraftError> {
-        let flagged = |at: usize| {
+        let by = |label: &str| {
             self.fields
-                .get(at)
-                .is_some_and(|f| f.value == FieldValue::Flag(true))
+                .iter()
+                .find(|f| f.label == label)
+                .map(|f| &f.value)
+        };
+        let flagged = |label: &str| by(label) == Some(&FieldValue::Flag(true));
+        let line = |label: &str| match by(label) {
+            Some(FieldValue::Line(v) | FieldValue::Secret(v)) => v.trim().to_owned(),
+            _ => String::new(),
+        };
+        let limit = line("Connection limit");
+        let connection_limit = if limit.is_empty() {
+            None
+        } else {
+            Some(
+                limit
+                    .parse::<i64>()
+                    .map_err(|_| invalid("The connection limit must be a whole number."))?,
+            )
         };
         let new = Role {
-            name: match self.fields.get(1).map(|f| &f.value) {
-                Some(FieldValue::Line(v)) => v.trim().to_owned(),
-                _ => String::new(),
-            },
-            login: flagged(2),
-            superuser: flagged(3),
-            create_database: flagged(4),
-            create_role: flagged(5),
+            name: line(NAME),
+            login: flagged("Can log in"),
+            superuser: flagged("Superuser"),
+            create_database: flagged("Can create databases"),
+            create_role: flagged("Can create roles"),
+            replication: flagged("Can replicate"),
+            bypass_rls: flagged("Bypasses row security"),
+            connection_limit,
+            valid_until: Some(line("Valid until")).filter(|v| !v.is_empty()),
+            member_of: line("Member of")
+                .split(',')
+                .map(|r| r.trim().to_owned())
+                .filter(|r| !r.is_empty())
+                .collect(),
+            set_password: !line("Password").is_empty(),
         };
         role_statements(self.engine, self.chosen(), &new)
+    }
+
+    /// The password typed, for the moment of running. It is never part of a statement, a preview
+    /// or history.
+    pub fn password(&self) -> Option<&str> {
+        match self
+            .fields
+            .iter()
+            .find(|f| f.label == "Password")
+            .map(|f| &f.value)
+        {
+            Some(FieldValue::Secret(v)) if !v.is_empty() => Some(v),
+            _ => None,
+        }
     }
 }
 

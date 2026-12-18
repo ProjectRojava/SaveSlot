@@ -304,6 +304,9 @@ impl DataTab {
         };
         self.applying = true;
         cx.notify();
+        let tag = self.new_apply_action();
+        let session = session.in_action(&tag);
+        self.apply_action = Some(tag);
         self.apply_task = Some(cx.spawn_in(window, async move |this, cx| {
             let res = session.apply(plan.clone(), ApplyOptions::default()).await;
             this.update_in(cx, |t, window, cx| {
@@ -324,6 +327,7 @@ impl DataTab {
     ) {
         self.applying = false;
         self.apply_task = None;
+        let tag = self.apply_action.take();
         let Some(table) = self.table().cloned() else {
             return;
         };
@@ -334,7 +338,10 @@ impl DataTab {
                 self.show_saved(cx);
                 table.update(cx, |t, tcx| {
                     t.delegate_mut().forget_applied(&r, &one);
-                    t.delegate_mut().refresh(tcx);
+                    match tag {
+                        Some(tag) => t.delegate_mut().refresh_in(tag, tcx),
+                        None => t.delegate_mut().refresh(tcx),
+                    }
                 });
                 self.submit_next(window, cx);
             }

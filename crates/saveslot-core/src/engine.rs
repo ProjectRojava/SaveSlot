@@ -62,7 +62,13 @@ impl EngineKind {
             | C::RETURNING
             | C::UPDATE_DEFAULT
             | C::ROLES
-            | C::NOTICES;
+            | C::NOTICES
+            | C::ACTIVITY
+            | C::CANCEL_SESSIONS
+            | C::LOCKS
+            | C::SERVER_SETTINGS
+            | C::STATEMENT_STATS
+            | C::MAINTENANCE;
         match self {
             EngineKind::Postgres => {
                 pg_wire
@@ -83,11 +89,17 @@ impl EngineKind {
                     | C::CONCURRENT_INDEX
                     | C::TABLE_STORAGE
                     | C::ROW_SECURITY
+                    | C::GENERIC_PLAN
+                    | C::VACUUM_OPTIONS
+                    | C::COLUMN_PRIVILEGES
             }
             EngineKind::Cockroach => {
                 pg_wire
                     | C::SNAPSHOT_READS
                     | C::JOBS
+                    | C::CLUSTER_SETTINGS
+                    | C::DISTSQL_PLAN
+                    | C::BACKUP_RESTORE
                     | C::DROP_CASCADE
                     | C::IDENTITY_COLUMNS
                     | C::ROUTINES
@@ -107,6 +119,7 @@ impl EngineKind {
                     | C::TRANSACTIONAL_DDL
                     | C::TABLE_REBUILD
                     | C::TRIGGERS
+                    | C::MAINTENANCE
             }
             EngineKind::MySql | EngineKind::MariaDb => C::NONE,
         }
@@ -182,6 +195,30 @@ impl Capabilities {
     pub const TABLE_STORAGE: Self = Self(1 << 32);
     /// Row-level security.
     pub const ROW_SECURITY: Self = Self(1 << 33);
+    /// Who is connected and what they run (`pg_stat_activity`, `SHOW CLUSTER SESSIONS`).
+    pub const ACTIVITY: Self = Self(1 << 34);
+    /// Cancel another session's query or end the session (ADR-076).
+    pub const CANCEL_SESSIONS: Self = Self(1 << 35);
+    /// Who blocks whom.
+    pub const LOCKS: Self = Self(1 << 36);
+    /// The server's settings can be listed.
+    pub const SERVER_SETTINGS: Self = Self(1 << 37);
+    /// Per-statement statistics (`pg_stat_statements`, CockroachDB statement statistics).
+    pub const STATEMENT_STATS: Self = Self(1 << 38);
+    /// `EXPLAIN (GENERIC_PLAN)` for a parameterised statement.
+    pub const GENERIC_PLAN: Self = Self(1 << 39);
+    /// Settings are cluster-wide and changed with `SET CLUSTER SETTING`.
+    pub const CLUSTER_SETTINGS: Self = Self(1 << 40);
+    /// Maintenance actions (`VACUUM`, `ANALYZE`, `REINDEX`, `SPLIT AT`, …) exist.
+    pub const MAINTENANCE: Self = Self(1 << 41);
+    /// `BACKUP`, `RESTORE`, `EXPORT` and `IMPORT INTO` as server jobs (CockroachDB).
+    pub const BACKUP_RESTORE: Self = Self(1 << 42);
+    /// `VACUUM (FULL, FREEZE, …)` options and `ANALYZE (VERBOSE)` (PostgreSQL).
+    pub const VACUUM_OPTIONS: Self = Self(1 << 43);
+    /// `GRANT SELECT (column) …` (PostgreSQL).
+    pub const COLUMN_PRIVILEGES: Self = Self(1 << 44);
+    /// `EXPLAIN (DISTSQL)`: a link that draws how CockroachDB distributes a query.
+    pub const DISTSQL_PLAN: Self = Self(1 << 45);
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0

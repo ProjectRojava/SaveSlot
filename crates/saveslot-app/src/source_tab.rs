@@ -15,6 +15,7 @@ use crate::i18n::t;
 use crate::profile_connections::ProfileConnections;
 use crate::sidebar::ObjectRef;
 use crate::ui;
+use saveslot_core::timing::ActionTag;
 
 pub enum SourceTabEvent {
     /// "Open in new query tab".
@@ -36,13 +37,25 @@ pub fn fetch_source(
     let o = o.clone();
     cx.spawn(async move |cx| {
         if relation_kind_of(o.kind).is_some() {
-            let (_, ddl) = ProfileConnections::describe(&weak, cx, &o.database, &o.schema, &o.name)
-                .await
-                .map_err(|e| crate::grid::error_text(&e))?;
+            let tag = ActionTag::new(t!(
+                "action-describe",
+                target = format!("{}.{}", o.schema, o.name)
+            ));
+            let (_, ddl) = ProfileConnections::describe(
+                &weak,
+                cx,
+                &o.database,
+                &o.schema,
+                &o.name,
+                Some(&tag),
+            )
+            .await
+            .map_err(|e| crate::grid::error_text(&e))?;
             return ddl.map_err(|e| crate::grid::error_text(&e));
         }
         // Large schemas are read without sources (ADR-019 levels): read this object's now.
-        ProfileConnections::read_object_source(&weak, cx, &o.database, &o.schema, &o.id)
+        let tag = ActionTag::new(t!("action-read-source", target = o.name.clone()));
+        ProfileConnections::read_object_source(&weak, cx, &o.database, &o.schema, &o.id, &tag)
             .await
             .map_err(|e| crate::grid::error_text(&e))?
             .ok_or_else(|| t!("source-none", name = o.name.clone(), kind = o.kind.label()))

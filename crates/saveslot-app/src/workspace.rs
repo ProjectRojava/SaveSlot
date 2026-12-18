@@ -11,6 +11,7 @@ use gpui_kit::component::{
     Disableable as _, Icon, IndexPath, ResizablePanelEvent, ResizableState, Sizable as _,
     WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex,
 };
+use saveslot_core::timing::ActionTag;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -18,7 +19,7 @@ use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
+    AnyElement, AnyView, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, ModifiersChangedEvent, MouseButton,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, Window, div, px,
@@ -28,6 +29,7 @@ use saveslot_model::{ObjectId, relation_kind_of};
 use saveslot_store::DraftStore;
 
 use crate::actions::*;
+use crate::admin_tab::{AdminEvent, AdminTab};
 use crate::deps_tab::DepsTab;
 use crate::diagram_tab::{DiagramEvent, DiagramTab};
 use crate::export::{ExportEvent, ExportStatus, ExportTasks, human_bytes};
@@ -74,6 +76,7 @@ pub enum TabView {
     Source(Entity<SourceTab>),
     Deps(Entity<DepsTab>),
     Jobs(Entity<JobsTab>),
+    Admin(Entity<AdminTab>),
     Template(Entity<crate::template_tab::TemplateTab>),
     Routine(Entity<RoutineTab>),
     Generate(Entity<GenerateTab>),
@@ -107,6 +110,7 @@ impl WorkspaceTab {
             | TabView::Source(_)
             | TabView::Deps(_)
             | TabView::Jobs(_)
+            | TabView::Admin(_)
             | TabView::Template(_)
             | TabView::Routine(_)
             | TabView::Generate(_)
@@ -122,6 +126,7 @@ impl WorkspaceTab {
             | TabView::Source(_)
             | TabView::Deps(_)
             | TabView::Jobs(_)
+            | TabView::Admin(_)
             | TabView::Template(_)
             | TabView::Routine(_)
             | TabView::Generate(_)
@@ -137,6 +142,7 @@ impl WorkspaceTab {
             | TabView::Source(_)
             | TabView::Deps(_)
             | TabView::Jobs(_)
+            | TabView::Admin(_)
             | TabView::Template(_)
             | TabView::Routine(_)
             | TabView::Generate(_)
@@ -265,6 +271,91 @@ impl Workspace {
                     let req = crate::test_data_dialog::request_for(&this.conns, table.clone(), cx);
                     crate::test_data_dialog::open_test_data_dialog(req, window, cx);
                 }
+                SidebarEvent::Maintenance(table) => {
+                    if this.conns.read(cx).session.info().capabilities.contains(saveslot_core::Capabilities::MAINTENANCE) {
+                        let d = crate::maintenance_dialog::open_maintenance_dialog(
+                            this.conns.clone(),
+                            table.clone(),
+                            window,
+                            cx,
+                        );
+                        this._subs.push(cx.subscribe_in(
+                            &d,
+                            window,
+                            |this, _, ev: &crate::maintenance_dialog::MaintenanceEvent, window, cx| {
+                                let crate::maintenance_dialog::MaintenanceEvent::OpenInConsole { database, sql } = ev;
+                                this.open_console(database.clone(), Some(sql.clone()), None, None, window, cx);
+                            },
+                        ));
+                    }
+                }
+                SidebarEvent::ClusterJob(table) => {
+                    if this.conns.read(cx).session.info().capabilities.contains(saveslot_core::Capabilities::BACKUP_RESTORE) {
+                        let d = crate::cockroach_job_dialog::open_job_dialog(this.conns.clone(), table.clone(), window, cx);
+                        this._subs.push(cx.subscribe_in(
+                            &d,
+                            window,
+                            |this, _, ev: &crate::cockroach_job_dialog::JobDialogEvent, window, cx| match ev {
+                                crate::cockroach_job_dialog::JobDialogEvent::OpenInConsole { database, sql } => {
+                                    this.open_console(database.clone(), Some(sql.clone()), None, None, window, cx);
+                                }
+                                crate::cockroach_job_dialog::JobDialogEvent::Started { database } => {
+                                    this.open_jobs(database.clone(), cx);
+                                }
+                            },
+                        ));
+                    }
+                }
+                SidebarEvent::FindUsages { database, schema, target, label } => {
+                    let consoles = this
+                        .tabs
+                        .iter()
+                        .filter_map(|t| match &t.view {
+                            TabView::Query(q) => Some(crate::usages_dialog::ConsoleSource {
+                                tab_id: t.id,
+                                title: t.title.clone(),
+                                text: q.read(cx).text(cx),
+                            }),
+                            _ => None,
+                        })
+                        .collect();
+                    let d = crate::usages_dialog::open_usages_dialog(
+                        this.conns.clone(),
+                        crate::usages_dialog::UsagesTarget {
+                            database: database.clone(),
+                            schema: schema.clone(),
+                            target: target.clone(),
+                            label: label.clone(),
+                        },
+                        consoles,
+                        window,
+                        cx,
+                    );
+                    this._subs.push(cx.subscribe_in(&d, window, |this, _, ev: &crate::usages_dialog::UsagesEvent, window, cx| match ev {
+                        crate::usages_dialog::UsagesEvent::OpenInConsole { database, sql } => {
+                            this.open_console(database.clone(), Some(sql.clone()), None, None, window, cx);
+                        }
+                        crate::usages_dialog::UsagesEvent::ApplyToConsoles(edits) => {
+                            for (id, text) in edits {
+                                if let Some(TabView::Query(q)) = this.tabs.iter().find(|t| t.id == *id).map(|t| &t.view) {
+                                    q.update(cx, |q, cx| q.replace_text(text.clone(), window, cx));
+                                }
+                            }
+                        }
+                    }));
+                }
+                SidebarEvent::EditGrants { database, schema, name } => {
+                    let d = crate::grants_dialog::open_grants_dialog(
+                        this.conns.clone(),
+                        crate::grants_dialog::GrantsTarget { database: database.clone(), schema: schema.clone(), name: name.clone() },
+                        window,
+                        cx,
+                    );
+                    this._subs.push(cx.subscribe_in(&d, window, |this, _, ev: &crate::grants_dialog::GrantsEvent, window, cx| {
+                        let crate::grants_dialog::GrantsEvent::OpenInConsole { database, sql } = ev;
+                        this.open_console(database.clone(), Some(sql.clone()), None, None, window, cx);
+                    }));
+                }
                 SidebarEvent::SearchData { database, schema } => {
                     this.open_data_search(database, schema.clone(), window, cx);
                 }
@@ -352,6 +443,9 @@ impl Workspace {
                 SidebarEvent::Table(target) => this.table_dialog(target.clone(), window, cx),
                 SidebarEvent::ModifyTable(r) => this.modify_table(r.clone(), window, cx),
                 SidebarEvent::OpenJobs { database } => this.open_jobs(database.clone(), cx),
+                SidebarEvent::OpenAdmin { database, view } => {
+                    this.open_admin(database.clone(), *view, window, cx)
+                }
             },
         ));
         let tasks = ExportTasks::global(cx);
@@ -999,7 +1093,9 @@ impl Workspace {
         let profile = self.conns.read(cx).profile.name.clone();
         let store = saveslot_store::ModelSnapshots::new(cx.global::<AppState>().db.clone());
         cx.spawn_in(window, async move |_, cx| {
-            let read = ProfileConnections::read_table_schema(&conns, cx, &database, &schema).await;
+            let tag = ActionTag::new(t!("action-snapshot", target = schema.clone()));
+            let read =
+                ProfileConnections::read_table_schema(&conns, cx, &database, &schema, &tag).await;
             let done = read
                 .map_err(|e| crate::grid::error_text(&e))
                 .and_then(|(session, read)| {
@@ -1272,6 +1368,80 @@ impl Workspace {
         self.push_tab("Templates".into(), TabView::Template(view), cx);
     }
 
+    #[cfg(test)]
+    pub fn open_admin_for_test(
+        &mut self,
+        database: String,
+        view: saveslot_model::AdminView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_admin(database, view, window, cx);
+    }
+
+    /// Open (or focus) an administration view of a database.
+    fn open_admin(
+        &mut self,
+        database: String,
+        view: saveslot_model::AdminView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let existing = self.tabs.iter().position(|t| {
+            matches!(&t.view, TabView::Admin(v) if {
+                let v = v.read(cx);
+                v.database() == database && v.view_kind() == view
+            })
+        });
+        if let Some(ix) = existing {
+            self.set_active(ix);
+            if let TabView::Admin(v) = &self.tabs[ix].view {
+                v.update(cx, |a, cx| a.refresh(cx));
+            }
+            cx.notify();
+            return;
+        }
+        let conns = self.conns.clone();
+        let db = database.clone();
+        let tab = cx.new(|cx| AdminTab::new(conns, db, view, window, cx));
+        self._subs.push(
+            cx.subscribe_in(
+                &tab,
+                window,
+                |this, _, ev: &AdminEvent, window, cx| match ev {
+                    AdminEvent::OpenInConsole { database, sql } => {
+                        this.open_console(
+                            database.clone(),
+                            Some(sql.clone()),
+                            None,
+                            None,
+                            window,
+                            cx,
+                        );
+                    }
+                    AdminEvent::Explain { database, sql } => {
+                        this.open_console(
+                            database.clone(),
+                            Some(sql.clone()),
+                            None,
+                            None,
+                            window,
+                            cx,
+                        );
+                        if let Some(TabView::Query(q)) = this.tabs.last().map(|t| &t.view) {
+                            q.update(cx, |q, cx| q.explain(false, window, cx));
+                        }
+                    }
+                },
+            ),
+        );
+        self.push_tab(
+            format!("{} ({database})", view.title()),
+            TabView::Admin(tab),
+            cx,
+        );
+    }
+
     /// Open (or focus) the job list of a database.
     fn open_jobs(&mut self, database: String, cx: &mut Context<Self>) {
         let existing = self
@@ -1333,6 +1503,7 @@ impl Workspace {
             | TabView::Source(_)
             | TabView::Deps(_)
             | TabView::Jobs(_)
+            | TabView::Admin(_)
             | TabView::Template(_)
             | TabView::Routine(_)
             | TabView::Generate(_)
@@ -1398,6 +1569,9 @@ impl Workspace {
                             .update(cx, |c, cx| c.ddl_executed(database, schemas.as_deref(), cx));
                     }
                     QueryEvent::OpenObject(o) => this.go_to_object(o, None, window, cx),
+                    QueryEvent::OpenTableDialog(target) => {
+                        this.table_dialog(target.clone(), window, cx)
+                    }
                     QueryEvent::OpenInNewTab { database, sql } => {
                         this.new_query_tab(database.clone(), Some(sql.clone()), window, cx)
                     }
@@ -1600,6 +1774,7 @@ impl Workspace {
                 }
                 TabView::Query(_)
                 | TabView::Jobs(_)
+                | TabView::Admin(_)
                 | TabView::Template(_)
                 | TabView::Generate(_)
                 | TabView::Compare(_)
@@ -1903,12 +2078,57 @@ impl Focusable for Workspace {
     }
 }
 
+/// The tab strip's box: chrome colour, ruled below. A div's own border is painted after its
+/// children, so in the pixel themes (2 px rule) the rule is a child drawn before the tab row; the
+/// selected tab then covers it and joins the content below.
+fn tab_strip_frame(cx: &App) -> Div {
+    let frame = h_flex()
+        .flex_shrink_0()
+        .w_full()
+        // Kept at its height with no tab open, so the content below does not move.
+        .min_h(ui::TAB_HEIGHT)
+        .bg(cx.theme().tab_bar);
+    if crate::theme::is_pixel(cx) {
+        frame.relative().child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(ui::border_width(cx))
+                .bg(cx.theme().border),
+        )
+    } else {
+        frame.border_b_1().border_color(cx.theme().border)
+    }
+}
+
+#[cfg(test)]
+impl Workspace {
+    /// The tab strip as drawn, for reading its style.
+    pub(crate) fn tab_strip_for_test(&self, cx: &mut Context<Self>) -> Div {
+        self.render_tab_strip(cx)
+    }
+
+    /// The status bar as drawn, for reading its style.
+    pub(crate) fn status_bar_for_test(&self, cx: &mut Context<Self>) -> gpui_kit::Stateful<Div> {
+        self.render_status_bar(cx)
+    }
+
+    /// The status bar's server item, for reading its style.
+    pub(crate) fn status_server_for_test(&self, cx: &App) -> gpui_kit::Stateful<Div> {
+        self.server_item(cx)
+    }
+}
+
 impl Workspace {
     /// What the window's title bar shows while connected (ADR-032): the connection with its
     /// environment colour, the database picker, then the workspace and app commands as icon buttons.
     pub fn title_bar_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
+        // The badges' pixel corners must match the bar they sit on, not the window background.
+        let title_bar = cx.theme().title_bar;
         let c = self.conns.read(cx);
         let (profile, info) = (c.profile.clone(), c.session.info().clone());
         let dark = is_dark(cx);
@@ -1930,11 +2150,10 @@ impl Workspace {
                             .text_size(ui::text::MD)
                             .font_semibold(),
                     )
-                    .children(env.map(|c| ui::badge(env_label(profile.color), c)))
-                    .children(
-                        info.read_only
-                            .then(|| ui::badge(t!("workspace-read-only"), cx.theme().warning)),
-                    ),
+                    .children(env.map(|c| ui::badge_on(env_label(profile.color), c, title_bar, cx)))
+                    .children(info.read_only.then(|| {
+                        ui::badge_on(t!("workspace-read-only"), cx.theme().warning, title_bar, cx)
+                    })),
             )
             .child(Icon::new(IconName::ChevronRight).size_3().text_color(muted))
             .child(
@@ -1998,6 +2217,7 @@ impl Workspace {
             TabView::Source(_) => IconName::FileCode,
             TabView::Deps(_) => IconName::Network,
             TabView::Jobs(_) => IconName::Clock,
+            TabView::Admin(_) => IconName::Activity,
             TabView::Template(_) => IconName::FileCode,
             TabView::Routine(_) => IconName::FileCode,
             TabView::Generate(_) => IconName::FileCode,
@@ -2006,7 +2226,9 @@ impl Workspace {
         }
     }
 
-    fn render_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_tab_strip(&self, cx: &mut Context<Self>) -> Div {
+        let pixel = crate::theme::is_pixel(cx);
+        let bw = ui::border_width(cx);
         let theme = cx.theme();
         let (muted, border, fg, bg, chrome, primary, warning, hover) = (
             theme.muted_foreground,
@@ -2041,34 +2263,43 @@ impl Workspace {
                                 this.request_close_tab(ix, window, cx)
                             })),
                     );
-                h_flex()
+                let tab = h_flex()
                     .id(("tab", t.id))
                     .group(group)
                     .gap(ui::space::SM)
                     .pl(ui::space::MD)
                     .pr(ui::space::XS)
-                    .h(ui::TAB_HEIGHT)
+                    .h(if pixel && !active {
+                        ui::TAB_HEIGHT - bw
+                    } else {
+                        ui::TAB_HEIGHT
+                    })
                     .max_w(px(260.))
                     .flex_shrink_0()
-                    .border_r_1()
-                    .border_color(border)
+                    .when(!pixel, |el| el.border_r_1().border_color(border))
                     .relative()
                     .cursor_pointer()
-                    .map(|el| {
-                        if active {
-                            // The active tab joins the content below and carries an accent line.
-                            el.bg(bg).text_color(fg).child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .right_0()
-                                    .h(px(2.))
-                                    .bg(primary),
-                            )
-                        } else {
-                            el.text_color(muted).hover(|s| s.bg(hover))
-                        }
+                    .map(|el| match (active, pixel) {
+                        // A box on top and sides in the content colour, notched against the chrome
+                        // at the top corners only: its bottom joins the content below.
+                        (true, true) => el
+                            .bg(bg)
+                            .text_color(fg)
+                            .border_t(bw)
+                            .border_l(bw)
+                            .border_r(bw)
+                            .border_color(border),
+                        // The active tab joins the content below and carries an accent line.
+                        (true, false) => el.bg(bg).text_color(fg).child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .h(px(2.))
+                                .bg(primary),
+                        ),
+                        (false, _) => el.text_color(muted).hover(|s| s.bg(hover)),
                     })
                     .child(Icon::new(Self::tab_icon(t)).size_3p5())
                     .child(
@@ -2097,25 +2328,26 @@ impl Workspace {
                         cx.listener(move |this, _, window, cx| {
                             this.request_close_tab(ix, window, cx)
                         }),
-                    )
+                    );
+                if active && pixel {
+                    // The box's top corners are notched against the chrome; the wrapper sits in
+                    // the strip in the tab's place.
+                    ui::notch_top(tab, h_flex().flex_shrink_0(), chrome, cx)
+                } else {
+                    tab.into_any_element()
+                }
             })
             .collect();
-        h_flex()
-            .flex_shrink_0()
-            .w_full()
-            // Kept at its height with no tab open, so the content below does not move.
-            .min_h(ui::TAB_HEIGHT)
-            .bg(chrome)
-            .border_b_1()
-            .border_color(border)
-            .child(
-                h_flex()
-                    .id("tab-strip")
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_x_scroll()
-                    .children(tabs),
-            )
+        tab_strip_frame(cx).child(
+            h_flex()
+                .id("tab-strip")
+                .flex_1()
+                .min_w_0()
+                .overflow_x_scroll()
+                // The pixel strip's selected tab covers the rule under the row.
+                .when(pixel, |el| el.items_start())
+                .children(tabs),
+        )
     }
 
     fn render_no_tab(&self, window: &Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
@@ -2252,6 +2484,16 @@ impl Render for Workspace {
                     ),
             );
         }
+        // An administration tab refreshes itself only while it is the one on screen.
+        let active_id = self.active.and_then(|a| self.tabs.get(a)).map(|t| t.id);
+        for t in &self.tabs {
+            if let TabView::Admin(v) = &t.view {
+                let shown = Some(t.id) == active_id;
+                if v.read(cx).visible() != shown {
+                    v.update(cx, |a, _| a.set_visible(shown));
+                }
+            }
+        }
         let content: gpui_kit::AnyElement = match self.active.and_then(|a| self.tabs.get(a)) {
             Some(t) => match &t.view {
                 TabView::Table(_, v) => AnyView::from(v.clone()).into_any_element(),
@@ -2259,6 +2501,7 @@ impl Render for Workspace {
                 TabView::Source(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Deps(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Jobs(v) => AnyView::from(v.clone()).into_any_element(),
+                TabView::Admin(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Template(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Routine(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Generate(v) => AnyView::from(v.clone()).into_any_element(),

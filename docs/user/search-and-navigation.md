@@ -37,3 +37,7 @@ The *Sources* tab searches the text of views, materialized views, routines and t
 ## Back and forward
 
 SaveSlot remembers the order in which you visited tabs. Back and Forward step through that order and skip tabs you have closed. Visiting a tab after going back drops the tabs that were ahead, like a browser.
+
+## Find usages
+
+On a table, view or column in the SQL editor, press **Alt+Enter** and choose *Find usages of …*. The Output panel lists every use in the current script as `line:column [read|write|possible] text`. Searching other consoles, saved drafts, view and routine sources and a folder of `.sql` files is planned and not available yet.

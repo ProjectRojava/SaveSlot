@@ -337,6 +337,7 @@ fn search_path_changes_what_unqualified_names_mean() {
             search_path: vec!["audit".into()],
             default_database: None,
             version: 0,
+            ..FileContext::default()
         },
     );
     assert_eq!(describe(&a, &a.references()[0].resolved), "audit.log");

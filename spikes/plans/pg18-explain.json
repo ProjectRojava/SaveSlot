@@ -1,0 +1,61 @@
+[
+  {
+    "Plan": {
+      "Node Type": "Hash Join",
+      "Parallel Aware": false,
+      "Async Capable": false,
+      "Join Type": "Inner",
+      "Startup Cost": 11.26,
+      "Total Cost": 913.53,
+      "Plan Rows": 248,
+      "Plan Width": 24,
+      "Disabled": false,
+      "Inner Unique": true,
+      "Hash Cond": "(o.user_id = u.id)",
+      "Plans": [
+        {
+          "Node Type": "Seq Scan",
+          "Parent Relationship": "Outer",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Relation Name": "spike_o",
+          "Alias": "o",
+          "Startup Cost": 0.00,
+          "Total Cost": 771.00,
+          "Plan Rows": 50000,
+          "Plan Width": 14,
+          "Disabled": false
+        },
+        {
+          "Node Type": "Hash",
+          "Parent Relationship": "Inner",
+          "Parallel Aware": false,
+          "Async Capable": false,
+          "Startup Cost": 10.02,
+          "Total Cost": 10.02,
+          "Plan Rows": 99,
+          "Plan Width": 10,
+          "Disabled": false,
+          "Plans": [
+            {
+              "Node Type": "Index Scan",
+              "Parent Relationship": "Outer",
+              "Parallel Aware": false,
+              "Async Capable": false,
+              "Scan Direction": "Forward",
+              "Index Name": "spike_u_pkey",
+              "Relation Name": "spike_u",
+              "Alias": "u",
+              "Startup Cost": 0.29,
+              "Total Cost": 10.02,
+              "Plan Rows": 99,
+              "Plan Width": 10,
+              "Disabled": false,
+              "Index Cond": "(id < 100)"
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

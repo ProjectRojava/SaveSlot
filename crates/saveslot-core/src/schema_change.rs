@@ -79,10 +79,50 @@ pub enum SchemaError {
     RetriesExhausted { attempts: u32 },
 }
 
+impl SchemaError {
+    /// The error with `secret` replaced by `***` wherever the server's text repeated it (a
+    /// failed `PASSWORD '…'` statement may echo its literal).
+    pub fn scrubbed(self, secret: &str) -> Self {
+        let mask = |t: String| t.replace(secret, "***");
+        match self {
+            SchemaError::Session(m) => SchemaError::Session(mask(m)),
+            SchemaError::Db {
+                statement,
+                applied,
+                mut error,
+            } => {
+                error.message = mask(std::mem::take(&mut error.message));
+                error.detail = error.detail.take().map(&mask);
+                error.hint = error.hint.take().map(&mask);
+                error.context = error.context.take().map(&mask);
+                SchemaError::Db {
+                    statement,
+                    applied,
+                    error,
+                }
+            }
+            SchemaError::Ambiguous { applied, message } => SchemaError::Ambiguous {
+                applied,
+                message: mask(message),
+            },
+            other => other,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::EngineKind;
+
+    #[test]
+    fn a_scrubbed_error_no_longer_holds_the_secret() {
+        let e = SchemaError::Ambiguous {
+            applied: 1,
+            message: "lost near 'SCRAM-SHA-256$x'".into(),
+        };
+        assert!(!e.scrubbed("SCRAM-SHA-256$x").to_string().contains("SCRAM"));
+    }
 
     #[test]
     fn only_transactional_engines_without_lone_statements_are_all_or_nothing() {

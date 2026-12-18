@@ -38,3 +38,9 @@ come back as a result. Trigger functions cannot be called.
 SaveSlot keeps the last 30 texts you compiled for each object on this computer. **Earlier
 versions** puts one back in the editor; compile it to apply it. Functions that share a name share
 this list. Text you have not compiled is marked, and closing the tab or quitting asks first.
+
+## Checking PL/pgSQL
+
+In a PL/pgSQL function, procedure or `DO` block, SaveSlot reads the body before you compile. It underlines a missing `END`, `THEN`, `LOOP` or `;`, a name that is not a parameter, variable or column, a variable that has the same name as a column used in a query (PostgreSQL stops with "column reference is ambiguous"; qualify one of them), and variables or parameters that are never used (names starting with `_` are skipped). Keywords and variables are coloured, blocks and loops fold, and variables are offered by completion. Embedded SQL is analysed against the loaded model; temporary tables the body creates are not reported.
+
+On CockroachDB these are flagged as not supported (checked against v26.4): `PERFORM`, `EXECUTE`, `FOREACH`, `GET DIAGNOSTICS`, `CASE` statements and `FOR … IN <query>` loops.

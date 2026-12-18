@@ -7,6 +7,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
     Styled as _, Subscription, Task, Window, div,
 };
+use saveslot_core::timing::ActionTag;
 use saveslot_core::{ConnectionProfile, Secret};
 use saveslot_pg::SessionHandle;
 use saveslot_store::WindowState;
@@ -206,11 +207,13 @@ impl AppView {
                 profile,
                 password,
                 session,
+                action,
             } => {
-                self.open_workspace(
+                self.open_workspace_in(
                     profile.clone(),
                     password.clone(),
                     session.clone(),
+                    Some(action.clone()),
                     window,
                     cx,
                 );
@@ -219,6 +222,7 @@ impl AppView {
     }
 
     /// Bootstrap: create the `ProfileConnections` entity and switch to the workspace.
+    #[cfg(test)]
     pub fn open_workspace(
         &mut self,
         profile: ConnectionProfile,
@@ -227,7 +231,25 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_workspace_in(profile, password, session, None, window, cx);
+    }
+
+    /// Create the `ProfileConnections` entity and switch to the workspace. After a connect
+    /// `action`, the first list of databases and object load, which the sidebar starts right
+    /// away, count towards it (ADR-080).
+    pub fn open_workspace_in(
+        &mut self,
+        profile: ConnectionProfile,
+        password: Option<Secret>,
+        session: SessionHandle,
+        action: Option<ActionTag>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let conns = cx.new(|cx| ProfileConnections::new(profile, password, session, cx));
+        if let Some(tag) = action {
+            conns.update(cx, |c, _| c.adopt_action(tag));
+        }
         let ws = cx.new(|cx| Workspace::new(conns.clone(), window, cx));
         let s1 = cx.subscribe_in(
             &ws,

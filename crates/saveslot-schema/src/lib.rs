@@ -6,9 +6,12 @@
 //! rules, policies, owners and grants. [`TableDraft`] is the table dialog's edits (14g) and
 //! [`routine`] what the routine editor runs (14j). Pure: no I/O, no UI.
 
+mod cockroach_jobs;
 mod ddl;
+mod default_privileges;
 mod diff;
 mod draft;
+mod grants_editor;
 mod migration;
 mod normalize;
 mod object_draft;
@@ -19,16 +22,25 @@ mod script_gen;
 #[cfg(any(test, feature = "testing"))]
 pub mod generate;
 
+pub use cockroach_jobs::{
+    BackupOptions, Built, ExportFormat, ImportFormat, Refusal as JobRefusal, RestoreOptions,
+    Scope as JobScope, backup, export, import_into, mask_uri, restore, scrub, show_backups,
+};
 pub use ddl::{DdlError, DdlOptions, ddl_text, migration, object_statements, script};
+pub use default_privileges::{
+    default_privilege_statements, default_privileges_text, parse_default_privileges,
+};
 pub use diff::{
     AlterOp, Change, ChangeKind, ColumnChange, DiffError, DiffOptions, Rename, Side, Subject, diff,
     renames,
 };
 pub use draft::{DraftColumn, DraftError, NewPartition, TableDraft, new_constraint, new_index};
+pub use grants_editor::{Cell as GrantCell, GrantKind, GrantsEditor, privileges_for};
 pub use migration::{Migration, describe as describe_change, migration_text};
 pub use normalize::normalize_expression;
 pub use object_draft::{
-    DraftContext, DraftKind, FieldValue, FormField, ObjectDraft, Role, RoleDraft, columns_probe,
+    DraftContext, DraftKind, FieldValue, FormField, ObjectDraft, PASSWORD_MASK, Role, RoleDraft,
+    columns_probe,
 };
 pub use read_sql::{DdlFile, ReadModel, Report, ReportKind, read_ddl};
 pub use script_gen::{

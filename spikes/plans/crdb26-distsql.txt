@@ -1,0 +1,25 @@
+distribution: local
+
+• hash join
+│ equality: (id) = (user_id)
+│ left cols are key
+│
+├── • scan
+│     missing stats
+│     table: spike_u@spike_u_pkey
+│     spans: [ - /99]
+│
+└── • filter
+    │ estimated row count: 247
+    │ filter: user_id < 100
+    │
+    └── • scan
+          estimated row count: 5,000 (100% of the table; stats collected 0 seconds ago)
+          table: spike_o@spike_o_pkey
+          spans: FULL SCAN
+
+Diagram: https://cockroachdb.github.io/distsqlplan/decode.html#eJyckm9r2zAQh9_vU4h71Q6lsez0zwQFlzalLm3SJYENthAU65KKOpYnyXSl5LsPOWZ1TNLRvUr0k_Tccye_gv2VAYf-94e7i2RADq6S8WT89e6QjPt3_csJ-UyuR8N7Ygv1hLOSXIxJSW6HyaBOtE80GQ6IPiotmpmS5JyUR0qSbzf9UX_z92cZBFFKWBAAhVxLHIgVWuA_gMGUQmF0itZq46PX6kAifwMPKKi8KJ2PpxRSbRD4KzjlMgQOEzHPcIRCoul6sEQnVFZha924_p0VT_gCFC51Vq5yy4mSlOBKqAwojAvho07X603XFHTp3opaJ5YInDUskyvgwZr-nyjbJaprUb1TtJ4rJU470TTeaxu2bNlHbK9V5tCg6YbbqpuckzhsvCfnPBlMzvaaRC2TcK_Jm0CZayPRoNyqP_U3_3VkRzs3wj7eapWj6UbbDWW4cAcxOzw3avnoDuLwECgMS8dJzGgc0jiicY_Gx3ub67Waiz4y5hHaQucW203urBS0KnWYbxXlEjejs7o0KT4YnVZnN8thBaoCidZtdqPNIsmrLeYrGBSrv19Jk8TeJYVbpKBJCtqk8ANOYZMUtknRu6Tee05TCotMP8-UBA7zY7ZYnHwRnZOzSHZ6pww78zQ47YSyNxesdyLn4hj8BbG0_tnGj_q5wk5eCj_0hcgsUrgXT3iFDs1K5co6ldY76_WnPwEAAP__qKy8Qw==
+
+index recommendations: 1
+1. type: index creation
+   SQL command: CREATE INDEX ON defaultdb.public.spike_o (user_id) STORING (total);

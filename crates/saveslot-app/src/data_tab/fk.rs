@@ -159,7 +159,7 @@ impl DataTab {
         let id = detail_tab_id(self.tab_id);
         let target = link.other.clone();
         let conns = self.conns.clone();
-        let view = cx.new(|cx| DataTab::new(conns, id, target, window, cx));
+        let view = cx.new(|cx| DataTab::new(conns, id, target, None, window, cx));
         // Navigating from inside the detail opens tabs as if from this tab.
         let from = self.tab_id;
         let sub = cx.subscribe(&view, move |_, _, ev: &DataTabEvent, cx| {

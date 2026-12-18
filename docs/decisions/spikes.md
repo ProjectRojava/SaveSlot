@@ -265,3 +265,65 @@ Harness `spikes/diagram` (`src/bin/layout.rs`), the same 200 tables and 400 refe
 - **Export:** SVG is plain text SaveSlot can write itself. `resvg` (0.45 here; GPUI already builds 0.49, which SaveSlot would use) rasterised a
   4775 × 25933 SVG to a 1508 × 8192 PNG in 556 ms, system fonts loaded; no new rasteriser is needed. Large diagrams need a
   size cap and a message that the image was scaled down.
+
+## S21 PL/pgSQL on CockroachDB (Phase 15a, go; grammar written in 15e)
+
+Harness: `psql` against CockroachDB v26.4.0 (dev container), 17 small functions. Only the constructs CockroachDB accepts were measured; the grammar itself is 15e's work, and S21's questions about PostgreSQL's full grammar are answered there, from the PostgreSQL documentation and the regression `plpgsql` tests, not here.
+
+- **Accepted:** `DECLARE` with defaults, assignment, `IF`, `LOOP`/`EXIT WHEN`, `RAISE`, `RETURN QUERY`, `RETURN NEXT`, exception blocks, cursors (`OPEN`/`FETCH`/`CLOSE`), `DO` blocks, trigger functions with `NEW`.
+- **Refused as "unimplemented":** `%TYPE` and `%ROWTYPE`, `FOR … IN <query>`, `PERFORM`, `FOREACH`, `FOUND`, `EXECUTE`, `GET DIAGNOSTICS`, `CASE` statements, and a label-qualified variable (`outer.a`).
+- **Decision:** the grammar covers PostgreSQL's constructs. A table of constructs CockroachDB refuses (the list above) feeds the version inspection, reported as "not supported by CockroachDB v26.4" when the connection is CockroachDB. Bodies in dollar quotes and in single quotes both map offsets back to the file (15e property-tests it).
+
+## S22 plan formats (Phase 15a, go; two versions measured)
+
+Harness: `psql` against PostgreSQL 18.7 and CockroachDB v26.4.0; the outputs are committed in `spikes/plans/`. Not measured: PostgreSQL 15 to 17 and 19, CockroachDB's other major, parallel plans, partitions. 15j adds those to the corpus before its parsers are called done; parsers tolerate unknown fields, so the gap is a test gap, not a design one.
+
+| Engine | Form | Result |
+|---|---|---|
+| PostgreSQL 18 | `EXPLAIN (FORMAT JSON)` | One-element array; `Plan` tree with `Node Type`, `Relation Name`, `Index Name`, `Startup Cost`, `Total Cost`, `Plan Rows`, `Plans` (children). |
+| PostgreSQL 18 | `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` | Adds `Actual Rows` (a number with decimals in 18: `296.00`), `Actual Loops`, `Actual Total Time`, `Shared Hit Blocks`, `Planning`, `Execution Time`. |
+| PostgreSQL 18 | `EXPLAIN (GENERIC_PLAN, FORMAT JSON)` | Works with `$1` in the statement, no parameter values needed. |
+| PostgreSQL 18 | `EXPLAIN ANALYZE` of an `UPDATE` inside `BEGIN … ROLLBACK` | Executes and reports row counts; the rollback leaves the data as it was (checksum before and after equal). |
+| CockroachDB 26.4 | `EXPLAIN (VERBOSE)` | Text tree with `•` nodes; `columns`, `estimated row count` (with "missing stats"), `table`, `spans`. |
+| CockroachDB 26.4 | `EXPLAIN ANALYZE (VERBOSE)` | Header lines (`planning time`, `execution time`, `rows decoded from KV`, `maximum memory usage`, …), then the tree with `actual row count`, `execution time` and `sql nodes` per node; ends with index recommendations. |
+| CockroachDB 26.4 | `EXPLAIN (DISTSQL)` | The tree plus a `Diagram:` URL to an external viewer. |
+| CockroachDB 26.4 | `EXPLAIN (DISTSQL, JSON)` | **The diagram data itself** (`processors`, `edges`, `nodeNames`) as one JSON value: 15l draws the DistSQL graph from it and never needs the URL. |
+| CockroachDB 26.4 | `EXPLAIN (FORMAT JSON)` | **Syntax error.** CockroachDB has no JSON form for the ordinary plan; the text parser is the only way. |
+| CockroachDB 26.4 | `EXPLAIN ANALYZE (DEBUG)` | Produces a statement diagnostics bundle (a download), not a plan: not used. |
+| SQLite | `EXPLAIN QUERY PLAN` | Rows of `id`, `parent`, `notused`, `detail`: a tree by `parent`; not run here (the format is stable and the existing driver already runs it). |
+
+Decision: ADR-075. CockroachDB's text format is the one risk: it is indentation-based and changes between majors, so its parser keeps unknown `key: value` lines in `extra`.
+
+## S30 editor hooks (Phase 15a, API reading only; no window)
+
+Method: read `gpui-base` 0.12.0 (`src/input`) like S14. **Nothing was run in a window**: no display was available in this session, so what each hook looks like on screen is still unchecked and is the first task of the subphase that uses it.
+
+| Hook | Result | Plan |
+|---|---|---|
+| Code actions menu | **Works** | `CodeActionProvider` (`code_actions`, `perform_code_action`) and `ToggleCodeActions`, which the kit binds to `ctrl-.`/`cmd-.` only. 15d registers a provider and binds `alt-enter` to `ToggleCodeActions` in the SQL editor context (plain `alt-enter` is free: the commit binding is `ctrl-alt-enter`). |
+| Snippet placeholders, tab stops | **Missing** | No snippet or tab-stop support (`InlineToken` is a different thing). 15i inserts the template with the first placeholder selected, and `Tab` moves to the next placeholder through SaveSlot's own bookkeeping, or inserts plainly. |
+| Linked editing | **Missing** | 15g renames through a small dialog with a preview. Multi-cursor exists and may serve later. |
+| Blocks under a line | **Missing** | No block decoration API (only inline tokens and diagnostics). 15m cannot be built on the kit as it is: it is dropped from v0.8 unless a window check shows a SaveSlot overlay is practical. |
+
+Upstream asks: snippet placeholders, linked editing, block decorations.
+
+## S31 administration catalogs (Phase 15a, go; two servers, one unprivileged role each)
+
+Harness: `psql` against PostgreSQL 18.7 and CockroachDB v26.4.0, as the superuser and as a role with no privileges. Not measured: other versions, `pg_stat_statements` columns (the extension is not installed in the dev image), `BACKUP`/`RESTORE`/`EXPORT`/`IMPORT INTO` options per major (15r checks them against a running job).
+
+**PostgreSQL**
+
+- `pg_stat_activity`: an unprivileged role sees its own sessions in full and other users' rows with `state`, `query` and most columns **empty** (the query column reads `<insufficient privilege>`). The view must say "some columns are hidden: you need `pg_read_all_stats`", not show blanks.
+- `pg_settings` is readable by everyone, but settings that need `pg_read_all_settings` show as unavailable (`setting` null). 19 settings differ from the default in the dev image; "changed from default" is `source <> 'default'`.
+- `pg_locks` has `locktype, database, relation, page, tuple, virtualxid, transactionid, classid, objid, objsubid, virtualtransaction, pid, mode, granted, fastpath, waitstart`; the blocking chain comes from `pg_blocking_pids(pid)`.
+- `pg_cancel_backend` of a process that is not a backend returns `false` with a warning, not an error; the UI reports "not cancelled" from the result. Cancelling another user's session needs `pg_signal_backend` or being superuser.
+- `pg_stat_statements` is available as an extension but is not created or preloaded in the image (`shared_preload_libraries` is empty): the view's "how to enable" message is the normal first state.
+
+**CockroachDB**
+
+- `SHOW CLUSTER SESSIONS` and `SHOW CLUSTER QUERIES` (backed by `crdb_internal.cluster_sessions`: `node_id, session_id, user_name, client_address, application_name, active_queries, last_active_query, session_start, active_query_start, status, pg_backend_pid, …`) work for an unprivileged user **for its own sessions only** (it saw its own row, nothing else); `VIEWACTIVITY` shows all.
+- Locks and contention: `crdb_internal.cluster_locks`, `cluster_contention_events`, `transaction_contention_events` exist; blocking chains come from `cluster_locks` (holder and waiter per key). Statement statistics: `crdb_internal.statement_statistics` and `cluster_statement_statistics`.
+- `SHOW ALL CLUSTER SETTINGS` has `variable`, `value`, `setting_type`, `default_value`, `description`; an unprivileged user gets an explicit error naming the privileges (`VIEWCLUSTERSETTING`, `MODIFYCLUSTERSETTING`, `MODIFYSQLCLUSTERSETTING`), which the view turns into its "you need" message. Two settings differ from their default in a fresh node.
+- `SHOW BACKUPS IN '<uri>'` and `EXPLAIN BACKUP` parse and work against `nodelocal://1/…`.
+
+Decision: every view catches "insufficient privilege" (SQLSTATE `42501`) and the empty-column form and names the privilege (ADR to follow in 15n). CockroachDB queries filter by `session_id`/`node_id`, never by name.

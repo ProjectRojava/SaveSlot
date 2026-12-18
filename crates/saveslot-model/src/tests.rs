@@ -495,6 +495,7 @@ mod explorer {
             favorites: &fav,
             all_databases: true,
             jobs: false,
+            admin: Vec::new(),
         };
         tweak(&mut o);
         build_explorer(db, &ix, d, &o)
@@ -721,6 +722,7 @@ mod explorer {
                 favorites: &fav,
                 all_databases: true,
                 jobs: false,
+                admin: Vec::new(),
             },
         );
         let l = labels(&r);
@@ -758,6 +760,7 @@ mod explorer {
             favorites: &fav,
             all_databases: true,
             jobs: false,
+            admin: Vec::new(),
         };
         let dbs = saveslot_core::Load::loaded(vec![
             db_info("app", false),

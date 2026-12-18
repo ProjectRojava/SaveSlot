@@ -347,3 +347,34 @@ fn a_sqlite_trigger_is_replaced_and_production_asks_first(cx: &mut TestAppContex
         "INSERT INTO phase14_only SELECT group_concat(n) FROM phase14_log"
     ));
 }
+
+#[gpui_kit::test]
+fn an_unresolved_variable_in_a_body_is_flagged_at_its_place_for_both_quoting_styles(
+    cx: &mut TestAppContext,
+) {
+    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+        eprintln!("SKIP: SAVESLOT_TEST_PG_URL not set");
+        return;
+    };
+    start(cx, &c, "public", ObjectKind::Function, "unused");
+    let tab = editor(cx, &c);
+    for (text, wanted) in [
+        (function("RETURN x + missing;"), "missing"),
+        (
+            "CREATE OR REPLACE FUNCTION f(x integer) RETURNS integer LANGUAGE plpgsql AS 'BEGIN RETURN x + ''a''::int + nope; END'".to_owned(),
+            "nope",
+        ),
+    ] {
+        tab.update(cx, |t, cx| t.set_text_for_test(&text, cx));
+        cx.run_until_parked();
+        let found = tab.read_with(cx, |t, _| t.plpgsql_findings_for_test());
+        let hit = found.iter().find(|f| f.0 == "plpgsql-unresolved").unwrap_or_else(|| panic!("no finding for {text}: {found:?}"));
+        assert_eq!(&text[hit.1.clone()], wanted, "{text}");
+    }
+    tab.update(cx, |t, cx| t.set_text_for_test(&function("RETURN x;"), cx));
+    cx.run_until_parked();
+    assert!(
+        tab.read_with(cx, |t, _| t.plpgsql_findings_for_test())
+            .is_empty()
+    );
+}

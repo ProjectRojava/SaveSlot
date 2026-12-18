@@ -3,13 +3,19 @@
 //! hue-generated pastel ones and the classic schemes) styles the same parts the same way.
 //!
 //! The classic schemes use their published palettes (all MIT-licensed projects; see ADR-015).
+//!
+//! The pixel family ([`pixel`]) is the one exception to ADR-032 decision 3: its radius is 0, so its
+//! controls are square.
 
 use std::rc::Rc;
 
 use gpui_kit::component::theme::ThemeConfig;
 use serde_json::{Map, Value, json};
 
-use saveslot_store::{DEFAULT_DARK_THEME as PASTEL_DARK, DEFAULT_LIGHT_THEME as PASTEL_LIGHT};
+use saveslot_store::{
+    PASTEL_DARK_THEME as PASTEL_DARK, PASTEL_LIGHT_THEME as PASTEL_LIGHT, PIXEL_DARK_THEME,
+    PIXEL_LIGHT_THEME,
+};
 
 /// Corner radius of controls in px (ADR-032); the window itself stays square.
 pub const CONTROL_RADIUS: u8 = 4;
@@ -56,6 +62,8 @@ pub struct Palette {
     pub syntax: Accents,
     /// Colour of SQL keywords.
     pub keyword: String,
+    /// The SaveSlot Pixel family: square controls (radius 0) instead of [`CONTROL_RADIUS`].
+    pub pixel: bool,
 }
 
 impl Palette {
@@ -70,8 +78,9 @@ impl Palette {
             json!(if self.dark { "dark" } else { "light" }),
         );
         o.insert("is_default".into(), json!(false));
-        o.insert("radius".into(), json!(CONTROL_RADIUS));
-        o.insert("radius.lg".into(), json!(CONTROL_RADIUS));
+        let radius = if self.pixel { 0 } else { CONTROL_RADIUS };
+        o.insert("radius".into(), json!(radius));
+        o.insert("radius.lg".into(), json!(radius));
         o.insert("window.radius".into(), json!(0));
         o.insert("shadow".into(), json!(false));
         merge(o, "colors", self.colors());
@@ -335,6 +344,7 @@ pub fn pastel(hue: u16, dark: bool) -> Palette {
             status: set(0.70, 0.79),
             syntax: set(0.70, 0.79),
             keyword: c(0.75, 0.81),
+            pixel: false,
             bg,
         }
     } else {
@@ -358,7 +368,76 @@ pub fn pastel(hue: u16, dark: bool) -> Palette {
             status: set(0.55, 0.40),
             syntax: set(0.55, 0.38),
             keyword: c(0.50, 0.45),
+            pixel: false,
             fg,
+        }
+    }
+}
+
+/// The SaveSlot Pixel theme: the logo's cream, near-black and orange, with square controls. Status
+/// and syntax colours keep fixed hues (they are used as text, so each reads on `bg`).
+pub fn pixel(dark: bool) -> Palette {
+    let accents = |[blue, cyan, green, orange, magenta, yellow, red]: [&str; 7]| Accents {
+        blue: blue.into(),
+        cyan: cyan.into(),
+        green: green.into(),
+        orange: orange.into(),
+        magenta: magenta.into(),
+        yellow: yellow.into(),
+        red: red.into(),
+    };
+    let primary = "#ff6b3d";
+    if dark {
+        let a = accents([
+            "#6cb6ff", "#4fd1c5", "#7fd962", "#ff9a3d", "#e58bd0", "#ffc233", "#ff6b6b",
+        ]);
+        Palette {
+            name: PIXEL_DARK_THEME,
+            dark: true,
+            bg: "#14110f".into(),
+            surface: "#1d1916".into(),
+            raised: "#26201c".into(),
+            raised_hover: "#2f2822".into(),
+            raised_active: "#3a322b".into(),
+            border: "#3a322b".into(),
+            fg: "#f6efd9".into(),
+            muted: "#cdbe93".into(),
+            chrome: "#0e0c0a".into(),
+            primary: primary.into(),
+            primary_hover: format!("{primary}e6"),
+            primary_active: format!("{primary}cc"),
+            on_primary: "#14110f".into(),
+            on_status: "#14110f".into(),
+            status: a.clone(),
+            syntax: a,
+            keyword: primary.into(),
+            pixel: true,
+        }
+    } else {
+        let a = accents([
+            "#1c5fa8", "#0f6b66", "#2e6b1f", "#a34a00", "#8f3a7e", "#7a5200", "#b3261e",
+        ]);
+        Palette {
+            name: PIXEL_LIGHT_THEME,
+            dark: false,
+            bg: "#f6efd9".into(),
+            surface: "#fffdf5".into(),
+            raised: "#ece3c4".into(),
+            raised_hover: "#e3d8b3".into(),
+            raised_active: "#d8cba0".into(),
+            border: "#bfae7c".into(),
+            fg: "#14110f".into(),
+            muted: "#5e5233".into(),
+            chrome: "#efe6c9".into(),
+            primary: primary.into(),
+            primary_hover: format!("{primary}e6"),
+            primary_active: format!("{primary}cc"),
+            on_primary: "#14110f".into(),
+            on_status: "#ffffff".into(),
+            status: a.clone(),
+            syntax: a,
+            keyword: "#b5381b".into(),
+            pixel: true,
         }
     }
 }
@@ -579,6 +658,7 @@ pub fn classics() -> Vec<Palette> {
                 status: accents.clone(),
                 syntax: accents,
                 keyword: p.keyword.into(),
+                pixel: false,
             }
         })
         .collect()
@@ -611,6 +691,64 @@ mod tests {
             assert_eq!(a.bg == b.bg, dark, "only the light background is tinted");
             assert_eq!(a.status, b.status, "red stays red whatever the hue");
             assert_eq!(pastel(250 + 360, dark), a, "hue is taken modulo 360");
+        }
+    }
+
+    /// WCAG contrast ratio of two `#rrggbb` colours.
+    fn contrast(a: &str, b: &str) -> f64 {
+        let lum = |c: &str| {
+            let ch = |i: usize| {
+                let v = f64::from(u8::from_str_radix(&c[i..i + 2], 16).unwrap()) / 255.0;
+                if v <= 0.03928 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * ch(1) + 0.7152 * ch(3) + 0.0722 * ch(5)
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn pixel_palettes_use_the_logo_colours() {
+        let (d, l) = (pixel(true), pixel(false));
+        assert_eq!(
+            (d.bg.as_str(), d.fg.as_str(), d.muted.as_str()),
+            ("#14110f", "#f6efd9", "#cdbe93")
+        );
+        assert_eq!(
+            (d.primary.as_str(), l.primary.as_str()),
+            ("#ff6b3d", "#ff6b3d")
+        );
+        assert!(d.pixel && l.pixel);
+        assert_eq!((d.name, l.name), (PIXEL_DARK_THEME, PIXEL_LIGHT_THEME));
+        assert!(!pastel(250, true).pixel && !classics().iter().any(|p| p.pixel));
+    }
+
+    #[test]
+    fn pixel_text_roles_pass_contrast() {
+        for dark in [false, true] {
+            let p = pixel(dark);
+            let s = &p.status;
+            let pairs = [
+                ("fg", &p.fg, &p.bg),
+                ("muted", &p.muted, &p.bg),
+                ("on_primary", &p.on_primary, &p.primary),
+                ("red", &s.red, &p.bg),
+                ("yellow", &s.yellow, &p.bg),
+                ("green", &s.green, &p.bg),
+                ("blue", &s.blue, &p.bg),
+                ("cyan", &s.cyan, &p.bg),
+                ("orange", &s.orange, &p.bg),
+                ("magenta", &s.magenta, &p.bg),
+                ("keyword", &p.keyword, &p.bg),
+            ];
+            for (role, fg, bg) in pairs {
+                let r = contrast(fg, bg);
+                assert!(r >= 4.5, "{} {role}: {r:.2}", p.name);
+            }
         }
     }
 

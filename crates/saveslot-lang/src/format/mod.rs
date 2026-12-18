@@ -15,7 +15,7 @@ use std::ops::Range;
 use rowan::NodeOrToken;
 use saveslot_sql::{Dialect, SyntaxKind as K, SyntaxNode, TokenKind, parse, tokenize_with};
 
-pub use style::{Case, CommaPosition, FormatStyle, OperatorPosition, StyleError, Wrap};
+pub use style::{Case, CommaPosition, FormatStyle, OperatorPosition, StyleError, StyleLayer, Wrap};
 
 use build::Builder;
 

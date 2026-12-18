@@ -99,7 +99,14 @@ impl SessionHandle {
         level: Level,
         now: u64,
     ) -> Result<SchemaModel, CoreError> {
-        self.introspect_schema_at(schema, level, now, None).await
+        let quiet = self.untimed();
+        self.as_one(
+            saveslot_core::timing::OpKind::SchemaLoad,
+            Some(schema),
+            &quiet,
+            quiet.introspect_schema_at(schema, level, now, None),
+        )
+        .await
     }
 
     /// Add what only CockroachDB's `SHOW CREATE` says to a schema read at `Structure` or above:
@@ -338,6 +345,17 @@ impl SessionHandle {
     /// refuses to list them (privileges, a version without the catalog) yields none: the schema
     /// model does not depend on them.
     pub async fn introspect_shared(&self, now: u64) -> Result<Vec<Object>, CoreError> {
+        let quiet = self.untimed();
+        self.as_one(
+            saveslot_core::timing::OpKind::SchemaLoad,
+            None,
+            &quiet,
+            quiet.introspect_shared_unlabelled(now),
+        )
+        .await
+    }
+
+    async fn introspect_shared_unlabelled(&self, now: u64) -> Result<Vec<Object>, CoreError> {
         if self.is_sqlite() {
             return Ok(Vec::new());
         }

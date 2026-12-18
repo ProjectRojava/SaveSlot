@@ -20,7 +20,9 @@ fn read(cx: &mut TestAppContext, c: &Connected, schema: &str) -> SchemaModel {
     let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
     let out = slot.clone();
     cx.spawn(async move |mut cx| {
-        let read = ProfileConnections::read_table_schema(&conns, &mut cx, &database, &schema).await;
+        let tag = saveslot_core::timing::ActionTag::new("test");
+        let read =
+            ProfileConnections::read_table_schema(&conns, &mut cx, &database, &schema, &tag).await;
         *out.lock().expect("no panics hold the lock") = Some(read.map(|(_, s)| s));
     })
     .detach();
