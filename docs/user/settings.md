@@ -42,11 +42,21 @@ Built-in themes:
 
 | | Light | Dark |
 |---|---|---|
-| SaveSlot | SaveSlot Pastel Light | SaveSlot Pastel Dark (the default) |
+| SaveSlot | SaveSlot Pixel Light (the default), SaveSlot Pastel Light | SaveSlot Pixel Dark (the default), SaveSlot Pastel Dark |
 | Classic | Solarized Light, Gruvbox Light, One Light, Catppuccin Latte, GitHub Light | Solarized Dark, Gruvbox Dark, One Dark, Catppuccin Mocha, GitHub Dark, Nord, Dracula, Tokyo Night |
 | Plain | Default Light | Default Dark |
 
 **SaveSlot Pastel hue** recolours both SaveSlot Pastel themes: buttons, selection and SQL keywords follow the hue, and in the light theme the background tint does too. SaveSlot Pastel Dark always has a black background with grey panels. Pick a swatch, or type any hue in degrees (0 red, 120 green, 250 lavender, the default). Red, amber and green keep their meaning (errors, warnings, success) whatever the hue. The classic themes are not affected.
+
+### SaveSlot Pixel
+
+The SaveSlot Pixel themes are the default look: square controls, 2 px borders with stepped corners on SaveSlot's own panels, tabs and badges, pixel icons, and a pixel font for SaveSlot's own short labels (buttons, tab names, section headers). Names and values from your database, SQL, error messages and input fields keep the normal fonts.
+
+- **Going back:** pick **SaveSlot Pastel Light** or **SaveSlot Pastel Dark**, or any other theme, under **Light theme** and **Dark theme**. Every other theme looks exactly as it did before. If you were using a SaveSlot Pastel theme when you updated, SaveSlot moved you to the matching pixel theme once and told you so; themes you picked yourself were kept.
+- **Regular font for labels** (Settings → Appearance) turns the pixel font off in the pixel themes if you find it hard to read. Icons and shapes stay pixel. It changes nothing in other themes.
+- **Interface scale:** the pixel font is sharpest at 100 % and 200 %. In-between sizes look softer.
+- **Your own themes** cannot be pixel themes, and a theme file that reuses the name *SaveSlot Pixel Dark* or *SaveSlot Pixel Light* is listed as a conflict.
+- **Going back to an older SaveSlot (0.7 or earlier):** this version saves a newer settings file. The older version cannot read it, sets it aside (as `settings.toml.corrupt-` followed by a timestamp) and starts with default settings. Your settings are not lost: the set-aside file is in the same folder, but you would need to copy values back by hand.
 
 Ctrl/Cmd+Alt+T switches between light and dark. When Theme is set to Light or Dark, switching also changes that setting, so the app starts in the same mode next time.
 
