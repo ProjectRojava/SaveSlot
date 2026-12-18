@@ -8,10 +8,12 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets_skipping};
 use saveslot_core::data_search::{ExtraTypes, SearchMode, SearchSpec};
 use saveslot_pg::SessionState;
 use saveslot_pg::search::{SearchProgress, cancel_search, search_tables};
+
+const SKIP_MYSQL: &str = "the MySQL queries of data search are 16e";
 
 fn env(name: &str, default: usize) -> usize {
     std::env::var(name)
@@ -41,7 +43,7 @@ fn tables(t: &Target, n: usize) -> Vec<(String, String)> {
 fn an_email_is_found_across_500_tables_and_the_search_can_be_cancelled() {
     let n = env("SAVESLOT_PERF_SEARCH_TABLES", 500);
     let rows = env("SAVESLOT_PERF_SEARCH_ROWS", 200);
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         let s = t.connect();
         let started = Instant::now();
         for i in 0..n {

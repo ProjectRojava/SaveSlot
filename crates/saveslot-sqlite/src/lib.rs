@@ -80,6 +80,7 @@ impl Engine {
             current_database: "main".into(),
             tls: TlsState::Off,
             read_only,
+            mysql: None,
         };
         let deadline = std::sync::Arc::new(std::sync::Mutex::new(None::<Instant>));
         let mut engine = Self {

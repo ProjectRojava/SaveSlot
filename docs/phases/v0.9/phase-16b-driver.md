@@ -6,6 +6,7 @@
 | **Depends on** | 16a (ADR-082, ADR-083, S23, test servers) |
 | **Unblocks** | 16c, 16d, 16e, 16j |
 | **Size** | L |
+| **Status** | Implemented in the working tree, not committed and not marked complete. Done: `saveslot-mysql` (connect, run, bounded streaming, `KILL QUERY` cancel, read-only fail-closed, flavour from the server) behind `SessionHandle`, and the conformance suite on both flavours. Carried forward: warnings are not surfaced as notices and the stream `snapshot` is ignored (deferred minors); bulk load, applying edits and schema DDL return typed refusals until 16e, 16h and 16i; maintenance actions moved to 16k; many conformance files still skip MySQL with the phase that delivers what they wait for. |
 
 ## Goal
 

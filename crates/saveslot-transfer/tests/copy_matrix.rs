@@ -4,7 +4,7 @@
 //! ways. Columns whose values cannot survive a pair unchanged are listed with the reason. Tables
 //! `phase13f_*`, dropped at the end.
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets_skipping};
 use saveslot_core::load::LoadSpec;
 use saveslot_core::table_copy::{
     CopyExtras, CopyMode, SourceShape, copy_ddl, load_target, map_columns, select_sql,
@@ -13,6 +13,8 @@ use saveslot_core::{EngineKind, StatementOutcome};
 use saveslot_pg::SessionHandle;
 use saveslot_transfer::copy::copy_stream;
 use saveslot_transfer::{BATCH_ROWS, Control, ErrorPolicy, TransferError};
+
+const SKIP_MYSQL: &str = "copying between engines loads rows, which MySQL and MariaDB get in 16i";
 
 const SOURCE: &str = "phase13f_src";
 const COPY: &str = "phase13f_copy";
@@ -99,7 +101,7 @@ fn copy_named(
 
 #[test]
 fn the_type_fixture_copies_between_every_pair_of_engines() {
-    let all = targets();
+    let all = targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL);
     for src in &all {
         let from = src.connect();
         src.create_type_fixture(&from, SOURCE);
@@ -155,7 +157,7 @@ fn the_type_fixture_copies_between_every_pair_of_engines() {
 
 #[test]
 fn replace_and_append_and_a_bad_row_under_each_policy() {
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         // The source streams on one session while the other loads.
         let (s, w) = (t.connect(), t.connect());
         let name = t.name();

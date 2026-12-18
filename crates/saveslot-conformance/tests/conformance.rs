@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets, targets_skipping};
 use saveslot_core::{
     ApplyError, ApplyOptions, CellInput, ChangeSet, Dir, PageRequest, PlanOptions, RelationKind,
     RelationRef, RowIdentity, RowKey, StatementOutcome, StreamEvent, TxStatus, plan,
@@ -54,7 +54,10 @@ fn connect_reports_the_engine_and_its_capabilities() {
 #[test]
 fn introspection_describes_the_fixture_table() {
     const TABLE: &str = "phase10_conf_introspect";
-    for t in targets() {
+    for t in targets_skipping(
+        &MYSQL_FAMILY,
+        "listing relations and a table's columns for the explorer arrive in 16f",
+    ) {
         let s = t.connect();
         t.create_fixture(&s, TABLE);
         let n = t.name();
@@ -118,7 +121,7 @@ fn introspection_describes_the_fixture_table() {
 #[test]
 fn pages_honour_sort_filter_limit_and_offset() {
     const TABLE: &str = "phase10_conf_paging";
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, "the MySQL form of paging is 16e") {
         let s = t.connect();
         t.create_fixture(&s, TABLE);
         let meta = block_on(s.table_columns(t.schema(), TABLE)).unwrap();
@@ -198,17 +201,24 @@ fn errors_carry_a_sqlstate_and_a_position_and_leave_the_session_usable() {
         let StatementOutcome::Error(e) = exec(&s, "selec 1").outcome else {
             panic!("{n}: a typo ran");
         };
-        assert_eq!((e.sqlstate.as_str(), e.position), ("42601", Some(1)), "{n}");
+        // The same three failures, in each family's SQLSTATEs.
+        let (syntax, unknown_column, duplicate) = match t.engine {
+            saveslot_core::EngineKind::MySql | saveslot_core::EngineKind::MariaDb => {
+                ("42000", "42S22", "23000")
+            }
+            _ => ("42601", "42703", "23505"),
+        };
+        assert_eq!((e.sqlstate.as_str(), e.position), (syntax, Some(1)), "{n}");
         let sql = format!("SELECT nosuch FROM {TABLE}");
         let StatementOutcome::Error(e) = exec(&s, &sql).outcome else {
             panic!("{n}: an unknown column ran");
         };
-        assert_eq!(e.sqlstate, "42703", "{n}: {}", e.message);
+        assert_eq!(e.sqlstate, unknown_column, "{n}: {}", e.message);
         let sql = format!("INSERT INTO {TABLE} VALUES (1, 'dup', 0)");
         let StatementOutcome::Error(e) = exec(&s, &sql).outcome else {
             panic!("{n}: a duplicate key was inserted");
         };
-        assert_eq!(e.sqlstate, "23505", "{n}: {}", e.message);
+        assert_eq!(e.sqlstate, duplicate, "{n}: {}", e.message);
         assert_eq!(column(&t, &s, "SELECT 1"), ["1"], "{n}");
         t.drop_table(&s, TABLE);
     }
@@ -258,7 +268,7 @@ fn cancel_stops_a_running_statement_and_the_session_stays_usable() {
 #[test]
 fn edit_plans_apply_atomically_and_a_stale_row_is_a_conflict() {
     const TABLE: &str = "phase10_conf_apply";
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, "applying edits arrives in 16e") {
         let s = t.connect();
         t.create_fixture(&s, TABLE);
         let n = t.name();
@@ -391,6 +401,11 @@ fn a_read_only_session_refuses_writes_and_edit_plans() {
             "{n}: reads still work"
         );
 
+        if saveslot_conformance::MYSQL_FAMILY.contains(&t.engine) {
+            eprintln!("SKIP {n}: refusing an edit plan needs the MySQL planner (16e)");
+            t.drop_table(&s, TABLE);
+            continue;
+        }
         let d = block_on(ro.describe_table(t.database(), t.schema(), TABLE)).unwrap();
         let mut cs = ChangeSet::default();
         cs.set_cell(
@@ -467,6 +482,11 @@ fn bound_values_reach_the_server_as_values_and_never_as_sql() {
         let evil = "1; DROP TABLE phase11_conf_bound; --";
         let r = run_bound(&s, &sql, &[Some(evil)], &[]);
         match r.outcome {
+            // MySQL and MariaDB read text as the number it starts with (here 1, with a warning):
+            // the row for id 1 comes back, and the value is still only data.
+            StatementOutcome::Rows(rs) if MYSQL_FAMILY.contains(&t.engine) => {
+                assert_eq!(rs.rows.len(), 1, "{n}");
+            }
             StatementOutcome::Rows(rs) => assert!(rs.rows.is_empty(), "{n}"),
             StatementOutcome::Error(_) => {} // not a valid integer: refused, still inert
             other => panic!("{n}: unexpected {other:?}"),
@@ -481,7 +501,12 @@ fn bound_values_reach_the_server_as_values_and_never_as_sql() {
         let sql = format!("SELECT id FROM {TABLE} WHERE id = $1 OR id = $1 + 1 ORDER BY id");
         let r = run_bound(&s, &sql, &[Some("1")], &[]);
         assert_eq!(rows_of(&t, r, &sql), [["1"], ["2"]], "{n}");
-        let sql = format!("SELECT id FROM {TABLE} WHERE qty IS NOT DISTINCT FROM $1");
+        // MySQL and MariaDB spell it `<=>`; the edit planner's form is 16e's.
+        let null_safe = match t.engine {
+            saveslot_core::EngineKind::MySql | saveslot_core::EngineKind::MariaDb => "<=>",
+            _ => "IS NOT DISTINCT FROM",
+        };
+        let sql = format!("SELECT id FROM {TABLE} WHERE qty {null_safe} $1");
         let r = run_bound(&s, &sql, &[None], &[]);
         assert_eq!(rows_of(&t, r, &sql), [["3"]], "{n}");
 

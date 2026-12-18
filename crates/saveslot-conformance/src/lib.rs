@@ -1,9 +1,11 @@
 //! Driver conformance suite (phase 10.3). Every engine runs the same tests (`tests/`) through the
 //! [`SessionHandle`] the app uses, so an engine cannot quietly diverge from the others.
 //!
-//! Targets: SQLite on a temporary file (always runs), PostgreSQL and CockroachDB when
-//! `SAVESLOT_TEST_PG_URL` / `SAVESLOT_TEST_CRDB_URL` are set (skipped with a message otherwise).
-//! An engine-specific skip inside a test states its reason where it happens.
+//! Targets: SQLite on a temporary file (always runs), PostgreSQL, CockroachDB, MySQL and MariaDB
+//! when `SAVESLOT_TEST_PG_URL` / `SAVESLOT_TEST_CRDB_URL` / `SAVESLOT_TEST_MYSQL_URL` /
+//! `SAVESLOT_TEST_MARIADB_URL` are set (skipped with a message otherwise).
+//! An engine-specific skip states its reason where it happens: [`targets_skipping`] names the
+//! engines a test cannot run on yet and the subphase that delivers them.
 //!
 //! This crate is test support only: nothing in the app depends on it.
 
@@ -33,6 +35,8 @@ pub fn targets() -> Vec<Target> {
     for (var, engine) in [
         ("SAVESLOT_TEST_PG_URL", EngineKind::Postgres),
         ("SAVESLOT_TEST_CRDB_URL", EngineKind::Cockroach),
+        ("SAVESLOT_TEST_MYSQL_URL", EngineKind::MySql),
+        ("SAVESLOT_TEST_MARIADB_URL", EngineKind::MariaDb),
     ] {
         match std::env::var(var) {
             Ok(url) if !url.is_empty() => {
@@ -57,6 +61,24 @@ pub fn targets() -> Vec<Target> {
         }
     }
     out
+}
+
+/// MySQL and MariaDB: for a test whose subject they do not support yet.
+pub const MYSQL_FAMILY: [EngineKind; 2] = [EngineKind::MySql, EngineKind::MariaDb];
+
+/// [`targets`] without `skipped`, each printing `SKIP <engine>: <reason>`. The reason names the
+/// subphase that delivers the feature (`introspection arrives in 16d`), so no skip is silent.
+pub fn targets_skipping(skipped: &[EngineKind], reason: &str) -> Vec<Target> {
+    targets()
+        .into_iter()
+        .filter(|t| {
+            let skip = skipped.contains(&t.engine);
+            if skip {
+                eprintln!("SKIP {}: {reason}", t.name());
+            }
+            !skip
+        })
+        .collect()
 }
 
 fn sqlite_target(rt: Arc<DriverRuntime>) -> Target {
@@ -97,12 +119,65 @@ impl Target {
         block_on(SessionHandle::connect(&self.rt, p, self.password.clone()))
     }
 
+    /// MySQL and MariaDB: a database of its own for a test that creates and drops objects freely,
+    /// and a session in it. The test user may not create databases, so the server's root account
+    /// (password `root`, as `dev/docker-compose.yml` sets) makes it and grants the test user the
+    /// rights on it alone. [`Target::drop_private_database`] removes it.
+    pub fn create_private_database(&self, name: &str) -> SessionHandle {
+        assert!(
+            name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+            "a plain database name"
+        );
+        let root = self.root_session();
+        let user = &self.profile.user;
+        for sql in [
+            format!("DROP DATABASE IF EXISTS {name}"),
+            format!("CREATE DATABASE {name}"),
+            format!("GRANT ALL ON {name}.* TO '{user}'@'%'"),
+        ] {
+            ok(self, &exec(&root, &sql), &sql);
+        }
+        let mut p = self.profile.clone();
+        p.database = name.to_owned();
+        self.try_connect(&p)
+            .unwrap_or_else(|e| panic!("{}: connect to {name} failed: {e}", self.name()))
+    }
+
+    pub fn drop_private_database(&self, name: &str) {
+        let root = self.root_session();
+        let user = &self.profile.user;
+        for sql in [
+            format!("DROP DATABASE IF EXISTS {name}"),
+            format!("REVOKE ALL ON {name}.* FROM '{user}'@'%'"),
+        ] {
+            // The revoke fails when the grant is already gone; the database is what matters.
+            let _ = exec(&root, &sql);
+        }
+    }
+
+    fn root_session(&self) -> SessionHandle {
+        let mut p = self.profile.clone();
+        p.user = "root".into();
+        block_on(SessionHandle::connect(
+            &self.rt,
+            &p,
+            Some(Secret::new("root")),
+        ))
+        .unwrap_or_else(|e| panic!("{}: the root login failed: {e}", self.name()))
+    }
+
     pub fn database(&self) -> &str {
         &self.profile.database
     }
 
-    pub fn schema(&self) -> &'static str {
-        dialect_for(self.engine).default_schema()
+    /// The schema tests work in: the dialect's default, or for MySQL and MariaDB (where a
+    /// database is a schema) the database the profile names.
+    pub fn schema(&self) -> &str {
+        if MYSQL_FAMILY.contains(&self.engine) {
+            &self.profile.database
+        } else {
+            dialect_for(self.engine).default_schema()
+        }
     }
 
     /// A statement that runs until it is cancelled.
@@ -110,6 +185,12 @@ impl Target {
         match self.engine {
             EngineKind::Sqlite => {
                 "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c"
+            }
+            // `SLEEP` answers 1 when it is killed instead of failing, so a join that never ends
+            // is used: the server stops it with error 1317.
+            EngineKind::MySql | EngineKind::MariaDb => {
+                "SELECT COUNT(*) FROM information_schema.columns a, information_schema.columns b, \
+                 information_schema.columns c"
             }
             _ => "SELECT pg_sleep(60)",
         }

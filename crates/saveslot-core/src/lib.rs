@@ -29,6 +29,10 @@ pub mod layout;
 pub mod load;
 pub mod maintenance;
 pub mod model;
+pub mod my_cnf;
+pub mod mysql;
+pub mod mysql_catalog;
+pub mod mysql_error;
 pub mod order_text;
 pub mod page;
 pub mod paging;
@@ -78,6 +82,16 @@ pub use history::{HISTORY_LIMIT, History};
 pub use keyset::*;
 pub use layout::ColumnLayout;
 pub use model::*;
+pub use my_cnf::{MyCnf, parse_my_cnf};
+pub use mysql::{
+    MySqlFlavor, MySqlServerInfo, dialect_for_server, enum_labels, flavor_from_version,
+    is_socket_path, positionalize, transaction_after,
+};
+pub use mysql_catalog::{
+    CatalogShape, default_text, event_schedule, json_valid_column, normalize_column_type,
+    strip_outer_parens,
+};
+pub use mysql_error::error_position;
 pub use order_text::{OrderTextError, format_order, parse_order};
 pub use page::*;
 pub use paging::*;

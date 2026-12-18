@@ -79,6 +79,7 @@ mod tests {
             current_database: "defaultdb".into(),
             tls,
             read_only: false,
+            mysql: None,
         }
     }
 

@@ -3,10 +3,13 @@
 //! composite key, and a NULL key navigates nowhere. Tables `phase12_fk_parent`/`phase12_fk_child`,
 //! dropped at the end.
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets_skipping};
 use saveslot_core::fk_nav::{Direction, NavError, fk_links, row_filters};
 use saveslot_core::{PageRequest, RelationRef, TableDescription, ValueFilter};
 use saveslot_pg::SessionHandle;
+
+const SKIP_MYSQL: &str =
+    "the paged reads this test makes arrive in 16e (describe and foreign keys are read since 16d)";
 
 const PARENT: &str = "phase12_fk_parent";
 const CHILD: &str = "phase12_fk_child";
@@ -56,7 +59,7 @@ fn describe(t: &Target, s: &SessionHandle, table: &str) -> TableDescription {
 
 #[test]
 fn foreign_keys_lead_to_the_referenced_and_referencing_rows() {
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         let s = t.connect();
         t.drop_table(&s, CHILD);
         t.drop_table(&s, PARENT);

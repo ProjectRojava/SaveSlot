@@ -12,6 +12,9 @@ fn schema() -> SchemaModel {
     );
     table.body = Body::Table(TableBody {
         columns: vec![Column {
+            auto_increment: false,
+            invisible: false,
+            unsigned: false,
             ordinal: 1,
             name: "a".into(),
             type_name: "integer".into(),

@@ -1,6 +1,7 @@
 # Local test databases for SaveSlot.
-#   docker compose -f dev/docker-compose.yml up -d            # postgres, postgis + cockroach (insecure)
-#   docker compose -f dev/docker-compose.yml --profile secure up -d   # + secure cockroach (needs dev/certs)
+#   docker compose -f dev/docker-compose.yml up -d            # postgres, postgis, cockroach (insecure), mysql 8.4 and mariadb 11.8
+#   docker compose -f dev/docker-compose.yml --profile secure up -d   # + secure cockroach and the TLS postgres/mysql/mariadb (needs dev/certs)
+#   docker compose -f dev/docker-compose.yml --profile mysql-matrix up -d   # + the other MySQL and MariaDB versions
 services:
   postgres:
     image: postgres:18
@@ -84,3 +85,100 @@ services:
       interval: 2s
       timeout: 3s
       retries: 60
+
+  # MySQL and MariaDB test servers (Phase 16). One user, password and database `saveslot`; the root
+  # password is `root` (the tests use `saveslot`). `docker compose up -d --wait mysql84 mariadb118`
+  # starts the two the pull-request CI uses; the rest are the nightly version matrix.
+  mysql80:
+    profiles: ["mysql-matrix"]
+    image: mysql:8.0
+    environment: &mysql_env
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_USER: saveslot
+      MYSQL_PASSWORD: saveslot
+      MYSQL_DATABASE: saveslot
+    # Creating a stored function needs SUPER or this option while binary logging is on.
+    command: ["--log-bin-trust-function-creators=1"]
+    ports: ["33080:3306"]
+    healthcheck: &mysql_health
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -proot --silent"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  mysql84:
+    image: mysql:8.4
+    environment: *mysql_env
+    # Creating a stored function needs SUPER or this option while binary logging is on.
+    command: ["--log-bin-trust-function-creators=1"]
+    ports: ["33084:3306"]
+    healthcheck: *mysql_health
+
+  # The newest MySQL release (an innovation release; update the tag when a new one ships).
+  mysql-latest:
+    profiles: ["mysql-matrix"]
+    image: mysql:9
+    environment: *mysql_env
+    # Creating a stored function needs SUPER or this option while binary logging is on.
+    command: ["--log-bin-trust-function-creators=1"]
+    ports: ["33090:3306"]
+    healthcheck: *mysql_health
+
+  mariadb1011:
+    profiles: ["mysql-matrix"]
+    image: mariadb:10.11
+    environment: &mariadb_env
+      MARIADB_ROOT_PASSWORD: root
+      MARIADB_USER: saveslot
+      MARIADB_PASSWORD: saveslot
+      MARIADB_DATABASE: saveslot
+    # Creating a stored function needs SUPER or this option while binary logging is on.
+    command: ["--log-bin-trust-function-creators=1"]
+    ports: ["33110:3306"]
+    healthcheck: &mariadb_health
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  mariadb118:
+    image: mariadb:11.8
+    environment: *mariadb_env
+    # Creating a stored function needs SUPER or this option while binary logging is on.
+    command: ["--log-bin-trust-function-creators=1"]
+    ports: ["33118:3306"]
+    healthcheck: *mariadb_health
+
+  # TLS-only MySQL and MariaDB (server certificate signed by dev/certs/ca.crt). Run
+  # dev/certs/generate.sh first. The key is copied because the servers read it as the `mysql` user.
+  mysql84-tls:
+    profiles: ["secure"]
+    image: mysql:8.4
+    environment: *mysql_env
+    volumes: ["./certs:/certs:ro"]
+    entrypoint: ["bash", "-c"]
+    command:
+      - >
+        mkdir -p /etc/mysql-tls && cp /certs/ca.crt /certs/server.crt /certs/server.key /etc/mysql-tls/ &&
+        chown -R mysql:mysql /etc/mysql-tls && chmod 600 /etc/mysql-tls/server.key &&
+        exec docker-entrypoint.sh mysqld --require-secure-transport=ON
+        --ssl-ca=/etc/mysql-tls/ca.crt --ssl-cert=/etc/mysql-tls/server.crt
+        --ssl-key=/etc/mysql-tls/server.key
+    ports: ["33184:3306"]
+    healthcheck: *mysql_health
+
+  mariadb118-tls:
+    profiles: ["secure"]
+    image: mariadb:11.8
+    environment: *mariadb_env
+    volumes: ["./certs:/certs:ro"]
+    entrypoint: ["bash", "-c"]
+    command:
+      - >
+        mkdir -p /etc/mysql-tls && cp /certs/ca.crt /certs/server.crt /certs/server.key /etc/mysql-tls/ &&
+        chown -R mysql:mysql /etc/mysql-tls && chmod 600 /etc/mysql-tls/server.key &&
+        exec docker-entrypoint.sh mariadbd --require-secure-transport=ON
+        --ssl-ca=/etc/mysql-tls/ca.crt --ssl-cert=/etc/mysql-tls/server.crt
+        --ssl-key=/etc/mysql-tls/server.key
+    ports: ["33218:3306"]
+    healthcheck: *mariadb_health

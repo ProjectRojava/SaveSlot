@@ -14,6 +14,7 @@ use crate::model::ServerFlavor;
 use crate::session_options::SessionOptions;
 
 pub const DEFAULT_PG_PORT: u16 = 5432;
+pub const DEFAULT_MYSQL_PORT: u16 = 3306;
 /// Port hint shown for CockroachDB.
 pub const DEFAULT_CRDB_PORT: u16 = 26257;
 
@@ -106,6 +107,8 @@ pub enum AuthSource {
     /// The first line of a command's output (for example `op read op://vault/db/password`).
     /// Run without a shell; 10 s limit; the output is never logged or saved.
     Command { program: String, args: Vec<String> },
+    /// The password in `~/.my.cnf` (`[client]`, `[mysql]`, `[mariadb]`), for MySQL and MariaDB.
+    MyCnf,
 }
 
 impl AuthSource {
@@ -117,7 +120,10 @@ impl AuthSource {
     pub fn is_external(&self) -> bool {
         matches!(
             self,
-            AuthSource::PgPass | AuthSource::EnvVar { .. } | AuthSource::Command { .. }
+            AuthSource::PgPass
+                | AuthSource::EnvVar { .. }
+                | AuthSource::Command { .. }
+                | AuthSource::MyCnf
         )
     }
 
@@ -130,6 +136,7 @@ impl AuthSource {
             AuthSource::PgPass => "~/.pgpass",
             AuthSource::EnvVar { .. } => "Environment variable",
             AuthSource::Command { .. } => "Command",
+            AuthSource::MyCnf => "~/.my.cnf",
         }
     }
 }
@@ -265,6 +272,13 @@ pub struct TlsConfig {
 /// user's settings. They are never persisted and are not sent to the server as connection options.
 pub const OPT_TIMEZONE: &str = "saveslot.timezone";
 pub const OPT_STATEMENT_TIMEOUT_MS: &str = "saveslot.statement_timeout_ms";
+
+/// MySQL and MariaDB: allow `caching_sha2_password` to send the password over an unencrypted
+/// connection, encrypted with the server's RSA public key. The key arrives over the same
+/// unauthenticated link, so whoever sits on the path can substitute their own; a profile must say
+/// it accepts that. Saved with the profile (unlike the per-attempt `saveslot.*` keys); `"true"`
+/// allows.
+pub const OPT_MYSQL_ALLOW_RSA_EXCHANGE: &str = "mysql.allow_rsa_password_exchange";
 
 /// A saved connection. Secrets are never stored here (they live in the OS keychain).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -575,11 +589,17 @@ impl ConnectionProfile {
     pub fn from_url(url: &str) -> Result<(Self, Option<String>), CoreError> {
         let u =
             Url::parse(url.trim()).map_err(|e| CoreError::Invalid(format!("invalid URL: {e}")))?;
-        if !matches!(u.scheme(), "postgres" | "postgresql" | "cockroachdb") {
-            return Err(CoreError::Invalid(
-                "URL must start with postgres:// or postgresql://".into(),
-            ));
-        }
+        let engine = match u.scheme() {
+            "postgres" | "postgresql" | "cockroachdb" => crate::EngineKind::Postgres,
+            "mysql" => crate::EngineKind::MySql,
+            "mariadb" => crate::EngineKind::MariaDb,
+            _ => {
+                return Err(CoreError::Invalid(
+                    "URL must start with postgres://, postgresql://, mysql:// or mariadb://".into(),
+                ));
+            }
+        };
+        let mysql_family = engine != crate::EngineKind::Postgres;
         let dec = |s: &str| percent_decode_str(s).decode_utf8_lossy().into_owned();
         let host = u
             .host_str()
@@ -591,7 +611,17 @@ impl ConnectionProfile {
         } else {
             host
         };
-        p.port = u.port().unwrap_or(DEFAULT_PG_PORT);
+        p.engine = engine;
+        p.port = u.port().unwrap_or(if mysql_family {
+            DEFAULT_MYSQL_PORT
+        } else {
+            DEFAULT_PG_PORT
+        });
+        if mysql_family {
+            // MySQL has no default database and its default user is `root`.
+            p.database.clear();
+            p.user = "root".into();
+        }
         let path = dec(u.path().trim_start_matches('/'));
         if !path.is_empty() {
             p.database = path;
@@ -640,7 +670,7 @@ impl ConnectionProfile {
         if p.tls.client_cert.is_some() && password.is_none() {
             p.auth = AuthMethod::Cert;
         }
-        if p.port == DEFAULT_CRDB_PORT {
+        if !mysql_family && p.port == DEFAULT_CRDB_PORT {
             p.expected_flavor = Some(ServerFlavor::Cockroach);
         }
         Ok((p, password))
@@ -693,8 +723,13 @@ impl ConnectionProfile {
         } else {
             ""
         };
+        let scheme = match self.engine {
+            crate::EngineKind::MySql => "mysql",
+            crate::EngineKind::MariaDb => "mariadb",
+            _ => "postgresql",
+        };
         format!(
-            "postgresql://{}{password}@{}:{}/{}?{}",
+            "{scheme}://{}{password}@{}:{}/{}?{}",
             enc(&self.user),
             host,
             self.port,
@@ -707,6 +742,50 @@ impl ConnectionProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mysql_url_parses_user_password_and_default_port() {
+        let (p, pw) =
+            ConnectionProfile::from_url("mysql://app:s3cret@db.example.com/shop").unwrap();
+        assert_eq!(p.engine, crate::EngineKind::MySql);
+        assert_eq!((p.host.as_str(), p.port), ("db.example.com", 3306));
+        assert_eq!((p.user.as_str(), p.database.as_str()), ("app", "shop"));
+        assert_eq!(pw.as_deref(), Some("s3cret"));
+        assert_eq!(p.auth, AuthMethod::Password);
+        assert_eq!(p.tls.mode, TlsMode::Prefer);
+        // No user and no database: the MySQL defaults, not PostgreSQL's.
+        let (q, _) = ConnectionProfile::from_url("mysql://localhost").unwrap();
+        assert_eq!(
+            (q.user.as_str(), q.database.as_str(), q.port),
+            ("root", "", 3306)
+        );
+    }
+
+    #[test]
+    fn mariadb_url_with_encoded_password_roundtrips() {
+        let (p, pw) =
+            ConnectionProfile::from_url("mariadb://u:p%40ss%3Aword@h:3307/d?sslmode=verify-full")
+                .unwrap();
+        assert_eq!(p.engine, crate::EngineKind::MariaDb);
+        assert_eq!((p.port, pw.as_deref()), (3307, Some("p@ss:word")));
+        assert_eq!(p.tls.mode, TlsMode::VerifyFull);
+        let url = p.to_url();
+        assert!(url.starts_with("mariadb://u@h:3307/d?"), "{url}");
+        assert!(!url.contains("p%40ss"), "the password never appears: {url}");
+        let (again, _) = ConnectionProfile::from_url(&url).unwrap();
+        assert_eq!(
+            (again.engine, again.port, again.user.as_str()),
+            (p.engine, 3307, "u")
+        );
+    }
+
+    #[test]
+    fn a_postgres_url_keeps_its_scheme_and_a_mysql_profile_validates_as_networked() {
+        let (p, _) = ConnectionProfile::from_url("postgres://u@h/d").unwrap();
+        assert!(p.to_url().starts_with("postgresql://"));
+        let (m, _) = ConnectionProfile::from_url("mysql://u@h/d").unwrap();
+        assert!(m.validate().is_ok());
+    }
 
     #[test]
     fn profiles_are_the_same_target_when_they_reach_the_same_database_as_the_same_user() {
@@ -835,7 +914,7 @@ mod tests {
 
     #[test]
     fn rejects_bad_urls() {
-        assert!(ConnectionProfile::from_url("mysql://x@y/z").is_err());
+        assert!(ConnectionProfile::from_url("oracle://x@y/z").is_err());
         assert!(ConnectionProfile::from_url("not a url").is_err());
         assert!(ConnectionProfile::from_url("postgres://x@y/z?sslmode=bogus").is_err());
     }
@@ -875,6 +954,19 @@ mod tests {
             split_command_line(&join_command_line(&parts)).unwrap(),
             parts
         );
+    }
+
+    #[test]
+    fn my_cnf_is_an_external_source_saved_as_a_reference() {
+        let mut p = ConnectionProfile::new("m");
+        p.auth_source = AuthSource::MyCnf;
+        assert!(p.validate().is_ok());
+        assert!(p.auth_source.is_external());
+        assert_eq!(p.auth_source.label(), "~/.my.cnf");
+        let json = serde_json::to_value(&p).unwrap();
+        assert_eq!(json["auth_source"]["kind"], "my-cnf");
+        let back: ConnectionProfile = serde_json::from_value(json).unwrap();
+        assert_eq!(back.auth_source, AuthSource::MyCnf);
     }
 
     #[test]

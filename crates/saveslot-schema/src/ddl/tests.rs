@@ -16,6 +16,9 @@ mod kinds;
 
 fn column(name: &str, type_name: &str) -> Column {
     Column {
+        auto_increment: false,
+        invisible: false,
+        unsigned: false,
         ordinal: 0,
         name: name.into(),
         type_name: type_name.into(),

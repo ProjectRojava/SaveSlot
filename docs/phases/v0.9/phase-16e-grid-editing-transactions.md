@@ -16,7 +16,7 @@ Browsing, filtering, sorting and editing a MySQL or MariaDB table works with the
 - [ ] **Paging and filters** through the existing planner with the MySQL dialect: `LIMIT n+1`, keyset paging where the identity allows it, `IS NOT DISTINCT FROM` written as `<=>`, collation-aware sort labels.
 - [ ] **Apply** (plans from `saveslot-core::edit`):
   - Parameters `?` with a cast per S23 so values travel as text; identifiers through the dialect's `quote_ident`.
-  - Optimistic checks on every edited column and the identity with `<=>`; a row-count mismatch is a conflict. MySQL reports *matched* or *changed* rows depending on `CLIENT_FOUND_ROWS`: the driver sets the flag so the count means matched rows, and a test proves it.
+  - Optimistic checks on every edited column and the identity with `<=>`, **comparing as `BINARY`**: verified on MySQL 8.4 and MariaDB 11.8 that `CAST(x AS CHAR)` equals `'ABC'` to `'abc'` and `'a'` to `'a '`, which would hide a concurrent edit, while `CAST(x AS BINARY)` compares exactly (a test changes only the case, and only a trailing space, of a value); a row-count mismatch is a conflict. MySQL reports *matched* or *changed* rows depending on `CLIENT_FOUND_ROWS`: the driver sets the flag so the count means matched rows, and a test proves it.
   - Inserts: no `RETURNING` on MySQL, so the new row is re-selected by identity; `LAST_INSERT_ID()` supplies an auto-increment key. MariaDB 10.5+ uses `INSERT … RETURNING` (`Capabilities::RETURNING`).
   - Retry only on deadlock and lock-wait errors that MySQL classes as retryable (`40001`, error 1213), bounded with backoff; never after a lost connection at `COMMIT`.
 - [ ] **Transactions:** autocommit, Manual and Smart modes; isolation levels and savepoints by capability.

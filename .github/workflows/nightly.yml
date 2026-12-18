@@ -56,6 +56,39 @@ jobs:
           SAVESLOT_DDL_PAIRS: "1000"
         run: cargo test --locked -p saveslot-conformance --test ddl_property -- --nocapture
 
+  mysql:
+    name: MySQL or MariaDB (nightly matrix) ${{ matrix.server }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        server: ["mysql:8.0", "mysql:8.4", "mysql:9", "mariadb:10.11", "mariadb:11.8"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Generate dev certificates
+        run: ./dev/certs/generate.sh
+      - name: Start the server and its TLS twin
+        # Both images read their own variable prefix and ignore the other's. The TLS twin copies
+        # the key because the server reads it as the `mysql` user.
+        run: |
+          image="${{ matrix.server }}"
+          case "$image" in mariadb:*) kind=MARIADB; scheme=mariadb; daemon=mariadbd ;; *) kind=MYSQL; scheme=mysql; daemon=mysqld ;; esac
+          env_args="-e MYSQL_ROOT_PASSWORD=root -e MYSQL_USER=saveslot -e MYSQL_PASSWORD=saveslot -e MYSQL_DATABASE=saveslot -e MARIADB_ROOT_PASSWORD=root -e MARIADB_USER=saveslot -e MARIADB_PASSWORD=saveslot -e MARIADB_DATABASE=saveslot"
+          docker run -d --name db -p 33306:3306 $env_args "$image"
+          docker run -d --name db-tls -p 33307:3306 $env_args -v "$PWD/dev/certs:/certs:ro" --entrypoint bash "$image" -c \
+            "mkdir -p /etc/mysql-tls && cp /certs/ca.crt /certs/server.crt /certs/server.key /etc/mysql-tls/ && chown -R mysql:mysql /etc/mysql-tls && chmod 600 /etc/mysql-tls/server.key && exec docker-entrypoint.sh $daemon --require-secure-transport=ON --ssl-ca=/etc/mysql-tls/ca.crt --ssl-cert=/etc/mysql-tls/server.crt --ssl-key=/etc/mysql-tls/server.key"
+          for c in db db-tls; do
+            for i in $(seq 1 60); do
+              docker exec $c sh -c 'mysqladmin ping -h127.0.0.1 -uroot -proot --silent || mariadb-admin ping -h127.0.0.1 -uroot -proot --silent' && break || sleep 2
+            done
+          done
+          echo "SAVESLOT_TEST_${kind}_URL=$scheme://saveslot:saveslot@localhost:33306/saveslot" >> "$GITHUB_ENV"
+          echo "SAVESLOT_TEST_${kind}_TLS_URL=$scheme://saveslot:saveslot@localhost:33307/saveslot" >> "$GITHUB_ENV"
+      - name: Driver, model and conformance tests
+        run: cargo test --locked -p saveslot-conformance -p saveslot-mysql -- --nocapture
+
   fuzz:
     name: fuzz smoke (SQL lexer, parser, formatter)
     runs-on: ubuntu-24.04

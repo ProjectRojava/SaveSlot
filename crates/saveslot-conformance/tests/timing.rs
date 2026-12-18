@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use saveslot_conformance::{block_on, targets};
+use saveslot_conformance::{MYSQL_FAMILY, block_on, targets, targets_skipping};
 use saveslot_core::timing::{ActionTag, OpKind, OpRecord};
 use saveslot_core::{Dir, EngineKind, PageRequest, RelationKind, RelationRef};
 use saveslot_pg::SessionHandle;
@@ -26,7 +26,10 @@ fn wait_for(seen: &Seen, pred: impl Fn(&[OpRecord]) -> bool) -> Vec<OpRecord> {
 #[test]
 fn every_engine_reports_an_actions_steps_with_their_names() {
     const TABLE: &str = "phase16_conf_timing";
-    for t in targets() {
+    for t in targets_skipping(
+        &MYSQL_FAMILY,
+        "the paged reads this test times arrive in 16e",
+    ) {
         let seen: Seen = Arc::default();
         let sink = seen.clone();
         t.rt.set_timing_sink(Arc::new(move |r| {
@@ -127,6 +130,7 @@ fn every_engine_times_a_queued_command_from_when_it_starts() {
                 "with recursive n(i) as (select 1 union all select i + 1 from n \
                  where i < 3000000) select count(*) from n"
             }
+            EngineKind::MySql | EngineKind::MariaDb => "select sleep(1)",
             _ => "select pg_sleep(1)",
         };
         let first = s.clone();

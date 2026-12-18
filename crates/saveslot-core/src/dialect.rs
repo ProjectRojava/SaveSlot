@@ -16,6 +16,11 @@ pub trait Dialect: Send + Sync + std::fmt::Debug {
         crate::sql::quote_ident(name)
     }
 
+    /// Schemas the engine keeps for itself: hidden from the explorer unless asked for.
+    fn is_system_schema(&self, name: &str) -> bool {
+        crate::is_system_schema(name)
+    }
+
     /// How the engine folds an unquoted identifier, for name lookups.
     fn fold_case(&self, name: &str) -> String {
         name.to_lowercase()
@@ -68,12 +73,15 @@ pub struct CockroachDialect;
 #[derive(Debug)]
 pub struct SqliteDialect;
 
-/// The dialect of an engine. Engines without a driver get PostgreSQL's (never used to run SQL).
+/// The dialect of an engine. A MySQL-family dialect here assumes the default SQL mode; a caller
+/// holding a session's `ServerInfo` asks [`crate::mysql::dialect_for_server`] so literals follow
+/// `NO_BACKSLASH_ESCAPES`.
 pub fn dialect_for(engine: EngineKind) -> &'static dyn Dialect {
     match engine {
         EngineKind::Cockroach => &CockroachDialect,
         EngineKind::Sqlite => &SqliteDialect,
-        EngineKind::Postgres | EngineKind::MySql | EngineKind::MariaDb => &PostgresDialect,
+        EngineKind::Postgres => &PostgresDialect,
+        EngineKind::MySql | EngineKind::MariaDb => crate::mysql::dialect_for_server(engine, ""),
     }
 }
 

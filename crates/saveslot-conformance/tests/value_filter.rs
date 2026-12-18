@@ -2,12 +2,14 @@
 //! built from a grid's filter (page, keyset page, count, export stream), with the values bound as
 //! parameters. Table `phase12_value_filter`, dropped at the end.
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets_skipping};
 use saveslot_core::{
     EngineKind, PageRequest, RelationKind, RelationRef, Seek, StreamEvent, ValueFilter, ValueOp,
     build_export_query, dialect_for, key_order,
 };
 use saveslot_pg::SessionHandle;
+
+const SKIP_MYSQL: &str = "the MySQL form of value filters is 16e";
 
 const TABLE: &str = "phase12_value_filter";
 
@@ -88,7 +90,7 @@ fn select(t: &Target, s: &SessionHandle, req: &PageRequest) -> Vec<i64> {
 
 #[test]
 fn value_filters_select_the_same_rows_in_pages_counts_and_exports() {
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         let s = t.connect();
         t.drop_table(&s, TABLE);
         let sqlite = t.engine == EngineKind::Sqlite;

@@ -11,6 +11,9 @@ fn table(schema: &str, name: &str, oid: u32) -> Object {
     );
     o.body = Body::Table(TableBody {
         columns: vec![Column {
+            auto_increment: false,
+            invisible: false,
+            unsigned: false,
             ordinal: 1,
             name: "id".into(),
             type_name: "integer".into(),
@@ -347,6 +350,9 @@ mod explorer {
 
     fn col(name: &str, hidden: bool) -> Column {
         Column {
+            auto_increment: false,
+            invisible: false,
+            unsigned: false,
             ordinal: 1,
             name: name.into(),
             type_name: "integer".into(),
@@ -1112,5 +1118,203 @@ mod search {
         for d in [objects, miss] {
             assert!(d.as_millis() < budget, "{d:?}");
         }
+    }
+}
+
+fn mysql_schema() -> SchemaModel {
+    let mut s = SchemaModel::new("shop", Level::Sources);
+    let mut t = Object::named(
+        ObjectId::path(["shop", "orders"]),
+        "orders",
+        ObjectKind::Table,
+        Level::Sources,
+    );
+    t.body = Body::Table(TableBody {
+        columns: vec![Column {
+            auto_increment: false,
+            ordinal: 1,
+            name: "qty".into(),
+            type_name: "int unsigned".into(),
+            nullable: false,
+            default: None,
+            identity: None,
+            generated: Some(GeneratedColumn {
+                expr: "`a` + 1".into(),
+                stored: false,
+            }),
+            hidden: false,
+            invisible: true,
+            unsigned: true,
+            collation: None,
+            comment: None,
+        }],
+        mysql: Some(MySqlTableOptions {
+            engine: "InnoDB".into(),
+            row_format: "Dynamic".into(),
+            charset: "utf8mb4".into(),
+            collation: "utf8mb4_0900_ai_ci".into(),
+            auto_increment: Some(1042),
+        }),
+        ..Default::default()
+    });
+    let mut e = Object::named(
+        ObjectId::path(["shop", "nightly_cleanup"]),
+        "nightly_cleanup",
+        ObjectKind::Event,
+        Level::Sources,
+    );
+    e.body = Body::Event(EventBody {
+        schedule: "EVERY 1 DAY".into(),
+        status: "ENABLED".into(),
+        definer: "root@localhost".into(),
+        source: Some(
+            "CREATE EVENT `nightly_cleanup` ON SCHEDULE EVERY 1 DAY DO DELETE FROM t".into(),
+        ),
+    });
+    s.objects = vec![t, e];
+    s
+}
+
+#[test]
+fn event_roundtrips_through_the_codec() {
+    let s = mysql_schema();
+    let back = decode_schema(&encode_schema(&s).unwrap()).unwrap().unwrap();
+    assert_eq!(back, s);
+    let event = back
+        .objects
+        .iter()
+        .find(|o| o.meta.kind == ObjectKind::Event)
+        .expect("the event is kept");
+    assert_eq!(event.meta.kind.label(), "event");
+    assert!(
+        event
+            .source()
+            .is_some_and(|t| t.starts_with("CREATE EVENT"))
+    );
+    assert!(!ObjectKind::Event.is_relation());
+    assert!(!ObjectKind::Event.is_database_level());
+    assert_eq!(Group::of(ObjectKind::Event), Some(Group::Events));
+}
+
+#[test]
+fn mysql_table_options_and_column_flags_roundtrip() {
+    let back = decode_schema(&encode_schema(&mysql_schema()).unwrap())
+        .unwrap()
+        .unwrap();
+    let Body::Table(t) = &back.objects[0].body else {
+        panic!("a table")
+    };
+    let opts = t.mysql.as_ref().expect("the MySQL options are kept");
+    assert_eq!(
+        (
+            opts.engine.as_str(),
+            opts.charset.as_str(),
+            opts.auto_increment
+        ),
+        ("InnoDB", "utf8mb4", Some(1042))
+    );
+    let c = &t.columns[0];
+    assert!(c.invisible && c.unsigned);
+    assert_eq!(
+        c.generation_text().as_deref(),
+        Some("GENERATED ALWAYS AS (`a` + 1) VIRTUAL")
+    );
+}
+
+#[test]
+fn a_blob_of_the_previous_model_version_is_discarded_not_misread() {
+    // ADR-019: another version is never migrated, the schema is read again. Version 4 had no
+    // MySQL fields, so reading its bytes as version 5 would be wrong.
+    let mut blob = encode_schema(&mysql_schema()).unwrap();
+    blob[..4].copy_from_slice(&(MODEL_VERSION - 1).to_le_bytes());
+    assert_eq!(MODEL_VERSION, 5);
+    assert!(decode_schema(&blob).unwrap().is_none());
+}
+
+#[test]
+fn system_schemas_are_grouped_for_mysql() {
+    use std::collections::HashSet;
+    let mut db = DatabaseModel {
+        name: "server".into(),
+        schemas: Vec::new(),
+        shared: Vec::new(),
+    };
+    for name in [
+        "shop",
+        "mysql",
+        "sys",
+        "performance_schema",
+        "information_schema",
+    ] {
+        let mut s = SchemaModel::new(name, Level::Structure);
+        s.objects = vec![table(name, "t", 1)];
+        db.schemas.push(s);
+    }
+    let labels_for = |engine: EngineKind, show_system: bool| {
+        let d = dialect_for(engine);
+        let ix = ModelIndex::build(&db, d);
+        let expanded: HashSet<String> = ["db:server".to_owned()].into();
+        let favorites = HashSet::new();
+        let o = ExplorerOptions {
+            expanded: &expanded,
+            filter: "",
+            show_system,
+            hide_empty_groups: true,
+            sort: SortBy::Name,
+            favorites: &favorites,
+            all_databases: true,
+            jobs: false,
+            admin: Vec::new(),
+        };
+        build_explorer(&db, &ix, d, &o)
+            .into_iter()
+            .map(|r| r.label)
+            .collect::<Vec<_>>()
+    };
+    let hidden = labels_for(EngineKind::MySql, false);
+    assert!(hidden.contains(&"shop".to_owned()), "{hidden:?}");
+    for system in ["mysql", "sys", "performance_schema", "information_schema"] {
+        assert!(
+            !hidden.contains(&system.to_owned()),
+            "{system} in {hidden:?}"
+        );
+        assert!(labels_for(EngineKind::MariaDb, true).contains(&system.to_owned()));
+    }
+    // A PostgreSQL schema that happens to be called `mysql` or `sys` is the user's own.
+    let pg = labels_for(EngineKind::Postgres, false);
+    assert!(
+        pg.contains(&"mysql".to_owned()) && pg.contains(&"sys".to_owned()),
+        "{pg:?}"
+    );
+}
+
+#[test]
+fn an_auto_increment_column_says_so_and_an_ordinary_one_says_nothing() {
+    let mut c = Column {
+        ordinal: 1,
+        name: "id".into(),
+        type_name: "bigint".into(),
+        nullable: false,
+        default: None,
+        identity: None,
+        generated: None,
+        hidden: false,
+        invisible: false,
+        unsigned: false,
+        auto_increment: false,
+        collation: None,
+        comment: None,
+    };
+    assert_eq!(c.generation_text(), None);
+    c.auto_increment = true;
+    assert_eq!(c.generation_text().as_deref(), Some("AUTO_INCREMENT"));
+}
+
+#[test]
+fn accounts_and_roles_are_database_level_kinds() {
+    for (kind, label) in [(ObjectKind::User, "user"), (ObjectKind::Role, "role")] {
+        assert_eq!(kind.label(), label);
+        assert!(kind.is_database_level() && !kind.is_relation());
+        assert_eq!(Group::of(kind), None, "they are not listed in a schema");
     }
 }

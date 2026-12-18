@@ -23,7 +23,8 @@ mod snapshots;
 mod virtual_keys;
 
 pub use auth_source::{
-    AuthError, COMMAND_TIMEOUT, pgpass_path, resolve_external, resolve_with, run_command,
+    AuthError, COMMAND_TIMEOUT, my_cnf_path, pgpass_path, read_my_cnf, resolve_external,
+    resolve_with, run_command,
 };
 pub use connections::{CONNECTIONS_VERSION, LoadedConnections};
 pub use db::LocalDb;

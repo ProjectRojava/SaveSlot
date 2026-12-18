@@ -1,0 +1,27 @@
+[package]
+name = "saveslot-mysql"
+description = "MySQL and MariaDB driver for SaveSlot (mysql_async, ADR-082): connect, execute, stream, cancel."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+saveslot-core.workspace = true
+saveslot-model.workspace = true
+saveslot-net.workspace = true
+mysql_async.workspace = true
+async-trait.workspace = true
+thiserror.workspace = true
+futures-util.workspace = true
+tokio = { workspace = true, features = ["time", "net", "io-util", "rt", "sync"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync"] }
+futures-util = { workspace = true, features = ["std"] }
+serde_json.workspace = true
+mysql_async.workspace = true
+saveslot-net = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

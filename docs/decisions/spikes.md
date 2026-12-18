@@ -19,6 +19,7 @@ Throwaway code lives in `spikes/` (excluded from the workspace). Environment: Ub
 | S19 | Diagram canvas | **Go with a limit**: our paint work is about 1 ms; 60 fps not shown, the machine rendered in software |
 | S20 | Diagram layout and image export | **Go**: `rust-sugiyama` for positions, SaveSlot edge routing; SVG written by hand, PNG via `resvg` |
 | S26 | DDL on PostgreSQL and CockroachDB | **Go**: CockroachDB runs schema changes one statement at a time. See [ADR-059](ADR-059-schema-code-and-runner.md) |
+| (ADR-082) | MySQL and MariaDB driver | **Go: `mysql_async`.** `sqlx` lacks `LOAD DATA LOCAL` input, MariaDB `ed25519` and keyless `caching_sha2_password`. Neither takes a caller-supplied stream. See [ADR-082](ADR-082-mysql-driver.md) and `spikes/mysql-driver/RESULTS.md` |
 
 ## S6 `DataTable` fitness (go)
 
@@ -327,3 +328,28 @@ Harness: `psql` against PostgreSQL 18.7 and CockroachDB v26.4.0, as the superuse
 - `SHOW BACKUPS IN '<uri>'` and `EXPLAIN BACKUP` parse and work against `nodelocal://1/…`.
 
 Decision: every view catches "insufficient privilege" (SQLSTATE `42501`) and the empty-column form and names the privilege (ADR to follow in 15n). CockroachDB queries filter by `session_id`/`node_id`, never by name.
+
+## S23 MySQL and MariaDB text formats (Phase 16a, go; four rules found that the plan did not have)
+
+Harness: `spikes/mysql-driver` (`src/bin/s23.rs`, `mysql_async`) reading one 3-row table (ordinary values, edge values, NULLs; 33 visible columns) from MySQL 8.0.46, 8.4.13, 9.7.4 and MariaDB 10.11.20, 11.8.10, under `SET NAMES utf8mb4` and `time_zone = '+00:00'`, with each server's own `sql_mode`. The five readings are the fixtures in `crates/saveslot-mysql/tests/fixtures/mysql_text/`, checked by `tests/text_formats.rs` that checks them against a live server. Comparison behaviour was measured with `mysql`/`mariadb` on the same five servers. **All five agree on everything below except the JSON rows.**
+
+| Type | Text on the wire | Category and decision |
+|---|---|---|
+| `TINYINT` … `BIGINT`, `BIGINT UNSIGNED` | decimal; `18446744073709551615` and `-9223372036854775808` exact | Int. The parser must hold a `u64` (a plain `i64` rejects the unsigned maximum). `BOOLEAN` is `TINYINT(1)`: Int, no toggle. |
+| `DECIMAL(65,30)` | exact, padded to the scale (`1.500000000000000000000000000000`) | Numeric, kept as text. |
+| `FLOAT` | **6 significant digits, lossy**: `1.23456789` → `1.23457`, 16777216 → `16777200`; the text does not cast back to the stored value | Float32. **Read as `CAST(col AS DOUBLE)`** (`1.2345678806304932`, lossless: 7 of 7 edge values return to the same float), **write and compare as `CAST($n AS FLOAT)`**: `float_col = '0.1'` matches nothing because the server compares a `FLOAT` as a double. Without this every float edit is a false conflict and a rounded value could be written back. `typed_param` does the second half now; the select projection is 16g's. |
+| `DOUBLE` | shortest round-trip (`0.30000000000000004`) | Float64; a bare string compares correctly. |
+| `BIT(n)` | **raw big-endian bytes**, not text (`BIT(64)` 5 → `0000000000000005`) | Int. The driver converts to an unsigned decimal (≤ 64 bits); `bit_col = '5'` and `<=> '5'` then match, while the binary digits `'101'` do **not**, so BIT is shown, edited and compared as decimal, never as `b'101'`. |
+| `CHAR`, `VARCHAR`, `TEXT`, `LONGTEXT` | UTF-8 (4-byte included under `utf8mb4`) | Text. **Comparison is case- and trailing-space-insensitive by default**, so the optimistic check compares through `BINARY` (16e, ADR-083). |
+| `BINARY(n)` | right-padded with `0x00` to `n` bytes (`ab` → `61620000`) | Bytes, hex form. |
+| `VARBINARY`, `BLOB` | raw bytes | Bytes. |
+| `ENUM`, `SET` | the label; `SET` is comma separated, the empty set is `''` | Text (the value editor offers the members in 16g). |
+| `DATE`, `DATETIME(6)`, `TIMESTAMP(6)` | `2024-02-29 23:59:59.123456`; **`0000-00-00`** and `0000-00-00 00:00:00.000000` arrive as text | Date and Timestamp, falling back to text when the value is not a real date. `TIMESTAMP` is returned in the session zone (UTC). |
+| `TIME(3)` | `12:34:56.789`; **beyond 24 h and negative**: `-838:59:59.000` | Time, falling back to text when the hours exceed 23. |
+| `YEAR` | `2024`; zero is `0000` | Text (no category fits; the value is four digits). |
+| `JSON` | MySQL: canonical text (`{"a": [1, 2.5, null], "b": "x"}`, `2.50` becomes `2.5`). MariaDB: **stored verbatim** (`2.50`) and the wire type is `BLOB` with a text charset, because `JSON` is an alias of `LONGTEXT` | Json by the catalog's data type (`json`), never by the wire type. MariaDB has no `CAST(… AS JSON)`, so a JSON parameter is bound bare on both. |
+| Spatial | wire bytes are a 4-byte SRID then WKB | Geometry. Read as `ST_AsText(col)` (`POINT(1.5 -2)`, the same on all five) and write with `ST_GeomFromText($n)` (16g). |
+| Generated columns (`VIRTUAL`, `STORED`) | returned with their value | Read-only: not insertable or updatable (16d reads `EXTRA`). |
+| `INVISIBLE` columns | **left out of `SELECT *`**; named, they return | The browse planner names its columns when the table has an invisible one (16d records it). |
+
+Facts the tests rest on: with `sql_mode = ''` a zero date can be stored and read; strict modes refuse it on insert. Default `sql_mode` differs between flavours (`ONLY_FULL_GROUP_BY, NO_ZERO_DATE …` on MySQL; `STRICT_TRANS_TABLES, ERROR_FOR_DIVISION_BY_ZERO …` on MariaDB) and the session reads it instead of assuming it. `CAST(x AS CHAR)` gives the same 6-digit float text as the wire, so it is no substitute for the `DOUBLE` read.

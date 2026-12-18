@@ -2,12 +2,14 @@
 //! other types have none, and SQLite has no enums. Type `phase12_mood`, table `phase12_enum`,
 //! dropped at the end.
 
-use saveslot_conformance::{block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, block_on, exec, ok, targets_skipping};
 use saveslot_core::EngineKind;
+
+const SKIP_MYSQL: &str = "MySQL enums are inline in the column type, not types with an oid: the editor reads them in 16g";
 
 #[test]
 fn enum_labels_come_in_declared_order() {
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         let s = t.connect();
         if t.engine == EngineKind::Sqlite {
             assert_eq!(

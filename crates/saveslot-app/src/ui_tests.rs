@@ -910,23 +910,82 @@ fn switching_the_form_to_a_file_leaves_the_server_only_tabs(cx: &mut TestAppCont
     })
     .unwrap();
     let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
-    form.update(cx, |f, cx| {
-        f.show_tab_for_test(FormTab::Session, cx);
-        f.set_engine_for_test(EngineKind::Sqlite, cx);
-    });
+    let set_engine = |cx: &mut TestAppContext, engine: EngineKind, tab: Option<FormTab>| {
+        cx.update_window(window, |_, w, cx| {
+            form.update(cx, |f, cx| {
+                if let Some(tab) = tab {
+                    f.show_tab_for_test(tab, cx);
+                }
+                f.set_engine_for_test(engine, w, cx)
+            })
+        })
+        .unwrap();
+    };
+    set_engine(cx, EngineKind::Postgres, Some(FormTab::Session));
+    set_engine(cx, EngineKind::Sqlite, None);
     assert_eq!(
         form.read_with(cx, |f, _| f.tab_for_test()),
         FormTab::Session
     );
-    form.update(cx, |f, cx| {
-        f.set_engine_for_test(EngineKind::Postgres, cx);
-        f.show_tab_for_test(FormTab::Proxy, cx);
-        f.set_engine_for_test(EngineKind::Sqlite, cx);
-    });
+    set_engine(cx, EngineKind::Postgres, Some(FormTab::Proxy));
+    set_engine(cx, EngineKind::Sqlite, None);
     assert_eq!(
         form.read_with(cx, |f, _| f.tab_for_test()),
         FormTab::Connection
     );
+}
+
+/// Choosing MySQL or MariaDB moves a default port, offers `~/.my.cnf` instead of `~/.pgpass` and
+/// leaves out TLS modes the driver cannot do; going back restores the PostgreSQL choices, and a
+/// source the other engine lacks falls back to the keychain.
+#[gpui_kit::test]
+fn the_form_follows_the_engine_choice_for_port_sources_and_tls_modes(cx: &mut TestAppContext) {
+    use crate::form_model::{AUTH_SOURCES, MY_CNF_SOURCE};
+    let _store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    let pick = |cx: &mut TestAppContext, engine: EngineKind| {
+        cx.update_window(window, |_, w, cx| {
+            form.update(cx, |f, cx| f.set_engine_for_test(engine, w, cx))
+        })
+        .unwrap();
+    };
+    assert_eq!(form.read_with(cx, |f, cx| f.values(cx).port), "5432");
+    pick(cx, EngineKind::MySql);
+    let (values, layout) = form.read_with(cx, |f, cx| (f.values(cx), f.layout_for_test()));
+    assert_eq!(values.port, "3306");
+    assert_eq!(values.engine, EngineKind::MySql);
+    assert!(layout.auth_sources.contains(&MY_CNF_SOURCE));
+    assert!(!layout.auth_sources.contains(&AUTH_SOURCES[3]));
+    assert!(layout.socket_field);
+    // verify-ca is not offered, so a form that held it moves to the nearest verifying mode.
+    assert!(values.tls_mode != TlsMode::VerifyCa);
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            let mut v = f.values(cx);
+            v.auth_source = MY_CNF_SOURCE.into();
+            f.set_values(&v, w, cx);
+        })
+    })
+    .unwrap();
+    assert_eq!(
+        form.read_with(cx, |f, cx| f.values(cx).auth_source),
+        MY_CNF_SOURCE
+    );
+    pick(cx, EngineKind::Postgres);
+    let (values, layout) = form.read_with(cx, |f, cx| (f.values(cx), f.layout_for_test()));
+    assert_eq!(values.port, "5432");
+    assert_eq!(
+        values.auth_source, AUTH_SOURCES[0],
+        "~/.my.cnf is not a PostgreSQL source"
+    );
+    assert!(layout.auth_sources.contains(&AUTH_SOURCES[3]));
+    assert!(!layout.socket_field);
 }
 
 /// Edit opens the form filled from the selected connection, unchanged until something is typed,

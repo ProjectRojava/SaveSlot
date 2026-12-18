@@ -2,11 +2,14 @@
 //! from the table and what depends on it writes the same statements as one filled from the whole
 //! schema, and two narrowed reads of an unchanged schema do not differ.
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets_skipping};
 use saveslot_core::EngineKind;
 use saveslot_model::{Level, SchemaModel};
 use saveslot_pg::SessionHandle;
 use saveslot_schema::TableDraft;
+
+const SKIP_MYSQL: &str =
+    "schema DDL and diff for MySQL and MariaDB arrive in 16h (they read the object model from 16d)";
 
 const SCHEMA: &str = "phase14_narrow";
 
@@ -75,7 +78,7 @@ fn compare(t: &Target, s: &SessionHandle, schema: &str, table: &str, edits: &[Ed
 
 #[test]
 fn a_form_filled_from_the_table_and_its_dependents_writes_what_the_whole_schema_would() {
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         let s = t.connect();
         let server = t.engine != EngineKind::Sqlite;
         let schema = if server { SCHEMA } else { t.schema() };
@@ -190,7 +193,7 @@ fn a_form_filled_from_the_table_and_its_dependents_writes_what_the_whole_schema_
 
 #[test]
 fn a_new_table_reads_nothing() {
-    for t in targets()
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL)
         .into_iter()
         .filter(|t| t.engine != EngineKind::Sqlite)
     {

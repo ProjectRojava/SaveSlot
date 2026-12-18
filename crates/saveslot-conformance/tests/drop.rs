@@ -1,7 +1,7 @@
 //! Dropping with a dependency preview, and the schema change runner, on every engine
 //! (Phase 14b). Objects are prefixed `phase14_drop_` and dropped at the end of each test.
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets_skipping};
 use saveslot_core::{
     Capabilities, EngineKind, SchemaError, SchemaStatement, StatementOutcome, dialect_for,
 };
@@ -9,6 +9,9 @@ use saveslot_model::{
     DatabaseModel, Dependent, Effect, Level, ModelIndex, ObjectId, drop_preview, drop_statement,
 };
 use saveslot_pg::SessionHandle;
+
+const SKIP_MYSQL: &str =
+    "schema DDL and diff for MySQL and MariaDB arrive in 16h (they read the object model from 16d)";
 
 /// The schema a test works in: its own on servers, `main` on SQLite.
 fn setup(t: &Target, s: &SessionHandle, p: &str, statements: &[String]) -> String {
@@ -77,7 +80,7 @@ fn plan(
 
 #[test]
 fn dropping_a_table_with_three_dependent_views_lists_all_three() {
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         let s = t.connect();
         let p = "phase14_drop_views";
         let views: Vec<String> = [3, 2, 1]
@@ -132,7 +135,7 @@ fn dropping_a_table_with_three_dependent_views_lists_all_three() {
 
 #[test]
 fn what_uses_a_sequence_or_a_referenced_table_is_listed() {
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         if t.engine == EngineKind::Sqlite {
             // SQLite has no sequences; foreign keys are covered by the model's derived edges.
             continue;
@@ -184,7 +187,7 @@ fn what_uses_a_sequence_or_a_referenced_table_is_listed() {
 
 #[test]
 fn a_failing_change_leaves_nothing_behind_where_ddl_is_transactional() {
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         let s = t.connect();
         let p = "phase14_drop_atomic";
         let drops = vec![format!("DROP TABLE IF EXISTS {p}_a")];
@@ -215,7 +218,7 @@ fn a_failing_change_leaves_nothing_behind_where_ddl_is_transactional() {
 
 #[test]
 fn a_read_only_session_runs_nothing() {
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         // A read-only SQLite session needs the file to exist.
         let _writer = t.connect();
         let s = t.connect_read_only();

@@ -20,6 +20,7 @@ use crate::classify::{classify_sqlstate, connect_error};
 use crate::exec::{NoticeQueue, exec_statement};
 use crate::tls::{RustlsConnector, client_config};
 
+mod mysql;
 mod sqlite;
 pub use sqlite::BackupProgress;
 
@@ -90,6 +91,8 @@ enum Command {
     },
     /// Engine-specific work for a SQLite session; any other actor drops it (`SessionClosed`).
     Sqlite(sqlite::SqliteJob),
+    /// Engine-specific work for a MySQL or MariaDB session; any other actor drops it.
+    MySql(mysql::MySqlJob),
     Close,
 }
 
@@ -180,6 +183,11 @@ pub(crate) enum Canceller {
     Fake(Arc<AtomicBool>),
     /// `sqlite3_interrupt`: stops the statement running on the engine's thread.
     Sqlite(Arc<saveslot_sqlite::InterruptHandle>),
+    /// `KILL QUERY` over a side connection, sent only while the session is busy.
+    MySql(
+        Arc<saveslot_mysql::KillHandle>,
+        watch::Receiver<SessionState>,
+    ),
 }
 
 impl Canceller {
@@ -210,6 +218,7 @@ impl Canceller {
                 h.interrupt();
                 Ok(())
             }
+            Canceller::MySql(kill, state) => Self::fire_mysql(kill, state).await,
         }
     }
 }
@@ -394,6 +403,9 @@ impl SessionHandle {
     ) -> Result<Self, CoreError> {
         if profile.engine == EngineKind::Sqlite {
             return Self::connect_sqlite(profile).await;
+        }
+        if matches!(profile.engine, EngineKind::MySql | EngineKind::MariaDb) {
+            return Self::connect_mysql(rt, profile, password).await;
         }
         let profile = profile.clone();
         let (tx_res, rx_res) = oneshot::channel();
@@ -610,7 +622,7 @@ impl SessionHandle {
                         let _ = reply.send(Err(CoreError::Invalid("not a fake session".into())));
                     }
                     // Dropping the job drops its reply: the caller sees `SessionClosed`.
-                    Command::Sqlite(_) => {}
+                    Command::Sqlite(_) | Command::MySql(_) => {}
                     Command::Close => break,
                 }
             }
@@ -763,7 +775,7 @@ impl SessionHandle {
                             statements: statements.len(),
                         }));
                     }
-                    Command::Sqlite(_) => {}
+                    Command::Sqlite(_) | Command::MySql(_) => {}
                     Command::Close => break,
                 }
             }
@@ -777,6 +789,7 @@ impl SessionHandle {
             current_database: "fake".into(),
             tls: TlsState::Off,
             read_only: false,
+            mysql: None,
         });
         Self {
             tx,
@@ -1400,6 +1413,7 @@ async fn detect_info(
         current_database: get(2),
         tls,
         read_only,
+        mysql: None,
     })
 }
 

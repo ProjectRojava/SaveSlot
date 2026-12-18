@@ -1013,6 +1013,7 @@ fn group_icon(group: Group) -> IconName {
         Group::Collations => IconName::CaseSensitive,
         Group::Operators => IconName::Equal,
         Group::Extensions => IconName::Puzzle,
+        Group::Events => IconName::Clock,
     }
 }
 
@@ -1037,7 +1038,9 @@ fn object_icon(kind: ObjectKind) -> IconName {
         ObjectKind::Publication => IconName::Rss,
         ObjectKind::Subscription => IconName::Radio,
         ObjectKind::Region => IconName::Globe,
-        ObjectKind::Job => IconName::Clock,
+        ObjectKind::Job | ObjectKind::Event => IconName::Clock,
+        ObjectKind::User => IconName::User,
+        ObjectKind::Role => IconName::ShieldCheck,
         ObjectKind::Changefeed => IconName::Activity,
     }
 }

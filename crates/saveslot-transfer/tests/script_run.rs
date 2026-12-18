@@ -5,10 +5,12 @@
 use std::io::Write as _;
 use std::path::Path;
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets_skipping};
 use saveslot_core::StatementOutcome;
 use saveslot_pg::SessionHandle;
 use saveslot_transfer::script::{ScriptControl, ScriptOptions, ScriptSummary, run_script};
+
+const SKIP_MYSQL: &str = "the script runner's MySQL form arrives in 16i (DDL commits implicitly there, so a script cannot be rolled back)";
 
 fn count(t: &Target, s: &SessionHandle, table: &str) -> Option<String> {
     let r = exec(s, &format!("SELECT count(*) FROM {table}"));
@@ -59,7 +61,7 @@ fn run(
 
 #[test]
 fn stop_continue_and_single_transaction_on_every_engine() {
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         let s = t.connect();
         let dir = tempfile::tempdir().unwrap();
         let table = "phase13h_script";
@@ -118,7 +120,7 @@ fn stop_continue_and_single_transaction_on_every_engine() {
 
 #[test]
 fn a_script_cannot_run_on_a_read_only_connection() {
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         // The writable connection creates the SQLite file the read-only one opens.
         let rw = t.connect();
         let ro = t.connect_read_only();

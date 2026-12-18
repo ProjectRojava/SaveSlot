@@ -6,6 +6,7 @@
 | **Depends on** | Phases 11–15 |
 | **Unblocks** | 16b (ADR-082, test servers), 16f (ADR-083, S23), every later 16 subphase |
 | **Size** | M |
+| **Status** | Implemented in the working tree, not committed and not marked complete. Done: ADR-082 (`mysql_async` 0.37.1), ADR-083 (dialects, capabilities, object-model mapping), spikes S22/S23 with fixtures and live checks of every text form, test servers (MySQL 8.0, 8.4, 9; MariaDB 10.11, 11.8; TLS twins) in `dev/docker-compose.yml`. Not verified: the `just` recipes and the CI jobs were never run in CI; the nightly matrix has not exercised `mysql_native_password` on MySQL 8.0. |
 
 ## Goal
 

@@ -7,12 +7,15 @@
 
 use proptest::strategy::{Strategy, ValueTree};
 use proptest::test_runner::TestRunner;
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets, targets_skipping};
 use saveslot_core::{EngineKind, SchemaStatement};
 use saveslot_model::{Body, DatabaseModel, Level, ObjectKind, SchemaModel};
 use saveslot_pg::SessionHandle;
 use saveslot_schema::generate::{ROLES, database};
 use saveslot_schema::{DdlOptions, DiffOptions, Side, Subject, ddl_text, diff, script};
+
+const SKIP_MYSQL: &str =
+    "schema DDL and diff for MySQL and MariaDB arrive in 16h (they read the object model from 16d)";
 
 fn pairs() -> usize {
     std::env::var("SAVESLOT_DDL_PAIRS")
@@ -202,7 +205,10 @@ fn pair(t: &Target, n: usize, a: DatabaseModel, b: DatabaseModel) {
 #[test]
 fn applying_the_difference_of_two_random_schemas_turns_one_into_the_other() {
     let count = pairs();
-    let engines: Vec<EngineKind> = targets().iter().map(|t| t.engine).collect();
+    let engines: Vec<EngineKind> = targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL)
+        .iter()
+        .map(|t| t.engine)
+        .collect();
     for engine in engines {
         let strategy = database(engine);
         let mut runner = TestRunner::deterministic();

@@ -38,6 +38,8 @@ pub struct ServerInfo {
     /// Whether the connection is encrypted, and whether the chain was verified.
     pub tls: TlsState,
     pub read_only: bool,
+    /// MySQL and MariaDB only: what parsing and quoting depend on (ADR-083).
+    pub mysql: Option<crate::mysql::MySqlServerInfo>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

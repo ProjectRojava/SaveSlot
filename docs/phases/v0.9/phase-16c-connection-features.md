@@ -6,6 +6,7 @@
 | **Depends on** | 16b |
 | **Unblocks** | — |
 | **Size** | M |
+| **Status** | Implemented in the working tree, not committed and not marked complete. Done: TLS (`prefer`, `require`, `verify-full`, client certificates), the refusal to send a password over an unencrypted link, SOCKS5 and HTTP proxies, socket files, `~/.my.cnf` (including `!include`), the MySQL choice in the connection form. Not done or not verified: `verify-ca` is refused until the driver can check a chain without the name; socket discovery from `my.cnf` and the optional RSA-exchange checkbox are not built; Windows named pipes are untested; the form was exercised by UI tests only, never seen in a real window. |
 
 ## Goal
 

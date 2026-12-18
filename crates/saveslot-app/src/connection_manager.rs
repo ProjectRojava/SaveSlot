@@ -681,7 +681,7 @@ impl ConnectionManager {
                 Some(s) => self.connect_with(profile, Some(s), cx),
                 None => self.prompt_password(profile, true, window, cx),
             },
-            Src::PgPass | Src::EnvVar { .. } | Src::Command { .. } => {
+            Src::PgPass | Src::EnvVar { .. } | Src::Command { .. } | Src::MyCnf => {
                 self.connect_with_external(profile, cx)
             }
         }
@@ -889,8 +889,20 @@ impl ConnectionManager {
             let res = SessionHandle::connect_in(&rt, &profile, password, Some(&tag)).await;
             let out = match res {
                 Ok(s) => {
-                    let msg = success_summary(s.info(), started.elapsed());
+                    let mut msg = success_summary(s.info(), started.elapsed());
                     s.close();
+                    if profile.auth_source == saveslot_core::AuthSource::MyCnf {
+                        let ignored = cx
+                            .background_spawn(async {
+                                saveslot_store::read_my_cnf(&|k| std::env::var(k).ok())
+                                    .map(|c| c.ignored)
+                                    .unwrap_or_default()
+                            })
+                            .await;
+                        if let Some(note) = crate::form_model::my_cnf_ignored_note(&ignored) {
+                            msg = format!("{msg} {note}");
+                        }
+                    }
                     Ok(SharedString::from(msg))
                 }
                 Err(e) => {

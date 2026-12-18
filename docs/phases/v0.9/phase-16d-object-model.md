@@ -6,6 +6,7 @@
 | **Depends on** | 16b; ADR-083 (object model mapping) |
 | **Unblocks** | 16e, 16h, 16k; completion in 16g |
 | **Size** | L |
+| **Status** | Implemented in the working tree, not committed and not marked complete. Done: the model (tables, columns, indexes, keys, checks, views, routines, triggers, events, accounts; sources from `SHOW CREATE`), fingerprints with no missed change in the random-DDL check on both flavours, `TableDescription`, the whole-server pipeline, and the 10k-table fixture (`model_mysql_perf.rs`, run on demand): 10,000 tables in 40 databases load at the structure level in 7.9 s on MySQL 8.4 and 10.8 s on MariaDB 11.8 against the 30 s budget, and a second run that finds nothing changed takes 3.2 s and 4.3 s. Before the fix to the key queries MariaDB took 246 s (a join of two `information_schema` tables). Not done: dependency edges between views and tables, partitions and relation sizes (16f); incoming foreign keys from other databases are not looked up; `model_core` and `model_kinds` keep PostgreSQL-shaped snapshots and still skip MySQL; paged reads, applying edits and the enum editor are 16e and 16g. Not verified: PostgreSQL and CockroachDB runs of the shared conformance files I edited (`model.rs`, `object_source.rs`, `Target::schema`); MySQL 5.7 and MySQL below 8.0.16 catalog paths. |
 
 ## Goal
 

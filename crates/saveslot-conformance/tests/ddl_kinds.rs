@@ -2,11 +2,14 @@
 //! (Phase 14h), with rows in place: the statements run, the values survive, and nothing is left to
 //! change. The random pairs of `ddl_property` have no rows.
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets, targets_skipping};
 use saveslot_core::{EngineKind, SchemaStatement};
 use saveslot_model::{DatabaseModel, Level};
 use saveslot_pg::SessionHandle;
 use saveslot_schema::{DdlOptions, DiffOptions, Side, migration};
+
+const SKIP_MYSQL: &str =
+    "schema DDL and diff for MySQL and MariaDB arrive in 16h (they read the object model from 16d)";
 
 fn run_all(t: &Target, s: &SessionHandle, statements: &[&str]) {
     for sql in statements {
@@ -83,7 +86,7 @@ fn change(t: &Target, label: &str, before: &[&str], rows: &[&str], after: &[&str
 }
 
 fn servers() -> impl Iterator<Item = Target> {
-    targets()
+    targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL)
         .into_iter()
         .filter(|t| t.engine != EngineKind::Sqlite)
 }

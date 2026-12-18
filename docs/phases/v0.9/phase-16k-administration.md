@@ -18,6 +18,7 @@ The Phase 15 administration views (roles and grants, activity, locks, settings, 
 - [ ] **Locks** (`LOCKS`): `performance_schema.data_lock_waits` (MySQL 8.0+), `information_schema.INNODB_LOCK_WAITS` (MariaDB), into the blocking tree.
 - [ ] **Settings** (`SERVER_SETTINGS`): global and session variables with "changed from default" where the server reports it. Read-only.
 - [ ] **Top statements** (`STATEMENT_STATS`): `performance_schema.events_statements_summary_by_digest`; when `performance_schema` is off, how to enable it.
+- [ ] **Table maintenance** (`maintenance.rs` in the conformance suite): the actions the explorer offers on a table (`ANALYZE TABLE`, `OPTIMIZE TABLE`, `CHECK TABLE`, `REPAIR TABLE` where the engine has it), gated by a capability; found unowned when Phase 16b ran the suite and recorded as a skip until then.
 - [ ] **Missing privileges** name the privilege (`PROCESS`, `SELECT` on `performance_schema`, `CONNECTION_ADMIN`/`SUPER`).
 - [ ] **User guide** `docs/user/mysql-mariadb.md` completed: the Tier 2 feature list, versions, and every known difference and recorded gap from 16a–16k.
 

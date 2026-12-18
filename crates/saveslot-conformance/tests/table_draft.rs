@@ -2,11 +2,14 @@
 //! partial index are added, renames keep the data, and a failing change leaves nothing behind
 //! where DDL is transactional.
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets_skipping};
 use saveslot_core::{Capabilities, EngineKind, IndexKey};
 use saveslot_model::{ConstraintKind, Level, SchemaModel};
 use saveslot_pg::SessionHandle;
 use saveslot_schema::{TableDraft, new_constraint, new_index};
+
+const SKIP_MYSQL: &str =
+    "schema DDL and diff for MySQL and MariaDB arrive in 16h (they read the object model from 16d)";
 
 const SCHEMA: &str = "phase14_draft";
 
@@ -38,7 +41,7 @@ fn run(t: &Target, s: &SessionHandle, sql: &str) {
 
 #[test]
 fn a_column_a_foreign_key_and_a_partial_index_are_added_and_renames_keep_the_rows() {
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         let s = t.connect();
         let server = t.engine != EngineKind::Sqlite;
         let schema = if server { SCHEMA } else { t.schema() };

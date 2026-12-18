@@ -1,0 +1,16 @@
+# Throwaway spike for ADR-082 (MySQL driver choice); not part of the workspace.
+[package]
+name = "saveslot-spike-mysql-driver"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }
+futures-util = "0.3"
+serde_json = "1"
+bytes = "1"
+mysql_async = { version = "0.37", default-features = false, features = ["default-rustls-ring", "client_ed25519"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "mysql"] }

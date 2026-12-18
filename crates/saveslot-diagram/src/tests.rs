@@ -13,6 +13,9 @@ use crate::*;
 
 fn column(name: &str, type_name: &str, nullable: bool) -> Column {
     Column {
+        auto_increment: false,
+        invisible: false,
+        unsigned: false,
         ordinal: 0,
         name: name.into(),
         type_name: type_name.into(),

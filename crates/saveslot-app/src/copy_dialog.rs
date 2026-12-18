@@ -368,7 +368,10 @@ impl CopyDialog {
                 AuthSource::AskEveryTime => None,
                 AuthSource::RememberUntilRestart => st.session_secret(profile.id).map(Some),
                 AuthSource::Keychain => st.secret_for(&profile).map(Some),
-                AuthSource::PgPass | AuthSource::EnvVar { .. } | AuthSource::Command { .. } => {
+                AuthSource::PgPass
+                | AuthSource::EnvVar { .. }
+                | AuthSource::Command { .. }
+                | AuthSource::MyCnf => {
                     // Looked up by the connect below, off the UI thread.
                     Some(None)
                 }
@@ -381,10 +384,7 @@ impl CopyDialog {
         };
         let external = self.target_ix != 0
             && profile.auth == AuthMethod::Password
-            && matches!(
-                profile.auth_source,
-                AuthSource::PgPass | AuthSource::EnvVar { .. } | AuthSource::Command { .. }
-            )
+            && profile.auth_source.is_external()
             && password.is_none();
         self.probe = Probe::Connecting;
         let rt = cx.global::<AppState>().runtime.clone();

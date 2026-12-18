@@ -17,6 +17,9 @@ fn cell(row: &[saveslot_core::Cell], i: usize) -> Option<String> {
     row.get(i).and_then(|c| c.as_str()).map(str::to_owned)
 }
 
+/// The name of the model's one database for a MySQL or MariaDB server.
+pub const MYSQL_SERVER_NODE: &str = "server";
+
 impl SessionHandle {
     /// Catalog queries for this session (PostgreSQL-wire engines).
     pub fn catalog(&self) -> Catalog {
@@ -31,6 +34,16 @@ impl SessionHandle {
     pub async fn list_databases(&self) -> Result<Vec<DatabaseInfo>, CoreError> {
         if self.is_sqlite() {
             return self.on_sqlite(|e| Ok(e.list_databases())).await;
+        }
+        if self.is_mysql_family() {
+            // A server's databases are the model's schemas (ADR-083): the server is the one
+            // database node.
+            return Ok(vec![DatabaseInfo {
+                name: MYSQL_SERVER_NODE.into(),
+                owner: None,
+                comment: None,
+                is_system: false,
+            }]);
         }
         let engine = self.info().engine;
         let rs = self.run_query_id(QueryId::ListDatabases, &[]).await?;
@@ -52,6 +65,26 @@ impl SessionHandle {
     pub async fn list_schemas(&self) -> Result<Vec<SchemaInfo>, CoreError> {
         if self.is_sqlite() {
             return self.on_sqlite(|e| e.list_schemas()).await;
+        }
+        if self.is_mysql_family() {
+            let dialect = dialect_for(self.info().engine);
+            let names = self
+                .on_mysql(|conn| {
+                    Box::pin(async move {
+                        saveslot_mysql::list_schemas(conn)
+                            .await
+                            .map_err(CoreError::from)
+                    })
+                })
+                .await?;
+            return Ok(names
+                .into_iter()
+                .map(|name| SchemaInfo {
+                    is_system: dialect.is_system_schema(&name),
+                    owner: None,
+                    name,
+                })
+                .collect());
         }
         let rs = self.run_query_id(QueryId::ListSchemas, &[]).await?;
         Ok(rs

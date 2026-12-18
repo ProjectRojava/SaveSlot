@@ -245,6 +245,9 @@ impl Reader {
             c.until(at_clause).to_owned()
         };
         let mut column = Column {
+            auto_increment: false,
+            invisible: false,
+            unsigned: false,
             ordinal: u32::try_from(body.columns.len() + 1).unwrap_or(u32::MAX),
             name: name.clone(),
             type_name,

@@ -3,8 +3,9 @@
 use std::path::PathBuf;
 
 use saveslot_core::{
-    AuthMethod, AuthSource, ConnectionProfile, CoreError, DEFAULT_CRDB_PORT, EngineKind, EnvTag,
-    SqliteOpenMode, SqliteSettings, TlsMode, is_local_host,
+    AuthMethod, AuthSource, Capabilities, ConnectionProfile, CoreError, DEFAULT_CRDB_PORT,
+    DEFAULT_MYSQL_PORT, DEFAULT_PG_PORT, EngineKind, EnvTag, SqliteOpenMode, SqliteSettings,
+    TlsMode, is_local_host, is_socket_path,
 };
 
 /// How a SQLite file is opened, in the order the form lists them.
@@ -36,6 +37,10 @@ pub const AUTH_SOURCES: [&str; 6] = [
     "Command",
 ];
 
+/// The source for MySQL and MariaDB profiles: not in [`AUTH_SOURCES`] because that list is what
+/// every engine's form offers; the connection form adds it by capability.
+pub const MY_CNF_SOURCE: &str = "~/.my.cnf";
+
 pub fn auth_source_name(s: &AuthSource) -> &'static str {
     match s {
         AuthSource::Keychain => AUTH_SOURCES[0],
@@ -44,6 +49,7 @@ pub fn auth_source_name(s: &AuthSource) -> &'static str {
         AuthSource::PgPass => AUTH_SOURCES[3],
         AuthSource::EnvVar { .. } => AUTH_SOURCES[4],
         AuthSource::Command { .. } => AUTH_SOURCES[5],
+        AuthSource::MyCnf => MY_CNF_SOURCE,
     }
 }
 
@@ -65,6 +71,7 @@ pub fn auth_source_from_form(name: &str, detail: &str) -> Result<AuthSource, Cor
         n if n == AUTH_SOURCES[1] => AuthSource::AskEveryTime,
         n if n == AUTH_SOURCES[2] => AuthSource::RememberUntilRestart,
         n if n == AUTH_SOURCES[3] => AuthSource::PgPass,
+        n if n == MY_CNF_SOURCE => AuthSource::MyCnf,
         n if n == AUTH_SOURCES[4] => AuthSource::EnvVar {
             name: detail.trim().to_owned(),
         },
@@ -118,6 +125,84 @@ pub fn route_name(t: &saveslot_core::Transport) -> &'static str {
     }
 }
 
+/// What the form shows for an engine's capabilities, so a field appears because the engine has the
+/// capability and not because of which engine it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormLayout {
+    /// Host, port, user and password, plus the Security and Proxy tabs.
+    pub server_fields: bool,
+    /// The SQLite file and its open mode.
+    pub file_field: bool,
+    pub socket_field: bool,
+    /// Lock and idle-in-transaction timeouts, application name, `SET` lines, startup script.
+    pub pg_session_fields: bool,
+    pub statement_timeout: bool,
+    /// The password sources, in the order the form lists them.
+    pub auth_sources: Vec<&'static str>,
+    /// The TLS modes the engine can honour.
+    pub tls_modes: Vec<TlsMode>,
+}
+
+impl FormLayout {
+    pub fn for_capabilities(caps: Capabilities) -> Self {
+        let server_fields = caps.contains(Capabilities::NETWORK);
+        let mut auth_sources = AUTH_SOURCES.to_vec();
+        if !caps.contains(Capabilities::PGPASS_FILE) {
+            auth_sources.retain(|s| *s != AUTH_SOURCES[3]);
+        }
+        if caps.contains(Capabilities::MY_CNF_FILE) {
+            // After the sources every engine has, before the two that need a detail field.
+            auth_sources.insert(auth_sources.len() - 2, MY_CNF_SOURCE);
+        }
+        Self {
+            server_fields,
+            file_field: caps.contains(Capabilities::LOCAL_FILE),
+            socket_field: caps.contains(Capabilities::LOCAL_SOCKET),
+            pg_session_fields: caps.contains(Capabilities::PG_SESSION_SETTINGS),
+            statement_timeout: server_fields && caps.contains(Capabilities::STATEMENT_TIMEOUT),
+            auth_sources,
+            tls_modes: TlsMode::ALL
+                .into_iter()
+                .filter(|m| *m != TlsMode::VerifyCa || caps.contains(Capabilities::TLS_VERIFY_CA))
+                .collect(),
+        }
+    }
+}
+
+/// What the connection test adds when the password came from `~/.my.cnf`: the options in the file
+/// that SaveSlot does not use, by name only (their values may be secrets).
+pub fn my_cnf_ignored_note(ignored: &[String]) -> Option<String> {
+    (!ignored.is_empty()).then(|| {
+        format!(
+            "~/.my.cnf also sets {}, which SaveSlot does not use. Set them on the connection instead.",
+            ignored.join(", ")
+        )
+    })
+}
+
+/// The port a server engine listens on unless told otherwise.
+fn default_port(engine: EngineKind) -> Option<u16> {
+    match engine {
+        EngineKind::Postgres => Some(DEFAULT_PG_PORT),
+        EngineKind::MySql | EngineKind::MariaDb => Some(DEFAULT_MYSQL_PORT),
+        EngineKind::Cockroach | EngineKind::Sqlite => None,
+    }
+}
+
+/// The port to show after the engine choice changes: a port that is still the old engine's default
+/// follows the new engine, a port the user typed stays.
+pub fn port_after_engine_change(from: EngineKind, to: EngineKind, port: &str) -> String {
+    let (Some(old), Some(new)) = (default_port(from), default_port(to)) else {
+        return port.to_owned();
+    };
+    let port = port.trim();
+    if port.is_empty() || port.parse() == Ok(old) {
+        new.to_string()
+    } else {
+        port.to_owned()
+    }
+}
+
 /// The environment tags the form offers, in the order it shows them.
 pub const ENV_CHOICES: [EnvTag; 4] = [EnvTag::None, EnvTag::Dev, EnvTag::Staging, EnvTag::Prod];
 
@@ -132,11 +217,14 @@ pub struct Customised {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormValues {
-    /// Postgres stands for both wire engines (CockroachDB is detected on connect).
+    /// Postgres stands for both PostgreSQL-wire engines (CockroachDB is detected on connect) and
+    /// MySql for MySQL and MariaDB (the flavour is read from the server's version).
     pub engine: EngineKind,
     /// SQLite: the database file and how to open it.
     pub file_path: String,
     pub open_mode: SqliteOpenMode,
+    /// MySQL and MariaDB: a socket file or named pipe on this computer, instead of host and port.
+    pub socket: String,
     pub name: String,
     /// Folder path as typed (`Prod/EU`); empty is the root.
     pub folder: String,
@@ -196,10 +284,10 @@ impl FormValues {
                 .unwrap_or_default()
         };
         Self {
-            engine: if p.engine.is_networked() {
-                EngineKind::Postgres
-            } else {
-                p.engine
+            engine: match p.engine {
+                EngineKind::Postgres | EngineKind::Cockroach => EngineKind::Postgres,
+                EngineKind::MySql | EngineKind::MariaDb => EngineKind::MySql,
+                EngineKind::Sqlite => EngineKind::Sqlite,
             },
             file_path: p
                 .sqlite
@@ -207,9 +295,19 @@ impl FormValues {
                 .map(|s| s.path.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             open_mode: p.sqlite.as_ref().map(|s| s.open_mode).unwrap_or_default(),
+            socket: if is_socket_path(&p.host) {
+                p.host.clone()
+            } else {
+                String::new()
+            },
             name: p.name.clone(),
             folder: p.folder.clone().unwrap_or_default(),
-            host: p.host.clone(),
+            // A socket path is shown in its own field, not as a host name.
+            host: if is_socket_path(&p.host) {
+                String::new()
+            } else {
+                p.host.clone()
+            },
             port: p.port.to_string(),
             database: p.database.clone(),
             user: p.user.clone(),
@@ -311,7 +409,14 @@ impl FormValues {
             })?;
         let opt = |s: &str| (!s.trim().is_empty()).then(|| PathBuf::from(s.trim()));
         let mut p = base.clone();
-        p.host = self.host.trim().to_owned();
+        let socket = self.socket.trim();
+        let local_socket = FormLayout::for_capabilities(self.engine.capabilities()).socket_field
+            && !socket.is_empty();
+        p.host = if local_socket {
+            socket.to_owned()
+        } else {
+            self.host.trim().to_owned()
+        };
         // An unnamed server connection is named after its host, as a pasted URL is.
         p.name = match self.name.trim() {
             "" => p.host.clone(),
@@ -340,7 +445,8 @@ impl FormValues {
             startup_script: self.startup_script.trim_end().to_owned(),
             keepalive_secs: parse_secs("Keep-alive interval", &self.keepalive)?.unwrap_or(0),
         };
-        p.transport = if self.route == ROUTES[0] {
+        p.transport = if self.route == ROUTES[0] || local_socket {
+            // A socket is on this computer, so there is nothing for a proxy to reach.
             saveslot_core::Transport::Direct
         } else {
             let (host, port) = parse_host_port(&self.proxy_addr)?;
@@ -366,10 +472,17 @@ impl FormValues {
         } else {
             AuthMethod::Password
         };
-        if p.port == DEFAULT_CRDB_PORT && p.expected_flavor.is_none() {
+        p.engine = match (self.engine, base.engine) {
+            // The flavour a MySQL-family profile already has is the server's to confirm.
+            (EngineKind::MySql, EngineKind::MariaDb) => EngineKind::MariaDb,
+            (engine, _) => engine,
+        };
+        if p.engine == EngineKind::Postgres
+            && p.port == DEFAULT_CRDB_PORT
+            && p.expected_flavor.is_none()
+        {
             p.expected_flavor = Some(saveslot_core::ServerFlavor::Cockroach);
         }
-        p.engine = EngineKind::Postgres;
         p.sqlite = None;
         p.validate()?;
         Ok(p)
@@ -752,5 +865,175 @@ mod tests {
         ] {
             assert_eq!(open_mode_from_name(open_mode_name(m)), m);
         }
+    }
+
+    fn layout(e: EngineKind) -> FormLayout {
+        FormLayout::for_capabilities(e.capabilities())
+    }
+
+    #[test]
+    fn mysql_form_offers_host_port_and_tls_but_no_file_field() {
+        for e in [EngineKind::MySql, EngineKind::MariaDb] {
+            let l = layout(e);
+            assert!(l.server_fields, "{e:?}");
+            assert!(!l.file_field, "{e:?}");
+        }
+        assert!(layout(EngineKind::Sqlite).file_field);
+        assert!(!layout(EngineKind::Sqlite).server_fields);
+        assert!(layout(EngineKind::Postgres).server_fields);
+    }
+
+    #[test]
+    fn socket_field_shows_only_when_the_local_socket_capability_is_set() {
+        assert!(layout(EngineKind::MySql).socket_field);
+        assert!(layout(EngineKind::MariaDb).socket_field);
+        for e in [
+            EngineKind::Postgres,
+            EngineKind::Cockroach,
+            EngineKind::Sqlite,
+        ] {
+            assert!(!layout(e).socket_field, "{e:?}");
+        }
+    }
+
+    #[test]
+    fn my_cnf_password_source_is_listed_for_mysql_and_mariadb() {
+        for e in [EngineKind::MySql, EngineKind::MariaDb] {
+            let sources = layout(e).auth_sources;
+            assert!(sources.contains(&MY_CNF_SOURCE), "{e:?}");
+            assert!(
+                !sources.contains(&AUTH_SOURCES[3]),
+                "{e:?}: .pgpass is PostgreSQL's"
+            );
+            assert_eq!(sources[0], AUTH_SOURCES[0], "the keychain stays first");
+        }
+        for e in [EngineKind::Postgres, EngineKind::Cockroach] {
+            let sources = layout(e).auth_sources;
+            assert!(!sources.contains(&MY_CNF_SOURCE), "{e:?}");
+            assert_eq!(
+                sources,
+                AUTH_SOURCES.to_vec(),
+                "{e:?}: the list is unchanged"
+            );
+        }
+    }
+
+    #[test]
+    fn the_connection_test_lists_my_cnf_options_it_does_not_use_by_name() {
+        assert_eq!(my_cnf_ignored_note(&[]), None);
+        let note = my_cnf_ignored_note(&["ssl-ca".into(), "default-character-set".into()])
+            .expect("a note");
+        assert!(
+            note.contains("ssl-ca") && note.contains("default-character-set"),
+            "{note}"
+        );
+        assert!(note.contains("~/.my.cnf"), "{note}");
+    }
+
+    #[test]
+    fn verify_ca_is_offered_only_where_the_engine_can_do_it() {
+        assert!(
+            layout(EngineKind::Postgres)
+                .tls_modes
+                .contains(&TlsMode::VerifyCa)
+        );
+        assert!(
+            !layout(EngineKind::MySql)
+                .tls_modes
+                .contains(&TlsMode::VerifyCa)
+        );
+        assert!(
+            layout(EngineKind::MySql)
+                .tls_modes
+                .contains(&TlsMode::VerifyFull)
+        );
+    }
+
+    #[test]
+    fn only_the_postgres_wire_has_set_style_session_options() {
+        assert!(layout(EngineKind::Postgres).pg_session_fields);
+        assert!(layout(EngineKind::Cockroach).pg_session_fields);
+        assert!(!layout(EngineKind::MySql).pg_session_fields);
+        assert!(layout(EngineKind::MySql).statement_timeout);
+        assert!(!layout(EngineKind::Sqlite).statement_timeout);
+    }
+
+    #[test]
+    fn a_mysql_profile_survives_the_form_with_its_flavour() {
+        let (p, _) = ConnectionProfile::from_url("mariadb://app@db.example.com:3307/shop").unwrap();
+        let f = FormValues::from_profile(&p);
+        assert_eq!(
+            f.engine,
+            EngineKind::MySql,
+            "MySQL and MariaDB are one choice"
+        );
+        assert_eq!(
+            (f.host.as_str(), f.port.as_str()),
+            ("db.example.com", "3307")
+        );
+        let back = f.to_profile(&p).unwrap();
+        assert_eq!(
+            back.engine,
+            EngineKind::MariaDb,
+            "the flavour the profile had is kept"
+        );
+        assert_eq!((back.port, back.database.as_str()), (3307, "shop"));
+        let (mysql, _) = ConnectionProfile::from_url("mysql://app@h/d").unwrap();
+        let mut g = FormValues::from_profile(&mysql);
+        assert_eq!(g.to_profile(&mysql).unwrap().engine, EngineKind::MySql);
+        // A profile that was PostgreSQL and is switched to MySQL becomes MySQL.
+        let pg = ConnectionProfile::new("a");
+        g = FormValues::from_profile(&pg);
+        g.engine = EngineKind::MySql;
+        g.port = "3306".into();
+        assert_eq!(g.to_profile(&pg).unwrap().engine, EngineKind::MySql);
+    }
+
+    #[test]
+    fn mysql_never_gets_the_cockroach_flavour_from_a_port() {
+        let (p, _) = ConnectionProfile::from_url("mysql://app@h:26257/d").unwrap();
+        let f = FormValues::from_profile(&p);
+        assert_eq!(f.to_profile(&p).unwrap().expected_flavor, None);
+    }
+
+    #[test]
+    fn a_socket_path_is_shown_in_the_socket_field_and_saved_as_the_host() {
+        let (p, _) = ConnectionProfile::from_url("mysql://app@h/d").unwrap();
+        let mut f = FormValues::from_profile(&p);
+        assert_eq!(f.socket, "");
+        f.socket = " /run/mysqld/mysqld.sock ".into();
+        f.route = ROUTES[1].into();
+        f.proxy_addr = "127.0.0.1:1080".into();
+        let saved = f.to_profile(&p).unwrap();
+        assert_eq!(saved.host, "/run/mysqld/mysqld.sock");
+        assert_eq!(
+            saved.transport,
+            saveslot_core::Transport::Direct,
+            "a socket is on this computer, so no proxy"
+        );
+        let again = FormValues::from_profile(&saved);
+        assert_eq!(again.socket, "/run/mysqld/mysqld.sock");
+        assert_eq!(again.host, "", "the path is not also a host name");
+    }
+
+    #[test]
+    fn a_socket_is_ignored_for_an_engine_without_the_capability() {
+        let base = ConnectionProfile::new("a");
+        let mut f = FormValues::from_profile(&base);
+        f.socket = "/tmp/x.sock".into();
+        assert_eq!(f.to_profile(&base).unwrap().host, "localhost");
+    }
+
+    #[test]
+    fn a_default_port_follows_the_engine_but_a_typed_port_stays() {
+        use EngineKind::{MySql, Postgres};
+        assert_eq!(port_after_engine_change(Postgres, MySql, "5432"), "3306");
+        assert_eq!(port_after_engine_change(MySql, Postgres, "3306"), "5432");
+        assert_eq!(port_after_engine_change(Postgres, MySql, "6000"), "6000");
+        assert_eq!(port_after_engine_change(Postgres, MySql, ""), "3306");
+        assert_eq!(
+            port_after_engine_change(Postgres, EngineKind::Sqlite, "5432"),
+            "5432"
+        );
     }
 }

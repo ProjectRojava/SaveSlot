@@ -1,9 +1,12 @@
 //! Maintenance actions (Phase 15q) run for real on every engine, on a `phase15_maint` table that
 //! is intact afterwards. The statements are the ones `saveslot_core::maintenance` generates.
 
-use saveslot_conformance::{block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, block_on, exec, ok, targets, targets_skipping};
 use saveslot_core::EngineKind;
 use saveslot_core::maintenance::{Action, Target, VacuumOptions, offered, statement};
+
+const SKIP_MYSQL: &str =
+    "table maintenance actions are in no 16a-16k checklist yet; proposed for 16k";
 
 fn major(version: &str) -> Option<u32> {
     version.split('.').next()?.parse().ok()
@@ -11,7 +14,7 @@ fn major(version: &str) -> Option<u32> {
 
 #[test]
 fn every_offered_action_runs_and_leaves_the_table_intact() {
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         let s = t.connect();
         let table = "phase15_maint";
         t.create_fixture(&s, table);

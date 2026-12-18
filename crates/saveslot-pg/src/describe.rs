@@ -76,6 +76,25 @@ impl SessionHandle {
             let (schema, table) = (schema.to_owned(), table.to_owned());
             return self.on_sqlite(move |e| e.describe(&schema, &table)).await;
         }
+        if self.is_mysql_family() {
+            let (database, schema_name, table_name) =
+                (database.to_owned(), schema.to_owned(), table.to_owned());
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            return self
+                .on_mysql(move |conn| {
+                    Box::pin(async move {
+                        saveslot_mysql::describe(conn, &database, &schema_name, &table_name, now)
+                            .await
+                            .map_err(CoreError::from)
+                    })
+                })
+                .await?
+                .ok_or_else(|| {
+                    CoreError::Invalid(format!("{schema}.{table} is not a table or view"))
+                });
+        }
         let rel = self
             .describe_query(QueryId::DescribeRelation, schema, table)
             .await?;

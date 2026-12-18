@@ -4,12 +4,14 @@
 //! must reproduce the full `ORDER BY` result: no row skipped, none repeated, NULLs where the engine
 //! sorts them. Tables are prefixed `phase12_keyset_` and dropped at the end.
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets_skipping};
 use saveslot_core::{
     Dir, KeyColumn, PageRequest, RelationKind, RelationRef, Seek, build_keyset_query, dialect_for,
     key_order, key_sort, key_values,
 };
 use saveslot_pg::SessionHandle;
+
+const SKIP_MYSQL: &str = "the MySQL form of keyset paging is 16e";
 
 fn relation(t: &Target, table: &str) -> RelationRef {
     RelationRef {
@@ -145,7 +147,7 @@ fn grp(i: u32) -> String {
 #[test]
 fn keyset_walks_reproduce_the_full_order_in_both_directions() {
     const TABLE: &str = "phase12_keyset_walk";
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         let s = t.connect();
         t.drop_table(&s, TABLE);
         let create = format!("CREATE TABLE {TABLE} (id int PRIMARY KEY, grp text, n int NOT NULL)");
@@ -192,7 +194,7 @@ fn keyset_walks_reproduce_the_full_order_in_both_directions() {
 #[test]
 fn keyset_pages_compute_virtual_columns() {
     const TABLE: &str = "phase14_keyset_virtual";
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         let s = t.connect();
         t.drop_table(&s, TABLE);
         let create = format!("CREATE TABLE {TABLE} (id int PRIMARY KEY)");
@@ -215,7 +217,7 @@ fn keyset_pages_compute_virtual_columns() {
 #[test]
 fn a_composite_key_walks_with_a_row_comparison() {
     const TABLE: &str = "phase12_keyset_composite";
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         let s = t.connect();
         t.drop_table(&s, TABLE);
         let create = format!(
@@ -240,7 +242,7 @@ fn a_composite_key_walks_with_a_row_comparison() {
 #[test]
 fn rows_inserted_during_a_walk_are_neither_skipped_nor_repeated() {
     const TABLE: &str = "phase12_keyset_concurrent";
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         let reader = t.connect();
         let writer = t.connect();
         t.drop_table(&reader, TABLE);
@@ -313,7 +315,7 @@ fn plan(
 #[test]
 fn keyset_pages_are_read_from_an_index_without_a_sort() {
     const TABLE: &str = "phase12_keyset_index";
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         let s = t.connect();
         t.drop_table(&s, TABLE);
         let create = format!("CREATE TABLE {TABLE} (id int PRIMARY KEY, n int NOT NULL, pad text)");
@@ -381,7 +383,7 @@ fn keyset_pages_are_read_from_an_index_without_a_sort() {
 #[ignore = "benchmark: needs the dev fixtures, prints timings"]
 fn a_deep_keyset_page_costs_what_the_first_page_costs() {
     use std::time::Instant;
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         if t.engine == saveslot_core::EngineKind::Sqlite {
             continue;
         }

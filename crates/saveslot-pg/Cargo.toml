@@ -19,6 +19,7 @@ futures-util = { workspace = true, features = ["alloc"] }
 tokio-postgres.workspace = true
 tokio-rustls.workspace = true
 saveslot-sqlite.workspace = true
+saveslot-mysql.workspace = true
 tracing.workspace = true
 webpki-roots.workspace = true
 

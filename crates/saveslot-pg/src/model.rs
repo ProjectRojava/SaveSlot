@@ -84,6 +84,19 @@ impl SessionHandle {
             let schema = schema.to_owned();
             return self.on_sqlite(move |e| e.schema_fingerprint(&schema)).await;
         }
+        if self.is_mysql_family() {
+            let schema = schema.to_owned();
+            let value = self
+                .on_mysql(move |conn| {
+                    Box::pin(async move {
+                        saveslot_mysql::fingerprint(conn, &schema)
+                            .await
+                            .map_err(CoreError::from)
+                    })
+                })
+                .await?;
+            return Ok(format!("{value:016x}"));
+        }
         let ns = self.namespace_oid(schema).await?;
         let rs = self.run_query_id(QueryId::ModelFingerprint, &[&ns]).await?;
         rs.rows
@@ -208,6 +221,31 @@ impl SessionHandle {
             let schema = schema.to_owned();
             return self
                 .on_sqlite(move |e| e.introspect_schema(&schema, level, now))
+                .await;
+        }
+        if self.is_mysql_family() {
+            let schema = schema.to_owned();
+            return self
+                .on_mysql(move |conn| {
+                    Box::pin(async move {
+                        // Taken first, as on the other engines: a change racing with the reads
+                        // makes the next check differ, so the model is read again.
+                        let fingerprint = match known_fingerprint {
+                            Some(f) => f,
+                            None => format!(
+                                "{:016x}",
+                                saveslot_mysql::fingerprint(conn, &schema)
+                                    .await
+                                    .map_err(CoreError::from)?
+                            ),
+                        };
+                        let mut model = saveslot_mysql::load_schema(conn, &schema, level, now)
+                            .await
+                            .map_err(CoreError::from)?;
+                        model.fingerprint = Some(fingerprint);
+                        Ok(model)
+                    })
+                })
                 .await;
         }
         let ns = self.namespace_oid(schema).await?;
@@ -359,6 +397,9 @@ impl SessionHandle {
         if self.is_sqlite() {
             return Ok(Vec::new());
         }
+        if self.is_mysql_family() {
+            return self.mysql_accounts(now).await;
+        }
         let rs = match self.run_query_id(QueryId::ModelShared, &[]).await {
             Ok(rs) => rs,
             Err(CoreError::SessionClosed) => return Err(CoreError::SessionClosed),
@@ -371,6 +412,54 @@ impl SessionHandle {
             .rows
             .iter()
             .filter_map(|r| shared_object(r, now))
+            .collect())
+    }
+
+    /// The server's accounts and roles as database-level objects. A session that may not read the
+    /// account tables lists none, with the reason in the log: the explorer still loads.
+    async fn mysql_accounts(&self, now: u64) -> Result<Vec<Object>, CoreError> {
+        let accounts = self
+            .on_mysql(|conn| {
+                Box::pin(async move {
+                    saveslot_mysql::list_accounts(conn)
+                        .await
+                        .map_err(CoreError::from)
+                })
+            })
+            .await?;
+        let found = match accounts {
+            saveslot_mysql::Accounts::Listed(found) => found,
+            saveslot_mysql::Accounts::Skipped(note) => {
+                tracing::info!("{note}");
+                return Ok(Vec::new());
+            }
+        };
+        Ok(found
+            .into_iter()
+            .map(|a| {
+                let kind = if a.role {
+                    ObjectKind::Role
+                } else {
+                    ObjectKind::User
+                };
+                let name = format!("{}@{}", a.user, a.host);
+                let mut o = Object::named(
+                    ObjectId::path([kind.label(), a.user.as_str(), a.host.as_str()]),
+                    &name,
+                    kind,
+                    Level::Structure,
+                );
+                o.meta.introspected_at = now;
+                o.body = Body::Generic(GenericBody {
+                    attrs: vec![
+                        ("user".into(), a.user),
+                        ("host".into(), a.host),
+                        ("locked".into(), if a.locked { "yes" } else { "no" }.into()),
+                    ],
+                    source: None,
+                });
+                o
+            })
             .collect())
     }
 
@@ -483,6 +572,21 @@ impl SessionHandle {
                         .iter()
                         .find(|o| o.meta.id == id)
                         .and_then(|o| o.source().map(str::to_owned)))
+                })
+                .await;
+        }
+        if self.is_mysql_family() {
+            let ObjectId::Path(path) = id else {
+                return Ok(None);
+            };
+            let (schema, path) = (schema.to_owned(), path.clone());
+            return self
+                .on_mysql(move |conn| {
+                    Box::pin(async move {
+                        saveslot_mysql::object_source(conn, &schema, &path)
+                            .await
+                            .map_err(CoreError::from)
+                    })
                 })
                 .await;
         }
@@ -786,6 +890,9 @@ impl Builder {
             (_, expr) => (expr, None),
         };
         let col = Column {
+            auto_increment: false,
+            invisible: false,
+            unsigned: false,
             ordinal,
             name,
             type_name,

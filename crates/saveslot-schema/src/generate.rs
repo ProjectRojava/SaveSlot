@@ -106,6 +106,9 @@ fn default_for(type_name: &str) -> &'static str {
 
 fn column(ordinal: usize, name: String, type_name: &str) -> Column {
     Column {
+        auto_increment: false,
+        invisible: false,
+        unsigned: false,
         ordinal: u32::try_from(ordinal).unwrap_or(u32::MAX),
         name,
         type_name: type_name.to_owned(),

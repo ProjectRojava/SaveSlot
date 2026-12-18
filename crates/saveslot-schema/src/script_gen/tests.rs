@@ -4,6 +4,9 @@ use super::*;
 
 fn column(name: &str, default: Option<&str>) -> Column {
     Column {
+        auto_increment: false,
+        invisible: false,
+        unsigned: false,
         ordinal: 1,
         name: name.into(),
         type_name: "integer".into(),

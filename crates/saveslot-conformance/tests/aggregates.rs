@@ -3,7 +3,7 @@
 //! as text. SQLite has no decimals, so it gets integers there and its float `avg` is compared as a
 //! float. Table `phase12_agg`, dropped at the end.
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets_skipping};
 use saveslot_core::EngineKind;
 use saveslot_core::aggregate::{Stat, aggregate};
 use std::sync::Arc;
@@ -12,6 +12,9 @@ use std::time::Duration;
 use saveslot_core::value::TypeCategory;
 use saveslot_core::{ExecOptions, ResultSet, StatementOutcome, dialect_for};
 use saveslot_pg::SessionHandle;
+
+const SKIP_MYSQL: &str =
+    "panel aggregates need typed cells (16e) and the fixture uses PostgreSQL's generate_series";
 
 const TABLE: &str = "phase12_agg";
 const N: usize = 100_000;
@@ -47,7 +50,7 @@ fn text(s: &Stat) -> Option<&str> {
 
 #[test]
 fn panel_aggregates_over_100k_numeric_cells_equal_the_servers() {
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         let s = t.connect();
         t.drop_table(&s, TABLE);
         let sqlite = t.engine == EngineKind::Sqlite;
