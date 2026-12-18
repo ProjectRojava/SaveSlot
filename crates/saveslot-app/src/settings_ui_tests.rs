@@ -497,3 +497,53 @@ fn departure_mono_is_available_after_load_fonts(cx: &mut TestAppContext) {
         "the font's name table carries {family:?}"
     );
 }
+
+/// The main screens' frames read the live theme: 2 px borders, the pixel label font and the 2 px
+/// cursor on the selected cell under the pixel theme; today's look under Nord. Tests the builders
+/// the screens render through, so it needs no database server.
+#[gpui_kit::test]
+fn the_pixel_theme_reaches_the_tab_strip_and_status_bar(cx: &mut TestAppContext) {
+    use gpui_kit::{AbsoluteLength, Pixels, Styled as _, px};
+
+    use crate::grid::cell_frame;
+    use crate::workspace::{status_bar_frame, tab_strip_frame};
+
+    fn width(w: Option<AbsoluteLength>) -> Option<Pixels> {
+        match w {
+            Some(AbsoluteLength::Pixels(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    setup(cx);
+    for pixel in [true, false] {
+        cx.update(|cx| {
+            let s = &mut cx.global_mut::<AppState>().settings.user.general;
+            s.theme = ThemeChoice::Dark;
+            s.dark_theme = if pixel {
+                saveslot_store::PIXEL_DARK_THEME.into()
+            } else {
+                "Nord".into()
+            };
+            crate::theme::set_dark(true, cx);
+
+            let mut strip = tab_strip_frame(cx);
+            assert_eq!(
+                width(strip.style().border_widths.bottom),
+                Some(px(if pixel { 2. } else { 1. })),
+                "tab strip border, pixel={pixel}"
+            );
+            let mut bar = status_bar_frame(cx);
+            assert_eq!(
+                bar.style().text.font_family.as_ref().map(|f| f.as_ref()),
+                pixel.then_some(crate::ui::PIXEL_FONT),
+                "status bar font, pixel={pixel}"
+            );
+            let mut selected = cell_frame(&crate::grid::EditState::Normal, true, cx);
+            let outline = width(selected.style().border_widths.top);
+            assert_eq!(outline, pixel.then_some(px(2.)), "selected cell outline");
+            let mut plain = cell_frame(&crate::grid::EditState::Normal, false, cx);
+            assert_eq!(width(plain.style().border_widths.top), None);
+        });
+    }
+}

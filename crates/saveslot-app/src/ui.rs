@@ -85,6 +85,15 @@ pub const TAB_HEIGHT: Pixels = px(32.);
 /// Height of the status bar and footers under grids.
 pub const FOOTER_HEIGHT: Pixels = px(26.);
 /// Corner radius of controls (buttons, inputs, popovers); panels stay square (ADR-032).
+/// Corner radius of SaveSlot-drawn surfaces: square in the pixel themes.
+pub fn radius(cx: &App) -> Pixels {
+    if crate::theme::is_pixel(cx) {
+        px(0.)
+    } else {
+        RADIUS
+    }
+}
+
 pub const RADIUS: Pixels = px(crate::theme::CONTROL_RADIUS as f32);
 
 /// Border thickness of chrome: 2 px in the pixel themes, a 1 px hairline otherwise. It is drawn
@@ -99,7 +108,7 @@ pub fn border_width(cx: &App) -> Pixels {
 
 /// Steps the corners of `el` in the pixel themes: four 2 px squares in `backdrop`, the colour of
 /// the surface behind `el`, cover its corners. Other themes get `el` unchanged.
-pub fn notch(el: Div, backdrop: Hsla, cx: &App) -> Div {
+pub fn notch<E: gpui_kit::Styled + gpui_kit::ParentElement>(el: E, backdrop: Hsla, cx: &App) -> E {
     if !crate::theme::is_pixel(cx) {
         return el;
     }
@@ -180,20 +189,22 @@ pub fn caption(text: impl Into<SharedString>, cx: &App) -> Label {
 
 /// A small coloured badge (environment tag, counts, states): tinted fill, coloured text.
 pub fn badge(text: impl Into<SharedString>, color: Hsla, cx: &App) -> Div {
+    badge_on(text, color, cx.theme().background, cx)
+}
+
+/// [`badge`] on a surface that is not the window background (the title bar, a tinted or selected
+/// row): the pixel corner squares take `backdrop`, so they vanish into that surface.
+pub fn badge_on(text: impl Into<SharedString>, color: Hsla, backdrop: Hsla, cx: &App) -> Div {
     let el = div()
         .flex_shrink_0()
         .px(px(6.))
         .py(px(1.))
-        .rounded(if crate::theme::is_pixel(cx) {
-            px(0.)
-        } else {
-            RADIUS
-        })
+        .rounded(radius(cx))
         .bg(color.opacity(0.18))
         .text_color(color)
         .text_size(text::XS)
         .child(text.into());
-    notch(label_font(el, cx), cx.theme().background, cx)
+    notch(label_font(el, cx), backdrop, cx)
 }
 
 /// A count shown after a tab label ("Problems 3"); nothing when zero.

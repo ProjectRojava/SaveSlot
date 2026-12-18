@@ -669,6 +669,7 @@ impl QueryTab {
                             Button::new(("result-edit-discard", tab))
                                 .xsmall()
                                 .ghost()
+                                .map(|b| ui::label_font(b, cx))
                                 .label(t!("result-edit-discard"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.discard_result_changes(tab, cx)
@@ -678,6 +679,7 @@ impl QueryTab {
                             Button::new(("result-edit-review", tab))
                                 .xsmall()
                                 .primary()
+                                .map(|b| ui::label_font(b, cx))
                                 .label(t!("result-edit-review"))
                                 .disabled(self.edit_apply_task.is_some())
                                 .on_click(cx.listener(move |this, _, w, cx| {

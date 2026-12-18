@@ -214,7 +214,7 @@ impl ConnectionManager {
                             .flex_wrap()
                             .gap(ui::space::SM)
                             .child(ui::caption(server, cx))
-                            .children(env_badge(shown, dark, cx))
+                            .children(env_badge(shown, dark, cx.theme().background, cx))
                             .children(
                                 p.read_only
                                     .then(|| ui::badge(t!("connections-read-only"), muted, cx)),

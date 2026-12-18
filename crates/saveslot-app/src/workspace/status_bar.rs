@@ -123,12 +123,31 @@ fn rule(cx: &App) -> Div {
         .bg(cx.theme().border)
 }
 
+/// The bar's box and type: SaveSlot's own words (*Connected*, counts, durations) take the label
+/// font in the pixel themes. Server and user names and tooltips are data, set in the same bar, so
+/// they follow; only the font family and size change, never the layout.
+pub(crate) fn status_bar_frame(cx: &App) -> Stateful<Div> {
+    ui::label_font(
+        h_flex()
+            .id("status-bar")
+            .w_full()
+            .flex_shrink_0()
+            .h(ui::FOOTER_HEIGHT)
+            .pr(px(4.))
+            .gap(px(2.))
+            .bg(cx.theme().status_bar)
+            .text_size(ui::text::XS),
+        cx,
+    )
+}
+
 impl Workspace {
     pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, fg, border) = (theme.muted_foreground, theme.foreground, theme.border);
         let (green, yellow, danger) = (theme.green, theme.yellow, theme.danger);
-        let bar_bg = theme.status_bar;
+        // The user, database and file names come from the server or the profile: never the label font.
+        let data_font = theme.font_family.clone();
         let dark = is_dark(cx);
         let c = self.conns.read(cx);
         let info = c.session.info().clone();
@@ -263,6 +282,7 @@ impl Workspace {
                     IconName::User,
                     format!("{}@{}", info.current_user, info.current_database),
                 )
+                .font_family(data_font.clone())
                 .tooltip(tip(t!(
                     "status-user-tip",
                     user = info.current_user.clone(),
@@ -304,7 +324,9 @@ impl Workspace {
             );
         } else {
             left.push(
-                item("status-file", IconName::Database, profile.summary()).into_any_element(),
+                item("status-file", IconName::Database, profile.summary())
+                    .font_family(data_font.clone())
+                    .into_any_element(),
             );
         }
 
@@ -433,15 +455,7 @@ impl Workspace {
                 .into_any_element()
         });
 
-        h_flex()
-            .id("status-bar")
-            .w_full()
-            .flex_shrink_0()
-            .h(ui::FOOTER_HEIGHT)
-            .pr(px(4.))
-            .gap(px(2.))
-            .bg(bar_bg)
-            .text_size(ui::text::XS)
+        status_bar_frame(cx)
             .text_color(muted)
             // The environment colour frames the bottom of the window, like the tab marker.
             .map(|el| match env {

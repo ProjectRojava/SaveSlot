@@ -8,6 +8,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
@@ -114,6 +115,7 @@ impl ConnectionManager {
             .collect();
         let guides = folders::tree_guides(&tree);
         let now = details::now_secs();
+        let pixel = crate::theme::is_pixel(cx);
         // The colours of the folders the current row is inside, outermost first.
         let mut inside: Vec<Hsla> = Vec::new();
         tree.into_iter()
@@ -149,6 +151,8 @@ impl ConnectionManager {
                     h_flex()
                         .w_full()
                         .px(ui::space::SM)
+                        // Save slots stand 4 px apart in the pixel themes.
+                        .when(pixel, |el| el.pb(ui::space::XS))
                         .child(tree_lines(&inside, &continues, PROFILE_HEIGHT))
                         .child(row)
                         .into_any_element()
@@ -178,6 +182,8 @@ impl ConnectionManager {
             .unwrap_or(EnvTag::None);
         let is_sel = self.selected_folder.as_deref() == Some(path.as_str());
         let drop_bg = color.opacity(0.35);
+        let tint = color.opacity(if depth == 0 { 0.16 } else { 0.09 });
+        let folder_backdrop = cx.theme().background.blend(tint);
         let [click, select, add, sub, into] = std::array::from_fn(|_| path.clone());
         h_flex()
             .id(("folder", n))
@@ -187,10 +193,10 @@ impl ConnectionManager {
             .gap(ui::space::SM)
             .pl(ui::space::SM)
             .pr(ui::space::SM)
-            .rounded(ui::RADIUS)
-            .border_1()
+            .rounded(ui::radius(cx))
+            .border(ui::border_width(cx))
             .border_color(color.opacity(if is_sel { 0.9 } else { 0.25 }))
-            .bg(color.opacity(if depth == 0 { 0.16 } else { 0.09 }))
+            .bg(tint)
             .cursor_pointer()
             .hover(move |s| s.bg(color.opacity(0.24)))
             .child(
@@ -229,7 +235,7 @@ impl ConnectionManager {
                 ),
             )
             .child(ui::caption(t!("connections-folder-count", n = count), cx))
-            .children(env_badge(own, dark, cx))
+            .children(env_badge(own, dark, folder_backdrop, cx))
             .child(ui::spacer())
             .child(
                 Button::new(("folder-add", n))
@@ -288,9 +294,18 @@ impl ConnectionManager {
         let muted = cx.theme().muted_foreground;
         let (selected_bg, hover_bg) = (cx.theme().list_active, cx.theme().list_hover);
         let drop_bg = cx.theme().primary.opacity(0.2);
+        let pixel = crate::theme::is_pixel(cx);
+        let (primary, border, tile_bg) =
+            (cx.theme().primary, cx.theme().border, cx.theme().secondary);
         let p = &self.profiles[i];
         let shown = folders::effective_color(p.color, p.folder.as_deref(), &self.folders);
         let is_sel = self.selected == Some(i);
+        // What the row's corners and badge corners must match: the list, plus the selection tint.
+        let row_backdrop = if is_sel {
+            cx.theme().background.blend(selected_bg)
+        } else {
+            cx.theme().background
+        };
         // The environment colour runs down the row's leading edge, like a tab marker.
         let stripe = div()
             .flex_shrink_0()
@@ -308,7 +323,7 @@ impl ConnectionManager {
             .min_w_0()
             .gap(ui::space::SM)
             .child(div().min_w_0().truncate().child(p.name.clone()))
-            .children(env_badge(shown, dark, cx))
+            .children(env_badge(shown, dark, row_backdrop, cx))
             .children(p.read_only.then(|| {
                 Icon::new(IconName::Lock)
                     .size_3()
@@ -321,7 +336,7 @@ impl ConnectionManager {
             id: p.id,
             name: p.name.clone().into(),
         };
-        h_flex()
+        let row = h_flex()
             .id(("conn", i))
             .flex_1()
             .min_w_0()
@@ -329,7 +344,12 @@ impl ConnectionManager {
             .gap(ui::space::MD)
             .pl(ui::space::SM)
             .pr(ui::space::MD)
-            .rounded(ui::RADIUS)
+            .rounded(ui::radius(cx))
+            // A save slot in the pixel themes: a bordered box, primary when selected.
+            .when(pixel, |el| {
+                el.border(ui::border_width(cx))
+                    .border_color(if is_sel { primary } else { border })
+            })
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
             .when_selected(is_sel, selected_bg)
@@ -338,6 +358,14 @@ impl ConnectionManager {
                 div()
                     .flex_shrink_0()
                     .text_color(muted)
+                    // The engine's picture: a tile in the pixel themes.
+                    .when(pixel, |el| {
+                        el.size(px(28.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(tile_bg)
+                    })
                     .child(Icon::new(engine_icon(p)).size_5()),
             )
             .child(
@@ -390,7 +418,8 @@ impl ConnectionManager {
                     .menu(t!("connections-move"), Box::new(MoveToFolder))
                     .separator()
                     .menu(t!("connections-delete"), Box::new(DeleteConnection))
-            })
+            });
+        ui::notch(row, row_backdrop, cx)
     }
 
     /// Move what was dragged into the folder `target` (`None`: out of all folders).

@@ -391,7 +391,10 @@ impl OpLogView {
                                                 .text_color(danger),
                                         )
                                     })
-                                    .child(div().flex_shrink_0().child(step_label(r)))
+                                    .child(
+                                        crate::ui::label_font(div().flex_shrink_0(), cx)
+                                            .child(step_label(r)),
+                                    )
                                     .when_some(r.target.as_deref(), |el, t| {
                                         el.child(
                                             div()
