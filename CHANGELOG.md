@@ -7,6 +7,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 ### Internal
 
 - Admin integration tests that create, drop or list roles now run one at a time; listing roles while another test dropped one failed CI on CockroachDB.
+- v0.9 plan: Phase 16 (MySQL and MariaDB) is split into subphases 16a–16k and Phase 17 (workspaces and customization) into 17a–17l. Each parent phase doc gains a "Starting point" section and a subphase table.
 
 ## [0.8.0] - 2026-12-18
 
