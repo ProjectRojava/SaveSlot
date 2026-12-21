@@ -43,6 +43,10 @@ pub(super) struct Shared {
     /// What inspections need to know about the connection (ADR-073).
     production: bool,
     server_version: Option<(u32, u32)>,
+    /// MySQL and MariaDB: the server's case rule for tables and the current database.
+    name_rules: Option<saveslot_core::NameRules>,
+    /// MySQL and MariaDB: the session's `sql_mode`.
+    sql_mode: Option<String>,
     /// Where `inspections.toml` is read from, on the analysis thread.
     config_dir: std::path::PathBuf,
     /// The inspection findings of the newest analysis, for the code actions.
@@ -88,15 +92,27 @@ pub(super) struct Language {
     pub(super) tab_stop_span: Range<usize>,
 }
 
+/// What the connected server told the session, for the rules that depend on it.
+pub(super) struct ServerFacts {
+    pub(super) version: Option<(u32, u32)>,
+    pub(super) name_rules: Option<saveslot_core::NameRules>,
+    pub(super) sql_mode: Option<String>,
+}
+
 impl Language {
     pub(super) fn new(
         engine: saveslot_core::EngineKind,
         dialect: SqlDialect,
         patterns: ParamPatterns,
         production: bool,
-        server_version: Option<(u32, u32)>,
+        facts: ServerFacts,
         config_dir: std::path::PathBuf,
     ) -> Self {
+        let ServerFacts {
+            version: server_version,
+            name_rules,
+            sql_mode,
+        } = facts;
         Self {
             shared: Rc::new(RefCell::new(Shared {
                 analysis: None,
@@ -108,6 +124,8 @@ impl Language {
                 search_path: Vec::new(),
                 production,
                 server_version,
+                name_rules,
+                sql_mode,
                 config_dir,
                 findings: Vec::new(),
                 profile_problems: Vec::new(),
@@ -176,6 +194,8 @@ struct Job {
     version: u64,
     production: bool,
     server_version: Option<(u32, u32)>,
+    name_rules: Option<saveslot_core::NameRules>,
+    sql_mode: Option<String>,
     config_dir: std::path::PathBuf,
 }
 
@@ -225,6 +245,8 @@ impl Job {
             version: self.version,
             production: self.production,
             server_version: self.server_version,
+            name_rules: self.name_rules,
+            sql_mode: self.sql_mode,
             ..FileContext::default()
         };
         // Read here, off the main thread: a missing file is the normal case.
@@ -795,6 +817,8 @@ impl QueryTab {
             version,
             production: s.production,
             server_version: s.server_version,
+            name_rules: s.name_rules.clone(),
+            sql_mode: s.sql_mode.clone(),
             config_dir: s.config_dir.clone(),
         })
     }

@@ -136,7 +136,7 @@ impl SessionHandle {
     /// details for the table and its sequences. Nothing for a new table. Each catalog query is
     /// matched by oid: over a remote connection to CockroachDB, a schema-wide read builds the
     /// catalog of the whole database on every query, which takes minutes. SQLite, a local file,
-    /// reads the whole schema.
+    /// reads the whole schema, as does MySQL and MariaDB.
     pub async fn read_table_form_schema(
         &self,
         schema: &str,
@@ -151,6 +151,10 @@ impl SessionHandle {
             empty.introspected_at = now;
             return Ok(empty);
         };
+        // The MySQL family has no oids to scope by and reads a schema quickly: the whole schema.
+        if self.is_mysql_family() {
+            return self.introspect_schema(schema, Level::Sources, now).await;
+        }
         let dialect = dialect_for(self.info().engine);
         let qualified = format!(
             "{}.{}",
@@ -891,6 +895,7 @@ impl Builder {
         };
         let col = Column {
             auto_increment: false,
+            on_update: None,
             invisible: false,
             unsigned: false,
             ordinal,

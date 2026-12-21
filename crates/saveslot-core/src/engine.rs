@@ -18,6 +18,11 @@ pub enum EngineKind {
 }
 
 impl EngineKind {
+    /// MySQL and MariaDB: one driver and one SQL dialect family.
+    pub fn is_mysql_family(self) -> bool {
+        matches!(self, EngineKind::MySql | EngineKind::MariaDb)
+    }
+
     /// Product name for labels.
     pub fn display_name(self) -> &'static str {
         match self {
@@ -85,7 +90,12 @@ impl EngineKind {
             | C::UPDATE_DEFAULT
             | C::IMPLICIT_COMMIT_DDL
             | C::AUTO_INCREMENT
-            | C::MYSQL_CLIENT_TOOLS;
+            | C::MYSQL_CLIENT_TOOLS
+            | C::ISOLATION_BY_SET
+            | C::ONLINE_DDL_OPTIONS
+            | C::TABLE_OPTIONS
+            | C::INVISIBLE_COLUMNS
+            | C::RENAME_COLUMN;
         match self {
             EngineKind::Postgres => {
                 pg_wire
@@ -258,9 +268,27 @@ impl Capabilities {
     /// TLS can check the certificate chain without the host name (`verify-ca`). The MySQL driver
     /// cannot (ADR-083).
     pub const TLS_VERIFY_CA: Self = Self(1 << 53);
+    /// The isolation level of the next transaction is set by `SET TRANSACTION ISOLATION LEVEL …`
+    /// before `START TRANSACTION`, not inside `BEGIN` (MySQL, MariaDB).
+    pub const ISOLATION_BY_SET: Self = Self(1 << 54);
+    /// `ALTER TABLE … ALGORITHM=…, LOCK=…` and the same on `CREATE`/`DROP INDEX` (MySQL, MariaDB).
+    pub const ONLINE_DDL_OPTIONS: Self = Self(1 << 55);
+    /// Table options in the table's own definition: engine, character set, collation, row
+    /// format and the `AUTO_INCREMENT` start (MySQL, MariaDB).
+    pub const TABLE_OPTIONS: Self = Self(1 << 56);
+    /// A column can be made `INVISIBLE`: left out of `SELECT *` (MySQL 8.0.23, MariaDB 10.3).
+    pub const INVISIBLE_COLUMNS: Self = Self(1 << 57);
+    /// `ALTER TABLE … RENAME COLUMN` (MySQL 8.0, MariaDB 10.5.2); older servers rename with
+    /// `CHANGE`, which restates the column.
+    pub const RENAME_COLUMN: Self = Self(1 << 58);
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
+    }
+
+    /// These capabilities without the ones in `other`.
+    pub fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
     }
 }
 
@@ -338,6 +366,7 @@ mod tests {
                 caps.contains(Capabilities::IMPLICIT_COMMIT_DDL | Capabilities::AUTO_INCREMENT)
             );
             assert!(caps.contains(Capabilities::MYSQL_CLIENT_TOOLS));
+            assert!(caps.contains(Capabilities::ISOLATION_BY_SET));
             assert!(!caps.contains(Capabilities::TRANSACTIONAL_DDL));
             assert!(!caps.contains(Capabilities::MULTIPLE_DATABASES));
             assert!(!caps.contains(Capabilities::PG_CLIENT_TOOLS));
@@ -352,6 +381,7 @@ mod tests {
             let caps = engine.capabilities();
             assert!(!caps.contains(Capabilities::IMPLICIT_COMMIT_DDL));
             assert!(!caps.contains(Capabilities::AUTO_INCREMENT));
+            assert!(!caps.contains(Capabilities::ISOLATION_BY_SET));
         }
     }
 

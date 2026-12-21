@@ -42,6 +42,29 @@ pub struct ServerInfo {
     pub mysql: Option<crate::mysql::MySqlServerInfo>,
 }
 
+impl ServerInfo {
+    /// The dialect of this session: a MySQL-family one follows the session's `sql_mode`, so a
+    /// literal written for the copyable script reads back the same on the server.
+    pub fn dialect(&self) -> &'static dyn crate::Dialect {
+        match &self.mysql {
+            Some(my) => crate::dialect_for_server(self.engine, &my.sql_mode),
+            None => crate::dialect_for(self.engine),
+        }
+    }
+}
+
+impl ServerInfo {
+    /// How this session's SQL text is read: the lexer's dialect, with a MySQL-family server's
+    /// `sql_mode` and version.
+    pub fn sql_dialect(&self) -> crate::script::SqlDialect {
+        crate::script::sql_dialect_for(
+            self.engine,
+            self.mysql.as_ref(),
+            crate::mysql::version_number(&self.server_version),
+        )
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TlsState {
     Off,

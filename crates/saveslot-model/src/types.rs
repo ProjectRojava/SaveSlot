@@ -5,7 +5,7 @@ use saveslot_core::{EngineKind, IndexKey};
 use serde::{Deserialize, Serialize};
 
 /// Bump on every change to a serialized type; stored models of another version are discarded.
-pub const MODEL_VERSION: u32 = 5;
+pub const MODEL_VERSION: u32 = 6;
 
 /// Stable identity of an object: the catalog and OID where the engine has them (a `pg_class` and
 /// a `pg_proc` row may share an OID number, so the catalog is part of the id), else the qualified
@@ -412,6 +412,9 @@ pub struct Column {
     pub unsigned: bool,
     /// MySQL and MariaDB `AUTO_INCREMENT`: the server fills the column when it is left out.
     pub auto_increment: bool,
+    /// MySQL and MariaDB `ON UPDATE CURRENT_TIMESTAMP`: what the server stores on every update of
+    /// the row, as the expression after `ON UPDATE`.
+    pub on_update: Option<String>,
     pub collation: Option<String>,
     pub comment: Option<String>,
 }

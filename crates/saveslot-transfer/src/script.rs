@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 
 use futures_channel::mpsc;
 use futures_util::{SinkExt as _, StreamExt as _};
-use saveslot_core::script::{ScriptSplitter, ScriptStatement, sql_dialect};
+use saveslot_core::script::{ScriptSplitter, ScriptStatement};
 use saveslot_core::{ExecOptions, StatementOutcome, TxStatus};
 use saveslot_pg::SessionHandle;
 
@@ -119,7 +119,7 @@ pub async fn run_script(
             "this connection is read-only, so a script cannot run on it".into(),
         )));
     }
-    let dialect = sql_dialect(session.info().engine);
+    let dialect = session.info().sql_dialect();
     let (tx, mut rx) = mpsc::channel::<Result<ScriptStatement, TransferError>>(QUEUE);
     let reader = {
         let (path, cancel) = (path.to_path_buf(), control.cancel.clone());

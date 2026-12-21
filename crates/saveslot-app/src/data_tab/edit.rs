@@ -117,7 +117,12 @@ impl DataTab {
         let in_dialog = needs_inspector
             || matches!(
                 kind,
-                EditorKind::Json | EditorKind::Xml | EditorKind::Binary | EditorKind::Enum(_)
+                EditorKind::Json
+                    | EditorKind::Xml
+                    | EditorKind::Binary
+                    | EditorKind::Enum(_)
+                    | EditorKind::Set(_)
+                    | EditorKind::Bit { .. }
             );
         if in_dialog {
             self.open_full_editor(row, col, kind, value, window, cx);

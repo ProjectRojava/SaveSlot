@@ -757,7 +757,7 @@ impl QueryTab {
         else {
             return;
         };
-        let dialect = saveslot_lang::sql_dialect(self.conns.read(cx).session.info().engine);
+        let dialect = self.conns.read(cx).session.info().sql_dialect();
         let class = saveslot_lang::guard_statement(&sql, dialect).guard;
         let request = match saveslot_core::plan::distsql_request(&sql, class) {
             Ok(r) => r,

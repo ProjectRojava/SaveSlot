@@ -250,3 +250,180 @@ mod tests {
         }
     }
 }
+
+/// A MySQL or MariaDB column type in one spelling, so that `int(11)`, `INTEGER` and `int` are the
+/// same type to the comparison. The display width of an integer means nothing (MySQL 8 dropped it)
+/// unless it is `tinyint(1)`, the way both servers write a boolean, or the column is `ZEROFILL`.
+/// Case matters only inside `enum` and `set` lists. MariaDB writes `JSON` as `LONGTEXT`.
+pub(crate) fn normalize_mysql_type(type_name: &str, mariadb: bool) -> String {
+    // Split the argument list off, so that quoted values keep their case.
+    let (head, args, tail) = match type_name.split_once('(') {
+        Some((head, rest)) => match rest.rsplit_once(')') {
+            Some((args, tail)) => (head, Some(args), tail),
+            None => (type_name, None, ""),
+        },
+        None => (type_name, None, ""),
+    };
+    let words = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase()
+    };
+    let (mut base, tail) = (words(head), words(tail));
+    let quoted = args.is_some_and(|a| a.contains('\''));
+    let mut args: Option<String> = args.map(|a| {
+        if quoted {
+            a.trim().to_owned()
+        } else {
+            a.split_whitespace().collect()
+        }
+    });
+    base = match base.as_str() {
+        "integer" | "int4" => "int".into(),
+        "int1" => "tinyint".into(),
+        "int2" => "smallint".into(),
+        "int3" | "middleint" => "mediumint".into(),
+        "int8" => "bigint".into(),
+        "numeric" | "dec" | "fixed" => "decimal".into(),
+        "double precision" | "real" => "double".into(),
+        "bool" | "boolean" => {
+            args = Some("1".into());
+            "tinyint".into()
+        }
+        "json" if mariadb => "longtext".into(),
+        other => other.to_owned(),
+    };
+    let zerofill = tail.contains("zerofill");
+    let integer = matches!(
+        base.as_str(),
+        "tinyint" | "smallint" | "mediumint" | "int" | "bigint"
+    );
+    if integer && !zerofill && !(base == "tinyint" && args.as_deref() == Some("1")) {
+        args = None;
+    }
+    // What a bare type means, so a form that leaves it out compares equal to the server's text.
+    if args.is_none() {
+        args = match base.as_str() {
+            "decimal" => Some("10,0".into()),
+            "char" | "bit" => Some("1".into()),
+            _ => None,
+        };
+    }
+    let mut out = base;
+    if let Some(a) = args {
+        out.push_str(&format!("({a})"));
+    }
+    if !tail.is_empty() {
+        out.push(' ');
+        out.push_str(&tail);
+    }
+    out
+}
+
+/// A MySQL or MariaDB default or `ON UPDATE` expression: the spellings of the current time are one,
+/// and the word `NULL` is no default.
+pub(crate) fn normalize_mysql_default(default: &str) -> Option<String> {
+    let text = default.trim();
+    if text.eq_ignore_ascii_case("null") {
+        return None;
+    }
+    let lower = text.to_ascii_lowercase();
+    let now = ["current_timestamp", "now", "localtime", "localtimestamp"]
+        .into_iter()
+        .find_map(|name| lower.strip_prefix(name));
+    if let Some(rest) = now {
+        let rest = rest.trim();
+        let precision = match rest {
+            "" | "()" => Some("0"),
+            r => r
+                .strip_prefix('(')
+                .and_then(|r| r.strip_suffix(')'))
+                .map(str::trim),
+        };
+        if let Some(p) = precision.filter(|p| p.bytes().all(|b| b.is_ascii_digit())) {
+            return Some(if p.is_empty() || p == "0" {
+                "current_timestamp".into()
+            } else {
+                format!("current_timestamp({p})")
+            });
+        }
+    }
+    Some(normalize_expression(text))
+}
+
+#[cfg(test)]
+mod mysql_tests {
+    use super::{normalize_mysql_default, normalize_mysql_type};
+
+    #[test]
+    fn integer_display_widths_mean_nothing_except_tinyint_one_and_zerofill() {
+        for (a, b) in [
+            ("int(11)", "int"),
+            ("INTEGER", "int"),
+            ("bigint(20) unsigned", "bigint unsigned"),
+            ("int(10) UNSIGNED", "int unsigned"),
+            ("bool", "tinyint(1)"),
+            ("boolean", "tinyint(1)"),
+            ("numeric(10, 2)", "decimal(10,2)"),
+            ("decimal", "decimal(10,0)"),
+            ("double precision", "double"),
+            ("char", "char(1)"),
+        ] {
+            assert_eq!(
+                normalize_mysql_type(a, false),
+                normalize_mysql_type(b, false),
+                "{a} / {b}"
+            );
+        }
+        assert_ne!(
+            normalize_mysql_type("tinyint(1)", false),
+            normalize_mysql_type("tinyint", false)
+        );
+        assert_ne!(
+            normalize_mysql_type("int(5) zerofill", false),
+            normalize_mysql_type("int zerofill", false)
+        );
+        assert_ne!(
+            normalize_mysql_type("int unsigned", false),
+            normalize_mysql_type("int", false)
+        );
+    }
+
+    #[test]
+    fn enum_values_keep_their_case_and_json_is_longtext_on_mariadb_only() {
+        assert_eq!(
+            normalize_mysql_type("ENUM('A','b')", false),
+            "enum('A','b')"
+        );
+        assert_ne!(
+            normalize_mysql_type("enum('A','b')", false),
+            normalize_mysql_type("enum('a','b')", false)
+        );
+        assert_eq!(normalize_mysql_type("json", true), "longtext");
+        assert_eq!(normalize_mysql_type("json", false), "json");
+    }
+
+    #[test]
+    fn the_current_time_has_one_spelling_and_null_is_nothing() {
+        for same in [
+            "CURRENT_TIMESTAMP",
+            "current_timestamp()",
+            "now()",
+            "NOW(0)",
+            "localtime",
+        ] {
+            assert_eq!(
+                normalize_mysql_default(same).as_deref(),
+                Some("current_timestamp"),
+                "{same}"
+            );
+        }
+        assert_eq!(
+            normalize_mysql_default("NOW(3)").as_deref(),
+            Some("current_timestamp(3)")
+        );
+        assert_eq!(normalize_mysql_default("NULL"), None);
+        assert_eq!(normalize_mysql_default("'now'").as_deref(), Some("'now'"));
+    }
+}

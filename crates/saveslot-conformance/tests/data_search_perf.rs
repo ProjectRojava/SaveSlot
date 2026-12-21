@@ -8,12 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets_skipping};
+use saveslot_conformance::{Target, block_on, exec, ok, targets};
 use saveslot_core::data_search::{ExtraTypes, SearchMode, SearchSpec};
 use saveslot_pg::SessionState;
 use saveslot_pg::search::{SearchProgress, cancel_search, search_tables};
-
-const SKIP_MYSQL: &str = "the MySQL queries of data search are 16e";
 
 fn env(name: &str, default: usize) -> usize {
     std::env::var(name)
@@ -43,7 +41,7 @@ fn tables(t: &Target, n: usize) -> Vec<(String, String)> {
 fn an_email_is_found_across_500_tables_and_the_search_can_be_cancelled() {
     let n = env("SAVESLOT_PERF_SEARCH_TABLES", 500);
     let rows = env("SAVESLOT_PERF_SEARCH_ROWS", 200);
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+    for t in targets() {
         let s = t.connect();
         let started = Instant::now();
         for i in 0..n {
@@ -58,7 +56,7 @@ fn an_email_is_found_across_500_tables_and_the_search_can_be_cancelled() {
                 format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY, email TEXT, note TEXT)"),
                 format!(
                     "INSERT INTO {table} SELECT g, CASE WHEN g = 1 THEN '{hit}' ELSE 'user' || g || '@example.com' END, 'note ' || g FROM ({}) AS s",
-                    series(&t, rows)
+                    t.series(rows)
                 ),
             ] {
                 ok(&t, &exec(&s, &sql), &sql);
@@ -133,15 +131,5 @@ fn an_email_is_found_across_500_tables_and_the_search_can_be_cancelled() {
             let sql = format!("DROP TABLE IF EXISTS phase13i_perf_{i}");
             ok(&t, &exec(&s, &sql), &sql);
         }
-    }
-}
-
-/// `1..=n` as a query of one column, `g`.
-fn series(t: &Target, n: usize) -> String {
-    match t.engine {
-        saveslot_core::EngineKind::Sqlite => format!(
-            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < {n}) SELECT x AS g FROM c"
-        ),
-        _ => format!("SELECT generate_series(1, {n}) AS g"),
     }
 }

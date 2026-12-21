@@ -12,6 +12,7 @@ fn table(schema: &str, name: &str, oid: u32) -> Object {
     o.body = Body::Table(TableBody {
         columns: vec![Column {
             auto_increment: false,
+            on_update: None,
             invisible: false,
             unsigned: false,
             ordinal: 1,
@@ -351,6 +352,7 @@ mod explorer {
     fn col(name: &str, hidden: bool) -> Column {
         Column {
             auto_increment: false,
+            on_update: None,
             invisible: false,
             unsigned: false,
             ordinal: 1,
@@ -1132,6 +1134,7 @@ fn mysql_schema() -> SchemaModel {
     t.body = Body::Table(TableBody {
         columns: vec![Column {
             auto_increment: false,
+            on_update: None,
             ordinal: 1,
             name: "qty".into(),
             type_name: "int unsigned".into(),
@@ -1224,10 +1227,11 @@ fn mysql_table_options_and_column_flags_roundtrip() {
 #[test]
 fn a_blob_of_the_previous_model_version_is_discarded_not_misread() {
     // ADR-019: another version is never migrated, the schema is read again. Version 4 had no
-    // MySQL fields, so reading its bytes as version 5 would be wrong.
+    // MySQL fields, and version 5 had no `on_update`, so reading either's bytes as the current
+    // version would be wrong.
     let mut blob = encode_schema(&mysql_schema()).unwrap();
     blob[..4].copy_from_slice(&(MODEL_VERSION - 1).to_le_bytes());
-    assert_eq!(MODEL_VERSION, 5);
+    assert_eq!(MODEL_VERSION, 6);
     assert!(decode_schema(&blob).unwrap().is_none());
 }
 
@@ -1302,6 +1306,7 @@ fn an_auto_increment_column_says_so_and_an_ordinary_one_says_nothing() {
         invisible: false,
         unsigned: false,
         auto_increment: false,
+        on_update: None,
         collation: None,
         comment: None,
     };

@@ -32,7 +32,8 @@ use gpui_kit::{
     Window, div, px, uniform_list,
 };
 use saveslot_core::sql::{
-    TokenKind, error_offset_in_document, is_ddl_keyword, split, statement_at, tokenize,
+    TokenKind, error_offset_in_document, is_ddl_keyword, split, split_dialect,
+    statement_at_dialect, tokenize,
 };
 use saveslot_core::{
     DbError, ExecOptions, ExecResult, GuardAction, GuardClass, GuardRules, Isolation, Notice,
@@ -215,6 +216,21 @@ pub struct GuardFinding {
     pub number: usize,
     pub sql: String,
     pub class: GuardClass,
+    /// A guard rule asks about this statement's class.
+    pub by_rule: bool,
+    /// The server will commit the open transaction when it runs (MySQL, MariaDB).
+    pub commits_open_transaction: bool,
+}
+
+impl GuardFinding {
+    /// What the dialog says the statement does.
+    pub fn describe(&self) -> String {
+        match (self.by_rule, self.commits_open_transaction) {
+            (true, true) => format!("{} and commits the open transaction", self.class.describe()),
+            (false, true) => "commits the open transaction".to_owned(),
+            _ => self.class.describe().to_owned(),
+        }
+    }
 }
 
 /// A script held back by the guard rails until the user answers.
@@ -420,9 +436,9 @@ impl QueryTab {
             )
         });
         let language = {
-            let engine = conns.read(cx).session.info().engine;
-            let dialect = saveslot_lang::sql_dialect(engine);
             let info = conns.read(cx).session.info();
+            let engine = info.engine;
+            let dialect = info.sql_dialect();
             let server_version = saveslot_lang::parse_server_version(&info.server_version);
             let config_dir = cx.global::<AppState>().store.config_dir.clone();
             language::Language::new(
@@ -430,7 +446,14 @@ impl QueryTab {
                 dialect,
                 Self::language_patterns(dialect, cx),
                 production,
-                server_version,
+                language::ServerFacts {
+                    version: server_version,
+                    name_rules: info
+                        .mysql
+                        .as_ref()
+                        .map(|my| saveslot_core::NameRules::new(my, &info.current_database)),
+                    sql_mode: info.mysql.as_ref().map(|my| my.sql_mode.clone()),
+                },
                 config_dir,
             )
         };
@@ -522,7 +545,8 @@ impl QueryTab {
             let e = self.editor.read(cx);
             (e.value().to_string(), e.cursor())
         };
-        let rows = statement_at(&text, cursor).map(|s| {
+        let dialect = self.conns.read(cx).session.info().sql_dialect();
+        let rows = statement_at_dialect(&text, cursor, dialect).map(|s| {
             let first = saveslot_core::sql::byte_to_line_col(&text, s.byte_range.start).0;
             let last = saveslot_core::sql::byte_to_line_col(&text, s.byte_range.end).0;
             (first, last)
@@ -630,23 +654,30 @@ impl QueryTab {
         let ed = self.editor.read(cx);
         let text = ed.value().to_string();
         let sel = ed.selected_range();
+        // Statements are framed as the server reads them (MySQL: its quotes, comments and
+        // `DELIMITER`), and a client `DELIMITER x` line is never sent.
+        let dialect = self.conns.read(cx).session.info().sql_dialect();
+        let sent = |s: &&saveslot_core::sql::StatementSpan| s.delimiter.is_none();
         if !sel.is_empty()
             && sel.end <= text.len()
             && text.is_char_boundary(sel.start)
             && text.is_char_boundary(sel.end)
         {
             let part = &text[sel.clone()];
-            return split(part)
+            return split_dialect(part, dialect)
                 .iter()
+                .filter(sent)
                 .map(|s| (s.text(part).to_owned(), sel.start + s.byte_range.start))
                 .collect();
         }
         match scope {
-            RunScope::All => split(&text)
+            RunScope::All => split_dialect(&text, dialect)
                 .iter()
+                .filter(sent)
                 .map(|s| (s.text(&text).to_owned(), s.byte_range.start))
                 .collect(),
-            RunScope::Statement => statement_at(&text, ed.cursor())
+            RunScope::Statement => statement_at_dialect(&text, ed.cursor(), dialect)
+                .filter(|s| s.delimiter.is_none())
                 .map(|s| vec![(s.text(&text).to_owned(), s.byte_range.start)])
                 .unwrap_or_default(),
         }
@@ -729,11 +760,39 @@ impl QueryTab {
     ) -> (Gate, Vec<(String, usize)>) {
         let conns = self.conns.read(cx);
         let profile = &conns.profile;
-        let dialect = saveslot_lang::sql_dialect(conns.session.info().engine);
+        let dialect = conns.session.info().sql_dialect();
         let rules = GuardRules::from_settings(&cx.global::<AppState>().settings.user.guard);
         let tag = crate::theme::env_label(profile.color);
-        let mut findings = Vec::new();
+        let mut findings: Vec<GuardFinding> = Vec::new();
         let mut controls_tx = false;
+        let tx_open = self
+            .session
+            .as_ref()
+            .map_or(self.tx.is_open(), |s| s.tx_status().is_open());
+        // MySQL and MariaDB commit by themselves on DDL and a few other statements: say so before
+        // the statement takes the user's pending work with it.
+        let auto_commits = conns
+            .session
+            .info()
+            .capabilities
+            .contains(saveslot_core::Capabilities::IMPLICIT_COMMIT_DDL);
+        let sent: Vec<&str> = statements
+            .iter()
+            .enumerate()
+            .map(|(i, (original, _))| {
+                bound
+                    .get(i)
+                    .and_then(Option::as_ref)
+                    .map_or(original.as_str(), |b| b.sql.as_str())
+            })
+            .collect();
+        let commits_work = if auto_commits {
+            saveslot_core::commits_open_work(&sent, self.tx_mode, tx_open)
+        } else {
+            Vec::new()
+        };
+        let commits_on_own =
+            auto_commits && sent.iter().any(|s| saveslot_core::commits_implicitly(s));
         for (i, (original, _)) in statements.iter().enumerate() {
             let number = i + 1;
             // The guard rails judge what will be sent, with `${var}` text already pasted in.
@@ -767,13 +826,34 @@ impl QueryTab {
                     number,
                     sql: sql.clone(),
                     class: g.guard,
+                    by_rule: true,
+                    commits_open_transaction: false,
                 }),
             }
+            if commits_work.contains(&i) && !dry_run {
+                match findings.last_mut().filter(|f| f.number == number) {
+                    Some(f) => f.commits_open_transaction = true,
+                    None => findings.push(GuardFinding {
+                        number,
+                        sql: sql.clone(),
+                        class: g.guard,
+                        by_rule: false,
+                        commits_open_transaction: true,
+                    }),
+                }
+            }
         }
-        let tx_open = self
-            .session
-            .as_ref()
-            .map_or(self.tx.is_open(), |s| s.tx_status().is_open());
+        if dry_run && commits_on_own {
+            // The server would commit the dry run's own transaction, and the rollback would then
+            // undo nothing: the "dry" run would have been a real one.
+            return (
+                Gate::Refuse(
+                    "A dry run cannot contain a statement that commits by itself (DDL, LOCK TABLES, GRANT …): it would be applied for real."
+                        .into(),
+                ),
+                statements,
+            );
+        }
         if dry_run && controls_tx {
             return (
                 Gate::Refuse(
@@ -796,7 +876,7 @@ impl QueryTab {
             return (Gate::Go, statements);
         }
         let pending = PendingGuard {
-            can_dry_run: !controls_tx && !tx_open,
+            can_dry_run: !controls_tx && !tx_open && !commits_on_own,
             statements: statements.clone(),
             bound: bound.to_vec(),
             findings,
@@ -974,14 +1054,31 @@ impl QueryTab {
                         open,
                         saveslot_core::classify_statement(&send),
                         isolation,
+                        session.info().capabilities,
                     )
                 {
-                    let r = session.execute(&begin, ExecOptions::default()).await;
-                    let ok = this
-                        .update_in(cx, |t, window, cx| {
-                            t.on_auto_begin(&begin, mode, r, window, cx)
-                        })
-                        .unwrap_or(false);
+                    // In order; the first one that fails ends the start, and its result is the one shown.
+                    let mut last = None;
+                    for statement in &begin {
+                        let r = session.execute(statement, ExecOptions::default()).await;
+                        let failed = match &r {
+                            Ok(done) => matches!(done.outcome, StatementOutcome::Error(_)),
+                            Err(_) => true,
+                        };
+                        last = Some(r);
+                        if failed {
+                            break;
+                        }
+                    }
+                    let shown = begin.join("; ");
+                    let ok = match last {
+                        Some(r) => this
+                            .update_in(cx, |t, window, cx| {
+                                t.on_auto_begin(&shown, mode, r, window, cx)
+                            })
+                            .unwrap_or(false),
+                        None => false,
+                    };
                     if !ok {
                         break;
                     }
@@ -1674,7 +1771,8 @@ impl QueryTab {
             return;
         }
         let name = self.savepoints.suggest_name();
-        match Savepoints::create_sql(&name) {
+        let dialect = self.conns.read(cx).session.info().dialect();
+        match Savepoints::create_sql(dialect, &name) {
             Ok(sql) => self.run_statements(vec![(sql, 0)], window, cx),
             Err(e) => self.log(true, e.to_string()),
         }
@@ -1687,7 +1785,8 @@ impl QueryTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match Savepoints::rollback_sql(name) {
+        let dialect = self.conns.read(cx).session.info().dialect();
+        match Savepoints::rollback_sql(dialect, name) {
             Ok(sql) => self.run_statements(vec![(sql, 0)], window, cx),
             Err(e) => self.log(true, e.to_string()),
         }

@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use crate::describe::{ColumnDef, Generated, RowIdentity, TableDescription};
-use crate::sql::{TokenKind, quote_ident, tokenize};
+use crate::sql::{TokenKind, tokenize};
 
 // ---- model -----------------------------------------------------------------------------------------
 
@@ -273,6 +273,21 @@ pub struct PlannedStatement {
     pub expect_rows: usize,
     /// Columns returned (as text) by an `INSERT … RETURNING`.
     pub returning: Vec<String>,
+    /// Where the dialect has no `INSERT … RETURNING` (MySQL): the read of the new row, run in the
+    /// same transaction right after the insert.
+    pub fetch_after: Option<FetchAfter>,
+}
+
+/// The re-select of an inserted row by its identity, for an engine that cannot return it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchAfter {
+    /// A `SELECT` of the row's columns as text, in the order of the table's visible columns.
+    pub sql: String,
+    pub params: Vec<Option<String>>,
+    /// The key is the one the server generated, named `LAST_INSERT_ID()` in `sql`. The driver
+    /// runs the read only when the insert reported a generated id: `LAST_INSERT_ID()` keeps the
+    /// value of an earlier insert otherwise, and would select another row.
+    pub use_last_insert_id: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -299,10 +314,6 @@ const NO_COMPARE_TYPES: &[&str] = &[
 ];
 /// `bytea` values longer than this (hex characters) are not compared (1 MB of data).
 const MAX_COMPARE_HEX: usize = 2 * 1024 * 1024;
-
-fn q(s: &str) -> String {
-    quote_ident(s).unwrap_or_else(|_| format!("\"{s}\""))
-}
 
 fn comparable(col: &ColumnDef, original: &Option<String>) -> bool {
     let t = col.type_name.to_lowercase();
@@ -346,10 +357,11 @@ impl Binder {
         self.dialect.typed_param(self.params.len(), ty)
     }
 
-    /// A value compared as text (for `IS NOT DISTINCT FROM`).
-    fn text(&mut self, value: Option<String>) -> String {
+    /// A value compared as text with [`Dialect::exact_text_expr`](crate::Dialect::exact_text_expr)
+    /// (the optimistic check).
+    fn exact_text(&mut self, value: Option<String>) -> String {
         self.params.push(value);
-        self.dialect.text_param(self.params.len())
+        self.dialect.exact_text_param(self.params.len())
     }
 }
 
@@ -375,13 +387,34 @@ pub fn plan(
             .ok_or_else(|| PlanError::UnknownColumn(name.to_owned()))
     };
     let dialect = crate::dialect_for(opts.engine);
+    // A name that cannot be quoted (NUL) exists on no server; the standard form keeps the
+    // statement well formed and the server refuses it.
+    let q = |s: &str| {
+        dialect
+            .quote_ident(s)
+            .unwrap_or_else(|_| format!("\"{}\"", s.replace('"', "\"\"")))
+    };
     let table = format!("{}.{}", q(&desc.object.schema), q(&desc.object.name));
     let mut out = EditPlan {
         statements: Vec::new(),
         engine: opts.engine,
     };
-    let as_text = |c: &str| dialect.text_expr(&q(c));
-    let one = dialect.text_expr("1");
+    // `RETURNING 1` makes the statement's own row count the proof of a match (PostgreSQL's
+    // way); where the dialect has none, the driver counts the rows the server matched.
+    let returning_one = if dialect.counts_rows_by_returning() {
+        format!(" RETURNING {}", dialect.text_expr("1"))
+    } else {
+        String::new()
+    };
+    // Optimistic check of one column: the text the grid read, compared the way the dialect can
+    // tell apart (case and trailing space on MySQL).
+    let unchanged = |b: &mut Binder, c: &str, orig: &Option<String>| -> Result<String, PlanError> {
+        let def = col(c)?;
+        Ok(dialect.not_distinct(
+            &dialect.exact_text_expr(&q(c), &def.type_name),
+            &b.exact_text(orig.clone()),
+        ))
+    };
 
     let identity_where = |b: &mut Binder, key: &RowKey| -> Result<Vec<String>, PlanError> {
         if key.0.len() != id_cols.len() {
@@ -411,16 +444,12 @@ pub fn plan(
                 continue;
             }
             if comparable(col(c)?, orig) {
-                conds.push(format!(
-                    "{} IS NOT DISTINCT FROM {}",
-                    as_text(c),
-                    b.text(orig.clone())
-                ));
+                conds.push(unchanged(&mut b, c, orig)?);
             }
         }
         out.statements.push(PlannedStatement {
             sql: format!(
-                "DELETE FROM {table} WHERE {} RETURNING {one}",
+                "DELETE FROM {table} WHERE {}{returning_one}",
                 conds.join(" AND ")
             ),
             params: b.params,
@@ -428,6 +457,7 @@ pub fn plan(
             kind: StatementKind::Delete,
             expect_rows: 1,
             returning: vec![],
+            fetch_after: None,
         });
     }
 
@@ -459,16 +489,12 @@ pub fn plan(
                 continue;
             }
             if comparable(col(c)?, orig) {
-                conds.push(format!(
-                    "{} IS NOT DISTINCT FROM {}",
-                    as_text(c),
-                    b.text(orig.clone())
-                ));
+                conds.push(unchanged(&mut b, c, orig)?);
             }
         }
         out.statements.push(PlannedStatement {
             sql: format!(
-                "UPDATE {table} SET {} WHERE {} RETURNING {one}",
+                "UPDATE {table} SET {} WHERE {}{returning_one}",
                 sets.join(", "),
                 conds.join(" AND ")
             ),
@@ -477,21 +503,20 @@ pub fn plan(
             kind: StatementKind::Update,
             expect_rows: 1,
             returning: vec![],
+            fetch_after: None,
         });
     }
 
     // INSERT
-    let returning: Vec<String> = desc
-        .columns
-        .iter()
-        .filter(|c| !c.hidden)
-        .map(|c| c.name.clone())
-        .collect();
-    let returning_sql = returning
+    let visible: Vec<&ColumnDef> = desc.columns.iter().filter(|c| !c.hidden).collect();
+    let returning: Vec<String> = visible.iter().map(|c| c.name.clone()).collect();
+    let as_text = |c: &ColumnDef| dialect.select_expr(&q(&c.name), &c.type_name);
+    let select_sql = visible
         .iter()
         .map(|c| as_text(c))
         .collect::<Vec<_>>()
         .join(", ");
+    let insert_returns = dialect.insert_returning();
     for (id, row) in cs.inserts() {
         let mut b = Binder::new(dialect);
         let (mut cols, mut vals) = (Vec::new(), Vec::new());
@@ -510,13 +535,31 @@ pub fn plan(
             }
             cols.push(q(c));
         }
+        let tail = if insert_returns {
+            format!(" RETURNING {select_sql}")
+        } else {
+            String::new()
+        };
         let sql = if cols.is_empty() {
-            format!("INSERT INTO {table} DEFAULT VALUES RETURNING {returning_sql}")
+            format!("{}{tail}", dialect.insert_default_values(&table))
         } else {
             format!(
-                "INSERT INTO {table} ({}) VALUES ({}) RETURNING {returning_sql}",
+                "INSERT INTO {table} ({}) VALUES ({}){tail}",
                 cols.join(", "),
                 vals.join(", ")
+            )
+        };
+        let fetch_after = if insert_returns {
+            None
+        } else {
+            reselect(
+                dialect,
+                &table,
+                &select_sql,
+                &q,
+                &id_cols,
+                desc,
+                &row.values,
             )
         };
         out.statements.push(PlannedStatement {
@@ -525,10 +568,61 @@ pub fn plan(
             origin: ChangeRef::Insert(id),
             kind: StatementKind::Insert,
             expect_rows: 1,
-            returning: returning.clone(),
+            returning: if insert_returns {
+                returning.clone()
+            } else {
+                vec![]
+            },
+            fetch_after,
         });
     }
     Ok(out)
+}
+
+/// The read of an inserted row by its identity: the key columns the user gave are bound, and the
+/// one the server generated (an `AUTO_INCREMENT`) is `LAST_INSERT_ID()`. `None` when a key part
+/// is neither, since no read could find the row.
+fn reselect(
+    dialect: &dyn crate::Dialect,
+    table: &str,
+    select_sql: &str,
+    q: &dyn Fn(&str) -> String,
+    id_cols: &[String],
+    desc: &TableDescription,
+    values: &BTreeMap<String, CellInput>,
+) -> Option<FetchAfter> {
+    let mut params = Vec::new();
+    let mut conds = Vec::new();
+    let mut generated = false;
+    for c in id_cols {
+        let def = desc.column(c)?;
+        match values.get(c) {
+            Some(CellInput::Value(v)) => {
+                params.push(Some(v.clone()));
+                conds.push(format!(
+                    "{} = {}",
+                    q(c),
+                    dialect.typed_param(params.len(), &def.type_name)
+                ));
+            }
+            // A key part left to the server: only an auto-increment column has a value to find.
+            None | Some(CellInput::Default)
+                if !generated && matches!(def.generated, Generated::IdentityByDefault) =>
+            {
+                generated = true;
+                conds.push(format!("{} = LAST_INSERT_ID()", q(c)));
+            }
+            _ => return None,
+        }
+    }
+    Some(FetchAfter {
+        sql: format!(
+            "SELECT {select_sql} FROM {table} WHERE {}",
+            conds.join(" AND ")
+        ),
+        params,
+        use_last_insert_id: generated,
+    })
 }
 
 // ---- literal script ---------------------------------------------------------------------------------------
@@ -632,6 +726,16 @@ impl Default for ApplyOptions {
     }
 }
 
+/// How long to wait before attempt `attempt + 1` (1-based): 10 ms doubling to 500 ms, plus up to
+/// 50% jitter, so two sessions that collided do not collide again in step.
+pub fn retry_backoff(attempt: u32) -> std::time::Duration {
+    let base = (10u64 << attempt.saturating_sub(1).min(6)).min(500);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos()) as u64;
+    std::time::Duration::from_millis(base + nanos % (base / 2 + 1))
+}
+
 /// A successful apply.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ApplyOutcome {
@@ -709,6 +813,213 @@ mod tests {
 
     fn plan_ok(d: &TableDescription, cs: &ChangeSet) -> EditPlan {
         plan(d, cs, PlanOptions::default()).unwrap()
+    }
+
+    // ---- MySQL and MariaDB ----
+
+    fn items() -> TableDescription {
+        let mut id = col("id", "int", false);
+        id.generated = Generated::IdentityByDefault;
+        let mut d = desc(
+            vec![
+                id,
+                col("name", "varchar(20)", true),
+                col("qty", "int", true),
+            ],
+            RowIdentity::PrimaryKey(vec!["id".into()]),
+        );
+        d.object.schema = "shop".into();
+        d.object.name = "items".into();
+        d
+    }
+
+    fn plan_for(engine: crate::EngineKind, d: &TableDescription, cs: &ChangeSet) -> EditPlan {
+        plan(
+            d,
+            cs,
+            PlanOptions {
+                read_only: false,
+                engine,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn mysql_update_compares_edited_columns_with_binary_and_null_safe_equality() {
+        let mut cs = ChangeSet::new();
+        cs.set_cell(
+            &key(&["7"]),
+            "name",
+            Some("abc".into()),
+            CellInput::Value("x".into()),
+        )
+        .unwrap();
+        let p = plan_for(crate::EngineKind::MySql, &items(), &cs);
+        let st = &p.statements[0];
+        assert_eq!(
+            st.sql,
+            "UPDATE `shop`.`items` SET `name` = $1 WHERE `id` = $2 \
+             AND CAST(CAST(`name` AS CHAR) AS BINARY) <=> CAST($3 AS BINARY)"
+        );
+        assert_eq!(
+            st.params,
+            [Some("x".into()), Some("7".into()), Some("abc".into())]
+        );
+        let (positional, values) = crate::positionalize(&st.sql, &st.params, false).unwrap();
+        assert!(positional.contains("<=> CAST(? AS BINARY)"), "{positional}");
+        assert_eq!(values.len(), 3);
+        assert!(st.returning.is_empty() && st.fetch_after.is_none());
+    }
+
+    #[test]
+    fn mysql_delete_counts_matched_rows_instead_of_returning() {
+        let mut cs = ChangeSet::new();
+        cs.mark_delete(&key(&["7"]), [("qty".to_owned(), None)].into());
+        let p = plan_for(crate::EngineKind::MariaDb, &items(), &cs);
+        assert_eq!(
+            p.statements[0].sql,
+            "DELETE FROM `shop`.`items` WHERE `id` = $1 \
+             AND CAST(CAST(`qty` AS CHAR) AS BINARY) <=> CAST($2 AS BINARY)"
+        );
+    }
+
+    #[test]
+    fn mysql_insert_without_returning_carries_a_reselect_by_identity() {
+        let mut cs = ChangeSet::new();
+        let n = cs.add_row();
+        cs.set_new_cell(n, "id", Some(CellInput::Value("9".into())))
+            .unwrap();
+        cs.set_new_cell(n, "name", Some(CellInput::Value("z".into())))
+            .unwrap();
+        let p = plan_for(crate::EngineKind::MySql, &items(), &cs);
+        let st = &p.statements[0];
+        assert_eq!(
+            st.sql,
+            "INSERT INTO `shop`.`items` (`id`, `name`) VALUES ($1, $2)"
+        );
+        assert!(st.returning.is_empty());
+        let f = st.fetch_after.as_ref().expect("a re-select");
+        assert_eq!(
+            f.sql,
+            "SELECT CAST(`id` AS CHAR), CAST(`name` AS CHAR), CAST(`qty` AS CHAR) \
+             FROM `shop`.`items` WHERE `id` = $1"
+        );
+        assert_eq!(f.params, [Some("9".into())]);
+        assert!(!f.use_last_insert_id);
+    }
+
+    #[test]
+    fn mysql_insert_of_an_auto_increment_key_reselects_by_last_insert_id() {
+        let mut cs = ChangeSet::new();
+        let n = cs.add_row();
+        cs.set_new_cell(n, "name", Some(CellInput::Value("z".into())))
+            .unwrap();
+        let p = plan_for(crate::EngineKind::MySql, &items(), &cs);
+        let f = p.statements[0].fetch_after.as_ref().expect("a re-select");
+        assert!(
+            f.sql.ends_with("WHERE `id` = LAST_INSERT_ID()"),
+            "{}",
+            f.sql
+        );
+        assert!(f.params.is_empty() && f.use_last_insert_id);
+
+        // An empty row is `() VALUES ()`.
+        let mut empty = ChangeSet::new();
+        empty.add_row();
+        let p = plan_for(crate::EngineKind::MySql, &items(), &empty);
+        assert_eq!(
+            p.statements[0].sql,
+            "INSERT INTO `shop`.`items` () VALUES ()"
+        );
+    }
+
+    #[test]
+    fn mysql_insert_with_a_key_that_is_neither_given_nor_generated_has_no_reselect() {
+        let d = desc(
+            vec![col("code", "varchar(8)", false), col("name", "text", true)],
+            RowIdentity::PrimaryKey(vec!["code".into()]),
+        );
+        let mut cs = ChangeSet::new();
+        let n = cs.add_row();
+        cs.set_new_cell(n, "name", Some(CellInput::Value("z".into())))
+            .unwrap();
+        let p = plan_for(crate::EngineKind::MySql, &d, &cs);
+        assert!(p.statements[0].fetch_after.is_none());
+    }
+
+    #[test]
+    fn mariadb_insert_keeps_returning() {
+        let mut cs = ChangeSet::new();
+        let n = cs.add_row();
+        cs.set_new_cell(n, "name", Some(CellInput::Value("z".into())))
+            .unwrap();
+        let p = plan_for(crate::EngineKind::MariaDb, &items(), &cs);
+        let st = &p.statements[0];
+        assert_eq!(
+            st.sql,
+            "INSERT INTO `shop`.`items` (`name`) VALUES ($1) RETURNING \
+             CAST(`id` AS CHAR), CAST(`name` AS CHAR), CAST(`qty` AS CHAR)"
+        );
+        assert_eq!(st.returning, ["id", "name", "qty"]);
+        assert!(st.fetch_after.is_none());
+    }
+
+    #[test]
+    fn a_name_with_a_quote_and_a_backtick_is_quoted_for_the_engine_in_every_statement() {
+        let mut d = desc(
+            vec![col("i`d", "int", false), col("na\"me", "text", true)],
+            RowIdentity::PrimaryKey(vec!["i`d".into()]),
+        );
+        d.object.schema = "s\"x".into();
+        d.object.name = "t`b".into();
+        let mut cs = ChangeSet::new();
+        cs.set_cell(
+            &key(&["1"]),
+            "na\"me",
+            Some("a".into()),
+            CellInput::Value("b".into()),
+        )
+        .unwrap();
+        cs.mark_delete(
+            &key(&["2"]),
+            [("na\"me".to_owned(), Some("a".to_owned()))].into(),
+        );
+        let n = cs.add_row();
+        cs.set_new_cell(n, "na\"me", Some(CellInput::Value("c".into())))
+            .unwrap();
+        let my = plan_for(crate::EngineKind::MySql, &d, &cs);
+        for st in &my.statements {
+            assert!(st.sql.contains("`s\"x`.`t``b`"), "{}", st.sql);
+            assert!(!st.sql.contains("\"s\"\"x\""), "{}", st.sql);
+        }
+        // Deletes come first, then updates.
+        assert!(my.statements[0].sql.contains("`i``d` = $1"));
+        assert!(my.statements[1].sql.contains("`na\"me` = $1"));
+        let pg = plan_for(crate::EngineKind::Postgres, &d, &cs);
+        assert!(
+            pg.statements[0].sql.contains("\"s\"\"x\".\"t`b\""),
+            "{}",
+            pg.statements[0].sql
+        );
+    }
+
+    #[test]
+    fn the_copyable_script_for_mysql_uses_its_quotes_and_literals() {
+        let mut cs = ChangeSet::new();
+        cs.set_cell(
+            &key(&["7"]),
+            "name",
+            Some("it's".into()),
+            CellInput::Value("a\\b".into()),
+        )
+        .unwrap();
+        let script = plan_for(crate::EngineKind::MySql, &items(), &cs).to_literal_script();
+        assert_eq!(
+            script,
+            "BEGIN;\nUPDATE `shop`.`items` SET `name` = 'a\\\\b' WHERE `id` = '7' \
+             AND CAST(CAST(`name` AS CHAR) AS BINARY) <=> CAST('it''s' AS BINARY);\nCOMMIT;\n"
+        );
     }
 
     // ---- ChangeSet ----
@@ -1195,6 +1506,7 @@ mod tests {
             kind: StatementKind::Update,
             expect_rows: 1,
             returning: vec![],
+            fetch_after: None,
         };
         assert_eq!(
             st.to_literal_sql(),
@@ -1278,6 +1590,7 @@ mod properties {
                 kind: StatementKind::Update,
                 expect_rows: 1,
                 returning: vec![],
+                fetch_after: None,
             };
             let lit = st.to_literal_sql();
             prop_assert!(lit.ends_with("= NULL::text::text"));

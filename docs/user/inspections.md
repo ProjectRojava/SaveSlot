@@ -53,6 +53,9 @@ Several names are separated by commas. `-- saveslot:ignore-file <name>` hides an
 | [`plpgsql-ambiguous-name`](#plpgsql-ambiguous-name) | error | all engines |
 | [`plpgsql-unused-variable`](#plpgsql-unused-variable) | weak warning | all engines |
 | [`plpgsql-cockroachdb-unsupported`](#plpgsql-cockroachdb-unsupported) | warning | CockroachDB |
+| [`implicit-commit-in-transaction`](#implicit-commit-in-transaction) | warning | MySQL, MariaDB |
+| [`non-aggregated-column`](#non-aggregated-column) | warning | MySQL, MariaDB |
+| [`unsupported-syntax-for-version`](#unsupported-syntax-for-version) | warning | MySQL, MariaDB |
 
 ### UPDATE or DELETE that affects every row
 
@@ -252,6 +255,36 @@ CockroachDB runs a subset of PL/pgSQL. Measured on v26.4: PERFORM, EXECUTE, FORE
 
 ```sql
 DO $$ BEGIN PERFORM 1; END $$
+```
+
+### Statement that commits the open transaction
+
+**`implicit-commit-in-transaction`**. Default: warning.
+
+On MySQL and MariaDB, DDL, `LOCK TABLES`, account statements and a second `BEGIN` commit the open transaction by themselves, so the changes before them can no longer be rolled back. Only reported after a `BEGIN`, `START TRANSACTION` or `SET autocommit = 0` earlier in the script.
+
+```sql
+BEGIN; UPDATE users SET name = 'x' WHERE id = 1; CREATE TABLE t (a int)
+```
+
+### Column that is neither grouped nor aggregated
+
+**`non-aggregated-column`**. Default: warning.
+
+With `ONLY_FULL_GROUP_BY` off, MySQL and MariaDB accept a select list column that is not in the `GROUP BY` and not inside an aggregate, and return the value of any one row of the group. Reported only when the session's `sql_mode` is known to lack `ONLY_FULL_GROUP_BY`, and not for queries with a join (the server may deduce the column from a key).
+
+```sql
+SELECT user_id, status, count(*) FROM orders GROUP BY user_id
+```
+
+### MySQL or MariaDB syntax newer than the connected server
+
+**`unsupported-syntax-for-version`**. Default: warning.
+
+The statement uses a feature the connected server's version does not have or does not enforce yet: `LATERAL` before MySQL 8.0.14, window functions and `WITH` before MySQL 8.0 and MariaDB 10.2, `CHECK` constraints before MySQL 8.0.16 and MariaDB 10.2.1 (they are accepted and ignored), `INVISIBLE` columns before MySQL 8.0.23 and MariaDB 10.3.3. Nothing is reported while the server version is unknown. `RETURNING` on MySQL is a syntax error.
+
+```sql
+SELECT * FROM users u, LATERAL (SELECT 1 AS x FROM orders o WHERE o.user_id = u.id) d
 ```
 
 ### `unused-suppression`

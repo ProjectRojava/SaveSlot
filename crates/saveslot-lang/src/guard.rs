@@ -289,6 +289,55 @@ mod tests {
     }
 
     #[test]
+    fn mysql_statements_map_to_guard_classes() {
+        use GuardClass::*;
+        let my = |sql: &str| guard_statement(sql, Dialect::MySql(Default::default())).guard;
+        for (sql, want) in [
+            ("replace into t (a) values (1)", WriteBounded),
+            ("insert ignore into t (a) values (1)", WriteBounded),
+            (
+                "insert into t (a) values (1) on duplicate key update a = 2",
+                WriteBounded,
+            ),
+            ("load data infile '/tmp/x' into table t", WriteBounded),
+            (
+                "update t1 join t2 on t1.id = t2.id set t1.a = 1",
+                WriteUnbounded,
+            ),
+            (
+                "update t1 join t2 on t1.id = t2.id set t1.a = 1 where t2.b = 1",
+                WriteBounded,
+            ),
+            ("delete t1 from t1 join t2 on t1.id = t2.id", WriteUnbounded),
+            (
+                "delete t1 from t1 join t2 on t1.id = t2.id where t2.x = 1",
+                WriteBounded,
+            ),
+            (
+                "delete from t1 using t1 join t2 on t1.id = t2.id",
+                WriteUnbounded,
+            ),
+            ("truncate table t", Truncate),
+            ("create table t (a int) engine=InnoDB", Ddl),
+            ("select a from t limit 1, 2", Read),
+            ("delimiter $$", Session),
+        ] {
+            assert_eq!(my(sql), want, "{sql}");
+        }
+        // A read-only connection refuses every MySQL write form.
+        for sql in [
+            "replace into t (a) values (1)",
+            "insert ignore into t (a) values (1)",
+            "update t1 join t2 on t1.id = t2.id set t1.a = 1 where t2.b = 1",
+            "delete t1 from t1 join t2 on t1.id = t2.id where t2.x = 1",
+            "load data infile '/tmp/x' into table t",
+        ] {
+            let g = guard_statement(sql, Dialect::MySql(Default::default()));
+            assert!(g.read_only_violation.is_some(), "{sql} must be refused");
+        }
+    }
+
+    #[test]
     fn read_only_connections_refuse_what_could_change_data() {
         let refused = |sql: &str| pg(sql).read_only_violation.is_some();
         for sql in [

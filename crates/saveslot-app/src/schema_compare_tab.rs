@@ -238,7 +238,7 @@ fn ddl_of(side: &Loaded, subject: &Subject, owners: bool, grants: bool) -> Strin
             .before
             .iter()
             .filter(|s| !s.sql.starts_with("CREATE SCHEMA") && !s.sql.starts_with("SET "))
-            .map(|s| format!("{};\n", s.sql))
+            .map(|s| format!("{}\n", s.script()))
             .collect(),
         Err(e) => format!("-- {e}"),
     }

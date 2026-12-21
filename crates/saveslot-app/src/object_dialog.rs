@@ -664,6 +664,11 @@ impl ObjectDialog {
             }
             Ok(s) => s,
         };
+        if let Some(notice) =
+            saveslot_core::partial_failure_notice(statements, r.session.info().capabilities)
+        {
+            col = col.child(Label::new(notice).text_color(warning));
+        }
         if statements
             .iter()
             .any(|s| s.placement == saveslot_core::Placement::Alone)

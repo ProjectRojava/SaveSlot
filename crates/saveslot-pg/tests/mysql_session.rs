@@ -421,3 +421,92 @@ fn the_transaction_state_follows_begin_commit_and_ddl() {
         assert_eq!(s.tx_status(), saveslot_core::TxStatus::Idle, "{name}");
     }
 }
+
+#[test]
+fn a_manual_transaction_can_be_rolled_back_and_a_savepoint_released() {
+    use saveslot_core::{
+        Isolation, Savepoints, StatementClass, TxMode, TxStatus, begin_before, classify_statement,
+    };
+    let _one = one_at_a_time();
+    for (name, url) in servers() {
+        let (_rt, s) = connect(&url);
+        let dialect = s.info().dialect();
+        let caps = s.info().capabilities;
+        run_ok(&s, "DROP TABLE IF EXISTS phase16_tx_manual");
+        run_ok(
+            &s,
+            "CREATE TABLE phase16_tx_manual (id INT PRIMARY KEY) ENGINE=InnoDB",
+        );
+        let count = |s: &SessionHandle| {
+            let rs =
+                common::block_on(s.query("SELECT count(*) FROM phase16_tx_manual", 1)).unwrap();
+            text(&rs.rows[0][0]).unwrap().to_owned()
+        };
+        // Row 100 is the lock target: a SERIALIZABLE transaction that reads it holds a shared
+        // lock, which a second session's `UPDATE` waits on (`@@transaction_isolation` shows the
+        // session's level, not the one `SET TRANSACTION` gave the running transaction).
+        run_ok(&s, "INSERT INTO phase16_tx_manual VALUES (100)");
+        let other = connect(&url);
+        run_ok(&other.1, "SET SESSION innodb_lock_wait_timeout = 1");
+        let blocked = || {
+            matches!(
+                exec(
+                    &other.1,
+                    "UPDATE phase16_tx_manual SET id = 100 WHERE id = 100"
+                )
+                .outcome,
+                StatementOutcome::Error(_)
+            )
+        };
+
+        // Manual mode opens the transaction before the first statement, at the chosen level.
+        let insert = "INSERT INTO phase16_tx_manual VALUES (1)";
+        assert_eq!(classify_statement(insert), StatementClass::Write, "{name}");
+        let begin = begin_before(
+            TxMode::Manual,
+            s.tx_status().is_open(),
+            classify_statement(insert),
+            Isolation::Serializable,
+            caps,
+        )
+        .expect("manual mode begins");
+        for statement in &begin {
+            run_ok(&s, statement);
+        }
+        assert_eq!(s.tx_status(), TxStatus::InTransaction, "{name}");
+        run_ok(&s, insert);
+        run_ok(&s, "SELECT * FROM phase16_tx_manual WHERE id = 100");
+        assert!(blocked(), "{name}: the transaction runs at SERIALIZABLE");
+
+        // A savepoint, more work, a rollback to it, a release.
+        run_ok(&s, &Savepoints::create_sql(dialect, "sp 1").unwrap());
+        run_ok(&s, "INSERT INTO phase16_tx_manual VALUES (2)");
+        assert_eq!(count(&s), "3", "{name}");
+        run_ok(&s, &Savepoints::rollback_sql(dialect, "sp 1").unwrap());
+        assert_eq!(count(&s), "2", "{name}");
+        assert_eq!(
+            s.tx_status(),
+            TxStatus::InTransaction,
+            "{name}: rolling back to a savepoint keeps the transaction"
+        );
+        run_ok(&s, &Savepoints::release_sql(dialect, "sp 1").unwrap());
+        let gone = exec(&s, &Savepoints::rollback_sql(dialect, "sp 1").unwrap());
+        assert!(
+            matches!(gone.outcome, StatementOutcome::Error(_)),
+            "{name}: a released savepoint is gone"
+        );
+
+        // A rollback ends it, and the next transaction is back at the server's level: the `SET`
+        // applied to one transaction only.
+        assert_eq!(exec(&s, "ROLLBACK").tx, TxStatus::Idle, "{name}");
+        assert_eq!(count(&s), "1", "{name}");
+        run_ok(&s, "START TRANSACTION");
+        run_ok(&s, "SELECT * FROM phase16_tx_manual WHERE id = 100");
+        assert!(
+            !blocked(),
+            "{name}: the level lasted for one transaction only"
+        );
+        run_ok(&s, "ROLLBACK");
+        run_ok(&s, "DROP TABLE phase16_tx_manual");
+    }
+}

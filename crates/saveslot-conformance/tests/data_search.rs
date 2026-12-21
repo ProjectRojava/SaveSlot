@@ -5,13 +5,11 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets_skipping};
+use saveslot_conformance::{Target, block_on, exec, ok, targets};
 use saveslot_core::EngineKind;
 use saveslot_core::data_search::{ExtraTypes, SearchMode, SearchSpec};
 use saveslot_pg::SessionState;
 use saveslot_pg::search::{SearchProgress, TableHits, cancel_search, search_tables};
-
-const SKIP_MYSQL: &str = "the MySQL queries of data search are 16e";
 
 const TABLES: usize = 12;
 
@@ -83,7 +81,7 @@ fn ids(h: &TableHits) -> Vec<String> {
 
 #[test]
 fn a_search_finds_rows_in_every_table_by_mode_and_case() {
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+    for t in targets() {
         setup(&t, "phase13i_t");
         let name = t.name();
         // Contains, ignoring case: one table, both spellings… but "_" is literal, not a wildcard.
@@ -129,12 +127,17 @@ fn a_search_finds_rows_in_every_table_by_mode_and_case() {
 
 #[test]
 fn a_cancel_stops_a_slow_search_and_leaves_every_session_idle() {
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+    for t in targets() {
         setup(&t, "phase13i_c");
         let s = t.connect();
         // A "table" whose search runs until it is cancelled.
+        let text = if matches!(t.engine, EngineKind::MySql | EngineKind::MariaDb) {
+            "CHAR"
+        } else {
+            "TEXT"
+        };
         let view = format!(
-            "CREATE VIEW phase13i_slow AS SELECT CAST(({}) AS TEXT) AS t",
+            "CREATE VIEW phase13i_slow AS SELECT CAST(({}) AS {text}) AS t",
             t.endless_query()
         );
         let _ = exec(&s, "DROP VIEW IF EXISTS phase13i_slow");

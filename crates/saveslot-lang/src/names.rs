@@ -1,6 +1,8 @@
 //! Identifiers as the engine compares them. An unquoted name folds to lower case on PostgreSQL
 //! and CockroachDB; a quoted one matches exactly. SQLite compares every name case-insensitively.
+//! MySQL does too, except tables and databases, which follow `lower_case_table_names`.
 
+use saveslot_core::NameRules;
 use saveslot_sql::SyntaxToken;
 use saveslot_sql::ast::ident_text;
 use saveslot_sql::{Dialect, SyntaxKind};
@@ -41,12 +43,22 @@ impl Name {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Folding {
     insensitive: bool,
+    /// MySQL with `lower_case_table_names = 0`: tables and databases match exactly, quoted or not.
+    exact_tables: bool,
 }
 
 impl Folding {
     pub(crate) fn new(dialect: Dialect) -> Self {
+        Self::with_rules(dialect, None)
+    }
+
+    /// MySQL compares columns, aliases and routines without regard to case; tables and databases
+    /// follow the server's `lower_case_table_names`, and stay lenient while it is unknown.
+    pub(crate) fn with_rules(dialect: Dialect, rules: Option<&NameRules>) -> Self {
+        let mysql = matches!(dialect, Dialect::MySql(_));
         Self {
-            insensitive: dialect == Dialect::Sqlite,
+            insensitive: dialect == Dialect::Sqlite || mysql,
+            exact_tables: mysql && rules.is_some_and(|r| r.lower_case_table_names == 0),
         }
     }
 
@@ -70,6 +82,16 @@ impl Folding {
 
     pub(crate) fn matches(&self, model_name: &str, name: &Name) -> bool {
         self.model_key(model_name) == self.key(name)
+    }
+
+    /// Like [`matches`](Self::matches) for a schema (a MySQL database) or a relation, which the
+    /// server's case rule for tables decides.
+    pub(crate) fn matches_table(&self, model_name: &str, name: &Name) -> bool {
+        if self.exact_tables {
+            model_name == name.text
+        } else {
+            self.matches(model_name, name)
+        }
     }
 }
 

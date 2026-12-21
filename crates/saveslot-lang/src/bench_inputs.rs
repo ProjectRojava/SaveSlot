@@ -67,3 +67,26 @@ pub fn completion_point(model: Arc<ModelSnapshot>) -> (Analysis, usize) {
     let offset = "select t.".len();
     (analysis_for(sql, model), offset)
 }
+
+/// The statements a MySQL session completes in: a column after `t.` and a table after `FROM`,
+/// the second of which walks every schema of the model. `schema` is the current database.
+pub fn mysql_completion_points(
+    model: Arc<ModelSnapshot>,
+    schema: &str,
+    table: &str,
+) -> Vec<(Analysis, usize)> {
+    let dialect = Dialect::MySql(saveslot_sql::MySqlSyntax::default());
+    let context = || FileContext {
+        name_rules: Some(saveslot_core::NameRules {
+            lower_case_table_names: 0,
+            default_schema: Some(schema.to_owned()),
+        }),
+        ..FileContext::default()
+    };
+    let columns = format!("select t. from {schema}.{table} t where t.id = 1");
+    let tables = "select * from ".to_owned();
+    [(columns, "select t.".len()), (tables.clone(), tables.len())]
+        .into_iter()
+        .map(|(sql, at)| (Analysis::new(&sql, dialect, model.clone(), context()), at))
+        .collect()
+}

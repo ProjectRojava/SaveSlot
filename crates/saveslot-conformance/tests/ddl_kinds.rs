@@ -2,14 +2,11 @@
 //! (Phase 14h), with rows in place: the statements run, the values survive, and nothing is left to
 //! change. The random pairs of `ddl_property` have no rows.
 
-use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets, targets_skipping};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets};
 use saveslot_core::{EngineKind, SchemaStatement};
 use saveslot_model::{DatabaseModel, Level};
 use saveslot_pg::SessionHandle;
 use saveslot_schema::{DdlOptions, DiffOptions, Side, migration};
-
-const SKIP_MYSQL: &str =
-    "schema DDL and diff for MySQL and MariaDB arrive in 16h (they read the object model from 16d)";
 
 fn run_all(t: &Target, s: &SessionHandle, statements: &[&str]) {
     for sql in statements {
@@ -85,10 +82,64 @@ fn change(t: &Target, label: &str, before: &[&str], rows: &[&str], after: &[&str
     }
 }
 
+/// The servers with user types and domains: PostgreSQL and CockroachDB. MySQL and MariaDB have
+/// their own cases below.
 fn servers() -> impl Iterator<Item = Target> {
-    targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL)
+    targets()
         .into_iter()
-        .filter(|t| t.engine != EngineKind::Sqlite)
+        .filter(|t| t.engine != EngineKind::Sqlite && !MYSQL_FAMILY.contains(&t.engine))
+}
+
+fn mysql() -> impl Iterator<Item = Target> {
+    targets()
+        .into_iter()
+        .filter(|t| MYSQL_FAMILY.contains(&t.engine))
+}
+
+/// MySQL and MariaDB: the schema is a database, which the test user may not create, so each case
+/// makes a private one (and again for the "after" half), and drops it however the case ends.
+fn mysql_change(
+    t: &Target,
+    label: &str,
+    before: &[&str],
+    rows: &[&str],
+    after: &[&str],
+    check: &[&str],
+) {
+    struct Drop<'a>(&'a Target, String);
+    impl std::ops::Drop for Drop<'_> {
+        fn drop(&mut self) {
+            self.0.drop_private_database(&self.1);
+        }
+    }
+    let name = format!("phase16h_kind_{}_{label}", std::process::id());
+    let _drop = Drop(t, name.clone());
+    let s = t.create_private_database(&name);
+    run_all(t, &s, after);
+    let wanted = read(t, &s, &name);
+    let s = t.create_private_database(&name);
+    run_all(t, &s, before);
+    run_all(t, &s, rows);
+    let script = statements(t, &read(t, &s, &name), &wanted);
+    let text = script
+        .iter()
+        .map(|s| s.sql.as_str())
+        .collect::<Vec<_>>()
+        .join(";\n");
+    block_on(s.run_schema(script))
+        .unwrap_or_else(|e| panic!("{}: {e}\nrunning:\n{text}", t.name()));
+    let left_over: Vec<String> = statements(t, &read(t, &s, &name), &wanted)
+        .into_iter()
+        .map(|s| s.sql)
+        .collect();
+    assert!(
+        left_over.is_empty(),
+        "{}: after\n{text}\nwould still need {left_over:#?}",
+        t.name()
+    );
+    for sql in check {
+        ok(t, &exec(&s, sql), sql);
+    }
 }
 
 fn postgres() -> impl Iterator<Item = Target> {
@@ -229,6 +280,100 @@ fn an_extension_is_updated() {
             &[],
             &["CREATE EXTENSION citext VERSION '1.8'"],
             &[],
+        );
+    }
+}
+
+#[test]
+fn a_function_and_a_trigger_with_a_body_are_replaced_on_mysql() {
+    for t in mysql() {
+        mysql_change(
+            &t,
+            "code",
+            &[
+                "CREATE TABLE d (id int PRIMARY KEY, a int)",
+                "CREATE FUNCTION twice(n int) RETURNS int DETERMINISTIC RETURN n * 2",
+                "CREATE TRIGGER d_bi BEFORE INSERT ON d FOR EACH ROW BEGIN SET NEW.a = twice(NEW.id); END",
+            ],
+            &["INSERT INTO d (id) VALUES (1)"],
+            &[
+                "CREATE TABLE d (id int PRIMARY KEY, a int)",
+                "CREATE FUNCTION twice(n int) RETURNS int DETERMINISTIC RETURN n * 3",
+                "CREATE TRIGGER d_bi BEFORE INSERT ON d FOR EACH ROW BEGIN\n  DECLARE x int;\n  SET x = twice(NEW.id);\n  SET NEW.a = x + 1;\nEND",
+            ],
+            // The row from before stays; a new one goes through the new trigger and function.
+            &[
+                "INSERT INTO d (id) VALUES (2)",
+                "SELECT 1 / count(*) FROM d WHERE id = 2 AND a = 7",
+                "SELECT 1 / count(*) FROM d WHERE id = 1 AND a = 2",
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_view_and_an_event_change_on_mysql() {
+    for t in mysql() {
+        mysql_change(
+            &t,
+            "view",
+            &[
+                "CREATE TABLE d (id int PRIMARY KEY, qty int)",
+                "CREATE VIEW busy AS SELECT id FROM d WHERE qty > 1",
+                "CREATE EVENT sweep ON SCHEDULE EVERY 1 DAY DO DELETE FROM d WHERE qty < 0",
+            ],
+            &["INSERT INTO d VALUES (1, 5), (2, 0)"],
+            &[
+                "CREATE TABLE d (id int PRIMARY KEY, qty int)",
+                "CREATE VIEW busy AS SELECT id, qty FROM d WHERE qty > 3",
+                "CREATE EVENT sweep ON SCHEDULE EVERY 2 DAY DO DELETE FROM d WHERE qty < -1",
+            ],
+            &["SELECT 1 / count(*) FROM busy WHERE qty = 5"],
+        );
+    }
+}
+
+#[test]
+fn a_generated_column_and_its_key_are_recreated_together_on_mysql() {
+    for t in mysql() {
+        mysql_change(
+            &t,
+            "generated",
+            &[
+                "CREATE TABLE d (id int PRIMARY KEY, qty int, twice int GENERATED ALWAYS AS (qty * 2) VIRTUAL, KEY d_twice (twice))",
+            ],
+            &["INSERT INTO d (id, qty) VALUES (1, 3)"],
+            &[
+                "CREATE TABLE d (id int PRIMARY KEY, qty int, twice int GENERATED ALWAYS AS (qty * 3) VIRTUAL, KEY d_twice (twice))",
+            ],
+            // The rows keep their data and the key works on the new expression.
+            &["SELECT 1 / count(*) FROM d WHERE twice = 9"],
+        );
+    }
+}
+
+#[test]
+fn engine_columns_keys_and_a_foreign_key_change_in_one_pass_on_mysql() {
+    for t in mysql() {
+        mysql_change(
+            &t,
+            "table",
+            &[
+                "CREATE TABLE p (id int PRIMARY KEY)",
+                "CREATE TABLE d (id int PRIMARY KEY, p int, name varchar(20), qty int, KEY d_qty (qty)) ENGINE=InnoDB",
+            ],
+            &[
+                "INSERT INTO p VALUES (1)",
+                "INSERT INTO d VALUES (1, 1, 'a', 2)",
+            ],
+            &[
+                "CREATE TABLE p (id int PRIMARY KEY)",
+                "CREATE TABLE d (id int PRIMARY KEY, note text, p int, name varchar(40) NOT NULL DEFAULT 'x', qty bigint UNSIGNED, UNIQUE KEY d_qty (qty, name), CONSTRAINT d_p FOREIGN KEY (p) REFERENCES p (id) ON DELETE CASCADE, CONSTRAINT d_pos CHECK (id > 0)) ENGINE=InnoDB",
+            ],
+            &[
+                "SELECT 1 / count(*) FROM d WHERE name = 'a' AND qty = 2",
+                "INSERT INTO d (id, p, qty) VALUES (2, 1, 3)",
+            ],
         );
     }
 }

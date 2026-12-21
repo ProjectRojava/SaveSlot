@@ -106,6 +106,18 @@ impl SessionHandle {
             let schema = schema.to_owned();
             return self.on_sqlite(move |e| e.list_relations(&schema)).await;
         }
+        if self.is_mysql_family() {
+            let schema = schema.to_owned();
+            return self
+                .on_mysql(move |conn| {
+                    Box::pin(async move {
+                        saveslot_mysql::list_relations(conn, &schema)
+                            .await
+                            .map_err(CoreError::from)
+                    })
+                })
+                .await;
+        }
         let rs = self.run_query_id(QueryId::ListRelations, &[schema]).await?;
         Ok(rs
             .rows
@@ -136,6 +148,18 @@ impl SessionHandle {
         // SQLite keeps no row estimates (`sqlite_stat1` only after ANALYZE, and per index).
         if self.is_sqlite() {
             return Ok(None);
+        }
+        if self.is_mysql_family() {
+            let (schema, table) = (schema.to_owned(), table.to_owned());
+            return self
+                .on_mysql(move |conn| {
+                    Box::pin(async move {
+                        saveslot_mysql::estimate_rows(conn, &schema, &table)
+                            .await
+                            .map_err(CoreError::from)
+                    })
+                })
+                .await;
         }
         let rs = self
             .run_query_id(QueryId::EstimateRows, &[schema, table])
@@ -201,6 +225,18 @@ impl SessionHandle {
                 .on_sqlite(move |e| e.table_columns(&schema, &table))
                 .await;
         }
+        if self.is_mysql_family() {
+            let (schema, table) = (schema.to_owned(), table.to_owned());
+            return self
+                .on_mysql(move |conn| {
+                    Box::pin(async move {
+                        saveslot_mysql::table_columns(conn, &schema, &table)
+                            .await
+                            .map_err(CoreError::from)
+                    })
+                })
+                .await;
+        }
         let rs = self
             .run_query_id(QueryId::TableColumns, &[schema, table])
             .await?;
@@ -226,7 +262,7 @@ impl SessionHandle {
         req: &PageRequest,
         meta: &[TableColumn],
     ) -> Result<(Arc<ResultSet>, Duration), CoreError> {
-        let q = build_page_query(dialect_for(self.info().engine), req)?;
+        let q = build_page_query(self.info().dialect(), req, meta)?;
         let quiet = self.untimed();
         self.as_page(req, &quiet, quiet.run_page(req, meta, q, false))
             .await
@@ -241,7 +277,7 @@ impl SessionHandle {
         seek: &Seek,
         meta: &[TableColumn],
     ) -> Result<(Arc<ResultSet>, Duration), CoreError> {
-        let q = build_keyset_query(dialect_for(self.info().engine), req, keys, seek)?;
+        let q = build_keyset_query(self.info().dialect(), req, keys, seek, meta)?;
         let quiet = self.untimed();
         self.as_page(
             req,
@@ -309,12 +345,7 @@ impl SessionHandle {
         filter: &Option<String>,
         value_filters: &[saveslot_core::ValueFilter],
     ) -> Result<i64, CoreError> {
-        let q = build_count_query(
-            dialect_for(self.info().engine),
-            table,
-            filter,
-            value_filters,
-        )?;
+        let q = build_count_query(self.info().dialect(), table, filter, value_filters)?;
         let rs = self.query_params(&q.sql, q.params).await?;
         rs.rows
             .first()

@@ -121,7 +121,7 @@ fn introspection_describes_the_fixture_table() {
 #[test]
 fn pages_honour_sort_filter_limit_and_offset() {
     const TABLE: &str = "phase10_conf_paging";
-    for t in targets_skipping(&MYSQL_FAMILY, "the MySQL form of paging is 16e") {
+    for t in targets() {
         let s = t.connect();
         t.create_fixture(&s, TABLE);
         let meta = block_on(s.table_columns(t.schema(), TABLE)).unwrap();
@@ -268,7 +268,7 @@ fn cancel_stops_a_running_statement_and_the_session_stays_usable() {
 #[test]
 fn edit_plans_apply_atomically_and_a_stale_row_is_a_conflict() {
     const TABLE: &str = "phase10_conf_apply";
-    for t in targets_skipping(&MYSQL_FAMILY, "applying edits arrives in 16e") {
+    for t in targets() {
         let s = t.connect();
         t.create_fixture(&s, TABLE);
         let n = t.name();
@@ -306,9 +306,15 @@ fn edit_plans_apply_atomically_and_a_stale_row_is_a_conflict() {
             column(
                 &t,
                 &s,
-                &format!(
-                    "SELECT CAST(id AS TEXT) || ':' || coalesce(CAST(qty AS TEXT), '-') FROM {TABLE} ORDER BY id"
-                )
+                &if MYSQL_FAMILY.contains(&t.engine) {
+                    format!(
+                        "SELECT CONCAT(id, ':', coalesce(CAST(qty AS CHAR), '-')) FROM {TABLE} ORDER BY id"
+                    )
+                } else {
+                    format!(
+                        "SELECT CAST(id AS TEXT) || ':' || coalesce(CAST(qty AS TEXT), '-') FROM {TABLE} ORDER BY id"
+                    )
+                }
             ),
             ["1:11", "3:-", "9:-"],
             "{n}"
@@ -401,11 +407,6 @@ fn a_read_only_session_refuses_writes_and_edit_plans() {
             "{n}: reads still work"
         );
 
-        if saveslot_conformance::MYSQL_FAMILY.contains(&t.engine) {
-            eprintln!("SKIP {n}: refusing an edit plan needs the MySQL planner (16e)");
-            t.drop_table(&s, TABLE);
-            continue;
-        }
         let d = block_on(ro.describe_table(t.database(), t.schema(), TABLE)).unwrap();
         let mut cs = ChangeSet::default();
         cs.set_cell(

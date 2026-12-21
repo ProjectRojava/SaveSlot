@@ -93,14 +93,18 @@ pub use usages::{
     rename_plan, rename_statement, search, target_at, usages,
 };
 
-/// The SQL dialect a connection of `engine` speaks.
+/// The SQL dialect a connection of `engine` speaks (MySQL-family servers in their default mode).
 pub fn sql_dialect(engine: saveslot_core::EngineKind) -> SqlDialect {
-    use saveslot_core::EngineKind;
-    match engine {
-        EngineKind::Cockroach => SqlDialect::CockroachDb,
-        EngineKind::Sqlite => SqlDialect::Sqlite,
-        _ => SqlDialect::Postgres,
-    }
+    saveslot_core::script::sql_dialect(engine)
+}
+
+/// The dialect of a connected server, with a MySQL-family server's `sql_mode` and version.
+pub fn sql_dialect_for(
+    engine: saveslot_core::EngineKind,
+    server: Option<&saveslot_core::MySqlServerInfo>,
+    version: Option<u32>,
+) -> SqlDialect {
+    saveslot_core::script::sql_dialect_for(engine, server, version)
 }
 
 #[cfg(test)]
@@ -113,6 +117,8 @@ mod editing_tests;
 mod format_tests;
 #[cfg(test)]
 mod insight_tests;
+#[cfg(test)]
+mod mysql_names_tests;
 #[cfg(test)]
 mod params_tests;
 #[cfg(all(test, not(debug_assertions)))]

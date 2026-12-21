@@ -2,14 +2,11 @@
 //! from the table and what depends on it writes the same statements as one filled from the whole
 //! schema, and two narrowed reads of an unchanged schema do not differ.
 
-use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets_skipping};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets};
 use saveslot_core::EngineKind;
 use saveslot_model::{Level, SchemaModel};
 use saveslot_pg::SessionHandle;
 use saveslot_schema::TableDraft;
-
-const SKIP_MYSQL: &str =
-    "schema DDL and diff for MySQL and MariaDB arrive in 16h (they read the object model from 16d)";
 
 const SCHEMA: &str = "phase14_narrow";
 
@@ -78,7 +75,11 @@ fn compare(t: &Target, s: &SessionHandle, schema: &str, table: &str, edits: &[Ed
 
 #[test]
 fn a_form_filled_from_the_table_and_its_dependents_writes_what_the_whole_schema_would() {
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+    // MySQL and MariaDB read the whole schema, which is what this test compares against.
+    for t in targets()
+        .into_iter()
+        .filter(|t| !MYSQL_FAMILY.contains(&t.engine))
+    {
         let s = t.connect();
         let server = t.engine != EngineKind::Sqlite;
         let schema = if server { SCHEMA } else { t.schema() };
@@ -193,12 +194,58 @@ fn a_form_filled_from_the_table_and_its_dependents_writes_what_the_whole_schema_
 
 #[test]
 fn a_new_table_reads_nothing() {
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL)
+    for t in targets()
         .into_iter()
         .filter(|t| t.engine != EngineKind::Sqlite)
     {
         let s = t.connect();
-        let read = block_on(s.read_table_form_schema("public", None, 1)).expect("read");
+        let read = block_on(s.read_table_form_schema(t.schema(), None, 1)).expect("read");
         assert!(read.objects.is_empty(), "{}", t.name());
+    }
+}
+
+#[test]
+fn the_form_of_a_mysql_table_reads_the_schema_it_is_in() {
+    for t in targets()
+        .into_iter()
+        .filter(|t| MYSQL_FAMILY.contains(&t.engine))
+    {
+        let name = format!("phase16h_form_{}", std::process::id());
+        let s = t.create_private_database(&name);
+        for sql in [
+            "CREATE TABLE phase16_parent (id INT PRIMARY KEY)",
+            "CREATE TABLE phase16_t (id INT PRIMARY KEY, a INT, p INT, \
+             CONSTRAINT phase16_t_p FOREIGN KEY (p) REFERENCES phase16_parent (id))",
+            "CREATE VIEW phase16_v AS SELECT id, a FROM phase16_t",
+        ] {
+            run(&t, &s, sql);
+        }
+        let read = block_on(s.read_table_form_schema(&name, Some("phase16_t"), 1)).expect("read");
+        let names: Vec<&str> = read.objects.iter().map(|o| o.meta.name.as_str()).collect();
+        for want in ["phase16_parent", "phase16_t", "phase16_v"] {
+            assert!(names.contains(&want), "{}: {want} in {names:?}", t.name());
+        }
+        // Filled from what was read, the form has nothing to do; one change is one `ALTER TABLE`.
+        let mut form =
+            TableDraft::modify(t.engine, t.database(), read, "phase16_t").expect("table");
+        assert!(
+            form.statements().expect("statements").is_empty(),
+            "{}",
+            t.name()
+        );
+        form.add_column();
+        form.columns[3].column.name = "note".into();
+        form.columns[3].column.type_name = "text".into();
+        let sql: Vec<String> = form
+            .statements()
+            .expect("statements")
+            .into_iter()
+            .map(|s| s.sql)
+            .collect();
+        assert_eq!(sql.len(), 1, "{}: {sql:?}", t.name());
+        assert!(sql[0].starts_with(&format!(
+            "ALTER TABLE `{name}`.`phase16_t` ADD COLUMN `note`"
+        )));
+        t.drop_private_database(&name);
     }
 }

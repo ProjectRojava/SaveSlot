@@ -110,8 +110,8 @@ pub fn migration_text(
         out.push_str("-- Nothing to change.\n");
     }
     for s in statements {
-        out.push_str(&s.sql);
-        out.push_str(";\n\n");
+        out.push_str(&s.script());
+        out.push_str("\n\n");
     }
     out
 }
@@ -147,6 +147,7 @@ fn describe_op(op: &AlterOp) -> String {
                     ColumnChange::Generated => "generation",
                     ColumnChange::Collation => "collation",
                     ColumnChange::Comment => "comment",
+                    ColumnChange::Attributes => "attributes",
                 })
                 .collect();
             format!("column {name} ({})", changes.join(", "))

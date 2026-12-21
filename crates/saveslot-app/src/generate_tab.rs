@@ -120,7 +120,7 @@ fn choices(schema: &SchemaModel, only: Option<&(ObjectKind, String)>) -> Vec<Cho
 fn written(statements: &[SchemaStatement]) -> String {
     statements
         .iter()
-        .map(|s| format!("{};\n\n", s.sql))
+        .map(|s| format!("{}\n\n", s.script()))
         .collect()
 }
 

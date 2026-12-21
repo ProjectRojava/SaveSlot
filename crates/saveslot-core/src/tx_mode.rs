@@ -7,7 +7,7 @@
 //!   the console stays in it until commit or rollback.
 
 use crate::engine::Capabilities;
-use crate::sql::{TokenKind, quote_ident, tokenize};
+use crate::sql::{TokenKind, tokenize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TxMode {
@@ -80,10 +80,19 @@ impl Isolation {
         }
     }
 
-    pub fn begin_sql(self) -> String {
-        match self {
-            Isolation::Default => "BEGIN".into(),
-            other => format!("BEGIN ISOLATION LEVEL {}", other.label()),
+    /// The statements that open a transaction at this level, in order. MySQL and MariaDB set the
+    /// level of the next transaction with a statement of its own (it lasts for that one only);
+    /// the others state it in the `BEGIN`.
+    pub fn begin_statements(self, caps: Capabilities) -> Vec<String> {
+        let by_set = caps.contains(Capabilities::ISOLATION_BY_SET);
+        match (self, by_set) {
+            (Isolation::Default, false) => vec!["BEGIN".into()],
+            (Isolation::Default, true) => vec!["START TRANSACTION".into()],
+            (level, false) => vec![format!("BEGIN ISOLATION LEVEL {}", level.label())],
+            (level, true) => vec![
+                format!("SET TRANSACTION ISOLATION LEVEL {}", level.label()),
+                "START TRANSACTION".into(),
+            ],
         }
     }
 }
@@ -137,7 +146,7 @@ pub fn classify_statement(stmt: &str) -> StatementClass {
         }
         Some(
             "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "UPSERT" | "TRUNCATE" | "COPY" | "CALL"
-            | "DO" | "EXECUTE" | "LOCK" | "REFRESH" | "IMPORT",
+            | "DO" | "EXECUTE" | "LOCK" | "REFRESH" | "IMPORT" | "REPLACE" | "LOAD",
         ) => StatementClass::Write,
         Some("VACUUM") => StatementClass::Other,
         Some("CREATE" | "DROP") if matches!(second, Some("DATABASE" | "TABLESPACE")) => {
@@ -153,14 +162,15 @@ pub fn classify_statement(stmt: &str) -> StatementClass {
     }
 }
 
-/// The `BEGIN` to send before running a statement, if the mode wants one. `tx_open` is the server's
-/// transaction state as last reported.
+/// The statements that open a transaction before running one, if the mode wants it (see
+/// [`Isolation::begin_statements`]). `tx_open` is the server's transaction state as last reported.
 pub fn begin_before(
     mode: TxMode,
     tx_open: bool,
     class: StatementClass,
     isolation: Isolation,
-) -> Option<String> {
+    caps: Capabilities,
+) -> Option<Vec<String>> {
     if tx_open {
         return None;
     }
@@ -170,7 +180,7 @@ pub fn begin_before(
         (TxMode::Smart, StatementClass::Write | StatementClass::Ddl) => true,
         (TxMode::Smart, StatementClass::Read) => false,
     };
-    wants.then(|| isolation.begin_sql())
+    wants.then(|| isolation.begin_statements(caps))
 }
 
 /// Savepoints in the open transaction, oldest first. The list follows the SQL that *succeeded*
@@ -181,16 +191,39 @@ pub struct Savepoints {
     names: Vec<String>,
 }
 
-/// An identifier as the server reads it: quoted ones keep their case, bare ones are lower-cased.
-fn read_ident(tokens: &[(TokenKind, String)], at: usize) -> Option<String> {
-    let (kind, text) = tokens.get(at)?;
+/// A token with where it starts in the statement.
+type Spanned = (TokenKind, String, usize);
+
+/// An identifier as the server reads it: quoted ones keep their case, bare ones are lower-cased
+/// (both servers match savepoint names without regard to case).
+fn read_ident(stmt: &str, tokens: &[Spanned], at: usize) -> Option<String> {
+    let (kind, text, start) = tokens.get(at)?;
     match kind {
         TokenKind::QuotedIdent => {
             let inner = text.strip_prefix('"')?.strip_suffix('"')?;
             Some(inner.replace("\"\"", "\""))
         }
         TokenKind::Word => Some(text.to_lowercase()),
+        // The shared lexer does not know backticks and splits a name into pieces: read it from
+        // the text instead (MySQL's lexer, 16f, replaces this).
+        TokenKind::Operator if text.starts_with('`') => backtick_name(stmt.get(*start..)?),
         _ => None,
+    }
+}
+
+/// The name in `` `a``b` ``: a doubled backtick is one.
+fn backtick_name(rest: &str) -> Option<String> {
+    let mut chars = rest.strip_prefix('`')?.chars().peekable();
+    let mut name = String::new();
+    loop {
+        match chars.next()? {
+            '`' if chars.peek() == Some(&'`') => {
+                chars.next();
+                name.push('`');
+            }
+            '`' => return Some(name),
+            c => name.push(c),
+        }
     }
 }
 
@@ -207,30 +240,46 @@ impl Savepoints {
             .unwrap_or_else(|| "sp".into())
     }
 
-    pub fn create_sql(name: &str) -> Result<String, crate::CoreError> {
-        Ok(format!("SAVEPOINT {}", quote_ident(name.trim())?))
+    pub fn create_sql(
+        dialect: &dyn crate::Dialect,
+        name: &str,
+    ) -> Result<String, crate::CoreError> {
+        Ok(format!("SAVEPOINT {}", dialect.quote_ident(name.trim())?))
     }
 
-    pub fn rollback_sql(name: &str) -> Result<String, crate::CoreError> {
-        Ok(format!("ROLLBACK TO SAVEPOINT {}", quote_ident(name)?))
+    pub fn rollback_sql(
+        dialect: &dyn crate::Dialect,
+        name: &str,
+    ) -> Result<String, crate::CoreError> {
+        Ok(format!(
+            "ROLLBACK TO SAVEPOINT {}",
+            dialect.quote_ident(name)?
+        ))
+    }
+
+    pub fn release_sql(
+        dialect: &dyn crate::Dialect,
+        name: &str,
+    ) -> Result<String, crate::CoreError> {
+        Ok(format!("RELEASE SAVEPOINT {}", dialect.quote_ident(name)?))
     }
 
     /// Record a statement that ran successfully. Understands `SAVEPOINT x`, `RELEASE [SAVEPOINT] x`
     /// and `ROLLBACK [WORK|TRANSACTION] TO [SAVEPOINT] x`; a plain `COMMIT`/`ROLLBACK`/`END` clears the list.
     pub fn observe(&mut self, stmt: &str) {
-        let toks: Vec<(TokenKind, String)> = tokenize(stmt)
+        let toks: Vec<Spanned> = tokenize(stmt)
             .into_iter()
             .filter(|t| !t.kind.is_trivia() && t.kind != TokenKind::Semicolon)
-            .map(|t| (t.kind, stmt[t.range].to_owned()))
+            .map(|t| (t.kind, stmt[t.range.clone()].to_owned(), t.range.start))
             .collect();
         let word = |i: usize| {
             toks.get(i)
-                .filter(|(k, _)| *k == TokenKind::Word)
-                .map(|(_, t)| t.to_uppercase())
+                .filter(|(k, ..)| *k == TokenKind::Word)
+                .map(|(_, t, _)| t.to_uppercase())
         };
         match word(0).as_deref() {
             Some("SAVEPOINT") => {
-                if let Some(name) = read_ident(&toks, 1) {
+                if let Some(name) = read_ident(stmt, &toks, 1) {
                     // Re-using a name hides the older one, as on the server.
                     self.names.retain(|n| *n != name);
                     self.names.push(name);
@@ -242,7 +291,7 @@ impl Savepoints {
                 } else {
                     1
                 };
-                if let Some(name) = read_ident(&toks, at)
+                if let Some(name) = read_ident(stmt, &toks, at)
                     && let Some(i) = self.names.iter().position(|n| *n == name)
                 {
                     self.names.truncate(i);
@@ -257,7 +306,7 @@ impl Savepoints {
                         } else {
                             t + 1
                         };
-                        if let Some(name) = read_ident(&toks, at)
+                        if let Some(name) = read_ident(stmt, &toks, at)
                             && let Some(i) = self.names.iter().position(|n| *n == name)
                         {
                             self.names.truncate(i + 1);
@@ -330,7 +379,9 @@ mod tests {
 
     #[test]
     fn each_mode_begins_when_it_should() {
-        let b = |m, open, c| begin_before(m, open, c, Isolation::Default);
+        let pg = EngineKind::Postgres.capabilities();
+        let b = |m, open, c| begin_before(m, open, c, Isolation::Default, pg);
+        let one = |v: Option<Vec<String>>| v.map(|v| v.join("; "));
         for c in [Read, Write, Ddl, TxControl, Other] {
             assert_eq!(b(TxMode::Auto, false, c), None, "auto never begins");
             assert_eq!(
@@ -341,11 +392,14 @@ mod tests {
             assert_eq!(b(TxMode::Smart, true, c), None);
         }
         for c in [Read, Write, Ddl] {
-            assert_eq!(b(TxMode::Manual, false, c).as_deref(), Some("BEGIN"));
+            assert_eq!(one(b(TxMode::Manual, false, c)).as_deref(), Some("BEGIN"));
         }
         assert_eq!(b(TxMode::Smart, false, Read), None);
-        assert_eq!(b(TxMode::Smart, false, Write).as_deref(), Some("BEGIN"));
-        assert_eq!(b(TxMode::Smart, false, Ddl).as_deref(), Some("BEGIN"));
+        assert_eq!(
+            one(b(TxMode::Smart, false, Write)).as_deref(),
+            Some("BEGIN")
+        );
+        assert_eq!(one(b(TxMode::Smart, false, Ddl)).as_deref(), Some("BEGIN"));
         for m in [TxMode::Manual, TxMode::Smart] {
             assert_eq!(
                 b(m, false, TxControl),
@@ -355,9 +409,130 @@ mod tests {
             assert_eq!(b(m, false, Other), None, "SET, VACUUM … are never wrapped");
         }
         assert_eq!(
-            begin_before(TxMode::Manual, false, Read, Isolation::Serializable).as_deref(),
+            one(begin_before(
+                TxMode::Manual,
+                false,
+                Read,
+                Isolation::Serializable,
+                pg
+            ))
+            .as_deref(),
             Some("BEGIN ISOLATION LEVEL SERIALIZABLE")
         );
+    }
+
+    #[test]
+    fn mysql_begin_sets_the_isolation_level_before_starting() {
+        for engine in [EngineKind::MySql, EngineKind::MariaDb] {
+            let caps = engine.capabilities();
+            assert_eq!(
+                Isolation::Default.begin_statements(caps),
+                ["START TRANSACTION"]
+            );
+            assert_eq!(
+                Isolation::ReadCommitted.begin_statements(caps),
+                [
+                    "SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
+                    "START TRANSACTION"
+                ],
+                "the SET applies to the next transaction only"
+            );
+            assert_eq!(
+                Isolation::RepeatableRead.begin_statements(caps)[0],
+                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"
+            );
+            assert_eq!(
+                Isolation::available(caps),
+                [
+                    Isolation::Default,
+                    Isolation::ReadCommitted,
+                    Isolation::RepeatableRead,
+                    Isolation::Serializable
+                ]
+            );
+        }
+        // The others keep their single statement.
+        for engine in [
+            EngineKind::Postgres,
+            EngineKind::Cockroach,
+            EngineKind::Sqlite,
+        ] {
+            assert_eq!(
+                Isolation::Default.begin_statements(engine.capabilities()),
+                ["BEGIN"]
+            );
+        }
+    }
+
+    #[test]
+    fn manual_mode_on_mysql_opens_a_transaction_before_a_write() {
+        let caps = EngineKind::MySql.capabilities();
+        assert_eq!(
+            begin_before(
+                TxMode::Manual,
+                false,
+                classify_statement("UPDATE t SET a = 1"),
+                Isolation::Serializable,
+                caps
+            ),
+            Some(vec![
+                "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE".to_owned(),
+                "START TRANSACTION".to_owned()
+            ])
+        );
+        // Smart mode leaves a read alone and starts on the first write; `REPLACE` is one.
+        assert_eq!(
+            begin_before(
+                TxMode::Smart,
+                false,
+                classify_statement("SELECT 1"),
+                Isolation::Default,
+                caps
+            ),
+            None
+        );
+        assert_eq!(
+            begin_before(
+                TxMode::Smart,
+                false,
+                classify_statement("replace into t values (1)"),
+                Isolation::Default,
+                caps
+            ),
+            Some(vec!["START TRANSACTION".to_owned()])
+        );
+        assert_eq!(
+            classify_statement("LOAD DATA INFILE 'x' INTO TABLE t"),
+            Write
+        );
+    }
+
+    #[test]
+    fn mysql_savepoints_are_quoted_with_backticks() {
+        let d = crate::dialect_for(EngineKind::MySql);
+        assert_eq!(Savepoints::create_sql(d, "a b").unwrap(), "SAVEPOINT `a b`");
+        assert_eq!(
+            Savepoints::create_sql(d, "it`s").unwrap(),
+            "SAVEPOINT `it``s`"
+        );
+        assert_eq!(
+            Savepoints::rollback_sql(d, "sp_1").unwrap(),
+            "ROLLBACK TO SAVEPOINT `sp_1`"
+        );
+        assert_eq!(
+            Savepoints::release_sql(d, "sp_1").unwrap(),
+            "RELEASE SAVEPOINT `sp_1`"
+        );
+        // What the buttons send is what the list then records.
+        let mut s = Savepoints::default();
+        s.observe("SAVEPOINT `sp 1`");
+        s.observe("SAVEPOINT `it``s`;");
+        s.observe("SAVEPOINT plain");
+        assert_eq!(s.names(), ["sp 1", "it`s", "plain"]);
+        s.observe("ROLLBACK TO SAVEPOINT `it``s`");
+        assert_eq!(s.names(), ["sp 1", "it`s"]);
+        s.observe("RELEASE SAVEPOINT `sp 1`");
+        assert!(s.names().is_empty());
     }
 
     #[test]
@@ -391,9 +566,13 @@ mod tests {
         s.observe("savepoint \"Before Update\";");
         s.observe("SAVEPOINT sp_2");
         assert_eq!(s.names(), ["sp_1", "Before Update", "sp_2"]);
-        assert_eq!(Savepoints::create_sql("a b").unwrap(), "SAVEPOINT \"a b\"");
+        let pg = crate::dialect_for(EngineKind::Postgres);
         assert_eq!(
-            Savepoints::rollback_sql("Before Update").unwrap(),
+            Savepoints::create_sql(pg, "a b").unwrap(),
+            "SAVEPOINT \"a b\""
+        );
+        assert_eq!(
+            Savepoints::rollback_sql(pg, "Before Update").unwrap(),
             "ROLLBACK TO SAVEPOINT \"Before Update\""
         );
         // Rolling back keeps the target and drops the later ones.
@@ -420,9 +599,9 @@ mod tests {
         s.observe("SAVEPOINT x");
         s.observe("ROLLBACK");
         assert!(s.names().is_empty());
-        assert!(Savepoints::create_sql("").is_err());
+        assert!(Savepoints::create_sql(pg, "").is_err());
         assert_eq!(
-            Savepoints::create_sql("quo\"te").unwrap(),
+            Savepoints::create_sql(pg, "quo\"te").unwrap(),
             "SAVEPOINT \"quo\"\"te\""
         );
     }
@@ -449,10 +628,11 @@ mod tests {
             for &i in seq {
                 let sql = STATEMENTS[i % STATEMENTS.len()];
                 let class = classify_statement(sql);
-                if let Some(b) = begin_before(mode, open, class, Isolation::Default) {
+                let caps = EngineKind::Postgres.capabilities();
+                if let Some(b) = begin_before(mode, open, class, Isolation::Default, caps) {
                     prop_assert!(!open, "never begins inside a transaction");
                     prop_assert!(mode != TxMode::Auto, "auto-commit never begins");
-                    prop_assert_eq!(b, "BEGIN");
+                    prop_assert_eq!(b, ["BEGIN"]);
                     open = true;
                 }
                 if matches!(class, StatementClass::Write | StatementClass::Ddl)

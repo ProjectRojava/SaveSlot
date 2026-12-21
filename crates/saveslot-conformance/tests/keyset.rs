@@ -4,14 +4,12 @@
 //! must reproduce the full `ORDER BY` result: no row skipped, none repeated, NULLs where the engine
 //! sorts them. Tables are prefixed `phase12_keyset_` and dropped at the end.
 
-use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets_skipping};
+use saveslot_conformance::{Target, block_on, exec, ok, targets};
 use saveslot_core::{
     Dir, KeyColumn, PageRequest, RelationKind, RelationRef, Seek, build_keyset_query, dialect_for,
     key_order, key_sort, key_values,
 };
 use saveslot_pg::SessionHandle;
-
-const SKIP_MYSQL: &str = "the MySQL form of keyset paging is 16e";
 
 fn relation(t: &Target, table: &str) -> RelationRef {
     RelationRef {
@@ -147,7 +145,7 @@ fn grp(i: u32) -> String {
 #[test]
 fn keyset_walks_reproduce_the_full_order_in_both_directions() {
     const TABLE: &str = "phase12_keyset_walk";
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+    for t in targets() {
         let s = t.connect();
         t.drop_table(&s, TABLE);
         let create = format!("CREATE TABLE {TABLE} (id int PRIMARY KEY, grp text, n int NOT NULL)");
@@ -194,7 +192,7 @@ fn keyset_walks_reproduce_the_full_order_in_both_directions() {
 #[test]
 fn keyset_pages_compute_virtual_columns() {
     const TABLE: &str = "phase14_keyset_virtual";
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+    for t in targets() {
         let s = t.connect();
         t.drop_table(&s, TABLE);
         let create = format!("CREATE TABLE {TABLE} (id int PRIMARY KEY)");
@@ -217,11 +215,11 @@ fn keyset_pages_compute_virtual_columns() {
 #[test]
 fn a_composite_key_walks_with_a_row_comparison() {
     const TABLE: &str = "phase12_keyset_composite";
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+    for t in targets() {
         let s = t.connect();
         t.drop_table(&s, TABLE);
         let create = format!(
-            "CREATE TABLE {TABLE} (region text NOT NULL, id int NOT NULL, PRIMARY KEY (region, id))"
+            "CREATE TABLE {TABLE} (region varchar(20) NOT NULL, id int NOT NULL, PRIMARY KEY (region, id))"
         );
         ok(&t, &exec(&s, &create), &create);
         let values: Vec<String> = (1..=90u32)
@@ -242,7 +240,7 @@ fn a_composite_key_walks_with_a_row_comparison() {
 #[test]
 fn rows_inserted_during_a_walk_are_neither_skipped_nor_repeated() {
     const TABLE: &str = "phase12_keyset_concurrent";
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+    for t in targets() {
         let reader = t.connect();
         let writer = t.connect();
         t.drop_table(&reader, TABLE);
@@ -266,8 +264,14 @@ fn rows_inserted_during_a_walk_are_neither_skipped_nor_repeated() {
             let behind = (at - 11).max(1) | 1;
             let ahead = (at + 13) | 1;
             for id in [behind, ahead] {
-                let sql =
-                    format!("INSERT INTO {TABLE} VALUES ({id}, 'new') ON CONFLICT DO NOTHING");
+                let sql = if matches!(
+                    t.engine,
+                    saveslot_core::EngineKind::MySql | saveslot_core::EngineKind::MariaDb
+                ) {
+                    format!("INSERT IGNORE INTO {TABLE} VALUES ({id}, 'new')")
+                } else {
+                    format!("INSERT INTO {TABLE} VALUES ({id}, 'new') ON CONFLICT DO NOTHING")
+                };
                 ok(&t, &exec(&writer, &sql), &sql);
             }
             step += 1;
@@ -301,7 +305,7 @@ fn plan(
     seek: &Seek,
 ) -> String {
     let d = dialect_for(t.engine);
-    let q = build_keyset_query(d, req, keys, seek).expect("keyset query");
+    let q = build_keyset_query(d, req, keys, seek, &[]).expect("keyset query");
     let sql = d.explain_sql(&q.sql, false).expect("every engine explains");
     let rs = block_on(s.query_params(&sql, q.params)).expect("explain");
     rs.rows
@@ -315,7 +319,7 @@ fn plan(
 #[test]
 fn keyset_pages_are_read_from_an_index_without_a_sort() {
     const TABLE: &str = "phase12_keyset_index";
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+    for t in targets() {
         let s = t.connect();
         t.drop_table(&s, TABLE);
         let create = format!("CREATE TABLE {TABLE} (id int PRIMARY KEY, n int NOT NULL, pad text)");
@@ -323,18 +327,18 @@ fn keyset_pages_are_read_from_an_index_without_a_sort() {
         let index = format!("CREATE INDEX {TABLE}_n ON {TABLE} (n, id)");
         ok(&t, &exec(&s, &index), &index);
         let insert = format!(
-            "INSERT INTO {TABLE} SELECT g, g % 97, 'x' FROM generate_series(1, 20000) AS g"
+            "INSERT INTO {TABLE} SELECT g, g % 97, 'x' FROM ({}) AS s",
+            t.series(20_000)
         );
-        let insert = if t.engine == saveslot_core::EngineKind::Sqlite {
-            format!(
-                "WITH RECURSIVE g(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM g WHERE v < 20000) \
-                 INSERT INTO {TABLE} SELECT v, v % 97, 'x' FROM g"
-            )
-        } else {
-            insert
-        };
         ok(&t, &exec(&s, &insert), &insert);
-        let analyze = format!("ANALYZE {TABLE}");
+        let analyze = if matches!(
+            t.engine,
+            saveslot_core::EngineKind::MySql | saveslot_core::EngineKind::MariaDb
+        ) {
+            format!("ANALYZE TABLE {TABLE}")
+        } else {
+            format!("ANALYZE {TABLE}")
+        };
         ok(&t, &exec(&s, &analyze), &analyze);
         let meta = block_on(s.table_columns(t.schema(), TABLE)).expect("columns");
         let d = dialect_for(t.engine);
@@ -354,6 +358,9 @@ fn keyset_pages_are_read_from_an_index_without_a_sort() {
             let sorted = match t.engine {
                 saveslot_core::EngineKind::Sqlite => p.contains("TEMP B-TREE"),
                 saveslot_core::EngineKind::Cockroach => p.contains("• sort"),
+                saveslot_core::EngineKind::MySql | saveslot_core::EngineKind::MariaDb => {
+                    p.contains("filesort")
+                }
                 _ => p.contains("Sort"),
             };
             assert!(!sorted, "{}: {order:?} {seek:?} sorts:\n{p}", t.name());
@@ -363,6 +370,10 @@ fn keyset_pages_are_read_from_an_index_without_a_sort() {
                 }
                 saveslot_core::EngineKind::Cockroach => {
                     !matches!(seek, Seek::End) && p.contains("FULL SCAN")
+                }
+                // The `type` column of EXPLAIN: ALL is a full table scan.
+                saveslot_core::EngineKind::MySql | saveslot_core::EngineKind::MariaDb => {
+                    p.split_whitespace().any(|w| w == "ALL")
                 }
                 _ => !p.contains("Index"),
             };
@@ -383,7 +394,7 @@ fn keyset_pages_are_read_from_an_index_without_a_sort() {
 #[ignore = "benchmark: needs the dev fixtures, prints timings"]
 fn a_deep_keyset_page_costs_what_the_first_page_costs() {
     use std::time::Instant;
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+    for t in targets() {
         if t.engine == saveslot_core::EngineKind::Sqlite {
             continue;
         }

@@ -28,6 +28,12 @@ pub enum EditorKind {
     },
     /// The enum's labels, in declared order.
     Enum(Vec<String>),
+    /// MySQL `SET`: any subset of the labels, written as `a,b` in declared order.
+    Set(Vec<String>),
+    /// MySQL `BIT(width)`: typed as a decimal or `b'101'`, written as a decimal.
+    Bit {
+        width: u32,
+    },
     Bool,
 }
 
@@ -42,6 +48,10 @@ pub fn editor_kind(
 ) -> EditorKind {
     if !enum_labels.is_empty() {
         return EditorKind::Enum(enum_labels.to_vec());
+    }
+    // MySQL and MariaDB keep the labels in the column's type, `enum('a','b')`, not in a catalog.
+    if let Some(kind) = mysql_choice_kind(type_name) {
+        return kind;
     }
     match (class, category) {
         (TypeClass::Bool, _) => EditorKind::Bool,
@@ -64,6 +74,75 @@ pub fn editor_kind(
         _ if type_name.eq_ignore_ascii_case("xml") => EditorKind::Xml,
         _ => EditorKind::Text,
     }
+}
+
+/// `enum(...)`, `set(...)` and `bit(n)` column types, read from the type's own text.
+fn mysql_choice_kind(type_name: &str) -> Option<EditorKind> {
+    let lower = type_name.trim().to_ascii_lowercase();
+    if lower.starts_with("enum(") || lower.starts_with("set(") {
+        let labels = crate::mysql::enum_labels(type_name);
+        if labels.is_empty() {
+            return None;
+        }
+        return Some(if lower.starts_with("set(") {
+            EditorKind::Set(labels)
+        } else {
+            EditorKind::Enum(labels)
+        });
+    }
+    let rest = lower.strip_prefix("bit")?;
+    let width = match rest.trim() {
+        "" => 1,
+        r => r
+            .strip_prefix('(')?
+            .strip_suffix(')')?
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|w| (1..=64).contains(w))?,
+    };
+    Some(EditorKind::Bit { width })
+}
+
+/// The members of a `SET` value (`a,b`), in the order given.
+pub fn set_members(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .filter(|m| !m.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The `SET` text for the labels in `picked`, in declared order (the order the server prints) and
+/// without any that are not labels. Empty when none is picked: the empty set, not NULL.
+pub fn set_text(labels: &[String], picked: &[String]) -> String {
+    labels
+        .iter()
+        .filter(|l| picked.contains(l))
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The decimal value of a `BIT` input: digits, or a bit string (`b'101'`, `0b101`). `None` when
+/// the text is neither or the value does not fit in `width` bits, so a typo is refused instead of
+/// being stored as another number.
+pub fn bit_decimal(input: &str, width: u32) -> Option<String> {
+    let t = input.trim();
+    let bits = t
+        .strip_prefix("b'")
+        .or_else(|| t.strip_prefix("B'"))
+        .and_then(|r| r.strip_suffix('\''))
+        .or_else(|| t.strip_prefix("0b").or_else(|| t.strip_prefix("0B")));
+    let value = match bits {
+        Some(b) if !b.is_empty() && b.bytes().all(|c| c == b'0' || c == b'1') => {
+            u64::from_str_radix(b, 2).ok()?
+        }
+        Some(_) => return None,
+        None if !t.is_empty() && t.bytes().all(|c| c.is_ascii_digit()) => t.parse::<u64>().ok()?,
+        None => return None,
+    };
+    (width >= 64 || value >> width == 0).then(|| value.to_string())
 }
 
 /// `text` with its leading `YYYY-MM-DD` replaced by `date`, keeping a time and zone after it. Text
@@ -468,6 +547,78 @@ pub fn array_literal(items: &[Option<String>]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn kind_of(ty: &str, value: Option<&str>) -> EditorKind {
+        editor_kind(
+            TypeClass::Other,
+            TypeCategory::Scalar(Scalar::Other),
+            ty,
+            &[],
+            value,
+        )
+    }
+
+    #[test]
+    fn enum_labels_are_read_from_the_column_type_with_quotes_and_commas() {
+        assert_eq!(
+            kind_of(r"enum('it''s','a,b','')", Some("a,b")),
+            EditorKind::Enum(vec!["it's".into(), "a,b".into(), String::new()])
+        );
+        assert_eq!(
+            kind_of("ENUM('x','y')", None),
+            EditorKind::Enum(vec!["x".into(), "y".into()])
+        );
+        // Labels the server sent for a PostgreSQL type win over the type name.
+        let given = vec!["sad".to_owned()];
+        assert_eq!(
+            editor_kind(
+                TypeClass::Other,
+                TypeCategory::Scalar(Scalar::Other),
+                "enum('a')",
+                &given,
+                None
+            ),
+            EditorKind::Enum(given)
+        );
+        assert_eq!(kind_of("varchar(20)", None), EditorKind::Text);
+    }
+
+    #[test]
+    fn set_values_round_trip_through_the_picker() {
+        let EditorKind::Set(labels) = kind_of("set('a','b c','d')", Some("d,a")) else {
+            panic!("a SET column opens the picker");
+        };
+        assert_eq!(labels, ["a", "b c", "d"]);
+        assert_eq!(set_members("d,a"), ["d", "a"]);
+        assert!(set_members("").is_empty());
+        // Picked in any order, written in the declared order the server prints.
+        assert_eq!(set_text(&labels, &["d".into(), "a".into()]), "a,d");
+        assert_eq!(set_text(&labels, &[]), "");
+        assert_eq!(set_text(&labels, &["zzz".into(), "b c".into()]), "b c");
+        for v in ["", "a", "a,d", "a,b c,d"] {
+            assert_eq!(set_text(&labels, &set_members(v)), v);
+        }
+    }
+
+    #[test]
+    fn a_bit_value_is_typed_as_decimal_or_a_bit_string_and_must_fit() {
+        assert_eq!(kind_of("bit(8)", Some("5")), EditorKind::Bit { width: 8 });
+        assert_eq!(kind_of("BIT", None), EditorKind::Bit { width: 1 });
+        assert_eq!(bit_decimal("5", 8).as_deref(), Some("5"));
+        assert_eq!(bit_decimal(" 255 ", 8).as_deref(), Some("255"));
+        assert_eq!(bit_decimal("b'101'", 8).as_deref(), Some("5"));
+        assert_eq!(bit_decimal("B'1111'", 8).as_deref(), Some("15"));
+        assert_eq!(bit_decimal("0b11", 8).as_deref(), Some("3"));
+        assert_eq!(bit_decimal("256", 8), None, "does not fit eight bits");
+        assert_eq!(bit_decimal("b'100000000'", 8), None);
+        assert_eq!(
+            bit_decimal("18446744073709551615", 64).as_deref(),
+            Some("18446744073709551615")
+        );
+        for bad in ["", "x", "-1", "1.5", "b'2'", "b''", "b'101", "0b"] {
+            assert_eq!(bit_decimal(bad, 8), None, "{bad}");
+        }
+    }
 
     #[test]
     fn editors_are_chosen_by_type() {

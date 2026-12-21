@@ -10,6 +10,7 @@ const PG: EngineKind = EngineKind::Postgres;
 fn column(name: &str, type_name: &str) -> Column {
     Column {
         auto_increment: false,
+        on_update: None,
         invisible: false,
         unsigned: false,
         ordinal: 0,

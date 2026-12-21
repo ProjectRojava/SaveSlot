@@ -524,3 +524,183 @@ fn virtual_keys_join_tables_that_have_no_real_key() {
     let items = complete_in("SELECT * FROM notes n JOIN customers c ON $0", snapshot);
     assert!(has(&items, "c.id = n.about"), "{:?}", labels(&items, 10));
 }
+
+// ---- MySQL and MariaDB (phase 16g) --------------------------------------------------------------
+
+fn mysql_shop() -> Arc<ModelSnapshot> {
+    let mut db = ModelBuilder::new(EngineKind::MySql)
+        .table(
+            "shop",
+            "orders",
+            &[
+                ("id", "int"),
+                ("customer_id", "int"),
+                ("total", "decimal(10,2)"),
+                ("order note", "text"),
+            ],
+        )
+        .table("shop", "events", &[("id", "int"), ("doc", "json")])
+        .table("shop", "Mixed", &[("Id", "int")])
+        .database();
+    for object in db.schemas.iter_mut().flat_map(|s| s.objects.iter_mut()) {
+        if let saveslot_model::Body::Table(t) = &mut object.body
+            && object.meta.name == "orders"
+        {
+            for (name, column, primary) in [
+                ("PRIMARY", "id", true),
+                ("orders_customer", "customer_id", false),
+            ] {
+                t.indexes.push(saveslot_model::Index {
+                    name: name.into(),
+                    keys: vec![saveslot_core::IndexKey {
+                        expr: column.into(),
+                        collation: None,
+                        opclass: None,
+                        descending: false,
+                        nulls_first: None,
+                    }],
+                    include: Vec::new(),
+                    unique: primary,
+                    primary,
+                    method: "btree".into(),
+                    predicate: None,
+                    nulls_not_distinct: false,
+                    hash_buckets: None,
+                    definition: String::new(),
+                });
+            }
+        }
+    }
+    Arc::new(ModelSnapshot::new(EngineKind::MySql, Arc::new(db)))
+}
+
+fn complete_mysql(sql: &str) -> Vec<CompletionItem> {
+    let offset = sql.find("$0").expect("fixture has a $0 caret");
+    let text = sql.replacen("$0", "", 1);
+    let a = Analysis::new(
+        &text,
+        Dialect::MySql(saveslot_sql::MySqlSyntax::default()),
+        mysql_shop(),
+        FileContext {
+            name_rules: Some(saveslot_core::NameRules {
+                lower_case_table_names: 0,
+                default_schema: Some("shop".into()),
+            }),
+            ..FileContext::default()
+        },
+    );
+    completions(&a, offset)
+}
+
+#[test]
+fn table_options_are_offered_after_the_column_list_of_create_table() {
+    let items = complete_mysql("CREATE TABLE t (a int) $0");
+    for want in [
+        "ENGINE",
+        "AUTO_INCREMENT",
+        "DEFAULT CHARSET",
+        "COMMENT",
+        "ROW_FORMAT",
+    ] {
+        assert!(has(&items, want), "{want} not in {:?}", labels(&items, 30));
+    }
+    let typed = complete_mysql("CREATE TABLE t (a int) EN$0");
+    assert_eq!(labels(&typed, 1), ["ENGINE"]);
+    // Not inside the column list, not after `=`, and not on PostgreSQL.
+    assert!(!has(
+        &complete_mysql("CREATE TABLE t (a int, $0)"),
+        "ENGINE"
+    ));
+    let after_equals = complete_mysql("CREATE TABLE t (a int) ENGINE = $0");
+    assert!(
+        !has(&after_equals, "ENGINE"),
+        "{:?}",
+        labels(&after_equals, 30)
+    );
+    assert!(!has(&complete("CREATE TABLE t (a int) $0"), "ENGINE"));
+}
+
+#[test]
+fn index_hints_follow_a_table_reference_and_name_its_indexes() {
+    let items = complete_mysql("SELECT * FROM orders $0");
+    for want in ["USE INDEX", "IGNORE INDEX", "FORCE INDEX"] {
+        assert!(has(&items, want), "{want} not in {:?}", labels(&items, 30));
+    }
+    let hint = &items[position(&items, "FORCE INDEX")];
+    assert_eq!(hint.insert_text, "FORCE INDEX ()");
+    assert_eq!(hint.caret, Some("FORCE INDEX (".len()));
+    // After a join's table too, with an alias in between.
+    assert!(has(
+        &complete_mysql("SELECT * FROM events e JOIN orders o $0"),
+        "USE INDEX"
+    ));
+    // Inside the parentheses: the table's own indexes, for the table and for its alias.
+    for sql in [
+        "SELECT * FROM orders USE INDEX ($0)",
+        "SELECT * FROM orders o FORCE KEY ($0)",
+        "SELECT * FROM events e JOIN orders AS o IGNORE INDEX ($0) ON o.id = e.id",
+    ] {
+        let items = complete_mysql(sql);
+        assert_eq!(
+            labels(&items, 5),
+            ["orders_customer", "PRIMARY"],
+            "{sql}: {:?}",
+            labels(&items, 10)
+        );
+    }
+    // Nothing to hint on PostgreSQL.
+    assert!(!has(&complete("SELECT * FROM orders $0"), "USE INDEX"));
+}
+
+#[test]
+fn on_duplicate_key_update_offers_the_target_tables_columns() {
+    for sql in [
+        "INSERT INTO orders (id) VALUES (1) ON DUPLICATE KEY UPDATE $0",
+        "INSERT INTO orders (id) VALUES (1) ON DUPLICATE KEY UPDATE total = VALUES(total), $0",
+    ] {
+        let items = complete_mysql(sql);
+        for want in ["total", "customer_id"] {
+            assert!(
+                has(&items, want),
+                "{sql}: {want} not in {:?}",
+                labels(&items, 20)
+            );
+        }
+    }
+    // Another table's columns are not the target's.
+    assert!(!has(
+        &complete_mysql("INSERT INTO orders (id) VALUES (1) ON DUPLICATE KEY UPDATE $0"),
+        "doc"
+    ));
+}
+
+#[test]
+fn a_json_path_is_offered_after_the_arrow_and_is_a_valid_path() {
+    for arrow in ["->", "->>"] {
+        let items = complete_mysql(&format!("SELECT doc{arrow}$0 FROM events"));
+        let paths: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(paths, ["'$.'", "'$[0]'", "'$.*'"], "{arrow}");
+        // Skeletons, completed by typing: the path inside the quotes is what the server reads.
+        for item in &items {
+            let inner = item.insert_text.trim_matches('\'');
+            let filled = inner.replace("$.", "$.key").replace("$.key*", "$.*");
+            assert!(
+                crate::jsonpath::validate(&filled).is_ok(),
+                "{}: {filled}",
+                item.label
+            );
+        }
+        // The caret waits inside the quotes after `$.`.
+        assert_eq!(items[0].caret, Some("'$.".len()));
+    }
+}
+
+#[test]
+fn names_that_need_quotes_are_backticked_not_double_quoted() {
+    let items = complete_mysql("SELECT $0 FROM orders");
+    let note = &items[position(&items, "order note")];
+    assert_eq!(note.insert_text, "`order note`");
+    // MySQL names keep their case unquoted.
+    let tables = complete_mysql("SELECT * FROM $0");
+    assert_eq!(tables[position(&tables, "Mixed")].insert_text, "Mixed");
+}

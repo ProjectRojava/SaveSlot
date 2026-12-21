@@ -238,15 +238,39 @@ async fn serve(
             } => {
                 lost = run_stream(&mut conn, &kill, &sql, &params, batch_rows, &out).await;
             }
-            Command::Apply { reply, .. } => {
-                let _ = reply.send(Err(ApplyError::Session(format!(
-                    "applying edits {NOT_YET} (phase 16e)"
-                ))));
+            Command::Apply { plan, opts, reply } => {
+                let res = if in_tx {
+                    // `START TRANSACTION` commits what is open: that is the user's to decide.
+                    Err(ApplyError::Session(
+                        "this session has a transaction open; commit or roll it back first, \
+                         then apply the changes"
+                            .into(),
+                    ))
+                } else if plan.engine != conn.info().engine {
+                    Err(ApplyError::Session(
+                        "the plan was made for another engine".into(),
+                    ))
+                } else {
+                    saveslot_mysql::apply_plan(&mut conn, &plan, opts).await
+                };
+                if matches!(res, Err(ApplyError::Ambiguous(_) | ApplyError::Session(_))) {
+                    lost = conn.ping().await.is_err();
+                }
+                let _ = reply.send(res);
             }
-            Command::RunSchema { reply, .. } => {
-                let _ = reply.send(Err(SchemaError::Session(format!(
-                    "changing the schema {NOT_YET} (phase 16h)"
-                ))));
+            Command::RunSchema {
+                statements,
+                atomic,
+                reply,
+            } => {
+                let res = saveslot_mysql::run_schema(&mut conn, &statements, atomic).await;
+                if matches!(
+                    res,
+                    Err(SchemaError::Ambiguous { .. } | SchemaError::Session(_))
+                ) {
+                    lost = conn.ping().await.is_err();
+                }
+                let _ = reply.send(res);
             }
             Command::Load { ready, .. } => {
                 let _ = ready.send(Err(CoreError::Invalid(format!(

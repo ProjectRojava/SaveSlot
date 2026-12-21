@@ -29,7 +29,10 @@ pub fn guard(env: EnvTag, statements: Option<&[SchemaStatement]>, cx: &App) -> G
 }
 
 pub fn script_text(statements: &[SchemaStatement]) -> String {
-    statements.iter().map(|s| format!("{};\n", s.sql)).collect()
+    statements
+        .iter()
+        .map(|s| format!("{}\n", s.script()))
+        .collect()
 }
 
 /// Write the history line of a run and, when the server may have changed, mark `schemas` (all

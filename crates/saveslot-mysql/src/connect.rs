@@ -7,7 +7,7 @@ use mysql_async::prelude::Queryable;
 use saveslot_core::{
     ConnectErrorKind, ConnectionProfile, EngineKind, MySqlFlavor, MySqlServerInfo,
     OPT_MYSQL_ALLOW_RSA_EXCHANGE, OPT_STATEMENT_TIMEOUT_MS, Secret, ServerInfo, TlsState,
-    flavor_from_version,
+    capabilities_for_version, flavor_from_version,
 };
 
 use crate::error::{ER_NO_SUCH_THREAD, MySqlError};
@@ -137,6 +137,18 @@ impl KillHandle {
     pub async fn kill(&self) -> Result<(), MySqlError> {
         kill_query(&self.profile, self.password.clone(), self.id).await
     }
+
+    /// Ends the whole session, not just its statement. For the failure tests of the apply path
+    /// (a connection lost around `COMMIT`); nothing else closes another session's connection.
+    pub async fn kill_connection(&self) -> Result<(), MySqlError> {
+        kill_on_side(
+            &self.profile,
+            self.password.clone(),
+            "KILL CONNECTION",
+            self.id,
+        )
+        .await
+    }
 }
 
 /// `InitExec` over a live driver connection.
@@ -195,7 +207,7 @@ impl Connection {
         };
         let info = ServerInfo {
             engine,
-            capabilities: engine.capabilities(),
+            capabilities: capabilities_for_version(engine, &facts.version_string),
             server_version: server_version(&facts.version_string),
             version_string: facts.version_string,
             current_user: facts.current_user,
@@ -389,11 +401,20 @@ pub async fn kill_query(
     password: Option<Secret>,
     connection_id: u64,
 ) -> Result<(), MySqlError> {
+    kill_on_side(profile, password, "KILL QUERY", connection_id).await
+}
+
+async fn kill_on_side(
+    profile: &ConnectionProfile,
+    password: Option<Secret>,
+    kill: &str,
+    connection_id: u64,
+) -> Result<(), MySqlError> {
     let opened = open_conn(profile, password.as_ref()).await?;
     // The endpoint must outlive the statement: dropping it closes a proxied connection.
     let _endpoint = opened.endpoint;
     let mut side = opened.conn;
-    let killed = match side.query_drop(format!("KILL QUERY {connection_id}")).await {
+    let killed = match side.query_drop(format!("{kill} {connection_id}")).await {
         Ok(()) => Ok(()),
         Err(mysql_async::Error::Server(e)) if e.code == ER_NO_SUCH_THREAD => Ok(()),
         Err(e) => Err(MySqlError::from_driver(e)),

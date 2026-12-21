@@ -20,10 +20,15 @@ use std::ops::Range;
 
 use rowan::GreenNode;
 
-pub use dialect::Dialect;
+pub use dialect::{Dialect, MySqlSyntax};
 pub use keywords::{is_name, is_reserved};
-pub use lexer::{LexConfig, Token, TokenKind, tokenize, tokenize_with};
-pub use statements::{StatementSpan, split, split_dialect, statement_at};
+pub use lexer::{
+    Delimiter, LexConfig, Token, TokenKind, VersionedComments, tokenize, tokenize_dialect,
+    tokenize_with,
+};
+pub use statements::{
+    StatementSpan, split, split_dialect, split_dialect_from, statement_at, statement_at_dialect,
+};
 pub use syntax_kind::{SqlLanguage, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
 /// Something wrong with the text, positioned at the token where it was noticed (an empty range at
@@ -53,7 +58,12 @@ impl Parse {
 }
 
 pub fn parse(text: &str, dialect: Dialect) -> Parse {
-    let all = tokenize_with(text, dialect.lex_config());
+    parse_from(text, dialect, None)
+}
+
+/// As [`parse`], for text that starts inside a `DELIMITER x` of an earlier chunk (MySQL).
+pub fn parse_from(text: &str, dialect: Dialect, delimiter: Option<&str>) -> Parse {
+    let all = tokenize_dialect(text, dialect, delimiter);
     let significant: Vec<Token> = all
         .iter()
         .filter(|t| !t.kind.is_trivia())

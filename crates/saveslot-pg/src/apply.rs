@@ -7,8 +7,6 @@
 //! `40003`, "result is ambiguous") is reported as [`ApplyError::Ambiguous`] and **never retried**:
 //! the changes may or may not have been applied.
 
-use std::time::Duration;
-
 use saveslot_core::{
     ApplyError, ApplyOptions, ApplyOutcome, ChangeRef, Chaos, EditPlan, StatementKind,
 };
@@ -47,14 +45,7 @@ pub async fn apply_plan(
     Err(ApplyError::RetriesExhausted { attempts: max })
 }
 
-/// 10 ms doubling to 500 ms, plus up to 50% jitter.
-pub(crate) fn backoff(attempt: u32) -> Duration {
-    let base = (10u64 << (attempt - 1).min(6)).min(500);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos()) as u64;
-    Duration::from_millis(base + nanos % (base / 2 + 1))
-}
+pub(crate) use saveslot_core::retry_backoff as backoff;
 
 pub(crate) async fn rollback(client: &Client) {
     let _ = client.simple_query("ROLLBACK").await;

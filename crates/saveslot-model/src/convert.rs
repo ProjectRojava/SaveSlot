@@ -24,6 +24,7 @@ fn columns(d: &TableDescription) -> Vec<Column> {
         .iter()
         .map(|c| Column {
             auto_increment: false,
+            on_update: None,
             invisible: false,
             unsigned: false,
             ordinal: u32::try_from(c.ordinal).unwrap_or(0),

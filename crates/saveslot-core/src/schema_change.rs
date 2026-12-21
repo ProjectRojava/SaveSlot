@@ -31,6 +31,9 @@ pub struct SchemaStatement {
     /// A check written as a query (`PRAGMA foreign_key_check`): any row it returns fails the
     /// change, before `COMMIT`. Only the SQLite runner supports it (ADR-060).
     pub must_return_nothing: bool,
+    /// The text has `;` of its own (a MySQL routine, trigger or event body): a script a client
+    /// reads needs a `DELIMITER` around it. The server takes the text as one statement.
+    pub needs_delimiter: bool,
 }
 
 impl SchemaStatement {
@@ -42,7 +45,21 @@ impl SchemaStatement {
             placement: Placement::Transaction,
             destructive: None,
             must_return_nothing: false,
+            needs_delimiter: false,
         }
+    }
+
+    /// The statement as a line of a script: terminated, and between `DELIMITER` lines when its
+    /// own text has semicolons.
+    pub fn script(&self) -> String {
+        if !self.needs_delimiter {
+            return format!("{};", self.sql);
+        }
+        let end = ["$$", "//", "%%", "@@"]
+            .into_iter()
+            .find(|d| !self.sql.contains(d))
+            .unwrap_or("$$");
+        format!("DELIMITER {end}\n{}{end}\nDELIMITER ;", self.sql)
     }
 }
 
@@ -51,6 +68,19 @@ impl SchemaStatement {
 pub fn runs_in_one_transaction(statements: &[SchemaStatement], caps: Capabilities) -> bool {
     caps.contains(Capabilities::TRANSACTIONAL_DDL)
         && statements.iter().all(|s| s.placement != Placement::Alone)
+}
+
+/// The sentence a preview shows when the change is several statements and the server cannot
+/// run them as one transaction: DDL commits by itself there, so a failure part-way leaves the
+/// statements before it in place. `None` when the change is all or nothing or cannot stop half
+/// way.
+pub fn partial_failure_notice(
+    statements: &[SchemaStatement],
+    caps: Capabilities,
+) -> Option<String> {
+    (statements.len() > 1 && !caps.contains(Capabilities::TRANSACTIONAL_DDL)).then(|| {
+        "These statements run one by one. If one fails, those before it stay applied.".to_owned()
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +95,12 @@ pub enum SchemaError {
     ReadOnly,
     #[error("{0}")]
     Session(String),
+    /// An all-or-nothing run was asked of a server whose DDL commits by itself.
+    #[error(
+        "this server cannot change the schema in one transaction (it lacks TRANSACTIONAL_DDL), \
+         so the change cannot be all or nothing"
+    )]
+    NotTransactional,
     #[error("{} (SQLSTATE {})", error.message, error.sqlstate)]
     Db {
         /// Index of the statement that failed; the number of statements when `COMMIT` did.
@@ -137,5 +173,53 @@ mod tests {
         let mut lone = plain.clone();
         lone[0].placement = Placement::Alone;
         assert!(!runs_in_one_transaction(&lone, caps(EngineKind::Postgres)));
+    }
+}
+
+#[cfg(test)]
+mod script_tests {
+    use super::{SchemaStatement, partial_failure_notice};
+    use crate::Capabilities;
+
+    #[test]
+    fn a_plain_statement_ends_with_a_semicolon() {
+        assert_eq!(
+            SchemaStatement::new("DROP TABLE t", "s.t").script(),
+            "DROP TABLE t;"
+        );
+    }
+
+    #[test]
+    fn a_body_with_semicolons_goes_between_delimiter_lines() {
+        let mut s =
+            SchemaStatement::new("CREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END", "s.p");
+        s.needs_delimiter = true;
+        assert_eq!(
+            s.script(),
+            "DELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END$$\nDELIMITER ;"
+        );
+    }
+
+    #[test]
+    fn the_delimiter_is_not_one_the_body_contains() {
+        let mut s = SchemaStatement::new("CREATE PROCEDURE p() BEGIN SELECT '$$'; END", "s.p");
+        s.needs_delimiter = true;
+        assert!(s.script().starts_with("DELIMITER //\n"), "{}", s.script());
+    }
+
+    #[test]
+    fn the_preview_says_a_failure_leaves_earlier_statements_applied_when_ddl_is_not_transactional()
+    {
+        let two = [
+            SchemaStatement::new("A", "s.a"),
+            SchemaStatement::new("B", "s.b"),
+        ];
+        let notice = partial_failure_notice(&two, Capabilities::NONE).expect("a notice");
+        assert!(notice.contains("those before it stay applied"), "{notice}");
+        assert_eq!(
+            partial_failure_notice(&two, Capabilities::TRANSACTIONAL_DDL),
+            None
+        );
+        assert_eq!(partial_failure_notice(&two[..1], Capabilities::NONE), None);
     }
 }

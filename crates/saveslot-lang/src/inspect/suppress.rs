@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use saveslot_sql::{LexConfig, TokenKind, tokenize_with};
+use saveslot_sql::{TokenKind, tokenize_with};
 
 use super::{Finding, UNUSED_SUPPRESSION, registry};
 use crate::Severity;
@@ -24,13 +24,8 @@ pub(super) struct Suppressions {
 
 pub(super) fn scan(a: &Analysis) -> Suppressions {
     let text = a.text();
-    let cfg = LexConfig {
-        backtick_quote: a.dialect() == saveslot_sql::Dialect::Sqlite,
-        bracket_quote: a.dialect() == saveslot_sql::Dialect::Sqlite,
-        ..LexConfig::default()
-    };
     let mut list = Vec::new();
-    for token in tokenize_with(text, cfg) {
+    for token in tokenize_with(text, crate::cursor::plain_lex(a.dialect())) {
         if token.kind != TokenKind::LineComment {
             continue;
         }

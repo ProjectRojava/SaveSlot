@@ -26,6 +26,10 @@ const PROBE: &str = include_str!("queries/probe.sql");
 const SCHEMAS: &str = include_str!("queries/schemas.sql");
 const TABLES: &str = include_str!("queries/tables.sql");
 const COLUMNS: &str = include_str!("queries/columns.sql");
+const TABLE_COLUMNS: &str = include_str!("queries/table_columns.sql");
+const LIST_RELATIONS: &str = include_str!("queries/list_relations.sql");
+const TABLE_ESTIMATE: &str = include_str!("queries/table_estimate.sql");
+const TABLE_PRIMARY_KEY: &str = include_str!("queries/table_primary_key.sql");
 const INDEXES: &str = include_str!("queries/indexes.sql");
 const INDEXES_WITH_EXPRESSIONS: &str = include_str!("queries/indexes_with_expressions.sql");
 const KEY_COLUMNS: &str = include_str!("queries/key_columns.sql");
@@ -112,6 +116,87 @@ pub(crate) async fn fresh_statistics(conn: &mut Connection) -> Result<(), MySqlE
         Err(MySqlError::Lost(e)) => Err(MySqlError::Lost(e)),
         _ => Ok(()),
     }
+}
+
+/// The tables and views of `schema` (a MySQL database), in name order. A view has no row estimate
+/// and no comment worth showing (the server writes `VIEW` there).
+pub async fn list_relations(
+    conn: &mut Connection,
+    schema: &str,
+) -> Result<Vec<saveslot_core::RelationInfo>, MySqlError> {
+    Ok(rows(conn, LIST_RELATIONS, &[schema])
+        .await?
+        .iter()
+        .filter_map(|r| {
+            let name = owned(r, 0)?;
+            let view = owned(r, 1)?.contains("VIEW");
+            Some(saveslot_core::RelationInfo {
+                name,
+                kind: if view {
+                    saveslot_core::RelationKind::View
+                } else {
+                    saveslot_core::RelationKind::Table
+                },
+                parent: None,
+                estimated_rows: if view {
+                    None
+                } else {
+                    owned(r, 2)
+                        .and_then(|v| v.parse::<i64>().ok())
+                        .filter(|n| *n >= 0)
+                },
+                comment: owned(r, 3).filter(|c| !c.is_empty() && !(view && c == "VIEW")),
+                has_row_identity: None,
+            })
+        })
+        .collect())
+}
+
+/// The server's estimate of a table's rows (InnoDB's statistics: off by up to a few tenths, and
+/// exact for nothing). `None` for a view, which has no row count.
+pub async fn estimate_rows(
+    conn: &mut Connection,
+    schema: &str,
+    table: &str,
+) -> Result<Option<i64>, MySqlError> {
+    Ok(rows(conn, TABLE_ESTIMATE, &[schema, table])
+        .await?
+        .first()
+        .and_then(|r| owned(r, 0))
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|n| *n >= 0))
+}
+
+/// One table's columns for the grid, in order: the column type as the server spells it, whether
+/// the column is invisible, its place in the primary key, and whether it refuses NULL. Two
+/// join-free queries: a join of `information_schema` tables is slow on MariaDB (16d).
+pub async fn table_columns(
+    conn: &mut Connection,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<saveslot_core::TableColumn>, MySqlError> {
+    let key: Vec<(String, u32)> = rows(conn, TABLE_PRIMARY_KEY, &[schema, table])
+        .await?
+        .iter()
+        .filter_map(|r| Some((owned(r, 0)?, owned(r, 1)?.parse().ok()?)))
+        .collect();
+    Ok(rows(conn, TABLE_COLUMNS, &[schema, table])
+        .await?
+        .iter()
+        .filter_map(|r| {
+            let name = owned(r, 0)?;
+            let pk_position = key.iter().find(|(c, _)| *c == name).map(|(_, p)| *p);
+            Some(saveslot_core::TableColumn {
+                type_name: owned(r, 1)?,
+                // MySQL has no type oids; the text is what the value categories use.
+                type_oid: 0,
+                hidden: owned(r, 3).is_some_and(|e| e.to_ascii_uppercase().contains("INVISIBLE")),
+                pk_position,
+                not_null: owned(r, 2).as_deref() == Some("NO"),
+                name,
+            })
+        })
+        .collect())
 }
 
 pub(crate) async fn catalog_shape(conn: &mut Connection) -> Result<CatalogShape, MySqlError> {
@@ -410,10 +495,19 @@ fn column_of(m: &Mapper<'_>, r: &Row, json_columns: &[(String, String)]) -> Colu
         invisible: upper.contains("INVISIBLE"),
         unsigned: type_name.to_ascii_lowercase().contains("unsigned"),
         auto_increment: upper.contains("AUTO_INCREMENT"),
+        on_update: on_update_of(extra),
         collation: owned(r, 7),
         comment: owned(r, 10).filter(|c| !c.is_empty()),
         type_name,
     }
+}
+
+/// The expression of `ON UPDATE …` in a column's `EXTRA` (`on update CURRENT_TIMESTAMP(3)`).
+fn on_update_of(extra: &str) -> Option<String> {
+    let lower = extra.to_ascii_lowercase();
+    let at = lower.find("on update ")?;
+    let rest = extra.get(at + "on update ".len()..)?.trim();
+    (!rest.is_empty()).then(|| rest.to_owned())
 }
 
 /// The rows of one index in order, keyed by `(table, index)`.

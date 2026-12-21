@@ -19,6 +19,7 @@ fn is_statement(k: SyntaxKind) -> bool {
         k,
         OPAQUE_STMT
             | META_STMT
+            | DELIMITER_STMT
             | SELECT_STMT
             | INSERT_STMT
             | UPDATE_STMT

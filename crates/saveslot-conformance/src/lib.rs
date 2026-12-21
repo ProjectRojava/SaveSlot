@@ -196,6 +196,28 @@ impl Target {
         }
     }
 
+    /// `1..=n` (at most 100 000) as a query of one column, `g`, in the engine's own syntax.
+    pub fn series(&self, n: usize) -> String {
+        match self.engine {
+            EngineKind::Sqlite => format!(
+                "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < {n}) \
+                 SELECT x AS g FROM c"
+            ),
+            // No `generate_series`, and a recursive CTE stops at 1000 iterations on MySQL: five
+            // digits make the numbers.
+            EngineKind::MySql | EngineKind::MariaDb => {
+                let digit = "(SELECT 0 AS d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL \
+                             SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 \
+                             UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)";
+                format!(
+                    "SELECT g FROM (SELECT a.d + 10 * b.d + 100 * c.d + 1000 * e.d + 10000 * f.d + 1 \
+                     AS g FROM {digit} a, {digit} b, {digit} c, {digit} e, {digit} f) s WHERE g <= {n}"
+                )
+            }
+            _ => format!("SELECT generate_series(1, {n}) AS g"),
+        }
+    }
+
     /// `table` with three rows: `(1, 'a', 10)`, `(2, 'b', 20)`, `(3, 'c', NULL)`.
     pub fn create_fixture(&self, s: &SessionHandle, table: &str) {
         for sql in [

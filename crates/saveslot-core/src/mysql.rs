@@ -2,7 +2,7 @@
 //! the two dialects, and the `$n` → `?` rewrite their wire protocol needs.
 
 use crate::dialect::Dialect;
-use crate::engine::EngineKind;
+use crate::engine::{Capabilities, EngineKind};
 use crate::error::CoreError;
 
 /// Which server answered. The scheme of a URL is only a hint: the version string decides.
@@ -23,12 +23,47 @@ pub struct MySqlServerInfo {
     pub character_set_server: String,
 }
 
+/// How a MySQL-family server compares names, for the language layer (ADR-084): tables and
+/// databases follow `lower_case_table_names`; columns, aliases, routines and triggers are
+/// case-insensitive whatever it says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameRules {
+    /// `0` compares table and database names exactly, `1` and `2` without regard to case.
+    pub lower_case_table_names: u8,
+    /// The session's current database: where an unqualified name is looked up until `USE`.
+    pub default_schema: Option<String>,
+}
+
+impl NameRules {
+    pub fn new(info: &MySqlServerInfo, current_database: &str) -> Self {
+        Self {
+            lower_case_table_names: info.lower_case_table_names,
+            default_schema: Some(current_database.to_owned()).filter(|d| !d.is_empty()),
+        }
+    }
+}
+
 pub fn flavor_from_version(version_string: &str) -> MySqlFlavor {
     if version_string.to_ascii_lowercase().contains("mariadb") {
         MySqlFlavor::MariaDb
     } else {
         MySqlFlavor::MySql
     }
+}
+
+/// `major * 10000 + minor * 100 + patch` from a server's version text (`8.4.3`,
+/// `11.8.2-MariaDB`, `5.5.5-10.11.6-MariaDB`); `None` when it has no leading number.
+pub fn version_number(version: &str) -> Option<u32> {
+    // MariaDB's replication-compatible prefix: the real version follows it.
+    let v = version
+        .trim()
+        .strip_prefix("5.5.5-")
+        .unwrap_or(version.trim());
+    let mut parts = v.split(['.', '-', ' ']).map(|p| p.parse::<u32>().ok());
+    let major = parts.next()??;
+    let minor = parts.next().flatten().unwrap_or(0);
+    let patch = parts.next().flatten().unwrap_or(0);
+    Some(major.saturating_mul(10_000) + minor.min(99) * 100 + patch.min(99))
 }
 
 impl MySqlServerInfo {
@@ -82,6 +117,32 @@ pub fn dialect_for_server(engine: EngineKind, sql_mode: &str) -> &'static dyn Di
         (EngineKind::MariaDb, false) => &MARIADB,
         (EngineKind::MariaDb, true) => &MARIADB_NO_BACKSLASH,
         (other, _) => crate::dialect::dialect_for(other),
+    }
+}
+
+/// The first word of a column type: `int unsigned` and `varchar(20)` give `int` and `varchar`.
+fn base_type(type_name: &str) -> String {
+    type_name
+        .trim()
+        .split(|c: char| c == '(' || c.is_whitespace())
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+/// `\x` as a hex literal, which reads the same under every `sql_mode`.
+const BYTES_PREFIX: &str = "0x5c78";
+
+fn server_text(col: &str, type_name: &str) -> String {
+    match base_type(type_name).as_str() {
+        "binary" | "varbinary" | "tinyblob" | "blob" | "mediumblob" | "longblob" | "geometry"
+        | "point" | "linestring" | "polygon" | "multipoint" | "multilinestring"
+        | "multipolygon" | "geometrycollection" => {
+            format!("CONCAT({BYTES_PREFIX}, LOWER(HEX({col})))")
+        }
+        "bit" => format!("CAST(CAST({col} AS UNSIGNED) AS CHAR)"),
+        "float" | "double" | "real" => format!("CAST(CAST({col} AS DOUBLE) AS CHAR)"),
+        _ => format!("CAST({col} AS CHAR)"),
     }
 }
 
@@ -143,18 +204,55 @@ impl Dialect for MySqlDialect {
     /// exception: the server compares it as a double, so `float_col = '0.1'` matches nothing and
     /// the value must be cast to the column's own type first (S23).
     fn typed_param(&self, n: usize, type_name: &str) -> String {
-        if type_name
-            .trim_start()
-            .to_ascii_lowercase()
-            .starts_with("float")
-        {
-            format!("CAST(${n} AS FLOAT)")
-        } else {
-            format!("${n}")
+        let ty = type_name.trim_start().to_ascii_lowercase();
+        let base = ty.split(['(', ' ']).next().unwrap_or("");
+        match base {
+            "float" => format!("CAST(${n} AS FLOAT)"),
+            // The grid shows binary as `\x` and hex (S23) and BIT as a decimal; a bound string
+            // would be stored as its characters. Text without the `\x` prefix is kept as typed.
+            "binary" | "varbinary" | "tinyblob" | "blob" | "mediumblob" | "longblob" => format!(
+                "CASE WHEN LEFT(${n}, 2) = 0x5c78 THEN UNHEX(SUBSTRING(${n}, 3)) ELSE ${n} END"
+            ),
+            "bit" => format!("CAST(${n} AS UNSIGNED)"),
+            _ => format!("${n}"),
         }
     }
     fn text_param(&self, n: usize) -> String {
         format!("CAST(${n} AS CHAR)")
+    }
+    fn not_distinct(&self, a: &str, b: &str) -> String {
+        format!("{a} <=> {b}")
+    }
+    fn row_comparison_seeks(&self) -> bool {
+        false
+    }
+    /// Neither server has `UPDATE … RETURNING`, and MySQL has no `DELETE … RETURNING` either;
+    /// the driver counts matched rows (`CLIENT_FOUND_ROWS`), the same for all three statements.
+    fn counts_rows_by_returning(&self) -> bool {
+        false
+    }
+    fn insert_default_values(&self, table: &str) -> String {
+        format!("INSERT INTO {table} () VALUES ()")
+    }
+    /// The server's own text of a column. The driver prints most types the way the server does
+    /// (S23), but not these: a binary string would be read as characters, a `BIT` as raw bytes, and
+    /// a float is printed by the client (`1e22` against `10000000000000000000000`), which then never
+    /// equals the server's text in an optimistic check.
+    fn select_expr(&self, quoted_column: &str, type_name: &str) -> String {
+        server_text(quoted_column, type_name)
+    }
+    /// `CAST(x AS CHAR)` compares through the collation; `BINARY` compares bytes (checked on both
+    /// servers: `'ABC'` equals `'abc'` and `'a'` equals `'a '` as CHAR, not as BINARY).
+    fn exact_text_expr(&self, quoted_column: &str, type_name: &str) -> String {
+        format!("CAST({} AS BINARY)", server_text(quoted_column, type_name))
+    }
+    fn exact_text_param(&self, n: usize) -> String {
+        format!("CAST(${n} AS BINARY)")
+    }
+    /// A backslash is the default escape of `LIKE` in every mode, and spelling it in a literal
+    /// would differ under `NO_BACKSLASH_ESCAPES`.
+    fn like_escape(&self) -> &'static str {
+        ""
     }
     fn literal(&self, value: &str) -> String {
         let mut out = String::with_capacity(value.len() + 2);
@@ -195,87 +293,38 @@ impl Dialect for MySqlDialect {
 
 /// Rewrite the planners' `$n` markers into `?` placeholders in order of appearance, with the
 /// values in that order (a marker used twice repeats its value). Markers inside strings,
-/// identifiers and comments are left alone.
+/// identifiers and comments are left alone; the MySQL lexer decides what those are, including a
+/// `/*!NNNNN … */` that the server runs as code.
 pub fn positionalize(
     sql: &str,
     params: &[Option<String>],
     no_backslash_escapes: bool,
 ) -> Result<(String, Vec<Option<String>>), CoreError> {
-    let bytes = sql.as_bytes();
+    let cfg = saveslot_sql::Dialect::MySql(saveslot_sql::MySqlSyntax {
+        no_backslash_escapes,
+        ..Default::default()
+    })
+    .lex_config();
     let mut out = String::with_capacity(sql.len());
     let mut values = Vec::new();
-    let mut i = 0;
-    // Everything below only looks at ASCII bytes, so slicing at `i` stays on a character boundary.
-    while i < bytes.len() {
-        let c = bytes[i];
-        let end = match c {
-            b'\'' | b'"' | b'`' => quoted_end(bytes, i, no_backslash_escapes),
-            b'#' => line_end(bytes, i),
-            b'-' if bytes.get(i + 1) == Some(&b'-')
-                && bytes
-                    .get(i + 2)
-                    .is_none_or(|b| b.is_ascii_whitespace() || b.is_ascii_control()) =>
-            {
-                line_end(bytes, i)
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => sql[i + 2..]
-                .find("*/")
-                .map_or(bytes.len(), |p| i + 2 + p + 2),
-            b'$' => {
-                let digits = bytes[i + 1..]
-                    .iter()
-                    .take_while(|b| b.is_ascii_digit())
-                    .count();
-                if digits == 0 {
-                    out.push('$');
-                    i += 1;
-                    continue;
-                }
-                let n: usize = sql[i + 1..i + 1 + digits].parse().unwrap_or(0);
-                let value = n
-                    .checked_sub(1)
-                    .and_then(|k| params.get(k))
-                    .ok_or_else(|| CoreError::Invalid(format!("parameter ${n} has no value")))?;
-                out.push('?');
-                values.push(value.clone());
-                i += 1 + digits;
-                continue;
-            }
-            _ => {
-                let ch = sql[i..].chars().next().map_or(1, char::len_utf8);
-                out.push_str(&sql[i..i + ch]);
-                i += ch;
-                continue;
-            }
+    for token in saveslot_sql::tokenize_with(sql, cfg) {
+        let text = &sql[token.range];
+        let marker = (token.kind == saveslot_sql::TokenKind::Param)
+            .then(|| text.strip_prefix('$'))
+            .flatten();
+        let Some(digits) = marker else {
+            out.push_str(text);
+            continue;
         };
-        out.push_str(&sql[i..end]);
-        i = end;
+        let n: usize = digits.parse().unwrap_or(0);
+        let value = n
+            .checked_sub(1)
+            .and_then(|k| params.get(k))
+            .ok_or_else(|| CoreError::Invalid(format!("parameter ${n} has no value")))?;
+        out.push('?');
+        values.push(value.clone());
     }
     Ok((out, values))
-}
-
-/// The index just past the closing quote of the quoted text starting at `start` (or the end of
-/// the input when it never closes). A doubled quote stays inside; a backslash escapes in strings
-/// unless `NO_BACKSLASH_ESCAPES`.
-fn quoted_end(bytes: &[u8], start: usize, no_backslash_escapes: bool) -> usize {
-    let quote = bytes[start];
-    let mut i = start + 1;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' if quote != b'`' && !no_backslash_escapes => i += 2,
-            b if b == quote && bytes.get(i + 1) == Some(&quote) => i += 2,
-            b if b == quote => return i + 1,
-            _ => i += 1,
-        }
-    }
-    bytes.len()
-}
-
-fn line_end(bytes: &[u8], start: usize) -> usize {
-    bytes[start..]
-        .iter()
-        .position(|&b| b == b'\n')
-        .map_or(bytes.len(), |p| start + p + 1)
 }
 
 /// Whether a session is inside a transaction after the successful statement `sql`, given whether
@@ -377,6 +426,27 @@ pub fn enum_labels(column_type: &str) -> Vec<String> {
     labels
 }
 
+/// What this server can do among the things that depend on its version: the engine's
+/// capabilities less what an old release lacks. `version` is the server's version text.
+pub fn capabilities_for_version(engine: EngineKind, version: &str) -> Capabilities {
+    let caps = engine.capabilities();
+    let Some(number) = version_number(version) else {
+        return caps;
+    };
+    let (invisible_from, rename_from) = match engine {
+        EngineKind::MariaDb => (100_300, 100_502),
+        _ => (80_023, 80_000),
+    };
+    let mut caps = caps;
+    if number < invisible_from {
+        caps = caps.without(Capabilities::INVISIBLE_COLUMNS);
+    }
+    if number < rename_from {
+        caps = caps.without(Capabilities::RENAME_COLUMN);
+    }
+    caps
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,6 +459,29 @@ mod tests {
             lower_case_table_names: 0,
             character_set_server: "utf8mb4".into(),
         }
+    }
+
+    #[test]
+    fn an_old_server_lacks_rename_column_and_invisible_columns() {
+        use Capabilities as C;
+        let caps = |e, v| capabilities_for_version(e, v);
+        assert!(caps(EngineKind::MySql, "8.4.3").contains(C::RENAME_COLUMN | C::INVISIBLE_COLUMNS));
+        assert!(!caps(EngineKind::MySql, "5.7.44").contains(C::RENAME_COLUMN));
+        let eight_zero = caps(EngineKind::MySql, "8.0.20");
+        assert!(
+            eight_zero.contains(C::RENAME_COLUMN) && !eight_zero.contains(C::INVISIBLE_COLUMNS)
+        );
+        assert!(!caps(EngineKind::MariaDb, "10.4.32-MariaDB").contains(C::RENAME_COLUMN));
+        assert!(caps(EngineKind::MariaDb, "10.5.2-MariaDB").contains(C::RENAME_COLUMN));
+        assert!(
+            caps(EngineKind::MariaDb, "11.8.2-MariaDB")
+                .contains(C::ONLINE_DDL_OPTIONS | C::TABLE_OPTIONS)
+        );
+        // A version that cannot be read keeps what the engine promises.
+        assert_eq!(
+            caps(EngineKind::MySql, "unknown"),
+            EngineKind::MySql.capabilities()
+        );
     }
 
     #[test]
@@ -494,6 +587,25 @@ mod tests {
     }
 
     #[test]
+    fn version_numbers_follow_the_server_text() {
+        assert_eq!(version_number("8.4.3"), Some(80403));
+        assert_eq!(version_number("11.8.2-MariaDB"), Some(110802));
+        assert_eq!(version_number("5.5.5-10.11.6-MariaDB-log"), Some(101106));
+        assert_eq!(version_number("9.1"), Some(90100));
+        assert_eq!(version_number("8.0.40-0ubuntu0.22.04.1"), Some(80040));
+        assert_eq!(version_number("v26.4.0"), None);
+        assert_eq!(version_number(""), None);
+    }
+
+    #[test]
+    fn a_marker_inside_a_version_comment_is_a_parameter_because_the_server_runs_it() {
+        let (out, vals) =
+            positionalize("SELECT /*!50000 $1 */ /* $2 */ $1", &p(&["a", "b"]), false).unwrap();
+        assert_eq!(out, "SELECT /*!50000 ? */ /* $2 */ ?");
+        assert_eq!(vals, p(&["a", "a"]));
+    }
+
+    #[test]
     fn params_are_bare_markers_and_text_comparisons_cast_to_char() {
         let d = dialect_for_server(EngineKind::MySql, "");
         assert_eq!(d.typed_param(3, "bigint"), "$3");
@@ -510,6 +622,30 @@ mod tests {
         assert_eq!(d.typed_param(2, "FLOAT UNSIGNED"), "CAST($2 AS FLOAT)");
         assert_eq!(d.typed_param(2, "double"), "$2");
         assert_eq!(d.typed_param(2, "decimal(10,2)"), "$2");
+    }
+
+    #[test]
+    fn binary_and_bit_columns_are_written_from_the_text_the_grid_shows() {
+        let d = dialect_for_server(EngineKind::MySql, "");
+        // A bound string would be stored as its characters: `\x00ff` as six bytes, `5` as 0x35.
+        for ty in ["blob", "LONGBLOB", "varbinary(16)", "binary(4)", "tinyblob"] {
+            assert_eq!(
+                d.typed_param(2, ty),
+                "CASE WHEN LEFT($2, 2) = 0x5c78 THEN UNHEX(SUBSTRING($2, 3)) ELSE $2 END",
+                "{ty}"
+            );
+        }
+        assert_eq!(d.typed_param(4, "bit(8)"), "CAST($4 AS UNSIGNED)");
+        assert_eq!(d.typed_param(4, "bit"), "CAST($4 AS UNSIGNED)");
+        for ty in [
+            "varchar(20)",
+            "text",
+            "geometry",
+            "bigint unsigned",
+            "bitfield",
+        ] {
+            assert_eq!(d.typed_param(1, ty), "$1", "{ty}");
+        }
     }
 
     #[test]

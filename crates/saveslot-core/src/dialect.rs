@@ -58,6 +58,65 @@ pub trait Dialect: Send + Sync + std::fmt::Debug {
     /// last, CockroachDB and SQLite first. `DESC` puts them at the other end.
     fn nulls_first_when_ascending(&self) -> bool;
 
+    /// `a` equals `b`, a NULL being equal to a NULL (the optimistic checks of edits).
+    fn not_distinct(&self, a: &str, b: &str) -> String {
+        format!("{a} IS NOT DISTINCT FROM {b}")
+    }
+
+    /// A column (already quoted) as the text a page shows. The default is [`text_expr`]
+    /// (Self::text_expr); a dialect whose driver cannot print a type the way the server compares it
+    /// returns the server's own text.
+    fn select_expr(&self, quoted_column: &str, _type_name: &str) -> String {
+        self.text_expr(quoted_column)
+    }
+
+    /// A column as the text an optimistic check compares with what the grid read. PostgreSQL's
+    /// text compares exactly; MySQL's collation does not (`'a'` equals `'A'` and `'a '`), so its
+    /// form compares bytes.
+    fn exact_text_expr(&self, quoted_column: &str, _type_name: &str) -> String {
+        self.text_expr(quoted_column)
+    }
+
+    /// Parameter `n` as the text it is compared with by [`exact_text_expr`](Self::exact_text_expr).
+    fn exact_text_param(&self, n: usize) -> String {
+        self.text_param(n)
+    }
+
+    /// Whether `(a, b) > (x, y)` is one index range scan. MySQL and MariaDB read the index from its
+    /// start and filter instead, so a deep page needs the expanded comparison there.
+    fn row_comparison_seeks(&self) -> bool {
+        true
+    }
+
+    /// The quoted alias every planner gives the table it reads (`"_t"`).
+    fn row_alias(&self) -> String {
+        self.quote_ident("_t").unwrap_or_else(|_| "\"_t\"".into())
+    }
+
+    /// The `ESCAPE` clause after a `LIKE` whose pattern escapes with a backslash (empty where
+    /// the backslash is already the default).
+    fn like_escape(&self) -> &'static str {
+        " ESCAPE '\\'"
+    }
+
+    /// Whether `UPDATE` and `DELETE` can end in `RETURNING 1`, which is how the planner proves a
+    /// row matched. Where not (MySQL), the driver counts the rows the server matched.
+    fn counts_rows_by_returning(&self) -> bool {
+        true
+    }
+
+    /// Whether `INSERT` can end in `RETURNING <columns>`. Where not, the plan carries a re-select.
+    fn insert_returning(&self) -> bool {
+        self.engine()
+            .capabilities()
+            .contains(crate::Capabilities::RETURNING)
+    }
+
+    /// An `INSERT` of one row with every column at its default.
+    fn insert_default_values(&self, table: &str) -> String {
+        format!("INSERT INTO {table} DEFAULT VALUES")
+    }
+
     /// Whether `UPDATE … SET col = DEFAULT` is valid.
     fn update_default(&self) -> bool {
         self.engine()

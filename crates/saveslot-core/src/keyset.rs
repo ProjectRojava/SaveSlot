@@ -13,7 +13,6 @@ use crate::error::CoreError;
 use crate::filter::conditions;
 use crate::model::Cell;
 use crate::page::{Dir, PageQuery, PageRequest, TableColumn, primary_key, select_list};
-use crate::sql::quote_ident;
 
 /// One column of the paging order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,6 +110,7 @@ pub fn build_keyset_query(
     req: &PageRequest,
     keys: &[KeyColumn],
     seek: &Seek,
+    meta: &[TableColumn],
 ) -> Result<PageQuery, CoreError> {
     if keys.is_empty() {
         return Err(CoreError::Invalid("keyset paging needs a key".into()));
@@ -136,18 +136,20 @@ pub fn build_keyset_query(
         .iter()
         .map(|k| {
             Ok(format!(
-                "\"_t\".{} {}",
-                quote_ident(&k.name)?,
+                "{}.{} {}",
+                dialect.row_alias(),
+                dialect.quote_ident(&k.name)?,
                 if dir(k) == Dir::Asc { "ASC" } else { "DESC" }
             ))
         })
         .collect();
     params.push(req.limit.to_string());
     let sql = format!(
-        "SELECT {}\nFROM {}.{} AS \"_t\"{}\nORDER BY {}\nLIMIT {}",
-        select_list(dialect, &req.columns, &req.computed)?,
-        quote_ident(&req.table.schema)?,
-        quote_ident(&req.table.name)?,
+        "SELECT {}\nFROM {}.{} AS {}{}\nORDER BY {}\nLIMIT {}",
+        select_list(dialect, &req.columns, &req.computed, meta)?,
+        dialect.quote_ident(&req.table.schema)?,
+        dialect.quote_ident(&req.table.name)?,
+        dialect.row_alias(),
         if conditions.is_empty() {
             String::new()
         } else {
@@ -170,11 +172,16 @@ fn predicate(
 ) -> Result<String, CoreError> {
     let cols: Vec<String> = keys
         .iter()
-        .map(|k| quote_ident(&k.name).map(|q| format!("\"_t\".{q}")))
+        .map(|k| {
+            dialect
+                .quote_ident(&k.name)
+                .map(|q| format!("{}.{q}", dialect.row_alias()))
+        })
         .collect::<Result<_, _>>()?;
     let first_dir = dir(&keys[0]);
     let simple = keys.iter().all(|k| !k.nullable && dir(k) == first_dir)
-        && bound.iter().all(Option::is_some);
+        && bound.iter().all(Option::is_some)
+        && (keys.len() == 1 || dialect.row_comparison_seeks());
     // One parameter per non-NULL boundary value, numbered in order of first use.
     let placeholders: Vec<Option<String>> = keys
         .iter()
@@ -192,7 +199,7 @@ fn predicate(
         return Ok(if cols.len() == 1 {
             format!("{} {} {}", cols[0], op(first_dir), values[0])
         } else {
-            // Row comparison: one index range scan on all three engines.
+            // Row comparison: one index range scan where `row_comparison_seeks`.
             format!(
                 "({}) {} ({})",
                 cols.join(", "),
@@ -315,6 +322,7 @@ mod tests {
             &req(&["id", "customer"], None),
             &keys,
             &Seek::After(vec![v("42")]),
+            &[],
         )
         .unwrap();
         assert_eq!(
@@ -341,6 +349,7 @@ mod tests {
             &req(&["region", "id"], Some("id > 10")),
             &keys,
             &Seek::After(vec![v("eu"), v("7")]),
+            &[],
         )
         .unwrap();
         assert!(
@@ -363,6 +372,7 @@ mod tests {
             &r,
             &keys,
             &Seek::Before(vec![v("2026-01-01 00:00:00+00"), v("9")]),
+            &[],
         )
         .unwrap();
         // Mixed directions: the expanded form, with each direction reversed.
@@ -379,7 +389,7 @@ mod tests {
                 .sql
                 .contains("ORDER BY \"_t\".\"placed\" ASC, \"_t\".\"id\" DESC")
         );
-        let end = build_keyset_query(d, &r, &keys, &Seek::End).unwrap();
+        let end = build_keyset_query(d, &r, &keys, &Seek::End, &[]).unwrap();
         assert!(!end.sql.contains("WHERE"));
         assert!(end.sql.contains(
             "ORDER BY \"_t\".\"placed\" ASC, \"_t\".\"id\" DESC\nLIMIT $1::text::bigint"
@@ -394,14 +404,16 @@ mod tests {
         // PostgreSQL sorts NULLs last when ascending: after "bob" come bigger names, then NULLs.
         let pg = dialect_for(EngineKind::Postgres);
         let keys = key_order(pg, &order, &orders()).unwrap();
-        let q = build_keyset_query(pg, &r, &keys, &Seek::After(vec![v("bob"), v("3")])).unwrap();
+        let q =
+            build_keyset_query(pg, &r, &keys, &Seek::After(vec![v("bob"), v("3")]), &[]).unwrap();
         assert!(q.sql.contains(
             "WHERE (((\"_t\".\"customer\" > $1::text::text OR \"_t\".\"customer\" IS NULL))\n    \
              OR (\"_t\".\"customer\" = $1::text::text AND \"_t\".\"id\" > $2::text::bigint))"
         ), "{}", q.sql);
         // CockroachDB sorts them first: NULLs are behind "bob" already.
         let crdb = dialect_for(EngineKind::Cockroach);
-        let q = build_keyset_query(crdb, &r, &keys, &Seek::After(vec![v("bob"), v("3")])).unwrap();
+        let q =
+            build_keyset_query(crdb, &r, &keys, &Seek::After(vec![v("bob"), v("3")]), &[]).unwrap();
         assert!(
             q.sql.contains(
                 "WHERE ((\"_t\".\"customer\" > $1::text::text)\n    \
@@ -412,14 +424,14 @@ mod tests {
         );
         // A NULL boundary: on CockroachDB every non-NULL name follows it; on PostgreSQL only the
         // NULL rows with a bigger id do.
-        let q = build_keyset_query(crdb, &r, &keys, &Seek::After(vec![None, v("3")])).unwrap();
+        let q = build_keyset_query(crdb, &r, &keys, &Seek::After(vec![None, v("3")]), &[]).unwrap();
         assert!(
             q.sql.contains("\"_t\".\"customer\" IS NOT NULL"),
             "{}",
             q.sql
         );
         assert_eq!(q.params, ["3", "500"]);
-        let q = build_keyset_query(pg, &r, &keys, &Seek::After(vec![None, v("3")])).unwrap();
+        let q = build_keyset_query(pg, &r, &keys, &Seek::After(vec![None, v("3")]), &[]).unwrap();
         assert!(
             q.sql.contains(
                 "WHERE (\"_t\".\"customer\" IS NULL AND \"_t\".\"id\" > $1::text::bigint)"
@@ -434,8 +446,14 @@ mod tests {
         let d = dialect_for(EngineKind::Sqlite);
         let meta = vec![col("id", "INTEGER", Some(1), true)];
         let keys = key_order(d, &[], &meta).unwrap();
-        let q =
-            build_keyset_query(d, &req(&["id"], None), &keys, &Seek::After(vec![v("5")])).unwrap();
+        let q = build_keyset_query(
+            d,
+            &req(&["id"], None),
+            &keys,
+            &Seek::After(vec![v("5")]),
+            &[],
+        )
+        .unwrap();
         assert!(
             q.sql
                 .contains("WHERE \"_t\".\"id\" > $1\nORDER BY \"_t\".\"id\" ASC\nLIMIT $2"),
@@ -448,7 +466,9 @@ mod tests {
     fn a_boundary_of_the_wrong_length_is_refused() {
         let d = dialect_for(EngineKind::Postgres);
         let keys = key_order(d, &[], &orders()).unwrap();
-        assert!(build_keyset_query(d, &req(&["id"], None), &keys, &Seek::After(vec![])).is_err());
+        assert!(
+            build_keyset_query(d, &req(&["id"], None), &keys, &Seek::After(vec![]), &[]).is_err()
+        );
     }
 
     #[test]
@@ -459,5 +479,49 @@ mod tests {
         let row = vec![Cell::Null, Cell::text("8")];
         assert_eq!(key_values(&keys, &columns, &row), Some(vec![None, v("8")]));
         assert_eq!(key_values(&keys, &columns[..1], &row), None);
+    }
+    #[test]
+    fn mysql_keyset_queries_use_backticks_and_row_comparison() {
+        let d = dialect_for(EngineKind::MySql);
+        let keys = key_order(d, &[], &orders()).unwrap();
+        let q = build_keyset_query(
+            d,
+            &req(&["id"], None),
+            &keys,
+            &Seek::After(vec![v("42")]),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            q.sql,
+            "SELECT CAST(`id` AS CHAR) AS `id`\nFROM `public`.`orders` AS `_t`\n\
+             WHERE `_t`.`id` > $1\nORDER BY `_t`.`id` ASC\nLIMIT $2"
+        );
+    }
+
+    #[test]
+    fn mysql_seeks_a_composite_key_with_the_expanded_comparison() {
+        // MySQL scans an index from its start for `(a, b) > (?, ?)`; the expanded form is a range.
+        let d = dialect_for(EngineKind::MySql);
+        let meta = vec![
+            col("region", "varchar(20)", Some(1), true),
+            col("id", "bigint", Some(2), true),
+        ];
+        let keys = key_order(d, &[], &meta).unwrap();
+        let q = build_keyset_query(
+            d,
+            &req(&["region", "id"], None),
+            &keys,
+            &Seek::After(vec![v("eu"), v("7")]),
+            &[],
+        )
+        .unwrap();
+        assert!(
+            q.sql.contains(
+                "WHERE ((`_t`.`region` > $1)\n    OR (`_t`.`region` = $1 AND `_t`.`id` > $2))"
+            ),
+            "{}",
+            q.sql
+        );
     }
 }

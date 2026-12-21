@@ -13,6 +13,7 @@ fn schema() -> SchemaModel {
     table.body = Body::Table(TableBody {
         columns: vec![Column {
             auto_increment: false,
+            on_update: None,
             invisible: false,
             unsigned: false,
             ordinal: 1,

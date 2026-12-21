@@ -148,9 +148,14 @@ pub fn search_query(
     }
     let d = dialect_for(engine);
     let lite = engine == EngineKind::Sqlite;
+    let my = matches!(engine, EngineKind::MySql | EngineKind::MariaDb);
     let mut conds = Vec::with_capacity(cols.len());
     for c in &cols {
         let q = d.quote_ident(&c.name)?;
+        if my {
+            conds.push(mysql_condition(&d.text_expr(&q), spec));
+            continue;
+        }
         let e = if lite {
             format!("CAST({q} AS TEXT)")
         } else {
@@ -185,6 +190,21 @@ pub fn search_query(
         },
         columns: cols.iter().map(|c| c.name.clone()).collect(),
     }))
+}
+
+/// One column's condition on MySQL and MariaDB. A column's collation decides case in a plain
+/// comparison, so case-insensitive forms lower both sides and case-sensitive ones compare bytes.
+fn mysql_condition(e: &str, spec: &SearchSpec) -> String {
+    let bytes = |x: &str| format!("CAST({x} AS BINARY)");
+    match (spec.mode, spec.case_sensitive) {
+        (SearchMode::Contains, false) => format!("lower({e}) LIKE lower($1)"),
+        (SearchMode::Contains, true) => format!("{} LIKE {}", bytes(e), bytes("$1")),
+        (SearchMode::Exact, false) => format!("lower({e}) = lower($1)"),
+        (SearchMode::Exact, true) => format!("{} = {}", bytes(e), bytes("$1")),
+        // `(?i)` is understood by MariaDB (PCRE) and MySQL (ICU); lowering the pattern would break `\\S`.
+        (SearchMode::Regex, false) => format!("{e} REGEXP CONCAT('(?i)', $1)"),
+        (SearchMode::Regex, true) => format!("{} REGEXP {}", bytes(e), bytes("$1")),
+    }
 }
 
 /// Whether a relation is searched: tables, partitioned tables (their partitions are searched

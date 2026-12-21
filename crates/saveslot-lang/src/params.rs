@@ -33,7 +33,7 @@ impl ParamPatterns {
     pub fn defaults(dialect: Dialect) -> Self {
         Self {
             colon_named: true,
-            question: dialect == Dialect::Sqlite,
+            question: matches!(dialect, Dialect::Sqlite | Dialect::MySql(_)),
             dollar_brace: true,
         }
     }
@@ -43,8 +43,7 @@ impl ParamPatterns {
             colon_named: self.colon_named,
             question: self.question,
             dollar_brace: self.dollar_brace,
-            backtick_quote: dialect == Dialect::Sqlite,
-            bracket_quote: dialect == Dialect::Sqlite,
+            ..dialect.lex_config()
         }
     }
 }
@@ -119,7 +118,7 @@ fn scan(text: &str, dialect: Dialect, patterns: ParamPatterns) -> Vec<Found> {
         .into_iter()
         .filter(|t| !t.kind.is_trivia())
         .collect();
-    let json_question = dialect != Dialect::Sqlite;
+    let json_question = !matches!(dialect, Dialect::Sqlite | Dialect::MySql(_));
     let mut out = Vec::new();
     let mut bare = 0usize;
     for (i, t) in toks.iter().enumerate() {

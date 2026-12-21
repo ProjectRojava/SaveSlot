@@ -77,15 +77,16 @@ pub use exec::*;
 pub use export::*;
 pub use filter::{ValueFilter, ValueOp};
 pub use folders::FolderMeta;
-pub use guard::{GuardAction, GuardClass, GuardRules};
+pub use guard::{GuardAction, GuardClass, GuardRules, commits_implicitly, commits_open_work};
 pub use history::{HISTORY_LIMIT, History};
 pub use keyset::*;
 pub use layout::ColumnLayout;
 pub use model::*;
 pub use my_cnf::{MyCnf, parse_my_cnf};
 pub use mysql::{
-    MySqlFlavor, MySqlServerInfo, dialect_for_server, enum_labels, flavor_from_version,
-    is_socket_path, positionalize, transaction_after,
+    MySqlFlavor, MySqlServerInfo, NameRules, capabilities_for_version, dialect_for_server,
+    enum_labels, flavor_from_version, is_socket_path, positionalize, transaction_after,
+    version_number,
 };
 pub use mysql_catalog::{
     CatalogShape, default_text, event_schedule, json_valid_column, normalize_column_type,
@@ -100,7 +101,8 @@ pub use profile::*;
 pub use report::{ISSUES_URL, bug_report_url};
 pub use schema::*;
 pub use schema_change::{
-    Placement, SchemaError, SchemaOutcome, SchemaStatement, runs_in_one_transaction,
+    Placement, SchemaError, SchemaOutcome, SchemaStatement, partial_failure_notice,
+    runs_in_one_transaction,
 };
 pub use secret::Secret;
 pub use session_options::{SessionOptions, SetOption, format_extra_sets, parse_extra_sets};

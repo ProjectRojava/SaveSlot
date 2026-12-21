@@ -1,6 +1,7 @@
 //! The Phase 10 budget on MySQL and MariaDB (phase 16d): the roadmap's large database, ten
 //! thousand tables in forty databases (the server's schemas), loads into the object model in under
-//! 30 seconds, and a second run that finds nothing changed costs a fingerprint per database.
+//! 30 seconds, a second run that finds nothing changed costs a fingerprint per database, and
+//! completion over that model stays within the editor's 50 ms.
 //!
 //! Creating the tables takes minutes, so the test is `#[ignore]`d and run on demand:
 //! `cargo test -p saveslot-conformance --test model_mysql_perf -- --ignored --nocapture`.
@@ -19,6 +20,8 @@ const DATABASES: usize = 40;
 const TABLES_PER_DATABASE: usize = 250;
 const COLUMNS_PER_TABLE: usize = 21;
 const BUDGET: Duration = Duration::from_secs(30);
+/// The editor's completion budget (the same 50 ms the PostgreSQL gate holds).
+const COMPLETION_BUDGET: Duration = Duration::from_millis(50);
 const NOW: u64 = 1_700_000_000;
 
 fn create_table_sql(table: usize) -> String {
@@ -118,6 +121,31 @@ fn ten_thousand_tables_load_within_the_phase_10_budget() {
             "{n}: first run {took:?}: {} schemas, {tables} tables, {columns} columns",
             first.database.schemas.len()
         );
+        // Completion over the loaded model: a column after `t.` and every table after `FROM`.
+        let completion = {
+            let model = std::sync::Arc::new(saveslot_lang::ModelSnapshot::new(
+                t.engine,
+                std::sync::Arc::new(first.database.clone()),
+            ));
+            let points =
+                saveslot_lang::bench_inputs::mysql_completion_points(model, "phase16_big_00", "t0");
+            points
+                .iter()
+                .map(|(analysis, offset)| {
+                    let mut samples: Vec<Duration> = (0..50)
+                        .map(|_| {
+                            let started = Instant::now();
+                            std::hint::black_box(saveslot_lang::completions(analysis, *offset));
+                            started.elapsed()
+                        })
+                        .collect();
+                    samples.sort();
+                    samples[samples.len() * 95 / 100]
+                })
+                .max()
+                .unwrap_or_default()
+        };
+        eprintln!("{n}: completion p95 {completion:?}");
         let (again, kept_took) = go(Some(&first.database));
         eprintln!(
             "{n}: second run {kept_took:?}: {} kept",
@@ -141,6 +169,10 @@ fn ten_thousand_tables_load_within_the_phase_10_budget() {
         assert!(
             took < BUDGET,
             "{n}: the first run took {took:?}, the budget is {BUDGET:?}"
+        );
+        assert!(
+            completion < COMPLETION_BUDGET,
+            "{n}: completion took {completion:?}, the budget is {COMPLETION_BUDGET:?}"
         );
         assert_eq!(
             again.stats.kept.len(),

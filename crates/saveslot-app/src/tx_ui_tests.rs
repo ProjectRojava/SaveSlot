@@ -226,6 +226,127 @@ fn savepoints_roll_back_part_of_a_transaction(cx: &mut TestAppContext) {
     }
 }
 
+const MYSQL_SERVERS: [&str; 2] = ["SAVESLOT_TEST_MYSQL_URL", "SAVESLOT_TEST_MARIADB_URL"];
+
+#[gpui_kit::test]
+fn a_manual_console_on_mysql_opens_its_transaction_and_names_savepoints_with_backticks(
+    cx: &mut TestAppContext,
+) {
+    for var in MYSQL_SERVERS {
+        let Some(c) = connect_workspace(cx, var) else {
+            continue;
+        };
+        let session = c.conns.read_with(cx, |p, _| p.session.clone());
+        let ddl = |cx: &mut TestAppContext, sql: &str| {
+            assert!(
+                crate::table_dialog_ui_tests::run_sql(cx, &session, sql),
+                "{var}: {sql}"
+            );
+        };
+        ddl(cx, "DROP TABLE IF EXISTS phase16_tx_ui");
+        ddl(
+            cx,
+            "CREATE TABLE phase16_tx_ui (id INT PRIMARY KEY) ENGINE=InnoDB",
+        );
+        let q = console(cx, &c);
+        q.update(cx, |q, _| {
+            q.tx_mode = TxMode::Manual;
+            q.isolation = Isolation::Serializable;
+        });
+        // Two statements open it (`SET TRANSACTION …`, then `START TRANSACTION`), both run.
+        exec(cx, c.window, &q, "INSERT INTO phase16_tx_ui VALUES (1)");
+        assert_eq!(tx(cx, &q).0, Some(1), "{var}: the write opened one");
+        cx.update_window(c.window, |_, w, cx| {
+            q.update(cx, |q, cx| q.create_savepoint(w, cx))
+        })
+        .unwrap();
+        finished(cx, &q);
+        assert_eq!(
+            tx(cx, &q).1,
+            ["sp_1"],
+            "{var}: the savepoint was sent with backticks"
+        );
+        exec(cx, c.window, &q, "INSERT INTO phase16_tx_ui VALUES (2)");
+        cx.update_window(c.window, |_, w, cx| {
+            q.update(cx, |q, cx| q.rollback_to_savepoint("sp_1", w, cx))
+        })
+        .unwrap();
+        finished(cx, &q);
+        assert!(tx(cx, &q).0.is_some(), "{var}: still in the transaction");
+        cx.update_window(c.window, |_, w, cx| q.update(cx, |q, cx| q.commit(w, cx)))
+            .unwrap();
+        finished(cx, &q);
+        assert_eq!(tx(cx, &q).0, None, "{var}: commit ends it");
+        exec(cx, c.window, &q, "SELECT count(*) FROM phase16_tx_ui");
+        let counted = q
+            .read_with(cx, |q, cx| q.first_cell_for_test(cx))
+            .unwrap_or_default();
+        assert_eq!(
+            counted, "1",
+            "{var}: only the row before the savepoint survived"
+        );
+        cx.update_window(c.window, |_, w, cx| q.update(cx, |q, cx| q.rollback(w, cx)))
+            .unwrap();
+        finished(cx, &q);
+        ddl(cx, "DROP TABLE phase16_tx_ui");
+    }
+}
+
+#[gpui_kit::test]
+fn a_script_with_delimiter_runs_a_trigger_definition_as_one_statement(cx: &mut TestAppContext) {
+    for var in MYSQL_SERVERS {
+        let Some(c) = connect_workspace(cx, var) else {
+            continue;
+        };
+        let session = c.conns.read_with(cx, |p, _| p.session.clone());
+        let ddl = |cx: &mut TestAppContext, sql: &str| {
+            assert!(
+                crate::table_dialog_ui_tests::run_sql(cx, &session, sql),
+                "{var}: {sql}"
+            );
+        };
+        ddl(cx, "DROP TABLE IF EXISTS phase16_delim");
+        ddl(
+            cx,
+            "CREATE TABLE phase16_delim (id INT PRIMARY KEY, a INT) ENGINE=InnoDB",
+        );
+        let q = console(cx, &c);
+        // The trigger body has `;` of its own: only the client `DELIMITER` keeps it in one piece.
+        exec(
+            cx,
+            c.window,
+            &q,
+            "DELIMITER $$\nCREATE TRIGGER phase16_delim_bi BEFORE INSERT ON phase16_delim\n\
+             FOR EACH ROW BEGIN\n  IF NEW.a IS NULL THEN SET NEW.a = 7; END IF;\n  SET NEW.a = NEW.a + 1;\nEND$$\n\
+             DELIMITER ;\nINSERT INTO phase16_delim (id) VALUES (1);",
+        );
+        let ran: Vec<String> = q.read_with(cx, |q, _| {
+            q.messages.iter().map(|m| m.text.to_string()).collect()
+        });
+        assert!(
+            ran.iter().any(|m| m.starts_with("[1] CREATE TRIGGER"))
+                && ran.iter().any(|m| m.starts_with("[2] INSERT"))
+                && !ran.iter().any(|m| m.contains("DELIMITER")),
+            "{var}: two statements ran and the DELIMITER lines were not sent: {ran:?}"
+        );
+        exec(cx, c.window, &q, "SELECT a FROM phase16_delim WHERE id = 1");
+        let a = q
+            .read_with(cx, |q, cx| q.first_cell_for_test(cx))
+            .unwrap_or_default();
+        let log: Vec<String> = q.read_with(cx, |q, _| {
+            q.messages
+                .iter()
+                .map(|m| format!("{}{}", if m.error { "ERROR " } else { "" }, m.text))
+                .collect()
+        });
+        assert_eq!(
+            a, "8",
+            "{var}: the trigger was created, then fired for the insert: {log:?}"
+        );
+        ddl(cx, "DROP TABLE phase16_delim");
+    }
+}
+
 #[gpui_kit::test]
 fn an_idle_open_transaction_is_flagged_once(cx: &mut TestAppContext) {
     let var = SERVERS[0];

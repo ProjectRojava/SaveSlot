@@ -3,7 +3,7 @@
 //! dialog's buttons only forward to them.
 
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
-use saveslot_core::{ConnectionProfile, EnvTag};
+use saveslot_core::{ConnectionProfile, EnvTag, TxMode};
 
 use crate::query_tab::{QueryEvent, QueryTab, RunScope};
 use crate::query_ui_tests::{fake_workspace_with, finished, run, set_text};
@@ -414,5 +414,146 @@ fn the_guard_rails_work_on_postgres_and_cockroachdb(cx: &mut TestAppContext) {
         profile.color = EnvTag::Staging;
         let c = crate::ui_tests::connect_profile(cx, profile, pw, ask_on_staging);
         guard_flow(cx, c, table, var);
+    }
+}
+
+const IMPLICIT_COMMIT_SERVERS: [(&str, bool); 4] = [
+    ("SAVESLOT_TEST_MYSQL_URL", true),
+    ("SAVESLOT_TEST_MARIADB_URL", true),
+    ("SAVESLOT_TEST_PG_URL", false),
+    ("SAVESLOT_TEST_CRDB_URL", false),
+];
+
+fn exec(cx: &mut TestAppContext, w: AnyWindowHandle, q: &Entity<QueryTab>, sql: &str) {
+    set_text(cx, w, q, sql, 0);
+    run(cx, w, q, RunScope::All);
+    finished(cx, q);
+}
+
+fn open_tx(cx: &mut TestAppContext, q: &Entity<QueryTab>) -> bool {
+    q.read_with(cx, |q, _| q.tx_summary_for_test().0.is_some())
+}
+
+#[gpui_kit::test]
+fn the_implicit_commit_warning_appears_in_manual_mode_with_an_open_transaction_and_not_in_autocommit(
+    cx: &mut TestAppContext,
+) {
+    for (var, commits_by_itself) in IMPLICIT_COMMIT_SERVERS {
+        let Some(c) = crate::ui_tests::connect_workspace(cx, var) else {
+            continue;
+        };
+        let session = c.conns.read_with(cx, |p, _| p.session.clone());
+        let ddl = |cx: &mut TestAppContext, sql: &str| {
+            assert!(
+                crate::table_dialog_ui_tests::run_sql(cx, &session, sql),
+                "{var}: {sql}"
+            );
+        };
+        ddl(cx, "DROP TABLE IF EXISTS phase16_implicit");
+        ddl(cx, "CREATE TABLE phase16_implicit (id INT PRIMARY KEY)");
+
+        // Manual mode, a write has opened the transaction.
+        let q = crate::query_ui_tests::new_query(cx, c.window, &c.ws, None);
+        q.update(cx, |q, _| q.tx_mode = TxMode::Manual);
+        exec(cx, c.window, &q, "INSERT INTO phase16_implicit VALUES (1)");
+        assert!(open_tx(cx, &q), "{var}: the write opened a transaction");
+
+        set_text(
+            cx,
+            c.window,
+            &q,
+            "ALTER TABLE phase16_implicit ADD COLUMN n INT",
+            0,
+        );
+        run(cx, c.window, &q, RunScope::All);
+        if commits_by_itself {
+            let held = q.read_with(cx, |q, _| q.pending_guard().map(|p| p.findings.clone()));
+            let findings = held.expect("the statement is held back and the user is asked");
+            assert_eq!(findings.len(), 1, "{var}");
+            assert_eq!(findings[0].number, 1, "{var}");
+            assert!(
+                findings[0].commits_open_transaction && !findings[0].by_rule,
+                "{var}"
+            );
+            assert_eq!(
+                findings[0].describe(),
+                "commits the open transaction",
+                "{var}"
+            );
+            assert!(
+                !q.read_with(cx, |q, _| q.is_running()),
+                "{var}: nothing was sent"
+            );
+            // Cancel: the transaction is still there with its row.
+            q.update(cx, |q, cx| q.cancel_guarded_run(cx));
+            assert!(open_tx(cx, &q), "{var}");
+            // Run: the statement commits what was pending.
+            run(cx, c.window, &q, RunScope::All);
+            confirm(cx, c.window, &q, false);
+            finished(cx, &q);
+            assert!(!open_tx(cx, &q), "{var}: the server ended the transaction");
+        } else {
+            // Transactional DDL: nothing to warn about, the statement just runs.
+            assert!(
+                q.read_with(cx, |q, _| q.pending_guard().is_none()),
+                "{var}: DDL rolls back with its transaction here"
+            );
+            finished(cx, &q);
+            cx.update_window(c.window, |_, w, cx| q.update(cx, |q, cx| q.rollback(w, cx)))
+                .unwrap();
+            finished(cx, &q);
+        }
+
+        // Auto-commit never asks, whatever the engine.
+        let auto = crate::query_ui_tests::new_query(cx, c.window, &c.ws, None);
+        auto.update(cx, |q, _| q.tx_mode = TxMode::Auto);
+        exec(
+            cx,
+            c.window,
+            &auto,
+            "INSERT INTO phase16_implicit VALUES (2)",
+        );
+        set_text(
+            cx,
+            c.window,
+            &auto,
+            "ALTER TABLE phase16_implicit ADD COLUMN m INT",
+            0,
+        );
+        run(cx, c.window, &auto, RunScope::All);
+        assert!(
+            auto.read_with(cx, |q, _| q.pending_guard().is_none()),
+            "{var}: autocommit has no transaction to commit"
+        );
+        finished(cx, &auto);
+
+        // A dry run of a statement that commits by itself is refused where the server would
+        // apply it for real.
+        if commits_by_itself {
+            let dry = crate::query_ui_tests::new_query(cx, c.window, &c.ws, None);
+            set_text(
+                cx,
+                c.window,
+                &dry,
+                "ALTER TABLE phase16_implicit ADD COLUMN k INT",
+                0,
+            );
+            cx.update_window(c.window, |_, w, cx| {
+                dry.update(cx, |q, cx| q.dry_run(RunScope::All, w, cx))
+            })
+            .unwrap();
+            assert!(
+                !dry.read_with(cx, |q, _| q.is_running()),
+                "{var}: refused, not run"
+            );
+            cx.run_until_parked();
+            assert!(
+                messages(cx, &dry)
+                    .iter()
+                    .any(|m| m.contains("applied for real")),
+                "{var}: the refusal says why"
+            );
+        }
+        ddl(cx, "DROP TABLE IF EXISTS phase16_implicit");
     }
 }

@@ -30,6 +30,9 @@ drop succeeds, tabs showing anything it removed close.
 
 - On PostgreSQL and SQLite the change runs in a transaction: if it fails, nothing changes.
 - CockroachDB cannot undo a schema change in a transaction in all cases, so SaveSlot does not rely on one there.
+- MySQL and MariaDB commit each DDL statement by themselves. The change runs one statement at a time, the preview
+  says so, and when one fails the earlier ones stay applied: the message names the failed statement and how many
+  were applied. See [MySQL and MariaDB](mysql-mariadb.md#changing-structure).
 - If the connection is lost at the last moment, or CockroachDB reports that a change failed after committing,
   SaveSlot cannot know what happened. It does not retry. It reads the schema again and tells you; check what is
   there before running anything else.
@@ -177,6 +180,12 @@ different; click a line to see the object's definition on both sides. **Show equ
 Files are not run. SaveSlot reads the `CREATE`, `ALTER`, `DROP`, `COMMENT` and `GRANT` statements in them.
 What it cannot read is listed above the result with its file and line; check those before trusting the
 differences. A definition written differently by hand from how the database spells it can show as a difference.
+
+On MySQL and MariaDB the files are read with their spelling: backticks, `KEY` and `UNIQUE KEY`, `AUTO_INCREMENT`,
+table options after the closing parenthesis, `USE db`, and procedures, functions, triggers and events wrapped in
+`DELIMITER`. Partitioned tables, `CREATE TABLE … LIKE` and `… AS SELECT`, and a `REFERENCES` clause inside a column
+(which the server ignores) are listed as not read. A view you wrote by hand always differs from the live one, because
+the server stores its own rewrite of the query.
 
 ### The migration script
 

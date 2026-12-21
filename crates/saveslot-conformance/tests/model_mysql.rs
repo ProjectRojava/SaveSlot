@@ -1173,3 +1173,124 @@ fn a_read_only_session_reads_the_model_describes_tables_and_stays_read_only() {
         drop_all(&t, &s, p, &["child", "parent"]);
     }
 }
+
+/// What completion and the explorer read before they have a model: the relations of a schema and
+/// one table's columns, each in one round trip (phase 16g).
+#[test]
+fn completion_inputs_list_relations_and_columns_on_mysql() {
+    for t in mysql_targets() {
+        let s = t.connect();
+        let p = "phase16_inputs";
+        run(&t, &s, &format!("DROP VIEW IF EXISTS {p}_v"));
+        run(&t, &s, &format!("DROP TABLE IF EXISTS {p}_t"));
+        run(
+            &t,
+            &s,
+            &format!(
+                "CREATE TABLE {p}_t (id INT NOT NULL PRIMARY KEY, name VARCHAR(20) NULL) \
+                 ENGINE=InnoDB COMMENT='inputs'"
+            ),
+        );
+        run(
+            &t,
+            &s,
+            &format!("INSERT INTO {p}_t VALUES (1, 'a'), (2, 'b')"),
+        );
+        run(
+            &t,
+            &s,
+            &format!("CREATE VIEW {p}_v AS SELECT id FROM {p}_t"),
+        );
+
+        let relations = block_on(s.list_relations(t.schema())).expect("the relations are listed");
+        let find = |name: &str| relations.iter().find(|r| r.name == name);
+        let table =
+            find(&format!("{p}_t")).unwrap_or_else(|| panic!("{}: {relations:?}", t.name()));
+        assert_eq!(
+            table.kind,
+            saveslot_core::RelationKind::Table,
+            "{}",
+            t.name()
+        );
+        assert_eq!(table.comment.as_deref(), Some("inputs"), "{}", t.name());
+        let view = find(&format!("{p}_v")).expect("the view is listed");
+        assert_eq!(view.kind, saveslot_core::RelationKind::View, "{}", t.name());
+        assert_eq!(
+            view.estimated_rows,
+            None,
+            "{}: a view has no estimate",
+            t.name()
+        );
+        assert_eq!(
+            view.comment,
+            None,
+            "{}: the server's word VIEW is dropped",
+            t.name()
+        );
+        // Other tests share the schema and the server sorts by collation, so only this test's own
+        // relations are compared, which have one prefix.
+        let names: Vec<&str> = relations
+            .iter()
+            .map(|r| r.name.as_str())
+            .filter(|n| n.starts_with(&format!("{p}_")))
+            .collect();
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted, "{}: in name order", t.name());
+
+        let columns =
+            block_on(s.table_columns(t.schema(), &format!("{p}_t"))).expect("the columns are read");
+        let got: Vec<(&str, bool)> = columns
+            .iter()
+            .map(|c| (c.name.as_str(), c.not_null))
+            .collect();
+        assert_eq!(got, [("id", true), ("name", false)], "{}", t.name());
+        assert!(
+            block_on(s.estimate_rows(t.schema(), &format!("{p}_t")))
+                .expect("the estimate is read")
+                .is_some_and(|n| n >= 0),
+            "{}",
+            t.name()
+        );
+        // Another schema's relations are not listed.
+        let other = block_on(s.list_relations("information_schema")).expect("listed");
+        assert!(other.iter().all(|r| !r.name.starts_with(p)), "{}", t.name());
+
+        run(&t, &s, &format!("DROP VIEW {p}_v"));
+        run(&t, &s, &format!("DROP TABLE {p}_t"));
+    }
+}
+
+#[test]
+fn a_column_remembers_what_the_server_stores_on_update() {
+    for t in mysql_targets() {
+        let s = t.connect();
+        let table = "phase16h_onupd";
+        run(&t, &s, &format!("DROP TABLE IF EXISTS {table}"));
+        run(
+            &t,
+            &s,
+            &format!(
+                "CREATE TABLE {table} (
+                    id INT NOT NULL PRIMARY KEY,
+                    seen TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    touched TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+                        ON UPDATE CURRENT_TIMESTAMP(3)
+                 )"
+            ),
+        );
+        let m = load(&s, Level::Structure);
+        let (_, body) = self::table(&m, table);
+        let on_update = |name: &str| column(body, name).on_update.clone();
+        assert_eq!(on_update("seen"), None, "{}", t.name());
+        let touched = on_update("touched")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        assert!(
+            touched.starts_with("current_timestamp") && touched.contains("(3)"),
+            "{}: {touched}",
+            t.name()
+        );
+        run(&t, &s, &format!("DROP TABLE {table}"));
+    }
+}

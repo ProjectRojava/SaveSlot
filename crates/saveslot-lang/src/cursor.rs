@@ -90,6 +90,8 @@ pub(crate) enum Clause {
     TableName,
     /// `ON CONFLICT (`.
     Conflict,
+    /// MySQL's `USE INDEX (`, `IGNORE KEY (`, `FORCE INDEX (`: index names of the table go here.
+    IndexHint,
     SetOp,
     #[default]
     Other,
@@ -165,14 +167,26 @@ pub(crate) struct Cursor {
     pub base: usize,
 }
 
-impl Cursor {
-    /// `None` when the caret is in a string or comment, where nothing should pop up.
-    pub fn detect(text: &str, base: usize, caret: usize, dialect: Dialect) -> Option<Cursor> {
-        let cfg = LexConfig {
+/// How the editor-side scans read `dialect`'s text: its quotes, comments and strings, without the
+/// parameter patterns (those are found by [`crate::params`]).
+pub(crate) fn plain_lex(dialect: Dialect) -> LexConfig {
+    match dialect {
+        Dialect::MySql(_) => LexConfig {
+            question: false,
+            ..dialect.lex_config()
+        },
+        _ => LexConfig {
             backtick_quote: dialect == Dialect::Sqlite,
             bracket_quote: dialect == Dialect::Sqlite,
             ..LexConfig::default()
-        };
+        },
+    }
+}
+
+impl Cursor {
+    /// `None` when the caret is in a string or comment, where nothing should pop up.
+    pub fn detect(text: &str, base: usize, caret: usize, dialect: Dialect) -> Option<Cursor> {
+        let cfg = plain_lex(dialect);
         let rel = caret.checked_sub(base)?;
         if !text.is_char_boundary(rel) {
             return None;
@@ -326,6 +340,67 @@ impl Cursor {
         chain_from(&self.toks, from).map(|(c, _)| c)
     }
 
+    /// The table an index hint (`USE INDEX (`) belongs to: the name before the hint, or the one
+    /// before the alias that stands before it.
+    pub fn hint_table(&self) -> Option<Vec<Name>> {
+        let end = self.clause_at;
+        let starts_table = |start: usize| {
+            start.checked_sub(1).is_some_and(|j| {
+                matches!(
+                    self.toks[j].lower.as_str(),
+                    "from" | "join" | "update" | "into"
+                ) || self.toks[j].is(",")
+            })
+        };
+        if let Some((names, start)) = chain_before(&self.toks, end)
+            && starts_table(start)
+        {
+            return Some(names);
+        }
+        let alias_end = if end >= 2 && self.toks[end - 2].is_word("as") {
+            end - 2
+        } else {
+            end.checked_sub(1)?
+        };
+        let (names, start) = chain_before(&self.toks, alias_end)?;
+        starts_table(start).then_some(names)
+    }
+
+    /// The caret follows the closing parenthesis of a `CREATE TABLE` column list, where MySQL's
+    /// table options (`ENGINE = …`) go. Not inside the list, and not while a value is awaited.
+    pub fn create_table_tail(&self) -> bool {
+        if self.first_word() != "create" {
+            return false;
+        }
+        let Some(open) = self.toks.iter().position(|t| t.is("(")) else {
+            return false;
+        };
+        if !self.toks[..open].iter().any(|t| t.is_word("table")) {
+            return false;
+        }
+        let mut depth = 0usize;
+        let closed = self.toks[open..].iter().position(|t| {
+            if t.is("(") {
+                depth += 1;
+            } else if t.is(")") {
+                depth -= 1;
+            }
+            depth == 0
+        });
+        closed.is_some()
+            && self
+                .toks
+                .last()
+                .is_some_and(|t| t.text != "=" && t.text != ",")
+    }
+
+    /// The caret follows `->` or `->>`, where a JSON path is expected.
+    pub fn json_arrow(&self) -> bool {
+        self.toks.last().is_some_and(|t| {
+            t.kind == TokenKind::Operator && matches!(t.text.as_str(), "->" | "->>")
+        })
+    }
+
     /// The right-hand table of the nearest `JOIN` before the caret: its name and alias.
     pub fn join_target(&self) -> Option<(Vec<Name>, Option<Name>)> {
         let mut depth = 0usize;
@@ -382,12 +457,7 @@ impl Cursor {
 /// Every token of `text` that is not whitespace or a comment, `base` being its offset in the
 /// document.
 pub(crate) fn significant_tokens(text: &str, base: usize, dialect: Dialect) -> Vec<Tok> {
-    let cfg = LexConfig {
-        backtick_quote: dialect == Dialect::Sqlite,
-        bracket_quote: dialect == Dialect::Sqlite,
-        ..LexConfig::default()
-    };
-    tokenize_with(text, cfg)
+    tokenize_with(text, plain_lex(dialect))
         .into_iter()
         .filter(|t| !t.kind.is_trivia())
         .map(|t| Tok {
@@ -572,6 +642,14 @@ fn scan(toks: &[Tok]) -> Scan {
                     out.clause = Clause::Other;
                     break;
                 }
+                if before.is_some_and(|t| t.is_word("index") || t.is_word("key"))
+                    && open >= 2
+                    && matches!(toks[open - 2].lower.as_str(), "use" | "ignore" | "force")
+                {
+                    out.clause = Clause::IndexHint;
+                    out.clause_at = open - 2;
+                    break;
+                }
                 if before.is_some_and(|t| t.is_word("conflict")) {
                     out.clause = Clause::Conflict;
                     out.clause_at = open - 1;
@@ -717,10 +795,19 @@ fn clause_of(toks: &[Tok], i: usize, whole: &[Tok]) -> Option<Clause> {
         "by" if prev_is("group") => Clause::GroupBy,
         "by" if prev_is("order") => Clause::OrderBy,
         "set" if i > 0 && first != "set" && !ddl => Clause::Set,
+        // `VALUES(col)` inside `ON DUPLICATE KEY UPDATE` is a function, not the clause.
+        "values"
+            if toks[..i]
+                .windows(2)
+                .any(|w| w[0].is_word("key") && w[1].is_word("update")) =>
+        {
+            return None;
+        }
         "values" => Clause::Values,
         "returning" => Clause::Returning,
         "limit" | "offset" | "fetch" => Clause::Limit,
         "into" if matches!(first, "insert" | "upsert" | "replace") => Clause::InsertTarget,
+        "update" if prev_is("key") => Clause::Set,
         "update" if prev_is("do") || prev_is("for") => return None,
         "update" if first == "update" => Clause::UpdateTarget,
         "union" | "intersect" | "except" => Clause::SetOp,

@@ -11,7 +11,7 @@ use saveslot_core::value::{TypeCategory, Value, canonical_text, compare_cells, p
 use saveslot_core::{EngineKind, ExecOptions, StatementOutcome, dialect_for};
 use saveslot_pg::SessionHandle;
 
-const SKIP_MYSQL: &str = "typed cell values per MySQL type (the S23 text forms) arrive in 16e";
+const SKIP_MYSQL: &str = "this test draws PostgreSQL types with generate_series; the MySQL types are in typed_values_mysql.rs";
 
 const N: usize = 10_000;
 

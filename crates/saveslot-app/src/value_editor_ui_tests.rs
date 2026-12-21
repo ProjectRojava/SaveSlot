@@ -298,3 +298,92 @@ fn sqlite_blobs_and_text_use_their_editors(cx: &mut TestAppContext) {
     assert_eq!(val(cx, &t, 0, 2), Some(Some("two\nlines".into())));
     assert_eq!(pending(cx, &t), 2);
 }
+
+/// MySQL and MariaDB: `ENUM`, `SET` and `BIT` take their editors from the column's type, and what
+/// they save is what the server stores (16e).
+#[gpui_kit::test]
+fn mysql_enum_set_and_bit_columns_open_their_editors_and_store_what_they_show(
+    cx: &mut TestAppContext,
+) {
+    for var in ["SAVESLOT_TEST_MYSQL_URL", "SAVESLOT_TEST_MARIADB_URL"] {
+        let Some(c) = connect_workspace(cx, var) else {
+            continue;
+        };
+        setup_table(
+            cx,
+            var,
+            "phase16_ve_types",
+            "id int primary key, m enum('it''s','a,b','x'), s set('p','q r','t'), b bit(8)",
+            "(1, 'a,b', 'p,t', b'101')",
+        );
+        // On MySQL the schema is the database the profile connects to.
+        let schema = db_rows(cx, var, "select database()")[0][0].clone().unwrap();
+        let (d, t) = {
+            let (d, t) =
+                crate::data_ui_tests::open_relation_no_wait(cx, &c, &schema, "phase16_ve_types");
+            wait_for(cx, "editable", |cx| {
+                t.read_with(cx, |t, _| t.delegate().is_editable())
+            });
+            (d, t)
+        };
+        wait_for(cx, "rows", |cx| val(cx, &t, 0, 1).is_some());
+
+        let e = open(cx, &c, &d, &t, (0, 1), false);
+        assert_eq!(
+            e.read_with(cx, |e, _| e.kind_for_test()),
+            EditorKind::Enum(vec!["it's".into(), "a,b".into(), "x".into()]),
+            "{var}"
+        );
+        cx.update_window(c.window, |_, w, cx| {
+            e.update(cx, |e, cx| e.choose_for_test(Some("it's"), w, cx))
+        })
+        .unwrap();
+        save(cx, &c, &e);
+
+        let e = open(cx, &c, &d, &t, (0, 2), false);
+        assert_eq!(
+            e.read_with(cx, |e, _| e.kind_for_test()),
+            EditorKind::Set(vec!["p".into(), "q r".into(), "t".into()]),
+            "{var}"
+        );
+        assert_eq!(result(cx, &e), CellInput::Value("p,t".into()), "{var}");
+        cx.update_window(c.window, |_, _, cx| {
+            e.update(cx, |e, cx| {
+                e.toggle_member_for_test("q r", cx);
+                e.toggle_member_for_test("p", cx);
+            })
+        })
+        .unwrap();
+        assert_eq!(result(cx, &e), CellInput::Value("q r,t".into()), "{var}");
+        save(cx, &c, &e);
+
+        let e = open(cx, &c, &d, &t, (0, 3), false);
+        assert_eq!(
+            e.read_with(cx, |e, _| e.kind_for_test()),
+            EditorKind::Bit { width: 8 },
+            "{var}"
+        );
+        cx.update_window(c.window, |_, w, cx| {
+            e.update(cx, |e, cx| e.set_text_for_test("b'1111'", w, cx))
+        })
+        .unwrap();
+        assert_eq!(result(cx, &e), CellInput::Value("15".into()), "{var}");
+        save(cx, &c, &e);
+
+        apply(cx, &c, &d, &t);
+        assert_eq!(
+            db_rows(
+                cx,
+                var,
+                "select m, s, cast(b as unsigned) from phase16_ve_types"
+            ),
+            [vec![
+                Some("it's".to_owned()),
+                Some("q r,t".to_owned()),
+                Some("15".to_owned())
+            ]],
+            "{var}"
+        );
+        run_sql(cx, var, "drop table phase16_ve_types");
+    }
+}

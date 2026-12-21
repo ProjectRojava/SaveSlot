@@ -7283,6 +7283,7 @@ version = "0.8.0"
 dependencies = [
  "proptest",
  "saveslot-core",
+ "saveslot-lang",
  "saveslot-model",
  "saveslot-pg",
  "saveslot-schema",

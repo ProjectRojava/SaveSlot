@@ -12,6 +12,8 @@ Each console (query tab) has a **transaction mode**, shown on the toolbar's tran
 
 SaveSlot decides from the statement text, and errs on the side of "this writes": a `SELECT` that calls a function which changes data is treated as a read, so use Manual mode if you rely on such functions. `SET`, `VACUUM`, `CREATE DATABASE` and `… CONCURRENTLY` are never wrapped in a transaction because the server refuses to run them in one. If you type your own `BEGIN`, `COMMIT` or `ROLLBACK`, SaveSlot leaves the transaction to you.
 
+**MySQL and MariaDB:** DDL, `LOCK TABLES`, `GRANT` and a few other statements commit the open transaction by themselves. In Manual and Smart mode, SaveSlot asks before running one while work is waiting. See [MySQL and MariaDB](mysql-mariadb.md#statements-that-commit-on-their-own).
+
 ## While a transaction is open
 
 - The badge shows how long it has been open and how many statements it holds: `Transaction open 12s · 3 statements`. If a statement fails the badge says the transaction must be rolled back.
@@ -21,4 +23,4 @@ SaveSlot decides from the statement text, and errs on the side of "this writes":
 
 ## Isolation level
 
-The lower half of the transaction button's menu picks the level used the next time SaveSlot starts a transaction: the server default, `READ COMMITTED`, `REPEATABLE READ` (PostgreSQL only) or `SERIALIZABLE`. It cannot be changed while a transaction is open. CockroachDB offers `READ COMMITTED` only if the cluster has enabled it.
+The lower half of the transaction button's menu picks the level used the next time SaveSlot starts a transaction: the server default, `READ COMMITTED`, `REPEATABLE READ` (PostgreSQL, MySQL and MariaDB) or `SERIALIZABLE`. On MySQL and MariaDB the level applies to the next transaction only (`SET TRANSACTION`), which is the one SaveSlot starts. It cannot be changed while a transaction is open. CockroachDB offers `READ COMMITTED` only if the cluster has enabled it.
