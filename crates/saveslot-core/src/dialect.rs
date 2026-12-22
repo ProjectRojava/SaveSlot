@@ -44,6 +44,12 @@ pub trait Dialect: Send + Sync + std::fmt::Debug {
         "public"
     }
 
+    /// The statement that changes a server setting, for the console (never run by SaveSlot).
+    /// `name` is the server's own setting name.
+    fn set_setting_sql(&self, name: &str, value: &str) -> String {
+        format!("ALTER SYSTEM SET {name} = {}", self.literal(value))
+    }
+
     /// Type names offered for new columns and completion.
     fn type_catalog(&self) -> &'static [&'static str];
 
@@ -203,6 +209,9 @@ impl Dialect for PostgresDialect {
 }
 
 impl Dialect for CockroachDialect {
+    fn set_setting_sql(&self, name: &str, value: &str) -> String {
+        format!("SET CLUSTER SETTING {name} = {}", self.literal(value))
+    }
     fn engine(&self) -> EngineKind {
         EngineKind::Cockroach
     }
@@ -362,5 +371,32 @@ mod tests {
                 .explain_sql("select 1", true)
                 .is_none()
         );
+    }
+}
+
+#[cfg(test)]
+mod setting_tests {
+    use super::*;
+
+    #[test]
+    fn a_setting_is_set_in_each_engines_own_words() {
+        let set = |engine, value| dialect_for(engine).set_setting_sql("max_x", value);
+        assert_eq!(
+            set(EngineKind::Postgres, "o'n"),
+            "ALTER SYSTEM SET max_x = 'o''n'"
+        );
+        assert_eq!(
+            set(EngineKind::Cockroach, "5"),
+            "SET CLUSTER SETTING max_x = '5'"
+        );
+        // MySQL refuses a quoted number for a numeric variable.
+        for engine in [EngineKind::MySql, EngineKind::MariaDb] {
+            assert_eq!(set(engine, "151"), "SET GLOBAL max_x = 151");
+            assert_eq!(set(engine, "-1.5"), "SET GLOBAL max_x = -1.5");
+            assert_eq!(set(engine, "OFF"), "SET GLOBAL max_x = OFF");
+            assert_eq!(set(engine, "a'b"), "SET GLOBAL max_x = 'a''b'");
+            assert_eq!(set(engine, ""), "SET GLOBAL max_x = ''");
+            assert_eq!(set(engine, "1.2.3"), "SET GLOBAL max_x = '1.2.3'");
+        }
     }
 }

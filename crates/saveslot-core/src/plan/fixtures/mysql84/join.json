@@ -1,0 +1,68 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "cost_info": {
+      "query_cost": "334.98"
+    },
+    "nested_loop": [
+      {
+        "table": {
+          "table_name": "c",
+          "access_type": "range",
+          "possible_keys": [
+            "PRIMARY"
+          ],
+          "key": "PRIMARY",
+          "used_key_parts": [
+            "id"
+          ],
+          "key_length": "4",
+          "rows_examined_per_scan": 19,
+          "rows_produced_per_join": 19,
+          "filtered": "100.00",
+          "cost_info": {
+            "read_cost": "2.16",
+            "eval_cost": "1.90",
+            "prefix_cost": "4.06",
+            "data_read_per_join": "3K"
+          },
+          "used_columns": [
+            "id",
+            "name"
+          ],
+          "attached_condition": "(`phase16j_fixture`.`c`.`id` < 20)"
+        }
+      },
+      {
+        "table": {
+          "table_name": "o",
+          "access_type": "ref",
+          "possible_keys": [
+            "orders_customer"
+          ],
+          "key": "orders_customer",
+          "used_key_parts": [
+            "customer_id"
+          ],
+          "key_length": "5",
+          "ref": [
+            "phase16j_fixture.c.id"
+          ],
+          "rows_examined_per_scan": 49,
+          "rows_produced_per_join": 945,
+          "filtered": "100.00",
+          "cost_info": {
+            "read_cost": "236.37",
+            "eval_cost": "94.55",
+            "prefix_cost": "334.98",
+            "data_read_per_join": "162K"
+          },
+          "used_columns": [
+            "customer_id",
+            "total"
+          ]
+        }
+      }
+    ]
+  }
+}

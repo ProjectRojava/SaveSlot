@@ -77,11 +77,12 @@ impl EventEmitter<TableTabEvent> for TableTab {}
 /// A tab showing one table/view. Its entity (and the data grid inside it) lives as long as the
 /// tab, so scroll position, selection and filter survive tab switches.
 pub struct TableTab {
-    pub object: RelationRef,
     pub sub: SubView,
     pub data: Entity<DataTab>,
     pub structure: Entity<StructureTab>,
     pub info: Entity<InfoTab>,
+    /// The quoted name shown beside the sub-view tabs.
+    title: String,
     _subs: Vec<Subscription>,
 }
 
@@ -95,6 +96,7 @@ impl TableTab {
         cx: &mut Context<Self>,
     ) -> Self {
         let open = crate::data_tab::open_action(&object);
+        let title = object.qualified(conns.read(cx).session.info().dialect());
         let data = cx.new(|cx| {
             DataTab::new(
                 conns.clone(),
@@ -134,11 +136,11 @@ impl TableTab {
             DataTabEvent::Back(tab) => cx.emit(TableTabEvent::Back(*tab)),
         });
         Self {
-            object,
             sub,
             data,
             structure,
             info,
+            title,
             _subs: vec![sub_handle, data_handle],
         }
     }
@@ -203,7 +205,7 @@ impl Render for TableTab {
                             .text_size(ui::text::SM)
                             .text_color(muted)
                             .child(Icon::new(IconName::Table).size_3())
-                            .child(self.object.qualified()),
+                            .child(self.title.clone()),
                     ),
             )
             .child(div().flex_1().min_h_0().child(body))

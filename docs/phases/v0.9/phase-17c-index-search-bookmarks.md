@@ -13,7 +13,7 @@ Everything in the workspace is findable: files and symbols from Search Everywher
 
 ## Work
 
-- [ ] **Workspace file index** off the UI thread: paths plus parsed symbols per file (statements, CTE names, created and referenced objects) from `saveslot-lang`, under the file's mapped dialect. Updated by a `notify` file watcher; a polling fallback with a warning where watching fails (inotify limits, network drives). Persisted in `.saveslot/local/` or `saveslot.db` per ADR-084, so reopening a workspace is fast.
+- [ ] **Workspace file index** off the UI thread: paths plus parsed symbols per file (statements, CTE names, created and referenced objects) from `saveslot-lang`, under the file's mapped dialect. Updated by a `notify` file watcher; a polling fallback with a warning where watching fails (inotify limits, network drives). Persisted in `.saveslot/local/` or `saveslot.db` per ADR-085, so reopening a workspace is fast.
 - [ ] **Search Everywhere** (`palette.rs`) gains Files and Symbols tabs next to All, Objects, Actions, Settings and Sources; Go to File (`Ctrl+Shift+N`) and Go to Symbol.
 - [ ] **Find usages and rename through the index.** The 15h search scope (open consoles, drafts, model sources, a chosen folder) uses the workspace index instead of the folder. Finishes what 15h left open and this needs: the Find panel, the rename dialog's preview tree with checkboxes, searching consoles, drafts and model sources from the UI with progress.
 - [ ] **Bookmarks:** line bookmarks in files and consoles, object bookmarks in the explorer, mnemonic bookmarks (0–9, A–Z); a Bookmarks tool window. Line bookmarks follow edits; stored in `.saveslot/local/` (per user) inside a workspace, in the config folder outside one.

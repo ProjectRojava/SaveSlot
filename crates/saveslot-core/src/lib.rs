@@ -33,6 +33,7 @@ pub mod my_cnf;
 pub mod mysql;
 pub mod mysql_catalog;
 pub mod mysql_error;
+pub mod mysql_tools;
 pub mod order_text;
 pub mod page;
 pub mod paging;

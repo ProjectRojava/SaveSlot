@@ -21,6 +21,26 @@ fn cell(row: &[saveslot_core::Cell], i: usize) -> Option<String> {
 pub const MYSQL_SERVER_NODE: &str = "server";
 
 impl SessionHandle {
+    /// The object tree's name for the database this session is in. On MySQL and MariaDB the tree
+    /// has one node for the whole server ([`MYSQL_SERVER_NODE`]).
+    pub fn tree_database(&self) -> String {
+        if self.is_mysql_family() {
+            MYSQL_SERVER_NODE.to_owned()
+        } else {
+            self.info().current_database.clone()
+        }
+    }
+
+    /// The database to connect to for the object tree's node `node`: there is none called after
+    /// MySQL's server node, so the profile's own is used.
+    pub fn node_database(&self, node: &str, profile_database: &str) -> String {
+        if self.is_mysql_family() && node == MYSQL_SERVER_NODE {
+            profile_database.to_owned()
+        } else {
+            node.to_owned()
+        }
+    }
+
     /// Catalog queries for this session (PostgreSQL-wire engines).
     pub fn catalog(&self) -> Catalog {
         Catalog::from_info(self.info())

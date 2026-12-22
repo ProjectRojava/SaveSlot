@@ -1,12 +1,11 @@
 //! Maintenance actions (Phase 15q) run for real on every engine, on a `phase15_maint` table that
 //! is intact afterwards. The statements are the ones `saveslot_core::maintenance` generates.
 
-use saveslot_conformance::{MYSQL_FAMILY, block_on, exec, ok, targets, targets_skipping};
-use saveslot_core::EngineKind;
-use saveslot_core::maintenance::{Action, Target, VacuumOptions, offered, statement};
-
-const SKIP_MYSQL: &str =
-    "table maintenance actions are in no 16a-16k checklist yet; proposed for 16k";
+use saveslot_conformance::{block_on, exec, ok, targets};
+use saveslot_core::maintenance::{
+    Action, Target, VacuumOptions, offered, server_report, statement,
+};
+use saveslot_core::{EngineKind, StatementOutcome};
 
 fn major(version: &str) -> Option<u32> {
     version.split('.').next()?.parse().ok()
@@ -14,7 +13,7 @@ fn major(version: &str) -> Option<u32> {
 
 #[test]
 fn every_offered_action_runs_and_leaves_the_table_intact() {
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+    for t in targets() {
         let s = t.connect();
         let table = "phase15_maint";
         t.create_fixture(&s, table);
@@ -45,10 +44,36 @@ fn every_offered_action_runs_and_leaves_the_table_intact() {
             };
             let st = statement(t.engine, pg_major, &target, &a, true)
                 .unwrap_or_else(|e| panic!("{} {a:?}: {e}", t.name()));
-            ok(&t, &exec(&s, &st.sql), &st.sql);
+            let done = exec(&s, &st.sql);
+            ok(&t, &done, &st.sql);
+            // MySQL reports trouble as rows of a statement that succeeded.
+            if let StatementOutcome::Rows(rows) = &done.outcome
+                && let Some(report) = server_report(rows)
+            {
+                assert_eq!(report.failure, None, "{}: {}", t.name(), st.sql);
+                assert!(!report.lines.is_empty(), "{}: {}", t.name(), st.sql);
+            }
+        }
+        // A missing table is such a row, not a statement error.
+        if t.engine.is_mysql_family() {
+            let missing = Target::Table {
+                schema: schema.clone(),
+                name: "phase16k_missing".into(),
+            };
+            for a in offered(t.engine, &missing) {
+                let st = statement(t.engine, None, &missing, &a, false).unwrap();
+                let done = exec(&s, &st.sql);
+                let StatementOutcome::Rows(rows) = &done.outcome else {
+                    panic!("{}: {} returned {:?}", t.name(), st.sql, done.outcome);
+                };
+                let report = server_report(rows).expect("maintenance columns");
+                assert!(report.failure.is_some(), "{}: {report:?}", t.name());
+            }
         }
         // A whole-database VACUUM (SQLite: the file; PostgreSQL: every table).
-        if t.engine != EngineKind::Cockroach {
+        if !offered(t.engine, &Target::Database(t.database().to_owned())).is_empty()
+            && t.engine != EngineKind::Cockroach
+        {
             let db = if t.engine == EngineKind::Sqlite {
                 "main".to_owned()
             } else {

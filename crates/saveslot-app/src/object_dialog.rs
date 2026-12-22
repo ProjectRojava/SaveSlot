@@ -467,30 +467,29 @@ impl ObjectDialog {
                 .map(|s| s.sql.as_str())
                 .collect::<Vec<_>>()
                 .join(";\n");
-            // A role's password reaches the server as a SCRAM verifier computed here, only now;
-            // the history line and every message keep the masked text (ADR-076).
-            let verifier = match &draft {
-                Draft::Role(d) => d.password().map(saveslot_pg::scram_verifier),
+            // A role's password goes into the statement only now; the preview, the history
+            // line and every message keep the masked text (ADR-076). PostgreSQL is sent a
+            // SCRAM verifier computed here; MySQL and MariaDB take the password itself.
+            let secret = match &draft {
+                Draft::Role(d) => d.password().map(|p| secret_clause(&session, p)),
                 _ => None,
             };
-            let statements = match &verifier {
-                Some(v) => statements
+            let statements = match &secret {
+                Some(s) => statements
                     .into_iter()
-                    .map(|mut s| {
-                        s.sql = s.sql.replace(
-                            saveslot_schema::PASSWORD_MASK,
-                            &format!("PASSWORD {}", saveslot_core::quote_literal(v)),
-                        );
-                        s
+                    .map(|mut statement| {
+                        statement.sql = statement.sql.replace(s.mask, &s.clause);
+                        statement
                     })
                     .collect(),
                 None => statements,
             };
-            let res = session.run_schema(statements).await;
-            let res = match (&verifier, res) {
-                (Some(v), Err(e)) => Err(e.scrubbed(v)),
-                (_, res) => res,
-            };
+            let mut res = session.run_schema(statements).await;
+            if let Some(s) = &secret {
+                for hidden in &s.hidden {
+                    res = res.map_err(|e| e.scrubbed(hidden));
+                }
+            }
             let duration = started.elapsed();
             let schema = draft.schema();
             cx.update(|cx| {
@@ -914,4 +913,34 @@ pub fn open_object_dialog(
     window.open_dialog(cx, move |d, _, _| {
         d.title(title.clone()).width(px(760.)).child(dialog.clone())
     });
+}
+
+/// The text that replaces a statement's masked password, and what no message may repeat.
+struct SecretClause {
+    mask: &'static str,
+    clause: String,
+    hidden: Vec<String>,
+}
+
+fn secret_clause(session: &SessionHandle, password: &str) -> SecretClause {
+    let info = session.info();
+    if info
+        .capabilities
+        .contains(Capabilities::ACCOUNTS_WITH_HOSTS)
+    {
+        let mode = info.mysql.as_ref().map_or("", |m| m.sql_mode.as_str());
+        let literal = saveslot_core::mysql::dialect_for_server(info.engine, mode).literal(password);
+        SecretClause {
+            mask: saveslot_schema::MYSQL_PASSWORD_MASK,
+            clause: format!("IDENTIFIED BY {literal}"),
+            hidden: vec![literal, password.to_owned()],
+        }
+    } else {
+        let verifier = saveslot_pg::scram_verifier(password);
+        SecretClause {
+            mask: saveslot_schema::PASSWORD_MASK,
+            clause: format!("PASSWORD {}", saveslot_core::quote_literal(&verifier)),
+            hidden: vec![verifier],
+        }
+    }
 }

@@ -223,17 +223,19 @@ impl Workspace {
                     this.open_relation(target.clone(), *sub, window, cx)
                 }
                 SidebarEvent::SelectStar(t) => {
-                    let sql = t.select_star_sql(100);
+                    let d = this.conns.read(cx).session.info().dialect();
+                    let sql = t.select_star_sql(d, 100);
                     this.new_query_tab(t.database.clone(), Some(sql), window, cx);
                 }
                 SidebarEvent::Export(t) => {
                     let name = format!("{}.{}", t.schema, t.name);
+                    let d = this.conns.read(cx).session.info().dialect();
                     let req = crate::export_dialog::request_for(
                         &this.conns,
                         &t.database,
                         name.clone(),
                         format!("{} {name}, all rows", relation_noun(t)),
-                        t.export_all_sql(),
+                        t.export_all_sql(d),
                         cx,
                     )
                     .with_relation(t.clone());

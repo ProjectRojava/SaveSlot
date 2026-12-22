@@ -1,0 +1,117 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "cost_info": {
+      "query_cost": "118.20"
+    },
+    "ordering_operation": {
+      "using_filesort": true,
+      "cost_info": {
+        "sort_cost": "104.00"
+      },
+      "table": {
+        "table_name": "u",
+        "access_type": "ALL",
+        "rows_examined_per_scan": 104,
+        "rows_produced_per_join": 104,
+        "filtered": "100.00",
+        "cost_info": {
+          "read_cost": "3.80",
+          "eval_cost": "10.40",
+          "prefix_cost": "14.20",
+          "data_read_per_join": "1K"
+        },
+        "used_columns": [
+          "id"
+        ],
+        "materialized_from_subquery": {
+          "using_temporary_table": true,
+          "dependent": false,
+          "cacheable": true,
+          "query_block": {
+            "union_result": {
+              "using_temporary_table": true,
+              "select_id": 4,
+              "table_name": "<union2,3>",
+              "access_type": "ALL",
+              "query_specifications": [
+                {
+                  "dependent": false,
+                  "cacheable": true,
+                  "query_block": {
+                    "select_id": 2,
+                    "cost_info": {
+                      "query_cost": "1.06"
+                    },
+                    "table": {
+                      "table_name": "customers",
+                      "access_type": "range",
+                      "possible_keys": [
+                        "PRIMARY"
+                      ],
+                      "key": "PRIMARY",
+                      "used_key_parts": [
+                        "id"
+                      ],
+                      "key_length": "4",
+                      "rows_examined_per_scan": 4,
+                      "rows_produced_per_join": 4,
+                      "filtered": "100.00",
+                      "using_index": true,
+                      "cost_info": {
+                        "read_cost": "0.66",
+                        "eval_cost": "0.40",
+                        "prefix_cost": "1.06",
+                        "data_read_per_join": "672"
+                      },
+                      "used_columns": [
+                        "id"
+                      ],
+                      "attached_condition": "(`phase16j_fixture`.`customers`.`id` < 5)"
+                    }
+                  }
+                },
+                {
+                  "dependent": false,
+                  "cacheable": true,
+                  "query_block": {
+                    "select_id": 3,
+                    "cost_info": {
+                      "query_cost": "20.29"
+                    },
+                    "table": {
+                      "table_name": "orders",
+                      "access_type": "range",
+                      "possible_keys": [
+                        "orders_customer"
+                      ],
+                      "key": "orders_customer",
+                      "used_key_parts": [
+                        "customer_id"
+                      ],
+                      "key_length": "5",
+                      "rows_examined_per_scan": 100,
+                      "rows_produced_per_join": 100,
+                      "filtered": "100.00",
+                      "using_index": true,
+                      "cost_info": {
+                        "read_cost": "10.29",
+                        "eval_cost": "10.00",
+                        "prefix_cost": "20.29",
+                        "data_read_per_join": "17K"
+                      },
+                      "used_columns": [
+                        "customer_id"
+                      ],
+                      "attached_condition": "(`phase16j_fixture`.`orders`.`customer_id` < 3)"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

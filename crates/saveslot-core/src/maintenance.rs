@@ -1,9 +1,10 @@
 //! Maintenance statements (Phase 15q, ADR-077): `VACUUM`, `ANALYZE`, `REINDEX`, `REFRESH
-//! MATERIALIZED VIEW`, and CockroachDB's `SPLIT AT` / `SCATTER`, written from a target, an action
-//! and the options a form offers. Pure: the dialog shows the text, the task runs the same text.
+//! MATERIALIZED VIEW`, CockroachDB's `SPLIT AT` / `SCATTER`, and MySQL's `ANALYZE` / `OPTIMIZE` /
+//! `CHECK` / `REPAIR TABLE`, written from a target, an action and the options a form offers. Pure:
+//! the dialog shows the text, the task runs the same text.
 
 use crate::sql::quote_ident;
-use crate::{EngineKind, quote_literal};
+use crate::{EngineKind, ResultSet, dialect_for, quote_literal};
 
 /// What the action works on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +55,10 @@ pub enum Action {
         values: Vec<String>,
     },
     Scatter,
+    /// MySQL and MariaDB: rebuild the table to give back unused space.
+    Optimize,
+    Check,
+    Repair,
 }
 
 /// One statement, with what the dialog tells the user about it.
@@ -145,8 +150,44 @@ pub fn offered(engine: EngineKind, target: &Target) -> Vec<Action> {
             Target::Index { .. } => vec![SplitAt { values: Vec::new() }, Scatter],
             _ => Vec::new(),
         },
+        EngineKind::MySql | EngineKind::MariaDb if table => {
+            vec![Analyze { verbose: false }, Optimize, Check, Repair]
+        }
         EngineKind::MySql | EngineKind::MariaDb => Vec::new(),
     }
+}
+
+/// What a server said about a maintenance statement in its result rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerReport {
+    pub lines: Vec<String>,
+    /// Set when the action failed although the statement itself succeeded.
+    pub failure: Option<String>,
+}
+
+/// MySQL and MariaDB answer `ANALYZE`, `OPTIMIZE`, `CHECK` and `REPAIR TABLE` with rows of
+/// `Msg_type` and `Msg_text`. `None` for any other result.
+pub fn server_report(result: &ResultSet) -> Option<ServerReport> {
+    let column = |name: &str| result.columns.iter().position(|c| c.name == name);
+    let (kind, text) = (column("Msg_type")?, column("Msg_text")?);
+    let cell = |row: &[crate::Cell], i: usize| {
+        row.get(i)
+            .and_then(crate::Cell::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let mut report = ServerReport {
+        lines: Vec::new(),
+        failure: None,
+    };
+    for row in &result.rows {
+        let (kind, text) = (cell(row, kind), cell(row, text));
+        if kind.eq_ignore_ascii_case("error") && report.failure.is_none() {
+            report.failure = Some(text.clone());
+        }
+        report.lines.push(format!("{kind}: {text}"));
+    }
+    Some(report)
 }
 
 fn q(name: &str) -> Result<String, Refusal> {
@@ -383,6 +424,37 @@ pub fn statement(
             ))),
             _ => refuse("SCATTER works on a table or an index."),
         },
+        (
+            EngineKind::MySql | EngineKind::MariaDb,
+            Action::Analyze { .. } | Action::Optimize | Action::Check | Action::Repair,
+        ) => {
+            let Target::Table { schema, name } = target else {
+                return refuse("Maintenance works on one table here.");
+            };
+            let d = dialect_for(engine);
+            let part = |n: &str| d.quote_ident(n).map_err(|e| Refusal(e.to_string()));
+            let what = format!("{}.{}", part(schema)?, part(name)?);
+            let (verb, warning) = match action {
+                Action::Optimize => (
+                    "OPTIMIZE",
+                    Some(
+                        "OPTIMIZE TABLE rebuilds the table: it needs room for a second copy and can block writes until it is done.",
+                    ),
+                ),
+                Action::Check => (
+                    "CHECK",
+                    Some("CHECK TABLE locks the table against changes while it reads it."),
+                ),
+                Action::Repair => (
+                    "REPAIR",
+                    Some(
+                        "REPAIR TABLE can lose rows of a damaged table, so back it up first. InnoDB tables do not support it.",
+                    ),
+                ),
+                _ => ("ANALYZE", None),
+            };
+            Ok(tx_free(format!("{verb} TABLE {what}"), warning))
+        }
         _ => refuse(if postgres {
             "This action is not available here."
         } else {
@@ -394,6 +466,7 @@ pub fn statement(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Cell, ColumnMeta};
     use EngineKind::*;
 
     fn t(n: &str) -> Target {
@@ -698,7 +771,72 @@ mod tests {
                 }
             }
         }
-        assert!(offered(MySql, &t("o")).is_empty());
+    }
+
+    #[test]
+    fn mysql_and_mariadb_maintain_tables_only_each_statement_on_its_own() {
+        for e in [MySql, MariaDb] {
+            let words: Vec<String> = offered(e, &t("a`b"))
+                .iter()
+                .map(|a| {
+                    let st = statement(e, None, &t("a`b"), a, false).unwrap();
+                    assert!(st.alone, "{}", st.sql);
+                    st.sql
+                })
+                .collect();
+            assert_eq!(
+                words,
+                [
+                    "ANALYZE TABLE `app`.`a``b`",
+                    "OPTIMIZE TABLE `app`.`a``b`",
+                    "CHECK TABLE `app`.`a``b`",
+                    "REPAIR TABLE `app`.`a``b`",
+                ]
+            );
+            assert!(offered(e, &Target::Schema("app".into())).is_empty());
+            assert!(offered(e, &Target::Database("server".into())).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_servers_error_row_fails_a_statement_that_otherwise_succeeded() {
+        let table = |columns: &[&str], rows: &[[&str; 4]]| ResultSet {
+            columns: columns
+                .iter()
+                .map(|n| ColumnMeta {
+                    name: (*n).into(),
+                    type_oid: 0,
+                    type_name: None,
+                    origin: None,
+                })
+                .collect(),
+            rows: rows
+                .iter()
+                .map(|r| r.iter().map(|c| Cell::text(*c)).collect())
+                .collect(),
+            ..Default::default()
+        };
+        let head = ["Table", "Op", "Msg_type", "Msg_text"];
+        let fine = server_report(&table(
+            &head,
+            &[
+                ["s.t", "optimize", "note", "recreate + analyze"],
+                ["s.t", "optimize", "status", "OK"],
+            ],
+        ))
+        .unwrap();
+        assert_eq!(fine.lines, ["note: recreate + analyze", "status: OK"]);
+        assert_eq!(fine.failure, None);
+        let failed = server_report(&table(
+            &head,
+            &[
+                ["s.t", "check", "Error", "Table 's.t' doesn't exist"],
+                ["s.t", "check", "status", "Operation failed"],
+            ],
+        ))
+        .unwrap();
+        assert_eq!(failed.failure.as_deref(), Some("Table 's.t' doesn't exist"));
+        assert_eq!(server_report(&table(&["a", "b", "c", "d"], &[])), None);
     }
 
     #[test]

@@ -1,0 +1,105 @@
+{
+  "query": "/* select#1 */ select `u`.`id` AS `id` from (/* select#2 */ select `phase16j_fixture`.`customers`.`id` AS `id` from `phase16j_fixture`.`customers` where (`phase16j_fixture`.`customers`.`id` < 5) union /* select#3 */ select `phase16j_fixture`.`orders`.`customer_id` AS `customer_id` from `phase16j_fixture`.`orders` where (`phase16j_fixture`.`orders`.`customer_id` < 3)) `u` order by `u`.`id`",
+  "query_plan": {
+    "inputs": [
+      {
+        "inputs": [
+          {
+            "union": true,
+            "inputs": [
+              {
+                "inputs": [
+                  {
+                    "ranges": [
+                      "(id < 5)"
+                    ],
+                    "covering": true,
+                    "operation": "Covering index range scan on customers using PRIMARY over (id < 5)",
+                    "index_name": "PRIMARY",
+                    "table_name": "customers",
+                    "access_type": "index",
+                    "key_columns": [
+                      "id"
+                    ],
+                    "schema_name": "phase16j_fixture",
+                    "used_columns": [
+                      "id"
+                    ],
+                    "estimated_rows": 4.0,
+                    "index_access_type": "index_range_scan",
+                    "estimated_total_cost": 1.0610172939979656
+                  }
+                ],
+                "condition": "(customers.id < 5)",
+                "operation": "Filter: (customers.id < 5)",
+                "access_type": "filter",
+                "estimated_rows": 4.0,
+                "filter_columns": [
+                  "phase16j_fixture.customers.id"
+                ],
+                "estimated_total_cost": 1.0610172939979656
+              },
+              {
+                "inputs": [
+                  {
+                    "ranges": [
+                      "(NULL < customer_id < 3)"
+                    ],
+                    "covering": true,
+                    "operation": "Covering index range scan on orders using orders_customer over (NULL < customer_id < 3)",
+                    "index_name": "orders_customer",
+                    "table_name": "orders",
+                    "access_type": "index",
+                    "key_columns": [
+                      "customer_id"
+                    ],
+                    "schema_name": "phase16j_fixture",
+                    "used_columns": [
+                      "customer_id"
+                    ],
+                    "estimated_rows": 100.0,
+                    "index_access_type": "index_range_scan",
+                    "estimated_total_cost": 20.28716794731065
+                  }
+                ],
+                "condition": "(orders.customer_id < 3)",
+                "operation": "Filter: (orders.customer_id < 3)",
+                "access_type": "filter",
+                "estimated_rows": 100.0,
+                "filter_columns": [
+                  "phase16j_fixture.orders.customer_id"
+                ],
+                "estimated_total_cost": 20.28716794731065
+              }
+            ],
+            "operation": "Union materialize with deduplication",
+            "access_type": "materialize",
+            "deduplication": true,
+            "estimated_rows": 104.0,
+            "estimated_total_cost": 45.31131888186161,
+            "estimated_first_row_cost": 45.31131888186161
+          }
+        ],
+        "operation": "Table scan on u",
+        "table_name": "u",
+        "access_type": "table",
+        "used_columns": [
+          "id"
+        ],
+        "estimated_rows": 104.0,
+        "estimated_total_cost": 49.11131888186161,
+        "estimated_first_row_cost": 45.34785734340007
+      }
+    ],
+    "operation": "Sort: u.id",
+    "access_type": "sort",
+    "sort_fields": [
+      "u.id"
+    ],
+    "estimated_rows": 104.0,
+    "estimated_total_cost": 107.53491388097089,
+    "estimated_first_row_cost": 107.53491388097089
+  },
+  "query_type": "select",
+  "json_schema_version": "2.0"
+}

@@ -4,13 +4,37 @@
 
 use std::collections::BTreeSet;
 
-use saveslot_core::{EngineKind, SchemaStatement, dialect_for};
+use saveslot_core::{Dialect, EngineKind, SchemaStatement, dialect_for};
 use saveslot_model::Grant;
 
 use crate::DraftError;
 
 fn invalid(m: impl Into<String>) -> DraftError {
     DraftError::Invalid(m.into())
+}
+
+/// MySQL and MariaDB: accounts have hosts, the grant option belongs to the object and not to
+/// one privilege, and there is no `PUBLIC`, sequence or default privilege.
+fn mysql_family(engine: EngineKind) -> bool {
+    matches!(engine, EngineKind::MySql | EngineKind::MariaDb)
+}
+
+/// The column that stands for `WITH GRANT OPTION` on MySQL and MariaDB.
+const GRANT_OPTION: &str = "GRANT OPTION";
+
+/// `'user'@'host'` for a MySQL or MariaDB account written `user@host`, split at the last `@`
+/// (the host is `%` when left out; an empty host names a MariaDB role).
+pub fn account_sql(d: &dyn Dialect, name: &str) -> Result<String, DraftError> {
+    let (user, host) = name.rsplit_once('@').unwrap_or((name, "%"));
+    // An anonymous account has an empty user and a host; nothing at all is not an account.
+    if user.is_empty() && (host.is_empty() || !name.contains('@')) {
+        return Err(invalid("The account needs a name."));
+    }
+    Ok(if host.is_empty() {
+        d.literal(user)
+    } else {
+        format!("{}@{}", d.literal(user), d.literal(host))
+    })
 }
 
 /// What the grants are on.
@@ -51,11 +75,50 @@ pub struct GrantsEditor {
     current: Vec<Grant>,
     roles: Vec<String>,
     column_privileges: bool,
+    /// Quotes names and accounts; MySQL's follows the session's SQL mode.
+    dialect: &'static dyn Dialect,
+    /// MySQL database grants: the target with `_` and `%` escaped (they are wildcards there),
+    /// and the accounts whose grant the server holds under the plain name.
+    escaped_target: Option<String>,
+    literal_for: BTreeSet<String>,
 }
 
 /// The privilege columns of a kind. CockroachDB has no `TRUNCATE`, `REFERENCES` or `TRIGGER` to
 /// grant; PostgreSQL has them all.
 pub fn privileges_for(engine: EngineKind, kind: GrantKind) -> &'static [&'static str] {
+    if mysql_family(engine) {
+        return match kind {
+            GrantKind::Relation => &[
+                "SELECT",
+                "INSERT",
+                "UPDATE",
+                "DELETE",
+                "CREATE",
+                "DROP",
+                "ALTER",
+                "INDEX",
+                "REFERENCES",
+                "TRIGGER",
+                GRANT_OPTION,
+            ],
+            GrantKind::Schema => &[
+                "SELECT",
+                "INSERT",
+                "UPDATE",
+                "DELETE",
+                "CREATE",
+                "DROP",
+                "ALTER",
+                "INDEX",
+                "REFERENCES",
+                "TRIGGER",
+                "EXECUTE",
+                "CREATE VIEW",
+                GRANT_OPTION,
+            ],
+            GrantKind::Sequence => &[],
+        };
+    }
     match (kind, engine == EngineKind::Postgres) {
         (GrantKind::Relation, true) => &[
             "SELECT",
@@ -84,9 +147,15 @@ impl GrantsEditor {
         roles: Vec<String>,
         column_privileges: bool,
     ) -> Result<Self, DraftError> {
+        if mysql_family(engine) && kind == GrantKind::Sequence {
+            return Err(invalid("This server grants nothing on sequences."));
+        }
         let d = dialect_for(engine);
         let q = |n: &str| d.quote_ident(n).map_err(|e| invalid(e.to_string()));
         let (target, object) = match (kind, name) {
+            (GrantKind::Schema, _) if mysql_family(engine) => {
+                (format!("{}.*", q(schema)?), schema.to_owned())
+            }
             (GrantKind::Schema, _) => (q(schema)?, schema.to_owned()),
             (_, Some(n)) => (format!("{}.{}", q(schema)?, q(n)?), format!("{schema}.{n}")),
             (_, None) => return Err(invalid("Grants need an object.")),
@@ -94,7 +163,8 @@ impl GrantsEditor {
         let mut all: BTreeSet<String> = roles.into_iter().collect();
         all.extend(grants.iter().map(|g| g.grantee.clone()));
         all.remove("PUBLIC");
-        let roles = std::iter::once("PUBLIC".to_owned()).chain(all).collect();
+        let everyone = (!mysql_family(engine)).then(|| "PUBLIC".to_owned());
+        let roles = everyone.into_iter().chain(all).collect();
         Ok(Self {
             engine,
             kind,
@@ -104,7 +174,37 @@ impl GrantsEditor {
             current: grants,
             roles,
             column_privileges: column_privileges && kind == GrantKind::Relation,
+            dialect: d,
+            escaped_target: None,
+            literal_for: BTreeSet::new(),
         })
+    }
+
+    /// How the server takes this MySQL database grant: `escape` unless it reads names literally
+    /// (`partial_revokes`), and `literal_for` the accounts already granted on the plain name,
+    /// which a `REVOKE` must repeat.
+    pub fn with_schema_form(mut self, escape: bool, literal_for: Vec<String>) -> Self {
+        let escaped = self.object.replace('_', "\\_").replace('%', "\\%");
+        self.escaped_target = (escape
+            && mysql_family(self.engine)
+            && self.kind == GrantKind::Schema
+            && escaped != self.object)
+            .then(|| self.dialect.quote_ident(&escaped).ok())
+            .flatten()
+            .map(|quoted| format!("{quoted}.*"));
+        self.literal_for = literal_for.into_iter().collect();
+        self
+    }
+
+    /// Quote with the session's own dialect (MySQL strings depend on its SQL mode).
+    pub fn with_dialect(mut self, dialect: &'static dyn Dialect) -> Self {
+        self.dialect = dialect;
+        self
+    }
+
+    /// Whether this is a schema whose future objects can be given privileges in advance.
+    pub fn has_default_privileges(&self) -> bool {
+        self.kind == GrantKind::Schema && !mysql_family(self.engine)
     }
 
     pub fn privileges(&self) -> &'static [&'static str] {
@@ -143,7 +243,7 @@ impl GrantsEditor {
             self.current.push(Grant {
                 grantee: role.to_owned(),
                 privilege: privilege.to_owned(),
-                grantable: cell == Cell::WithGrantOption,
+                grantable: cell == Cell::WithGrantOption && !mysql_family(self.engine),
                 column: None,
             });
         }
@@ -153,6 +253,7 @@ impl GrantsEditor {
     pub fn cycle(&mut self, role: &str, privilege: &str) {
         let next = match self.cell(role, privilege) {
             Cell::None => Cell::Granted,
+            Cell::Granted if mysql_family(self.engine) => Cell::None,
             Cell::Granted => Cell::WithGrantOption,
             Cell::WithGrantOption => Cell::None,
         };
@@ -235,7 +336,7 @@ impl GrantsEditor {
 
     /// `REVOKE`s then `GRANT`s for the difference between what the server has and the matrix.
     pub fn statements(&self) -> Result<Vec<SchemaStatement>, DraftError> {
-        let d = dialect_for(self.engine);
+        let d = self.dialect;
         let quote = |n: &str| d.quote_ident(n).map_err(|e| invalid(e.to_string()));
         let (old, new) = (key_set(&self.original), key_set(&self.current));
         let mut out = Vec::new();
@@ -248,17 +349,27 @@ impl GrantsEditor {
                     Some(c) => format!("{privilege} ({})", quote(c)?),
                     None => (*privilege).to_owned(),
                 };
-                let who = if *grantee == "PUBLIC" {
+                let who = if mysql_family(self.engine) {
+                    account_sql(d, grantee)?
+                } else if *grantee == "PUBLIC" {
                     "PUBLIC".to_owned()
                 } else {
                     quote(grantee)?
                 };
-                let noun = self.kind.noun();
+                // MySQL names the object alone: `db`.`t` or `db`.*.
+                let on = if mysql_family(self.engine) {
+                    match &self.escaped_target {
+                        Some(escaped) if !self.literal_for.contains(*grantee) => escaped.clone(),
+                        _ => self.target.clone(),
+                    }
+                } else {
+                    format!("{} {}", self.kind.noun(), self.target)
+                };
                 let sql = if verb == "GRANT" {
                     let option = if *grantable { " WITH GRANT OPTION" } else { "" };
-                    format!("GRANT {what} ON {noun} {} TO {who}{option}", self.target)
+                    format!("GRANT {what} ON {on} TO {who}{option}")
                 } else {
-                    format!("REVOKE {what} ON {noun} {} FROM {who}", self.target)
+                    format!("REVOKE {what} ON {on} FROM {who}")
                 };
                 out.push(SchemaStatement::new(sql, self.object.clone()));
             }
@@ -416,5 +527,125 @@ mod tests {
         let mut h = editor(EngineKind::Postgres, Vec::new());
         h.set_column_text(r#"alice: SELECT (a"b)"#).unwrap();
         assert!(sql(&h)[0].contains(r#""a""b""#), "{:?}", sql(&h));
+    }
+
+    #[test]
+    fn a_mysql_account_is_quoted_as_user_at_host() {
+        let d = dialect_for(EngineKind::MySql);
+        let sql = |n: &str| account_sql(d, n).unwrap();
+        assert_eq!(sql("bob"), "'bob'@'%'");
+        assert_eq!(sql("bob@localhost"), "'bob'@'localhost'");
+        // The last `@` splits: a user name may hold one.
+        assert_eq!(sql("a@b@10.0.0.%"), "'a@b'@'10.0.0.%'");
+        assert_eq!(sql(r"o'k\x@h"), r"'o''k\\x'@'h'");
+        // MariaDB's roles have no host.
+        assert_eq!(sql("r@"), "'r'");
+        assert_eq!(sql("@localhost"), "''@'localhost'");
+        assert!(account_sql(d, "").is_err());
+        assert!(account_sql(d, "@").is_err());
+    }
+
+    fn mysql(kind: GrantKind, grants: Vec<Grant>) -> GrantsEditor {
+        let name = (kind == GrantKind::Relation).then_some("o`rders");
+        GrantsEditor::new(
+            EngineKind::MySql,
+            kind,
+            "app",
+            name,
+            grants,
+            vec!["u@h".into(), "r@".into()],
+            false,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn mysql_grants_name_accounts_and_objects_their_way() {
+        let mut e = mysql(
+            GrantKind::Relation,
+            vec![
+                grant("u@h", "SELECT", false),
+                grant("u@h", "GRANT OPTION", false),
+            ],
+        );
+        assert_eq!(
+            e.privileges(),
+            [
+                "SELECT",
+                "INSERT",
+                "UPDATE",
+                "DELETE",
+                "CREATE",
+                "DROP",
+                "ALTER",
+                "INDEX",
+                "REFERENCES",
+                "TRIGGER",
+                "GRANT OPTION"
+            ]
+        );
+        assert_eq!(e.roles(), ["r@", "u@h"], "no PUBLIC");
+        assert!(!e.has_default_privileges());
+        // The grant option is its own column, not a third state of each privilege.
+        e.cycle("u@h", "SELECT");
+        assert_eq!(e.cell("u@h", "SELECT"), Cell::None);
+        e.cycle("u@h", "GRANT OPTION");
+        e.cycle("r@", "INSERT");
+        assert_eq!(e.cell("r@", "INSERT"), Cell::Granted);
+        assert_eq!(
+            sql(&e),
+            [
+                "REVOKE GRANT OPTION ON `app`.`o``rders` FROM 'u'@'h'",
+                "REVOKE SELECT ON `app`.`o``rders` FROM 'u'@'h'",
+                "GRANT INSERT ON `app`.`o``rders` TO 'r'",
+            ]
+        );
+        let mut s = mysql(GrantKind::Schema, Vec::new());
+        assert!(s.privileges().contains(&"CREATE VIEW") && s.privileges().contains(&"EXECUTE"));
+        s.cycle("u@h", "CREATE VIEW");
+        s.cycle("u@h", "GRANT OPTION");
+        assert_eq!(
+            sql(&s),
+            [
+                "GRANT CREATE VIEW ON `app`.* TO 'u'@'h'",
+                "GRANT GRANT OPTION ON `app`.* TO 'u'@'h'",
+            ]
+        );
+        assert!(
+            GrantsEditor::new(
+                EngineKind::MariaDb,
+                GrantKind::Sequence,
+                "app",
+                Some("s"),
+                Vec::new(),
+                Vec::new(),
+                false
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_database_grant_escapes_wildcards_unless_the_account_holds_the_plain_name() {
+        let mut e = GrantsEditor::new(
+            EngineKind::MySql,
+            GrantKind::Schema,
+            "a_b%c",
+            None,
+            vec![grant("old@h", "SELECT", false)],
+            vec!["new@h".into()],
+            false,
+        )
+        .unwrap()
+        .with_schema_form(true, vec!["old@h".into()]);
+        e.cycle("old@h", "SELECT");
+        e.cycle("new@h", "SELECT");
+        assert_eq!(
+            sql(&e),
+            [
+                "REVOKE SELECT ON `a_b%c`.* FROM 'old'@'h'",
+                r"GRANT SELECT ON `a\_b\%c`.* TO 'new'@'h'",
+            ]
+        );
     }
 }

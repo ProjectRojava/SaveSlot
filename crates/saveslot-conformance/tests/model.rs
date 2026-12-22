@@ -9,7 +9,7 @@ use saveslot_model::{
 };
 use saveslot_pg::SessionHandle;
 
-const SKIP_MYSQL: &str = "the multi-schema pipeline run is covered for MySQL in model_mysql.rs, and the relation size is read in 16f";
+const SKIP_MYSQL: &str = "the multi-schema pipeline run is covered for MySQL in model_mysql.rs; the relation size has its own test below";
 
 /// Engines whose schema is the connection's own database: tables carry the test's prefix and are
 /// dropped one by one, there is no schema to create.
@@ -603,5 +603,49 @@ fn large_database_introspection_times() {
             started.elapsed(),
             again.stats.kept.len()
         );
+    }
+}
+
+#[test]
+fn a_mysql_relations_size_follows_its_rows_and_a_view_has_none() {
+    for t in targets().into_iter().filter(|t| t.engine.is_mysql_family()) {
+        let s = t.connect();
+        let n = t.name();
+        let schema = t.schema().to_owned();
+        let (table, view) = ("phase16k_size", "phase16k_size_v");
+        let drop = [
+            format!("DROP VIEW IF EXISTS {view}"),
+            format!("DROP TABLE IF EXISTS {table}"),
+        ];
+        let create = [
+            format!(
+                "CREATE TABLE {table} (id INT PRIMARY KEY, note VARCHAR(200), KEY k_note (note))"
+            ),
+            format!("CREATE VIEW {view} AS SELECT id FROM {table}"),
+        ];
+        for sql in drop.iter().chain(&create) {
+            ok(&t, &exec(&s, sql), sql);
+        }
+        let total = |stats: saveslot_model::RelationStats| stats.total_bytes.expect(n);
+        let empty = total(block_on(s.relation_stats(&schema, table)).expect(n));
+        for sql in [
+            format!(
+                "INSERT INTO {table} WITH RECURSIVE g(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM g WHERE i < 900) SELECT i, REPEAT('x', 200) FROM g"
+            ),
+            format!("ANALYZE TABLE {table}"),
+        ] {
+            ok(&t, &exec(&s, &sql), &sql);
+        }
+        let stats = block_on(s.relation_stats(&schema, table)).expect(n);
+        assert!(total(stats) > empty, "{n}: {stats:?} after {empty}");
+        let (rows, indexes) = (stats.table_bytes.expect(n), stats.index_bytes.expect(n));
+        assert!(indexes > 0, "{n}: {stats:?}");
+        assert_eq!(total(stats), rows + indexes, "{n}");
+        // A view holds nothing: unknown sizes, not an error.
+        let of_view = block_on(s.relation_stats(&schema, view)).expect(n);
+        assert_eq!(of_view, saveslot_model::RelationStats::default(), "{n}");
+        for sql in &drop {
+            ok(&t, &exec(&s, sql), sql);
+        }
     }
 }

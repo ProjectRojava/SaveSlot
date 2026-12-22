@@ -1,0 +1,28 @@
+{
+  "query_optimization": {
+    "r_total_time_ms": 0.070491114
+  },
+  "query_block": {
+    "select_id": 1,
+    "r_total_time_ms": 0.356858121,
+    "table": {
+      "update": 1,
+      "table_name": "orders",
+      "access_type": "range",
+      "possible_keys": ["orders_customer"],
+      "key": "orders_customer",
+      "key_length": "5",
+      "used_key_parts": ["customer_id"],
+      "rows": 50,
+      "r_rows": 50,
+      "r_filtered": 100,
+      "r_table_time_ms": 0.326593079,
+      "r_other_time_ms": 0.02560115,
+      "r_engine_stats": {
+        "pages_accessed": 155,
+        "pages_updated": 103
+      },
+      "attached_condition": "orders.customer_id = 3"
+    }
+  }
+}

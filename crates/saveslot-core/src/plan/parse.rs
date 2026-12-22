@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::{Buffers, Plan, PlanNode};
+use super::{Buffers, Plan, PlanNode, parse_mysql_json, parse_mysql_tree};
 use crate::EngineKind;
 
 const MAX_DEPTH: usize = 200;
@@ -136,6 +136,19 @@ pub fn parse_rows(engine: EngineKind, rows: &[Vec<Option<&str>>]) -> Plan {
                 .collect::<Vec<_>>()
                 .join("\n"),
         ),
+        // JSON (`{`) or MySQL's tree of `->` lines.
+        EngineKind::MySql | EngineKind::MariaDb => {
+            let raw = rows
+                .iter()
+                .map(|r| cell(r, 0))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if raw.trim_start().starts_with('{') {
+                parse_mysql_json(&raw, engine)
+            } else {
+                parse_mysql_tree(&raw)
+            }
+        }
         _ => parse_postgres(&rows.iter().map(|r| cell(r, 0)).collect::<Vec<_>>().join("")),
     }
 }

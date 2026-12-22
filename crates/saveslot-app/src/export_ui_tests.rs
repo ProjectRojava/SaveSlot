@@ -574,7 +574,9 @@ fn a_table_exports_as_upsert_to_the_clipboard_with_its_key(cx: &mut TestAppConte
                 &db,
                 "public.phase13c_clip".into(),
                 "Table public.phase13c_clip".into(),
-                rel.export_all_sql(),
+                rel.export_all_sql(saveslot_core::dialect_for(
+                    saveslot_core::EngineKind::Postgres,
+                )),
                 cx,
             )
             .with_relation(rel.clone())

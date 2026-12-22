@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Parent** | [Phase 17](phase-17-workspace.md) §17.2 |
-| **Depends on** | 17a (ADR-084) |
+| **Depends on** | 17a (ADR-085) |
 | **Unblocks** | 17c, 17d, 17e, 17f, 17g |
 | **Size** | L |
 
@@ -17,8 +17,8 @@ Open a folder and it becomes a workspace: `.sql` files are edited and saved on d
 - [ ] **Files tool window:** a tree with create, rename, move and delete (to the OS trash), drag and drop, reveal in the OS file manager, attach external folders. File operations are guarded like other destructive paths when a file has unsaved changes.
 - [ ] **Editing files.** A `.sql` file opens in the console editor with save, save as, external-change detection (reload or keep, never silent overwrite) and unsaved markers; console drafts stay as they are.
 - [ ] **File ↔ data source mapping** per file or folder, inherited by children: data source, database, schema. Shown and changed in the editor toolbar; changing it rebinds the analysis context. Stored in `workspace.toml`.
-- [ ] **Workspace data sources** defined in `workspace.toml` without secrets; secrets in the keychain keyed by workspace and data source id (ADR-084). Merged with global data sources in the explorer with a scope badge; on a new machine they appear and ask for the password on first connect.
-- [ ] **Secret check** on every write to `.saveslot/` (ADR-084): a refused write names the file and key and leaves the old file untouched.
+- [ ] **Workspace data sources** defined in `workspace.toml` without secrets; secrets in the keychain keyed by workspace and data source id (ADR-085). Merged with global data sources in the explorer with a scope badge; on a new machine they appear and ask for the password on first connect.
+- [ ] **Secret check** on every write to `.saveslot/` (ADR-085): a refused write names the file and key and leaves the old file untouched.
 - [ ] **Scratch files:** any language, stored in the config folder, listed in Files under "Scratches".
 - [ ] **Workspace scope** for code style, inspection profiles, templates, extractors and virtual keys becomes active as a layer after the user's (CU-7).
 

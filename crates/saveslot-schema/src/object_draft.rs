@@ -11,6 +11,9 @@ use saveslot_model::{
     SchemaModel, SequenceBody, SequenceOptions, TypeBody, TypeShape, ViewBody,
 };
 
+mod mysql_user;
+pub use mysql_user::MYSQL_PASSWORD_MASK;
+
 use crate::diff::{DiffOptions, Side, diff};
 use crate::draft::DraftError;
 use crate::{DdlError, DdlOptions, new_index, script};
@@ -835,6 +838,9 @@ pub fn role_statements(
     if name.is_empty() {
         return Err(invalid("The role needs a name."));
     }
+    if matches!(engine, EngineKind::MySql | EngineKind::MariaDb) {
+        return mysql_user::statements(engine, old, new);
+    }
     if new.connection_limit.is_some() && engine != EngineKind::Postgres {
         return Err(invalid("This server has no connection limit for roles."));
     }
@@ -954,6 +960,9 @@ impl RoleDraft {
     }
 
     fn attribute_fields(engine: EngineKind, role: Option<&Role>) -> Vec<FormField> {
+        if matches!(engine, EngineKind::MySql | EngineKind::MariaDb) {
+            return mysql_user::attribute_fields(role);
+        }
         let mut name = line(NAME, role.map(|r| r.name.clone()).unwrap_or_default(), "");
         name.locked = role.is_some();
         let role = role.cloned().unwrap_or_default();

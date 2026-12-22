@@ -159,12 +159,20 @@ impl GrantsDialog {
                     .into_iter()
                     .map(|r| r.name)
                     .collect();
+                let info = s.info();
+                let hosts = caps.contains(Capabilities::ACCOUNTS_WITH_HOSTS);
+                // How a MySQL database grant is written depends on what the server holds.
+                let form = if hosts && t.name.is_none() {
+                    Some(s.schema_grant_form(&t.schema).await.map_err(text)?)
+                } else {
+                    None
+                };
                 let kind = if t.name.is_some() {
                     GrantKind::Relation
                 } else {
                     GrantKind::Schema
                 };
-                let defaults = if t.name.is_none() {
+                let defaults = if t.name.is_none() && !hosts {
                     s.list_default_privileges()
                         .await
                         .map_err(text)?
@@ -183,7 +191,21 @@ impl GrantsDialog {
                     roles,
                     columns,
                 )
-                .map(|e| (e, defaults))
+                .map(|e| {
+                    let mode = info.mysql.as_ref().map_or("", |m| m.sql_mode.as_str());
+                    let e = match hosts {
+                        true => e.with_dialect(saveslot_core::mysql::dialect_for_server(
+                            info.engine,
+                            mode,
+                        )),
+                        false => e,
+                    };
+                    let e = match form {
+                        Some(f) => e.with_schema_form(f.escape, f.literal_for),
+                        None => e,
+                    };
+                    (e, defaults)
+                })
                 .map_err(|e| e.to_string())
             }
             .await;
@@ -380,6 +402,8 @@ impl Render for GrantsDialog {
             State::Ready(e) => e,
         };
         let privileges = editor.privileges();
+        // MySQL has many more privilege columns.
+        let width = px(if privileges.len() > 8 { 72. } else { 84. });
         let mut head = h_flex().gap_1().child(
             div()
                 .w(px(160.))
@@ -388,14 +412,14 @@ impl Render for GrantsDialog {
         for p in privileges {
             head = head.child(
                 div()
-                    .w(px(84.))
+                    .w(width)
                     .child(Label::new(*p).text_color(muted).text_size(px(11.))),
             );
         }
         let mut grid = v_flex()
             .id("grants-grid")
             .max_h(px(300.))
-            .overflow_y_scroll()
+            .overflow_scroll()
             .gap_1()
             .child(head);
         for role in editor.roles() {
@@ -413,7 +437,7 @@ impl Render for GrantsDialog {
                 };
                 let (r, pr) = (role.clone(), (*p).to_owned());
                 row = row.child(
-                    div().w(px(84.)).child(
+                    div().w(width).child(
                         Button::new(SharedString::from(format!("grant-{role}-{p}")))
                             .small()
                             .ghost()
@@ -446,7 +470,19 @@ impl Render for GrantsDialog {
                 col = col.child(Label::new(e.clone()).text_color(danger));
             }
         }
-        if self.target.name.is_none() {
+        if self
+            .engine
+            .capabilities()
+            .contains(Capabilities::IMPLICIT_COMMIT_DDL)
+        {
+            col = col.child(
+                Label::new(
+                    "Each statement takes effect at once: if one fails, the ones before it stay.",
+                )
+                .text_color(muted),
+            );
+        }
+        if editor.has_default_privileges() {
             if self.defaults.read(cx).value().is_empty() && !self.defaults_original.is_empty() {
                 let text = default_privileges_text(&self.defaults_original).replace('\n', "; ");
                 let input = self.defaults.clone();

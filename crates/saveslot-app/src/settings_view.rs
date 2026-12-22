@@ -349,6 +349,13 @@ pub(crate) const SETTINGS: &[Setting] = &[
         "PostgreSQL client tools folder",
         "Where pg_dump, pg_restore and psql are. Leave empty to search for them.",
     ),
+    row(
+        "advanced.mysql_tools_dir",
+        Page::Advanced,
+        "Tools",
+        "MySQL and MariaDB client tools folder",
+        "Where mysqldump and mysql, or mariadb-dump and mariadb, are. Leave empty to search for them.",
+    ),
     action(
         Page::Advanced,
         "Files",
@@ -402,6 +409,7 @@ pub struct SettingsView {
     schema_refresh: Entity<InputState>,
     tile_url: Entity<InputState>,
     pg_tools_dir: Entity<InputState>,
+    mysql_tools_dir: Entity<InputState>,
     tile_attribution: Entity<InputState>,
     search: Entity<InputState>,
     page: Page,
@@ -533,6 +541,11 @@ impl SettingsView {
                     .placeholder("Search automatically")
                     .default_value(draft.advanced.pg_tools_dir.clone())
             }),
+            mysql_tools_dir: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Search automatically")
+                    .default_value(draft.advanced.mysql_tools_dir.clone())
+            }),
             tile_attribution: input(window, cx, draft.map.tile_attribution.clone()),
             search,
             page: Page::Appearance,
@@ -567,7 +580,7 @@ impl SettingsView {
     }
 
     /// Every text field with the value it shows for `d`.
-    fn inputs_for(&self, d: &UserSettings) -> [(&Entity<InputState>, String); 17] {
+    fn inputs_for(&self, d: &UserSettings) -> [(&Entity<InputState>, String); 18] {
         [
             (&self.page_size, d.data.page_size.to_string()),
             (&self.max_rows, d.data.max_result_rows.to_string()),
@@ -575,6 +588,7 @@ impl SettingsView {
             (&self.timezone, d.data.timezone.clone()),
             (&self.tile_url, d.map.tile_url.clone()),
             (&self.pg_tools_dir, d.advanced.pg_tools_dir.clone()),
+            (&self.mysql_tools_dir, d.advanced.mysql_tools_dir.clone()),
             (&self.tile_attribution, d.map.tile_attribution.clone()),
             (&self.max_sessions, d.connections.max_sessions.to_string()),
             (
@@ -598,7 +612,7 @@ impl SettingsView {
         ]
     }
 
-    fn inputs(&self) -> [(&Entity<InputState>, String); 17] {
+    fn inputs(&self) -> [(&Entity<InputState>, String); 18] {
         self.inputs_for(&self.draft)
     }
 
@@ -616,6 +630,7 @@ impl SettingsView {
         s.data.timezone = text(&self.timezone);
         s.map.tile_url = text(&self.tile_url);
         s.advanced.pg_tools_dir = text(&self.pg_tools_dir);
+        s.advanced.mysql_tools_dir = text(&self.mysql_tools_dir);
         s.map.tile_attribution = text(&self.tile_attribution);
         s.connections.max_sessions = num(text(&self.max_sessions), s.connections.max_sessions);
         s.connections.statement_timeout_secs =
@@ -677,6 +692,7 @@ impl SettingsView {
             "schema_refresh" => &self.schema_refresh,
             "tile_url" => &self.tile_url,
             "pg_tools_dir" => &self.pg_tools_dir,
+            "mysql_tools_dir" => &self.mysql_tools_dir,
             "tile_attribution" => &self.tile_attribution,
             _ => &self.history_max,
         };
@@ -849,7 +865,8 @@ impl SettingsView {
         });
     }
 
-    fn browse_pg_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Choose the folder of the PostgreSQL client tools, or with `mysql` of MySQL's.
+    fn browse_tools(&mut self, mysql: bool, window: &mut Window, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
             files: false,
             directories: true,
@@ -862,8 +879,12 @@ impl SettingsView {
             {
                 this.update_in(cx, |v, window, cx| {
                     let text = p.display().to_string();
-                    v.pg_tools_dir
-                        .update(cx, |s, cx| s.set_value(text, window, cx));
+                    let input = if mysql {
+                        &v.mysql_tools_dir
+                    } else {
+                        &v.pg_tools_dir
+                    };
+                    input.update(cx, |s, cx| s.set_value(text, window, cx));
                     cx.notify();
                 })
                 .ok();
@@ -1280,9 +1301,29 @@ impl SettingsView {
                             .outline()
                             .icon(IconName::FolderOpen)
                             .label("Browse…")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.browse_pg_tools(window, cx)),
-                            ),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.browse_tools(false, window, cx)
+                            })),
+                    )
+                    .into_any_element(),
+            ),
+            (Some("advanced.mysql_tools_dir"), _) => line(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(260.))
+                            .child(Input::new(&self.mysql_tools_dir).small()),
+                    )
+                    .child(
+                        Button::new("browse-mysql-tools")
+                            .small()
+                            .outline()
+                            .icon(IconName::FolderOpen)
+                            .label("Browse…")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.browse_tools(true, window, cx)
+                            })),
                     )
                     .into_any_element(),
             ),

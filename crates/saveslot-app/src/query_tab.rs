@@ -1911,7 +1911,7 @@ impl QueryTab {
         let Some(s) = self.conns.update(cx, |c, cx| c.attach(tab, owner, cx)) else {
             return Err("That console no longer has a session.".into());
         };
-        self.database = s.info().current_database.clone();
+        self.database = s.tree_database();
         let name = self.database.clone();
         self.db_select
             .update(cx, |s, cx| s.set_selected_value(&name, window, cx));

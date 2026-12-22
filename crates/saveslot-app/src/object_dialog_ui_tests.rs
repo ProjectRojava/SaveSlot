@@ -474,3 +474,50 @@ fn read_only_profiles_refuse_the_role_form(cx: &mut TestAppContext) {
     set(cx, &c, &d, "Name", "phase15_ui_ro");
     assert!(!cx.read(|cx| d.read(cx).can_run_for_test(cx)));
 }
+
+#[gpui_kit::test]
+fn a_mysql_account_logs_in_and_its_password_is_nowhere_else(cx: &mut TestAppContext) {
+    use crate::ui_tests::profile_from;
+    const PASSWORD: &str = "Phase16 uI s3cret' \\ !";
+    let Some((profile, _)) = profile_from("SAVESLOT_TEST_MYSQL_URL") else {
+        return;
+    };
+    let mut root = profile.clone();
+    root.user = "root".into();
+    let root_password = Some(saveslot_core::Secret::new("root".to_owned()));
+    let c = connect_profile(cx, root.clone(), root_password.clone(), |_| {});
+    let session = c.conns.read_with(cx, |c, _| c.session.clone());
+    assert!(run_sql(
+        cx,
+        &session,
+        "DROP USER IF EXISTS 'phase16k_ui_user'@'%'"
+    ));
+    let database = c.conns.read_with(cx, |c, _| c.primary_database());
+    let d = open(cx, &c, ObjectTarget::Roles { database });
+    set(cx, &c, &d, "Name", "phase16k_ui_user");
+    set(cx, &c, &d, "Password", PASSWORD);
+    let sql = run(cx, &c, &d);
+    assert!(
+        sql.contains("IDENTIFIED BY '***'") && !sql.contains("Phase16"),
+        "{sql}"
+    );
+    let history = cx.read(|cx| {
+        cx.global::<crate::state::AppState>()
+            .history
+            .search("", None, 200)
+    });
+    assert!(history.iter().all(|h| !h.sql.contains("Phase16")));
+    // The password works.
+    let mut login = profile;
+    login.user = "phase16k_ui_user".into();
+    login.database = String::new();
+    let runtime = cx.read(|cx| cx.global::<crate::state::AppState>().runtime.clone());
+    let secret = Some(saveslot_core::Secret::new(PASSWORD.to_owned()));
+    cx.foreground_executor()
+        .block_on(saveslot_pg::SessionHandle::connect(
+            &runtime, &login, secret,
+        ))
+        .expect("the new account logs in")
+        .close();
+    assert!(run_sql(cx, &session, "DROP USER 'phase16k_ui_user'@'%'"));
+}

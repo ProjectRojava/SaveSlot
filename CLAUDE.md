@@ -1,7 +1,7 @@
 # SaveSlot
 
 Native Rust database client for PostgreSQL, CockroachDB and SQLite, built on GPUI + GPUI Kit (`gpui-kit =0.12.0`). Work is planned phase by phase in `docs/phases/vX.Y/phase-N-*.md` (one folder per release; v0.1 is phases 0–8);
-design lives in `docs/design.md`; decisions in `docs/decisions/ADR-NNN-*.md` (next free number: ADR-085). User docs in `docs/user/`.
+design lives in `docs/design.md`; decisions in `docs/decisions/ADR-NNN-*.md` (next free number: ADR-088). User docs in `docs/user/`.
 
 ## Commands
 
@@ -69,7 +69,7 @@ Crates and their direction of dependency (arrows = "may depend on"):
 
 - Product name is **SaveSlot** (ADR-001); crates `saveslot-*`; binary `saveslot`; env vars `SAVESLOT_*`.
 - Rust naming: `snake_case` functions/modules/files, `UpperCamelCase` types/traits/enum variants, `SCREAMING_SNAKE_CASE` consts, no abbreviation beyond established ones (`crdb`, `pg`, `ui`, `sql`, `tx`).
-- Domain vocabulary (use consistently in code, UI text and docs): *profile* (saved connection), *session* (live connection actor), *relation* (table/view/etc.), *row identity* / *row key*, *change set*, *plan*, *apply*, *conflict*, *ambiguous commit*, *pending changes*.
+- Domain vocabulary (use consistently in code, UI text and docs; see `CONTEXT.md`): *profile* (saved connection), *session* (live connection actor), *relation* (table/view/etc.), *row identity* / *row key*, *change set*, *plan*, *apply*, *conflict*, *ambiguous commit*, *pending changes*.
 - Actions are verb-first UpperCamelCase (`EditCell`, `ApplyChanges`); key contexts are `CTX_*` constants; test-only accessors end in `_for_test`.
 - Tests are named as sentences describing behaviour (`a_concurrent_change_marks_the_row_and_nothing_is_applied`); test tables are prefixed `phaseN_`.
 - Files: phase docs `phase-N-<topic>.md`, ADRs `ADR-NNN-<topic>.md`, user docs `docs/user/<topic>.md` (kebab-case).

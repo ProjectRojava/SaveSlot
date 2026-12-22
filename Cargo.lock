@@ -7353,6 +7353,7 @@ name = "saveslot-mysql"
 version = "0.8.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "futures-util",
  "mysql_async",
  "saveslot-core",

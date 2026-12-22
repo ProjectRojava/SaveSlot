@@ -124,7 +124,7 @@ impl ProfileConnections {
         session: SessionHandle,
         cx: &mut Context<Self>,
     ) -> Self {
-        let primary = session.info().current_database.clone();
+        let primary = session.tree_database();
         let mut sessions = HashMap::new();
         sessions.insert(
             primary,
@@ -181,7 +181,7 @@ impl ProfileConnections {
     }
 
     pub fn primary_database(&self) -> String {
-        self.session.info().current_database.clone()
+        self.session.tree_database()
     }
 
     /// Number of open metadata sessions (shown in the status bar).
@@ -213,7 +213,7 @@ impl ProfileConnections {
     /// Profile (pointing at `db`) and password for opening an extra session.
     pub fn connection_params(&self, db: &str) -> (ConnectionProfile, Option<Secret>) {
         let mut p = self.profile.clone();
-        p.database = db.to_owned();
+        p.database = self.session.node_database(db, &self.profile.database);
         (p, self.password.clone())
     }
 
@@ -381,7 +381,7 @@ impl ProfileConnections {
                         }
                         this.sessions.clear();
                         this.sessions.insert(
-                            s.info().current_database.clone(),
+                            s.tree_database(),
                             PooledSession {
                                 handle: s.clone(),
                                 last_used: 0,
@@ -507,7 +507,7 @@ impl ProfileConnections {
             match t.make_room(db) {
                 Ok(()) => {
                     let mut p = t.profile.clone();
-                    p.database = db.to_owned();
+                    p.database = t.session.node_database(db, &t.profile.database);
                     let rt = cx.global::<AppState>().runtime.clone();
                     Ok(Err((p, t.password.clone(), rt)))
                 }

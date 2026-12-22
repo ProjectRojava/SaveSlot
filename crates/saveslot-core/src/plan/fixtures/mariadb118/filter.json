@@ -1,0 +1,19 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "cost": 8.1183228,
+    "nested_loop": [
+      {
+        "table": {
+          "table_name": "orders",
+          "access_type": "ALL",
+          "loops": 1,
+          "rows": 48900,
+          "cost": 8.1183228,
+          "filtered": 100,
+          "attached_condition": "orders.total > 990"
+        }
+      }
+    ]
+  }
+}

@@ -1644,3 +1644,21 @@ fn any_key_skips_the_splash(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!view.read_with(cx, |v, _| v.on_splash_for_test()));
 }
+
+/// MySQL and MariaDB show the server as the one database of the tree; a session opened from that
+/// node must still connect (there is no database called after the node).
+#[gpui_kit::test]
+fn the_mysql_server_node_expands_to_its_databases(cx: &mut TestAppContext) {
+    for var in ["SAVESLOT_TEST_MYSQL_URL", "SAVESLOT_TEST_MARIADB_URL"] {
+        let Some(c) = connect_workspace(cx, var) else {
+            continue;
+        };
+        let database = c.conns.read_with(cx, |p, _| p.profile.database.clone());
+        wait_for(cx, "databases listed", |cx| {
+            let r = rows(cx, &c);
+            has_label(&r, &database) || r.iter().any(|x| matches!(x.kind, NodeKind::Error { .. }))
+        });
+        let r = rows(cx, &c);
+        assert!(has_label(&r, &database), "{var}: {r:?}");
+    }
+}

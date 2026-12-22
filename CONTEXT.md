@@ -1,0 +1,32 @@
+# SaveSlot: domain vocabulary
+
+One word per concept, the same in code, UI text and docs. Decisions are in `docs/decisions/`.
+
+## Connections
+
+- **Profile**: a saved connection. The explorer and some UI text call it a **data source**.
+- **Session**: a live connection, served by one actor.
+- **Capability**: something an engine or server can do. The UI asks for capabilities, never for the engine.
+
+## Data
+
+- **Relation**: a table, view or anything else rows are read from.
+- **Row identity** (**row key**): the columns that say which row is which.
+- **Change set**: the edits waiting on a table. Until applied they are **pending changes**.
+- **Plan**: the exact statements an apply will run; also a server's query plan.
+- **Apply**: running a change set in one transaction.
+- **Conflict**: the row no longer holds what was read, so nothing is applied.
+- **Ambiguous commit**: the connection was lost at `COMMIT`; the changes may or may not be in.
+
+## Work
+
+- **Console**: a query tab that is not a file. Its unsaved text is a **draft**.
+- **Main window**: the application window (code: `saveslot-app::workspace` until Phase 17b renames it).
+
+## Workspaces (proposed, ADR-085; not built yet)
+
+- **Workspace**: a folder opened as a SQL project, described by its `.saveslot/` folder.
+- **Workspace data source**: a data source defined in the workspace and committed with it, never with a secret.
+- **Global data source**: one of the user's own, outside any workspace.
+- **Mapping**: which data source, database and schema a file or folder belongs to.
+- **Scratch**: a file kept in the config folder, belonging to no workspace.

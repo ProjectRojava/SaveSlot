@@ -6,10 +6,11 @@
 //! a cancel kills the statement on the server and the same future then ends with the server's
 //! error, which keeps the connection usable for the next command.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use saveslot_core::sql::command_tag;
@@ -18,14 +19,54 @@ use saveslot_core::{
     ExecResult, ResultSet, SchemaError, Secret, StatementOutcome, StreamEvent, TxStatus,
     transaction_after,
 };
-use saveslot_mysql::{Column, Connection, KillHandle, MySqlError, Outcome};
+use saveslot_mysql::{Column, Connection, KillHandle, Loading, MySqlError, Outcome};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{AbortOnDrop, Canceller, Command, Envelope, SessionHandle, SessionState};
 use crate::DriverRuntime;
+use crate::load::LoadMsg;
 use saveslot_core::timing::OpKind;
 
+/// The open MySQL and MariaDB sessions of this process, by server and connection id. The server
+/// cannot be asked which sessions are SaveSlot's: the driver's connection attributes do not
+/// arrive over TLS, and MariaDB keeps none by default.
+static OWN: Mutex<BTreeSet<(String, u64)>> = Mutex::new(BTreeSet::new());
+
+fn own() -> MutexGuard<'static, BTreeSet<(String, u64)>> {
+    OWN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Lists a session in [`OWN`] for as long as its actor lives.
+struct OwnSession((String, u64));
+
+impl OwnSession {
+    fn register(kill: &KillHandle) -> Self {
+        let key = (kill.server_key(), kill.connection_id());
+        own().insert(key.clone());
+        Self(key)
+    }
+}
+
+impl Drop for OwnSession {
+    fn drop(&mut self) {
+        own().remove(&self.0);
+    }
+}
+
 impl SessionHandle {
+    /// The connection ids of SaveSlot's own sessions on this session's server.
+    pub(crate) fn own_connection_ids(&self) -> BTreeSet<u64> {
+        let Canceller::MySql(kill, _) = &self.cancel else {
+            return BTreeSet::new();
+        };
+        let server = kill.server_key();
+        own()
+            .iter()
+            .filter(|(s, _)| *s == server)
+            .map(|(_, id)| *id)
+            .collect()
+    }
+
     /// Connect to a MySQL or MariaDB server on the driver runtime (the driver needs its reactor)
     /// and start the actor. The caller only awaits a oneshot, so dropping the future aborts the
     /// attempt.
@@ -58,7 +99,12 @@ impl SessionHandle {
         let keepalive = (profile.session.keepalive_secs > 0)
             .then(|| Duration::from_secs(profile.session.keepalive_secs));
         let cancel = Canceller::MySql(Arc::new(conn.kill_handle()), state_rx.clone());
-        tokio::spawn(serve(conn, rx, state_tx, tx_status.clone(), keepalive));
+        let listed = OwnSession::register(&conn.kill_handle());
+        let actor = serve(conn, rx, state_tx, tx_status.clone(), keepalive);
+        tokio::spawn(async move {
+            actor.await;
+            drop(listed);
+        });
         Ok(Self {
             tx,
             cancel,
@@ -128,8 +174,6 @@ impl SessionHandle {
         matches!(self.info().engine, EngineKind::MySql | EngineKind::MariaDb)
     }
 }
-
-const NOT_YET: &str = "is not available for MySQL and MariaDB yet";
 
 /// The actor: one command at a time until every handle is gone or `Close`.
 async fn serve(
@@ -272,10 +316,32 @@ async fn serve(
                 }
                 let _ = reply.send(res);
             }
-            Command::Load { ready, .. } => {
-                let _ = ready.send(Err(CoreError::Invalid(format!(
-                    "loading rows {NOT_YET} (phase 16i)"
-                ))));
+            Command::Load {
+                spec,
+                rx: batches,
+                ready,
+            } => {
+                let started = if in_tx {
+                    // `START TRANSACTION` would commit what is open.
+                    Err(CoreError::Invalid(
+                        "this session has a transaction open; commit or roll it back first".into(),
+                    ))
+                } else {
+                    match crate::load::check_spec(&spec) {
+                        Ok(()) => Loading::start(&mut conn, &spec).await,
+                        Err(e) => Err(e),
+                    }
+                };
+                match started {
+                    Ok(loading) => {
+                        let _ = ready.send(Ok(()));
+                        run_load(&mut conn, loading, spec.commit_every, batches).await;
+                    }
+                    Err(e) => {
+                        let _ = ready.send(Err(e));
+                    }
+                }
+                lost = conn.ping().await.is_err();
             }
             Command::Sleep { reply, .. } => {
                 let _ = reply.send(Err(CoreError::Invalid("not a fake session".into())));
@@ -292,6 +358,52 @@ async fn serve(
         }
         let _ = state.send(SessionState::Idle);
     }
+}
+
+/// The actor's side of a running load (see [`Loading`]).
+async fn run_load(
+    conn: &mut Connection,
+    mut loading: Loading,
+    commit_every: Option<u64>,
+    mut rx: mpsc::Receiver<LoadMsg>,
+) {
+    let (mut total, mut since_commit) = (0u64, 0u64);
+    while let Some(msg) = rx.recv().await {
+        match msg {
+            LoadMsg::Batch {
+                rows,
+                stop_at_first,
+                reply,
+            } => {
+                let mut report = loading.batch(conn, &rows, stop_at_first).await;
+                if let Ok(r) = &report {
+                    total += r.loaded;
+                    since_commit += r.loaded;
+                    if let Some(n) = commit_every
+                        && since_commit >= n
+                    {
+                        since_commit = 0;
+                        if let Err(e) = loading.commit_part(conn).await {
+                            report = Err(e);
+                        }
+                    }
+                }
+                let failed = report.is_err();
+                if failed {
+                    loading.abort(conn).await;
+                    let _ = reply.send(report);
+                    return;
+                }
+                let _ = reply.send(report);
+            }
+            LoadMsg::Finish { reply } => {
+                let _ = reply.send(loading.finish(conn).await.map(|()| total));
+                return;
+            }
+        }
+    }
+    // The caller went away: undo what was not committed.
+    loading.abort(conn).await;
 }
 
 /// Await `work`, and when `timeout` passes first, kill the statement and keep awaiting the same

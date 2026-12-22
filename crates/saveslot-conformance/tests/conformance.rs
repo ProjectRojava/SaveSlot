@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets, targets_skipping};
 use saveslot_core::{
-    ApplyError, ApplyOptions, CellInput, ChangeSet, Dir, PageRequest, PlanOptions, RelationKind,
-    RelationRef, RowIdentity, RowKey, StatementOutcome, StreamEvent, TxStatus, plan,
+    ApplyError, ApplyOptions, Capabilities, CellInput, ChangeSet, Dir, PageRequest, PlanOptions,
+    RelationKind, RelationRef, RowIdentity, RowKey, StatementOutcome, StreamEvent, TxStatus, plan,
 };
 use saveslot_pg::SessionHandle;
 
@@ -43,7 +43,18 @@ fn connect_reports_the_engine_and_its_capabilities() {
         let s = t.connect();
         let info = s.info();
         assert_eq!(info.engine, t.engine, "{}", t.name());
-        assert_eq!(info.capabilities, t.engine.capabilities(), "{}", t.name());
+        // `local_infile` is the server's setting, not the engine's.
+        let read = if info.capabilities.contains(Capabilities::LOCAL_INFILE) {
+            Capabilities::LOCAL_INFILE
+        } else {
+            Capabilities::NONE
+        };
+        assert_eq!(
+            info.capabilities,
+            t.engine.capabilities() | read,
+            "{}",
+            t.name()
+        );
         assert!(!info.server_version.is_empty(), "{}", t.name());
         assert!(!info.read_only, "{}", t.name());
         assert!(block_on(s.ping()).is_ok(), "{}", t.name());

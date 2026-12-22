@@ -173,6 +173,22 @@ const MYSQL_TYPES: &[&str] = &[
 ];
 
 impl Dialect for MySqlDialect {
+    /// Numbers and switches go unquoted: a numeric variable refuses a quoted number.
+    fn set_setting_sql(&self, name: &str, value: &str) -> String {
+        let number = value
+            .strip_prefix('-')
+            .unwrap_or(value)
+            .starts_with(|c: char| c.is_ascii_digit())
+            && value
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '.' || c == '-')
+            && value.parse::<f64>().is_ok();
+        if number || value == "ON" || value == "OFF" {
+            format!("SET GLOBAL {name} = {value}")
+        } else {
+            format!("SET GLOBAL {name} = {}", self.literal(value))
+        }
+    }
     fn engine(&self) -> EngineKind {
         match self.flavor {
             MySqlFlavor::MySql => EngineKind::MySql,

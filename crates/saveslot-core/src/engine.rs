@@ -95,7 +95,14 @@ impl EngineKind {
             | C::ONLINE_DDL_OPTIONS
             | C::TABLE_OPTIONS
             | C::INVISIBLE_COLUMNS
-            | C::RENAME_COLUMN;
+            | C::RENAME_COLUMN
+            | C::ACTIVITY
+            | C::CANCEL_SESSIONS
+            | C::LOCKS
+            | C::SERVER_SETTINGS
+            | C::STATEMENT_STATS
+            | C::ACCOUNTS_WITH_HOSTS
+            | C::MAINTENANCE;
         match self {
             EngineKind::Postgres => {
                 pg_wire
@@ -281,6 +288,10 @@ impl Capabilities {
     /// `ALTER TABLE … RENAME COLUMN` (MySQL 8.0, MariaDB 10.5.2); older servers rename with
     /// `CHANGE`, which restates the column.
     pub const RENAME_COLUMN: Self = Self(1 << 58);
+    /// The server accepts `LOAD DATA LOCAL INFILE` (`local_infile`, read at connect).
+    pub const LOCAL_INFILE: Self = Self(1 << 59);
+    /// Accounts and roles are `user@host`, granted the MySQL way.
+    pub const ACCOUNTS_WITH_HOSTS: Self = Self(1 << 60);
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0

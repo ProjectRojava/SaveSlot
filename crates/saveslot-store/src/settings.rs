@@ -143,6 +143,8 @@ pub struct Advanced {
     /// The folder holding `pg_dump`, `pg_restore` and `psql`; empty searches `PATH` and the usual
     /// install locations (Phase 13g).
     pub pg_tools_dir: String,
+    /// The same for `mysqldump`/`mysql` and `mariadb-dump`/`mariadb` (16i).
+    pub mysql_tools_dir: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,6 +232,7 @@ impl Default for Advanced {
         Self {
             log_level: "info".into(),
             pg_tools_dir: String::new(),
+            mysql_tools_dir: String::new(),
         }
     }
 }
@@ -291,6 +294,13 @@ impl UserSettings {
         self.advanced.pg_tools_dir = self
             .advanced
             .pg_tools_dir
+            .trim()
+            .chars()
+            .take(1000)
+            .collect();
+        self.advanced.mysql_tools_dir = self
+            .advanced
+            .mysql_tools_dir
             .trim()
             .chars()
             .take(1000)

@@ -25,8 +25,8 @@ use gpui_kit::{
     px,
 };
 use saveslot_core::load::{
-    LoadColumn, LoadSpec, LoadTarget, Transform, auto_match, check_value, create_table_sql, infer,
-    new_column_names,
+    Creates, LoadColumn, LoadSpec, LoadTarget, Transform, auto_match, check_value,
+    create_table_sql, infer, new_column_names,
 };
 use saveslot_core::{
     Capabilities, Cell, ConnectionProfile, EngineKind, EnvTag, RelationRef, Secret, TableColumn,
@@ -537,7 +537,7 @@ impl ImportDialog {
             let text = self
                 .target(cx)
                 .ok()
-                .and_then(|t| create_table_sql(&t).ok())
+                .and_then(|t| create_table_sql(dialect_for(self.req.engine), &t).ok())
                 .unwrap_or_default();
             self.setting_ddl = true;
             self.ddl.update(cx, |e, cx| e.set_value(text, window, cx));
@@ -669,6 +669,7 @@ impl ImportDialog {
                 read: self.read.clone(),
                 spec: LoadSpec {
                     target,
+                    creates: (!self.existing).then_some(Creates::NewTable),
                     setup_sql,
                     finish_sql: vec![],
                     truncate,
@@ -1196,6 +1197,9 @@ impl ImportDialog {
                         ),
                 ),
             );
+        if let Some(note) = load_note(self.req.capabilities) {
+            body = body.child(row("Loading").child(Label::new(note).text_color(muted)));
+        }
         if self.existing {
             body = body.child(flag(
                 "truncate",
@@ -1244,6 +1248,15 @@ impl ImportDialog {
         }
         body
     }
+}
+
+/// Why an import into a server that has `LOAD DATA` (the family whose DDL commits by itself) will
+/// use the slower path.
+fn load_note(caps: Capabilities) -> Option<&'static str> {
+    (caps.contains(Capabilities::IMPLICIT_COMMIT_DDL) && !caps.contains(Capabilities::LOCAL_INFILE))
+        .then_some(
+            "Fast load (LOAD DATA) is off on this server (local_infile); rows are sent in batches.",
+        )
 }
 
 impl Render for ImportDialog {
@@ -1424,5 +1437,18 @@ impl ImportDialog {
             m.transform = t;
         }
         self.remap(window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_slower_load_is_said_only_where_the_server_could_offer_the_fast_one() {
+        let family = Capabilities::IMPLICIT_COMMIT_DDL;
+        assert!(load_note(family).is_some_and(|n| n.contains("local_infile")));
+        assert_eq!(load_note(family | Capabilities::LOCAL_INFILE), None);
+        assert_eq!(load_note(Capabilities::COPY_FROM_STDIN), None);
     }
 }

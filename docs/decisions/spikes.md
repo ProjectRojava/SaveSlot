@@ -20,6 +20,8 @@ Throwaway code lives in `spikes/` (excluded from the workspace). Environment: Ub
 | S20 | Diagram layout and image export | **Go**: `rust-sugiyama` for positions, SaveSlot edge routing; SVG written by hand, PNG via `resvg` |
 | S26 | DDL on PostgreSQL and CockroachDB | **Go**: CockroachDB runs schema changes one statement at a time. See [ADR-059](ADR-059-schema-code-and-runner.md) |
 | (ADR-082) | MySQL and MariaDB driver | **Go: `mysql_async`.** `sqlx` lacks `LOAD DATA LOCAL` input, MariaDB `ed25519` and keyless `caching_sha2_password`. Neither takes a caller-supplied stream. See [ADR-082](ADR-082-mysql-driver.md) and `spikes/mysql-driver/RESULTS.md` |
+| S24 | `gix` for read-only Git | **Go**: status of 10,000 files in about 10 ms; open repositories with reduced trust. See [S24](#s24-gix-read-only-git-phase-17a-go) |
+| S25 | `pldbgapi` for a PL/pgSQL debugger | **Not run**: needs a download. See [S25](#s25-pldbgapi-phase-17a-not-run) |
 
 ## S6 `DataTable` fitness (go)
 
@@ -353,3 +355,39 @@ Harness: `spikes/mysql-driver` (`src/bin/s23.rs`, `mysql_async`) reading one 3-r
 | `INVISIBLE` columns | **left out of `SELECT *`**; named, they return | The browse planner names its columns when the table has an invisible one (16d records it). |
 
 Facts the tests rest on: with `sql_mode = ''` a zero date can be stored and read; strict modes refuse it on insert. Default `sql_mode` differs between flavours (`ONLY_FULL_GROUP_BY, NO_ZERO_DATE …` on MySQL; `STRICT_TRANS_TABLES, ERROR_FOR_DIVISION_BY_ZERO …` on MariaDB) and the session reads it instead of assuming it. `CAST(x AS CHAR)` gives the same 6-digit float text as the wire, so it is no substitute for the `DOUBLE` read.
+
+## S24 `gix` read-only Git (Phase 17a, go)
+
+Harness: `docs/decisions/spikes/s24` (`gix` 0.90.0, release build) on the repository `make-repo.sh` makes: 10,000 tracked SQL files of about 600 bytes in 100 folders, then 50 modified, 10 deleted, 5 staged, 20 untracked and 100 ignored. AMD Ryzen 7 5800H, ext4 on NVMe, Linux.
+
+| Question | Result |
+|---|---|
+| Open the repository | 0.4 ms |
+| Current branch | under 0.1 ms |
+| Status (`HEAD`, index, worktree, untracked) | 10 ms on the first run of a process, 8 ms after; the counts are those of `git status` (15 ms on the same folder) |
+| Status after every file's time changed (all hashed again) | 19 ms, then 15 ms: nothing is written to the index, so this cost repeats |
+| Blob at `HEAD` for a path | 0.2 ms |
+| Ignore rules | 0.15 ms; the ignored and the tracked path are told apart |
+| A `git` process | none |
+
+**The page cache was not dropped** (that needs root), so there is no figure for a truly cold disk.
+
+**Found:** with the default (full) trust, status ran the `filter.spike.clean` command from the repository's own `.git/config` for every file it had to read (7.5 s for 100 files, and the command did run). Opened with `gix::sec::Trust::Reduced` the command did not run and the results were the same. SaveSlot must open every repository that way.
+
+Also: 112 crates in the `gix` tree, 59 of them new to `Cargo.lock`. Not checked: `cargo deny`, submodules, `core.fsmonitor`, Windows and macOS.
+
+Decision: **go** for 17e with `gix`, under the rules in [ADR-085](ADR-085-workspaces.md#git-spike-s24-go).
+
+## S25 `pldbgapi` (Phase 17a, not run)
+
+The extension is not in the `postgres:18` image the tests use, and installing it needs a download, which was not approved. No debug session was driven, so there is **no go or no-go** for 17l.
+
+To run it, on a test server only:
+
+```bash
+docker exec dev-postgres-1 sh -c 'apt-get update && apt-get install -y postgresql-18-pldebugger'
+```
+
+then add `plugin_debugger` to `shared_preload_libraries`, restart, and `CREATE EXTENSION pldbgapi`. Check the installed version first: **1.11 or newer** is required. Versions before it let any authenticated role attach to another role's debug session and run SQL as that role, superuser included ([CVE-2026-145349](https://www.enterprisedb.com/docs/security/advisories/cve2026145349/), published 2026-12-08); after upgrading, restart and `ALTER EXTENSION pldbgapi UPDATE` in each database. Which version the package above installs today was not checked; [Debian lists 1.10](https://packages.debian.org/sid/postgresql-18-pldebugger) in search results.
+
+Managed services, from web search only and not verified against each provider's current list: Alibaba Cloud documents the extension for [ApsaraDB RDS](https://alibabacloud.com/help/en/rds/apsaradb-rds-for-postgresql/use-the-pldebugger-extension-to-debug-stored-procedures); older community answers say [Azure](https://learn.microsoft.com/en-us/answers/questions/970966/pldbgapi-query) and [Cloud SQL](https://groups.google.com/g/google-cloud-sql-discuss/c/4rtC913aEBI) do not offer it; nothing was found for Amazon RDS.

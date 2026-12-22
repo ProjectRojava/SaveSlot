@@ -12,6 +12,7 @@ mod exec;
 mod fingerprint;
 mod introspect;
 mod link;
+mod load;
 mod schema_run;
 mod value;
 
@@ -23,7 +24,8 @@ pub use exec::{Batch, BatchStream, Outcome, ResultSet};
 pub use fingerprint::fingerprint;
 pub use introspect::{
     Account, Accounts, estimate_rows, list_accounts, list_relations, list_schemas, load_schema,
-    object_source, table_columns,
+    object_source, relation_stats, table_columns,
 };
+pub use load::Loading;
 pub use schema_run::{refuse_atomic, run_schema};
 pub use value::{Column, ColumnKind, value_to_text};

@@ -18,7 +18,7 @@ SaveSlot becomes a place where SQL *projects* live: folders of scripts bound to 
 What v0.8 leaves that this phase builds on:
 
 - There is no workspace yet. Consoles are drafts in `saveslot.db` (`saveslot-store::drafts`) and do not open or save `.sql` files.
-- "Workspace" already names the main window in code (`saveslot-app::workspace`, key context `Workspace`), so ADR-084 has to settle the names.
+- "Workspace" already names the main window in code (`saveslot-app::workspace`, key context `Workspace`), so ADR-085 has to settle the names.
 - Settings layers exist (`saveslot-lang::layers`, ADR-073, CU-7): code style, inspection profiles, templates and extractors are read through ordered layers, tested with two; v0.8 has only the user's config folder.
 - 15h built the pure parts of find usages and rename (`saveslot-lang::usages`, all-or-none folder rewrite in `saveslot-store::script_files`), with search in the current script only. The Find panel, the rename preview tree and searching other consoles, drafts and model sources are still open.
 - DDL files to model (`saveslot-schema::read_sql`, 14n) and schema compare (14o) exist.
@@ -128,7 +128,7 @@ This phase is too large for one change. It is implemented as the subphases below
 
 | Subphase | Scope | Depends on | Size |
 |---|---|---|---|
-| [17a](phase-17a-spikes-and-adrs.md) | ADR-084 (workspaces, naming, format, secrets, scopes); spikes S24 (`gix`), S25 (`pldbgapi`) | Phase 15 | M |
+| [17a](phase-17a-spikes-and-adrs.md) | ADR-085 (workspaces, naming, format, secrets, scopes); spikes S24 (`gix`), S25 (`pldbgapi`) | Phase 15 | M |
 | [17b](phase-17b-workspaces-and-files.md) | Open folder, Files window, editing files, mappings, workspace data sources, secret check, scratches, workspace scope (WS-1–WS-3, CN-2) | 17a | L |
 | [17c](phase-17c-index-search-bookmarks.md) | File index and watcher, Files and Symbols in Search Everywhere, workspace-wide usages and rename, bookmarks (NAV-1, NAV-6, NAV-3) | 17b | L |
 | [17d](phase-17d-local-history.md) | Local history with labels, diff and restore (WS-4) | 17b | M |

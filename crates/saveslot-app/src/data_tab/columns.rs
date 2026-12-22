@@ -17,7 +17,7 @@ use gpui_kit::{
     Styled as _, Subscription, Window, div, px,
 };
 use saveslot_core::column_format::valid_pattern;
-use saveslot_core::extract::{CopyAs, ExtractColumn, ExtractInput};
+use saveslot_core::extract::{CopyAs, ExtractColumn, ExtractInput, literal_class};
 use saveslot_core::filter::search_filter;
 use saveslot_core::{
     BinaryDisplay, BoolDisplay, ColumnFormat, ColumnLayout, TypeClass, ZoneDisplay, dialect_for,
@@ -213,11 +213,15 @@ impl DataTab {
             .filter(|(_, keep)| **keep)
             .map(|(c, _)| ExtractColumn {
                 name: d.column_name(c).unwrap_or_default().to_owned(),
-                class: d.column_class(c),
+                class: match d.column_meta(c) {
+                    Some(m) if writes_sql => literal_class(dialect_for(d.engine()), &m.type_name),
+                    _ => d.column_class(c),
+                },
             })
             .collect();
         let identity = d.extract_identity(range);
-        let table = self.object.qualified();
+        let dialect = dialect_for(d.engine());
+        let table = self.object.qualified(dialect);
         format
             .extractor()
             .extract(&ExtractInput {
@@ -225,7 +229,7 @@ impl DataTab {
                 rows: &rows,
                 table: Some(&table),
                 identity: identity.as_ref(),
-                dialect: dialect_for(d.engine()),
+                dialect,
             })
             .map_err(|e| t!("copy-not-available", reason = e.to_string()))
     }

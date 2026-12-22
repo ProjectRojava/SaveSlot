@@ -155,7 +155,9 @@ impl Target {
         }
     }
 
-    fn root_session(&self) -> SessionHandle {
+    /// MySQL and MariaDB: a session as the server's root account, for setting up what the test
+    /// user may not.
+    pub fn root_session(&self) -> SessionHandle {
         let mut p = self.profile.clone();
         p.user = "root".into();
         block_on(SessionHandle::connect(
@@ -236,6 +238,9 @@ impl Target {
     /// `<`, `&`, `|`, non-ASCII), edge values (negative, zero, very long numeric), and all NULL.
     /// Column types are each engine's own spelling of the same logical type.
     pub fn create_type_fixture(&self, s: &SessionHandle, table: &str) {
+        if MYSQL_FAMILY.contains(&self.engine) {
+            return self.create_mysql_type_fixture(s, table);
+        }
         let (bytes, json, uuid, tstz) = match self.engine {
             EngineKind::Sqlite => ("BLOB", "TEXT", "TEXT", "TEXT"),
             _ => ("BYTEA", "JSONB", "UUID", "TIMESTAMPTZ"),
@@ -283,6 +288,37 @@ impl Target {
                  by {bytes}, j {json}, u {uuid})"
             ),
             insert,
+        ] {
+            ok(self, &exec(s, &sql), &sql);
+        }
+    }
+
+    /// The same rows in MySQL's and MariaDB's types. `by` is a reserved word there, and neither
+    /// server has a zoned literal both accept (sessions run in UTC).
+    fn create_mysql_type_fixture(&self, s: &SessionHandle, table: &str) {
+        let uuid = match self.engine {
+            EngineKind::MariaDb => "UUID",
+            _ => "CHAR(36)",
+        };
+        let rows = [
+            "(1, TRUE, 42, 12.50, 1.5, 'plain', DATE '2026-01-31', \
+             TIMESTAMP '2026-01-31 12:34:56', '2026-01-31 12:34:56', X'00ff10', '{\"a\": 1}', \
+             'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11')",
+            "(2, FALSE, -7, -0.001, -2.25, 'it''s \"quoted\" <b>&amp; | x\nline2 caf\u{e9}', \
+             DATE '1999-12-31', TIMESTAMP '1999-12-31 23:59:59', '1999-12-31 23:59:59', X'', \
+             '[1, \"two\", null]', '00000000-0000-0000-0000-000000000000')",
+            "(3, NULL, 0, 123456789012345678901234567890.123, 0, '', NULL, NULL, NULL, NULL, \
+             NULL, NULL)",
+            "(4, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)",
+        ];
+        for sql in [
+            format!("DROP TABLE IF EXISTS {table}"),
+            format!(
+                "CREATE TABLE {table} (id INTEGER PRIMARY KEY, b BOOLEAN, i BIGINT, \
+                 n DECIMAL(40,3), f DOUBLE, t TEXT, d DATE, ts DATETIME, tstz TIMESTAMP NULL, \
+                 `by` VARBINARY(64), j JSON, u {uuid})"
+            ),
+            format!("INSERT INTO {table} VALUES {}", rows.join(", ")),
         ] {
             ok(self, &exec(s, &sql), &sql);
         }

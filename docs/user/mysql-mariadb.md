@@ -2,7 +2,22 @@
 
 SaveSlot connects to **MySQL** (8.0, 8.4 and 9) and **MariaDB** (10.11 and 11.8). One connection form and one session type cover both: the server says which it is when you connect, and SaveSlot follows what the server reports, not the URL you typed (a `mysql://` address that points at a MariaDB server gets MariaDB behaviour).
 
-This page says what works in this version. MySQL and MariaDB support arrives in steps; what is not here yet is listed at the end, so nothing below is promised that you cannot use.
+MySQL and MariaDB are **Tier 2** engines: everything listed below works and is tested on every supported version, and the places where they differ from PostgreSQL, or where something is missing, are listed under [Known differences and gaps](#known-differences-and-gaps).
+
+## What works
+
+| Area | What you get | More |
+|---|---|---|
+| Connecting | TLS, socket files, SOCKS5 and HTTP proxies, `~/.my.cnf`, read-only profiles | [Connections](connections.md#mysql-and-mariadb) |
+| Explorer | Tables, views, routines, triggers, events, accounts; source of every object | below |
+| Queries | Editor with completion and inspections, bound parameters, cancel, scripts with `DELIMITER` | below |
+| Data | Grid with paging, sorting and filtering; editing with conflict checks; Manual and Smart transactions | [Editing data](editing-data.md), [Transactions](transactions.md) |
+| Structure | Table and object dialogs, schema compare, SQL files as a source | [Schema tools](schema-tools.md) |
+| Moving data | Import, export, copy between servers, generated test data, dump and restore | [Importing](importing.md), [Exporting](exporting.md), [Copying](copying.md), [Dump and restore](dump-restore.md) |
+| Explain | Explain and Explain Analyze with tree, diagram, flame graph and advice | [Query performance](query-performance.md) |
+| Administration | Activity, locks, server settings, top statements, users, roles and grants, table maintenance | [Administration](administration.md#mysql-and-mariadb) |
+
+The versions tested are MySQL 8.0, 8.4 and 9, and MariaDB 10.11 and 11.8. Older servers may connect, but are not tested; features they lack are refused with the reason.
 
 ## Connecting
 
@@ -121,13 +136,45 @@ Three inspections are specific to these servers (see [Inspections](inspections.m
 
 Comparing two schemas of these servers treats `int(11)` and `int`, `INTEGER`, `bool` and `tinyint(1)`, and names the server makes up (`PRIMARY`, `t_ibfk_1`, `t_chk_1`) as the same thing. Not compared: the next `AUTO_INCREMENT` value. MariaDB sequences are listed but their options are not read yet.
 
-## What is not available yet
+## Known differences and gaps
 
-These parts of MySQL and MariaDB support arrive in later steps of version 0.9; until then the matching features do not work for these connections:
+**Explorer**
 
-- the explorer's lists of relations with sizes, and the column lists that other tools use (16f, 16g);
-- import, export, dump and restore (16i, 16j);
-- roles, privileges and server administration (16k);
-- the connection form's *Session* tab shows only the statement timeout and the keep-alive interval.
+- The sizes in **Info and sizes** are the server's estimates (table and indexes). After a large change they can lag until **Maintenance… → Analyze** runs. A view has none.
+- **Dependencies** does not list which views read a table.
+- Partitions are not read, and the options of MariaDB sequences are not shown.
+- A foreign key from a table in another database is not listed on the table it points at.
 
-Running SQL in the editor, bound parameters, cancelling a statement, transactions (Manual and Smart modes, isolation levels and savepoints), the data grid with paging, sorting, filtering and editing, and the object model work now.
+**Running SQL**
+
+- The server's warnings (`SHOW WARNINGS`) are not shown; run it in the console after a statement to see them.
+- There is no transactional DDL: a schema change that fails part-way keeps the statements that already ran.
+
+**Connecting**
+
+- TLS `verify-ca` is refused: the driver cannot check the certificate chain without the host name. Use `verify-full`.
+- A socket path is not read from `my.cnf`; type it into *Socket file*. Windows named pipes are untested.
+- The *Session* tab has the statement timeout and the keep-alive interval only.
+
+**Moving data**
+
+- Dump and restore need the servers' own client programs, and do not read your `~/.my.cnf`.
+- Every restore asks for confirmation, because a dump drops the tables it recreates.
+- A table that is not transactional (MyISAM) is loaded row by row, and a load stopped part-way keeps the rows already inserted.
+- Upsert export for MySQL needs 8.0.19 or newer.
+- Copying a **query result** (not a table) with a time zone from PostgreSQL to MariaDB fails those rows with an error. Copy the table, or convert the value in the query.
+- A foreign key copied into MySQL or MariaDB gets the name the server chooses.
+
+**Explain**
+
+- MySQL gives no measurements for a plain single-table `INSERT`, `UPDATE` or `DELETE`; see [Query performance](query-performance.md#mysql-and-mariadb).
+- A write is measured only when every table it touches can be rolled back.
+
+**Administration**
+
+- **Locks** shows InnoDB row and table lock waits. A statement waiting for a metadata lock (DDL behind an open transaction) appears in **Activity**, not in Locks.
+- Only the sessions of the running SaveSlot are marked as its own; a second SaveSlot shows up as any other client.
+- The grants editor edits table and database privileges, not column, routine or server-wide ones. Run `SHOW GRANTS FOR 'user'@'host'` to see everything an account holds.
+- A statement digest in **Top statements** cannot be explained, because the values are replaced by `?`.
+- Maintenance works on one table at a time.
+- On a server with `NO_BACKSLASH_ESCAPES`, an account or role name that contains a backslash is written wrongly by the dialogs; use the console for such a name.

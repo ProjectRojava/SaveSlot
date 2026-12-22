@@ -7,14 +7,19 @@
 mod advice;
 mod layout;
 mod matching;
+mod mysql;
 mod parse;
 mod run;
 
 pub use advice::{Advice, advise};
 pub use layout::{Bar, Placed, flame, tree_layout};
 pub use matching::{Matching, NodeDelta, compare, match_plans};
+pub use mysql::{parse_mysql_json, parse_mysql_tree};
 pub use parse::{parse_cockroach, parse_postgres, parse_rows, parse_sqlite};
-pub use run::{ExplainPlan, ExplainRefusal, distsql_request, distsql_url, explain_request};
+pub use run::{
+    ExplainOn, ExplainPlan, ExplainRefusal, distsql_request, distsql_url, explain_request,
+    transactional_check_sql,
+};
 
 use crate::EngineKind;
 

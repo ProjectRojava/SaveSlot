@@ -228,3 +228,68 @@ fn a_tool_older_than_the_server_is_named_and_needs_a_confirmation(cx: &mut TestA
     d.update(cx, |d, _| d.confirm_old_tool_for_test());
     assert_eq!(job_error(cx, &d), "", "runs once confirmed");
 }
+
+/// MySQL and MariaDB (16i), with the client programs' folder in `SAVESLOT_TEST_MYSQL_BIN`
+/// (`scripts/test-mysql-tools`).
+#[gpui_kit::test]
+fn mysql_dumps_a_table_and_restores_it_after_confirmation(cx: &mut TestAppContext) {
+    let Some(bin) = std::env::var_os("SAVESLOT_TEST_MYSQL_BIN") else {
+        return;
+    };
+    // A relative folder is relative to the workspace.
+    let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(bin);
+    for var in ["SAVESLOT_TEST_MYSQL_URL", "SAVESLOT_TEST_MARIADB_URL"] {
+        let Some(c) = connect_workspace_with(cx, var, |s| {
+            s.advanced.mysql_tools_dir = bin.to_string_lossy().into_owned();
+        }) else {
+            continue;
+        };
+        run_sql(cx, var, "drop table if exists phase16i_ui_t");
+        run_sql(cx, var, "create table phase16i_ui_t (id int primary key)");
+        run_sql(cx, var, "insert into phase16i_ui_t values (1), (2)");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ui.sql");
+        // The tree asks with its server node, as a right-click there would.
+        let open = |cx: &mut TestAppContext, restore: bool| {
+            let db = c.conns.read_with(cx, |c, _| c.primary_database());
+            let req = cx.read(|cx| request_for(&c.conns, &db, None, restore, cx));
+            let d = cx
+                .update_window(c.window, |_, w, cx| open_dump_dialog(req, w, cx))
+                .unwrap();
+            wait_for(cx, "tools found", |cx| {
+                d.read_with(cx, |d, _| d.tools_ready_for_test())
+            });
+            d
+        };
+        let d = open(cx, false);
+        set_path(cx, &c, &d, &file);
+        cx.update_window(c.window, |_, w, cx| {
+            d.update(cx, |d, cx| d.set_tables_for_test("phase16i_ui_t", w, cx))
+        })
+        .unwrap();
+        let (state, log) = run(cx, &c, &d);
+        assert_eq!(state, TaskState::Done, "{var}: {log:?}");
+        assert!(file.is_file(), "{var}");
+
+        run_sql(cx, var, "drop table phase16i_ui_t");
+        let r = open(cx, true);
+        set_path(cx, &c, &r, &file);
+        assert!(
+            job_error(cx, &r).contains("Confirm"),
+            "{var}: {}",
+            job_error(cx, &r)
+        );
+        r.update(cx, |d, _| d.set_replace_confirmed_for_test());
+        let (state, log) = run(cx, &c, &r);
+        assert_eq!(state, TaskState::Done, "{var}: {log:?}");
+        assert_eq!(
+            crate::edit_ui_tests::db_rows(cx, var, "select count(*) from phase16i_ui_t")[0][0]
+                .as_deref(),
+            Some("2"),
+            "{var}"
+        );
+        run_sql(cx, var, "drop table phase16i_ui_t");
+    }
+}

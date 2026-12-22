@@ -1,14 +1,22 @@
 //! Phase 13e: loading rows through `SessionHandle::load` on every engine, each on its own path
 //! (COPY on PostgreSQL, multi-row INSERT on CockroachDB, a prepared INSERT on SQLite). Bad rows are
 //! found under the batch's savepoint, a dropped loader rolls back, `commit_every` keeps what was
-//! committed, and read-only sessions are refused. Tables `phase13e_load*`, dropped at the end.
+//! committed, and read-only sessions are refused. MySQL and MariaDB (16i) commit DDL by itself, so
+//! there the load undoes a new or replaced table itself. Tables `phase13e_load*` and
+//! `phase16i_load*`, dropped at the end.
 
-use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets_skipping};
-use saveslot_core::load::{LoadColumn, LoadSpec, LoadTarget};
-use saveslot_core::{Cell, EngineKind, ExecOptions, StatementOutcome};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets, targets_skipping};
+use saveslot_core::load::{Creates, LoadColumn, LoadSpec, LoadTarget, create_table_sql};
+use saveslot_core::{Cell, EngineKind, ExecOptions, StatementOutcome, dialect_for};
 use saveslot_pg::SessionHandle;
 
-const SKIP_MYSQL: &str = "bulk load arrives in 16i";
+fn family(t: &Target) -> bool {
+    MYSQL_FAMILY.contains(&t.engine)
+}
+
+fn mysql_targets() -> impl Iterator<Item = Target> {
+    targets().into_iter().filter(family)
+}
 
 fn spec(table: &str, cols: &[(&str, &str)]) -> LoadSpec {
     LoadSpec {
@@ -23,6 +31,7 @@ fn spec(table: &str, cols: &[(&str, &str)]) -> LoadSpec {
                 })
                 .collect(),
         },
+        creates: None,
         setup_sql: vec![],
         finish_sql: vec![],
         truncate: false,
@@ -66,7 +75,7 @@ const COLS: &[(&str, &str)] = &[("id", "integer"), ("n", "integer"), ("t", "text
 
 #[test]
 fn a_load_finds_bad_rows_and_loads_the_rest() {
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+    for t in targets() {
         let s = t.connect();
         let table = "phase13e_load";
         create(&t, &s, table);
@@ -83,7 +92,8 @@ fn a_load_finds_bad_rows_and_loads_the_rest() {
         let failed: Vec<usize> = r.failed.iter().map(|f| f.index).collect();
         assert_eq!(failed, want, "{}", t.name());
         assert!(
-            ["23505", "22P02"].contains(&r.failed[0].error.sqlstate.as_str()),
+            // MySQL reports a duplicate key as 23000.
+            ["23505", "22P02", "23000"].contains(&r.failed[0].error.sqlstate.as_str()),
             "{}: {:?}",
             t.name(),
             r.failed[0].error
@@ -116,7 +126,7 @@ fn a_load_finds_bad_rows_and_loads_the_rest() {
 
 #[test]
 fn stopping_or_dropping_the_loader_rolls_back_what_was_not_committed() {
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+    for t in targets() {
         let s = t.connect();
         let table = "phase13e_load_stop";
         create(&t, &s, table);
@@ -128,7 +138,8 @@ fn stopping_or_dropping_the_loader_rolls_back_what_was_not_committed() {
         let r = block_on(l.batch(batch, true)).unwrap();
         assert_eq!(r.failed.len(), 1);
         assert_eq!(r.failed[0].index, 10);
-        assert_eq!(r.failed[0].error.sqlstate, "23502", "{}", t.name());
+        let not_null = if family(&t) { "23000" } else { "23502" };
+        assert_eq!(r.failed[0].error.sqlstate, not_null, "{}", t.name());
         drop(l);
         let count = format!("SELECT count(*) FROM {table}");
         assert_eq!(scalar(&t, &s, &count).as_deref(), Some("0"), "{}", t.name());
@@ -160,17 +171,18 @@ fn stopping_or_dropping_the_loader_rolls_back_what_was_not_committed() {
 
 #[test]
 fn a_new_table_is_created_in_the_load_and_bytes_load_as_bytes() {
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+    for t in targets() {
         let s = t.connect();
         let table = "phase13e_load_new";
         t.drop_table(&s, table);
-        let bytes = if t.engine == EngineKind::Sqlite {
-            "BLOB"
-        } else {
-            "bytea"
+        let bytes = match t.engine {
+            EngineKind::Sqlite => "BLOB",
+            EngineKind::MySql | EngineKind::MariaDb => "longblob",
+            _ => "bytea",
         };
         let mut sp = spec(table, &[("id", "integer"), ("b", bytes)]);
-        sp.setup_sql = vec![saveslot_core::load::create_table_sql(&sp.target).unwrap()];
+        sp.creates = Some(Creates::NewTable);
+        sp.setup_sql = vec![create_table_sql(dialect_for(t.engine), &sp.target).unwrap()];
         let mut l = block_on(s.load(sp)).expect("create and load");
         let r = block_on(l.batch(
             vec![
@@ -182,7 +194,8 @@ fn a_new_table_is_created_in_the_load_and_bytes_load_as_bytes() {
         .unwrap();
         assert_eq!(r.loaded, 2, "{}: {:?}", t.name(), r.failed);
         block_on(l.finish()).unwrap();
-        let len = if t.engine == EngineKind::Sqlite {
+        // `length` counts bytes on SQLite, MySQL and MariaDB.
+        let len = if t.engine == EngineKind::Sqlite || family(&t) {
             format!("SELECT length(b) FROM {table} WHERE id = 1")
         } else {
             format!("SELECT octet_length(b) FROM {table} WHERE id = 1")
@@ -191,6 +204,7 @@ fn a_new_table_is_created_in_the_load_and_bytes_load_as_bytes() {
 
         // A failed start (the table exists now) leaves nothing behind and the session usable.
         let mut dup = spec(table, &[("id", "integer")]);
+        dup.creates = Some(Creates::NewTable);
         dup.setup_sql = vec![format!("CREATE TABLE {table} (id integer)")];
         assert!(block_on(s.load(dup)).is_err());
         let count = format!("SELECT count(*) FROM {table}");
@@ -201,7 +215,7 @@ fn a_new_table_is_created_in_the_load_and_bytes_load_as_bytes() {
 
 #[test]
 fn read_only_sessions_refuse_to_load() {
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+    for t in targets() {
         let s = t.connect();
         let table = "phase13e_load_ro";
         create(&t, &s, table);
@@ -216,7 +230,10 @@ fn read_only_sessions_refuse_to_load() {
 /// back as they were (CockroachDB would otherwise commit the DDL on its own, ADR-051).
 #[test]
 fn a_rolled_back_load_undoes_its_create_and_drop() {
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+    for t in targets_skipping(
+        &MYSQL_FAMILY,
+        "their DDL commits by itself; the replacement test below covers what they can undo",
+    ) {
         let s = t.connect();
         let (new, old) = ("phase13h_load_new", "phase13h_load_old");
         for sql in [
@@ -253,5 +270,290 @@ fn a_rolled_back_load_undoes_its_create_and_drop() {
             t.name()
         );
         ok(&t, &exec(&s, &format!("DROP TABLE {old}")), "drop");
+    }
+}
+
+#[test]
+fn a_value_the_server_would_truncate_is_a_failed_row_not_a_changed_one() {
+    for t in mysql_targets() {
+        let s = t.connect();
+        let table = "phase16i_load_strict";
+        t.drop_table(&s, table);
+        // A lax session mode would store "abc" for "abcd" and only warn.
+        ok(&t, &exec(&s, "SET SESSION sql_mode = ''"), "sql_mode");
+        let sql = format!("CREATE TABLE {table} (id int PRIMARY KEY, v varchar(3))");
+        ok(&t, &exec(&s, &sql), &sql);
+        let mut l = block_on(s.load(spec(table, &[("id", "int"), ("v", "varchar(3)")]))).unwrap();
+        let r = block_on(l.batch(
+            vec![
+                vec![Cell::text("1"), Cell::text("abc")],
+                vec![Cell::text("2"), Cell::text("abcd")],
+            ],
+            false,
+        ))
+        .unwrap();
+        assert_eq!((r.loaded, r.failed.len()), (1, 1), "{}", t.name());
+        assert_eq!(r.failed[0].index, 1);
+        assert_eq!(r.failed[0].error.sqlstate, "22001", "{}", t.name());
+        block_on(l.finish()).unwrap();
+        // The session's own mode is put back.
+        let mode = scalar(&t, &s, "SELECT @@SESSION.sql_mode");
+        assert_eq!(mode.as_deref(), Some(""), "{}", t.name());
+        t.drop_table(&s, table);
+    }
+}
+
+#[test]
+fn an_abandoned_load_into_a_new_table_leaves_no_table() {
+    for t in mysql_targets() {
+        let s = t.connect();
+        let table = "phase16i_load_gone";
+        t.drop_table(&s, table);
+        let mut sp = spec(table, &[("id", "int")]);
+        sp.creates = Some(Creates::NewTable);
+        sp.setup_sql = vec![create_table_sql(dialect_for(t.engine), &sp.target).unwrap()];
+        let mut l = block_on(s.load(sp)).unwrap();
+        block_on(l.batch(vec![vec![Cell::text("1")]], false)).unwrap();
+        drop(l);
+        let after = exec(&s, &format!("SELECT 1 FROM {table}"));
+        assert!(
+            matches!(after.outcome, StatementOutcome::Error(_)),
+            "{}: the new table stayed",
+            t.name()
+        );
+    }
+}
+
+#[test]
+fn a_replacement_that_is_abandoned_puts_the_old_table_back_and_one_that_ends_drops_it() {
+    for t in mysql_targets() {
+        let s = t.connect();
+        let table = "phase16i_load_replace";
+        t.drop_table(&s, table);
+        for sql in [
+            format!("CREATE TABLE {table} (id int PRIMARY KEY)"),
+            format!("INSERT INTO {table} VALUES (7)"),
+        ] {
+            ok(&t, &exec(&s, &sql), &sql);
+        }
+        let replacement = || {
+            let mut sp = spec(table, &[("id", "int"), ("n", "int")]);
+            sp.creates = Some(Creates::Replacement);
+            sp.setup_sql = vec![
+                format!("DROP TABLE IF EXISTS {table}"),
+                create_table_sql(dialect_for(t.engine), &sp.target).unwrap(),
+            ];
+            sp
+        };
+        let mut l = block_on(s.load(replacement())).unwrap();
+        block_on(l.batch(vec![vec![Cell::text("1"), Cell::text("2")]], false)).unwrap();
+        drop(l);
+        let old = format!("SELECT id FROM {table}");
+        assert_eq!(scalar(&t, &s, &old).as_deref(), Some("7"), "{}", t.name());
+
+        let mut l = block_on(s.load(replacement())).unwrap();
+        block_on(l.batch(vec![vec![Cell::text("1"), Cell::text("2")]], false)).unwrap();
+        assert_eq!(block_on(l.finish()).unwrap(), 1);
+        assert_eq!(scalar(&t, &s, &old).as_deref(), Some("1"), "{}", t.name());
+        // Nothing of the old table is left beside the new one.
+        let left = format!(
+            "SELECT count(*) FROM information_schema.tables WHERE table_schema = DATABASE() \
+             AND table_name LIKE '{table}%'"
+        );
+        assert_eq!(scalar(&t, &s, &left).as_deref(), Some("1"), "{}", t.name());
+        t.drop_table(&s, table);
+    }
+}
+
+#[test]
+fn a_table_others_reference_is_not_replaced() {
+    for t in mysql_targets() {
+        let s = t.connect();
+        let (parent, child) = ("phase16i_load_parent", "phase16i_load_child");
+        t.drop_table(&s, child);
+        t.drop_table(&s, parent);
+        for sql in [
+            format!("CREATE TABLE {parent} (id int PRIMARY KEY)"),
+            format!("CREATE TABLE {child} (id int, FOREIGN KEY (id) REFERENCES {parent} (id))"),
+        ] {
+            ok(&t, &exec(&s, &sql), &sql);
+        }
+        let mut sp = spec(parent, &[("id", "int")]);
+        sp.creates = Some(Creates::Replacement);
+        sp.setup_sql = vec![
+            format!("DROP TABLE IF EXISTS {parent}"),
+            create_table_sql(dialect_for(t.engine), &sp.target).unwrap(),
+        ];
+        let e = block_on(s.load(sp)).err().expect("refused");
+        assert!(e.to_string().contains(child), "{}: {e}", t.name());
+        ok(&t, &exec(&s, &format!("SELECT id FROM {child}")), "intact");
+        t.drop_table(&s, child);
+        t.drop_table(&s, parent);
+    }
+}
+
+/// MySQL's `local_infile` is off by default: turn it on for one test and put it back.
+struct Infile {
+    root: SessionHandle,
+    before: String,
+}
+
+impl Infile {
+    fn on(t: &Target) -> Self {
+        let root = t.root_session();
+        let before = scalar(t, &root, "SELECT @@GLOBAL.local_infile").unwrap();
+        ok(
+            t,
+            &exec(&root, "SET GLOBAL local_infile = 1"),
+            "local_infile",
+        );
+        Self { root, before }
+    }
+}
+
+impl Drop for Infile {
+    fn drop(&mut self) {
+        let sql = format!("SET GLOBAL local_infile = {}", self.before);
+        let _ = block_on(self.root.execute(&sql, ExecOptions::default()));
+    }
+}
+
+#[test]
+fn load_data_carries_every_value_byte_for_byte_and_reports_the_rows_it_would_adjust() {
+    for t in mysql_targets() {
+        let _on = Infile::on(&t);
+        let s = t.connect();
+        assert!(
+            s.info()
+                .capabilities
+                .contains(saveslot_core::Capabilities::LOCAL_INFILE),
+            "{}",
+            t.name()
+        );
+        let table = "phase16i_load_infile";
+        t.drop_table(&s, table);
+        let sql = format!(
+            "CREATE TABLE {table} (id int PRIMARY KEY, v varchar(20), b varbinary(10), f bool)"
+        );
+        ok(&t, &exec(&s, &sql), &sql);
+        let cols = &[
+            ("id", "int"),
+            ("v", "varchar(20)"),
+            ("b", "varbinary(10)"),
+            ("f", "tinyint(1)"),
+        ];
+        let values = [
+            "tab\there",
+            "line\nbreak\r",
+            "back\\slash",
+            "\\N",
+            "NULL",
+            "nul\0byte",
+            "",
+            "é😀 \"q\"",
+        ];
+        let mut batch: Vec<Vec<Cell>> = values
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                vec![
+                    Cell::text(i.to_string()),
+                    Cell::text(*v),
+                    Cell::text("\\x00090a5cff"),
+                    Cell::text("true"),
+                ]
+            })
+            .collect();
+        batch.push(vec![Cell::text("100"), Cell::Null, Cell::Null, Cell::Null]);
+        let mut l = block_on(s.load(spec(table, cols))).unwrap();
+        let r = block_on(l.batch(batch, false)).unwrap();
+        assert_eq!(
+            (r.loaded, r.failed.len()),
+            (9, 0),
+            "{}: {:?}",
+            t.name(),
+            r.failed
+        );
+        // A value too long for its column and a duplicate key: LOAD DATA would only warn.
+        let r = block_on(l.batch(
+            vec![
+                vec![
+                    Cell::text("200"),
+                    Cell::text("fine"),
+                    Cell::Null,
+                    Cell::Null,
+                ],
+                vec![
+                    Cell::text("201"),
+                    Cell::text("x".repeat(21)),
+                    Cell::Null,
+                    Cell::Null,
+                ],
+                vec![Cell::text("0"), Cell::text("again"), Cell::Null, Cell::Null],
+            ],
+            false,
+        ))
+        .unwrap();
+        let failed: Vec<usize> = r.failed.iter().map(|f| f.index).collect();
+        assert_eq!((r.loaded, failed), (1, vec![1, 2]), "{}", t.name());
+        block_on(l.finish()).unwrap();
+
+        for (i, v) in values.iter().enumerate() {
+            let got = scalar(&t, &s, &format!("SELECT v FROM {table} WHERE id = {i}"));
+            assert_eq!(got.as_deref(), Some(*v), "{} row {i}", t.name());
+        }
+        let bytes = scalar(&t, &s, &format!("SELECT HEX(b) FROM {table} WHERE id = 0"));
+        assert_eq!(bytes.as_deref(), Some("00090A5CFF"), "{}", t.name());
+        let flag = scalar(&t, &s, &format!("SELECT f FROM {table} WHERE id = 0"));
+        assert_eq!(flag.as_deref(), Some("1"), "{}", t.name());
+        let nulls = format!(
+            "SELECT count(*) FROM {table} WHERE id = 100 AND v IS NULL AND b IS NULL AND f IS NULL"
+        );
+        assert_eq!(scalar(&t, &s, &nulls).as_deref(), Some("1"), "{}", t.name());
+        let count = format!("SELECT count(*) FROM {table}");
+        assert_eq!(
+            scalar(&t, &s, &count).as_deref(),
+            Some("10"),
+            "{}",
+            t.name()
+        );
+        t.drop_table(&s, table);
+    }
+}
+
+#[test]
+fn a_table_that_cannot_roll_back_loads_row_by_row_and_is_not_emptied() {
+    for t in mysql_targets() {
+        let s = t.connect();
+        let table = "phase16i_load_myisam";
+        t.drop_table(&s, table);
+        let sql = format!("CREATE TABLE {table} (id int PRIMARY KEY) ENGINE=MyISAM");
+        ok(&t, &exec(&s, &sql), &sql);
+        let mut l = block_on(s.load(spec(table, &[("id", "int")]))).unwrap();
+        // Retrying a batch after a failed INSERT would add the first rows twice.
+        let r = block_on(l.batch(
+            vec![
+                vec![Cell::text("1")],
+                vec![Cell::text("2")],
+                vec![Cell::text("1")],
+            ],
+            false,
+        ))
+        .unwrap();
+        assert_eq!((r.loaded, r.failed.len()), (2, 1), "{}", t.name());
+        block_on(l.finish()).unwrap();
+        let count = format!("SELECT count(*) FROM {table}");
+        assert_eq!(scalar(&t, &s, &count).as_deref(), Some("2"), "{}", t.name());
+
+        let mut truncating = spec(table, &[("id", "int")]);
+        truncating.truncate = true;
+        let e = block_on(s.load(truncating)).err().expect("refused");
+        assert!(
+            e.to_string().contains("cannot be undone"),
+            "{}: {e}",
+            t.name()
+        );
+        assert_eq!(scalar(&t, &s, &count).as_deref(), Some("2"), "{}", t.name());
+        t.drop_table(&s, table);
     }
 }

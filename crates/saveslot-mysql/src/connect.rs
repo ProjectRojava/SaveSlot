@@ -5,7 +5,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use mysql_async::prelude::Queryable;
 use saveslot_core::{
-    ConnectErrorKind, ConnectionProfile, EngineKind, MySqlFlavor, MySqlServerInfo,
+    Capabilities, ConnectErrorKind, ConnectionProfile, EngineKind, MySqlFlavor, MySqlServerInfo,
     OPT_MYSQL_ALLOW_RSA_EXCHANGE, OPT_STATEMENT_TIMEOUT_MS, Secret, ServerInfo, TlsState,
     capabilities_for_version, flavor_from_version,
 };
@@ -33,6 +33,8 @@ pub struct InitFacts {
     pub version_string: String,
     pub current_user: String,
     pub current_database: String,
+    /// The server accepts `LOAD DATA LOCAL INFILE`.
+    pub local_infile: bool,
 }
 
 /// Session setup, in this order, failing the connect on any error: the character set and the
@@ -46,7 +48,7 @@ pub async fn init_session(
     exec.execute("SET time_zone = '+00:00'").await?;
     let row = exec
         .first_row(
-            "SELECT @@version, @@sql_mode, @@lower_case_table_names, @@character_set_server, USER(), DATABASE()",
+            "SELECT @@version, @@sql_mode, @@lower_case_table_names, @@character_set_server, USER(), DATABASE(), @@local_infile",
         )
         .await?;
     let get = |i: usize| row.get(i).cloned().flatten();
@@ -92,6 +94,7 @@ pub async fn init_session(
         version_string,
         current_user: get(4).unwrap_or_default(),
         current_database: get(5).unwrap_or_default(),
+        local_infile: get(6).as_deref() == Some("1"),
     })
 }
 
@@ -129,6 +132,15 @@ pub struct KillHandle {
 }
 
 impl KillHandle {
+    /// Names the server the session is on, as its profile reaches it: connection ids are only
+    /// unique within one server.
+    pub fn server_key(&self) -> String {
+        format!(
+            "{}:{}:{:?}",
+            self.profile.host, self.profile.port, self.profile.transport
+        )
+    }
+
     /// The server's id of the session this handle stops.
     pub fn connection_id(&self) -> u64 {
         self.id
@@ -205,9 +217,13 @@ impl Connection {
             MySqlFlavor::MySql => EngineKind::MySql,
             MySqlFlavor::MariaDb => EngineKind::MariaDb,
         };
+        let mut capabilities = capabilities_for_version(engine, &facts.version_string);
+        if facts.local_infile {
+            capabilities = capabilities | Capabilities::LOCAL_INFILE;
+        }
         let info = ServerInfo {
             engine,
-            capabilities: capabilities_for_version(engine, &facts.version_string),
+            capabilities,
             server_version: server_version(&facts.version_string),
             version_string: facts.version_string,
             current_user: facts.current_user,
@@ -457,6 +473,7 @@ mod tests {
                 "utf8mb4",
                 "app@%",
                 "shop",
+                "0",
             ]
             .iter()
             .enumerate()

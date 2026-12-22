@@ -8,16 +8,13 @@ use std::path::Path;
 use calamine::{Reader, Xlsx};
 #[cfg(feature = "parquet")]
 use parquet::file::reader::{FileReader, SerializedFileReader};
-use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets_skipping};
+use saveslot_conformance::{Target, block_on, exec, ok, targets};
 use saveslot_core::StatementOutcome;
 use saveslot_core::sql::split;
 use saveslot_transfer::{
     BATCH_ROWS, Compression, Control, CsvReadOptions, CsvReader, ErrorPolicy, ExportFormat,
     ExportOptions, FileSink, Rejects, SqlOptions, export_stream,
 };
-
-const SKIP_MYSQL: &str =
-    "the type fixture is written in PostgreSQL types; the MySQL form of exports arrives in 16i";
 
 const TABLE: &str = "phase13c_types";
 const COPY: &str = "phase13c_types_copy";
@@ -58,7 +55,7 @@ fn count(t: &Target, s: &saveslot_pg::SessionHandle, sql: &str) -> String {
 
 #[test]
 fn every_format_exports_the_type_fixture_on_every_engine() {
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+    for t in targets() {
         let s = t.connect();
         t.create_type_fixture(&s, TABLE);
         let dir = tempfile::tempdir().unwrap();
@@ -175,7 +172,7 @@ fn every_format_exports_the_type_fixture_on_every_engine() {
 fn every_shipped_template_exports_the_type_fixture_on_every_engine() {
     use saveslot_transfer::template::{EXAMPLES, Template};
     const T: &str = "phase13d_types";
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+    for t in targets() {
         let s = t.connect();
         t.create_type_fixture(&s, T);
         let dir = tempfile::tempdir().unwrap();

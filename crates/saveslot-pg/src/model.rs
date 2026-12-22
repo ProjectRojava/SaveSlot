@@ -480,6 +480,18 @@ impl SessionHandle {
                 .on_sqlite(move |e| e.relation_stats(&schema, &name))
                 .await;
         }
+        if self.is_mysql_family() {
+            let (schema, name) = (schema.to_owned(), name.to_owned());
+            return self
+                .on_mysql(move |conn| {
+                    Box::pin(async move {
+                        saveslot_mysql::relation_stats(conn, &schema, &name)
+                            .await
+                            .map_err(CoreError::from)
+                    })
+                })
+                .await;
+        }
         if self.info().engine == EngineKind::Cockroach {
             // CockroachDB has no per-table size function: the ranges holding the table are the
             // closest measure. Identifiers cannot be bound here, so they are quoted.

@@ -115,11 +115,21 @@ pub enum SchemaError {
     RetriesExhausted { attempts: u32 },
 }
 
+/// MySQL and MariaDB report a syntax error as `near '<rest of the statement>' at line N`, cut
+/// short, so it can hold part of a secret that no replacement finds.
+fn without_quoted_statement(text: String) -> String {
+    let Some((head, rest)) = text.split_once("near '") else {
+        return text;
+    };
+    let tail = rest.rfind("' at line").map_or("'", |i| &rest[i..]);
+    format!("{head}near '***{tail}")
+}
+
 impl SchemaError {
     /// The error with `secret` replaced by `***` wherever the server's text repeated it (a
     /// failed `PASSWORD '…'` statement may echo its literal).
     pub fn scrubbed(self, secret: &str) -> Self {
-        let mask = |t: String| t.replace(secret, "***");
+        let mask = |t: String| without_quoted_statement(t.replace(secret, "***"));
         match self {
             SchemaError::Session(m) => SchemaError::Session(mask(m)),
             SchemaError::Db {
@@ -150,6 +160,17 @@ impl SchemaError {
 mod tests {
     use super::*;
     use crate::EngineKind;
+
+    #[test]
+    fn a_scrubbed_error_drops_a_cut_off_quote_of_the_statement() {
+        // MySQL and MariaDB quote the rest of the statement, cut short: part of the secret.
+        let e = SchemaError::Session(
+            "error in your SQL syntax; use near 'IDENTIFIED BY 'hunter2-is-lo' at line 1".into(),
+        );
+        let text = e.scrubbed("'hunter2-is-long'").to_string();
+        assert!(!text.contains("hunter2"), "{text}");
+        assert!(text.contains("near '***' at line 1"), "{text}");
+    }
 
     #[test]
     fn a_scrubbed_error_no_longer_holds_the_secret() {

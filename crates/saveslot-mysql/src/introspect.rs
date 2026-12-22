@@ -14,8 +14,8 @@ use saveslot_core::{
 };
 use saveslot_model::{
     Body, Column, Constraint, ConstraintKind, EventBody, ForeignRef, GeneratedColumn, Index, Level,
-    MySqlTableOptions, Object, ObjectId, ObjectKind, RoutineBody, SchemaModel, TableBody,
-    TriggerBody, ViewBody,
+    MySqlTableOptions, Object, ObjectId, ObjectKind, RelationStats, RoutineBody, SchemaModel,
+    TableBody, TriggerBody, ViewBody,
 };
 
 use crate::connect::Connection;
@@ -29,6 +29,7 @@ const COLUMNS: &str = include_str!("queries/columns.sql");
 const TABLE_COLUMNS: &str = include_str!("queries/table_columns.sql");
 const LIST_RELATIONS: &str = include_str!("queries/list_relations.sql");
 const TABLE_ESTIMATE: &str = include_str!("queries/table_estimate.sql");
+const TABLE_SIZES: &str = include_str!("queries/table_sizes.sql");
 const TABLE_PRIMARY_KEY: &str = include_str!("queries/table_primary_key.sql");
 const INDEXES: &str = include_str!("queries/indexes.sql");
 const INDEXES_WITH_EXPRESSIONS: &str = include_str!("queries/indexes_with_expressions.sql");
@@ -165,6 +166,32 @@ pub async fn estimate_rows(
         .and_then(|r| owned(r, 0))
         .and_then(|v| v.parse::<i64>().ok())
         .filter(|n| *n >= 0))
+}
+
+/// The bytes of one table's rows and indexes, as the server estimates them now. A view holds
+/// nothing, so all its sizes are unknown.
+pub async fn relation_stats(
+    conn: &mut Connection,
+    schema: &str,
+    table: &str,
+) -> Result<RelationStats, MySqlError> {
+    fresh_statistics(conn).await?;
+    let found = rows(conn, TABLE_SIZES, &[schema, table]).await?;
+    let bytes = |i| {
+        found
+            .first()
+            .and_then(|r| owned(r, i))
+            .and_then(|v| v.parse::<u64>().ok())
+    };
+    let (table_bytes, index_bytes) = (bytes(0), bytes(1));
+    Ok(RelationStats {
+        total_bytes: table_bytes
+            .zip(index_bytes)
+            .map(|(rows, indexes)| rows.saturating_add(indexes)),
+        table_bytes,
+        index_bytes,
+        ranges: None,
+    })
 }
 
 /// One table's columns for the grid, in order: the column type as the server spells it, whether

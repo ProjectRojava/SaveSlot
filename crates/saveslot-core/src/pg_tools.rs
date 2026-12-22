@@ -609,6 +609,31 @@ pub fn psql_args(input: &Path, database: &str, single_transaction: bool) -> Vec<
 /// Extra arguments typed by the user, split on spaces with `'…'` and `"…"` quoting. Arguments
 /// that would carry a password or change the connection are refused: those come from the profile.
 pub fn split_extra(text: &str) -> Result<Vec<String>, CoreError> {
+    let out = words(text)?;
+    for a in &out {
+        let name = a.split('=').next().unwrap_or("");
+        if matches!(
+            name,
+            "-W" | "--password"
+                | "-h"
+                | "--host"
+                | "-p"
+                | "--port"
+                | "-U"
+                | "--username"
+                | "-d"
+                | "--dbname"
+        ) {
+            return Err(CoreError::Invalid(format!(
+                "{name} comes from the connection and cannot be given as an extra argument"
+            )));
+        }
+    }
+    Ok(out)
+}
+
+/// The words of `text`, with `'…'` and `"…"` keeping spaces in a word.
+pub(crate) fn words(text: &str) -> Result<Vec<String>, CoreError> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quote: Option<char> = None;
@@ -640,25 +665,6 @@ pub fn split_extra(text: &str) -> Result<Vec<String>, CoreError> {
     }
     if started {
         out.push(cur);
-    }
-    for a in &out {
-        let name = a.split('=').next().unwrap_or("");
-        if matches!(
-            name,
-            "-W" | "--password"
-                | "-h"
-                | "--host"
-                | "-p"
-                | "--port"
-                | "-U"
-                | "--username"
-                | "-d"
-                | "--dbname"
-        ) {
-            return Err(CoreError::Invalid(format!(
-                "{name} comes from the connection and cannot be given as an extra argument"
-            )));
-        }
     }
     Ok(out)
 }

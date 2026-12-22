@@ -4,6 +4,27 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- MySQL and MariaDB: copying and importing now map column types to and from MySQL and MariaDB (before, every column became text).
+- MySQL and MariaDB: rows can be loaded into them (import, copy, generated test data). SaveSlot uses `LOAD DATA LOCAL INFILE` when the server allows it and batched `INSERT` otherwise; a value the server would have shortened or changed is reported as a failed row. A failed or cancelled load drops a table it created and puts back a table it was replacing.
+- MySQL and MariaDB: SQL export (insert, update, upsert) can be written for them.
+- MySQL and MariaDB: running a SQL file works, `DELIMITER` lines included. Asked for a single transaction, a script with a statement that commits by itself (DDL, for one) is refused before anything runs.
+- MySQL and MariaDB: copying to and from them keeps what values mean: zoned times are written as UTC (and read back as UTC), bit values keep their bits, and a long text key becomes a `varchar(768)` column so it can be indexed.
+- MySQL and MariaDB: **back up and restore** with `mysqldump`/`mysql` or `mariadb-dump`/`mariadb`, from the tree. The password travels in a temporary file only you can read, never on the command line. A new setting names the folder of these programs.
+- MySQL and MariaDB: **Explain and Explain Analyze**, with the plan as a tree, diagram or flame graph and advice (full scans, filesorts). A write is measured only when every table it names can roll it back.
+- MySQL and MariaDB: **administration**: live Activity (with Cancel query and End session), Locks, Server settings and Top statements views, each saying which privilege is missing instead of failing.
+- MySQL and MariaDB: **users, roles and grants**: create and change accounts and roles, and edit table and database privileges with a preview of every statement. Passwords never appear in previews, history or messages.
+- MySQL and MariaDB: **table maintenance** (Analyze, Optimize, Check, Repair); a failure the server reports in its result rows fails the task.
+- A guide to what works with MySQL and MariaDB and where they differ: `docs/user/mysql-mariadb.md`.
+
+### Fixed
+
+- "Maintenance…" is no longer offered on CockroachDB schemas and databases, where it had nothing to do.
+- MySQL and MariaDB: **Info and sizes** failed with "session closed"; it now shows the table, index and total size.
+- MySQL and MariaDB: "Select top rows", table export, "Copy as" SQL and "Copy qualified name" quoted names with double quotes, which these servers read as text.
+- MySQL and MariaDB: the object tree could not be opened in the app ("access denied to database 'server'"), and was empty until "all databases" was turned on.
+
 ### Internal
 
 - MySQL and MariaDB (16h): the DDL reader understands their spelling (backticks, `KEY`, `UNIQUE KEY`, `AUTO_INCREMENT`, table options, `USE`, `DROP` of triggers, events and indexes, routines wrapped in `DELIMITER`), so a folder of `.sql` files or a dump compares with a live database; what it does not read (partitions, `LIKE`/`AS SELECT`, an inline `REFERENCES` the server ignores, an invisible index) is reported with file and line. Random schemas written by the generator read back as themselves on both servers, and a folder compared with the database it made shows no difference but the server's rewrite of a view.
@@ -52,6 +73,10 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Spike S23 measured the text form of every MySQL and MariaDB type on five server versions (fixtures kept for the driver tests). Two rules came out of it: `FLOAT` columns are read as `DOUBLE` and written through `CAST(… AS FLOAT)`, because the server's own 6-digit text does not round-trip, and `BIT` is handled as an unsigned decimal.
 - ADR-082 accepts `mysql_async` 0.37.1 as the MySQL and MariaDB driver (spike results in `spikes/mysql-driver/RESULTS.md`; `sqlx` was measured and rejected).
 - v0.9 plan: Phase 16 (MySQL and MariaDB) is split into subphases 16a–16k and Phase 17 (workspaces and customization) into 17a–17l. Each parent phase doc gains a "Starting point" section and a subphase table.
+- Phase 17a: ADR-085 (workspaces, proposed), spike S24 (`gix` can drive read-only Git; repositories must be opened with reduced trust, or status runs programs their config names), spike S25 not run (needs a download), and `CONTEXT.md` with the domain vocabulary.
+- ADR-087 (MySQL and MariaDB administration); a new `ACCOUNTS_WITH_HOSTS` capability; conformance tests `admin_mysql`, `grants_mysql` and `maintenance` on every server version, and UI tests for grants, the account form and maintenance. A server error for a statement with a password no longer quotes the statement, and the engine capability test allows the server-read `LOCAL_INFILE` flag.
+- ADR-086 (moving data in and out of MySQL and MariaDB). Test wrappers in `scripts/test-mysql-tools` run the client programs from the database images (`SAVESLOT_TEST_MYSQL_BIN`); dump and restore conformance and UI tests.
+- ADR-075 records the MySQL and MariaDB plan formats and the check before measuring a write; plan fixtures from five server versions.
 
 ## [0.8.0] - 2026-12-18
 

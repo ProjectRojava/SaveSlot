@@ -8,13 +8,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::Instant;
 
-use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets_skipping};
+use saveslot_conformance::{Target, block_on, exec, ok, targets};
 use saveslot_core::StatementOutcome;
 use saveslot_core::test_data::{fk_order, plan_table};
 use saveslot_transfer::Control;
 use saveslot_transfer::generate::{GenerateJob, generate, preview, with_referenced_tables};
-
-const SKIP_MYSQL: &str = "generating test data loads rows, which MySQL and MariaDB get in 16i";
 
 const TABLES: [&str; 4] = [
     "phase13j_items",
@@ -41,12 +39,15 @@ fn setup(t: &Target) {
          first_name TEXT, city TEXT NOT NULL, created_at TIMESTAMP NOT NULL)",
         "CREATE TABLE phase13j_products (id INTEGER PRIMARY KEY, sku VARCHAR(12) NOT NULL UNIQUE, \
          name TEXT NOT NULL, price NUMERIC(8,2) NOT NULL, active BOOLEAN NOT NULL)",
-        "CREATE TABLE phase13j_orders (id INTEGER PRIMARY KEY, \
-         customer_id INTEGER NOT NULL REFERENCES phase13j_customers (id), \
-         placed_on DATE NOT NULL, note TEXT)",
-        "CREATE TABLE phase13j_items (order_id INTEGER NOT NULL REFERENCES phase13j_orders (id), \
-         product_id INTEGER NOT NULL REFERENCES phase13j_products (id), qty SMALLINT NOT NULL, \
-         PRIMARY KEY (order_id, product_id))",
+        // Table constraints: MySQL reads and drops a `REFERENCES` written on a column.
+        "CREATE TABLE phase13j_orders (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL, \
+         placed_on DATE NOT NULL, note TEXT, \
+         FOREIGN KEY (customer_id) REFERENCES phase13j_customers (id))",
+        "CREATE TABLE phase13j_items (order_id INTEGER NOT NULL, \
+         product_id INTEGER NOT NULL, qty SMALLINT NOT NULL, \
+         PRIMARY KEY (order_id, product_id), \
+         FOREIGN KEY (order_id) REFERENCES phase13j_orders (id), \
+         FOREIGN KEY (product_id) REFERENCES phase13j_products (id))",
     ] {
         ok(t, &exec(&s, sql), sql);
     }
@@ -163,7 +164,7 @@ fn check(t: &Target, rows: i64) {
 #[test]
 fn generated_rows_satisfy_every_constraint_on_every_engine() {
     let _fixture = lock();
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+    for t in targets() {
         setup(&t);
         // The preview is the start of what is loaded: same seed, same first rows.
         let s = t.connect();
@@ -203,7 +204,7 @@ fn generated_rows_satisfy_every_constraint_on_every_engine() {
 #[test]
 fn a_table_whose_parent_is_empty_is_refused_and_nothing_is_kept() {
     let _fixture = lock();
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+    for t in targets() {
         setup(&t);
         let s = t.connect();
         let desc = block_on(s.describe_table(t.database(), t.schema(), "phase13j_orders")).unwrap();
@@ -235,7 +236,7 @@ fn a_table_whose_parent_is_empty_is_refused_and_nothing_is_kept() {
 #[test]
 fn referenced_tables_are_filled_first() {
     let _fixture = lock();
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+    for t in targets() {
         setup(&t);
         let s = t.connect();
         let desc = block_on(s.describe_table(t.database(), t.schema(), "phase13j_items")).unwrap();
@@ -292,7 +293,7 @@ fn a_hundred_thousand_rows_per_table_load_without_constraint_errors() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(100_000);
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+    for t in targets() {
         setup(&t);
         let secs = fill(&t, rows);
         check(&t, rows as i64);

@@ -6,7 +6,7 @@ use std::pin::Pin;
 
 use futures_util::Stream;
 use mysql_async::prelude::{Protocol, Queryable};
-use mysql_async::{Params, QueryResult, Row, Value};
+use mysql_async::{InfileData, Params, QueryResult, Row, Value};
 
 use crate::connect::{Connection, KillHandle};
 use crate::error::MySqlError;
@@ -113,6 +113,22 @@ impl Connection {
             .map(|v| v.map_or(Value::NULL, |s| Value::Bytes(s.into_bytes())))
             .collect();
         Ok((positional, Params::Positional(values)))
+    }
+
+    /// Run `sql` (a `LOAD DATA LOCAL INFILE`), answering the server's request for the file with
+    /// `data`; returns the rows it loaded. This handler serves this statement only, and there is
+    /// no connection-wide one, so a server can never make SaveSlot read a file.
+    pub(crate) async fn load_data(&mut self, sql: &str, data: Vec<u8>) -> Result<u64, MySqlError> {
+        self.conn.set_infile_handler(async move {
+            let chunk = Ok::<_, std::io::Error>(bytes::Bytes::from(data));
+            let stream: InfileData = Box::pin(futures_util::stream::iter([chunk]));
+            Ok(stream)
+        });
+        self.conn
+            .query_drop(sql)
+            .await
+            .map_err(MySqlError::from_driver)?;
+        Ok(self.conn.affected_rows())
     }
 
     /// One statement, with `params` bound to its `$1`, `$2`, … and at most `max_rows` rows kept.

@@ -11,6 +11,7 @@ saveslot-core.workspace = true
 saveslot-model.workspace = true
 saveslot-net.workspace = true
 mysql_async.workspace = true
+bytes.workspace = true
 async-trait.workspace = true
 thiserror.workspace = true
 futures-util.workspace = true

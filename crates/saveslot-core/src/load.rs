@@ -7,8 +7,7 @@
 
 use chrono::{NaiveDate, NaiveDateTime};
 
-use crate::sql::quote_ident;
-use crate::{Affinity, Capabilities, Cell, CoreError, Dialect, EngineKind};
+use crate::{Affinity, Capabilities, Cell, CoreError, Dialect, EngineKind, dialect_for};
 
 /// Most bind parameters one statement may have (the wire protocol's 16-bit count).
 pub const MAX_PARAMS: usize = 65_535;
@@ -24,12 +23,16 @@ pub enum LoadPath {
     MultiRowInsert { rows_per_statement: usize },
     /// One prepared single-row `INSERT`, reused for every row (an embedded engine's fastest path).
     PreparedInsert,
+    /// `LOAD DATA LOCAL INFILE`, fed the text written by [`infile_rows`].
+    LocalInfile,
 }
 
 /// The path for a table of `columns` columns on an engine with `caps`.
 pub fn load_path(caps: Capabilities, columns: usize) -> LoadPath {
     if caps.contains(Capabilities::COPY_FROM_STDIN) {
         LoadPath::Copy
+    } else if caps.contains(Capabilities::LOCAL_INFILE) {
+        LoadPath::LocalInfile
     } else if caps.contains(Capabilities::LOCAL_FILE) {
         LoadPath::PreparedInsert
     } else {
@@ -57,16 +60,20 @@ pub struct LoadTarget {
 }
 
 impl LoadTarget {
-    pub fn qualified(&self) -> Result<String, CoreError> {
-        let table = quote_ident(&self.table)?;
+    pub fn qualified(&self, d: &dyn Dialect) -> Result<String, CoreError> {
+        let table = d.quote_ident(&self.table)?;
         Ok(match &self.schema {
-            Some(s) => format!("{}.{table}", quote_ident(s)?),
+            Some(s) => format!("{}.{table}", d.quote_ident(s)?),
             None => table,
         })
     }
 
-    fn column_list(&self) -> Result<String, CoreError> {
-        let names: Result<Vec<_>, _> = self.columns.iter().map(|c| quote_ident(&c.name)).collect();
+    fn column_list(&self, d: &dyn Dialect) -> Result<String, CoreError> {
+        let names: Result<Vec<_>, _> = self
+            .columns
+            .iter()
+            .map(|c| d.quote_ident(&c.name))
+            .collect();
         Ok(names?.join(", "))
     }
 }
@@ -74,7 +81,8 @@ impl LoadTarget {
 /// The expression for parameter `n` going into column `c`. On SQLite a `\x…` value bound to a
 /// blob column becomes a blob, so a file SaveSlot exported (bytes shown as `\x…`) loads back as
 /// the same bytes, and `true`/`false` going into a `BOOL…` column become `1`/`0`, as SQLite
-/// stores booleans; its type affinity converts the rest.
+/// stores booleans; its type affinity converts the rest. MySQL and MariaDB need the same for
+/// their `tinyint(1)` booleans, and `\x…` bytes going into a spatial column.
 fn value_expr(d: &dyn Dialect, n: usize, c: &LoadColumn) -> String {
     if d.engine() == EngineKind::Sqlite {
         // Only a declared BLOB: SQLite gives untyped columns blob affinity too, and those keep text.
@@ -91,7 +99,36 @@ fn value_expr(d: &dyn Dialect, n: usize, c: &LoadColumn) -> String {
         }
         return format!("${n}");
     }
+    if matches!(d.engine(), EngineKind::MySql | EngineKind::MariaDb) {
+        let ty = c.type_name.trim().to_ascii_lowercase();
+        if matches!(ty.as_str(), "tinyint(1)" | "bool" | "boolean") {
+            return format!(
+                "CASE LOWER(${n}) WHEN 'true' THEN 1 WHEN 't' THEN 1 WHEN 'false' THEN 0 \
+                 WHEN 'f' THEN 0 ELSE ${n} END"
+            );
+        }
+        if is_spatial(&ty) {
+            return format!(
+                "CASE WHEN LEFT(${n}, 2) = 0x5c78 THEN UNHEX(SUBSTRING(${n}, 3)) ELSE ${n} END"
+            );
+        }
+    }
     d.typed_param(n, &c.type_name)
+}
+
+fn is_spatial(ty: &str) -> bool {
+    matches!(
+        ty,
+        "geometry"
+            | "point"
+            | "linestring"
+            | "polygon"
+            | "multipoint"
+            | "multilinestring"
+            | "multipolygon"
+            | "geometrycollection"
+            | "geomcollection"
+    )
 }
 
 /// One load, as the session runs it (ADR-049 §5): everything in one transaction unless
@@ -100,6 +137,10 @@ fn value_expr(d: &dyn Dialect, n: usize, c: &LoadColumn) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadSpec {
     pub target: LoadTarget,
+    /// Set when `setup_sql` creates the target. An engine whose DDL commits by itself
+    /// (`Capabilities::IMPLICIT_COMMIT_DDL`) needs it to undo a failed load: it drops the new
+    /// table, or puts the replaced one back.
+    pub creates: Option<Creates>,
     /// Run first, in the same transaction: the `CREATE TABLE` of a new table (after a `DROP` when
     /// it replaces one).
     pub setup_sql: Vec<String>,
@@ -112,6 +153,15 @@ pub struct LoadSpec {
     pub disable_triggers: bool,
     /// Commit after at least this many rows; `None`: one transaction for the whole load.
     pub commit_every: Option<u64>,
+}
+
+/// What a load's setup does to its target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Creates {
+    /// A table that was not there.
+    NewTable,
+    /// A table in place of the one there is (`setup_sql` drops it first).
+    Replacement,
 }
 
 /// A row the server refused.
@@ -141,8 +191,8 @@ pub fn insert_sql(d: &dyn Dialect, t: &LoadTarget, rows: usize) -> Result<String
     }
     let mut sql = format!(
         "INSERT INTO {} ({}) VALUES ",
-        t.qualified()?,
-        t.column_list()?
+        t.qualified(d)?,
+        t.column_list(d)?
     );
     for r in 0..rows {
         if r > 0 {
@@ -162,10 +212,11 @@ pub fn insert_sql(d: &dyn Dialect, t: &LoadTarget, rows: usize) -> Result<String
 
 /// `COPY t (…) FROM STDIN` in CSV format, matching [`copy_csv`].
 pub fn copy_sql(t: &LoadTarget) -> Result<String, CoreError> {
+    let d = dialect_for(EngineKind::Postgres);
     Ok(format!(
         "COPY {} ({}) FROM STDIN WITH (FORMAT csv)",
-        t.qualified()?,
-        t.column_list()?
+        t.qualified(d)?,
+        t.column_list(d)?
     ))
 }
 
@@ -192,12 +243,73 @@ pub fn copy_csv(rows: &[Vec<Cell>], out: &mut Vec<u8>) {
     }
 }
 
+/// `LOAD DATA LOCAL INFILE` for `t`, matching [`infile_rows`]. The file name is a placeholder:
+/// the driver hands over the rows itself, and never reads a file the server names. The field and
+/// line marks are written as bytes, so `NO_BACKSLASH_ESCAPES` cannot change what they mean.
+pub fn load_data_sql(d: &dyn Dialect, t: &LoadTarget) -> Result<String, CoreError> {
+    let mut fields = Vec::with_capacity(t.columns.len());
+    let mut sets = Vec::new();
+    for (i, c) in t.columns.iter().enumerate() {
+        let name = d.quote_ident(&c.name)?;
+        let var = format!("@v{}", i + 1);
+        let expr = value_expr(d, 1, c);
+        // Only a conversion reads through a variable; the server casts everything else itself.
+        if expr == "$1" || expr.starts_with("CAST($1 AS FLOAT)") {
+            fields.push(name);
+        } else {
+            sets.push(format!("{name} = {}", expr.replace("$1", &var)));
+            fields.push(var);
+        }
+    }
+    let mut sql = format!(
+        "LOAD DATA LOCAL INFILE 'saveslot' INTO TABLE {} CHARACTER SET utf8mb4 \
+         FIELDS TERMINATED BY X'09' ESCAPED BY X'5C' LINES TERMINATED BY X'0A' ({})",
+        t.qualified(d)?,
+        fields.join(", ")
+    );
+    if !sets.is_empty() {
+        sql.push_str(" SET ");
+        sql.push_str(&sets.join(", "));
+    }
+    Ok(sql)
+}
+
+/// Rows as `LOAD DATA` reads them: fields split by tabs, `\N` for NULL, and a backslash before
+/// whatever would otherwise end a field or a line.
+pub fn infile_rows(rows: &[Vec<Cell>], out: &mut Vec<u8>) {
+    for row in rows {
+        for (i, c) in row.iter().enumerate() {
+            if i > 0 {
+                out.push(b'\t');
+            }
+            let Some(v) = c.as_str() else {
+                out.extend_from_slice(b"\\N");
+                continue;
+            };
+            for b in v.bytes() {
+                match b {
+                    b'\\' => out.extend_from_slice(b"\\\\"),
+                    b'\t' => out.extend_from_slice(b"\\t"),
+                    b'\n' => out.extend_from_slice(b"\\n"),
+                    b'\r' => out.extend_from_slice(b"\\r"),
+                    0 => out.extend_from_slice(b"\\0"),
+                    b => out.push(b),
+                }
+            }
+        }
+        out.push(b'\n');
+    }
+}
+
 /// Empties the table first (inside the load's transaction).
 pub fn truncate_sql(d: &dyn Dialect, t: &LoadTarget) -> Result<String, CoreError> {
     Ok(match d.engine() {
         // SQLite has no TRUNCATE; an unqualified DELETE uses its truncate optimisation.
-        EngineKind::Sqlite => format!("DELETE FROM {}", t.qualified()?),
-        _ => format!("TRUNCATE {}", t.qualified()?),
+        // MySQL's TRUNCATE commits by itself, so a failed load could not undo it.
+        EngineKind::Sqlite | EngineKind::MySql | EngineKind::MariaDb => {
+            format!("DELETE FROM {}", t.qualified(d)?)
+        }
+        _ => format!("TRUNCATE {}", t.qualified(d)?),
     })
 }
 
@@ -207,12 +319,12 @@ pub fn triggers_sql(t: &LoadTarget, enable: bool) -> Result<String, CoreError> {
     let verb = if enable { "ENABLE" } else { "DISABLE" };
     Ok(format!(
         "ALTER TABLE {} {verb} TRIGGER USER",
-        t.qualified()?
+        t.qualified(dialect_for(EngineKind::Postgres))?
     ))
 }
 
 /// `CREATE TABLE` for a new import target.
-pub fn create_table_sql(t: &LoadTarget) -> Result<String, CoreError> {
+pub fn create_table_sql(d: &dyn Dialect, t: &LoadTarget) -> Result<String, CoreError> {
     if t.columns.is_empty() {
         return Err(CoreError::Invalid(
             "a table needs at least one column".into(),
@@ -233,15 +345,13 @@ pub fn create_table_sql(t: &LoadTarget) -> Result<String, CoreError> {
                 c.name
             )));
         }
-        cols.push(format!(
-            "  {} {}",
-            quote_ident(&c.name)?,
-            c.type_name.trim()
-        ));
+        let ty = c.type_name.trim();
+        let null = crate::table_copy::null_clause(d.engine(), ty, false);
+        cols.push(format!("  {} {ty}{null}", d.quote_ident(&c.name)?));
     }
     Ok(format!(
         "CREATE TABLE {} (\n{}\n)",
-        t.qualified()?,
+        t.qualified(d)?,
         cols.join(",\n")
     ))
 }
@@ -625,6 +735,71 @@ mod tests {
     }
 
     #[test]
+    fn mysql_loads_quote_with_backticks_and_convert_what_a_bound_string_cannot_say() {
+        let t = target(&[("a`b", "int"), ("ok", "tinyint(1)"), ("g", "point")]);
+        for engine in [EngineKind::MySql, EngineKind::MariaDb] {
+            let d = dialect_for(engine);
+            assert_eq!(
+                insert_sql(d, &t, 1).unwrap(),
+                "INSERT INTO `public`.`Orders` (`a``b`, `ok`, `g`) VALUES ($1, \
+                 CASE LOWER($2) WHEN 'true' THEN 1 WHEN 't' THEN 1 WHEN 'false' THEN 0 \
+                 WHEN 'f' THEN 0 ELSE $2 END, \
+                 CASE WHEN LEFT($3, 2) = 0x5c78 THEN UNHEX(SUBSTRING($3, 3)) ELSE $3 END)"
+            );
+            // `TRUNCATE` commits on its own, so it could not be undone with the load.
+            assert_eq!(
+                truncate_sql(d, &t).unwrap(),
+                "DELETE FROM `public`.`Orders`"
+            );
+            assert!(
+                create_table_sql(d, &t)
+                    .unwrap()
+                    .starts_with("CREATE TABLE `public`.`Orders` (\n  `a``b` int,")
+            );
+        }
+    }
+
+    #[test]
+    fn infile_text_escapes_what_would_end_a_field_or_a_line_and_keeps_null_apart() {
+        let mut out = Vec::new();
+        infile_rows(
+            &[
+                vec![Cell::text("a\tb\nc\rd\0e\\N"), Cell::Null, Cell::text("")],
+                vec![Cell::text("NULL"), Cell::text("é"), Cell::text("\\")],
+            ],
+            &mut out,
+        );
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "a\\tb\\nc\\rd\\0e\\\\N\t\\N\t\nNULL\té\t\\\\\n"
+        );
+    }
+
+    #[test]
+    fn load_data_names_columns_and_converts_through_variables() {
+        let t = target(&[("a`b", "int"), ("b", "varbinary(8)"), ("ok", "tinyint(1)")]);
+        let sql = load_data_sql(dialect_for(EngineKind::MySql), &t).unwrap();
+        assert_eq!(
+            sql,
+            "LOAD DATA LOCAL INFILE 'saveslot' INTO TABLE `public`.`Orders` CHARACTER SET utf8mb4 \
+             FIELDS TERMINATED BY X'09' ESCAPED BY X'5C' LINES TERMINATED BY X'0A' \
+             (`a``b`, @v2, @v3) SET \
+             `b` = CASE WHEN LEFT(@v2, 2) = 0x5c78 THEN UNHEX(SUBSTRING(@v2, 3)) ELSE @v2 END, \
+             `ok` = CASE LOWER(@v3) WHEN 'true' THEN 1 WHEN 't' THEN 1 WHEN 'false' THEN 0 \
+             WHEN 'f' THEN 0 ELSE @v3 END"
+        );
+        let mysql = EngineKind::MySql.capabilities();
+        assert!(matches!(
+            load_path(mysql, 3),
+            LoadPath::MultiRowInsert { .. }
+        ));
+        assert_eq!(
+            load_path(mysql | Capabilities::LOCAL_INFILE, 3),
+            LoadPath::LocalInfile
+        );
+    }
+
+    #[test]
     fn insert_and_copy_sql_quote_names_and_cast_values() {
         let t = target(&[("id", "integer"), ("Note", "text")]);
         let pg = dialect_for(EngineKind::Postgres);
@@ -674,11 +849,19 @@ mod tests {
         assert_eq!(names, ["order_date", "column_2", "order_date_2"]);
         let t = target(&[("id", "bigint"), ("v", "text")]);
         assert_eq!(
-            create_table_sql(&t).unwrap(),
+            create_table_sql(dialect_for(EngineKind::Postgres), &t).unwrap(),
             "CREATE TABLE \"public\".\"Orders\" (\n  \"id\" bigint,\n  \"v\" text\n)"
         );
-        assert!(create_table_sql(&target(&[("a", "int"), ("a", "int")])).is_err());
-        assert!(create_table_sql(&target(&[("a", " ")])).is_err());
+        assert!(
+            create_table_sql(
+                dialect_for(EngineKind::Postgres),
+                &target(&[("a", "int"), ("a", "int")])
+            )
+            .is_err()
+        );
+        assert!(
+            create_table_sql(dialect_for(EngineKind::Postgres), &target(&[("a", " ")])).is_err()
+        );
     }
 
     #[test]

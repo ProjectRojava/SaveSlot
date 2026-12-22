@@ -1,0 +1,111 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "cost_info": {
+      "query_cost": "6930.08"
+    },
+    "nested_loop": [
+      {
+        "table": {
+          "table_name": "c",
+          "access_type": "ALL",
+          "possible_keys": [
+            "PRIMARY"
+          ],
+          "rows_examined_per_scan": 1000,
+          "rows_produced_per_join": 1000,
+          "filtered": "100.00",
+          "cost_info": {
+            "read_cost": "1.00",
+            "eval_cost": "100.00",
+            "prefix_cost": "101.00",
+            "data_read_per_join": "164K"
+          },
+          "used_columns": [
+            "id",
+            "name"
+          ],
+          "attached_condition": "(`phase16j_fixture`.`c`.`id` is not null)"
+        }
+      },
+      {
+        "table": {
+          "table_name": "<subquery3>",
+          "access_type": "eq_ref",
+          "key": "<auto_distinct_key>",
+          "key_length": "5",
+          "ref": [
+            "phase16j_fixture.c.id"
+          ],
+          "rows_examined_per_scan": 1,
+          "materialized_from_subquery": {
+            "using_temporary_table": true,
+            "query_block": {
+              "table": {
+                "table_name": "orders",
+                "access_type": "ALL",
+                "possible_keys": [
+                  "orders_customer"
+                ],
+                "rows_examined_per_scan": 50160,
+                "rows_produced_per_join": 16718,
+                "filtered": "33.33",
+                "cost_info": {
+                  "read_cost": "3384.42",
+                  "eval_cost": "1671.83",
+                  "prefix_cost": "5056.25",
+                  "data_read_per_join": "2M"
+                },
+                "used_columns": [
+                  "customer_id",
+                  "total"
+                ],
+                "attached_condition": "(`phase16j_fixture`.`orders`.`total` > 999.00)"
+              }
+            }
+          }
+        }
+      }
+    ],
+    "select_list_subqueries": [
+      {
+        "dependent": true,
+        "cacheable": false,
+        "query_block": {
+          "select_id": 2,
+          "cost_info": {
+            "query_cost": "5.27"
+          },
+          "table": {
+            "table_name": "o",
+            "access_type": "ref",
+            "possible_keys": [
+              "orders_customer"
+            ],
+            "key": "orders_customer",
+            "used_key_parts": [
+              "customer_id"
+            ],
+            "key_length": "5",
+            "ref": [
+              "phase16j_fixture.c.id"
+            ],
+            "rows_examined_per_scan": 50,
+            "rows_produced_per_join": 50,
+            "filtered": "100.00",
+            "using_index": true,
+            "cost_info": {
+              "read_cost": "0.26",
+              "eval_cost": "5.01",
+              "prefix_cost": "5.27",
+              "data_read_per_join": "8K"
+            },
+            "used_columns": [
+              "customer_id"
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

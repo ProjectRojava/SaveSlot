@@ -28,6 +28,7 @@ saveslot-conformance = { path = "crates/saveslot-conformance" }
 async-trait = "0.1"
 # MySQL and MariaDB driver (ADR-082). Pinned: the 0.x line changes its API between minors. The `client_ed25519`
 # feature is MariaDB's ed25519 login; it pulls curve25519-dalek (advisory ignored in deny.toml).
+bytes = "1"
 mysql_async = { version = "=0.37.1", default-features = false, features = ["default-rustls-ring", "client_ed25519"] }
 # Pinned: the 0.18 line is alpha (ADR-022).
 rowan = "=0.16.1"

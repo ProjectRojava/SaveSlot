@@ -4,17 +4,16 @@
 //! ways. Columns whose values cannot survive a pair unchanged are listed with the reason. Tables
 //! `phase13f_*`, dropped at the end.
 
-use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets_skipping};
-use saveslot_core::load::LoadSpec;
+use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_core::load::{Creates, LoadSpec};
+use saveslot_core::row_diff::{DiffMatch, DiffSide, RowChange, diff_rows};
 use saveslot_core::table_copy::{
     CopyExtras, CopyMode, SourceShape, copy_ddl, load_target, map_columns, select_sql,
 };
-use saveslot_core::{EngineKind, StatementOutcome};
+use saveslot_core::{Cell, EngineKind, StatementOutcome};
 use saveslot_pg::SessionHandle;
 use saveslot_transfer::copy::copy_stream;
 use saveslot_transfer::{BATCH_ROWS, Control, ErrorPolicy, TransferError};
-
-const SKIP_MYSQL: &str = "copying between engines loads rows, which MySQL and MariaDB get in 16i";
 
 const SOURCE: &str = "phase13f_src";
 const COPY: &str = "phase13f_copy";
@@ -31,9 +30,115 @@ fn differs(from: EngineKind, to: EngineKind, column: &str) -> Option<&'static st
     use EngineKind::*;
     match (from, to, column) {
         // SQLite's NUMERIC affinity stores 30 digits as a double; servers keep them all.
-        (Sqlite, Postgres | Cockroach, "n") => Some("SQLite rounded the source value"),
+        (Sqlite, Postgres | Cockroach | MySql | MariaDb, "n") => {
+            Some("SQLite rounded the source value")
+        }
+        (MySql | MariaDb, Sqlite, "n") => Some("SQLite stores it as a double"),
         _ => None,
     }
+}
+
+fn family(e: EngineKind) -> bool {
+    matches!(e, EngineKind::MySql | EngineKind::MariaDb)
+}
+
+/// One value the way every engine would print it, for a comparison across engines.
+fn normal(column: &str, v: &Cell) -> Cell {
+    let Some(v) = v.as_str() else {
+        return Cell::Null;
+    };
+    Cell::text(match column {
+        "b" => match v {
+            "t" | "true" | "TRUE" => "1".to_owned(),
+            "f" | "false" | "FALSE" => "0".to_owned(),
+            other => other.to_owned(),
+        },
+        // Trailing zeros follow the column's scale, not the value.
+        "n" | "f" if v.contains('.') && !v.contains(['e', 'E']) => {
+            v.trim_end_matches('0').trim_end_matches('.').to_owned()
+        }
+        "ts" | "tstz" => {
+            let v = v.strip_suffix("+00").unwrap_or(v);
+            v.strip_suffix(".000000").unwrap_or(v).to_owned()
+        }
+        "j" => serde_json::from_str::<serde_json::Value>(v)
+            .map_or_else(|_| v.to_owned(), |j| j.to_string()),
+        _ => v.to_owned(),
+    })
+}
+
+/// Every row of `table` by key, normalised.
+fn normal_rows(t: &Target, s: &SessionHandle, table: &str, columns: &[&str]) -> Vec<Vec<Cell>> {
+    if !family(t.engine) && t.engine != EngineKind::Sqlite {
+        ok(t, &exec(s, "SET timezone = 'UTC'"), "timezone");
+    }
+    let list: Vec<String> = std::iter::once(&"id")
+        .chain(columns)
+        .map(|c| s.info().dialect().quote_ident(c).unwrap())
+        .collect();
+    let sql = format!("SELECT {} FROM {table} ORDER BY id", list.join(", "));
+    let r = exec(s, &sql);
+    ok(t, &r, &sql);
+    match r.outcome {
+        StatementOutcome::Rows(rs) => rs
+            .rows
+            .iter()
+            .map(|row| {
+                std::iter::once(&"id")
+                    .chain(columns)
+                    .zip(row)
+                    .map(|(c, v)| normal(c, v))
+                    .collect()
+            })
+            .collect(),
+        other => panic!("{}: {sql}: {other:?}", t.name()),
+    }
+}
+
+/// The round-trip check where no `EXCEPT` spans the two sides: rows matched by key, compared on
+/// the client.
+fn compare_on_the_client(
+    (src, from): (&Target, &SessionHandle),
+    (dst, to): (&Target, &SessionHandle),
+    pair: &str,
+) {
+    let columns: Vec<&str> = COLUMNS
+        .iter()
+        .copied()
+        .filter(|c| *c != "id" && differs(src.engine, dst.engine, c).is_none())
+        .collect();
+    let left = normal_rows(src, from, SOURCE, &columns);
+    let right = normal_rows(dst, to, COPY, &columns);
+    let names: Vec<String> = std::iter::once(&"id")
+        .chain(&columns)
+        .map(|c| (*c).to_owned())
+        .collect();
+    let side = |rows| DiffSide {
+        columns: &names,
+        rows,
+    };
+    let diff = diff_rows(
+        side(&left),
+        side(&right),
+        &DiffMatch::Key(vec!["id".into()]),
+    )
+    .unwrap();
+    let different: Vec<String> = diff
+        .rows
+        .iter()
+        .filter(|r| r.change != RowChange::Same)
+        .map(|r| {
+            let row = |i: Option<usize>, rows: &[Vec<Cell>]| i.map(|i| format!("{:?}", rows[i]));
+            format!(
+                "{:?}: {:?} / {:?}",
+                r.change,
+                row(r.left, &left),
+                row(r.right, &right)
+            )
+        })
+        .collect();
+    assert!(different.is_empty(), "{pair}: {different:#?}");
+    assert_eq!(diff.summary.same, 4, "{pair}");
 }
 
 fn scalar(t: &Target, s: &SessionHandle, sql: &str) -> String {
@@ -84,13 +189,19 @@ fn copy_named(
     .unwrap();
     let spec = LoadSpec {
         target,
+        creates: match mode {
+            CopyMode::Create => Some(Creates::NewTable),
+            CopyMode::Replace => Some(Creates::Replacement),
+            CopyMode::Append => None,
+        },
         setup_sql: ddl.setup,
         finish_sql: ddl.finish,
         truncate: false,
         disable_triggers: false,
         commit_every: None,
     };
-    let sql = select_sql(src.schema(), source, &columns).unwrap() + " ORDER BY 1";
+    let sql =
+        select_sql(src.engine, dst.engine, src.schema(), source, &columns).unwrap() + " ORDER BY 1";
     let control = Control::default();
     block_on(async {
         let mut stream = from.stream(&sql, vec![], BATCH_ROWS, false).await.unwrap();
@@ -101,14 +212,13 @@ fn copy_named(
 
 #[test]
 fn the_type_fixture_copies_between_every_pair_of_engines() {
-    let all = targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL);
+    let all = targets();
     for src in &all {
         let from = src.connect();
         src.create_type_fixture(&from, SOURCE);
-        exec(
-            &from,
-            &format!("CREATE INDEX phase13f_src_t_idx ON {SOURCE} (t)"),
-        );
+        let prefix = if family(src.engine) { "(20)" } else { "" };
+        let index = format!("CREATE INDEX phase13f_src_t_idx ON {SOURCE} (t{prefix})");
+        ok(src, &exec(&from, &index), &index);
         for dst in &all {
             let pair = format!("{} → {}", src.name(), dst.name());
             let to = dst.connect();
@@ -117,6 +227,17 @@ fn the_type_fixture_copies_between_every_pair_of_engines() {
             let s = copy(src, &from, dst, &to, CopyMode::Create, ErrorPolicy::Stop)
                 .unwrap_or_else(|e| panic!("{pair}: {e}"));
             assert_eq!((s.loaded, s.rejected), (4, 0), "{pair}");
+            if family(src.engine) || family(dst.engine) {
+                compare_on_the_client((src, &from), (dst, &to), &pair);
+                let dup = exec(&to, &format!("INSERT INTO {COPY} (id) VALUES (1)"));
+                assert!(
+                    matches!(dup.outcome, StatementOutcome::Error(_)),
+                    "{pair}: the primary key was copied"
+                );
+                dst.drop_table(&to, COPY);
+                dst.drop_table(&to, REFERENCE);
+                continue;
+            }
             let mut bad = Vec::new();
             for c in COLUMNS {
                 if differs(src.engine, dst.engine, c).is_some() {
@@ -157,7 +278,7 @@ fn the_type_fixture_copies_between_every_pair_of_engines() {
 
 #[test]
 fn replace_and_append_and_a_bad_row_under_each_policy() {
-    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+    for t in targets() {
         // The source streams on one session while the other loads.
         let (s, w) = (t.connect(), t.connect());
         let name = t.name();

@@ -661,3 +661,53 @@ fn a_type_of_a_schema_read_without_sources_still_shows_its_source(cx: &mut TestA
         "type dropped",
     );
 }
+
+#[gpui_kit::test]
+fn the_info_tab_reads_sizes_from_mysql_and_mariadb(cx: &mut TestAppContext) {
+    for (var, table) in [
+        ("SAVESLOT_TEST_MYSQL_URL", "phase16k_info_my"),
+        ("SAVESLOT_TEST_MARIADB_URL", "phase16k_info_maria"),
+    ] {
+        let Some((profile, pw)) = crate::ui_tests::profile_from(var) else {
+            continue;
+        };
+        let c = crate::ui_tests::connect_profile(cx, profile, pw, |_| {});
+        let session = c.conns.read_with(cx, |p, _| p.session.clone());
+        for sql in [
+            format!("DROP TABLE IF EXISTS {table}"),
+            format!("CREATE TABLE {table} (id INT PRIMARY KEY)"),
+        ] {
+            assert!(crate::table_dialog_ui_tests::run_sql(cx, &session, &sql));
+        }
+        let target = RelationRef {
+            database: c.conns.read_with(cx, |p, _| p.primary_database()),
+            schema: c.conns.read_with(cx, |p, _| p.profile.database.clone()),
+            name: table.into(),
+            kind: RelationKind::Table,
+        };
+        cx.update_window(c.window, |_, w, cx| {
+            c.ws.update(cx, |ws, cx| ws.open_relation(target, SubView::Info, w, cx))
+        })
+        .unwrap();
+        let info = c.ws.read_with(cx, |w, cx| {
+            w.tabs
+                .last()
+                .unwrap()
+                .table_view()
+                .unwrap()
+                .read(cx)
+                .info
+                .clone()
+        });
+        wait_for(cx, "sizes", |cx| {
+            info.read_with(cx, |i, cx| {
+                i.lines_for_test(cx).iter().any(|(k, _)| k == "Total size")
+            })
+        });
+        assert!(crate::table_dialog_ui_tests::run_sql(
+            cx,
+            &session,
+            &format!("DROP TABLE {table}")
+        ));
+    }
+}

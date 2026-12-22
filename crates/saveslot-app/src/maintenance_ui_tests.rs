@@ -225,3 +225,68 @@ fn a_schema_an_index_and_the_database_open_the_dialog_with_their_own_statement(
         }
     }
 }
+
+#[gpui_kit::test]
+fn mysql_maintenance_runs_on_the_table_and_an_error_row_fails_the_task(cx: &mut TestAppContext) {
+    for (var, table) in [
+        ("SAVESLOT_TEST_MYSQL_URL", "phase16k_maint_my"),
+        ("SAVESLOT_TEST_MARIADB_URL", "phase16k_maint_maria"),
+    ] {
+        let Some((profile, pw)) = profile_from(var) else {
+            continue;
+        };
+        let c = connect_profile(cx, profile, pw, |_| {});
+        let session = c.conns.read_with(cx, |c, _| c.session.clone());
+        for sql in [
+            format!("DROP TABLE IF EXISTS {table}"),
+            format!("CREATE TABLE {table} (id INT PRIMARY KEY)"),
+        ] {
+            assert!(crate::table_dialog_ui_tests::run_sql(cx, &session, &sql));
+        }
+        let schema = c.conns.read_with(cx, |c, _| c.profile.database.clone());
+        let database = c.conns.read_with(cx, |c, _| c.primary_database());
+        let m = cx.update(TaskManager::global);
+        // The table is there, then gone: the server answers the second run with an error row.
+        for gone in [false, true] {
+            let target = RelationRef {
+                database: database.clone(),
+                schema: schema.clone(),
+                name: table.to_owned(),
+                kind: RelationKind::Table,
+            };
+            let conns = c.conns.clone();
+            let d = cx
+                .update_window(c.window, |_, w, cx| {
+                    open_maintenance_dialog(conns, Origin::Relation(target), w, cx)
+                })
+                .unwrap();
+            let sql = d.read_with(cx, |d, cx| d.statement(cx).unwrap().sql);
+            assert_eq!(sql, format!("ANALYZE TABLE `{schema}`.`{table}`"), "{var}");
+            assert_eq!(d.read_with(cx, |d, _| d.scopes_for_test()), ["This table"]);
+            if gone {
+                assert!(crate::table_dialog_ui_tests::run_sql(
+                    cx,
+                    &session,
+                    &format!("DROP TABLE {table}")
+                ));
+            }
+            let before = m.read_with(cx, |m, _| m.tasks().len());
+            run(cx, &c, &d);
+            wait_for(cx, "the task ended", |cx| {
+                m.read_with(cx, |m, _| {
+                    m.tasks().iter().skip(before).any(|t| !t.state.is_active())
+                })
+            });
+            let (state, log) = m.read_with(cx, |m, _| {
+                let t = m.tasks().get(before).unwrap();
+                (t.state.clone(), t.log.join("\n"))
+            });
+            if gone {
+                assert!(matches!(state, TaskState::Failed(_)), "{var}: {state:?}");
+            } else {
+                assert_eq!(state, TaskState::Done, "{var}");
+                assert!(log.contains("status: OK"), "{var}: {log}");
+            }
+        }
+    }
+}
