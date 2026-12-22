@@ -10,7 +10,7 @@ use saveslot_core::value_edit::EditorKind;
 use crate::data_tab::DataTab;
 use crate::data_ui_tests::{open_table, run_sql, val};
 use crate::edit_ui_tests::{db_rows, open_editable, open_sqlite_table, pending, sel, setup_table};
-use crate::ui_tests::{Connected, connect_workspace, wait_for};
+use crate::ui_tests::{Connected, connect_main_window, wait_for};
 use crate::value_editor::ValueEditor;
 
 type Table = Entity<gpui_kit::component::table::TableState<crate::grid::PagedTableDelegate>>;
@@ -75,7 +75,7 @@ fn typed_editors_write_the_expected_text(cx: &mut TestAppContext) {
         if std::env::var(var).is_err() {
             continue;
         }
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         // The enum type must exist before the table that uses it.
@@ -306,7 +306,7 @@ fn mysql_enum_set_and_bit_columns_open_their_editors_and_store_what_they_show(
     cx: &mut TestAppContext,
 ) {
     for var in ["SAVESLOT_TEST_MYSQL_URL", "SAVESLOT_TEST_MARIADB_URL"] {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         setup_table(

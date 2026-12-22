@@ -1,9 +1,10 @@
-//! The workspace status bar: where you are connected and how that connection is doing on the
+//! The main window status bar: where you are connected and how that connection is doing on the
 //! left, then what needs your attention (open transactions, unapplied changes, read-only),
 //! SaveSlot's own memory and CPU, and the background work on the right.
 //!
 //! Only the environment and the things that need attention are coloured; everything else is
-//! muted text, so the bar is calm until something matters. Every item has a tooltip saying what
+//! muted text on a faint tint of the database's brand colour (ADR-088), so the bar is calm until
+//! something matters. Every item has a tooltip saying what
 //! it means, and the attention items take you to the tab they are about.
 
 use std::time::Duration;
@@ -18,14 +19,16 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window, div, hsla, px,
+    Styled as _, Window, div, hsla, px, rems,
 };
 use saveslot_core::timing::duration_label;
 use saveslot_core::{Capabilities, EnvTag, TlsState};
+use saveslot_store::Head;
 
-use super::Workspace;
+use super::MainWindow;
 use crate::actions::Reconnect;
 use crate::anim::Art;
+use crate::engine_icon::{EngineIcon, brand_bar, brand_color};
 use crate::i18n::t;
 use crate::resources::ResourceMonitor;
 use crate::task_manager::TaskManager;
@@ -66,13 +69,22 @@ fn ink_on(color: Hsla) -> Hsla {
 
 /// A muted status item: icon and text.
 fn item(id: impl Into<ElementId>, icon: IconName, text: impl Into<SharedString>) -> Stateful<Div> {
+    item_with(id, Icon::new(icon).size_3(), text)
+}
+
+/// [`item`] with an icon that brings its own size and colours.
+fn item_with(
+    id: impl Into<ElementId>,
+    icon: impl IntoElement,
+    text: impl Into<SharedString>,
+) -> Stateful<Div> {
     h_flex()
         .id(id)
         .flex_shrink_0()
         .h_full()
         .px(px(6.))
         .gap(px(5.))
-        .child(Icon::new(icon).size_3())
+        .child(icon)
         .child(text.into())
 }
 
@@ -135,24 +147,18 @@ pub(super) fn status_bar_frame(cx: &App) -> Stateful<Div> {
             .h(ui::FOOTER_HEIGHT)
             .pr(px(4.))
             .gap(px(2.))
-            .bg(cx.theme().status_bar)
             .text_size(ui::text::XS),
         cx,
     )
 }
 
-impl Workspace {
+impl MainWindow {
     /// The engine and the server's version.
     pub(super) fn server_item(&self, cx: &App) -> Stateful<Div> {
         let info = self.conns.read(cx).session.info().clone();
-        let network = info.capabilities.contains(Capabilities::NETWORK);
-        let item = item(
+        let item = item_with(
             "status-server",
-            if network {
-                IconName::Server
-            } else {
-                IconName::FileBox
-            },
+            EngineIcon::new(info.engine, rems(0.75)),
             format!("{} {}", info.engine.display_name(), info.server_version),
         )
         .tooltip(tip(info.version_string.clone()));
@@ -161,7 +167,8 @@ impl Workspace {
 
     pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
-        let (muted, fg, border) = (theme.muted_foreground, theme.foreground, theme.border);
+        let (fg, border) = (theme.foreground, theme.border);
+        let (bar, muted) = (theme.status_bar, theme.muted_foreground);
         let (green, yellow, danger) = (theme.green, theme.yellow, theme.danger);
         let dark = is_dark(cx);
         let c = self.conns.read(cx);
@@ -171,6 +178,9 @@ impl Workspace {
             (c.lost, c.reconnecting, c.latency, c.session_count());
         let network = info.capabilities.contains(Capabilities::NETWORK);
         let env = env_color(profile.color, dark);
+        // The environment has the block and the top edge; the database has the background.
+        let (tinted, quiet) = brand_color(info.engine, dark)
+            .map_or((bar, muted), |brand| brand_bar(brand, bar, muted, fg, dark));
 
         let mut left: Vec<AnyElement> = Vec::new();
 
@@ -278,6 +288,20 @@ impl Workspace {
         };
         left.push(health.into_any_element());
         left.push(rule(cx).into_any_element());
+
+        if let Some(label) = self.git_label(cx) {
+            let tooltip = crate::workspace_state::current(cx)
+                .and_then(|w| w.read(cx).git_problem().map(str::to_owned))
+                .map_or_else(
+                    || t!("status-git-tip"),
+                    |why| t!("status-git-problem-tip", why = why),
+                );
+            left.push(
+                item("status-git", IconName::GitCompare, label)
+                    .tooltip(tip(tooltip))
+                    .into_any_element(),
+            );
+        }
 
         // Server, then who and where, then how the connection is protected.
         left.push(self.server_item(cx).into_any_element());
@@ -403,8 +427,8 @@ impl Workspace {
                 pill(
                     "status-read-only",
                     IconName::Lock,
-                    t!("workspace-read-only"),
-                    muted,
+                    t!("main-window-read-only"),
+                    quiet,
                 )
                 .tooltip(tip(t!("status-read-only-tip")))
                 .into_any_element(),
@@ -419,7 +443,13 @@ impl Workspace {
             right.push(log.into_any_element());
         }
         // SaveSlot's own memory and CPU (its own view, notified when a sample changes).
-        right.push(ResourceMonitor::global(cx).into_any_element());
+        right.push(
+            h_flex()
+                .h_full()
+                .text_color(quiet)
+                .child(ResourceMonitor::global(cx))
+                .into_any_element(),
+        );
 
         // Background work and sessions.
         let (active, total_tasks, fraction) = {
@@ -464,7 +494,8 @@ impl Workspace {
         });
 
         status_bar_frame(cx)
-            .text_color(muted)
+            .bg(tinted)
+            .text_color(quiet)
             // The environment colour frames the bottom of the window, like the tab marker.
             .map(|el| match env {
                 Some(tint) => el.border_t_2().border_color(tint),
@@ -481,6 +512,21 @@ impl Workspace {
                     .text_color(fg)
                     .children(right),
             )
+    }
+}
+
+impl MainWindow {
+    /// The workspace's branch (or the short id of a detached `HEAD`), or that Git cannot be read.
+    pub(crate) fn git_label(&self, cx: &App) -> Option<String> {
+        let workspace = crate::workspace_state::current(cx)?;
+        let w = workspace.read(cx);
+        if w.git_problem().is_some() {
+            return Some(t!("status-git-problem"));
+        }
+        Some(match &w.git_status()?.head {
+            Head::Branch(name) => name.clone(),
+            Head::Detached(id) => id.clone(),
+        })
     }
 }
 

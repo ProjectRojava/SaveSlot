@@ -13,7 +13,7 @@ fn range_of(r: TextRange) -> Range<usize> {
     usize::from(r.start())..usize::from(r.end())
 }
 
-fn is_statement(k: SyntaxKind) -> bool {
+pub(crate) fn is_statement(k: SyntaxKind) -> bool {
     use SyntaxKind::*;
     matches!(
         k,
@@ -308,7 +308,7 @@ pub fn move_statement(
 }
 
 /// A statement's own text: without the leading comments and whitespace.
-fn statement_span(text: &str, node: &SyntaxNode) -> Range<usize> {
+pub(crate) fn statement_span(text: &str, node: &SyntaxNode) -> Range<usize> {
     let r = trimmed(text, range_of(node.text_range()));
     let first_real = node
         .descendants_with_tokens()

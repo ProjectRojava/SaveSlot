@@ -3,6 +3,8 @@
 Used by the conformance suite and the `saveslot-mysql` tests (Phase 16). Every test that needs a
 server reads one of these variables and skips itself when it is unset.
 
+To try SaveSlot by hand against realistic data, use [the seeded MySQL image](../seed-mysql/README.md).
+
 | Server | Port | Variable | URL |
 |---|---|---|---|
 | MySQL 8.4 | 33084 | `SAVESLOT_TEST_MYSQL_URL` | `mysql://saveslot:saveslot@localhost:33084/saveslot` |

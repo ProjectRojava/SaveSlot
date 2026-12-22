@@ -1,4 +1,4 @@
-//! Workspace tab contents: table tabs with Data | Structure | DDL sub-views.
+//! Main window tab contents: table tabs with Data | Structure | DDL sub-views.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::theme::ActiveTheme as _;
@@ -52,7 +52,7 @@ impl SubView {
     }
 }
 
-/// What a table tab asks the workspace to do.
+/// What a table tab asks the main window to do.
 pub enum TableTabEvent {
     /// Open (or focus) another table, e.g. a foreign key target.
     Open(RelationRef),

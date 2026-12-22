@@ -238,6 +238,9 @@ pub struct FormValues {
     /// Variable name or command line, for the sources that need one.
     pub auth_detail: String,
     pub save_password: bool,
+    /// The connection signs in without a password (a connection string that had none), so an
+    /// empty password field is not something to ask about at connect.
+    pub passwordless: bool,
     pub read_only: bool,
     pub color: EnvTag,
     pub tls_mode: TlsMode,
@@ -315,6 +318,7 @@ impl FormValues {
             auth_source: auth_source_name(&p.auth_source).to_owned(),
             auth_detail: auth_source_detail(&p.auth_source),
             save_password: true,
+            passwordless: p.auth == AuthMethod::None,
             read_only: p.read_only,
             color: p.color,
             tls_mode: p.tls.mode,
@@ -394,6 +398,7 @@ impl FormValues {
             EnvTag::None if is_local_host(&p.host) => EnvTag::Dev,
             kept => kept,
         };
+        self.passwordless = pw.is_none();
         self.password = pw.unwrap_or_default();
         Ok(())
     }
@@ -467,7 +472,7 @@ impl FormValues {
             AuthMethod::Cert
         } else if p.auth_source != AuthSource::Keychain {
             AuthMethod::Password
-        } else if self.password.is_empty() && !self.save_password {
+        } else if self.password.is_empty() && (self.passwordless || !self.save_password) {
             AuthMethod::None
         } else {
             AuthMethod::Password
@@ -550,6 +555,35 @@ mod tests {
         chosen.color = EnvTag::Prod;
         chosen.apply_url("postgresql://u@127.0.0.1/app").unwrap();
         assert_eq!(chosen.color, EnvTag::Prod, "a chosen environment is kept");
+    }
+
+    #[test]
+    fn a_pasted_url_without_a_password_signs_in_without_asking_for_one() {
+        for url in ["mysql://app@h/d", "postgresql://u@h/d"] {
+            let mut f = FormValues::blank();
+            f.apply_url(url).unwrap();
+            let p = f.to_profile(&ConnectionProfile::new("")).unwrap();
+            assert_eq!(p.auth, AuthMethod::None, "{url}");
+            // Opening and saving the profile again must not bring the prompt back.
+            let again = FormValues::from_profile(&p).to_profile(&p).unwrap();
+            assert_eq!(again.auth, AuthMethod::None, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_password_in_the_url_or_typed_after_it_is_still_used() {
+        let base = ConnectionProfile::new("");
+        let mut f = FormValues::blank();
+        f.apply_url("postgresql://u:pw@h/d").unwrap();
+        assert_eq!(f.to_profile(&base).unwrap().auth, AuthMethod::Password);
+        f.apply_url("postgresql://u@h/d").unwrap();
+        f.password = "typed".into();
+        assert_eq!(f.to_profile(&base).unwrap().auth, AuthMethod::Password);
+        assert!(f.save_password, "a typed password is still saved");
+        // Another source for the password was chosen on purpose.
+        f.password.clear();
+        f.auth_source = AUTH_SOURCES[1].into();
+        assert_eq!(f.to_profile(&base).unwrap().auth, AuthMethod::Password);
     }
 
     #[test]

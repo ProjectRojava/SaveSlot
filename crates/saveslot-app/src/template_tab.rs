@@ -180,6 +180,15 @@ impl TemplateTab {
 
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.template_name(cx);
+        // Saved in the config folder, it would be hidden by the workspace's of the same name.
+        if Extractors::reload(cx).shared.contains(&name) {
+            self.status = Some((
+                false,
+                format!("The workspace has a template called {name}. Use another name."),
+            ));
+            cx.notify();
+            return;
+        }
         let res = cx
             .global::<AppState>()
             .store
@@ -278,9 +287,9 @@ impl Render for TemplateTab {
             theme.border,
         );
         let loaded = self.loaded.clone();
-        let (list, unreadable) = cx
+        let (list, unreadable, shared) = cx
             .try_global::<Extractors>()
-            .map(|e| (e.list.clone(), e.unreadable.clone()))
+            .map(|e| (e.list.clone(), e.unreadable.clone(), e.shared.clone()))
             .unwrap_or_default();
         let templates = h_flex()
             .gap_1()
@@ -289,6 +298,7 @@ impl Render for TemplateTab {
                 let label = match (&e.compiled, e.example) {
                     (Err(_), _) => format!("{} (error)", e.name),
                     (_, true) => format!("{} (example)", e.name),
+                    _ if shared.contains(&e.name) => format!("{} (workspace)", e.name),
                     _ => e.name.clone(),
                 };
                 let name = e.name.clone();
@@ -307,7 +317,7 @@ impl Render for TemplateTab {
             );
         let is_file = list
             .iter()
-            .any(|e| Some(&e.name) == loaded.as_ref() && !e.example);
+            .any(|e| Some(&e.name) == loaded.as_ref() && !e.example && !shared.contains(&e.name));
         let folder = cx.global::<AppState>().store.extractors_dir();
         let mut toolbar = h_flex()
             .gap_2()

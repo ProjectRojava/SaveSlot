@@ -8,12 +8,13 @@ use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Disableable as _, Icon, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px, rems,
 };
 use saveslot_core::{AuthMethod, ConnectionProfile, EnvTag, folders};
 
-use super::{ConnectionManager, engine_icon, env_badge};
+use super::{ConnectionManager, env_badge};
 use crate::actions::*;
+use crate::engine_icon::EngineIcon;
 use crate::i18n::t;
 use crate::keymap::CTX_CONNECTION_MANAGER;
 use crate::state::AppState;
@@ -163,16 +164,11 @@ impl ConnectionManager {
         let tile_bg = cx.theme().muted;
         let shown = folders::effective_color(p.color, p.folder.as_deref(), &self.folders);
         let st = cx.global::<AppState>();
-        // The profile only knows its driver; a PostgreSQL profile may reach CockroachDB.
-        let server: SharedString = st
-            .last_server(p.id)
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                p.expected_flavor
-                    .map_or(p.engine, |f| f.engine())
-                    .display_name()
-                    .to_owned()
-            })
+        let last_server = st.last_server(p.id);
+        let engine = p.engine_reached(last_server);
+        let server: SharedString = last_server
+            .unwrap_or(engine.display_name())
+            .to_owned()
             .into();
         let last_used = age(now_secs(), st.last_used(p.id));
         let connecting = self.connecting.is_some();
@@ -193,7 +189,7 @@ impl ConnectionManager {
                     .items_center()
                     .justify_center()
                     .text_color(accent.unwrap_or(muted))
-                    .child(Icon::new(engine_icon(p)).size_5()),
+                    .child(EngineIcon::new(engine, rems(1.5))),
             )
             .child(
                 v_flex()

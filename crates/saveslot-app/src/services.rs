@@ -17,17 +17,17 @@ use saveslot_core::TxStatus;
 use saveslot_pg::SessionState;
 
 use crate::i18n::t;
+use crate::main_window::MainWindow;
 use crate::notify::{Notice, Severity, notify};
 use crate::profile_connections::{ProfileConnections, SessionKind, SessionRow};
 use crate::state::AppState;
-use crate::workspace::Workspace;
 
 /// How often the states are re-read while the window is open.
 const REFRESH: Duration = Duration::from_millis(500);
 
 pub struct Services {
     conns: Entity<ProfileConnections>,
-    workspace: WeakEntity<Workspace>,
+    main_window: WeakEntity<MainWindow>,
     _sub: Subscription,
     _refresh: Task<()>,
 }
@@ -35,7 +35,7 @@ pub struct Services {
 impl Services {
     pub fn new(
         conns: Entity<ProfileConnections>,
-        workspace: WeakEntity<Workspace>,
+        main_window: WeakEntity<MainWindow>,
         cx: &mut Context<Self>,
     ) -> Self {
         let sub = cx.observe(&conns, |_, _, cx| cx.notify());
@@ -49,7 +49,7 @@ impl Services {
         });
         Self {
             conns,
-            workspace,
+            main_window,
             _sub: sub,
             _refresh: refresh,
         }
@@ -81,7 +81,7 @@ impl Render for Services {
             )
         };
         let tabs = self
-            .workspace
+            .main_window
             .upgrade()
             .map(|w| w.read(cx).tab_infos(cx))
             .unwrap_or_default();
@@ -175,7 +175,7 @@ impl Render for Services {
                 let owner_is_console = tabs.iter().any(|t| t.id == owner && t.is_console);
                 if row.consoles.contains(&a.id) {
                     if row.consoles.len() > 1 {
-                        let ws = self.workspace.clone();
+                        let ws = self.main_window.clone();
                         line = line.child(
                             Button::new(("services-detach", i))
                                 .small()
@@ -188,7 +188,7 @@ impl Render for Services {
                         );
                     }
                 } else if owner_is_console {
-                    let ws = self.workspace.clone();
+                    let ws = self.main_window.clone();
                     line = line.child(
                         Button::new(("services-attach", i))
                             .small()
@@ -228,11 +228,11 @@ impl Render for Services {
 
 pub fn open_services(
     conns: Entity<ProfileConnections>,
-    workspace: WeakEntity<Workspace>,
+    main_window: WeakEntity<MainWindow>,
     window: &mut Window,
     cx: &mut gpui_kit::App,
 ) {
-    let view = cx.new(|cx| Services::new(conns, workspace, cx));
+    let view = cx.new(|cx| Services::new(conns, main_window, cx));
     window.open_dialog(cx, move |d, _, _| {
         d.title(t!("services-title"))
             .width(px(720.))

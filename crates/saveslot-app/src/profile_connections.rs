@@ -133,8 +133,10 @@ impl ProfileConnections {
                 last_used: 0,
             },
         );
-        let (virtual_schema, virtual_notice) =
-            cx.global::<AppState>().store.load_virtual(profile.id);
+        // A workspace data source keeps its virtual keys with the workspace.
+        let (virtual_schema, virtual_notice) = crate::workspace_state::current(cx)
+            .and_then(|w| w.read(cx).load_virtual(profile.id))
+            .unwrap_or_else(|| cx.global::<AppState>().store.load_virtual(profile.id));
         let mut this = Self {
             virtual_schema: Arc::new(virtual_schema),
             virtual_notice,
@@ -470,10 +472,17 @@ impl ProfileConnections {
         schema: VirtualSchema,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        cx.global::<AppState>()
-            .store
-            .save_virtual(self.profile.id, &schema)
-            .map_err(|e| format!("Cannot save virtual.toml: {e}"))?;
+        match crate::workspace_state::current(cx)
+            .and_then(|w| w.read(cx).save_virtual(self.profile.id, &schema))
+        {
+            Some(saved) => saved,
+            None => cx
+                .global::<AppState>()
+                .store
+                .save_virtual(self.profile.id, &schema)
+                .map_err(|e| e.to_string()),
+        }
+        .map_err(|e| format!("Cannot save virtual.toml: {e}"))?;
         self.virtual_schema = Arc::new(schema);
         cx.notify();
         Ok(())

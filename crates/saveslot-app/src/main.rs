@@ -14,6 +14,9 @@ mod app_view;
 mod assets;
 #[cfg(test)]
 mod auth_ui_tests;
+mod bookmarks_panel;
+#[cfg(test)]
+mod bookmarks_ui_tests;
 #[cfg(test)]
 mod bulk_ui_tests;
 mod chart;
@@ -54,6 +57,7 @@ mod dump_ui_tests;
 mod edit_ui_tests;
 #[cfg(test)]
 mod editing_ui_tests;
+mod engine_icon;
 #[cfg(test)]
 mod explorer_ui_tests;
 mod export;
@@ -61,6 +65,9 @@ mod export_dialog;
 #[cfg(test)]
 mod export_ui_tests;
 mod extractors;
+mod files_panel;
+#[cfg(test)]
+mod files_ui_tests;
 mod form_model;
 mod generate_tab;
 #[cfg(test)]
@@ -68,6 +75,8 @@ mod generate_ui_tests;
 mod geo;
 #[cfg(test)]
 mod geo_ui_tests;
+#[cfg(test)]
+mod git_ui_tests;
 mod grants_dialog;
 #[cfg(test)]
 mod grants_ui_tests;
@@ -76,6 +85,9 @@ mod guard_dialog;
 #[cfg(test)]
 mod guard_ui_tests;
 mod help;
+#[cfg(test)]
+mod history_ui_tests;
+mod history_view;
 mod i18n;
 mod import;
 mod import_dialog;
@@ -88,9 +100,15 @@ mod keymap;
 #[cfg(test)]
 mod language_ui_tests;
 mod logging;
+mod main_window;
 mod maintenance_dialog;
 #[cfg(test)]
 mod maintenance_ui_tests;
+mod mapping_dialog;
+#[cfg(test)]
+mod mapping_ui_tests;
+#[cfg(test)]
+mod navigation_ui_tests;
 mod notify;
 mod object_dialog;
 #[cfg(test)]
@@ -163,7 +181,13 @@ mod value_editor_ui_tests;
 mod virtual_dialog;
 #[cfg(test)]
 mod virtual_ui_tests;
-mod workspace;
+#[cfg(test)]
+mod workspace_rename_ui_tests;
+mod workspace_state;
+#[cfg(test)]
+mod workspace_two_machines_ui_tests;
+#[cfg(test)]
+mod workspace_ui_tests;
 
 use std::sync::Arc;
 
@@ -239,6 +263,7 @@ fn main() {
             session_secrets: Arc::new(saveslot_store::MemorySecretStore::new()),
             db: db.clone(),
             history: history.clone(),
+            workspace: None,
         });
         op_log::install(&runtime, cx);
         keymap::bind_keys(cx);
@@ -356,6 +381,9 @@ fn menus() -> Vec<gpui_kit::Menu> {
         Menu {
             name: "Connection".into(),
             items: vec![
+                MenuItem::action("Open folder…", OpenFolder),
+                MenuItem::action("Close workspace", CloseWorkspace),
+                MenuItem::separator(),
                 MenuItem::action("New query tab", NewQueryTab),
                 MenuItem::action("Refresh", Refresh),
                 MenuItem::action("Reconnect", Reconnect),

@@ -5,7 +5,7 @@
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use crate::query_tab::QueryTab;
-use crate::query_ui_tests::{fake_workspace, set_text};
+use crate::query_ui_tests::{fake_main_window, set_text};
 use crate::ui_tests::wait_for;
 
 fn diagnostics(cx: &mut TestAppContext, q: &Entity<QueryTab>) -> Vec<String> {
@@ -48,7 +48,7 @@ fn edit(cx: &mut TestAppContext, window: AnyWindowHandle, q: &Entity<QueryTab>, 
 
 #[gpui_kit::test]
 fn a_syntax_error_is_underlined_after_the_edit_and_goes_when_fixed(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     edit(cx, window, &q, "select * from where");
     wait_for(cx, "a diagnostic", |cx| !diagnostics(cx, &q).is_empty());
     edit(cx, window, &q, "select 1");
@@ -58,7 +58,7 @@ fn a_syntax_error_is_underlined_after_the_edit_and_goes_when_fixed(cx: &mut Test
 
 #[gpui_kit::test]
 fn a_script_with_parameters_is_analysed_without_noise(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     edit(
         cx,
         window,
@@ -75,7 +75,7 @@ fn a_script_with_parameters_is_analysed_without_noise(cx: &mut TestAppContext) {
 fn completion_answers_from_the_current_text_even_before_the_analysis_catches_up(
     cx: &mut TestAppContext,
 ) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     edit(cx, window, &q, "sel");
     // No waiting: the provider analyses the text it is given.
     let labels = q.read_with(cx, |q, _| q.completions_for_test("sel", 3));
@@ -87,7 +87,7 @@ fn completion_answers_from_the_current_text_even_before_the_analysis_catches_up(
 
 #[gpui_kit::test]
 fn format_rewrites_the_script_and_is_stable(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     let text = "select a,b from t where x=1;\nselect   2;";
     edit(cx, window, &q, text);
     let whole = saveslot_lang::format_text(
@@ -107,7 +107,7 @@ fn format_rewrites_the_script_and_is_stable(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn formatting_a_selection_leaves_the_rest_of_the_script_alone(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     let text = "select   1;\nselect a,b from t where x=1;";
     edit(cx, window, &q, text);
     let from = text.find("select a").unwrap();
@@ -124,7 +124,7 @@ fn formatting_a_selection_leaves_the_rest_of_the_script_alone(cx: &mut TestAppCo
 
 #[gpui_kit::test]
 fn choosing_a_schema_runs_set_search_path_and_tells_the_analysis(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     cx.update_window(window, |_, w, cx| {
         q.update(cx, |q, cx| q.set_schema("my schema".into(), w, cx))
     })
@@ -152,7 +152,7 @@ fn choosing_a_schema_runs_set_search_path_and_tells_the_analysis(cx: &mut TestAp
 #[gpui_kit::test]
 fn the_schema_choice_reaches_a_real_session(cx: &mut TestAppContext) {
     for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
-        let Some(c) = crate::ui_tests::connect_workspace(cx, var) else {
+        let Some(c) = crate::ui_tests::connect_main_window(cx, var) else {
             continue;
         };
         let q = crate::query_ui_tests::new_query(cx, c.window, &c.ws, None);

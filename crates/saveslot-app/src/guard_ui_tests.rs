@@ -6,10 +6,10 @@ use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 use saveslot_core::{ConnectionProfile, EnvTag, TxMode};
 
 use crate::query_tab::{QueryEvent, QueryTab, RunScope};
-use crate::query_ui_tests::{fake_workspace_with, finished, run, set_text};
+use crate::query_ui_tests::{fake_main_window_with, finished, run, set_text};
 use crate::state::AppState;
 
-fn workspace(
+fn main_window(
     cx: &mut TestAppContext,
     tag: EnvTag,
     read_only: bool,
@@ -17,7 +17,7 @@ fn workspace(
     let mut profile = ConnectionProfile::new("guarded");
     profile.color = tag;
     profile.read_only = read_only;
-    let (window, _ws, q) = fake_workspace_with(cx, profile);
+    let (window, _ws, q) = fake_main_window_with(cx, profile);
     (window, q)
 }
 
@@ -44,7 +44,7 @@ fn confirm(cx: &mut TestAppContext, window: AnyWindowHandle, q: &Entity<QueryTab
 fn production_asks_before_an_unbounded_delete_and_not_before_a_bounded_one(
     cx: &mut TestAppContext,
 ) {
-    let (window, q) = workspace(cx, EnvTag::Prod, false);
+    let (window, q) = main_window(cx, EnvTag::Prod, false);
     set_text(cx, window, &q, "delete from t where id = 1", 0);
     run(cx, window, &q, RunScope::All);
     finished(cx, &q);
@@ -89,7 +89,7 @@ fn production_asks_before_an_unbounded_delete_and_not_before_a_bounded_one(
 
 #[gpui_kit::test]
 fn cancelling_the_question_runs_nothing(cx: &mut TestAppContext) {
-    let (window, q) = workspace(cx, EnvTag::Prod, false);
+    let (window, q) = main_window(cx, EnvTag::Prod, false);
     set_text(cx, window, &q, "select 1; truncate t; drop table t", 0);
     run(cx, window, &q, RunScope::All);
     let numbers = q.read_with(cx, |q, _| {
@@ -111,7 +111,7 @@ fn cancelling_the_question_runs_nothing(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn other_environments_run_everything_by_default(cx: &mut TestAppContext) {
     for tag in [EnvTag::None, EnvTag::Dev, EnvTag::Staging] {
-        let (window, q) = workspace(cx, tag, false);
+        let (window, q) = main_window(cx, tag, false);
         set_text(cx, window, &q, "delete from t; drop table t", 0);
         run(cx, window, &q, RunScope::All);
         finished(cx, &q);
@@ -121,7 +121,7 @@ fn other_environments_run_everything_by_default(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn rules_in_settings_can_block_or_relax(cx: &mut TestAppContext) {
-    let (window, q) = workspace(cx, EnvTag::Dev, false);
+    let (window, q) = main_window(cx, EnvTag::Dev, false);
     cx.update(|cx| {
         let guard = &mut cx.global_mut::<AppState>().settings.user.guard;
         guard.insert("dev-ddl".into(), "block".into());
@@ -136,7 +136,7 @@ fn rules_in_settings_can_block_or_relax(cx: &mut TestAppContext) {
         "{msgs:?}"
     );
 
-    let (window, q) = workspace(cx, EnvTag::Prod, false);
+    let (window, q) = main_window(cx, EnvTag::Prod, false);
     cx.update(|cx| {
         let guard = &mut cx.global_mut::<AppState>().settings.user.guard;
         guard.clear();
@@ -151,7 +151,7 @@ fn rules_in_settings_can_block_or_relax(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_read_only_connection_refuses_writes_before_anything_is_sent(cx: &mut TestAppContext) {
-    let (window, q) = workspace(cx, EnvTag::None, true);
+    let (window, q) = main_window(cx, EnvTag::None, true);
     set_text(cx, window, &q, "select 1; delete from t where id = 1", 0);
     run(cx, window, &q, RunScope::All);
     // Not even the leading select ran: the script is refused as a whole.
@@ -190,7 +190,7 @@ fn a_read_only_connection_refuses_writes_before_anything_is_sent(cx: &mut TestAp
 
 #[gpui_kit::test]
 fn a_dry_run_executes_inside_a_transaction_that_is_rolled_back(cx: &mut TestAppContext) {
-    let (window, q) = workspace(cx, EnvTag::Prod, false);
+    let (window, q) = main_window(cx, EnvTag::Prod, false);
     set_text(cx, window, &q, "delete from t", 0);
     // The dry run needs no confirmation: it cannot change anything.
     cx.update_window(window, |_, w, cx| {
@@ -218,7 +218,7 @@ fn a_dry_run_executes_inside_a_transaction_that_is_rolled_back(cx: &mut TestAppC
 
 #[gpui_kit::test]
 fn a_dry_run_is_rolled_back_even_when_a_statement_fails(cx: &mut TestAppContext) {
-    let (window, q) = workspace(cx, EnvTag::None, false);
+    let (window, q) = main_window(cx, EnvTag::None, false);
     set_text(
         cx,
         window,
@@ -238,7 +238,7 @@ fn a_dry_run_is_rolled_back_even_when_a_statement_fails(cx: &mut TestAppContext)
 
 #[gpui_kit::test]
 fn a_dry_run_refuses_transaction_control_and_an_open_transaction(cx: &mut TestAppContext) {
-    let (window, q) = workspace(cx, EnvTag::None, false);
+    let (window, q) = main_window(cx, EnvTag::None, false);
     set_text(cx, window, &q, "delete from t; commit", 0);
     cx.update_window(window, |_, w, cx| {
         q.update(cx, |q, cx| q.dry_run(RunScope::All, w, cx))
@@ -273,7 +273,7 @@ fn a_dry_run_refuses_transaction_control_and_an_open_transaction(cx: &mut TestAp
 
 #[gpui_kit::test]
 fn ddl_reports_the_schemas_it_touched(cx: &mut TestAppContext) {
-    let (window, q) = workspace(cx, EnvTag::None, false);
+    let (window, q) = main_window(cx, EnvTag::None, false);
     let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let sink = events.clone();
     let _sub = cx.update(|cx| {
@@ -439,7 +439,7 @@ fn the_implicit_commit_warning_appears_in_manual_mode_with_an_open_transaction_a
     cx: &mut TestAppContext,
 ) {
     for (var, commits_by_itself) in IMPLICIT_COMMIT_SERVERS {
-        let Some(c) = crate::ui_tests::connect_workspace(cx, var) else {
+        let Some(c) = crate::ui_tests::connect_main_window(cx, var) else {
             continue;
         };
         let session = c.conns.read_with(cx, |p, _| p.session.clone());

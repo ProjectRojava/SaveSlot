@@ -627,10 +627,17 @@ impl SchemaCompareTab {
         self.compared.as_ref()?.script.as_deref().ok()
     }
 
-    fn save_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub(crate) fn save_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let Some(text) = self.script_text().map(str::to_owned) else {
             return;
         };
+        // The script of the time before stays in the file's local history.
+        crate::history_view::snapshot_before(
+            std::slice::from_ref(&path),
+            saveslot_store::SnapshotReason::Migration,
+            &crate::i18n::t!("history-before-migration"),
+            cx,
+        );
         cx.spawn(async move |this, cx| {
             let target = path.clone();
             let written = cx

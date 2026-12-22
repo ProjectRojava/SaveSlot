@@ -584,6 +584,16 @@ impl ConnectionProfile {
         Ok(())
     }
 
+    /// The engine to show for this profile. The profile only knows its driver (a PostgreSQL profile
+    /// may reach CockroachDB), so the server it reached last time ("CockroachDB v26.1.0") decides,
+    /// then the one its URL named.
+    pub fn engine_reached(&self, last_server: Option<&str>) -> crate::EngineKind {
+        last_server
+            .and_then(|s| s.split_whitespace().next())
+            .and_then(crate::EngineKind::from_display_name)
+            .unwrap_or_else(|| self.expected_flavor.map_or(self.engine, |f| f.engine()))
+    }
+
     /// Parse a `postgres://` / `postgresql://` URL. The password (if any) is returned separately
     /// so the caller can put it in the keychain, never in the profile.
     pub fn from_url(url: &str) -> Result<(Self, Option<String>), CoreError> {
@@ -1062,5 +1072,19 @@ mod tests {
         p.tls.ca_path = None;
         p.tls.client_cert = Some("/x".into());
         assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn a_profiles_engine_is_the_server_it_reached_last() {
+        use crate::EngineKind;
+        let (mut p, _) = ConnectionProfile::from_url("postgresql://u@h/d").unwrap();
+        assert_eq!(p.engine_reached(None), EngineKind::Postgres);
+        assert_eq!(
+            p.engine_reached(Some("CockroachDB v26.1.0")),
+            EngineKind::Cockroach
+        );
+        p.expected_flavor = Some(ServerFlavor::Cockroach);
+        assert_eq!(p.engine_reached(None), EngineKind::Cockroach);
+        assert_eq!(p.engine_reached(Some("")), EngineKind::Cockroach);
     }
 }

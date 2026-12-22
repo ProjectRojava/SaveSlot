@@ -3,7 +3,7 @@
 //! `saveslot_pg::search` on sessions of its own, as many as the connection's session limit
 //! allows, and the results fill in table by table. Cancel stops it at once.
 //!
-//! The workspace keeps the view, so closing the dialog to look at a row and opening "Search
+//! The main window keeps the view, so closing the dialog to look at a row and opening "Search
 //! data…" again shows the same results.
 
 use crate::i18n::t;

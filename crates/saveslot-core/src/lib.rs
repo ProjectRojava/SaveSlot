@@ -1,6 +1,7 @@
 //! DB-agnostic model, errors and driver traits. Must not depend on any UI or driver crate.
 
 pub mod aggregate;
+pub mod bookmarks;
 pub mod bulk;
 pub mod chart;
 pub mod column_format;
@@ -64,6 +65,7 @@ pub mod value_edit;
 pub mod views;
 pub mod virtual_schema;
 pub mod visibility;
+pub mod workspace;
 
 pub use column_format::{BinaryDisplay, BoolDisplay, ColumnFormat, ZoneDisplay};
 pub use copy::*;

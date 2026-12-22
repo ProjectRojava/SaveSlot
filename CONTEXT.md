@@ -21,9 +21,9 @@ One word per concept, the same in code, UI text and docs. Decisions are in `docs
 ## Work
 
 - **Console**: a query tab that is not a file. Its unsaved text is a **draft**.
-- **Main window**: the application window (code: `saveslot-app::workspace` until Phase 17b renames it).
+- **Main window**: the application window of a connected data source (code: `saveslot-app::main_window`).
 
-## Workspaces (proposed, ADR-085; not built yet)
+## Workspaces (ADR-085)
 
 - **Workspace**: a folder opened as a SQL project, described by its `.saveslot/` folder.
 - **Workspace data source**: a data source defined in the workspace and committed with it, never with a secret.

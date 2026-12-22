@@ -1,4 +1,4 @@
-//! Root content view: switches between the connection manager and the workspace and
+//! Root content view: switches between the connection manager and the main window and
 //! handles app-wide actions.
 
 use gpui_kit::component::theme::ActiveTheme as _;
@@ -15,12 +15,13 @@ use saveslot_store::WindowState;
 use crate::actions::*;
 use crate::connection_manager::{ConnectionManager, ManagerEvent};
 use crate::i18n::t;
+use crate::main_window::{MainWindow, MainWindowEvent};
 use crate::notify::{Notice, Severity, notify};
 use crate::profile_connections::{ProfileConnections, ProfileEvent};
 use crate::state::AppState;
 use crate::theme;
 use crate::ui;
-use crate::workspace::{Workspace, WorkspaceEvent};
+use crate::workspace_state::WorkspaceState;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{StyledExt as _, TitleBar, WindowExt as _, h_flex, v_flex};
 
@@ -28,7 +29,7 @@ pub enum Screen {
     /// The splash played at start (a setting); any key or click skips it.
     Splash,
     Connections,
-    Workspace,
+    MainWindow,
 }
 
 /// How long the splash stays: its intro (the name spelled out, 1.9 s), then "PRESS START" blinks.
@@ -41,12 +42,14 @@ const AUTHOR_LINE: &str = "Uditt Lamba · uditt.lamba@pm.me";
 pub struct AppView {
     pub screen: Screen,
     pub connections: Entity<ConnectionManager>,
-    pub workspace: Option<Entity<Workspace>>,
+    pub main_window: Option<Entity<MainWindow>>,
     focus: FocusHandle,
     /// Ends the splash screen when it has played.
     splash_timer: Option<Task<()>>,
+    /// The file to open once the data source it was switched to is connected.
+    reopen: Option<(uuid::Uuid, std::path::PathBuf)>,
     _subs: Vec<Subscription>,
-    workspace_subs: Vec<Subscription>,
+    main_subs: Vec<Subscription>,
 }
 
 impl AppView {
@@ -76,18 +79,19 @@ impl AppView {
         Self {
             screen: Screen::Connections,
             connections,
-            workspace: None,
+            main_window: None,
             focus,
             splash_timer: None,
+            reopen: None,
             _subs: vec![sub],
-            workspace_subs: Vec::new(),
+            main_subs: Vec::new(),
         }
     }
 
     /// May the app close now? With unapplied table edits this opens the Apply / Discard / Cancel
     /// dialog instead and returns `false`; "Discard" quits afterwards.
     pub fn guard_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(ws) = self.workspace.clone() else {
+        let Some(ws) = self.main_window.clone() else {
             return true;
         };
         // Whatever the user answers below, the consoles' text is kept for the next start.
@@ -96,7 +100,7 @@ impl AppView {
         let n = ws.read(cx).pending_result_changes(cx);
         if n > 0 {
             let (me, ws) = (cx.entity(), ws.clone());
-            crate::workspace::guard_result_changes(window, cx, n, move |window, cx| {
+            crate::main_window::guard_result_changes(window, cx, n, move |window, cx| {
                 ws.update(cx, |w, cx| w.discard_all_result_changes(cx));
                 me.update(cx, |a, cx| {
                     if a.guard_quit(window, cx) {
@@ -167,6 +171,22 @@ impl AppView {
             });
             return false;
         }
+        let unsaved = ws.read(cx).unsaved_files(cx);
+        if unsaved > 0 {
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                alert
+                    .title(t!("file-quit-title"))
+                    .description(t!("file-quit-body", count = unsaved))
+                    .ok_text(t!("file-quit-ok"))
+                    .show_cancel(true)
+                    .on_ok(|_, _, cx| {
+                        cx.global::<AppState>().flush();
+                        cx.quit();
+                        true
+                    })
+            });
+            return false;
+        }
         let Some(data) = ws.read(cx).first_pending(cx) else {
             return true;
         };
@@ -203,13 +223,14 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match ev {
+            ManagerEvent::OpenFolder(path) => self.open_folder(path.clone(), window, cx),
             ManagerEvent::Opened {
                 profile,
                 password,
                 session,
                 action,
             } => {
-                self.open_workspace_in(
+                self.open_main_window_in(
                     profile.clone(),
                     password.clone(),
                     session.clone(),
@@ -221,9 +242,9 @@ impl AppView {
         }
     }
 
-    /// Bootstrap: create the `ProfileConnections` entity and switch to the workspace.
+    /// Bootstrap: create the `ProfileConnections` entity and switch to the main window.
     #[cfg(test)]
-    pub fn open_workspace(
+    pub fn open_main_window(
         &mut self,
         profile: ConnectionProfile,
         password: Option<Secret>,
@@ -231,13 +252,13 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_workspace_in(profile, password, session, None, window, cx);
+        self.open_main_window_in(profile, password, session, None, window, cx);
     }
 
-    /// Create the `ProfileConnections` entity and switch to the workspace. After a connect
+    /// Create the `ProfileConnections` entity and switch to the main window. After a connect
     /// `action`, the first list of databases and object load, which the sidebar starts right
     /// away, count towards it (ADR-080).
-    pub fn open_workspace_in(
+    pub fn open_main_window_in(
         &mut self,
         profile: ConnectionProfile,
         password: Option<Secret>,
@@ -246,16 +267,27 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let profile_id = profile.id;
         let conns = cx.new(|cx| ProfileConnections::new(profile, password, session, cx));
         if let Some(tag) = action {
             conns.update(cx, |c, _| c.adopt_action(tag));
         }
-        let ws = cx.new(|cx| Workspace::new(conns.clone(), window, cx));
+        let ws = cx.new(|cx| MainWindow::new(conns.clone(), window, cx));
         let s1 = cx.subscribe_in(
             &ws,
             window,
-            |this, _, ev: &WorkspaceEvent, window, cx| match ev {
-                WorkspaceEvent::Closed => this.close_workspace(window, cx),
+            |this, _, ev: &MainWindowEvent, window, cx| match ev {
+                MainWindowEvent::Closed => this.close_main_window(window, cx),
+                MainWindowEvent::SwitchTo { profile, path } => {
+                    this.close_main_window(window, cx);
+                    this.reopen = Some((*profile, path.clone()));
+                    let profile = *profile;
+                    this.connections.update(cx, |m, cx| {
+                        if m.select_profile(profile, cx) {
+                            m.connect_selected(window, cx);
+                        }
+                    });
+                }
             },
         );
         let s2 = cx.subscribe_in(
@@ -281,14 +313,20 @@ impl AppView {
                     cx,
                     Notice::new(Severity::Success, "Reconnected", "The connection is back."),
                 ),
-                // The workspace closes and opens the tabs.
+                // The main window closes and opens the tabs.
                 ProfileEvent::Dropped { .. } | ProfileEvent::OpenSql { .. } => {}
             },
         );
-        self.workspace_subs = vec![s1, s2];
+        self.main_subs = vec![s1, s2];
         let restored = ws.read(cx).restored_consoles;
-        self.workspace = Some(ws);
-        self.screen = Screen::Workspace;
+        // Any other connection forgets the file that was waiting.
+        if let Some((wanted, path)) = self.reopen.take()
+            && wanted == profile_id
+        {
+            ws.update(cx, |ws, cx| ws.open_file(path, window, cx));
+        }
+        self.main_window = Some(ws);
+        self.screen = Screen::MainWindow;
         if restored > 0 {
             notify(
                 window,
@@ -361,9 +399,73 @@ impl AppView {
         matches!(self.screen, Screen::Splash)
     }
 
-    pub fn close_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.workspace = None;
-        self.workspace_subs.clear();
+    /// Ask for a folder and open it as the workspace.
+    pub fn pick_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(t!("workspace-open-folder").into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(mut paths))) = picked.await
+                && let Some(path) = paths.pop()
+            {
+                this.update_in(cx, |v, window, cx| v.open_folder(path, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Open `path` as the workspace. This connects to nothing and runs nothing (ADR-085).
+    pub fn open_folder(
+        &mut self,
+        path: std::path::PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let store = cx.global::<AppState>().store.clone();
+        match WorkspaceState::load(&path, &store) {
+            Ok(state) => {
+                let st = cx.global_mut::<AppState>();
+                st.settings.state.remember_workspace(&state.open.root);
+                st.flush();
+                let workspace = cx.new(|_| state);
+                workspace.update(cx, |w, cx| w.start_index(cx));
+                cx.global_mut::<AppState>().workspace = Some(workspace);
+                self.workspace_changed(cx);
+            }
+            Err(e) => notify(
+                window,
+                cx,
+                Notice::new(
+                    Severity::Error,
+                    t!("workspace-open-failed"),
+                    format!("{} {e}", path.display()),
+                ),
+            ),
+        }
+        cx.notify();
+    }
+
+    pub fn close_folder(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        cx.global_mut::<AppState>().workspace = None;
+        self.workspace_changed(cx);
+        cx.notify();
+    }
+
+    fn workspace_changed(&mut self, cx: &mut Context<Self>) {
+        self.connections.update(cx, |m, cx| m.load_workspace(cx));
+        if let Some(main) = &self.main_window {
+            let files = main.read(cx).files.clone();
+            files.update(cx, |f, cx| f.reload(cx));
+        }
+    }
+
+    pub fn close_main_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.main_window = None;
+        self.main_subs.clear();
         self.screen = Screen::Connections;
         window.set_window_title("SaveSlot");
         let f = self.connections.read(cx).focus_handle(cx);
@@ -372,8 +474,8 @@ impl AppView {
     }
 
     fn current_view(&self) -> AnyView {
-        match (&self.screen, &self.workspace) {
-            (Screen::Workspace, Some(ws)) => ws.clone().into(),
+        match (&self.screen, &self.main_window) {
+            (Screen::MainWindow, Some(ws)) => ws.clone().into(),
             _ => self.connections.clone().into(),
         }
     }
@@ -389,9 +491,9 @@ impl Render for AppView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Client-side decorations (Wayland, and X11 without a window manager frame) leave the
         // app to draw the window controls; the title bar also moves and double-click-maximises.
-        // Connected, it is also the workspace's toolbar (ADR-032).
-        let bar: AnyElement = match (&self.screen, &self.workspace) {
-            (Screen::Workspace, Some(ws)) => ws.update(cx, |w, cx| w.title_bar_content(cx)),
+        // Connected, it is also the main window's toolbar (ADR-032).
+        let bar: AnyElement = match (&self.screen, &self.main_window) {
+            (Screen::MainWindow, Some(ws)) => ws.update(cx, |w, cx| w.title_bar_content(cx)),
             _ => h_flex()
                 .size_full()
                 .gap(ui::space::SM)
@@ -401,7 +503,7 @@ impl Render for AppView {
                         .font_semibold(),
                 )
                 .child(ui::spacer())
-                .child(crate::workspace::app_buttons(cx))
+                .child(crate::main_window::app_buttons(cx))
                 .into_any_element(),
         };
         let content = v_flex()
@@ -466,6 +568,8 @@ impl Render for AppView {
                 crate::help::open_about(window, cx);
             }))
             .on_action(cx.listener(|_, _: &ReportBug, _, cx| crate::help::report_bug(cx)))
+            .on_action(cx.listener(|v, _: &OpenFolder, window, cx| v.pick_folder(window, cx)))
+            .on_action(cx.listener(|v, _: &CloseWorkspace, window, cx| v.close_folder(window, cx)))
             .on_action(cx.listener(|_, _: &OpenSettings, window, cx| {
                 crate::settings_view::open_settings(window, cx);
             }))

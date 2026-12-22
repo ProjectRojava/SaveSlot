@@ -87,7 +87,7 @@ pub mod text {
 
 /// Height of a toolbar row (title-bar content, editor toolbar, grid toolbar).
 pub const TOOLBAR_HEIGHT: Pixels = px(38.);
-/// Height of a tab strip (workspace tabs, sub-view tabs, result tabs).
+/// Height of a tab strip (main window tabs, sub-view tabs, result tabs).
 pub const TAB_HEIGHT: Pixels = px(32.);
 /// Height of the status bar and footers under grids.
 pub const FOOTER_HEIGHT: Pixels = px(26.);

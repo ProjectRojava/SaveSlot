@@ -35,6 +35,10 @@ rowan = "=0.16.1"
 percent-encoding = "2"
 url = "2"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
+# File stamps of the workspace's files, and the move to the trash (ADR-089). `trash` 5.4.2 is its
+# last release.
+sha2 = "=0.10.9"
+trash = "=5.4.2"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 # Excel export (S18): constant-memory worksheets keep a million-row export at a few MB.
 rust_xlsxwriter = { version = "=0.105.0", features = ["constant_memory", "chrono"] }

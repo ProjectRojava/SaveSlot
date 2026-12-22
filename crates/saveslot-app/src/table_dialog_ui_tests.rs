@@ -292,9 +292,9 @@ const MYSQL_SERVERS: [&str; 2] = ["SAVESLOT_TEST_MYSQL_URL", "SAVESLOT_TEST_MARI
 
 #[gpui_kit::test]
 fn the_table_dialog_creates_a_table_with_engine_charset_and_algorithm(cx: &mut TestAppContext) {
-    use crate::ui_tests::connect_workspace;
+    use crate::ui_tests::connect_main_window;
     for var in MYSQL_SERVERS {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         let session = c.conns.read_with(cx, |p, _| p.session.clone());

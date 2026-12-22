@@ -7,14 +7,14 @@ use saveslot_core::{CellInput, Dir, ValueOp};
 use saveslot_model::{ObjectId, ObjectKind};
 
 use crate::data_ui_tests::{open_table, run_sql, val};
+use crate::main_window::TabView;
 use crate::sidebar::{ObjectRef, SidebarEvent};
-use crate::ui_tests::{connect_workspace, wait_for};
-use crate::workspace::TabView;
+use crate::ui_tests::{connect_main_window, wait_for};
 
 #[gpui_kit::test]
 fn a_virtual_key_is_navigated_and_completed(cx: &mut TestAppContext) {
     for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             eprintln!("SKIP: {var} not set");
             continue;
         };

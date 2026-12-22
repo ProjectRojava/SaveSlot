@@ -18,6 +18,14 @@ pub enum EngineKind {
 }
 
 impl EngineKind {
+    pub const ALL: [EngineKind; 5] = [
+        EngineKind::Postgres,
+        EngineKind::Cockroach,
+        EngineKind::Sqlite,
+        EngineKind::MySql,
+        EngineKind::MariaDb,
+    ];
+
     /// MySQL and MariaDB: one driver and one SQL dialect family.
     pub fn is_mysql_family(self) -> bool {
         matches!(self, EngineKind::MySql | EngineKind::MariaDb)
@@ -36,15 +44,7 @@ impl EngineKind {
 
     /// The engine a saved [`Self::display_name`] stands for.
     pub fn from_display_name(name: &str) -> Option<Self> {
-        [
-            EngineKind::Postgres,
-            EngineKind::Cockroach,
-            EngineKind::Sqlite,
-            EngineKind::MySql,
-            EngineKind::MariaDb,
-        ]
-        .into_iter()
-        .find(|e| e.display_name() == name)
+        Self::ALL.into_iter().find(|e| e.display_name() == name)
     }
 
     /// Engines reached over the network (host, port, TLS, proxies, passwords).

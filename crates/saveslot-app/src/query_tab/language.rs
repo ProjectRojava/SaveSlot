@@ -197,11 +197,16 @@ struct Job {
     name_rules: Option<saveslot_core::NameRules>,
     sql_mode: Option<String>,
     config_dir: std::path::PathBuf,
+    /// The open workspace folder, whose settings lie over the user's.
+    workspace: Option<std::path::PathBuf>,
 }
 
-/// The shipped templates with the user's `templates/*.toml` over them, files in name order. A
-/// missing folder is the normal case.
-fn read_templates(config_dir: &std::path::Path) -> saveslot_lang::TemplateSet {
+/// The shipped templates with the user's `templates/*.toml` over them and the workspace's over
+/// those, files in name order. A missing folder is the normal case.
+fn read_templates(
+    config_dir: &std::path::Path,
+    workspace: Option<&std::path::Path>,
+) -> saveslot_lang::TemplateSet {
     let mut files: Vec<_> = std::fs::read_dir(config_dir.join("templates"))
         .into_iter()
         .flatten()
@@ -210,9 +215,13 @@ fn read_templates(config_dir: &std::path::Path) -> saveslot_lang::TemplateSet {
         .filter(|p| p.extension().is_some_and(|x| x == "toml"))
         .collect();
     files.sort();
+    let shared = workspace
+        .map(|root| saveslot_store::read_workspace_folder(root, "templates", "toml"))
+        .unwrap_or_default();
     let texts: Vec<String> = files
         .iter()
         .filter_map(|p| std::fs::read_to_string(p).ok())
+        .chain(shared.into_iter().map(|(_, text)| text))
         .collect();
     let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
     saveslot_lang::TemplateSet::from_layers(&refs)
@@ -250,12 +259,20 @@ impl Job {
             ..FileContext::default()
         };
         // Read here, off the main thread: a missing file is the normal case.
-        let (profile, profile_problems) =
-            match std::fs::read_to_string(self.config_dir.join("inspections.toml")) {
-                Ok(text) => saveslot_lang::InspectionProfile::read(&text),
-                Err(_) => Default::default(),
-            };
-        let templates = Arc::new(read_templates(&self.config_dir));
+        let mut profile = saveslot_lang::InspectionProfile::default();
+        let mut profile_problems = Vec::new();
+        let own = std::fs::read_to_string(self.config_dir.join("inspections.toml")).ok();
+        let shared = self
+            .workspace
+            .as_deref()
+            .and_then(|root| saveslot_store::read_workspace_file(root, "inspections.toml"));
+        for (text, from) in [(own, ""), (shared, "workspace ")] {
+            let Some(text) = text else { continue };
+            let (layer, problems) = saveslot_lang::InspectionProfile::read(&text);
+            saveslot_lang::Layer::overlay(&mut profile, layer);
+            profile_problems.extend(problems.into_iter().map(|p| format!("{from}{p}")));
+        }
+        let templates = Arc::new(read_templates(&self.config_dir, self.workspace.as_deref()));
         let analysis = Arc::new(Analysis::new(
             &self.masked,
             self.dialect,
@@ -820,6 +837,7 @@ impl QueryTab {
             name_rules: s.name_rules.clone(),
             sql_mode: s.sql_mode.clone(),
             config_dir: s.config_dir.clone(),
+            workspace: crate::workspace_state::current(cx).map(|w| w.read(cx).open.root.clone()),
         })
     }
 
@@ -907,7 +925,7 @@ impl QueryTab {
     }
 
     /// Open what the name at `offset` refers to: select an alias or CTE in the script, or ask the
-    /// workspace to open a table or view of the model.
+    /// main window to open a table or view of the model.
     pub(super) fn open_declaration(
         &mut self,
         offset: usize,
@@ -1040,25 +1058,30 @@ impl QueryTab {
             .update(cx, |e, cx| e.show_completions(window, cx));
     }
 
-    /// The `code-style.toml` in the config folder, or the default style when there is none or it
-    /// does not parse (the problem is reported in the messages).
+    /// `code-style.toml` from the config folder with the workspace's over it, or the default
+    /// style when there is none. A file that does not parse is left out and reported.
     fn format_style(&mut self, cx: &gpui_kit::App) -> FormatStyle {
         let path = cx
             .global::<AppState>()
             .store
             .config_dir
             .join("code-style.toml");
-        match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                let (layer, problems): (saveslot_lang::StyleLayer, _) =
-                    saveslot_lang::load_layers(&[&text]);
-                for p in problems {
-                    self.log(true, p);
-                }
-                layer.style()
-            }
-            Err(_) => FormatStyle::default(),
+        let own = std::fs::read_to_string(&path).ok();
+        let shared =
+            crate::workspace_state::current(cx).and_then(|w| w.read(cx).layer("code-style.toml"));
+        let texts: Vec<&str> = [&own, &shared]
+            .into_iter()
+            .flatten()
+            .map(|t| t.as_str())
+            .collect();
+        if texts.is_empty() {
+            return FormatStyle::default();
         }
+        let (layer, problems): (saveslot_lang::StyleLayer, _) = saveslot_lang::load_layers(&texts);
+        for p in problems {
+            self.log(true, p);
+        }
+        layer.style()
     }
 
     /// Format the selection, or the whole script when nothing is selected. One undo step.

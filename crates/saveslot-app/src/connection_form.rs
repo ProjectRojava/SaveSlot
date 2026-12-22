@@ -21,20 +21,22 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    Disableable as _, Icon, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
+    Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _, StyledExt as _, h_flex,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Div, Entity, EventEmitter, HighlightStyle, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window,
-    div, px,
+    div, px, rems,
 };
 use saveslot_core::{
     ConnectionProfile, EngineKind, EnvTag, Secret, SqliteOpenMode, TlsMode, UrlPart, UrlSegment,
     url_segments,
 };
 
+use crate::engine_icon::EngineIcon;
 use crate::form_model::{
     AUTH_SOURCES, ENV_CHOICES, FormLayout, FormValues, MY_CNF_SOURCE, OPEN_MODES, ROUTES,
     auth_source_name, open_mode_from_name, open_mode_name, port_after_engine_change, route_name,
@@ -49,6 +51,7 @@ pub enum FormEvent {
         profile: ConnectionProfile,
         password: Option<Secret>,
         save_password: bool,
+        in_workspace: bool,
     },
     Test {
         profile: ConnectionProfile,
@@ -117,6 +120,9 @@ fn part_color(part: UrlPart, cx: &gpui_kit::App) -> Option<Hsla> {
 const BODY_HEIGHT: f32 = 430.;
 
 pub struct ConnectionForm {
+    /// Save in the open workspace rather than on this computer; `None` without one.
+    in_workspace: Option<bool>,
+    choose_save_in: bool,
     base: ConnectionProfile,
     is_new: bool,
     engine: EngineKind,
@@ -156,6 +162,7 @@ pub struct ConnectionForm {
     color: EnvTag,
     tls: Entity<SelectState<Vec<&'static str>>>,
     save_password: bool,
+    passwordless: bool,
     read_only: bool,
     keychain_persistent: bool,
     /// The values the form opened with: anything else is an unsaved change.
@@ -225,6 +232,47 @@ impl ConnectionForm {
             recent_files,
             window,
             cx,
+        )
+    }
+
+    /// A folder is open. `existing` is where the connection being edited lives; a new one (or a
+    /// copy) may be saved in either place.
+    pub fn offer_workspace(&mut self, existing: Option<bool>, cx: &mut Context<Self>) {
+        self.in_workspace = Some(existing.unwrap_or(false));
+        self.choose_save_in = existing.is_none();
+        cx.notify();
+    }
+
+    /// Where Save puts the connection; `None` without an open folder.
+    #[cfg(test)]
+    pub fn in_workspace(&self) -> Option<bool> {
+        self.in_workspace
+    }
+
+    pub fn set_in_workspace(&mut self, shared: bool, cx: &mut Context<Self>) {
+        self.in_workspace = Some(shared);
+        cx.notify();
+    }
+
+    fn save_in_choice(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let chosen = self.in_workspace.filter(|_| self.choose_save_in)?;
+        let chips = [
+            (false, t!("connections-form-save-in-computer")),
+            (true, t!("connections-form-save-in-workspace")),
+        ]
+        .map(|(shared, label)| {
+            Button::new(("save-in", usize::from(shared)))
+                .small()
+                .outline()
+                .selected(chosen == shared)
+                .label(label)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_in_workspace(shared, cx)))
+        });
+        Some(
+            h_flex()
+                .gap(ui::space::SM)
+                .child(ui::caption(t!("connections-form-save-in"), cx))
+                .children(chips),
         )
     }
 
@@ -379,6 +427,8 @@ impl ConnectionForm {
             cx.new(|cx| SelectState::new(tls_names, Some(IndexPath::new(tls_ix)), window, cx));
         let folder = input(window, cx, t!("connections-form-folder-placeholder"));
         let mut this = Self {
+            in_workspace: None,
+            choose_save_in: false,
             base: base.clone(),
             is_new,
             engine: FormValues::from_profile(&base).engine,
@@ -420,6 +470,7 @@ impl ConnectionForm {
             color: base.color,
             tls,
             save_password: true,
+            passwordless: false,
             read_only: base.read_only,
             keychain_persistent,
             initial: FormValues::from_profile(&base),
@@ -515,6 +566,7 @@ impl ConnectionForm {
             extra_sets: self.extra_sets.read(cx).value().to_string(),
             startup_script: self.startup_script.read(cx).value().to_string(),
             save_password: self.save_password,
+            passwordless: self.passwordless,
             read_only: self.read_only,
             color: self.color,
             tls_mode: self
@@ -587,6 +639,7 @@ impl ConnectionForm {
         set(&self.cert, &v.client_cert, window, cx);
         set(&self.key, &v.client_key, window, cx);
         self.save_password = v.save_password;
+        self.passwordless = v.passwordless;
         self.read_only = v.read_only;
         self.color = v.color;
         let mode = v.tls_mode.as_str();
@@ -770,6 +823,7 @@ impl ConnectionForm {
                 profile,
                 password,
                 save_password,
+                in_workspace: self.in_workspace == Some(true),
             });
         }
     }
@@ -980,7 +1034,7 @@ impl ConnectionForm {
         let current = self.engine;
         let segment = |id: &'static str,
                        engine: EngineKind,
-                       icon: IconName,
+                       icons: &[EngineKind],
                        title: String,
                        caption: String,
                        cx: &mut Context<Self>| {
@@ -1002,7 +1056,7 @@ impl ConnectionForm {
                         el.text_color(muted_fg).hover(move |s| s.bg(hover))
                     }
                 })
-                .child(Icon::new(icon).size_3p5())
+                .children(icons.iter().map(|e| EngineIcon::new(*e, rems(0.875))))
                 .child(title)
                 .tooltip(move |window, cx| Tooltip::new(caption.clone()).build(window, cx))
                 .on_click(
@@ -1012,7 +1066,7 @@ impl ConnectionForm {
         let server = segment(
             "type-server",
             EngineKind::Postgres,
-            IconName::Database,
+            &[EngineKind::Postgres, EngineKind::Cockroach],
             t!("connections-form-type-server"),
             t!("connections-form-type-server-caption"),
             cx,
@@ -1020,7 +1074,7 @@ impl ConnectionForm {
         let mysql = segment(
             "type-mysql",
             EngineKind::MySql,
-            IconName::Database,
+            &[EngineKind::MySql, EngineKind::MariaDb],
             t!("connections-form-type-mysql"),
             t!("connections-form-type-mysql-caption"),
             cx,
@@ -1028,7 +1082,7 @@ impl ConnectionForm {
         let file = segment(
             "type-file",
             EngineKind::Sqlite,
-            IconName::FileBox,
+            &[EngineKind::Sqlite],
             t!("connections-form-type-file"),
             t!("connections-form-type-file-caption"),
             cx,
@@ -1690,6 +1744,7 @@ impl ConnectionForm {
             .border_t_1()
             .border_color(t.border)
             .child(status)
+            .children(self.save_in_choice(cx))
             .child(
                 h_flex()
                     .gap(ui::space::SM)

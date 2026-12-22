@@ -6,6 +6,10 @@
 //! `icons/<stem>.svg` into `icons/pixel/<stem>.svg`, for SaveSlot's icons and the library's own
 //! alike. Most drawings are Pixelarticons (MIT, see `THIRD-PARTY-NOTICES.md`); the rest are
 //! SaveSlot's, on the same 24-unit grid.
+//!
+//! The database engines have icons of their own (ADR-088), drawn twice: in pixels with the rest of
+//! that set, and in lines (`icons/engine/`, see [`crate::engine_icon`]) to sit beside Lucide in the
+//! other themes.
 
 use std::borrow::Cow;
 
@@ -67,6 +71,12 @@ pub const PIXEL_ICONS: &[(&str, &[u8])] = pixel_icons![
     "delete",
     "download",
     "ellipsis",
+    "engine-cockroachdb",
+    "engine-mariadb",
+    "engine-mysql",
+    "engine-mysql-wave",
+    "engine-postgresql",
+    "engine-sqlite",
     "equal",
     "eraser",
     "external-link",
@@ -75,7 +85,9 @@ pub const PIXEL_ICONS: &[(&str, &[u8])] = pixel_icons![
     "file-box",
     "file-braces",
     "file-code",
+    "file-plus",
     "file-spreadsheet",
+    "file-text",
     "fingerprint-pattern",
     "flask-conical",
     "folder",
@@ -202,6 +214,13 @@ impl AssetSource for Assets {
             .strip_prefix(PIXEL_PREFIX)
             .and_then(|file| file.strip_suffix(".svg"))
             .and_then(pixel_icon)
+        {
+            return Ok(Some(Cow::Borrowed(bytes)));
+        }
+        if let Some(bytes) = path
+            .strip_prefix("icons/")
+            .and_then(|file| file.strip_suffix(".svg"))
+            .and_then(crate::engine_icon::line_svg)
         {
             return Ok(Some(Cow::Borrowed(bytes)));
         }

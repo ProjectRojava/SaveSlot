@@ -32,6 +32,8 @@ pub struct AppState {
     pub db: Arc<saveslot_store::LocalDb>,
     /// Query history (in `saveslot.db`).
     pub history: Arc<HistoryStore>,
+    /// The folder opened as a workspace (ADR-085).
+    pub workspace: Option<gpui_kit::Entity<crate::workspace_state::WorkspaceState>>,
 }
 
 impl Global for AppState {}

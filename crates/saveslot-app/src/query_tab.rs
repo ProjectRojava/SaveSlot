@@ -60,8 +60,14 @@ use crate::ui;
 use saveslot_core::timing::ActionTag;
 
 mod compare;
+mod file;
+pub use file::FileState;
+pub(crate) use file::leads_out;
 pub(crate) mod editing;
+mod git;
+mod history;
 pub(crate) mod language;
+mod marks;
 mod output;
 mod params;
 mod plan;
@@ -107,6 +113,17 @@ pub enum QueryEvent {
     OpenTableDialog(crate::table_dialog::TableTarget),
     /// Open `sql` in a new query tab (double-click in the history).
     OpenInNewTab { database: String, sql: String },
+    /// The tab's file was written.
+    FileSaved(std::path::PathBuf),
+    /// The tab became a file (*Save as*).
+    FileBound,
+    /// The toolbar's *Local history*.
+    ShowHistory,
+    /// Connect to the data source a file is mapped to, and open it there.
+    SwitchSource {
+        profile: uuid::Uuid,
+        path: std::path::PathBuf,
+    },
 }
 
 impl EventEmitter<QueryEvent> for QueryTab {}
@@ -256,6 +273,16 @@ struct RunState {
 }
 
 pub struct QueryTab {
+    /// Set when the tab is a file rather than a console.
+    file: Option<file::FileBinding>,
+    /// A mapped schema the console's session has not been told yet.
+    schema_unset: bool,
+    /// Typed in since the last history snapshot, and when that was.
+    edited: bool,
+    edit_seen: SharedString,
+    marks: marks::Marks,
+    git: git::GitMarks,
+    last_snapshot: Instant,
     conns: Entity<ProfileConnections>,
     tab_id: u64,
     pub database: String,
@@ -425,7 +452,29 @@ impl QueryTab {
             }
         }));
         // Current-statement highlight, recomputed (debounced) after edits and cursor moves.
-        subs.push(cx.observe(&editor, |this, _, cx| this.schedule_highlight(cx)));
+        subs.push(cx.observe(&editor, |this, _, cx| {
+            this.schedule_highlight(cx);
+            this.sync_file_dirty(cx);
+            this.note_edit(cx);
+            this.follow_marks(cx);
+            this.follow_head(cx);
+        }));
+        if let Some(workspace) = crate::workspace_state::current(cx) {
+            subs.push(cx.observe_in(&workspace, window, |this, _, window, cx| {
+                this.apply_mapping(window, cx);
+                this.follow_git_status(cx);
+            }));
+        }
+        // A file is looked at again when its tab is used.
+        let editor_focus = editor.focus_handle(cx);
+        subs.push(cx.on_focus_in(&editor_focus, window, |this, window, cx| {
+            this.check_disk(window, cx)
+        }));
+        subs.push(cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.check_disk(window, cx);
+            }
+        }));
         let current_rows = Rc::new(Cell::new(None));
         let band = editor.update(cx, |e, cx| {
             e.create_line_decorations_collection(
@@ -458,6 +507,13 @@ impl QueryTab {
             )
         };
         let mut this = Self {
+            file: None,
+            schema_unset: false,
+            edited: false,
+            edit_seen: editor.read(cx).value(),
+            marks: marks::Marks::default(),
+            git: git::GitMarks::default(),
+            last_snapshot: cx.background_executor().now(),
             conns,
             tab_id,
             database,
@@ -965,6 +1021,8 @@ impl QueryTab {
             }
         }));
 
+        self.snapshot(saveslot_store::SnapshotReason::Run, cx);
+        let mapped = self.schema_to_set(cx);
         let conns = self.conns.clone();
         let (db, tab_id) = (self.database.clone(), self.tab_id);
         let existing = self.session.clone();
@@ -1002,6 +1060,19 @@ impl QueryTab {
             };
             // Every statement of the run is a step of one action (ADR-080).
             let session = session.in_action(&tag);
+            if let Some((schema, set)) = mapped {
+                match session.execute(&set, ExecOptions::default()).await {
+                    Ok(_) => {
+                        this.update(cx, |t, _| t.schema_was_set(&schema)).ok();
+                    }
+                    Err(e) => {
+                        let msg = error_text(&e);
+                        this.update_in(cx, |t, window, cx| t.finish_run(Some(msg), window, cx))
+                            .ok();
+                        return;
+                    }
+                }
+            }
             if dry_run {
                 let r = session.execute("BEGIN", ExecOptions::default()).await;
                 let ok = this
@@ -2419,6 +2490,27 @@ impl Render for QueryTab {
                 ),
             );
         }
+        if let Some(mapping) = self.mapping_button(cx) {
+            toolbar = toolbar.child(mapping);
+        }
+        toolbar = toolbar.child(
+            Button::new("local-history")
+                .ghost()
+                .small()
+                .icon(IconName::Clock)
+                .tooltip(t!("history-show"))
+                .on_click(cx.listener(|this, _, _, cx| this.show_history(cx))),
+        );
+        if self.has_head() {
+            toolbar = toolbar.child(
+                Button::new("diff-head")
+                    .ghost()
+                    .small()
+                    .icon(IconName::GitCompare)
+                    .tooltip(t!("git-diff-head"))
+                    .on_click(cx.listener(|this, _, window, cx| this.diff_with_head(window, cx))),
+            );
+        }
         // Transaction mode and isolation share one menu: both decide how the next BEGIN looks.
         let (mode, isolation) = (self.tx_mode, self.isolation);
         let levels = Isolation::available(caps);
@@ -3222,6 +3314,7 @@ impl Render for QueryTab {
                 .flex_1()
                 .size_full()
                 .child(toolbar)
+                .children(self.file_banner(cx))
                 .child(div().flex_1().child(main)),
         );
         if self.show_history {
@@ -3232,6 +3325,16 @@ impl Render for QueryTab {
             .id(("query-tab", self.tab_id))
             .key_context(CTX_SQL_EDITOR)
             .size_full()
+            .on_action(cx.listener(|this, _: &SaveFile, w, cx| this.save_file(w, cx)))
+            .on_action(cx.listener(|this, _: &ShowHistory, _, cx| this.show_history(cx)))
+            .on_action(
+                cx.listener(|this, _: &DiffWithHead, window, cx| this.diff_with_head(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ToggleBookmark, _, cx| this.toggle_bookmark(cx)))
+            .on_action(cx.listener(|this, _: &ToggleMnemonicBookmark, window, cx| {
+                this.ask_mnemonic(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SaveFileAs, w, cx| this.save_file_as(w, cx)))
             .on_action(
                 cx.listener(|this, _: &RunStatement, w, cx| this.run(RunScope::Statement, w, cx)),
             )

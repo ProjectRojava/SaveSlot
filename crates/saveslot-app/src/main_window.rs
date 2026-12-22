@@ -1,6 +1,7 @@
-//! Workspace: sidebar (schema tree) + tab strip + tab content + status bar.
+//! Main window: sidebar (schema tree) + tab strip + tab content + status bar.
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::{
     Button, ButtonCustomVariant, ButtonVariant, ButtonVariants as _,
 };
@@ -11,6 +12,7 @@ use gpui_kit::component::{
     Disableable as _, Icon, IndexPath, ResizablePanelEvent, ResizableState, Sizable as _,
     WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex,
 };
+use saveslot_core::bookmarks::{BookmarkTarget, ObjectRefKey};
 use saveslot_core::timing::ActionTag;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -30,26 +32,31 @@ use saveslot_store::DraftStore;
 
 use crate::actions::*;
 use crate::admin_tab::{AdminEvent, AdminTab};
+use crate::bookmarks_panel::{self, BookmarksEvent, BookmarksView};
 use crate::deps_tab::DepsTab;
 use crate::diagram_tab::{DiagramEvent, DiagramTab};
 use crate::export::{ExportEvent, ExportStatus, ExportTasks, human_bytes};
+use crate::files_panel::{FilesEvent, FilesPanel};
 use crate::generate_tab::{GenerateTab, GenerateTabEvent};
+use crate::history_view::{self, HistoryEvent, HistoryView};
 use crate::i18n::t;
 use crate::import::{ImportEvent, ImportStatus, ImportTasks};
 use crate::jobs_tab::JobsTab;
-use crate::keymap::CTX_WORKSPACE;
+use crate::keymap::CTX_MAIN_WINDOW;
 use crate::notify::{Notice, Severity, notify};
 use crate::object_dialog::ObjectTarget;
 use crate::palette::{
     PaletteEvent, PaletteTab, SearchPalette, Target, close_palette, open_palette,
 };
 use crate::profile_connections::{Gone, ProfileConnections, ProfileEvent};
+use crate::query_tab::FileState;
 use crate::query_tab::RunScope;
 use crate::query_tab::{QueryEvent, QueryTab};
 use crate::routine_tab::{RoutineTab, RoutineTabEvent, RoutineTarget};
 use crate::schema_compare_tab::{SchemaCompareEvent, SchemaCompareTab};
 use crate::settings_view::open_settings_for;
 use crate::sidebar::{ObjectRef, SchemaSidebar, SidebarEvent};
+use crate::source_tab::line_start;
 use crate::source_tab::{SourceTab, SourceTabEvent, fetch_source};
 use crate::state::AppState;
 use crate::tabs::{SubView, TableTab, TableTabEvent};
@@ -60,15 +67,18 @@ use crate::ui;
 use crate::virtual_dialog::VirtualDialog;
 use gpui_kit::component::notification::Notification;
 use saveslot_model::ObjectKind;
+use std::path::PathBuf;
 
 mod status_bar;
 
-pub enum WorkspaceEvent {
+pub enum MainWindowEvent {
     /// The user disconnected; return to the connection manager.
     Closed,
+    /// Disconnected to connect to `profile` and open the file `path` there.
+    SwitchTo { profile: uuid::Uuid, path: PathBuf },
 }
 
-impl EventEmitter<WorkspaceEvent> for Workspace {}
+impl EventEmitter<MainWindowEvent> for MainWindow {}
 
 pub enum TabView {
     Table(Box<RelationRef>, Entity<TableTab>),
@@ -93,7 +103,7 @@ pub struct TabInfo {
     pub active: bool,
 }
 
-pub struct WorkspaceTab {
+pub struct MainTab {
     pub id: u64,
     pub title: String,
     pub view: TabView,
@@ -102,7 +112,7 @@ pub struct WorkspaceTab {
     pub draft_slot: Option<i64>,
 }
 
-impl WorkspaceTab {
+impl MainTab {
     pub fn object(&self) -> Option<&RelationRef> {
         match &self.view {
             TabView::Table(o, _) => Some(o),
@@ -152,10 +162,13 @@ impl WorkspaceTab {
     }
 }
 
-pub struct Workspace {
+pub struct MainWindow {
     pub conns: Entity<ProfileConnections>,
     pub sidebar: Entity<SchemaSidebar>,
-    pub tabs: Vec<WorkspaceTab>,
+    pub files: Entity<FilesPanel>,
+    /// The left side shows the Files window instead of the database explorer.
+    show_files: bool,
+    pub tabs: Vec<MainTab>,
     pub active: Option<usize>,
     next_tab_id: u64,
     /// The last virtual keys dialog opened.
@@ -170,6 +183,8 @@ pub struct Workspace {
     drafts: DraftStore,
     /// Hash of the text last written for each draft slot (unchanged consoles are not rewritten).
     saved_drafts: HashMap<i64, u64>,
+    /// Hash of the unsaved text last kept for each open file.
+    saved_recovery: HashMap<PathBuf, u64>,
     next_draft_slot: i64,
     draft_task: Option<Task<()>>,
     /// How many consoles the last start restored (shown once).
@@ -186,7 +201,7 @@ pub struct Workspace {
     _subs: Vec<Subscription>,
 }
 
-impl Workspace {
+impl MainWindow {
     pub fn new(
         conns: Entity<ProfileConnections>,
         window: &mut Window,
@@ -196,6 +211,7 @@ impl Workspace {
         let db_select = cx
             .new(|cx| SelectState::new(vec![primary.clone()], Some(IndexPath::new(0)), window, cx));
         let sidebar = cx.new(|cx| SchemaSidebar::new(conns.clone(), window, cx));
+        let files = cx.new(FilesPanel::new);
         let panel_state = cx.new(|_| ResizableState::default());
 
         let mut subs = Vec::new();
@@ -215,6 +231,7 @@ impl Workspace {
                 }
             }),
         );
+        subs.push(cx.subscribe_in(&files, window, Self::on_files_event));
         subs.push(cx.subscribe_in(
             &sidebar,
             window,
@@ -308,43 +325,16 @@ impl Workspace {
                         ));
                     }
                 }
+                SidebarEvent::Bookmark(o) => this.bookmark_object(o, cx),
                 SidebarEvent::FindUsages { database, schema, target, label } => {
-                    let consoles = this
-                        .tabs
-                        .iter()
-                        .filter_map(|t| match &t.view {
-                            TabView::Query(q) => Some(crate::usages_dialog::ConsoleSource {
-                                tab_id: t.id,
-                                title: t.title.clone(),
-                                text: q.read(cx).text(cx),
-                            }),
-                            _ => None,
-                        })
-                        .collect();
-                    let d = crate::usages_dialog::open_usages_dialog(
-                        this.conns.clone(),
-                        crate::usages_dialog::UsagesTarget {
-                            database: database.clone(),
-                            schema: schema.clone(),
-                            target: target.clone(),
-                            label: label.clone(),
-                        },
-                        consoles,
+                    this.open_usages(
+                        database.clone(),
+                        schema.clone(),
+                        target.clone(),
+                        label.clone(),
                         window,
                         cx,
                     );
-                    this._subs.push(cx.subscribe_in(&d, window, |this, _, ev: &crate::usages_dialog::UsagesEvent, window, cx| match ev {
-                        crate::usages_dialog::UsagesEvent::OpenInConsole { database, sql } => {
-                            this.open_console(database.clone(), Some(sql.clone()), None, None, window, cx);
-                        }
-                        crate::usages_dialog::UsagesEvent::ApplyToConsoles(edits) => {
-                            for (id, text) in edits {
-                                if let Some(TabView::Query(q)) = this.tabs.iter().find(|t| t.id == *id).map(|t| &t.view) {
-                                    q.update(cx, |q, cx| q.replace_text(text.clone(), window, cx));
-                                }
-                            }
-                        }
-                    }));
                 }
                 SidebarEvent::EditGrants { database, schema, name } => {
                     let d = crate::grants_dialog::open_grants_dialog(
@@ -589,6 +579,8 @@ impl Workspace {
         let mut this = Self {
             conns,
             sidebar,
+            files,
+            show_files: false,
             tabs: Vec::new(),
             active: None,
             next_tab_id: 1,
@@ -602,6 +594,7 @@ impl Workspace {
             focus,
             drafts: DraftStore::new(cx.global::<AppState>().db.clone()),
             saved_drafts: HashMap::new(),
+            saved_recovery: HashMap::new(),
             next_draft_slot: 1,
             draft_task: None,
             restored_consoles: 0,
@@ -613,11 +606,742 @@ impl Workspace {
         };
         this.sync_database_list(window, cx);
         this.restore_consoles(window, cx);
+        this.restore_files(window, cx);
         this.start_draft_saver(cx);
+        this.prune_history(cx);
+        this.say_watch_fallback(window, cx);
+        // Git run elsewhere (a commit, a checkout) shows when the window is used again.
+        this._subs
+            .push(cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active()
+                    && let Some(workspace) = crate::workspace_state::current(cx)
+                {
+                    workspace.update(cx, |w, cx| w.refresh_git(cx));
+                }
+            }));
+        if let Some(workspace) = crate::workspace_state::current(cx) {
+            this._subs
+                .push(cx.observe_in(&workspace, window, |this, _, window, cx| {
+                    this.say_watch_fallback(window, cx)
+                }));
+        }
         this
     }
 
+    /// Say once that changed files are found by looking now and then, and why.
+    fn say_watch_fallback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = crate::workspace_state::current(cx) else {
+            return;
+        };
+        if let Some(why) = workspace.update(cx, |w, _| w.watch_fallback.take()) {
+            notify(
+                window,
+                cx,
+                Notice::new(Severity::Warning, t!("workspace-polling"), why),
+            );
+        }
+    }
+
     /// Show tab `ix` and remember it for Back / Forward.
+    #[cfg(test)]
+    pub fn files_shown(&self) -> bool {
+        self.show_files
+    }
+
+    pub fn show_side(&mut self, files: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_files = files;
+        let focus = if files {
+            self.files.focus_handle(cx)
+        } else {
+            self.sidebar.focus_handle(cx)
+        };
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn on_files_event(
+        &mut self,
+        _: &Entity<FilesPanel>,
+        ev: &FilesEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            FilesEvent::History(path) => {
+                self.show_history(history_view::file_key(path), window, cx);
+            }
+            FilesEvent::Delete(path) => self.confirm_delete_file(path.clone(), window, cx),
+            FilesEvent::Open(path) => self.open_file(path.clone(), window, cx),
+            FilesEvent::Moved { from, to } => {
+                self.files_moved(from, to, cx);
+                self.move_mappings(from, to, window, cx);
+            }
+            FilesEvent::Removed(path) => self.files_removed(path, cx),
+        }
+    }
+
+    fn confirm_delete_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let files = self.files.clone();
+        let body = if self.unsaved_under(&path, cx) {
+            t!("files-delete-unsaved")
+        } else {
+            t!("files-delete-body")
+        };
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (files, path) = (files.clone(), path.clone());
+            alert
+                .title(t!("files-delete-title", name = name.clone()))
+                .description(body.clone())
+                .ok_text(t!("files-delete"))
+                .ok_variant(ButtonVariant::Danger)
+                .show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    if let Err(why) = files.update(cx, |f, cx| f.delete(&path, cx)) {
+                        notify(
+                            window,
+                            cx,
+                            Notice::new(Severity::Warning, t!("files-failed"), why),
+                        );
+                    }
+                    true
+                })
+        });
+    }
+
+    // ---- bookmarks ---------------------------------------------------------------------------
+
+    fn bookmark_object(&mut self, o: &ObjectRef, cx: &mut Context<Self>) {
+        let target = BookmarkTarget::Object(ObjectRefKey {
+            database: o.database.clone(),
+            schema: o.schema.clone(),
+            name: o.name.clone(),
+            kind: o.kind.label().to_owned(),
+        });
+        let called = format!("{}.{}", o.schema, o.name);
+        bookmarks_panel::change(cx, |marks| {
+            marks.toggle(target, &called);
+            true
+        });
+    }
+
+    /// The history key, text and title of every tab that can hold bookmarks.
+    fn bookmarkable_tabs(&self, cx: &App) -> Vec<(String, String, String)> {
+        self.tabs
+            .iter()
+            .filter_map(|t| {
+                let q = t.query_view()?.read(cx);
+                Some((q.history_key(cx)?, q.draft_text(cx).0, t.title.clone()))
+            })
+            .collect()
+    }
+
+    pub fn show_bookmarks(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<BookmarksView> {
+        let open = self.bookmarkable_tabs(cx);
+        let view = cx.new(|cx| BookmarksView::new(open, cx));
+        self._subs.push(cx.subscribe_in(
+            &view,
+            window,
+            |this, _, ev: &BookmarksEvent, window, cx| {
+                let BookmarksEvent::Jump(target) = ev;
+                window.close_dialog(cx);
+                this.jump_to_bookmark(target, window, cx);
+            },
+        ));
+        let shown = view.clone();
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title(t!("bookmarks-title"))
+                .width(px(720.))
+                .child(shown.clone())
+        });
+        view
+    }
+
+    fn jump_to_bookmark(
+        &mut self,
+        target: &BookmarkTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            BookmarkTarget::Object(key) => {
+                let found = self
+                    .conns
+                    .read(cx)
+                    .models
+                    .get(&key.database)
+                    .and_then(|m| m.model.as_ref())
+                    .and_then(|m| m.schemas.iter().find(|s| s.name == key.schema))
+                    .and_then(|s| {
+                        s.objects
+                            .iter()
+                            .find(|o| o.meta.name == key.name && o.meta.kind.label() == key.kind)
+                    })
+                    .map(|o| ObjectRef {
+                        database: key.database.clone(),
+                        schema: key.schema.clone(),
+                        name: key.name.clone(),
+                        kind: o.meta.kind,
+                        id: o.meta.id.clone(),
+                    });
+                match found {
+                    Some(o) => self.go_to_object(&o, None, window, cx),
+                    None => notify(
+                        window,
+                        cx,
+                        Notice::new(
+                            Severity::Warning,
+                            t!("bookmarks-gone"),
+                            format!("{}.{}.{}", key.database, key.schema, key.name),
+                        ),
+                    ),
+                }
+            }
+            BookmarkTarget::Line { key, line } => {
+                let tab = self.tabs.iter().position(|t| {
+                    t.query_view()
+                        .is_some_and(|q| q.read(cx).history_key(cx).as_ref() == Some(key))
+                });
+                let text = tab
+                    .and_then(|ix| self.tabs[ix].query_view())
+                    .map(|q| q.read(cx).draft_text(cx).0);
+                if let (Some(ix), Some(text)) = (tab, text) {
+                    self.select_tab(ix, cx);
+                    self.place_caret(ix, Some(line_start(&text, *line as usize)), window, cx);
+                } else if let Some(path) = history_view::key_path(key) {
+                    let at = saveslot_store::read_text(&path)
+                        .map(|f| line_start(&f.text, *line as usize))
+                        .ok();
+                    self.open_file_at(path, at, window, cx);
+                }
+            }
+        }
+    }
+
+    // ---- usages ------------------------------------------------------------------------------
+
+    /// The consoles and file tabs of `database`, as the usage search reads them.
+    fn usage_tabs(&self, database: &str, cx: &App) -> Vec<crate::usages_dialog::ConsoleSource> {
+        let root = crate::workspace_state::current(cx).map(|w| w.read(cx).open.root.clone());
+        self.tabs
+            .iter()
+            .filter_map(|t| {
+                let view = t.query_view()?;
+                let q = view.read(cx);
+                // A tab of another database, or of another data source, names other tables.
+                if q.database != database || q.mapped_elsewhere(cx).is_some() {
+                    return None;
+                }
+                let path = q.file().map(|f| f.path.clone());
+                let title = match (&path, &root) {
+                    (Some(path), Some(root)) => path
+                        .strip_prefix(root)
+                        .map_or_else(|_| t.title.clone(), |p| p.display().to_string()),
+                    _ => t.title.clone(),
+                };
+                Some(crate::usages_dialog::ConsoleSource {
+                    tab_id: t.id,
+                    title,
+                    text: q.text(cx),
+                    path,
+                    search_path: q.schema.clone().into_iter().collect(),
+                    tab: Some(view.downgrade()),
+                })
+            })
+            .collect()
+    }
+
+    /// Find usages of `target`, and rename it.
+    pub fn open_usages(
+        &mut self,
+        database: String,
+        schema: String,
+        target: saveslot_lang::UsageTarget,
+        label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::usages_dialog::UsagesDialog> {
+        use crate::usages_dialog::{UsagesEvent, UsagesTarget, open_usages_dialog};
+        let tabs = self.usage_tabs(&database, cx);
+        let dialog = open_usages_dialog(
+            self.conns.clone(),
+            UsagesTarget {
+                database,
+                schema,
+                target,
+                label,
+            },
+            tabs,
+            window,
+            cx,
+        );
+        self._subs.push(cx.subscribe_in(
+            &dialog,
+            window,
+            |this, _, ev: &UsagesEvent, window, cx| match ev {
+                UsagesEvent::OpenInConsole { database, sql } => {
+                    this.open_console(database.clone(), Some(sql.clone()), None, None, window, cx);
+                }
+                UsagesEvent::ApplyToConsoles(edits) => {
+                    for (id, text) in edits {
+                        let tab = this.tabs.iter().find(|t| t.id == *id);
+                        if let Some(q) = tab.and_then(MainTab::query_view) {
+                            q.update(cx, |q, cx| q.replace_text(text.clone(), window, cx));
+                        }
+                    }
+                }
+            },
+        ));
+        dialog
+    }
+
+    // ---- local history ---------------------------------------------------------------------
+
+    /// Show the history of a file, a folder or a console, by its history key.
+    pub fn show_history(
+        &mut self,
+        key: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<HistoryView> {
+        let open: HashMap<String, String> = self
+            .tabs
+            .iter()
+            .filter_map(|t| {
+                let q = t.query_view()?.read(cx);
+                Some((q.history_key(cx)?, q.text_as_stored(cx)))
+            })
+            .collect();
+        let name = history_view::key_path(&key)
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .or_else(|| {
+                self.tabs
+                    .iter()
+                    .find(|t| {
+                        t.query_view()
+                            .is_some_and(|q| q.read(cx).history_key(cx).as_ref() == Some(&key))
+                    })
+                    .map(|t| t.title.clone())
+            })
+            .unwrap_or_default();
+        let view = cx.new(|cx| HistoryView::new(key, open, cx));
+        self._subs.push(cx.subscribe_in(
+            &view,
+            window,
+            |this, _, ev: &HistoryEvent, window, cx| {
+                let HistoryEvent::Restore { key, text } = ev;
+                window.close_dialog(cx);
+                this.restore_snapshot(key, text, window, cx);
+            },
+        ));
+        history_view::show(t!("history-title", name = name), view.clone(), window, cx);
+        view
+    }
+
+    fn restore_snapshot(
+        &mut self,
+        key: &str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self.tabs.iter().position(|t| {
+            t.query_view()
+                .is_some_and(|q| q.read(cx).history_key(cx).as_deref() == Some(key))
+        });
+        if let Some(ix) = open {
+            self.select_tab(ix, cx);
+            if let Some(q) = self.tabs[ix].query_view().cloned() {
+                q.update(cx, |q, cx| q.restore_text(text, window, cx));
+            }
+            return;
+        }
+        match history_view::key_path(key) {
+            Some(path) => {
+                if history_view::write_back(&path, text, window, cx) {
+                    self.files.update(cx, |f, cx| f.reload(cx));
+                    self.open_file(path, window, cx);
+                }
+            }
+            // A console that has been closed: its text comes back in a new one.
+            None => {
+                let database = self.conns.read(cx).primary_database();
+                self.new_query_tab(database, Some(text.to_string()), window, cx);
+            }
+        }
+    }
+
+    // ---- files -----------------------------------------------------------------------------
+
+    /// The open file tabs: index, tab and the file's path.
+    fn file_tabs(&self, cx: &App) -> Vec<(usize, Entity<QueryTab>, PathBuf)> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, t)| {
+                let q = t.query_view()?;
+                let path = q.read(cx).file()?.path.clone();
+                Some((ix, q.clone(), path))
+            })
+            .collect()
+    }
+
+    /// Open `path` in the editor, or show the tab that has it.
+    pub fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_file_at(path, None, window, cx);
+    }
+
+    /// Open a file and, with `at`, put the caret at that byte offset.
+    pub fn open_file_at(
+        &mut self,
+        path: PathBuf,
+        at: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((ix, q, _)) = self.file_tabs(cx).into_iter().find(|(_, _, p)| *p == path) {
+            self.select_tab(ix, cx);
+            let focus = q.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+            q.update(cx, |q, cx| q.check_disk(window, cx));
+            self.place_caret(ix, at, window, cx);
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let read = {
+                let path = path.clone();
+                cx.background_spawn(async move { saveslot_store::read_text(&path) })
+                    .await
+            };
+            this.update_in(cx, |this, window, cx| {
+                // Asked for twice, or brought back by the restore, before the read came back.
+                if let Some(ix) = this.tab_of_file(&path, cx) {
+                    this.select_tab(ix, cx);
+                    return this.place_caret(ix, at, window, cx);
+                }
+                let kept = this
+                    .drafts
+                    .recoveries()
+                    .into_iter()
+                    .find(|r| r.path == path);
+                match (read, kept) {
+                    (read, Some(kept)) => this.open_recovered(kept, read, window, cx),
+                    (Ok(disk), None) => {
+                        let text = disk.text.clone();
+                        this.open_file_tab(path.clone(), text, disk, false, false, window, cx);
+                    }
+                    (Err(e), None) => notify(
+                        window,
+                        cx,
+                        Notice::new(
+                            Severity::Error,
+                            t!("file-not-opened"),
+                            format!("{}: {e}", path.display()),
+                        ),
+                    ),
+                }
+                if let Some(ix) = this.tab_of_file(&path, cx) {
+                    this.place_caret(ix, at, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn place_caret(
+        &mut self,
+        ix: usize,
+        at: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(at), Some(q)) = (at, self.tabs.get(ix).and_then(MainTab::query_view)) else {
+            return;
+        };
+        let q = q.clone();
+        // Once a dialog that asked for this has closed and handed the focus back.
+        window.defer(cx, move |window, cx| {
+            q.update(cx, |q, cx| {
+                // The text may have changed since `at` was found.
+                let text = q.draft_text(cx).0;
+                let mut at = at.min(text.len());
+                while !text.is_char_boundary(at) {
+                    at -= 1;
+                }
+                q.set_caret(at, window, cx);
+            });
+            let focus = q.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+    }
+
+    fn tab_of_file(&self, path: &std::path::Path, cx: &App) -> Option<usize> {
+        self.file_tabs(cx)
+            .into_iter()
+            .find(|(_, _, p)| p == path)
+            .map(|(ix, _, _)| ix)
+    }
+
+    /// A tab with the unsaved text `kept`, over what the disk holds now.
+    fn open_recovered(
+        &mut self,
+        kept: saveslot_store::Recovery,
+        disk: Result<saveslot_store::TextFile, saveslot_store::FileError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let gone = disk.is_err();
+        let mut disk = disk.unwrap_or_else(|_| saveslot_store::TextFile {
+            text: String::new(),
+            stamp: saveslot_store::FileStamp {
+                len: 0,
+                modified: None,
+                hash: kept.base,
+            },
+            crlf: false,
+            bom: false,
+        });
+        let changed = disk.stamp.hash != kept.base;
+        disk.stamp.hash = kept.base;
+        self.open_file_tab(kept.path, kept.text, disk, changed, gone, window, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_file_tab(
+        &mut self,
+        path: PathBuf,
+        text: String,
+        disk: saveslot_store::TextFile,
+        changed: bool,
+        gone: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let database = self.conns.read(cx).primary_database();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.open_console(database, Some(text), None, Some(name), window, cx);
+        if let Some(q) = self.tabs.last().and_then(|t| t.query_view()) {
+            q.update(cx, |q, cx| {
+                q.bind_file(path, disk, changed, gone, window, cx)
+            });
+        }
+    }
+
+    /// Bring back the files that had unsaved changes when SaveSlot last ended.
+    fn restore_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let kept = self.drafts.recoveries();
+        if kept.is_empty() {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let read = cx
+                .background_spawn(async move {
+                    kept.into_iter()
+                        .map(|r| (saveslot_store::read_text(&r.path), r))
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                for (disk, kept) in read {
+                    if this.tab_of_file(&kept.path, cx).is_none() {
+                        this.open_recovered(kept, disk, window, cx);
+                        this.restored_consoles += 1;
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn drop_recovery(&mut self, path: &std::path::Path) {
+        self.saved_recovery.remove(path);
+        if let Err(e) = self.drafts.drop_recovery(path) {
+            tracing::warn!(error = %e, "could not drop a file's recovery copy");
+        }
+    }
+
+    /// *Save as* turned a console into a file: its draft goes, the tab takes the file's name.
+    fn became_file(&mut self, view: gpui_kit::EntityId, cx: &mut Context<Self>) {
+        let profile = self.profile_key(cx);
+        let Some(tab) = self
+            .tabs
+            .iter_mut()
+            .find(|t| t.query_view().is_some_and(|q| q.entity_id() == view))
+        else {
+            return;
+        };
+        if let Some(name) = tab
+            .query_view()
+            .and_then(|q| q.read(cx).file().map(|f| f.name()))
+        {
+            tab.title = name;
+        }
+        if let Some(slot) = tab.draft_slot.take() {
+            let _ = self.drafts.delete(&profile, slot);
+            self.saved_drafts.remove(&slot);
+        }
+        self.files.update(cx, |f, cx| f.reload(cx));
+        cx.notify();
+    }
+
+    fn files_moved(
+        &mut self,
+        from: &std::path::Path,
+        to: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) {
+        // Before the tabs are told: they read their bookmarks again.
+        let key = |p: &std::path::Path| format!("file:{}", p.display());
+        bookmarks_panel::change(cx, |marks| marks.rename(&key(from), &key(to)));
+        for (ix, q, path) in self.file_tabs(cx) {
+            let Ok(rest) = path.strip_prefix(from) else {
+                continue;
+            };
+            let new = if rest.as_os_str().is_empty() {
+                to.to_path_buf()
+            } else {
+                to.join(rest)
+            };
+            self.drop_recovery(&path);
+            q.update(cx, |q, cx| q.file_moved(new.clone(), cx));
+            if let (Some(tab), Some(name)) = (self.tabs.get_mut(ix), new.file_name()) {
+                tab.title = name.to_string_lossy().into_owned();
+            }
+        }
+        cx.notify();
+    }
+
+    fn move_mappings(
+        &mut self,
+        from: &std::path::Path,
+        to: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = crate::workspace_state::current(cx) else {
+            return;
+        };
+        let moved = workspace.update(cx, |w, cx| {
+            cx.notify();
+            w.move_mappings(from, to)
+        });
+        if let Err(why) = moved {
+            notify(
+                window,
+                cx,
+                Notice::new(Severity::Warning, t!("mapping-not-saved"), why),
+            );
+        }
+    }
+
+    fn files_removed(&mut self, removed: &std::path::Path, cx: &mut Context<Self>) {
+        // From the end, so closing a tab does not move the ones still to be looked at.
+        for (ix, q, path) in self.file_tabs(cx).into_iter().rev() {
+            if !path.starts_with(removed) {
+                continue;
+            }
+            let keep = {
+                let q = q.read(cx);
+                q.tx_open() || q.file().is_some_and(|f| f.state() != FileState::Clean)
+            };
+            if keep {
+                q.update(cx, |q, cx| q.file_removed(cx));
+            } else {
+                self.close_tab(ix, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Whether a file at or under `path` is open with changes that are not saved.
+    pub fn unsaved_under(&self, path: &std::path::Path, cx: &App) -> bool {
+        self.file_tabs(cx).iter().any(|(_, q, p)| {
+            p.starts_with(path)
+                && q.read(cx)
+                    .file()
+                    .is_some_and(|f| f.state() != FileState::Clean)
+        })
+    }
+
+    pub fn unsaved_files(&self, cx: &App) -> usize {
+        self.file_tabs(cx)
+            .iter()
+            .filter(|(_, q, _)| {
+                q.read(cx)
+                    .file()
+                    .is_some_and(|f| f.state() != FileState::Clean)
+            })
+            .count()
+    }
+
+    /// Keep the unsaved text of open files, so a crash or a quit does not lose it.
+    fn save_recoveries(&mut self, cx: &App) {
+        for (_, q, path) in self.file_tabs(cx) {
+            match q.read(cx).unsaved_file(cx) {
+                Some(kept) => {
+                    let hash = hash_text(&kept.text);
+                    if self.saved_recovery.get(&path) != Some(&hash) {
+                        match self.drafts.keep_recovery(&kept) {
+                            Ok(()) => {
+                                self.saved_recovery.insert(path, hash);
+                            }
+                            Err(e) => {
+                                tracing::warn!(error = %e, "could not keep a file's unsaved text")
+                            }
+                        }
+                    }
+                }
+                None if self.saved_recovery.contains_key(&path) => self.drop_recovery(&path),
+                None => {}
+            }
+        }
+    }
+
+    /// The *Explorer | Files* switch above the left side.
+    fn render_side(&self, cx: &mut Context<Self>) -> Div {
+        let tabs = [
+            ("side-explorer", t!("files-side-explorer"), false),
+            ("side-files", t!("files-side-files"), true),
+        ]
+        .map(|(id, label, files)| {
+            Button::new(id)
+                .xsmall()
+                .ghost()
+                .selected(self.show_files == files)
+                .label(label)
+                .on_click(cx.listener(move |this, _, window, cx| this.show_side(files, window, cx)))
+        });
+        v_flex()
+            .size_full()
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .gap(ui::space::XS)
+                    .px(ui::space::SM)
+                    .py(ui::space::XS)
+                    .bg(cx.theme().sidebar)
+                    .children(tabs),
+            )
+            .child(div().flex_1().min_h_0().child(if self.show_files {
+                self.files.clone().into_any_element()
+            } else {
+                self.sidebar.clone().into_any_element()
+            }))
+    }
+
     fn set_active(&mut self, ix: usize) {
         self.active = Some(ix);
         if let Some(t) = self.tabs.get(ix) {
@@ -703,6 +1427,8 @@ impl Workspace {
                 }
             }
             Target::Setting(label) => open_settings_for(label, window, cx),
+            Target::File(path) => self.open_file(path, window, cx),
+            Target::Symbol { path, offset } => self.open_file_at(path, Some(offset), window, cx),
         }
     }
 
@@ -776,6 +1502,21 @@ impl Workspace {
     /// Write the text of every console that changed (every 2 s, and when SaveSlot quits). An empty
     /// console has nothing to restore, so its draft is removed.
     pub fn save_drafts(&mut self, cx: &mut Context<Self>) {
+        self.save_recoveries(cx);
+        let minutes = cx
+            .global::<AppState>()
+            .settings
+            .user
+            .history
+            .snapshot_minutes;
+        if minutes > 0 {
+            let every = Duration::from_secs(minutes * 60);
+            for t in &self.tabs {
+                if let Some(q) = t.query_view() {
+                    q.update(cx, |q, cx| q.snapshot_if_due(every, cx));
+                }
+            }
+        }
         let profile = self.profile_key(cx);
         for t in &self.tabs {
             let (TabView::Query(q), Some(slot)) = (&t.view, t.draft_slot) else {
@@ -809,6 +1550,19 @@ impl Workspace {
                 Err(e) => tracing::warn!(error = %e, "could not save a console draft"),
             }
         }
+    }
+
+    /// Apply the history's age and size limits, off the UI thread.
+    fn prune_history(&self, cx: &mut Context<Self>) {
+        let limits = &cx.global::<AppState>().settings.user.history;
+        let (days, bytes) = (limits.snapshot_days, limits.snapshot_max_mb * 1024 * 1024);
+        let history = history_view::history(cx);
+        cx.background_spawn(async move {
+            if let Err(e) = history.prune(days, bytes, chrono::Utc::now().timestamp()) {
+                tracing::warn!(error = %e, "could not prune the local history");
+            }
+        })
+        .detach();
     }
 
     fn start_draft_saver(&mut self, cx: &mut Context<Self>) {
@@ -908,7 +1662,7 @@ impl Workspace {
                 }
             },
         ));
-        self.tabs.push(WorkspaceTab {
+        self.tabs.push(MainTab {
             id,
             title: target.name.clone(),
             view: TabView::Table(Box::new(target), view),
@@ -1023,7 +1777,7 @@ impl Workspace {
                 }
             },
         ));
-        self.tabs.push(WorkspaceTab {
+        self.tabs.push(MainTab {
             id,
             title,
             view: TabView::Compare(view),
@@ -1056,7 +1810,7 @@ impl Workspace {
                 }
             },
         ));
-        self.tabs.push(WorkspaceTab {
+        self.tabs.push(MainTab {
             id,
             title,
             view: TabView::Diagram(view),
@@ -1146,7 +1900,7 @@ impl Workspace {
                 }
             },
         ));
-        self.tabs.push(WorkspaceTab {
+        self.tabs.push(MainTab {
             id,
             title,
             view: TabView::Generate(view),
@@ -1267,7 +2021,7 @@ impl Workspace {
             let v = view.read(cx);
             (v.title(), v.dirty())
         };
-        self.tabs.push(WorkspaceTab {
+        self.tabs.push(MainTab {
             id,
             title,
             view: TabView::Routine(view),
@@ -1301,7 +2055,7 @@ impl Workspace {
                 }
             },
         ));
-        self.tabs.push(WorkspaceTab {
+        self.tabs.push(MainTab {
             id,
             title,
             view: TabView::Source(view),
@@ -1315,7 +2069,7 @@ impl Workspace {
     fn push_tab(&mut self, title: String, view: TabView, cx: &mut Context<Self>) {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
-        self.tabs.push(WorkspaceTab {
+        self.tabs.push(MainTab {
             id,
             title,
             view,
@@ -1555,7 +2309,8 @@ impl Workspace {
     ) {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
-        self.query_counter += 1;
+        // Only consoles are numbered; a file tab is named after its file.
+        self.query_counter += usize::from(draft_slot.is_some());
         let title = title.unwrap_or_else(|| format!("console {}", self.query_counter));
         let conns = self.conns.clone();
         let view = cx.new(|cx| QueryTab::new(conns, id, database, sql, window, cx));
@@ -1564,7 +2319,17 @@ impl Workspace {
             cx.subscribe_in(
                 &view,
                 window,
-                |this, _, ev: &QueryEvent, window, cx| match ev {
+                |this, q, ev: &QueryEvent, window, cx| match ev {
+                    QueryEvent::FileSaved(path) => this.drop_recovery(path),
+                    QueryEvent::FileBound => this.became_file(q.entity_id(), cx),
+                    QueryEvent::ShowHistory => {
+                        if let Some(key) = q.read(cx).history_key(cx) {
+                            this.show_history(key, window, cx);
+                        }
+                    }
+                    QueryEvent::SwitchSource { profile, path } => {
+                        this.disconnect_to(Some((*profile, path.clone())), window, cx)
+                    }
                     QueryEvent::DdlExecuted { database, schemas } => {
                         // The sidebar reloads the expanded stale nodes; collapsed ones load when opened.
                         this.conns
@@ -1580,9 +2345,10 @@ impl Workspace {
                 },
             ),
         );
+        view.update(cx, |q, cx| q.reload_marks(cx));
         let focus = view.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
-        self.tabs.push(WorkspaceTab {
+        self.tabs.push(MainTab {
             id,
             title,
             view: TabView::Query(view),
@@ -1676,6 +2442,32 @@ impl Workspace {
                     }
                 });
             });
+        }
+        // A file with unsaved changes asks before they go.
+        if q.read(cx)
+            .file()
+            .is_some_and(|f| f.state() != FileState::Clean)
+        {
+            let (me, id, title) = (cx.entity(), self.tabs[ix].id, self.tabs[ix].title.clone());
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let (me, q) = (me.clone(), q.clone());
+                alert
+                    .title(t!("file-close-title", name = title.clone()))
+                    .description(t!("file-close-body"))
+                    .ok_text(t!("file-discard"))
+                    .ok_variant(ButtonVariant::Danger)
+                    .show_cancel(true)
+                    .on_ok(move |_, window, cx| {
+                        q.update(cx, |q, cx| q.discard_file_changes(window, cx));
+                        me.update(cx, |w, cx| {
+                            if let Some(ix) = w.tabs.iter().position(|t| t.id == id) {
+                                w.request_close_tab(ix, window, cx);
+                            }
+                        });
+                        true
+                    })
+            });
+            return;
         }
         if !q.read(cx).tx_open() {
             // A console with a script in it would lose the draft on close: ask first.
@@ -1792,6 +2584,29 @@ impl Workspace {
     pub fn close_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
         if ix >= self.tabs.len() {
             return;
+        }
+        let file = self.tabs[ix]
+            .query_view()
+            .and_then(|q| q.read(cx).file().map(|f| f.path.clone()));
+        if let Some(path) = file {
+            self.drop_recovery(&path);
+        }
+        if let Some(q) = self.tabs[ix].query_view().cloned() {
+            q.update(cx, |q, cx| {
+                q.snapshot(saveslot_store::SnapshotReason::Manual, cx)
+            });
+            // A later console may get the same number: its bookmarks go with this one.
+            if let Some(key) = q.read(cx).history_key(cx)
+                && key.starts_with("console:")
+            {
+                bookmarks_panel::change(cx, |marks| {
+                    let before = marks.items.len();
+                    marks.items.retain(
+                        |b| !matches!(&b.target, BookmarkTarget::Line { key: k, .. } if *k == key),
+                    );
+                    marks.items.len() != before
+                });
+            }
         }
         let closed = self.tabs.remove(ix);
         let open: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
@@ -2008,13 +2823,23 @@ impl Workspace {
     }
 
     pub fn disconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.disconnect_to(None, window, cx);
+    }
+
+    /// Disconnect, then connect to `next`'s data source and open its file.
+    fn disconnect_to(
+        &mut self,
+        next: Option<(uuid::Uuid, PathBuf)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let n = self.pending_result_changes(cx);
         if n > 0 {
             let me = cx.entity();
             return guard_result_changes(window, cx, n, move |window, cx| {
                 me.update(cx, |w, cx| {
                     w.discard_all_result_changes(cx);
-                    w.disconnect(window, cx);
+                    w.disconnect_to(next.clone(), window, cx);
                 });
             });
         }
@@ -2024,7 +2849,9 @@ impl Workspace {
                 d.guard_pending(
                     window,
                     cx,
-                    std::rc::Rc::new(move |_, _, cx| me.update(cx, |w, cx| w.do_disconnect(cx))),
+                    std::rc::Rc::new(move |_, _, cx| {
+                        me.update(cx, |w, cx| w.do_disconnect(next.clone(), cx))
+                    }),
                 );
             });
             return;
@@ -2047,7 +2874,7 @@ impl Workspace {
         };
         let me = cx.entity();
         window.open_alert_dialog(cx, move |alert, _, _| {
-            let me = me.clone();
+            let (me, next) = (me.clone(), next.clone());
             alert
                 .title(title.clone())
                 .description(description)
@@ -2055,7 +2882,7 @@ impl Workspace {
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
-                    me.update(cx, |w, cx| w.do_disconnect(cx));
+                    me.update(cx, |w, cx| w.do_disconnect(next.clone(), cx));
                     true
                 })
         });
@@ -2064,17 +2891,20 @@ impl Workspace {
     /// Disconnect without confirmation.
     #[cfg(test)]
     pub fn disconnect_now(&mut self, cx: &mut Context<Self>) {
-        self.do_disconnect(cx);
+        self.do_disconnect(None, cx);
     }
 
-    fn do_disconnect(&mut self, cx: &mut Context<Self>) {
+    fn do_disconnect(&mut self, next: Option<(uuid::Uuid, PathBuf)>, cx: &mut Context<Self>) {
         self.save_drafts(cx);
         self.conns.update(cx, |c, _| c.close());
-        cx.emit(WorkspaceEvent::Closed);
+        cx.emit(match next {
+            None => MainWindowEvent::Closed,
+            Some((profile, path)) => MainWindowEvent::SwitchTo { profile, path },
+        });
     }
 }
 
-impl Focusable for Workspace {
+impl Focusable for MainWindow {
     fn focus_handle(&self, _: &gpui_kit::App) -> FocusHandle {
         self.focus.clone()
     }
@@ -2106,7 +2936,7 @@ fn tab_strip_frame(cx: &App) -> Div {
 }
 
 #[cfg(test)]
-impl Workspace {
+impl MainWindow {
     /// The tab strip as drawn, for reading its style.
     pub(crate) fn tab_strip_for_test(&self, cx: &mut Context<Self>) -> Div {
         self.render_tab_strip(cx)
@@ -2123,9 +2953,9 @@ impl Workspace {
     }
 }
 
-impl Workspace {
+impl MainWindow {
     /// What the window's title bar shows while connected (ADR-032): the connection with its
-    /// environment colour, the database picker, then the workspace and app commands as icon buttons.
+    /// environment colour, the database picker, then the main window and app commands as icon buttons.
     pub fn title_bar_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
@@ -2154,7 +2984,12 @@ impl Workspace {
                     )
                     .children(env.map(|c| ui::badge_on(env_label(profile.color), c, title_bar, cx)))
                     .children(info.read_only.then(|| {
-                        ui::badge_on(t!("workspace-read-only"), cx.theme().warning, title_bar, cx)
+                        ui::badge_on(
+                            t!("main-window-read-only"),
+                            cx.theme().warning,
+                            title_bar,
+                            cx,
+                        )
                     })),
             )
             .child(Icon::new(IconName::ChevronRight).size_3().text_color(muted))
@@ -2168,7 +3003,7 @@ impl Workspace {
                 ui::action_button(
                     "tb-search",
                     IconName::Search,
-                    t!("workspace-search-everywhere"),
+                    t!("main-window-search-everywhere"),
                     &SearchEverywhere,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -2179,7 +3014,7 @@ impl Workspace {
                 ui::action_button(
                     "tb-new-query",
                     IconName::SquarePlus,
-                    t!("workspace-new-query"),
+                    t!("main-window-new-query"),
                     &NewQueryTab,
                 )
                 .on_click(
@@ -2193,7 +3028,7 @@ impl Workspace {
                 ui::action_button(
                     "tb-disconnect",
                     IconName::Unplug,
-                    t!("workspace-disconnect"),
+                    t!("main-window-disconnect"),
                     &Disconnect,
                 )
                 // Red so it does not read as one of the harmless view buttons beside it.
@@ -2208,7 +3043,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn tab_icon(tab: &WorkspaceTab) -> IconName {
+    fn tab_icon(tab: &MainTab) -> IconName {
         match &tab.view {
             TabView::Table(r, _) => match r.kind {
                 saveslot_core::RelationKind::View => IconName::Eye,
@@ -2249,7 +3084,11 @@ impl Workspace {
             .enumerate()
             .map(|(ix, t)| {
                 let active = self.active == Some(ix);
-                let modified = t.dirty || t.query_view().is_some_and(|q| q.read(cx).tx_open());
+                let modified = t.dirty
+                    || t.query_view().is_some_and(|q| {
+                        let q = q.read(cx);
+                        q.tx_open() || q.file().is_some_and(|f| f.state() != FileState::Clean)
+                    });
                 let group: SharedString = format!("tab-{}", t.id).into();
                 let close = div()
                     .when(!active, |d| {
@@ -2260,7 +3099,7 @@ impl Workspace {
                             .ghost()
                             .xsmall()
                             .icon(IconName::X)
-                            .tooltip_with_action(t!("workspace-close-tab"), &CloseTab, None)
+                            .tooltip_with_action(t!("main-window-close-tab"), &CloseTab, None)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.request_close_tab(ix, window, cx)
                             })),
@@ -2320,7 +3159,7 @@ impl Workspace {
                             .rounded_full()
                             .bg(warning)
                             .tooltip(|window, cx| {
-                                Tooltip::new(t!("workspace-tab-modified")).build(window, cx)
+                                Tooltip::new(t!("main-window-tab-modified")).build(window, cx)
                             })
                     }))
                     .child(close)
@@ -2354,13 +3193,13 @@ impl Workspace {
 
     fn render_no_tab(&self, window: &Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         ui::empty_state(
-            t!("workspace-empty-title"),
-            t!("workspace-empty-body"),
+            t!("main-window-empty-title"),
+            t!("main-window-empty-body"),
             vec![
                 Button::new("empty-new-query")
                     .primary()
                     .icon(IconName::SquarePlus)
-                    .label(t!("workspace-new-query"))
+                    .label(t!("main-window-new-query"))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.new_default_query_tab(window, cx)),
                     )
@@ -2371,19 +3210,19 @@ impl Workspace {
                     .gap(ui::space::XS)
                     .items_center()
                     .child(ui::shortcut_hint(
-                        t!("workspace-go-to-object"),
+                        t!("main-window-go-to-object"),
                         &GoToObject,
                         window,
                         cx,
                     ))
                     .child(ui::shortcut_hint(
-                        t!("workspace-search-everywhere"),
+                        t!("main-window-search-everywhere"),
                         &SearchEverywhere,
                         window,
                         cx,
                     ))
                     .child(ui::shortcut_hint(
-                        t!("workspace-new-query"),
+                        t!("main-window-new-query"),
                         &NewQueryTab,
                         window,
                         cx,
@@ -2434,7 +3273,7 @@ pub fn app_buttons(cx: &App) -> impl IntoElement + use<> {
         )
 }
 
-impl Render for Workspace {
+impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.conns.read(cx);
         let info = c.session.info().clone();
@@ -2463,7 +3302,7 @@ impl Render for Workspace {
                             .text_color(danger)
                             .into_any_element()
                     })
-                    .child(Label::new(t!("workspace-connection-lost")).font_semibold())
+                    .child(Label::new(t!("main-window-connection-lost")).font_semibold())
                     .child(ui::spacer())
                     .children(
                         reconnect_error
@@ -2530,8 +3369,8 @@ impl Render for Workspace {
         }
 
         v_flex()
-            .id("workspace")
-            .key_context(CTX_WORKSPACE)
+            .id("main-window")
+            .key_context(CTX_MAIN_WINDOW)
             .track_focus(&self.focus)
             .size_full()
             .bg(cx.theme().background)
@@ -2572,16 +3411,29 @@ impl Render for Workspace {
                 this.shift_pressed(ev, window, cx)
             }))
             .on_action(cx.listener(|this, _: &FocusSidebarFilter, window, cx| {
+                this.show_side(false, window, cx);
                 this.sidebar.update(cx, |s, cx| s.focus_filter(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &GoToFile, window, cx| {
+                this.open_search(PaletteTab::Files, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowBookmarks, window, cx| {
+                this.show_bookmarks(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoToSymbol, window, cx| {
+                this.open_search(PaletteTab::Symbols, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFiles, window, cx| {
+                this.show_side(!this.show_files, window, cx)
             }))
             .child(
                 div().flex_1().min_h_0().child(
-                    h_resizable("workspace-split")
+                    h_resizable("main-window-split")
                         .with_state(&self.panel_state)
                         .child(
                             resizable_panel()
                                 .size(px(sidebar_w))
-                                .child(self.sidebar.clone()),
+                                .child(self.render_side(cx)),
                         )
                         .child(resizable_panel().child(main)),
                 ),

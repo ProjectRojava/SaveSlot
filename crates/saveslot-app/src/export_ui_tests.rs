@@ -12,7 +12,7 @@ use crate::data_ui_tests::{open_table, run_sql};
 use crate::export::{ExportJob, ExportStatus, ExportTarget, ExportTasks, MAX_CONCURRENT_EXPORTS};
 use crate::query_tab::RunScope;
 use crate::query_ui_tests::{finished, new_query, run, set_text};
-use crate::ui_tests::{connect_workspace, profile_from, setup, wait_for};
+use crate::ui_tests::{connect_main_window, profile_from, setup, wait_for};
 
 fn temp_dir() -> PathBuf {
     let d = std::env::temp_dir().join(format!("saveslot-export-ui-{}", uuid::Uuid::new_v4()));
@@ -264,7 +264,7 @@ fn only_a_few_exports_run_at_once(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_data_tab_exports_with_its_filter_and_sort(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     run_sql(cx, "SAVESLOT_TEST_PG_URL", "drop table if exists phase7_t");
@@ -328,7 +328,7 @@ fn the_data_tab_exports_with_its_filter_and_sort(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_truncated_query_result_exports_in_full_and_loaded_rows_copy(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let q = new_query(
@@ -383,7 +383,7 @@ fn a_truncated_query_result_exports_in_full_and_loaded_rows_copy(cx: &mut TestAp
 
 #[gpui_kit::test]
 fn statements_that_cannot_be_exported_are_refused_with_a_reason(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     for sql in ["select 1; select 2", "delete from phase7_t", "  "] {
@@ -411,7 +411,7 @@ fn statements_that_cannot_be_exported_are_refused_with_a_reason(cx: &mut TestApp
 
 #[gpui_kit::test]
 fn quitting_during_an_export_asks_first(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     // Nothing running: quitting is allowed.
@@ -454,7 +454,7 @@ fn quitting_during_an_export_asks_first(cx: &mut TestAppContext) {
 fn three_tables_export_to_a_folder_compressed(cx: &mut TestAppContext) {
     use std::io::Read as _;
     for var in servers().into_iter().filter(|v| has_server(v)) {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         let names = ["phase13c_ui_a", "phase13c_ui_b", "phase13c_ui_c"];
@@ -547,7 +547,7 @@ fn three_tables_export_to_a_folder_compressed(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_table_exports_as_upsert_to_the_clipboard_with_its_key(cx: &mut TestAppContext) {
     for var in servers().into_iter().filter(|v| has_server(v)) {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         run_sql(cx, var, "drop table if exists phase13c_clip");
@@ -632,7 +632,7 @@ fn a_table_exports_as_upsert_to_the_clipboard_with_its_key(cx: &mut TestAppConte
 #[gpui_kit::test]
 fn a_selection_copies_through_a_template_and_the_editor_previews_it(cx: &mut TestAppContext) {
     for var in servers().into_iter().filter(|v| has_server(v)) {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         run_sql(cx, var, "drop table if exists phase13d_copy");
@@ -679,7 +679,7 @@ fn a_selection_copies_through_a_template_and_the_editor_previews_it(cx: &mut Tes
         .unwrap();
         let tab = c.ws.read_with(cx, |ws, _| {
             ws.tabs.iter().find_map(|t| match &t.view {
-                crate::workspace::TabView::Template(v) => Some(v.clone()),
+                crate::main_window::TabView::Template(v) => Some(v.clone()),
                 _ => None,
             })
         });

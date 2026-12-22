@@ -6,7 +6,7 @@ use saveslot_core::{Isolation, TxMode};
 use crate::data_ui_tests::run_sql;
 use crate::query_tab::{QueryTab, RunScope};
 use crate::query_ui_tests::{finished, new_query, run, set_text};
-use crate::ui_tests::{Connected, connect_workspace};
+use crate::ui_tests::{Connected, connect_main_window};
 
 const SERVERS: [&str; 2] = ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"];
 
@@ -37,7 +37,7 @@ fn smart_mode_runs_reads_directly_and_opens_a_transaction_for_the_first_write(
     cx: &mut TestAppContext,
 ) {
     for var in SERVERS {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         run_sql(cx, var, "drop table if exists phase9_tx");
@@ -86,7 +86,7 @@ fn smart_mode_runs_reads_directly_and_opens_a_transaction_for_the_first_write(
 #[gpui_kit::test]
 fn manual_mode_opens_on_the_first_statement_and_auto_never_does(cx: &mut TestAppContext) {
     let var = SERVERS[0];
-    let Some(c) = connect_workspace(cx, var) else {
+    let Some(c) = connect_main_window(cx, var) else {
         return;
     };
     let q = console(cx, &c);
@@ -115,7 +115,7 @@ fn manual_mode_opens_on_the_first_statement_and_auto_never_does(cx: &mut TestApp
 #[gpui_kit::test]
 fn production_consoles_default_to_smart(cx: &mut TestAppContext) {
     let var = SERVERS[0];
-    let Some(c) = connect_workspace(cx, var) else {
+    let Some(c) = connect_main_window(cx, var) else {
         return;
     };
     assert_eq!(
@@ -133,7 +133,7 @@ fn production_consoles_default_to_smart(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_isolation_level_is_applied_and_the_picker_follows_the_server(cx: &mut TestAppContext) {
     for var in SERVERS {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         let q = console(cx, &c);
@@ -184,7 +184,7 @@ fn the_isolation_level_is_applied_and_the_picker_follows_the_server(cx: &mut Tes
 #[gpui_kit::test]
 fn savepoints_roll_back_part_of_a_transaction(cx: &mut TestAppContext) {
     for var in SERVERS {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         run_sql(cx, var, "drop table if exists phase9_sp");
@@ -233,7 +233,7 @@ fn a_manual_console_on_mysql_opens_its_transaction_and_names_savepoints_with_bac
     cx: &mut TestAppContext,
 ) {
     for var in MYSQL_SERVERS {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         let session = c.conns.read_with(cx, |p, _| p.session.clone());
@@ -295,7 +295,7 @@ fn a_manual_console_on_mysql_opens_its_transaction_and_names_savepoints_with_bac
 #[gpui_kit::test]
 fn a_script_with_delimiter_runs_a_trigger_definition_as_one_statement(cx: &mut TestAppContext) {
     for var in MYSQL_SERVERS {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         let session = c.conns.read_with(cx, |p, _| p.session.clone());
@@ -350,7 +350,7 @@ fn a_script_with_delimiter_runs_a_trigger_definition_as_one_statement(cx: &mut T
 #[gpui_kit::test]
 fn an_idle_open_transaction_is_flagged_once(cx: &mut TestAppContext) {
     let var = SERVERS[0];
-    let Some(c) = connect_workspace(cx, var) else {
+    let Some(c) = connect_main_window(cx, var) else {
         return;
     };
     let q = console(cx, &c);

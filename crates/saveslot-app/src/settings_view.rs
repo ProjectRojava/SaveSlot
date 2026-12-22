@@ -336,6 +336,27 @@ pub(crate) const SETTINGS: &[Setting] = &[
         "Delete every saved statement. This cannot be undone.",
     ),
     row(
+        "history.snapshot_minutes",
+        Page::History,
+        "File history",
+        "Keep a snapshot while editing every",
+        "Files and consoles are also kept on save and on run. 0 turns the timed ones off.",
+    ),
+    row(
+        "history.snapshot_days",
+        Page::History,
+        "File history",
+        "Delete snapshots older than",
+        "Snapshots you named are kept. 0 keeps all, up to the size limit.",
+    ),
+    row(
+        "history.snapshot_max_mb",
+        Page::History,
+        "File history",
+        "Use at most",
+        "The oldest unnamed snapshots go first.",
+    ),
+    row(
         "advanced.log_level",
         Page::Advanced,
         "Diagnostics",
@@ -401,6 +422,9 @@ pub struct SettingsView {
     timeout: Entity<InputState>,
     history_max: Entity<InputState>,
     history_days: Entity<InputState>,
+    snapshot_minutes: Entity<InputState>,
+    snapshot_days: Entity<InputState>,
+    snapshot_max: Entity<InputState>,
     pastel_hue: Entity<InputState>,
     font_family: Entity<InputState>,
     font_size: Entity<InputState>,
@@ -527,6 +551,30 @@ impl SettingsView {
                 36_500.,
                 1.,
             ),
+            snapshot_minutes: number(
+                window,
+                cx,
+                draft.history.snapshot_minutes.to_string(),
+                0.,
+                1_440.,
+                1.,
+            ),
+            snapshot_days: number(
+                window,
+                cx,
+                draft.history.snapshot_days.to_string(),
+                0.,
+                36_500.,
+                1.,
+            ),
+            snapshot_max: number(
+                window,
+                cx,
+                draft.history.snapshot_max_mb.to_string(),
+                10.,
+                10_000.,
+                10.,
+            ),
             pastel_hue: number(
                 window,
                 cx,
@@ -580,7 +628,7 @@ impl SettingsView {
     }
 
     /// Every text field with the value it shows for `d`.
-    fn inputs_for(&self, d: &UserSettings) -> [(&Entity<InputState>, String); 18] {
+    fn inputs_for(&self, d: &UserSettings) -> [(&Entity<InputState>, String); 21] {
         [
             (&self.page_size, d.data.page_size.to_string()),
             (&self.max_rows, d.data.max_result_rows.to_string()),
@@ -597,6 +645,12 @@ impl SettingsView {
             ),
             (&self.history_max, d.history.max_entries.to_string()),
             (&self.history_days, d.history.max_age_days.to_string()),
+            (
+                &self.snapshot_minutes,
+                d.history.snapshot_minutes.to_string(),
+            ),
+            (&self.snapshot_days, d.history.snapshot_days.to_string()),
+            (&self.snapshot_max, d.history.snapshot_max_mb.to_string()),
             (&self.pastel_hue, d.general.pastel_hue.to_string()),
             (&self.font_family, d.editor.font_family.clone()),
             (&self.font_size, d.editor.font_size.to_string()),
@@ -612,7 +666,7 @@ impl SettingsView {
         ]
     }
 
-    fn inputs(&self) -> [(&Entity<InputState>, String); 18] {
+    fn inputs(&self) -> [(&Entity<InputState>, String); 21] {
         self.inputs_for(&self.draft)
     }
 
@@ -637,6 +691,9 @@ impl SettingsView {
             num(text(&self.timeout), s.connections.statement_timeout_secs);
         s.history.max_entries = num(text(&self.history_max), s.history.max_entries);
         s.history.max_age_days = num(text(&self.history_days), s.history.max_age_days);
+        s.history.snapshot_minutes = num(text(&self.snapshot_minutes), s.history.snapshot_minutes);
+        s.history.snapshot_days = num(text(&self.snapshot_days), s.history.snapshot_days);
+        s.history.snapshot_max_mb = num(text(&self.snapshot_max), s.history.snapshot_max_mb);
         s.general.pastel_hue = num(text(&self.pastel_hue), s.general.pastel_hue);
         s.editor.font_family = text(&self.font_family);
         s.editor.font_size = num(text(&self.font_size), s.editor.font_size);
@@ -684,6 +741,7 @@ impl SettingsView {
             "max_sessions" => &self.max_sessions,
             "timeout" => &self.timeout,
             "history_days" => &self.history_days,
+            "snapshot_minutes" => &self.snapshot_minutes,
             "pastel_hue" => &self.pastel_hue,
             "font_family" => &self.font_family,
             "font_size" => &self.font_size,
@@ -1263,6 +1321,15 @@ impl SettingsView {
             }
             (Some("history.max_age_days"), _) => {
                 line(Self::number_field(&self.history_days, "days", cx))
+            }
+            (Some("history.snapshot_minutes"), _) => {
+                line(Self::number_field(&self.snapshot_minutes, "minutes", cx))
+            }
+            (Some("history.snapshot_days"), _) => {
+                line(Self::number_field(&self.snapshot_days, "days", cx))
+            }
+            (Some("history.snapshot_max_mb"), _) => {
+                line(Self::number_field(&self.snapshot_max, "MiB", cx))
             }
             (Some("advanced.log_level"), _) => {
                 let selected = LOG_LEVELS

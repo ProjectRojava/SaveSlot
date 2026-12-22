@@ -63,18 +63,18 @@ fn a_password_command_connects_and_the_password_is_written_nowhere(cx: &mut Test
         manager.update(cx, |m, cx| m.connect_selected(w, cx))
     })
     .unwrap();
-    wait_for(cx, "workspace", |cx| {
-        view.read_with(cx, |v, _| matches!(v.screen, Screen::Workspace))
+    wait_for(cx, "main window", |cx| {
+        view.read_with(cx, |v, _| matches!(v.screen, Screen::MainWindow))
             || manager.read_with(cx, |m, _| m.failure_title().is_some())
     });
     assert!(
-        view.read_with(cx, |v, _| matches!(v.screen, Screen::Workspace)),
+        view.read_with(cx, |v, _| matches!(v.screen, Screen::MainWindow)),
         "{}",
         manager.read_with(cx, |m, _| m.failure_details_for_test())
     );
     let used = view
         .read_with(cx, |v, cx| {
-            let ws = v.workspace.clone().unwrap();
+            let ws = v.main_window.clone().unwrap();
             let conns = ws.read(cx).conns.clone();
             conns.read(cx).connection_params("x").1
         })
@@ -200,7 +200,9 @@ fn a_proxy_password_goes_to_the_keychain_and_never_into_the_saved_profile(cx: &m
     };
     profile.proxy_password = Some(Secret::new("Pr0xy-Canary-pw"));
     let id = profile.id;
-    manager.update(cx, |m, cx| m.save_profile(profile, None, true, cx));
+    manager.update(cx, |m, cx| {
+        m.save_profile(profile, None, true, false, cx).unwrap()
+    });
 
     // The file on disk has the proxy, but not the password.
     let text = std::fs::read_to_string(store.config_dir.join("connections.toml")).unwrap();
@@ -230,7 +232,9 @@ fn a_proxy_password_goes_to_the_keychain_and_never_into_the_saved_profile(cx: &m
     // Switching the profile back to a direct route forgets it.
     let mut direct = saved[0].clone();
     direct.transport = Transport::Direct;
-    manager.update(cx, |m, cx| m.save_profile(direct, None, true, cx));
+    manager.update(cx, |m, cx| {
+        m.save_profile(direct, None, true, false, cx).unwrap()
+    });
     let mut again = saved[0].clone();
     cx.read(|cx| {
         cx.global::<crate::state::AppState>()

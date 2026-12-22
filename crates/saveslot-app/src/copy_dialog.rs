@@ -197,6 +197,9 @@ impl CopyDialog {
     fn load_targets(&mut self, cx: &mut Context<Self>) {
         let store = cx.global::<AppState>().store.clone();
         let own = self.req.profile.id;
+        let shared: Vec<ConnectionProfile> = crate::workspace_state::current(cx)
+            .map(|w| w.read(cx).sources().cloned().collect())
+            .unwrap_or_default();
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_spawn(async move { store.load_connections() })
@@ -205,6 +208,7 @@ impl CopyDialog {
                 let mut others: Vec<ConnectionProfile> = loaded
                     .profiles
                     .into_iter()
+                    .chain(shared)
                     .filter(|p| p.id != own)
                     .collect();
                 others.sort_by_key(|a| a.name.to_lowercase());

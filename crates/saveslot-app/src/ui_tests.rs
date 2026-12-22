@@ -37,6 +37,7 @@ pub(crate) fn setup(cx: &mut TestAppContext) -> Store {
             session_secrets: Arc::new(MemorySecretStore::new()),
             db: db.clone(),
             history: Arc::new(store.history(db, 1000)),
+            workspace: None,
         });
         crate::op_log::install(&runtime, cx);
     });
@@ -141,7 +142,7 @@ fn folders_group_connections_and_survive_a_restart(cx: &mut TestAppContext) {
         for name in ["pg-eu", "pg-us", "loose"] {
             let mut p = ConnectionProfile::new(name);
             p.folder = (name != "loose").then(|| "Prod/EU".to_owned());
-            m.save_profile(p, None, false, cx);
+            m.save_profile(p, None, false, false, cx).unwrap();
         }
         m.create_folder(None, "Archive", cx).unwrap();
         assert!(
@@ -234,7 +235,7 @@ fn moving_into_and_out_of_folders_keeps_the_folders(cx: &mut TestAppContext) {
         let mut p = ConnectionProfile::new("pg");
         p.folder = Some("team/eu".into());
         let id = p.id;
-        m.save_profile(p, None, false, cx);
+        m.save_profile(p, None, false, false, cx).unwrap();
         m.create_folder(None, "archive", cx).unwrap();
         // The last connection leaves: the folder it was in stays.
         m.move_profile(id, Some("archive".into()), cx);
@@ -267,7 +268,7 @@ fn arrow_keys_move_through_the_visible_connections_and_skip_folders(cx: &mut Tes
         for (name, folder) in [("a", None), ("b", Some("F")), ("c", None)] {
             let mut p = ConnectionProfile::new(name);
             p.folder = folder.map(str::to_owned);
-            m.save_profile(p, None, false, cx);
+            m.save_profile(p, None, false, false, cx).unwrap();
         }
     });
     // New profiles go first and root profiles come before folders: c, a, F, b.
@@ -296,7 +297,8 @@ fn saved_profiles_persist_and_the_file_has_no_secrets(cx: &mut TestAppContext) {
         ConnectionProfile::from_url("postgresql://al:Sup3rSecret@db.example.com:5432/app").unwrap();
     let id = p.id;
     conns.update(cx, |c, cx| {
-        c.save_profile(p, Some(Secret::new("Sup3rSecret")), false, cx)
+        c.save_profile(p, Some(Secret::new("Sup3rSecret")), false, false, cx)
+            .unwrap()
     });
 
     // A fresh load (as after a restart) sees the profile; the file holds no password.
@@ -335,7 +337,8 @@ fn the_list_never_holds_two_connections_to_the_same_target(cx: &mut TestAppConte
     let (p, _) =
         ConnectionProfile::from_url("postgresql://al:Sup3rSecret@db.example.com:5432/app").unwrap();
     conns.update(cx, |c, cx| {
-        c.save_profile(p, Some(Secret::new("Sup3rSecret")), false, cx)
+        c.save_profile(p, Some(Secret::new("Sup3rSecret")), false, false, cx)
+            .unwrap()
     });
     let names = |cx: &mut TestAppContext| {
         conns.read_with(cx, |c, _| {
@@ -408,7 +411,7 @@ fn the_list_never_holds_two_connections_to_the_same_target(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-fn connect_opens_the_workspace_then_survives_loss_and_reconnects(cx: &mut TestAppContext) {
+fn connect_opens_the_main_window_then_survives_loss_and_reconnects(cx: &mut TestAppContext) {
     let Some((profile, pw)) = pg_profile() else {
         eprintln!("SKIP: SAVESLOT_TEST_PG_URL not set");
         return;
@@ -418,12 +421,12 @@ fn connect_opens_the_workspace_then_survives_loss_and_reconnects(cx: &mut TestAp
     let conns = view.read_with(cx, |v, _| v.connections.clone());
     conns.update(cx, |c, cx| c.connect_with(profile.clone(), pw.clone(), cx));
     assert!(conns.read_with(cx, |c, _| c.connecting.is_some()));
-    wait_for(cx, "workspace", |cx| {
-        view.read_with(cx, |v, _| matches!(v.screen, Screen::Workspace))
+    wait_for(cx, "main window", |cx| {
+        view.read_with(cx, |v, _| matches!(v.screen, Screen::MainWindow))
     });
     assert!(conns.read_with(cx, |c, _| c.connecting.is_none()));
 
-    let ws = view.read_with(cx, |v, _| v.workspace.clone()).unwrap();
+    let ws = view.read_with(cx, |v, _| v.main_window.clone()).unwrap();
     let pc = ws.read_with(cx, |w, _| w.conns.clone());
     assert_eq!(
         pc.read_with(cx, |c, _| c.session.info().engine),
@@ -558,6 +561,34 @@ fn pressing_enter_in_the_url_box_fills_the_form(cx: &mut TestAppContext) {
     .unwrap();
     assert!(form.read_with(cx, |f, _| f.url_error_for_test().is_some()));
     assert_eq!(form.read_with(cx, |f, cx| f.values(cx).host), "localhost");
+}
+
+/// A pasted URL with no password is saved as a connection that signs in without one, so
+/// connecting does not stop to ask.
+#[gpui_kit::test]
+fn a_connection_pasted_without_a_password_connects_without_asking(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    let _store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    // Nothing listens on port 1: the connect itself fails, which is not what is tested.
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| f.paste("mysql://app@127.0.0.1:1/shop", w, cx))
+    })
+    .unwrap();
+    form.update(cx, |f, cx| f.save(cx));
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.connect_selected(w, cx));
+        assert!(!w.has_active_dialog(cx), "no password prompt");
+    })
+    .unwrap();
+    cx.executor().allow_parking();
 }
 
 /// Pasting a URL fills the form without Enter; typing one character at a time does not apply it.
@@ -999,7 +1030,9 @@ fn editing_a_connection_updates_it_in_place(cx: &mut TestAppContext) {
     p.host = "db.example.com".into();
     p.tls.mode = TlsMode::Disable;
     let id = p.id;
-    conns.update(cx, |m, cx| m.save_profile(p, None, false, cx));
+    conns.update(cx, |m, cx| {
+        m.save_profile(p, None, false, false, cx).unwrap()
+    });
     cx.update_window(window, |_, w, cx| {
         conns.update(cx, |m, cx| m.edit_selected(w, cx))
     })
@@ -1035,10 +1068,10 @@ use saveslot_model::{
     schema_node_id,
 };
 
+use crate::main_window::MainWindow;
 use crate::profile_connections::ProfileConnections;
 use crate::sidebar::SchemaSidebar;
 use crate::tabs::SubView;
-use crate::workspace::Workspace;
 
 pub(crate) fn profile_from(var: &str) -> Option<(ConnectionProfile, Option<Secret>)> {
     let url = std::env::var(var).ok()?;
@@ -1051,17 +1084,17 @@ pub(crate) fn profile_from(var: &str) -> Option<(ConnectionProfile, Option<Secre
 pub(crate) struct Connected {
     pub window: AnyWindowHandle,
     pub view: Entity<AppView>,
-    pub ws: Entity<Workspace>,
+    pub ws: Entity<MainWindow>,
     pub sidebar: Entity<SchemaSidebar>,
     pub conns: Entity<ProfileConnections>,
 }
 
-pub(crate) fn connect_workspace(cx: &mut TestAppContext, var: &str) -> Option<Connected> {
-    connect_workspace_with(cx, var, |_| {})
+pub(crate) fn connect_main_window(cx: &mut TestAppContext, var: &str) -> Option<Connected> {
+    connect_main_window_with(cx, var, |_| {})
 }
 
-/// Like [`connect_workspace`], with `tweak` applied to the user settings before connecting.
-pub(crate) fn connect_workspace_with(
+/// Like [`connect_main_window`], with `tweak` applied to the user settings before connecting.
+pub(crate) fn connect_main_window_with(
     cx: &mut TestAppContext,
     var: &str,
     tweak: impl FnOnce(&mut saveslot_store::UserSettings),
@@ -1070,7 +1103,7 @@ pub(crate) fn connect_workspace_with(
     Some(connect_profile(cx, profile, pw, tweak))
 }
 
-/// Connect `profile` (any engine) and wait for the workspace.
+/// Connect `profile` (any engine) and wait for the main window.
 pub(crate) fn connect_profile(
     cx: &mut TestAppContext,
     profile: ConnectionProfile,
@@ -1082,10 +1115,10 @@ pub(crate) fn connect_profile(
     let (window, view) = open(cx);
     let manager = view.read_with(cx, |v, _| v.connections.clone());
     manager.update(cx, |c, cx| c.connect_with(profile, pw, cx));
-    wait_for(cx, "workspace", |cx| {
-        view.read_with(cx, |v, _| matches!(v.screen, Screen::Workspace))
+    wait_for(cx, "main window", |cx| {
+        view.read_with(cx, |v, _| matches!(v.screen, Screen::MainWindow))
     });
-    let ws = view.read_with(cx, |v, _| v.workspace.clone().unwrap());
+    let ws = view.read_with(cx, |v, _| v.main_window.clone().unwrap());
     let sidebar = ws.read_with(cx, |w, _| w.sidebar.clone());
     let conns = ws.read_with(cx, |w, _| w.conns.clone());
     Connected {
@@ -1107,7 +1140,7 @@ pub(crate) fn has_label(rows: &[ExplorerRow], l: &str) -> bool {
 
 #[gpui_kit::test]
 fn postgres_default_database_expands_to_schema_contents(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     c.sidebar.update(cx, |s, cx| s.set_all_databases(true, cx));
@@ -1150,7 +1183,7 @@ fn postgres_default_database_expands_to_schema_contents(cx: &mut TestAppContext)
 
 #[gpui_kit::test]
 fn cockroach_hides_internal_schemas_and_system_database(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_CRDB_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_CRDB_URL") else {
         return;
     };
     c.sidebar.update(cx, |s, cx| s.set_all_databases(true, cx));
@@ -1175,7 +1208,7 @@ fn cockroach_hides_internal_schemas_and_system_database(cx: &mut TestAppContext)
 
 #[gpui_kit::test]
 fn expanding_a_second_database_opens_a_second_session(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     assert!(
@@ -1205,7 +1238,7 @@ fn expanding_a_second_database_opens_a_second_session(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn filtering_500_tables_is_fast_and_auto_expands(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let db = c.conns.read_with(cx, |p, _| p.primary_database());
@@ -1249,7 +1282,7 @@ fn filtering_500_tables_is_fast_and_auto_expands(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn refresh_and_ddl_events_pick_up_externally_created_tables(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     wait_for(cx, "tables listed", |cx| {
@@ -1292,7 +1325,7 @@ fn refresh_and_ddl_events_pick_up_externally_created_tables(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn opening_the_same_relation_twice_focuses_the_existing_tab(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let db = c.conns.read_with(cx, |p, _| p.primary_database());
@@ -1347,7 +1380,7 @@ fn opening_the_same_relation_twice_focuses_the_existing_tab(cx: &mut TestAppCont
 fn view_source_opens_a_read_only_tab_for_views_and_tables_and_copy_ddl_fills_the_clipboard(
     cx: &mut TestAppContext,
 ) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     wait_for(cx, "tables listed", |cx| {
@@ -1379,7 +1412,7 @@ fn view_source_opens_a_read_only_tab_for_views_and_tables_and_copy_ddl_fills_the
         wait_for(cx, "source text", |cx| {
             c.ws.read_with(cx, |w, cx| {
                 w.tabs.last().is_some_and(|t| {
-                    matches!(&t.view, crate::workspace::TabView::Source(v)
+                    matches!(&t.view, crate::main_window::TabView::Source(v)
                         if v.read(cx).text_for_test().is_some_and(|s| s.to_lowercase().contains(&expect.to_lowercase())))
                 })
             })
@@ -1404,7 +1437,7 @@ fn view_source_opens_a_read_only_tab_for_views_and_tables_and_copy_ddl_fills_the
 
 #[gpui_kit::test]
 fn a_failed_refresh_keeps_the_old_model_and_other_databases_still_work(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     c.sidebar.update(cx, |s, cx| s.set_all_databases(true, cx));
@@ -1436,9 +1469,11 @@ fn a_failed_refresh_keeps_the_old_model_and_other_databases_still_work(cx: &mut 
 }
 
 /// Phase 10: a SQLite connection made through the form ("New file…" = create mode) is saved with
-/// its file in the recent list, opens the workspace, and lists the file's tables under `main`.
+/// its file in the recent list, opens the main window, and lists the file's tables under `main`.
 #[gpui_kit::test]
-fn a_new_sqlite_file_connection_opens_the_workspace_and_lists_its_tables(cx: &mut TestAppContext) {
+fn a_new_sqlite_file_connection_opens_the_main_window_and_lists_its_tables(
+    cx: &mut TestAppContext,
+) {
     use saveslot_core::{Capabilities, SqliteOpenMode};
     let store = setup(cx);
     let dir = tempfile::tempdir().unwrap();
@@ -1482,11 +1517,11 @@ fn a_new_sqlite_file_connection_opens_the_workspace_and_lists_its_tables(cx: &mu
         manager.update(cx, |m, cx| m.connect_selected(w, cx))
     })
     .unwrap();
-    wait_for(cx, "workspace", |cx| {
-        view.read_with(cx, |v, _| matches!(v.screen, Screen::Workspace))
+    wait_for(cx, "main window", |cx| {
+        view.read_with(cx, |v, _| matches!(v.screen, Screen::MainWindow))
     });
     assert!(file.is_file(), "create mode made the file");
-    let ws = view.read_with(cx, |v, _| v.workspace.clone().unwrap());
+    let ws = view.read_with(cx, |v, _| v.main_window.clone().unwrap());
     let c = Connected {
         window,
         view,
@@ -1534,7 +1569,7 @@ fn the_folder_field_offers_existing_folders(cx: &mut TestAppContext) {
     conns.update(cx, |m, cx| {
         let mut p = ConnectionProfile::new("pg-eu");
         p.folder = Some("Prod/EU".into());
-        m.save_profile(p, None, false, cx);
+        m.save_profile(p, None, false, false, cx).unwrap();
         m.create_folder(None, "Archive", cx).unwrap();
     });
     cx.update_window(window, |_, w, cx| {
@@ -1560,7 +1595,7 @@ fn the_folder_field_offers_existing_folders(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_round_trip_to_the_server_is_measured_after_connecting(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     wait_for(cx, "latency measured", |cx| {
@@ -1650,7 +1685,7 @@ fn any_key_skips_the_splash(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_mysql_server_node_expands_to_its_databases(cx: &mut TestAppContext) {
     for var in ["SAVESLOT_TEST_MYSQL_URL", "SAVESLOT_TEST_MARIADB_URL"] {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         let database = c.conns.read_with(cx, |p, _| p.profile.database.clone());
@@ -1661,4 +1696,32 @@ fn the_mysql_server_node_expands_to_its_databases(cx: &mut TestAppContext) {
         let r = rows(cx, &c);
         assert!(has_label(&r, &database), "{var}: {r:?}");
     }
+}
+
+/// Here rather than beside the icons: only tests and the form may name engines (`check-deps.sh`).
+#[test]
+fn every_engine_has_its_own_icon_in_both_styles() {
+    use crate::assets::{Assets, pixel_icon_path};
+    use crate::engine_icon::{LAYERS, layers};
+    use gpui_kit::AssetSource as _;
+
+    let mut drawings = std::collections::BTreeSet::new();
+    for engine in saveslot_core::EngineKind::ALL {
+        assert!(layers(engine).next().is_some(), "{engine:?} has no icon");
+        for layer in layers(engine) {
+            let line = layer.path();
+            let pixel = pixel_icon_path(&line).expect("an icon path");
+            assert!(!pixel.contains("missing"), "{line} has no pixel drawing");
+            for path in [line, pixel] {
+                let Ok(Some(bytes)) = Assets.load(&path) else {
+                    panic!("{path} does not load");
+                };
+                assert!(
+                    drawings.insert(bytes.into_owned()),
+                    "{path} repeats another drawing"
+                );
+            }
+        }
+    }
+    assert_eq!(drawings.len(), LAYERS.len() * 2, "every drawing is used");
 }

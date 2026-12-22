@@ -133,6 +133,12 @@ pub struct History {
     pub max_entries: usize,
     /// Delete entries older than this many days at startup; 0 keeps them until the count limit.
     pub max_age_days: u64,
+    /// Local history of files and consoles: a snapshot this often while editing; 0 turns those off.
+    pub snapshot_minutes: u64,
+    /// Unlabelled snapshots older than this many days are deleted; 0 keeps them.
+    pub snapshot_days: u32,
+    /// The most space the snapshots' texts take, in MiB; the oldest unlabelled go first.
+    pub snapshot_max_mb: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +229,9 @@ impl Default for History {
         Self {
             max_entries: crate::DEFAULT_MAX_ENTRIES,
             max_age_days: 0,
+            snapshot_minutes: 5,
+            snapshot_days: 30,
+            snapshot_max_mb: 200,
         }
     }
 }
@@ -314,6 +323,9 @@ impl UserSettings {
             self.connections.schema_refresh_minutes.min(1_440);
         self.history.max_entries = self.history.max_entries.clamp(100, 1_000_000);
         self.history.max_age_days = self.history.max_age_days.min(36_500);
+        self.history.snapshot_minutes = self.history.snapshot_minutes.min(1_440);
+        self.history.snapshot_days = self.history.snapshot_days.min(36_500);
+        self.history.snapshot_max_mb = self.history.snapshot_max_mb.clamp(10, 10_000);
         saveslot_core::GuardRules::sanitize_table(&mut self.guard);
         self.parameters
             .retain(|k, _| PARAMETER_KEYS.contains(&k.as_str()));

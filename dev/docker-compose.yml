@@ -38,6 +38,13 @@ services:
     image: saveslot-seeded-postgres
     ports: ["127.0.0.1:54323:5432"]
 
+  # The same idea for MySQL 8.4 (dev/seed-mysql, see dev/seed-mysql/README.md).
+  mysql-seeded:
+    profiles: ["seeded"]
+    build: ./seed-mysql
+    image: saveslot-seeded-mysql
+    ports: ["127.0.0.1:33306:3306"]
+
   cockroach:
     image: cockroachdb/cockroach:latest
     command: start-single-node --insecure --accept-sql-without-tls

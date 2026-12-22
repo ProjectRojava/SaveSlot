@@ -1,7 +1,7 @@
 //! Foreign-key navigation in the data view (Phase 12e, ADR-040): **Go to referenced row** from a
 //! foreign-key cell, and **Show referencing rows** from any row, through a picker of the keys
 //! that point at this table. The links and filters come from `saveslot_core::fk_nav`; the
-//! workspace opens (or reuses) the other table's tab with those filters as value filters, so a
+//! main window opens (or reuses) the other table's tab with those filters as value filters, so a
 //! navigated tab is an ordinary filtered table tab. The **detail split** is a second data view
 //! below the grid, on its own data session, whose value filters follow the selected row.
 

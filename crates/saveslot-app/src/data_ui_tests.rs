@@ -13,7 +13,7 @@ use crate::data_tab::DataTab;
 use crate::grid::PagedTableDelegate;
 use crate::state::AppState;
 use crate::tabs::SubView;
-use crate::ui_tests::{Connected, connect_workspace, wait_for};
+use crate::ui_tests::{Connected, connect_main_window, wait_for};
 use saveslot_core::extract::CopyAs;
 
 type Table = Entity<TableState<PagedTableDelegate>>;
@@ -114,7 +114,7 @@ pub(crate) fn run_sql(cx: &mut TestAppContext, var: &str, sql: &str) {
 #[gpui_kit::test]
 fn opening_a_big_table_shows_the_first_page_and_an_estimate(cx: &mut TestAppContext) {
     for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         let (_data, table) = open_table(cx, &c, "big");
@@ -173,7 +173,7 @@ fn scrolling_seeks_by_key_and_a_far_jump_uses_offset_once_and_is_marked_approxim
     cx: &mut TestAppContext,
 ) {
     for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         let (_data, table) = open_table(cx, &c, "big");
@@ -254,7 +254,7 @@ fn filter_by_value(
 fn filter_by_value_from_cells_narrows_rows_and_count_and_clears(cx: &mut TestAppContext) {
     use saveslot_core::ValueOp;
     for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         let (data, table) = open_table(cx, &c, "big");
@@ -310,7 +310,7 @@ fn filter_by_value_from_cells_narrows_rows_and_count_and_clears(cx: &mut TestApp
 
 #[gpui_kit::test]
 fn scrolling_loads_the_needed_pages_and_evicts_far_ones(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let (_data, table) = open_table(cx, &c, "big");
@@ -344,7 +344,7 @@ fn scrolling_loads_the_needed_pages_and_evicts_far_ones(cx: &mut TestAppContext)
 
 #[gpui_kit::test]
 fn sort_filter_and_stale_responses(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let (data, table) = open_table(cx, &c, "big");
@@ -413,7 +413,7 @@ fn sort_filter_and_stale_responses(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn cancelling_a_slow_sort_keeps_the_old_rows(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let (data, table) = open_table(cx, &c, "big");
@@ -438,7 +438,7 @@ fn cancelling_a_slow_sort_keeps_the_old_rows(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn exact_count_honours_the_filter(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let (data, table) = open_table(cx, &c, "big");
@@ -458,7 +458,7 @@ fn exact_count_honours_the_filter(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn copying_a_range_produces_spreadsheet_safe_tsv(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     run_sql(
@@ -522,7 +522,7 @@ fn copying_a_range_produces_spreadsheet_safe_tsv(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn cockroach_hides_rowid_until_asked(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_CRDB_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_CRDB_URL") else {
         return;
     };
     let (data, table) = open_table(cx, &c, "no_pk");
@@ -544,7 +544,7 @@ fn cockroach_hides_rowid_until_asked(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn column_widths_are_remembered_per_table(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let (_data, table) = open_table(cx, &c, "types_demo");
@@ -599,7 +599,7 @@ fn column_widths_are_remembered_per_table(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_missing_table_shows_an_error_instead_of_a_grid(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let db = c.conns.read_with(cx, |p, _| p.primary_database());
@@ -637,7 +637,7 @@ fn a_missing_table_shows_an_error_instead_of_a_grid(cx: &mut TestAppContext) {
 fn the_inspector_offers_json_and_hex_views_only_when_they_apply(cx: &mut TestAppContext) {
     use crate::inspector::{InspectView, Inspector};
     use saveslot_core::TypeClass;
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let mk = |cx: &mut TestAppContext, class, value: Option<&str>| {
@@ -677,7 +677,7 @@ fn the_inspector_offers_json_and_hex_views_only_when_they_apply(cx: &mut TestApp
 
 #[gpui_kit::test]
 fn the_filter_bar_completes_columns_and_flags_unknown_ones(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let db = c.conns.read_with(cx, |p, _| p.primary_database());
@@ -716,7 +716,7 @@ fn the_filter_bar_completes_columns_and_flags_unknown_ones(cx: &mut TestAppConte
 
 #[gpui_kit::test]
 fn the_order_by_bar_follows_header_sorts_and_applies_typed_columns(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let (data, table) = open_table(cx, &c, "big");
@@ -765,7 +765,7 @@ fn the_order_by_bar_follows_header_sorts_and_applies_typed_columns(cx: &mut Test
 fn quick_filters_on_a_table_run_on_the_server_and_show_as_chips(cx: &mut TestAppContext) {
     use crate::grid::QuickOp;
     for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         let (data, table) = open_table(cx, &c, "big");
@@ -839,7 +839,7 @@ fn fk_sql(p: &str) -> [String; 6] {
 #[gpui_kit::test]
 fn from_an_order_go_to_its_customer_back_and_on_to_the_customers_orders(cx: &mut TestAppContext) {
     for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         for sql in fk_sql("phase12_fknav") {
@@ -922,7 +922,7 @@ fn from_an_order_go_to_its_customer_back_and_on_to_the_customers_orders(cx: &mut
 #[gpui_kit::test]
 fn the_detail_split_follows_the_selected_customer_and_closes_with_the_tab(cx: &mut TestAppContext) {
     let var = "SAVESLOT_TEST_PG_URL";
-    let Some(c) = connect_workspace(cx, var) else {
+    let Some(c) = connect_main_window(cx, var) else {
         return;
     };
     for sql in fk_sql("phase12_fkdetail") {
@@ -982,7 +982,7 @@ fn the_detail_split_follows_the_selected_customer_and_closes_with_the_tab(cx: &m
 fn the_aggregate_panel_sums_a_table_range_exactly_and_hides_for_one_cell(cx: &mut TestAppContext) {
     use saveslot_core::aggregate::Stat;
     let var = "SAVESLOT_TEST_PG_URL";
-    let Some(c) = connect_workspace(cx, var) else {
+    let Some(c) = connect_main_window(cx, var) else {
         return;
     };
     for sql in [
@@ -1021,7 +1021,7 @@ fn the_aggregate_panel_sums_a_table_range_exactly_and_hides_for_one_cell(cx: &mu
 fn the_record_view_shows_the_focused_row_with_column_comments(cx: &mut TestAppContext) {
     use crate::grid::GridView;
     let var = "SAVESLOT_TEST_PG_URL";
-    let Some(c) = connect_workspace(cx, var) else {
+    let Some(c) = connect_main_window(cx, var) else {
         return;
     };
     for sql in [
@@ -1062,7 +1062,7 @@ fn the_record_view_shows_the_focused_row_with_column_comments(cx: &mut TestAppCo
 
 #[gpui_kit::test]
 fn the_filter_bar_chains_conditions_with_and_and_or(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let db = c.conns.read_with(cx, |p, _| p.primary_database());
@@ -1121,7 +1121,7 @@ fn the_filter_bar_chains_conditions_with_and_and_or(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_space_typed_in_the_filter_bar_is_text_not_a_grid_shortcut(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let (data, _table) = open_table(cx, &c, "big");
@@ -1143,7 +1143,7 @@ fn a_space_typed_in_the_filter_bar_is_text_not_a_grid_shortcut(cx: &mut TestAppC
 #[gpui_kit::test]
 fn the_filter_bar_offers_an_enum_columns_values_after_the_operator(cx: &mut TestAppContext) {
     for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             eprintln!("SKIP: {var} not set");
             continue;
         };
@@ -1316,7 +1316,7 @@ fn the_filter_bar_offers_a_check_lists_values_on_sqlite(cx: &mut TestAppContext)
 
 #[gpui_kit::test]
 fn the_filter_bar_underlines_problems_and_stays_one_line(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let db = c.conns.read_with(cx, |p, _| p.primary_database());
@@ -1390,7 +1390,7 @@ fn wait_for_action(
 fn opening_a_table_is_one_action_with_its_steps(cx: &mut TestAppContext) {
     use saveslot_core::timing::OpKind;
     for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         let _ = open_table(cx, &c, "big");
@@ -1412,7 +1412,7 @@ fn opening_a_table_is_one_action_with_its_steps(cx: &mut TestAppContext) {
 fn opening_a_table_names_its_steps(cx: &mut TestAppContext) {
     use saveslot_core::timing::OpKind;
     for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         let _ = open_table(cx, &c, "big");
@@ -1456,7 +1456,7 @@ fn opening_a_table_names_its_steps(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn scrolling_is_an_action_of_its_own(cx: &mut TestAppContext) {
     use saveslot_core::timing::OpKind;
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let (_data, table) = open_table(cx, &c, "big");
@@ -1484,7 +1484,7 @@ fn scrolling_is_an_action_of_its_own(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn sorting_is_an_action_of_its_own(cx: &mut TestAppContext) {
     use saveslot_core::timing::OpKind;
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let (_data, table) = open_table(cx, &c, "big");
@@ -1504,7 +1504,7 @@ fn sorting_is_an_action_of_its_own(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn clearing_the_operation_log_empties_it(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let _ = open_table(cx, &c, "big");

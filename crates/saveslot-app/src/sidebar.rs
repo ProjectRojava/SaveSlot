@@ -35,6 +35,7 @@ use saveslot_model::{
 };
 
 use crate::actions::*;
+use crate::engine_icon::EngineIcon;
 use crate::i18n::t;
 use crate::keymap::CTX_SIDEBAR;
 use crate::object_dialog::ObjectTarget;
@@ -117,6 +118,8 @@ pub enum SidebarEvent {
     /// Fill a table with generated test rows.
     GenerateTestData(RelationRef),
     Maintenance(crate::maintenance_dialog::Origin),
+    /// Add or remove a bookmark on an object.
+    Bookmark(ObjectRef),
     FindUsages {
         database: String,
         schema: String,
@@ -432,6 +435,11 @@ impl SchemaSidebar {
     fn selected_row(&self) -> Option<ExplorerRow> {
         let id = self.selected.as_ref()?;
         self.rows.iter().find(|r| &r.id == id).cloned()
+    }
+
+    #[cfg(test)]
+    pub fn selected_id_for_test(&self) -> Option<String> {
+        self.selected.clone()
     }
 
     pub fn select(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1319,6 +1327,10 @@ fn render_row(
     let (icon, tone) = row_icon(&row.kind, row.expanded, &row.badges);
     el = el.child(if matches!(row.kind, NodeKind::Spinner) {
         Spinner::new().xsmall().into_any_element()
+    } else if matches!(row.kind, NodeKind::Database) {
+        // A database shows the engine it lives in.
+        let engine = view.read(cx).conns.read(cx).session.info().engine;
+        EngineIcon::new(engine, px(14.)).into_any_element()
     } else {
         Icon::new(icon)
             .size(px(14.))
@@ -1623,6 +1635,7 @@ fn render_row(
                 .menu("Copy qualified name", Box::new(CopyQualifiedName))
                 .menu("SELECT * in new query tab", Box::new(SelectStarQuery))
                 .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
+                .menu("Add to or remove from bookmarks", Box::new(ToggleBookmark))
                 .menu("Export…", Box::new(ExportRelation))
                 .menu("Import data…", Box::new(ImportIntoTable))
                 .menu("Generate test data…", Box::new(GenerateTestData))
@@ -1659,6 +1672,7 @@ fn render_row(
         .menu("Edit comment…", Box::new(EditComment))
         .menu("Copy name", Box::new(CopyName))
         .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
+        .menu("Add to or remove from bookmarks", Box::new(ToggleBookmark))
         .menu("Drop…", Box::new(DropObject))
         .menu("Refresh", Box::new(Refresh)),
         MenuKind::Code => menu
@@ -1671,6 +1685,7 @@ fn render_row(
             .menu("Edit comment…", Box::new(EditComment))
             .menu("Copy name", Box::new(CopyName))
             .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
+            .menu("Add to or remove from bookmarks", Box::new(ToggleBookmark))
             .menu("Drop…", Box::new(DropObject))
             .menu("Refresh", Box::new(Refresh)),
         MenuKind::Column => menu
@@ -2080,6 +2095,11 @@ impl Render for SchemaSidebar {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleFavorite, _, cx| this.toggle_favorite(cx)))
+            .on_action(cx.listener(|this, _: &ToggleBookmark, _, cx| {
+                if let Some(o) = this.selected_object() {
+                    cx.emit(SidebarEvent::Bookmark(o));
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &QuickDocumentation, _, cx| this.quick_documentation(cx)),
             )

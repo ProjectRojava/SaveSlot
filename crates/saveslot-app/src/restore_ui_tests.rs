@@ -10,28 +10,28 @@ use saveslot_pg::SessionHandle;
 use saveslot_store::DraftStore;
 
 use crate::app_view::{AppView, Screen};
+use crate::main_window::MainWindow;
 use crate::query_ui_tests::{new_query, set_text};
 use crate::state::AppState;
 use crate::ui_tests::{open, setup};
-use crate::workspace::Workspace;
 
-fn open_workspace(
+fn open_main_window(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
     view: &Entity<AppView>,
     profile: &ConnectionProfile,
-) -> Entity<Workspace> {
+) -> Entity<MainWindow> {
     let rt = cx.update(|cx| cx.global::<AppState>().runtime.clone());
     let fake = SessionHandle::fake(&rt);
     let p = profile.clone();
     cx.update_window(window, |_, w, cx| {
-        view.update(cx, |v, cx| v.open_workspace(p, None, fake, w, cx))
+        view.update(cx, |v, cx| v.open_main_window(p, None, fake, w, cx))
     })
     .unwrap();
-    view.read_with(cx, |v, _| v.workspace.clone().unwrap())
+    view.read_with(cx, |v, _| v.main_window.clone().unwrap())
 }
 
-fn texts(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<(String, String, usize)> {
+fn texts(cx: &mut TestAppContext, ws: &Entity<MainWindow>) -> Vec<(String, String, usize)> {
     ws.read_with(cx, |w, cx| {
         w.tabs
             .iter()
@@ -55,7 +55,7 @@ fn a_killed_app_gets_its_consoles_back_with_text_and_cursor(cx: &mut TestAppCont
     cx.executor().allow_parking();
     let (window, view) = open(cx);
     let profile = ConnectionProfile::new("restore me");
-    let ws = open_workspace(cx, window, &view, &profile);
+    let ws = open_main_window(cx, window, &view, &profile);
     assert_eq!(
         ws.read_with(cx, |w, _| w.restored_consoles),
         0,
@@ -77,13 +77,13 @@ fn a_killed_app_gets_its_consoles_back_with_text_and_cursor(cx: &mut TestAppCont
     assert_eq!(drafts[0].text, sql_a);
     assert_eq!(drafts[0].caret, 12);
 
-    // "Kill" the app: the workspace is dropped without any goodbye, then SaveSlot starts again.
+    // "Kill" the app: the main window is dropped without any goodbye, then SaveSlot starts again.
     cx.update_window(window, |_, w, cx| {
-        view.update(cx, |v, cx| v.close_workspace(w, cx))
+        view.update(cx, |v, cx| v.close_main_window(w, cx))
     })
     .unwrap();
     drop((ws, a, b));
-    let ws = open_workspace(cx, window, &view, &profile);
+    let ws = open_main_window(cx, window, &view, &profile);
     assert_eq!(ws.read_with(cx, |w, _| w.restored_consoles), 2);
     let got = texts(cx, &ws);
     assert_eq!(got.len(), 2, "{got:?}");
@@ -102,7 +102,7 @@ fn closing_a_console_on_purpose_forgets_it_and_profiles_do_not_mix(cx: &mut Test
     cx.executor().allow_parking();
     let (window, view) = open(cx);
     let (p1, p2) = (ConnectionProfile::new("one"), ConnectionProfile::new("two"));
-    let ws = open_workspace(cx, window, &view, &p1);
+    let ws = open_main_window(cx, window, &view, &p1);
     for text in ["select 'keep'", "select 'close me'"] {
         let q = new_query(cx, window, &ws, None);
         set_text(cx, window, &q, text, 0);
@@ -134,11 +134,11 @@ fn closing_a_console_on_purpose_forgets_it_and_profiles_do_not_mix(cx: &mut Test
         "confirming disconnects"
     );
     cx.update_window(window, |_, w, cx| {
-        view.update(cx, |v, cx| v.close_workspace(w, cx))
+        view.update(cx, |v, cx| v.close_main_window(w, cx))
     })
     .unwrap();
     drop(ws);
-    let again = open_workspace(cx, window, &view, &p1);
+    let again = open_main_window(cx, window, &view, &p1);
     assert_eq!(
         texts(cx, &again)
             .iter()
@@ -148,11 +148,11 @@ fn closing_a_console_on_purpose_forgets_it_and_profiles_do_not_mix(cx: &mut Test
     );
     // Another profile starts clean.
     cx.update_window(window, |_, w, cx| {
-        view.update(cx, |v, cx| v.close_workspace(w, cx))
+        view.update(cx, |v, cx| v.close_main_window(w, cx))
     })
     .unwrap();
     drop(again);
-    let other = open_workspace(cx, window, &view, &p2);
+    let other = open_main_window(cx, window, &view, &p2);
     assert!(texts(cx, &other).is_empty());
     assert_eq!(other.read_with(cx, |w, _| w.restored_consoles), 0);
 }
@@ -163,7 +163,7 @@ fn quitting_saves_without_waiting_for_the_timer(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let (window, view) = open(cx);
     let profile = ConnectionProfile::new("quit");
-    let ws = open_workspace(cx, window, &view, &profile);
+    let ws = open_main_window(cx, window, &view, &profile);
     let q = new_query(cx, window, &ws, None);
     set_text(cx, window, &q, "select 'typed just now'", 3);
     assert!(saved(cx, &profile).is_empty(), "the timer has not fired");

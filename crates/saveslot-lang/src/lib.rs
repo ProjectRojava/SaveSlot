@@ -35,6 +35,7 @@ mod result_shape;
 mod routines;
 mod scope;
 mod snapshot;
+mod symbols;
 mod templates;
 mod ty;
 mod usages;
@@ -83,6 +84,7 @@ pub use result_shape::query_shape;
 pub use saveslot_sql::Dialect as SqlDialect;
 pub use scope::{ColumnOwner, CteDef, RefKind, Reference, Resolved, Scope, Source, SourceKind};
 pub use snapshot::{ColumnInfo, ModelSnapshot};
+pub use symbols::{Symbol, SymbolKind, symbols};
 pub use templates::{
     Expansion, Template, TemplateContext, TemplateSet, Variable, context_at,
     expand as expand_template, postfix_completions, template_completions,

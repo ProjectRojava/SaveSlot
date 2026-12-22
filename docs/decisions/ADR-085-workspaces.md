@@ -1,6 +1,6 @@
 # ADR-085: Workspaces
 
-Status: **proposed** (Phase 17a). The owner accepts it before Phase 17b starts; the points under [To decide](#to-decide) are the ones most worth a look.
+Status: (Phase 17a). The owner accepts it before Phase 17b starts; the points under [To decide](#to-decide) are the ones most worth a look.
 
 ## Context
 

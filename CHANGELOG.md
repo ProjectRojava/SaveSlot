@@ -6,6 +6,17 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Added
 
+- **Workspaces**: open a folder as a SQL project. Data sources, file mappings, code style, inspections, templates, extractors and virtual foreign keys saved in its `.saveslot/` folder travel with the repository; passwords stay in each person's keychain. See `docs/user/workspaces.md`.
+- A **Files** window (Alt+1) with the workspace, attached folders and Scratches: create, rename, move and move to the trash.
+- SQL **files in the editor**: Ctrl+S saves, Ctrl+Alt+S saves as; unsaved text survives a restart, and a change made by another program is never overwritten without asking.
+- A file or folder can be **mapped to a data source, database and schema**. A file mapped to another data source than the connected one does not run, nor does a mapped file whose workspace is not open or whose `workspace.toml` cannot be read.
+- **Go to file** (Ctrl+Shift+N) and **Go to symbol** (Ctrl+Alt+Shift+N): Search Everywhere finds the workspace's files, the objects and `WITH` names they declare, and their statements.
+- **Find usages and rename** search every `.sql` file of the workspace, with progress and Cancel. Files are rewritten all or none, and kept in local history first.
+- **Bookmarks**: F11 on a line or an explorer object, Ctrl+F11 for a digit or letter, Shift+F11 to list them.
+- **Local history**: earlier versions of every file and console are kept, can be compared with the current text and restored, deleted files included. Settings → History limits how much is kept.
+- **Git status** (read-only): in a workspace that is a Git repository, Files shows changed files with a colour and a letter, the editor marks changed lines and offers Diff with HEAD, and the status bar names the branch.
+- Each database engine has its own icon in its brand colours: an elephant for PostgreSQL, a cockroach for CockroachDB, a feather for SQLite, a dolphin for MySQL and a seal for MariaDB. They show in the connection list, the connection form, the explorer and the status bar, in pixels with the pixel themes and in lines with the others.
+- The status bar's background has a tint of the database's brand colour. The environment (production, staging, development) keeps its coloured block and the line along the top.
 - MySQL and MariaDB: copying and importing now map column types to and from MySQL and MariaDB (before, every column became text).
 - MySQL and MariaDB: rows can be loaded into them (import, copy, generated test data). SaveSlot uses `LOAD DATA LOCAL INFILE` when the server allows it and batched `INSERT` otherwise; a value the server would have shortened or changed is reported as a failed row. A failed or cancelled load drops a table it created and puts back a table it was replacing.
 - MySQL and MariaDB: SQL export (insert, update, upsert) can be written for them.
@@ -20,12 +31,19 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Fixed
 
+- A query that returns no rows no longer draws an empty-box icon on top of the "returned no rows" message.
 - "Maintenance…" is no longer offered on CockroachDB schemas and databases, where it had nothing to do.
+- A pasted connection string with no password no longer makes SaveSlot ask for one when you connect.
 - MySQL and MariaDB: **Info and sizes** failed with "session closed"; it now shows the table, index and total size.
 - MySQL and MariaDB: "Select top rows", table export, "Copy as" SQL and "Copy qualified name" quoted names with double quotes, which these servers read as text.
 - MySQL and MariaDB: the object tree could not be opened in the app ("access denied to database 'server'"), and was empty until "all databases" was turned on.
 
 ### Internal
+
+- The application window's code is now `main_window` (it was `workspace`); the name belongs to the new feature. New dependencies: `trash` 5.4.2 (files go to the system trash; it brings `urlencoding` on Linux) and `sha2`.
+- Implementation plan for Phase 17 subphases 17b to 17e (workspaces and files, local history, file index and bookmarks, read-only Git).
+- Read-only Git uses `gix` 0.90.0 (a new dependency tree) and never reads configuration from the repository itself; ADR-089 records how phases 17b to 17e were built. The file index uses `notify` 9.0.0.
+- A seeded MySQL 8.4 image for trying SaveSlot by hand (`dev/seed-mysql`, Compose service `mysql-seeded`).
 
 - MySQL and MariaDB (16h): the DDL reader understands their spelling (backticks, `KEY`, `UNIQUE KEY`, `AUTO_INCREMENT`, table options, `USE`, `DROP` of triggers, events and indexes, routines wrapped in `DELIMITER`), so a folder of `.sql` files or a dump compares with a live database; what it does not read (partitions, `LIKE`/`AS SELECT`, an inline `REFERENCES` the server ignores, an invisible index) is reported with file and line. Random schemas written by the generator read back as themselves on both servers, and a folder compared with the database it made shows no difference but the server's rewrite of a view.
 - MySQL and MariaDB (16h): the random-schema property test (`ddl_property`) and the kind tests (`ddl_kinds`, `table_draft`, `table_form_read`, `drop`) run on MySQL and MariaDB with a private database each. They found a unique key read as a different thing than a unique index (now one thing in the compare), MariaDB's schema-qualified trigger text, and indexes the servers cannot have (a partial index, `INCLUDE`, `NULLS NOT DISTINCT` are now refused instead of written without their meaning); the table dialog refuses to rename a table or column a view or trigger reads, and drops and re-adds a check that reads a renamed column.

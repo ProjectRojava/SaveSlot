@@ -56,8 +56,13 @@ fn plan_from(engine: EngineKind, rs: &saveslot_core::ResultSet) -> Plan {
 impl QueryTab {
     /// Explain the statement at the caret (or the selection).
     pub fn explain(&mut self, analyze: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.run.is_some() || self.explaining {
+        if self.run.is_some() || self.explaining || self.refuse_elsewhere(window, cx) {
             return;
+        }
+        if self.schema_to_set(cx).is_some() {
+            return self.with_schema_set(window, cx, move |this, window, cx| {
+                this.explain(analyze, window, cx)
+            });
         }
         let Some((sql, _)) = self
             .statements_for(RunScope::Statement, cx)

@@ -14,7 +14,7 @@ use saveslot_core::{ConnectionProfile, SqliteOpenMode, SqliteSettings};
 use crate::data_ui_tests::run_sql;
 use crate::dump_dialog::{DumpDialog, open_dump_dialog, request_for};
 use crate::task_manager::TaskManager;
-use crate::ui_tests::{Connected, connect_profile, connect_workspace_with, wait_for};
+use crate::ui_tests::{Connected, connect_main_window_with, connect_profile, wait_for};
 
 fn open(cx: &mut TestAppContext, c: &Connected, restore: bool) -> Entity<DumpDialog> {
     let db = c.conns.read_with(cx, |c, _| c.profile.database.clone());
@@ -66,7 +66,7 @@ fn a_dump_restores_selected_items_with_a_live_log(cx: &mut TestAppContext) {
         return;
     };
     let var = "SAVESLOT_TEST_PG_URL";
-    let Some(c) = connect_workspace_with(cx, var, |s| {
+    let Some(c) = connect_main_window_with(cx, var, |s| {
         s.advanced.pg_tools_dir = PathBuf::from(&bin).to_string_lossy().into_owned();
     }) else {
         return;
@@ -193,7 +193,7 @@ fn a_tool_older_than_the_server_is_named_and_needs_a_confirmation(cx: &mut TestA
     let Some(bin) = std::env::var_os("SAVESLOT_TEST_PG_BIN") else {
         return;
     };
-    let Some(c) = connect_workspace_with(cx, "SAVESLOT_TEST_PG_URL", |s| {
+    let Some(c) = connect_main_window_with(cx, "SAVESLOT_TEST_PG_URL", |s| {
         s.advanced.pg_tools_dir = PathBuf::from(&bin).to_string_lossy().into_owned();
     }) else {
         return;
@@ -236,12 +236,12 @@ fn mysql_dumps_a_table_and_restores_it_after_confirmation(cx: &mut TestAppContex
     let Some(bin) = std::env::var_os("SAVESLOT_TEST_MYSQL_BIN") else {
         return;
     };
-    // A relative folder is relative to the workspace.
+    // A relative folder is relative to the main window.
     let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join(bin);
     for var in ["SAVESLOT_TEST_MYSQL_URL", "SAVESLOT_TEST_MARIADB_URL"] {
-        let Some(c) = connect_workspace_with(cx, var, |s| {
+        let Some(c) = connect_main_window_with(cx, var, |s| {
             s.advanced.mysql_tools_dir = bin.to_string_lossy().into_owned();
         }) else {
             continue;
