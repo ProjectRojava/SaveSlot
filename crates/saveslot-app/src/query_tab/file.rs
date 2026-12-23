@@ -2,6 +2,7 @@
 //! never over what someone else wrote without a yes, and an outside change never takes the text
 //! out of the editor.
 
+use gpui_kit::prelude::FluentBuilder as _;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
@@ -318,6 +319,10 @@ impl QueryTab {
                 .title(title)
                 .description(body)
                 .ok_text(ok)
+                // Recreating a file that is gone loses nothing; overwriting one does.
+                .when(!gone, |a| {
+                    a.ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                })
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
                     me.update(cx, |q, cx| q.write_file(true, window, cx));

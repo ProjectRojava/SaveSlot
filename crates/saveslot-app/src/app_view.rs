@@ -132,6 +132,7 @@ impl AppView {
                     .title(title)
                     .description(description)
                     .ok_text("Quit")
+                    .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                     .show_cancel(true)
                     .on_ok(|_, _, cx| {
                         cx.global::<AppState>().flush();
@@ -161,6 +162,7 @@ impl AppView {
                     .title(t!("tasks-quit-title"))
                     .description(format!("{list}{more}\n{}", t!("tasks-quit-description")))
                     .ok_text(t!("tasks-quit-ok"))
+                    .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                     .cancel_text(t!("tasks-quit-keep"))
                     .show_cancel(true)
                     .on_ok(|_, _, cx| {
@@ -178,6 +180,7 @@ impl AppView {
                     .title(t!("file-quit-title"))
                     .description(t!("file-quit-body", count = unsaved))
                     .ok_text(t!("file-quit-ok"))
+                    .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                     .show_cancel(true)
                     .on_ok(|_, _, cx| {
                         cx.global::<AppState>().flush();

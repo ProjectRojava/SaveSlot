@@ -253,8 +253,8 @@ impl DataTab {
                         .child(
                             Button::new("fk-detail-close")
                                 .xsmall()
-                                .ghost()
                                 .label("Close")
+                                .with_variant(crate::ui::destructive(cx))
                                 .on_click(cx.listener(|this, _, _, cx| this.close_detail(cx))),
                         ),
                 )

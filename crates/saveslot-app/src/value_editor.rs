@@ -631,8 +631,8 @@ impl ValueEditor {
                     .child(
                         Button::new(("value-item-remove", i))
                             .xsmall()
-                            .ghost()
                             .icon(IconName::Close)
+                            .with_variant(crate::ui::destructive(cx))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if i < this.items.len() {
                                     this.items.remove(i);

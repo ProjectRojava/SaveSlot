@@ -318,6 +318,7 @@ impl ConnectionManager {
                                 t!("connections-delete-button"),
                                 &DeleteConnection,
                             )
+                            .with_variant(crate::ui::destructive(cx))
                             .on_click(cx.listener(
                                 |this, _, window, cx| this.confirm_delete_selected(window, cx),
                             )),

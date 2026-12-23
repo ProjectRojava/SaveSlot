@@ -946,6 +946,7 @@ impl Render for UsagesDialog {
             Button::new("usages-cancel")
                 .small()
                 .label("Cancel")
+                .with_variant(crate::ui::destructive(cx))
                 .on_click(cx.listener(|d, _, _, cx| d.stop(cx)))
         } else {
             Button::new("usages-search")

@@ -551,6 +551,7 @@ impl DataTab {
                         gpui_kit::assets::IconName::Close,
                         t!("find-close"),
                     )
+                    .with_variant(crate::ui::destructive(cx))
                     .on_click(cx.listener(|this, _, w, cx| this.close_find(w, cx))),
                 ),
         )

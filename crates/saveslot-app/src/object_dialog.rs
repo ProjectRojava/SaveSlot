@@ -874,6 +874,7 @@ impl Render for ObjectDialog {
                 Button::new("object-stop")
                     .small()
                     .label("Stop")
+                    .with_variant(crate::ui::destructive(cx))
                     .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
             )
         } else {

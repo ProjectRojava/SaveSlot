@@ -139,6 +139,7 @@ impl Render for TaskList {
                     Button::new(("cancel-task", id))
                         .small()
                         .label(t!("tasks-cancel"))
+                        .with_variant(crate::ui::destructive(cx))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.manager.update(cx, |m, cx| m.cancel(id, cx));
                         })),
@@ -178,6 +179,7 @@ impl Render for TaskList {
                     Button::new("clear-tasks")
                         .small()
                         .label(t!("tasks-clear-finished"))
+                        .with_variant(crate::ui::destructive(cx))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.manager.update(cx, |m, cx| m.clear_finished(cx))
                         })),
@@ -187,6 +189,7 @@ impl Render for TaskList {
                         .small()
                         .primary()
                         .label(t!("tasks-close"))
+                        .with_variant(crate::ui::destructive(cx))
                         .on_click(|_, window, cx| window.close_dialog(cx)),
                 ),
         )

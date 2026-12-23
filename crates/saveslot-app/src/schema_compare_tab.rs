@@ -726,6 +726,7 @@ impl SchemaCompareTab {
                     Button::new(SharedString::from(format!("delete-snapshot-{side}")))
                         .xsmall()
                         .label("Delete snapshot")
+                        .with_variant(crate::ui::destructive(cx))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.delete_snapshot(side, window, cx);
                         })),
@@ -998,6 +999,7 @@ impl Render for SchemaCompareTab {
                     Button::new("compare-cancel")
                         .small()
                         .label("Cancel")
+                        .with_variant(crate::ui::destructive(cx))
                         .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                 )
             });

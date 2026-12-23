@@ -710,6 +710,7 @@ impl DataTab {
                         ),
                 )
                 .ok_text("Discard")
+                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
                     m_ok.update(cx, |t, cx| {

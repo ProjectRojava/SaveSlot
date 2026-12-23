@@ -7,6 +7,7 @@
 //! size) applies to them; hairlines and fixed chrome heights are pixels.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariant};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
@@ -186,6 +187,18 @@ pub fn separator(cx: &App) -> Div {
         .h(px(18.))
         .mx(space::XS)
         .bg(cx.theme().border)
+}
+
+/// The look of a button that closes, removes, stops or discards: the theme's danger colour on a
+/// clear background, so it does not read as one of the harmless buttons beside it.
+pub fn destructive(cx: &App) -> ButtonVariant {
+    let danger = cx.theme().danger;
+    ButtonVariant::Custom(
+        ButtonCustomVariant::new(cx)
+            .foreground(danger)
+            .hover(danger.opacity(0.15))
+            .active(danger.opacity(0.25)),
+    )
 }
 
 /// A flexible gap that pushes the following items to the end of a row.

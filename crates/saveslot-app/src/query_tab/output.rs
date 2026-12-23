@@ -39,6 +39,7 @@ impl QueryTab {
                 .title(format!("Close pinned result \"{title}\"?"))
                 .description("It was pinned to keep it. This cannot be undone.")
                 .ok_text("Close")
+                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     me.update(cx, |t, cx| t.remove_result(ix, cx));

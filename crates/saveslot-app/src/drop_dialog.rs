@@ -462,6 +462,7 @@ impl Render for DropDialog {
                 Button::new("drop-stop")
                     .small()
                     .label("Stop")
+                    .with_variant(crate::ui::destructive(cx))
                     .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
             )
         } else {

@@ -2326,8 +2326,8 @@ fn quick_panel(q: &QuickPanel, cx: &mut Context<SchemaSidebar>) -> impl IntoElem
                 .child(
                     Button::new("quick-close")
                         .small()
-                        .ghost()
                         .icon(IconName::X)
+                        .with_variant(crate::ui::destructive(cx))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.quick = None;
                             cx.notify();

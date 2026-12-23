@@ -2473,6 +2473,7 @@ impl Render for QueryTab {
                     &CancelQuery,
                 )
                 .disabled(running.is_none())
+                .with_variant(crate::ui::destructive(cx))
                 .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
             )
             .child(ui::separator(cx))
@@ -2570,11 +2571,11 @@ impl Render for QueryTab {
                 .child(
                     Button::new("rollback")
                         .small()
-                        .outline()
                         .icon(IconName::Undo2)
                         .map(|b| ui::label_font(b, cx))
                         .label(t!("query-rollback"))
                         .tooltip_with_action(t!("query-rollback"), &RollbackTransaction, None)
+                        .with_variant(crate::ui::destructive(cx))
                         .on_click(cx.listener(|this, _, w, cx| this.rollback(w, cx))),
                 )
                 .child(
@@ -2590,6 +2591,7 @@ impl Render for QueryTab {
                         t!("query-rollback-to"),
                     )
                     .dropdown_caret(true)
+                    .with_variant(crate::ui::destructive(cx))
                     .dropdown_menu(move |menu, _, _| {
                         let mut menu = menu.label(t!("query-rollback-to"));
                         for name in &names {
@@ -2863,12 +2865,14 @@ impl Render for QueryTab {
                             IconName::ListX,
                             t!("query-close-others"),
                         )
+                        .with_variant(crate::ui::destructive(cx))
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.close_other_results(i, cx)),
                         ),
                     )
                     .child(
                         ui::icon_button("result-close", IconName::X, t!("query-close-result"))
+                            .with_variant(crate::ui::destructive(cx))
                             .on_click(
                                 cx.listener(move |this, _, w, cx| this.close_result(i, w, cx)),
                             ),
@@ -2878,6 +2882,7 @@ impl Render for QueryTab {
             strip = strip.child(
                 ui::icon_button("output-clear", IconName::Eraser, t!("query-clear-output"))
                     .disabled(self.messages.is_empty())
+                    .with_variant(crate::ui::destructive(cx))
                     .on_click(cx.listener(|this, _, _, cx| this.clear_output(cx))),
             );
         }
@@ -3005,7 +3010,7 @@ impl Render for QueryTab {
                                     .xsmall()
                                     .outline()
                                     .label(label)
-                                    .icon(IconName::Close)
+                                    .icon(Icon::new(IconName::Close).text_color(cx.theme().danger))
                                     .tooltip(t!("data-remove-value-filter"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.change_result_filters(tab, cx, |d| {

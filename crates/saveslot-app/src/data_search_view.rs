@@ -595,6 +595,7 @@ impl Render for DataSearchView {
                     Button::new("search-stop")
                         .small()
                         .label("Cancel search")
+                        .with_variant(crate::ui::destructive(cx))
                         .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
                 } else {
                     Button::new("search-go")
@@ -618,6 +619,7 @@ impl Render for DataSearchView {
                 Button::new("search-close")
                     .small()
                     .label("Close")
+                    .with_variant(crate::ui::destructive(cx))
                     .on_click(|_, window, cx| window.close_dialog(cx)),
             ),
         )

@@ -1219,6 +1219,7 @@ impl ConnectionForm {
                         t!("connections-form-paste-another"),
                     )
                     .xsmall()
+                    .with_variant(crate::ui::destructive(cx))
                     .on_click(cx.listener(|this, _, window, cx| this.paste_another(window, cx))),
                 ),
         )

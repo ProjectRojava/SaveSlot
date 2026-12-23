@@ -2,9 +2,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Selectable as _;
-use gpui_kit::component::button::{
-    Button, ButtonCustomVariant, ButtonVariant, ButtonVariants as _,
-};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::theme::ActiveTheme as _;
@@ -2400,6 +2398,7 @@ impl MainWindow {
                         "Your changes to the table have not been run. Closing discards them.",
                     )
                     .ok_text("Close")
+                    .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                     .show_cancel(true)
                     .on_ok(move |_, _, cx| {
                         me.update(cx, |w, cx| w.close_tab_by_id(id, cx));
@@ -2419,6 +2418,7 @@ impl MainWindow {
                     .title(format!("Close {title}?"))
                     .description("Changes that are not compiled are discarded when you close it.")
                     .ok_text("Close")
+                    .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                     .show_cancel(true)
                     .on_ok(move |_, _, cx| {
                         me.update(cx, |w, cx| w.close_tab_by_id(id, cx));
@@ -2480,6 +2480,7 @@ impl MainWindow {
                         .title(format!("Close {title}?"))
                         .description("The script in this console is discarded when you close it.")
                         .ok_text("Close")
+                        .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                         .show_cancel(true)
                         .on_ok(move |_, _, cx| {
                             me.update(cx, |w, cx| w.close_tab_by_id(id, cx));
@@ -2518,6 +2519,7 @@ impl MainWindow {
                         })),
                 )
                 .ok_text("Rollback")
+                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     q.update(cx, |q, cx| q.rollback_and_close_session(cx));
@@ -2958,7 +2960,6 @@ impl MainWindow {
     /// environment colour, the database picker, then the main window and app commands as icon buttons.
     pub fn title_bar_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let danger = cx.theme().danger;
         // The badges' pixel corners must match the bar they sit on, not the window background.
         let title_bar = cx.theme().title_bar;
         let c = self.conns.read(cx);
@@ -3032,12 +3033,7 @@ impl MainWindow {
                     &Disconnect,
                 )
                 // Red so it does not read as one of the harmless view buttons beside it.
-                .with_variant(ButtonVariant::Custom(
-                    ButtonCustomVariant::new(cx)
-                        .foreground(danger)
-                        .hover(danger.opacity(0.15))
-                        .active(danger.opacity(0.25)),
-                ))
+                .with_variant(ui::destructive(cx))
                 .on_click(cx.listener(|this, _, window, cx| this.disconnect(window, cx))),
             )
             .into_any_element()
@@ -3096,10 +3092,10 @@ impl MainWindow {
                     })
                     .child(
                         Button::new(("close-tab", t.id))
-                            .ghost()
                             .xsmall()
                             .icon(IconName::X)
                             .tooltip_with_action(t!("main-window-close-tab"), &CloseTab, None)
+                            .with_variant(crate::ui::destructive(cx))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.request_close_tab(ix, window, cx)
                             })),
@@ -3472,6 +3468,7 @@ pub fn guard_result_changes(
             .title(t!("result-edit-discard-title"))
             .description(t!("result-edit-discard-description", count = count))
             .ok_text(t!("result-edit-discard-ok"))
+            .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
             .show_cancel(true)
             .on_ok(move |_, window, cx| {
                 proceed(window, cx);

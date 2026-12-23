@@ -1276,6 +1276,7 @@ impl TableDelegate for PagedTableDelegate {
                         "Sorting reloads the table and discards {pending} pending change(s)."
                     ))
                     .ok_text("Discard and sort")
+                    .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                     .show_cancel(true)
                     .on_ok(move |_, _, cx| {
                         me.update(cx, |t, tcx| {

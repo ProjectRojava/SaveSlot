@@ -1091,6 +1091,7 @@ impl TableDialog {
                 .title("Discard your changes to the table?")
                 .description("Nothing has been run. Your edits in this form are discarded.")
                 .ok_text("Discard")
+                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     me.update(cx, |_, cx| cx.emit(TableEditorEvent::Closed));
@@ -1168,9 +1169,9 @@ impl TableDialog {
     ) -> Button {
         Button::new(SharedString::from(id))
             .xsmall()
-            .ghost()
             .icon(IconName::Trash)
             .tooltip(tooltip)
+            .with_variant(crate::ui::destructive(cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.restructure(&remove, window, cx);
             }))
@@ -2250,6 +2251,7 @@ impl Render for TableDialog {
                 Button::new("table-stop")
                     .small()
                     .label("Stop")
+                    .with_variant(crate::ui::destructive(cx))
                     .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
             )
         } else {

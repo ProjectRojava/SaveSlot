@@ -1,6 +1,7 @@
 //! Local history (ADR-085): the snapshots of a file, a folder or a console, compared with what is
 //! there now, and restored. Taking a snapshot lives here too.
 
+use gpui_kit::component::button::ButtonVariants as _;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -363,6 +364,7 @@ impl Render for HistoryView {
                     .small()
                     .label(t!("history-delete"))
                     .disabled(none)
+                    .with_variant(crate::ui::destructive(cx))
                     .on_click(cx.listener(|v, _, _, cx| v.delete_selected(cx))),
             );
         let shown = match &self.diff {

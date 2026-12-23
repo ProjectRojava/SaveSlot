@@ -607,7 +607,7 @@ impl Render for AdminTab {
                     .child(
                         Button::new("signal-confirm")
                             .small()
-                            .primary()
+                            .danger()
                             .label(if p.terminate {
                                 "End session"
                             } else {
@@ -686,8 +686,8 @@ impl Render for AdminTab {
                             .child(
                                 Button::new(SharedString::from(format!("cancel-{}", r.id)))
                                     .small()
-                                    .ghost()
                                     .label("Cancel query")
+                                    .with_variant(crate::ui::destructive(cx))
                                     .on_click(
                                         cx.listener(move |t, _, _, cx| t.ask(&r2, false, cx)),
                                     ),
@@ -695,8 +695,8 @@ impl Render for AdminTab {
                             .child(
                                 Button::new(SharedString::from(format!("end-{}", r.id)))
                                     .small()
-                                    .ghost()
                                     .label("End session")
+                                    .with_variant(crate::ui::destructive(cx))
                                     .on_click(cx.listener(move |t, _, _, cx| t.ask(&r3, true, cx))),
                             ),
                     );
@@ -736,8 +736,8 @@ impl Render for AdminTab {
                                     r.id, r.depth
                                 )))
                                 .small()
-                                .ghost()
                                 .label("Cancel query")
+                                .with_variant(crate::ui::destructive(cx))
                                 .on_click(cx.listener(move |t, _, _, cx| t.ask(&r1, false, cx))),
                             )
                             .child(
@@ -746,8 +746,8 @@ impl Render for AdminTab {
                                     r.id, r.depth
                                 )))
                                 .small()
-                                .ghost()
                                 .label("End session")
+                                .with_variant(crate::ui::destructive(cx))
                                 .on_click(cx.listener(move |t, _, _, cx| t.ask(&r2, true, cx))),
                             ),
                     );

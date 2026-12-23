@@ -170,8 +170,8 @@ impl Render for BookmarksView {
                     .child(
                         Button::new(("bookmark-remove", ix))
                             .xsmall()
-                            .ghost()
                             .label(t!("bookmarks-remove"))
+                            .with_variant(crate::ui::destructive(cx))
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 cx.stop_propagation();
                                 v.remove(ix, cx)

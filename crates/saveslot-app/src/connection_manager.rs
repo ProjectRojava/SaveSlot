@@ -801,6 +801,7 @@ impl ConnectionManager {
                 .child(Label::new(name).text_size(ui::text::MD))
                 .child(
                     ui::icon_button("close-workspace", IconName::X, t!("workspace-close"))
+                        .with_variant(crate::ui::destructive(cx))
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(CloseWorkspace), cx)
                         }),
@@ -1288,9 +1289,9 @@ impl Render for ConnectionManager {
                     .child(
                         Button::new("cancel-connect")
                             .small()
-                            .ghost()
                             .label(t!("connections-cancel"))
                             .tooltip_with_action(t!("connections-cancel"), &CancelConnect, None)
+                            .with_variant(crate::ui::destructive(cx))
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_connect(cx))),
                     ),
             );

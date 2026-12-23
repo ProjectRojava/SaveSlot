@@ -4,6 +4,9 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Changed
+- Every button that closes, deletes, removes, discards, rolls back, clears or stops running work is now red, like Disconnect, and so is the confirm button of the prompts that throw something away. A *Cancel* that only closes a dialog is unchanged.
+
 ### Added
 
 - **Workspaces**: open a folder as a SQL project. Data sources, file mappings, code style, inspections, templates, extractors and virtual foreign keys saved in its `.saveslot/` folder travel with the repository; passwords stay in each person's keychain. See `docs/user/workspaces.md`.

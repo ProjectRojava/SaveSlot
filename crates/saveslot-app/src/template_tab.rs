@@ -334,6 +334,7 @@ impl Render for TemplateTab {
                 Button::new("tpl-delete")
                     .small()
                     .label("Delete")
+                    .with_variant(crate::ui::destructive(cx))
                     .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))),
             );
         }

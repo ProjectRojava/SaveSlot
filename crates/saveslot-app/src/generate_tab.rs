@@ -651,6 +651,7 @@ impl Render for GenerateTab {
                     Button::new("generate-cancel")
                         .small()
                         .label("Cancel")
+                        .with_variant(crate::ui::destructive(cx))
                         .on_click(move |_, _, cx| {
                             TaskManager::global(cx).update(cx, |m, cx| m.cancel(id, cx));
                         }),

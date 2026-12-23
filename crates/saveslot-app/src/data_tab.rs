@@ -1067,9 +1067,9 @@ impl DataTab {
                 fetching.child(
                     Button::new("cancel-load")
                         .xsmall()
-                        .ghost()
                         .map(|b| ui::label_font(b, cx))
                         .label(t!("data-cancel-load"))
+                        .with_variant(crate::ui::destructive(cx))
                         .on_click(cx.listener(|this, _, _, cx| this.cancel_load(cx))),
                 ),
             );
@@ -1657,7 +1657,7 @@ impl Render for DataTab {
                         .xsmall()
                         .outline()
                         .label(f.label())
-                        .icon(IconName::Close)
+                        .icon(Icon::new(IconName::Close).text_color(cx.theme().danger))
                         .tooltip(t!("data-remove-value-filter"))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.update_value_filters(w, cx, move |v| {
@@ -1820,6 +1820,7 @@ impl Render for DataTab {
                             t!("data-delete-row"),
                             &DeleteRow,
                         )
+                        .with_variant(crate::ui::destructive(cx))
                         .on_click(cx.listener(|this, _, w, cx| this.delete_row(w, cx))),
                     )
                     .child(
@@ -1853,10 +1854,10 @@ impl Render for DataTab {
                         .child(
                             Button::new("discard")
                                 .small()
-                                .ghost()
                                 .map(|b| ui::label_font(b, cx))
                                 .label(t!("data-discard"))
                                 .tooltip_with_action(t!("data-discard"), &DiscardChanges, None)
+                                .with_variant(crate::ui::destructive(cx))
                                 .on_click(cx.listener(|this, _, w, cx| {
                                     this.guard_pending(w, cx, std::rc::Rc::new(|_, _, _| {}));
                                 })),

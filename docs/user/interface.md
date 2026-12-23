@@ -20,6 +20,8 @@ A coloured stripe and badge mark the environment (dev, staging, prod); a lock ma
 
 ## While connected
 
+Red marks what takes something away: close, delete, remove, discard, roll back, clear and stop buttons, and the confirm button of a prompt that throws work away.
+
 - **Title bar:** the connection (with its environment colour and a *Read-only* badge when it is one), the database picker, then buttons for **Search everywhere**, **New query console**, **Keyboard shortcuts**, **Light / dark mode**, **Settings** and **Disconnect** (in red; it asks before closing the connection). Hover any button to see what it does and its shortcut.
 - **Explorer** (left): the databases, schemas and objects. The filter box narrows the tree; next to it, **View options** shows all databases, system objects and empty groups and sorts by name or kind, **Collapse all** closes everything but the databases, and the last button reloads. See [Schema browser](schema-browser.md).
 - **Tabs:** tables open with a grid icon, consoles with a terminal icon. A dot on a tab means unapplied edits or an open transaction. With no tab open, the middle shows the main shortcuts.

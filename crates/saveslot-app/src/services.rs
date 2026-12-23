@@ -159,6 +159,7 @@ impl Render for Services {
                     Button::new(("services-cancel", i))
                         .small()
                         .label(t!("tasks-cancel"))
+                        .with_variant(crate::ui::destructive(cx))
                         .on_click(move |_, _, cx| {
                             let (h, rt) = (handle.clone(), cx.global::<AppState>().runtime.clone());
                             cx.background_spawn(async move {
@@ -180,6 +181,7 @@ impl Render for Services {
                             Button::new(("services-detach", i))
                                 .small()
                                 .label(t!("services-detach", tab = a.title.clone()))
+                                .with_variant(crate::ui::destructive(cx))
                                 .on_click(move |_, _, cx| {
                                     if let Some(w) = ws.upgrade() {
                                         w.update(cx, |w, cx| w.detach_active_console(cx));
@@ -220,6 +222,7 @@ impl Render for Services {
                     .small()
                     .primary()
                     .label(t!("tasks-close"))
+                    .with_variant(crate::ui::destructive(cx))
                     .on_click(|_, window, cx| window.close_dialog(cx)),
             ),
         )
