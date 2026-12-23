@@ -76,9 +76,11 @@ jobs:
           image="${{ matrix.server }}"
           case "$image" in mariadb:*) kind=MARIADB; scheme=mariadb; daemon=mariadbd ;; *) kind=MYSQL; scheme=mysql; daemon=mysqld ;; esac
           env_args="-e MYSQL_ROOT_PASSWORD=root -e MYSQL_USER=saveslot -e MYSQL_PASSWORD=saveslot -e MYSQL_DATABASE=saveslot -e MARIADB_ROOT_PASSWORD=root -e MARIADB_USER=saveslot -e MARIADB_PASSWORD=saveslot -e MARIADB_DATABASE=saveslot"
-          docker run -d --name db -p 33306:3306 $env_args "$image"
+          # Creating a stored function needs SUPER or this option while binary logging is on.
+          trust="--log-bin-trust-function-creators=1"
+          docker run -d --name db -p 33306:3306 $env_args "$image" $trust
           docker run -d --name db-tls -p 33307:3306 $env_args -v "$PWD/dev/certs:/certs:ro" --entrypoint bash "$image" -c \
-            "mkdir -p /etc/mysql-tls && cp /certs/ca.crt /certs/server.crt /certs/server.key /etc/mysql-tls/ && chown -R mysql:mysql /etc/mysql-tls && chmod 600 /etc/mysql-tls/server.key && exec docker-entrypoint.sh $daemon --require-secure-transport=ON --ssl-ca=/etc/mysql-tls/ca.crt --ssl-cert=/etc/mysql-tls/server.crt --ssl-key=/etc/mysql-tls/server.key"
+            "mkdir -p /etc/mysql-tls && cp /certs/ca.crt /certs/server.crt /certs/server.key /etc/mysql-tls/ && chown -R mysql:mysql /etc/mysql-tls && chmod 600 /etc/mysql-tls/server.key && exec docker-entrypoint.sh $daemon $trust --require-secure-transport=ON --ssl-ca=/etc/mysql-tls/ca.crt --ssl-cert=/etc/mysql-tls/server.crt --ssl-key=/etc/mysql-tls/server.key"
           for c in db db-tls; do
             for i in $(seq 1 60); do
               docker exec $c sh -c 'mysqladmin ping -h127.0.0.1 -uroot -proot --silent || mariadb-admin ping -h127.0.0.1 -uroot -proot --silent' && break || sleep 2

@@ -43,6 +43,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Internal
 
+- CI fixes: the MySQL grammar fixtures keep LF line ends on Windows, the MySQL test servers allow stored functions, and the read-only Git test no longer trips over git's own background maintenance. CI now runs every test binary even after one fails.
 - The application window's code is now `main_window` (it was `workspace`); the name belongs to the new feature. New dependencies: `trash` 5.4.2 (files go to the system trash; it brings `urlencoding` on Linux) and `sha2`.
 - Implementation plan for Phase 17 subphases 17b to 17e (workspaces and files, local history, file index and bookmarks, read-only Git).
 - Read-only Git uses `gix` 0.90.0 (a new dependency tree) and never reads configuration from the repository itself; ADR-089 records how phases 17b to 17e were built. The file index uses `notify` 9.0.0.

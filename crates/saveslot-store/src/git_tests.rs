@@ -21,6 +21,10 @@ fn git(dir: &Path, args: &[&str]) -> bool {
             "protocol.file.allow=always",
             "-c",
             "commit.gpgsign=false",
+            // `git commit` starts maintenance in the background, which can still be removing its
+            // lock file under `.git` after the commit has returned.
+            "-c",
+            "maintenance.auto=false",
         ])
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -168,7 +172,13 @@ fn nothing_under_dot_git_changes() {
     status(&root);
     head_text(&root, &root.join("a.sql")).unwrap();
     everything(&root.join(".git"), &mut after);
-    assert!(before == after, "something under .git changed");
+    let changed: Vec<_> = before
+        .iter()
+        .filter(|f| !after.contains(f))
+        .chain(after.iter().filter(|f| !before.contains(f)))
+        .map(|(path, ..)| path)
+        .collect();
+    assert!(changed.is_empty(), "changed under .git: {changed:?}");
 }
 
 #[test]
