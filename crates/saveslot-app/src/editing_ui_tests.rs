@@ -3,7 +3,7 @@
 //! panels fill. They call the commands directly: no key was pressed and nothing was seen in a
 //! real window.
 
-use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 use saveslot_lang::CaseMode;
 
 use crate::language_ui_tests::edit_at as edit;
@@ -392,4 +392,85 @@ fn a_shipped_template_is_offered_and_a_user_template_file_adds_one_on_the_next_e
     let labels = q.read_with(cx, |q, _| q.completions_for_test("phase15", 7));
     std::fs::remove_file(&file).unwrap();
     assert!(labels.iter().any(|l| l == "phase15zz"), "{labels:?}");
+}
+
+/// What local history holds of this tab from before a refactoring: the label and the text.
+fn kept_before_refactoring(cx: &mut TestAppContext, q: &Entity<QueryTab>) -> Vec<(String, String)> {
+    let key = q.read_with(cx, |q, cx| q.history_key(cx)).unwrap();
+    cx.update(|cx| {
+        let h = crate::history_view::history(cx);
+        h.list(&key)
+            .into_iter()
+            .filter(|s| s.reason == saveslot_store::SnapshotReason::Refactor)
+            .map(|s| (s.label.unwrap_or_default(), h.text(s.id).unwrap()))
+            .collect()
+    })
+}
+
+/// Run the menu entry whose title starts with `title`, with the caret at `at`.
+fn choose_action(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    q: &Entity<QueryTab>,
+    at: usize,
+    title: &str,
+) {
+    let provider = q.read_with(cx, |q, cx| {
+        q.editor.read(cx).lsp().code_action_providers[0].clone()
+    });
+    let editor = q.read_with(cx, |q, _| q.editor.clone());
+    let task = cx
+        .update_window(window, |_, w, cx| {
+            provider.code_actions(editor.clone(), at..at, w, cx)
+        })
+        .unwrap();
+    let wanted = cx
+        .foreground_executor()
+        .block_on(task)
+        .unwrap()
+        .into_iter()
+        .find(|a| a.title.starts_with(title))
+        .unwrap_or_else(|| panic!("no {title} entry"));
+    let task = cx
+        .update_window(window, |_, w, cx| {
+            provider.perform_code_action(editor.clone(), wanted, true, w, cx)
+        })
+        .unwrap();
+    cx.foreground_executor().block_on(task).unwrap();
+}
+
+#[gpui_kit::test]
+fn a_refactoring_keeps_the_text_from_before_it_in_local_history(cx: &mut TestAppContext) {
+    let (window, _ws, q) = fake_main_window(cx);
+    let renamed = "select u.id from users u";
+    edit(cx, window, &q, renamed, 0);
+    cx.update_window(window, |_, w, cx| {
+        q.update(cx, |q, cx| q.rename_at(renamed.len() - 1, "usr", w, cx))
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        kept_before_refactoring(cx, &q),
+        [("before renaming to usr".to_string(), renamed.to_string())]
+    );
+
+    let subquery = "select * from (select 1 as a) s";
+    edit(cx, window, &q, subquery, 0);
+    choose_action(
+        cx,
+        window,
+        &q,
+        subquery.find("1 as").unwrap(),
+        "Extract subquery",
+    );
+    assert_ne!(text(cx, &q), subquery);
+    let kept = kept_before_refactoring(cx, &q);
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    assert!(kept[0].0.starts_with("before Extract subquery"), "{kept:?}");
+    assert_eq!(kept[0].1, subquery);
+
+    // A quick fix is not a refactoring.
+    edit(cx, window, &q, "delete from t", 0);
+    choose_action(cx, window, &q, 0, "Add a WHERE");
+    assert_eq!(kept_before_refactoring(cx, &q).len(), 2);
 }

@@ -838,6 +838,7 @@ history-delete = Delete
 history-empty = No snapshots yet. One is kept when you save or run, and while you type.
 history-before-restore = before a restore
 history-before-migration = before a migration script
+history-before-action = before { $action }
 history-not-restored = The snapshot was not restored
 history-reason-save = Saved
 history-reason-run = Run

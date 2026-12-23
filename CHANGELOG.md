@@ -13,7 +13,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - **Go to file** (Ctrl+Shift+N) and **Go to symbol** (Ctrl+Alt+Shift+N): Search Everywhere finds the workspace's files, the objects and `WITH` names they declare, and their statements.
 - **Find usages and rename** search every `.sql` file of the workspace, with progress and Cancel. Files are rewritten all or none, and kept in local history first.
 - **Bookmarks**: F11 on a line or an explorer object, Ctrl+F11 for a digit or letter, Shift+F11 to list them.
-- **Local history**: earlier versions of every file and console are kept, can be compared with the current text and restored, deleted files included. Settings → History limits how much is kept.
+- **Local history**: earlier versions of every file and console are kept, can be compared with the current text and restored, deleted files included. A refactoring or rename in the editor first keeps the text as it was, under a label naming it. Settings → History limits how much is kept.
 - **Git status** (read-only): in a workspace that is a Git repository, Files shows changed files with a colour and a letter, the editor marks changed lines and offers Diff with HEAD, and the status bar names the branch.
 - Each database engine has its own icon in its brand colours: an elephant for PostgreSQL, a cockroach for CockroachDB, a feather for SQLite, a dolphin for MySQL and a seal for MariaDB. They show in the connection list, the connection form, the explorer and the status bar, in pixels with the pixel themes and in lines with the others.
 - The status bar's background has a tint of the database's brand colour. The environment (production, staging, development) keeps its coloured block and the line along the top.

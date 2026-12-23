@@ -36,6 +36,15 @@ impl QueryTab {
     }
 
     pub(crate) fn snapshot(&mut self, reason: SnapshotReason, cx: &mut Context<Self>) {
+        self.keep_text(reason, None, cx);
+    }
+
+    /// Keep the text under a label naming the refactoring that is about to change it.
+    pub(super) fn snapshot_before_refactoring(&mut self, label: &str, cx: &mut Context<Self>) {
+        self.keep_text(SnapshotReason::Refactor, Some(label), cx);
+    }
+
+    fn keep_text(&mut self, reason: SnapshotReason, label: Option<&str>, cx: &mut Context<Self>) {
         let Some(key) = self.history_key(cx) else {
             return;
         };
@@ -43,7 +52,7 @@ impl QueryTab {
         if text.trim().is_empty() {
             return;
         }
-        history_view::keep(&key, &text, reason, None, cx);
+        history_view::keep(&key, &text, reason, label, cx);
         self.edited = false;
         self.last_snapshot = cx.background_executor().now();
     }

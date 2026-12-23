@@ -6,6 +6,7 @@
 //! the editor kit's providers. Parameters (`:id`, `${var}`) are masked with same-length filler
 //! before analysis so the script parses and every offset stays valid.
 
+use crate::i18n::t;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -456,6 +457,12 @@ impl CodeActionProvider for FixProvider {
                     .update(cx, |_, cx| cx.emit(QueryEvent::OpenTableDialog(target)));
             }
             return Task::ready(Ok(()));
+        }
+        if chosen.kind == saveslot_lang::ActionKind::Refactor {
+            let label = t!("history-before-action", action = chosen.title.clone());
+            let _ = self
+                .tab
+                .update(cx, |t, cx| t.snapshot_before_refactoring(&label, cx));
         }
         // Later edits first, so the positions of the earlier ones stay valid; all of them are
         // applied in this one call.
@@ -976,6 +983,8 @@ impl QueryTab {
             return Err("The script is still being analysed. Try again in a moment.".into());
         };
         let edits = saveslot_lang::rename(&analysis, offset, name).map_err(|r| r.0)?;
+        let label = t!("usages-before-rename", name = name.to_owned());
+        self.snapshot_before_refactoring(&label, cx);
         self.apply_edits(edits, window, cx);
         Ok(())
     }
