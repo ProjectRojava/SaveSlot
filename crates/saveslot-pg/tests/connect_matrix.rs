@@ -152,12 +152,15 @@ fn pg_verify_ca_skips_hostname_but_verify_full_does_not() {
         return;
     };
     let rt = rt();
-    // 127.0.0.2 reaches the same container on Linux but is not in the certificate's SANs.
-    let url = url.replace("localhost", "127.0.0.2");
-    let (p, pw) = with_tls(&url, TlsMode::VerifyCa, Some("ca.crt"));
+    // The IPv4-mapped address reaches the same container but is not in the certificate's SANs
+    // (127.0.0.2 would do too, but only Linux answers on it).
+    let other_name = "::ffff:127.0.0.1";
+    let (mut p, pw) = with_tls(&url, TlsMode::VerifyCa, Some("ca.crt"));
+    p.host = other_name.into();
     let s = common::block_on(SessionHandle::connect(&rt, &p, pw)).unwrap();
     assert_eq!(s.info().tls, TlsState::Verified);
-    let (p, pw) = with_tls(&url, TlsMode::VerifyFull, Some("ca.crt"));
+    let (mut p, pw) = with_tls(&url, TlsMode::VerifyFull, Some("ca.crt"));
+    p.host = other_name.into();
     assert!(matches!(
         connect_err(&rt, &p, pw),
         ConnectErrorKind::TlsVerify(_)

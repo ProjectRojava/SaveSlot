@@ -1153,13 +1153,8 @@ impl DataTab {
             self.counting = false;
             self.count_task = None;
             if let Some(s) = self.session.clone() {
-                let rt = cx.global::<AppState>().runtime.clone();
-                cx.spawn(async move |_, _| {
-                    let _ = s
-                        .cancel_until_idle(&rt, std::time::Duration::from_secs(15))
-                        .await;
-                })
-                .detach();
+                let rt = &cx.global::<AppState>().runtime;
+                s.cancel_in_background(rt, std::time::Duration::from_secs(15));
             }
         }
         if let Some(t) = self.table().cloned() {

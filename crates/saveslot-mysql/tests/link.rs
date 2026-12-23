@@ -93,9 +93,10 @@ async fn verify_full_passes_with_the_test_ca() {
 async fn verify_full_rejects_a_wrong_host_name() {
     let _one = ONE_AT_A_TIME.lock().await;
     for t in tls_targets() {
-        // 127.0.0.2 reaches the same published port but is not a name on the certificate.
+        // The IPv4-mapped address reaches the same published port but is not a name on the
+        // certificate (127.0.0.2 would do too, but only Linux answers on it).
         let (mut profile, password) = with_tls(&t.url, TlsMode::VerifyFull, Some("ca.crt"));
-        profile.host = "127.0.0.2".into();
+        profile.host = "::ffff:127.0.0.1".into();
         let err = Connection::connect(&profile, password.clone())
             .await
             .err()
@@ -399,8 +400,8 @@ async fn socket_file_connects_on_linux() {
     for t in plain_targets() {
         // The dev servers live in containers, so a socket file stands in front of the TCP port:
         // what is tested is the client's use of a socket path, not the server's socket.
-        let dir =
-            std::env::temp_dir().join(format!("saveslot-sock-{}-{}", std::process::id(), t.var));
+        // Kept short: macOS allows 103 bytes for a socket path and its temp folder takes 49.
+        let dir = std::env::temp_dir().join(format!("saveslot-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("mysql.sock");
         let _ = std::fs::remove_file(&path);

@@ -29,7 +29,9 @@ fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
             start.elapsed() < Duration::from_secs(10),
             "timed out: {what}"
         );
-        std::thread::sleep(Duration::from_millis(50));
+        // MariaDB caches its lock tables and refreshes them only when nobody has read them for
+        // 100 ms: polling faster than that shows the first answer forever.
+        std::thread::sleep(Duration::from_millis(150));
     }
 }
 

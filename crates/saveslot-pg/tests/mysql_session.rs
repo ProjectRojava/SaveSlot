@@ -510,3 +510,24 @@ fn a_manual_transaction_can_be_rolled_back_and_a_savepoint_released() {
         run_ok(&s, "DROP TABLE phase16_tx_manual");
     }
 }
+
+#[test]
+fn a_session_is_idle_by_the_time_its_reply_arrives() {
+    let _one = one_at_a_time();
+    for (name, url) in servers() {
+        let (_rt, s) = connect(&url);
+        // Otherwise a cancel sent right after a reply still kills, and can hit the next statement.
+        for i in 0..200 {
+            common::block_on(s.query("SELECT 1", 1)).unwrap();
+            assert_eq!(s.state(), SessionState::Idle, "{name}: query {i}");
+            exec(&s, "SELECT 1");
+            assert_eq!(s.state(), SessionState::Idle, "{name}: statement {i}");
+            common::block_on(s.ping()).unwrap();
+            assert_eq!(s.state(), SessionState::Idle, "{name}: ping {i}");
+        }
+        for i in 0..50 {
+            common::block_on(s.list_activity()).unwrap();
+            assert_eq!(s.state(), SessionState::Idle, "{name}: engine call {i}");
+        }
+    }
+}

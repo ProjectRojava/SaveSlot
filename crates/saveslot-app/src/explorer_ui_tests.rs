@@ -571,7 +571,13 @@ fn the_search_shortcuts_open_the_palette_from_the_keyboard(cx: &mut TestAppConte
     };
     use gpui_kit::test::TestWindowExt as _;
     cx.update(crate::keymap::bind_keys);
-    for keys in ["ctrl-n", "ctrl-k", "ctrl-shift-a", "ctrl-shift-f"] {
+    // `secondary` is Cmd on macOS and Ctrl elsewhere, like the keymap's defaults.
+    for keys in [
+        "secondary-n",
+        "secondary-k",
+        "secondary-shift-a",
+        "secondary-shift-f",
+    ] {
         // Keys are resolved against the last drawn frame.
         cx.update_window(c.window, |_, w, cx| w.render_frame(cx))
             .unwrap();

@@ -52,6 +52,7 @@ impl SessionHandle {
             state: state_rx,
             info,
             tx_status,
+            cancels: Default::default(),
             timing: Default::default(),
         })
     }

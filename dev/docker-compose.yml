@@ -19,6 +19,8 @@ services:
   # PostgreSQL with PostGIS, for the geo viewer's fixture (Phase 12m).
   postgis:
     image: postgis/postgis:18-3.6
+    # Published for amd64 only; without this, Docker on Apple Silicon and other arm64 refuses it.
+    platform: linux/amd64
     environment:
       POSTGRES_USER: saveslot
       POSTGRES_PASSWORD: saveslot

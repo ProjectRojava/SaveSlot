@@ -161,11 +161,8 @@ impl Render for Services {
                         .label(t!("tasks-cancel"))
                         .with_variant(crate::ui::destructive(cx))
                         .on_click(move |_, _, cx| {
-                            let (h, rt) = (handle.clone(), cx.global::<AppState>().runtime.clone());
-                            cx.background_spawn(async move {
-                                let _ = h.cancel_until_idle(&rt, Duration::from_secs(10)).await;
-                            })
-                            .detach();
+                            let rt = &cx.global::<AppState>().runtime;
+                            handle.cancel_in_background(rt, Duration::from_secs(10));
                         }),
                 );
             }

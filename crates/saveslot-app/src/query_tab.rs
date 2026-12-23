@@ -1824,14 +1824,9 @@ impl QueryTab {
         run.cancelling = true;
         let _ = window;
         if let Some(session) = self.session.clone() {
-            let rt = cx.global::<AppState>().runtime.clone();
+            let rt = &cx.global::<AppState>().runtime;
             // Keeps re-sending until the statement ends: a cancel only reaches a running statement.
-            cx.spawn(async move |_, _| {
-                let _ = session
-                    .cancel_until_idle(&rt, Duration::from_secs(15))
-                    .await;
-            })
-            .detach();
+            session.cancel_in_background(rt, Duration::from_secs(15));
         }
         cx.notify();
     }

@@ -915,13 +915,8 @@ impl PagedTableDelegate {
         self.generation += 1;
         self.staged = None;
         self.loading.clear();
-        let (session, rt) = (self.session.clone(), self.runtime.clone());
-        cx.spawn(async move |_, _| {
-            let _ = session
-                .cancel_until_idle(&rt, std::time::Duration::from_secs(15))
-                .await;
-        })
-        .detach();
+        self.session
+            .cancel_in_background(&self.runtime, std::time::Duration::from_secs(15));
         cx.notify();
     }
 

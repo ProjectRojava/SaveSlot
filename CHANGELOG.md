@@ -34,6 +34,10 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Fixed
 
+- A failed connection to a host with several addresses (such as `localhost`, often both IPv4 and IPv6) now shows the real reason, for example a wrong password or an untrusted certificate, instead of "connection refused" from the other address.
+- MySQL and MariaDB: Cancel pressed just as a statement finished can no longer stop the next one instead.
+- Cancelling a slow sort, filter, count or query no longer cancels what you run next. Before, filtering a table right after cancelling its sort could fail with "canceling statement due to user request".
+- PostgreSQL and CockroachDB: a lost connection is always shown as lost. If SaveSlot sent another query just as the connection ended, it could keep looking connected.
 - A query that returns no rows no longer draws an empty-box icon on top of the "returned no rows" message.
 - "Maintenance…" is no longer offered on CockroachDB schemas and databases, where it had nothing to do.
 - A pasted connection string with no password no longer makes SaveSlot ask for one when you connect.
@@ -43,6 +47,11 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Internal
 
+- ADR-090: how a connection error is chosen when a host has several addresses.
+- ADR-092: a session holds new statements back until a cancel has finished.
+- Four tests that assumed Linux or a slower computer now pass on macOS too: search shortcuts (Cmd instead of Ctrl), certificate name checks (PostgreSQL, and the MySQL and MariaDB one like it), the MySQL socket file and the SQLite timing test.
+- The MySQL and MariaDB lock test no longer fails now and then (it polled faster than MariaDB refreshes its lock tables).
+- The PostGIS test server starts on Apple Silicon and other arm64 machines (its image exists for amd64 only, so it runs emulated).
 - CI fixes: the MySQL grammar fixtures keep LF line ends on Windows, the MySQL test servers allow stored functions, and the read-only Git test no longer trips over git's own background maintenance. CI now runs every test binary even after one fails.
 - The application window's code is now `main_window` (it was `workspace`); the name belongs to the new feature. New dependencies: `trash` 5.4.2 (files go to the system trash; it brings `urlencoding` on Linux) and `sha2`.
 - Implementation plan for Phase 17 subphases 17b to 17e (workspaces and files, local history, file index and bookmarks, read-only Git).

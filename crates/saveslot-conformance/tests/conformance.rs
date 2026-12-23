@@ -276,6 +276,49 @@ fn cancel_stops_a_running_statement_and_the_session_stays_usable() {
     }
 }
 
+/// Stopping a slow sort in the grid and filtering at once: the filter is a new statement and must
+/// not be what the cancel hits (ADR-092).
+#[test]
+fn a_statement_sent_right_after_a_cancel_is_not_cancelled() {
+    for t in targets() {
+        let s = t.connect();
+        // Long enough for a late cancel to land in it.
+        let short = match s.info().engine {
+            saveslot_core::EngineKind::Sqlite => {
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000) \
+                 SELECT count(*) FROM n"
+            }
+            saveslot_core::EngineKind::MySql | saveslot_core::EngineKind::MariaDb => {
+                "SELECT SLEEP(0.005)"
+            }
+            _ => "SELECT pg_sleep(0.005)",
+        };
+        for i in 0..50 {
+            s.cancel_in_background(&t.rt, Duration::from_secs(5));
+            let r = exec(&s, short);
+            assert!(
+                !r.is_cancelled(),
+                "{}: statement {i} was cancelled",
+                t.name()
+            );
+        }
+        // The same with a statement that really is running when the cancel is sent.
+        for i in 0..5 {
+            let (runner, sql) = (s.clone(), t.endless_query());
+            let running = std::thread::spawn(move || exec(&runner, sql));
+            std::thread::sleep(Duration::from_millis(100));
+            s.cancel_in_background(&t.rt, Duration::from_secs(10));
+            let r = exec(&s, short);
+            assert!(
+                !r.is_cancelled(),
+                "{}: statement {i} was cancelled",
+                t.name()
+            );
+            assert!(running.join().unwrap().is_cancelled(), "{}", t.name());
+        }
+    }
+}
+
 #[test]
 fn edit_plans_apply_atomically_and_a_stale_row_is_a_conflict() {
     const TABLE: &str = "phase10_conf_apply";

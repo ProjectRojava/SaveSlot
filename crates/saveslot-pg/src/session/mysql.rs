@@ -111,6 +111,7 @@ impl SessionHandle {
             state: state_rx,
             info,
             tx_status,
+            cancels: Default::default(),
             timing: Default::default(),
         })
     }
@@ -131,10 +132,13 @@ impl Canceller {
 }
 
 /// Work on the actor's connection: introspection and other calls that need the driver itself.
-/// The future borrows the connection, so the actor runs it to the end before the next command.
+/// The future borrows the connection, so the actor runs it to the end before the next command. It
+/// yields the sending of the reply, which the actor does once the session is idle again.
 pub(crate) type MySqlJob = Box<
-    dyn for<'c> FnOnce(&'c mut Connection) -> Pin<Box<dyn Future<Output = ()> + Send + 'c>> + Send,
+    dyn for<'c> FnOnce(&'c mut Connection) -> Pin<Box<dyn Future<Output = SendReply> + Send + 'c>>
+        + Send,
 >;
+type SendReply = Box<dyn FnOnce() + Send>;
 
 impl SessionHandle {
     /// Run `f` on the connection of a MySQL or MariaDB session. Other sessions refuse the job
@@ -158,7 +162,10 @@ impl SessionHandle {
                 let (reply, rx) = oneshot::channel();
                 let job: MySqlJob = Box::new(move |conn| {
                     Box::pin(async move {
-                        let _ = reply.send(f(conn).await);
+                        let res = f(conn).await;
+                        Box::new(move || {
+                            let _ = reply.send(res);
+                        }) as SendReply
                     })
                 });
                 self.send(Command::MySql(job), mark)
@@ -211,6 +218,7 @@ async fn serve(
             Command::Ping { reply } => {
                 let res = conn.ping().await.map_err(CoreError::from);
                 lost = matches!(res, Err(CoreError::SessionClosed));
+                settle(&state, lost);
                 let _ = reply.send(res);
             }
             Command::Query {
@@ -225,6 +233,7 @@ async fn serve(
                 if res.is_ok() {
                     in_tx = transaction_after(in_tx, &sql);
                 }
+                settle(&state, lost);
                 let _ = reply.send(
                     res.map(|o| Arc::new(result_set(&sql, o)))
                         .map_err(|e| e.into_core_for(&sql)),
@@ -234,6 +243,7 @@ async fn serve(
                 let values: Vec<Option<String>> = params.into_iter().map(Some).collect();
                 let res = conn.run(&sql, &values, None).await;
                 lost = matches!(res, Err(MySqlError::Lost(_)));
+                settle(&state, lost);
                 let _ = reply.send(
                     res.map(|o| Arc::new(result_set(&sql, o)))
                         .map_err(|e| e.into_core_for(&sql)),
@@ -266,6 +276,7 @@ async fn serve(
                     TxStatus::Idle
                 };
                 tx_status.store(tx.to_u8(), Ordering::SeqCst);
+                settle(&state, lost);
                 let _ = reply.send(ExecResult {
                     outcome,
                     elapsed: started.elapsed(),
@@ -300,6 +311,7 @@ async fn serve(
                 if matches!(res, Err(ApplyError::Ambiguous(_) | ApplyError::Session(_))) {
                     lost = conn.ping().await.is_err();
                 }
+                settle(&state, lost);
                 let _ = reply.send(res);
             }
             Command::RunSchema {
@@ -314,6 +326,7 @@ async fn serve(
                 ) {
                     lost = conn.ping().await.is_err();
                 }
+                settle(&state, lost);
                 let _ = reply.send(res);
             }
             Command::Load {
@@ -346,18 +359,32 @@ async fn serve(
             Command::Sleep { reply, .. } => {
                 let _ = reply.send(Err(CoreError::Invalid("not a fake session".into())));
             }
-            Command::MySql(job) => job(&mut conn).await,
+            Command::MySql(job) => {
+                let reply = job(&mut conn).await;
+                settle(&state, lost);
+                reply();
+            }
             // Dropping the job drops its reply: the caller sees `SessionClosed`.
             Command::Sqlite(_) => {}
             Command::Close => {}
         }
+        settle(&state, lost);
         if lost {
             // The connection is gone; every later command would fail the same way.
-            let _ = state.send(SessionState::Broken);
             return;
         }
-        let _ = state.send(SessionState::Idle);
     }
+}
+
+/// Publish the state a command leaves behind. Done before its reply is sent: a caller that cancels
+/// right after the reply must find the session idle, or the kill could stop the next statement.
+fn settle(state: &watch::Sender<SessionState>, lost: bool) {
+    let next = if lost {
+        SessionState::Broken
+    } else {
+        SessionState::Idle
+    };
+    let _ = state.send(next);
 }
 
 /// The actor's side of a running load (see [`Loading`]).

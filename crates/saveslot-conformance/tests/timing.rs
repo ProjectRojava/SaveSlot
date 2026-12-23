@@ -128,7 +128,7 @@ fn every_engine_times_a_queued_command_from_when_it_starts() {
         let slow = match t.engine {
             EngineKind::Sqlite => {
                 "with recursive n(i) as (select 1 union all select i + 1 from n \
-                 where i < 3000000) select count(*) from n"
+                 where i < 10000000) select count(*) from n"
             }
             EngineKind::MySql | EngineKind::MariaDb => "select sleep(1)",
             _ => "select pg_sleep(1)",
