@@ -56,6 +56,11 @@ if [ "$OS" = macos ]; then
   cp packaging/icons/saveslot-256.png "$ICONSET/icon_128x128@2x.png"
   cp packaging/icons/saveslot-512.png "$ICONSET/icon_256x256@2x.png"
   iconutil -c icns "$ICONSET" -o "$APP/Resources/saveslot.icns"
+  # The linker signs only the executable. Without a signature over the whole bundle the signature
+  # is invalid, and macOS calls a downloaded app "damaged". Ad-hoc: no certificate needed. Last,
+  # because any later change to the bundle breaks the seal.
+  codesign --force --sign - "$OUT/SaveSlot.app"
+  codesign --verify --deep --strict "$OUT/SaveSlot.app"
 fi
 
 cd dist

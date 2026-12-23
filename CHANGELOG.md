@@ -34,6 +34,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Fixed
 
+- macOS: a downloaded `SaveSlot.app` was reported as "damaged" and would not open. The whole app bundle is now signed (ad hoc; it is still not notarised, so the first start needs **Open Anyway** in System Settings → Privacy & Security). The 0.8.0 macOS downloads were replaced with signed ones on 23 December 2026; for an older copy, download it again or run `xattr -dr com.apple.quarantine /Applications/SaveSlot.app`.
 - A failed connection to a host with several addresses (such as `localhost`, often both IPv4 and IPv6) now shows the real reason, for example a wrong password or an untrusted certificate, instead of "connection refused" from the other address.
 - MySQL and MariaDB: Cancel pressed just as a statement finished can no longer stop the next one instead.
 - Cancelling a slow sort, filter, count or query no longer cancels what you run next. Before, filtering a table right after cancelling its sort could fail with "canceling statement due to user request".
@@ -48,6 +49,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 ### Internal
 
 - ADR-090: how a connection error is chosen when a host has several addresses.
+- ADR-091: the packaging script signs the macOS app bundle ad hoc and verifies it.
 - ADR-092: a session holds new statements back until a cancel has finished.
 - Four tests that assumed Linux or a slower computer now pass on macOS too: search shortcuts (Cmd instead of Ctrl), certificate name checks (PostgreSQL, and the MySQL and MariaDB one like it), the MySQL socket file and the SQLite timing test.
 - The MySQL and MariaDB lock test no longer fails now and then (it polled faster than MariaDB refreshes its lock tables).
