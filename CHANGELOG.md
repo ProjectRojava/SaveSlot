@@ -7,6 +7,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 ### Internal
 
 - The two tests that run a fake `pg_dump` and `psql` no longer fail now and then on Linux ("Text file busy"): a program started by one test could briefly hold the other's script open for writing.
+- The code passes the stricter lints of Rust 1.101, which CI now uses.
 
 ## [0.9.0] - 2026-12-24
 

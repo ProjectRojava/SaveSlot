@@ -138,9 +138,9 @@ impl SchemaError {
                 mut error,
             } => {
                 error.message = mask(std::mem::take(&mut error.message));
-                error.detail = error.detail.take().map(&mask);
-                error.hint = error.hint.take().map(&mask);
-                error.context = error.context.take().map(&mask);
+                error.detail = error.detail.take().map(mask);
+                error.hint = error.hint.take().map(mask);
+                error.context = error.context.take().map(mask);
                 SchemaError::Db {
                     statement,
                     applied,
