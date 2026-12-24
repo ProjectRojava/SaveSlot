@@ -47,7 +47,6 @@ fn cleanup(t: &Target, prefix: &str) {
         let sql = format!("DROP TABLE IF EXISTS {prefix}{i}");
         ok(t, &exec(&s, &sql), &sql);
     }
-    let _ = exec(&s, "DROP VIEW IF EXISTS phase13i_slow");
 }
 
 fn search(t: &Target, spec: &SearchSpec) -> Vec<TableHits> {
@@ -183,6 +182,8 @@ fn a_cancel_stops_a_slow_search_and_leaves_every_session_idle() {
             exec(&sessions[0], "SELECT 1").outcome,
             saveslot_core::StatementOutcome::Rows(_)
         ));
+        // Not in `cleanup`: the other test calls that too, perhaps while this one is searching.
+        let _ = exec(&s, "DROP VIEW IF EXISTS phase13i_slow");
         cleanup(&t, "phase13i_c");
     }
 }
