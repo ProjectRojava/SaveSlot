@@ -5,7 +5,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use saveslot_core::{CoreError, EngineKind, RelationKind};
-use saveslot_model::Level;
+use saveslot_model::{Level, ObjectId};
 use saveslot_pg::catalog::QueryId;
 use saveslot_pg::{DriverRuntime, SessionHandle};
 
@@ -475,4 +475,66 @@ fn a_table_dropped_while_its_schema_is_read_does_not_fail_the_read() {
     run("DROP SCHEMA phase16_dropped CASCADE");
     let model = model.expect("the schema is read");
     assert!(model.objects.iter().any(|o| o.meta.name == "kept"));
+}
+
+/// CockroachDB lists a function it is dropping and then refuses to describe it with `42883`
+/// (ADR-095). About one read in 200 met it, so the schema is read for a few seconds.
+#[test]
+fn a_function_dropped_while_cockroach_reads_its_schema_does_not_fail_the_read() {
+    let Some(url) = common::crdb_url() else {
+        return;
+    };
+    let (rt, dropper) = connect(&url);
+    let run = |sql: &str| {
+        common::block_on(dropper.query(sql, 1)).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    };
+    run("DROP SCHEMA IF EXISTS phase16_dropping CASCADE");
+    run("CREATE SCHEMA phase16_dropping");
+    let start = Instant::now();
+    let going = || start.elapsed() < Duration::from_secs(6);
+    let failed: Vec<String> = std::thread::scope(|scope| {
+        let readers: Vec<_> = (0..4)
+            .map(|_| {
+                let reader = common::block_on(common::connect_url(&rt, &url)).unwrap();
+                scope.spawn(move || {
+                    let mut failed = Vec::new();
+                    while going() {
+                        // Runs the one query of a schema read that describes functions.
+                        let any = ObjectId::Oid {
+                            class: 1255,
+                            oid: 1,
+                        };
+                        let source = reader.object_source("phase16_dropping", &any);
+                        if let Err(e) = common::block_on(source) {
+                            failed.push(e.to_string());
+                        }
+                    }
+                    failed
+                })
+            })
+            .collect();
+        for i in 0..3 {
+            let dropper = common::block_on(common::connect_url(&rt, &url)).unwrap();
+            scope.spawn(move || {
+                let name = format!("phase16_dropping.gone{i}");
+                while going() {
+                    for sql in [
+                        format!(
+                            "CREATE FUNCTION {name}(a int) RETURNS int LANGUAGE SQL AS $$ SELECT a $$"
+                        ),
+                        format!("DROP FUNCTION {name}"),
+                    ] {
+                        // The droppers may get in each other's way (`40001`); the next round goes on.
+                        let _ = common::block_on(dropper.query(&sql, 1));
+                    }
+                }
+            });
+        }
+        readers
+            .into_iter()
+            .flat_map(|r| r.join().unwrap())
+            .collect()
+    });
+    run("DROP SCHEMA phase16_dropping CASCADE");
+    assert!(failed.is_empty(), "{} failed: {}", failed.len(), failed[0]);
 }

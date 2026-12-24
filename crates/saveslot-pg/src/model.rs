@@ -354,7 +354,7 @@ impl SessionHandle {
                     "false"
                 };
                 for r in &self
-                    .run_query_id(QueryId::ModelRoutines, &[ns, sources])
+                    .describing_query(self.catalog().sql(QueryId::ModelRoutines), &[ns, sources])
                     .await?
                     .rows
                 {
@@ -617,7 +617,7 @@ impl SessionHandle {
         let oid = oid.to_string();
         if class == CLASS_PROC {
             let rs = self
-                .run_query_id(QueryId::ModelRoutines, &[&ns, "true"])
+                .describing_query(self.catalog().sql(QueryId::ModelRoutines), &[&ns, "true"])
                 .await?;
             return Ok(rs
                 .rows
@@ -625,7 +625,9 @@ impl SessionHandle {
                 .find(|r| text(r, 0) == Some(oid.as_str()))
                 .and_then(|r| string(r, 4)));
         }
-        let rs = self.run_query_id(QueryId::ModelSources, &[&ns]).await?;
+        let rs = self
+            .describing_query(self.catalog().sql(QueryId::ModelSources), &[&ns])
+            .await?;
         Ok(rs
             .rows
             .iter()
@@ -635,23 +637,30 @@ impl SessionHandle {
             .and_then(|r| string(r, 2)))
     }
 
-    /// One model query over `scope`, read again when an object it listed was dropped before the
-    /// server described it (ADR-095). Not inside a transaction: the error has aborted it.
+    /// One model query over `scope`.
     async fn model_query(
         &self,
         id: QueryId,
         scope: &Scope,
     ) -> Result<std::sync::Arc<saveslot_core::ResultSet>, CoreError> {
+        let sql = self.catalog().sql(id);
+        match scope {
+            Scope::Schema(ns) => self.describing_query(sql, &[ns]).await,
+            Scope::Relations(oids) => self.describing_query(&narrowed(sql), &[oids]).await,
+        }
+    }
+
+    /// A catalog query that has the server describe what it lists, read again when an object was
+    /// dropped in between (ADR-095). Not inside a transaction: the error has aborted it.
+    async fn describing_query(
+        &self,
+        sql: &str,
+        params: &[&str],
+    ) -> Result<std::sync::Arc<saveslot_core::ResultSet>, CoreError> {
         let mut attempt = 1;
         loop {
-            let result = match scope {
-                Scope::Schema(ns) => self.run_query_id(id, &[ns]).await,
-                Scope::Relations(oids) => {
-                    self.query_params(&narrowed(self.catalog().sql(id)), vec![oids.clone()])
-                        .await
-                }
-            };
-            match result {
+            let params = params.iter().map(|p| (*p).to_owned()).collect();
+            match self.query_params(sql, params).await {
                 Err(CoreError::Db(e))
                     if attempt < MODEL_QUERY_ATTEMPTS
                         && e.is_dropped_meanwhile()

@@ -97,17 +97,20 @@ impl DbError {
         self.sqlstate == "40001"
     }
 
-    /// PostgreSQL's internal error for an object that was dropped after a catalog query listed it
-    /// and before a function such as `pg_get_indexdef` looked it up (ADR-095). The server never
-    /// translates its internal errors, so the text can be relied on.
+    /// The error for an object that was dropped after a catalog query listed it and before a
+    /// function such as `pg_get_indexdef` looked it up (ADR-095): an internal error on PostgreSQL,
+    /// "undefined function" on CockroachDB. Neither server translates these texts.
     pub fn is_dropped_meanwhile(&self) -> bool {
-        self.sqlstate == "XX000"
-            && [
+        match self.sqlstate.as_str() {
+            "XX000" => [
                 "could not open relation with OID ",
                 "cache lookup failed for ",
             ]
             .iter()
-            .any(|start| self.message.starts_with(start))
+            .any(|start| self.message.starts_with(start)),
+            "42883" => self.message.ends_with(" is being dropped"),
+            _ => false,
+        }
     }
 }
 
@@ -155,13 +158,15 @@ mod tests {
 
     #[test]
     fn only_an_object_that_vanished_counts_as_dropped_meanwhile() {
-        for text in [
-            "could not open relation with OID 112123",
-            "cache lookup failed for index 16390",
+        for (sqlstate, text) in [
+            ("XX000", "could not open relation with OID 112123"),
+            ("XX000", "cache lookup failed for index 16390"),
+            ("42883", "function \"f\" is being dropped"),
         ] {
-            assert!(db("XX000", text).is_dropped_meanwhile(), "{text}");
+            assert!(db(sqlstate, text).is_dropped_meanwhile(), "{text}");
         }
         assert!(!db("XX000", "tuple concurrently updated").is_dropped_meanwhile());
+        assert!(!db("42883", "unknown function: f()").is_dropped_meanwhile());
         assert!(!db("42P01", "relation \"t\" does not exist").is_dropped_meanwhile());
     }
 }
