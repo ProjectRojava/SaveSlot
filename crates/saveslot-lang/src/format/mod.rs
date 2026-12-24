@@ -13,7 +13,7 @@ mod style;
 use std::ops::Range;
 
 use rowan::NodeOrToken;
-use saveslot_sql::{Dialect, SyntaxKind as K, SyntaxNode, TokenKind, parse, tokenize_with};
+use saveslot_sql::{Dialect, SyntaxKind as K, SyntaxNode, TokenKind, parse, tokenize_dialect};
 
 pub use style::{Case, CommaPosition, FormatStyle, OperatorPosition, StyleError, StyleLayer, Wrap};
 
@@ -195,9 +195,10 @@ pub(crate) fn format_statement_checked(
 }
 
 /// The tokens of `text` that formatting must keep: everything but whitespace, words in lower case.
-/// Comments are in it, so none can be lost, changed or reordered.
+/// Comments are in it, so none can be lost, changed or reordered. Read as the parser reads it,
+/// parameters included, or the check would compare other tokens than the ones that were laid out.
 pub(crate) fn signature(text: &str, dialect: Dialect) -> Vec<(TokenKind, String)> {
-    tokenize_with(text, crate::cursor::plain_lex(dialect))
+    tokenize_dialect(text, dialect, None)
         .into_iter()
         .filter(|t| t.kind != TokenKind::Whitespace)
         .map(|t| {

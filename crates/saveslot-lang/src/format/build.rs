@@ -690,7 +690,10 @@ impl<'s> Builder<'s> {
                 NodeOrToken::Node(c) => match c.kind() {
                     K::WITH_CLAUSE => {
                         self.with_clause(&c);
-                        self.sep(depth);
+                        // Nothing follows while the statement is still being written.
+                        if c.text_range().end() < n.text_range().end() {
+                            self.sep(depth);
+                        }
                     }
                     K::ORDER_BY_CLAUSE => {
                         self.sep(depth);
@@ -817,7 +820,10 @@ impl<'s> Builder<'s> {
                 NodeOrToken::Node(c) => match c.kind() {
                     K::WITH_CLAUSE => {
                         self.with_clause(&c);
-                        self.sep(depth);
+                        // Nothing follows while the statement is still being written.
+                        if c.text_range().end() < n.text_range().end() {
+                            self.sep(depth);
+                        }
                     }
                     K::SET_CLAUSE | K::RETURNING_CLAUSE => {
                         self.sep(depth);

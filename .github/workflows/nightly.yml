@@ -104,8 +104,9 @@ jobs:
       - name: Run each target for five minutes
         working-directory: fuzz
         run: |
+          # `+nightly`: the repository's rust-toolchain.toml would select stable, which cannot fuzz.
           for t in lexer parser formatter; do
-            cargo fuzz run "$t" -- -max_total_time=300 -max_len=65536
+            cargo +nightly fuzz run "$t" -- -max_total_time=300 -max_len=65536
           done
       - uses: actions/upload-artifact@v6
         if: failure()

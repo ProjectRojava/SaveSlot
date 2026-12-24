@@ -590,3 +590,45 @@ fn long_literal_lists_fill_lines() {
     assert!(lines.len() <= 8, "{out}");
     assert!(lines.iter().all(|l| l.chars().count() <= 100), "{out}");
 }
+
+/// SQLite quotes names with backticks, so an operator ends where one starts. Read as part of the
+/// operator, the quotes no longer paired up and the formatter put spaces inside the name.
+#[test]
+fn a_backtick_quoted_name_right_after_an_operator_keeps_its_quotes() {
+    let style = FormatStyle::default();
+    assert_eq!(
+        format_text("select a=`b` from t", Dialect::Sqlite, &style),
+        "SELECT a = `b`\nFROM t"
+    );
+}
+
+/// Inputs the fuzzer found. The check that formatting keeps the tokens must read parameters
+/// (`:name`, `?1`) as the parser does.
+#[test]
+fn sqlite_text_the_fuzzer_found_keeps_its_tokens_and_formats_once() {
+    let found: Vec<_> = [
+        "?`:`#\u{c}",
+        "(;,)):Z$$?&$$?&)())(;,))(;,;",
+        "%$e;mnA(:Z$$$?&$$$&)(\n;lck*t$$*",
+        "set:\u{c}U]]u]\u{15}\0",
+        "?5II$$));%%I?5III\0",
+    ]
+    .into_iter()
+    .filter_map(|sql| {
+        let style = FormatStyle::default();
+        let e = crate::invariants::check_format(sql, Dialect::Sqlite, &style).err()?;
+        Some((sql, e))
+    })
+    .collect();
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Each run used to add another empty line after a `WITH` that has no statement yet.
+#[test]
+fn an_unfinished_with_clause_does_not_grow() {
+    for sql in ["with,W", "with(z;", "with a as (select 1);", "with,W;1/"] {
+        let once = fmt(sql);
+        assert_eq!(once, once.trim_end(), "{sql}");
+        assert_eq!(fmt(&once), once, "{sql}");
+    }
+}

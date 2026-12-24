@@ -8,12 +8,15 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 - PostgreSQL: loading a schema no longer fails with "could not open relation with OID" when someone drops a table at that moment.
 - PostgreSQL and CockroachDB: a schema change that replaces a view in place now also takes away the privileges, grant options and comment the new view should not have. Before, they stayed.
+- SQLite: formatting no longer breaks a name in backticks right after an operator, such as ``a=`b` ``.
+- Formatting a `WITH` query you have not finished no longer adds an empty line each time.
 
 ### Internal
 
 - ADR-095: a catalog read is repeated when an object was dropped while it ran.
 - The two tests that run a fake `pg_dump` and `psql` no longer fail now and then on Linux ("Text file busy"): a program started by one test could briefly hold the other's script open for writing.
 - The code passes the stricter lints of Rust 1.101, which CI now uses.
+- The nightly fuzz job runs again: it was built with stable Rust, which cannot fuzz, so it failed before it started.
 
 ## [0.9.0] - 2026-12-24
 

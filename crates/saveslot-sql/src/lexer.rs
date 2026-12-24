@@ -462,7 +462,7 @@ fn lex(s: &str, from: usize, cfg: LexConfig, out: &mut Vec<Token>) -> Option<Del
                 TokenKind::Operator
             }
             c if c.is_ascii() && is_op_char(c as u8) => {
-                i = scan_operator(b, i);
+                i = scan_operator(b, i, cfg.backtick_quote);
                 TokenKind::Operator
             }
             c if is_word_start(c) => {
@@ -660,10 +660,11 @@ fn is_radix_number(so_far: &[u8]) -> bool {
 
 /// The end of the operator run starting at `start`, by PostgreSQL's rules: a run stops before `--`
 /// or `/*`, and a multi-character run ends in `+` or `-` only if it contains one of `~!@#%^&|`?`
-/// (so `a=-1` is `=` then `-`, but `@-` stays whole).
-fn scan_operator(b: &[u8], start: usize) -> usize {
+/// (so `a=-1` is `=` then `-`, but `@-` stays whole). Where a backtick quotes a name
+/// (`backtick_quote`), the run stops before one: ``a=`b` `` is `=` and a name.
+fn scan_operator(b: &[u8], start: usize, backtick_quote: bool) -> usize {
     let mut j = start;
-    while j < b.len() && is_op_char(b[j]) {
+    while j < b.len() && is_op_char(b[j]) && !(backtick_quote && b[j] == b'`') {
         let comment_start = j > start
             && ((b[j] == b'-' && b.get(j + 1) == Some(&b'-'))
                 || (b[j] == b'/' && b.get(j + 1) == Some(&b'*')));
@@ -741,6 +742,18 @@ fn scan_dollar_body(s: &str, start: usize, open_end: usize) -> (usize, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_operator_ends_at_a_backtick_only_where_backticks_quote() {
+        let tokens = |dialect: crate::Dialect| -> Vec<&str> {
+            tokenize_dialect("a=`b`", dialect, None)
+                .into_iter()
+                .map(|t| &"a=`b`"[t.range])
+                .collect()
+        };
+        assert_eq!(tokens(crate::Dialect::Sqlite), ["a", "=", "`b`"]);
+        assert_eq!(tokens(crate::Dialect::Postgres), ["a", "=`", "b", "`"]);
+    }
 
     fn kinds(s: &str) -> Vec<(TokenKind, &str)> {
         tokenize(s)
