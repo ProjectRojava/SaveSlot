@@ -4,6 +4,10 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-24
+
+Workspaces for your SQL files, much more for MySQL and MariaDB, and a filter bar that helps while you type.
+
 ### Added
 
 - **Guided filter bar**: after a column, it suggests the comparisons that suit it (`=`, `LIKE`, `IS NULL`, …). It also shows an example from your table and has a **Clear filter** button. ([#17](https://github.com/ProjectRojava/SaveSlot/issues/17))
@@ -65,7 +69,8 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - The PostGIS test server starts on Apple Silicon and other arm64 machines (its image exists for amd64 only, so it runs emulated).
 - CI fixes: the MySQL grammar fixtures keep LF line ends on Windows, the MySQL test servers allow stored functions, the read-only Git test no longer trips over git's own background maintenance, the submodule test gives git a Windows path it understands, and the file-watcher test waits until macOS has reported a change for the last time. CI now runs every test binary even after one fails.
 - The application window's code is now `main_window` (it was `workspace`); the name belongs to the new feature. New dependencies: `trash` 5.4.2 (files go to the system trash; it brings `urlencoding` on Linux) and `sha2`.
-- The version is now 0.9.0.
+- The version is now 0.9.0. The README, the Linux package and menu entry, and the issue forms name MySQL, MariaDB and SQLite, and the README no longer lists limits that are gone.
+- The third-party notices are up to date. `scripts/gen-notices.py` now writes the Pixelarticons and Departure Mono licences too; running it used to drop them.
 - Design, implementation plan and tests (`filter_bar_ui_tests`) for the guided filter bar: operator suggestions, an example, clearer errors and a clear button ([#17](https://github.com/ProjectRojava/SaveSlot/issues/17)).
 - Implementation plan for Phase 17 subphases 17b to 17e (workspaces and files, local history, file index and bookmarks, read-only Git).
 - Read-only Git uses `gix` 0.90.0 (a new dependency tree) and never reads configuration from the repository itself; ADR-089 records how phases 17b to 17e were built. The file index uses `notify` 9.0.0.
@@ -516,6 +521,7 @@ First public beta. SaveSlot is a native desktop client for PostgreSQL and Cockro
 - Screen reader support has **not** been verified on any platform.
 - Several design §14 performance targets have not been measured yet (see `docs/perf/beta-baseline.md`).
 
+[0.9.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.9.0
 [0.8.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.8.0
 [0.7.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.7.0
 [0.6.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.6.0
