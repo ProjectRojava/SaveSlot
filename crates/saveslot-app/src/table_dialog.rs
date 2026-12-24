@@ -39,7 +39,9 @@ use gpui_kit::{
 use saveslot_core::{Capabilities, EnvTag, GuardAction, IndexKey, SchemaStatement, dialect_for};
 use saveslot_model::{ConstraintKind, GeneratedColumn, Identity, ObjectKind, SchemaModel};
 use saveslot_pg::SessionHandle;
-use saveslot_schema::{NewPartition, TableDraft, new_constraint, new_index};
+use saveslot_schema::{
+    NewPartition, OnlineAlgorithm, OnlineLock, TableDraft, new_constraint, new_index,
+};
 
 use crate::notify::{Notice, Severity, notify};
 use crate::profile_connections::{Gone, ProfileConnections, ProfileEvent};
@@ -97,6 +99,15 @@ pub enum Field {
     PartitionKey,
     PartitionName(usize),
     PartitionBound(usize),
+    /// MySQL and MariaDB table options.
+    MysqlEngine,
+    MysqlCharset,
+    MysqlCollation,
+    MysqlRowFormat,
+    /// The first `AUTO_INCREMENT` value of a new table.
+    MysqlAutoIncrement,
+    /// `CURRENT_TIMESTAMP` or another expression the server stores on update.
+    ColumnOnUpdate(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,6 +162,30 @@ impl Tab {
             Tab::Checks => kind(&[ConstraintKind::Check]),
             Tab::Indexes => draft.indexes.len(),
             Tab::Partitioning | Tab::Options | Tab::Comment => 0,
+        }
+    }
+}
+
+/// Which MySQL and MariaDB controls the form shows. Decided from the capabilities alone, so an
+/// engine that lacks one never sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MysqlControls {
+    table_options: bool,
+    online_ddl: bool,
+    unsigned_and_on_update: bool,
+    auto_increment: bool,
+    invisible: bool,
+}
+
+impl MysqlControls {
+    fn of(caps: Capabilities, new_table: bool) -> Self {
+        Self {
+            table_options: caps.contains(Capabilities::TABLE_OPTIONS),
+            // The algorithm and lock belong to an `ALTER TABLE`, which a new table has none of.
+            online_ddl: caps.contains(Capabilities::ONLINE_DDL_OPTIONS) && !new_table,
+            unsigned_and_on_update: caps.contains(Capabilities::TABLE_OPTIONS),
+            auto_increment: caps.contains(Capabilities::AUTO_INCREMENT),
+            invisible: caps.contains(Capabilities::INVISIBLE_COLUMNS),
         }
     }
 }
@@ -445,7 +480,8 @@ impl TableDialog {
             None => Ok(TableDraft::create(engine, &wanted.database, schema)),
         };
         match draft {
-            Ok(draft) => {
+            Ok(mut draft) => {
+                draft.set_capabilities(session.info().capabilities);
                 let preview = draft.statements().map_err(|e| e.to_string());
                 State::Ready(Box::new(Ready {
                     session,
@@ -516,6 +552,18 @@ impl TableDialog {
                 .and_then(|x| x.predicate.clone())
                 .unwrap_or_default(),
             Field::IndexInclude(i) => index(i).map(|x| x.include.join(", ")).unwrap_or_default(),
+            Field::MysqlEngine => d.mysql_options().engine,
+            Field::MysqlCharset => d.mysql_options().charset,
+            Field::MysqlCollation => d.mysql_options().collation,
+            Field::MysqlRowFormat => d.mysql_options().row_format,
+            Field::MysqlAutoIncrement => d
+                .mysql_options()
+                .auto_increment
+                .map(|n| n.to_string())
+                .unwrap_or_default(),
+            Field::ColumnOnUpdate(i) => column(i)
+                .and_then(|c| c.on_update.clone())
+                .unwrap_or_default(),
             Field::Storage => d.options().storage.join(", "),
             Field::Tablespace => d.options().tablespace.clone().unwrap_or_default(),
             Field::PartitionKey => d
@@ -554,6 +602,22 @@ impl TableDialog {
             |d| {
                 let schema = d.schema_name().to_owned();
                 match field {
+                    Field::MysqlEngine
+                    | Field::MysqlCharset
+                    | Field::MysqlCollation
+                    | Field::MysqlRowFormat
+                    | Field::MysqlAutoIncrement => {
+                        let mut o = d.mysql_options();
+                        let t = text.trim().to_owned();
+                        match field {
+                            Field::MysqlEngine => o.engine = t,
+                            Field::MysqlCharset => o.charset = t,
+                            Field::MysqlCollation => o.collation = t,
+                            Field::MysqlRowFormat => o.row_format = t,
+                            _ => o.auto_increment = t.parse().ok().filter(|n| *n > 0),
+                        }
+                        d.set_mysql_options(o);
+                    }
                     Field::Storage => d.set_storage(split_list(&text)),
                     Field::Tablespace => d.set_tablespace(&text),
                     Field::PartitionKey => {
@@ -581,6 +645,7 @@ impl TableDialog {
                     | Field::ColumnDefault(i)
                     | Field::ColumnGenerated(i)
                     | Field::ColumnCollation(i)
+                    | Field::ColumnOnUpdate(i)
                     | Field::ColumnComment(i) => {
                         let Some(c) = d.columns.get_mut(i).map(|c| &mut c.column) else {
                             return;
@@ -594,6 +659,7 @@ impl TableDialog {
                                     optional(&text).map(|expr| GeneratedColumn { expr, stored });
                             }
                             Field::ColumnCollation(_) => c.collation = optional(&text),
+                            Field::ColumnOnUpdate(_) => c.on_update = optional(&text),
                             _ => c.comment = optional(&text),
                         }
                     }
@@ -654,6 +720,11 @@ impl TableDialog {
             Field::Storage,
             Field::Tablespace,
             Field::PartitionKey,
+            Field::MysqlEngine,
+            Field::MysqlCharset,
+            Field::MysqlCollation,
+            Field::MysqlRowFormat,
+            Field::MysqlAutoIncrement,
         ];
         for i in 0..d.partitions.len() {
             out.extend([Field::PartitionName(i), Field::PartitionBound(i)]);
@@ -666,6 +737,7 @@ impl TableDialog {
                 Field::ColumnGenerated(i),
                 Field::ColumnCollation(i),
                 Field::ColumnComment(i),
+                Field::ColumnOnUpdate(i),
             ]);
         }
         for i in 0..d.constraints.len() {
@@ -710,6 +782,12 @@ impl TableDialog {
                 Field::PartitionKey => "column or expression",
                 Field::PartitionName(_) => "partition name",
                 Field::PartitionBound(_) => "FOR VALUES FROM (1) TO (100), or DEFAULT",
+                Field::MysqlEngine => "InnoDB",
+                Field::MysqlCharset => "the database's default",
+                Field::MysqlCollation => "the database's default",
+                Field::MysqlRowFormat => "the engine's default",
+                Field::MysqlAutoIncrement => "1",
+                Field::ColumnOnUpdate(_) => "on update, e.g. CURRENT_TIMESTAMP",
                 _ => "",
             };
             let input = cx.new(|cx| {
@@ -1013,6 +1091,7 @@ impl TableDialog {
                 .title("Discard your changes to the table?")
                 .description("Nothing has been run. Your edits in this form are discarded.")
                 .ok_text("Discard")
+                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     me.update(cx, |_, cx| cx.emit(TableEditorEvent::Closed));
@@ -1090,9 +1169,9 @@ impl TableDialog {
     ) -> Button {
         Button::new(SharedString::from(id))
             .xsmall()
-            .ghost()
             .icon(IconName::Trash)
             .tooltip(tooltip)
+            .with_variant(crate::ui::destructive(cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.restructure(&remove, window, cx);
             }))
@@ -1138,6 +1217,32 @@ impl TableDialog {
                         let pick = pick.clone();
                         this.edit(move |d| pick(d, n), cx);
                     }))
+            }))
+    }
+
+    /// A checkbox that sets a flag of column `at`.
+    fn column_flag(
+        &self,
+        id: String,
+        label: &'static str,
+        on: bool,
+        set: impl Fn(&mut saveslot_model::Column, bool) + Clone + 'static,
+        at: usize,
+        cx: &mut Context<Self>,
+    ) -> Checkbox {
+        Checkbox::new(SharedString::from(id))
+            .label(label)
+            .checked(on)
+            .on_click(cx.listener(move |this, v: &bool, _, cx| {
+                let (v, set) = (*v, set.clone());
+                this.edit(
+                    move |d| {
+                        if let Some(c) = d.columns.get_mut(at) {
+                            set(&mut c.column, v);
+                        }
+                    },
+                    cx,
+                );
             }))
     }
 
@@ -1312,6 +1417,42 @@ impl TableDialog {
                         },
                     )
                     .into_any_element(),
+                    cx,
+                ));
+            }
+            let mysql = MysqlControls::of(caps, r.draft.is_new());
+            if mysql.unsigned_and_on_update {
+                more = more.child(labelled(
+                    "On update",
+                    self.input(Field::ColumnOnUpdate(i), 200.),
+                    cx,
+                ));
+                more = more.child(self.column_flag(
+                    format!("unsigned-{i}"),
+                    "Unsigned",
+                    column.unsigned,
+                    move |c, v| c.unsigned = v,
+                    i,
+                    cx,
+                ));
+            }
+            if mysql.auto_increment {
+                more = more.child(self.column_flag(
+                    format!("auto-increment-{i}"),
+                    "Auto-increment",
+                    column.auto_increment,
+                    move |c, v| c.auto_increment = v,
+                    i,
+                    cx,
+                ));
+            }
+            if mysql.invisible {
+                more = more.child(self.column_flag(
+                    format!("invisible-{i}"),
+                    "Invisible",
+                    column.invisible,
+                    move |c, v| c.invisible = v,
+                    i,
                     cx,
                 ));
             }
@@ -1667,9 +1808,81 @@ impl TableDialog {
         ))
     }
 
+    /// MySQL and MariaDB: how the server may run the `ALTER TABLE`. Only for a table that exists.
+    fn online_options(&self, r: &Ready, cx: &mut Context<Self>) -> Option<gpui_kit::Div> {
+        let caps = r.session.info().capabilities;
+        if !MysqlControls::of(caps, r.draft.is_new()).online_ddl {
+            return None;
+        }
+
+        let algorithm = match r.draft.algorithm {
+            None => 0,
+            Some(OnlineAlgorithm::Default) => 1,
+            Some(OnlineAlgorithm::Instant) => 2,
+            Some(OnlineAlgorithm::Inplace) => 3,
+            Some(OnlineAlgorithm::Copy) => 4,
+        };
+        let lock = match r.draft.lock {
+            None => 0,
+            Some(OnlineLock::Default) => 1,
+            Some(OnlineLock::None) => 2,
+            Some(OnlineLock::Shared) => 3,
+            Some(OnlineLock::Exclusive) => 4,
+        };
+        Some(
+            v_flex()
+                .gap_2()
+                .child(Label::new("Algorithm"))
+                .child(Self::segmented(
+                    "algorithm",
+                    &["Server's choice", "Default", "Instant", "Inplace", "Copy"],
+                    algorithm,
+                    cx,
+                    |d, n| {
+                        d.algorithm = [
+                            None,
+                            Some(OnlineAlgorithm::Default),
+                            Some(OnlineAlgorithm::Instant),
+                            Some(OnlineAlgorithm::Inplace),
+                            Some(OnlineAlgorithm::Copy),
+                        ]
+                        .get(n)
+                        .copied()
+                        .flatten();
+                    },
+                ))
+                .child(Label::new("Lock"))
+                .child(Self::segmented(
+                    "lock",
+                    &["Server's choice", "Default", "None", "Shared", "Exclusive"],
+                    lock,
+                    cx,
+                    |d, n| {
+                        d.lock = [
+                            None,
+                            Some(OnlineLock::Default),
+                            Some(OnlineLock::None),
+                            Some(OnlineLock::Shared),
+                            Some(OnlineLock::Exclusive),
+                        ]
+                        .get(n)
+                        .copied()
+                        .flatten();
+                    },
+                ))
+                .child(
+                    Label::new(
+                        "The server refuses a choice the change cannot honour, and says why.",
+                    )
+                    .text_color(cx.theme().muted_foreground),
+                ),
+        )
+    }
+
     fn options_tab(&self, r: &Ready, cx: &mut Context<Self>) -> gpui_kit::Div {
         let caps = r.session.info().capabilities;
         let options = r.draft.options();
+        let online = self.online_options(r, cx);
         let check =
             |id: &'static str, label: &'static str, on: bool, set: fn(&mut TableDraft, bool)| {
                 Checkbox::new(id)
@@ -1693,6 +1906,25 @@ impl TableDialog {
                     options.unlogged,
                     TableDraft::set_unlogged,
                 ));
+        }
+        if MysqlControls::of(caps, r.draft.is_new()).table_options {
+            col = col
+                .child(Label::new("Storage engine"))
+                .child(self.input(Field::MysqlEngine, 200.))
+                .child(Label::new("Character set"))
+                .child(self.input(Field::MysqlCharset, 200.))
+                .child(Label::new("Collation"))
+                .child(self.input(Field::MysqlCollation, 260.))
+                .child(Label::new("Row format"))
+                .child(self.input(Field::MysqlRowFormat, 200.));
+            if r.draft.is_new() {
+                col = col
+                    .child(Label::new("First AUTO_INCREMENT value"))
+                    .child(self.input(Field::MysqlAutoIncrement, 120.));
+            }
+        }
+        if let Some(online) = online {
+            col = col.child(online);
         }
         if caps.contains(Capabilities::ROW_SECURITY) {
             col = col
@@ -1724,19 +1956,10 @@ impl TableDialog {
             }
             Ok(s) => s,
         };
-        if !r
-            .session
-            .info()
-            .capabilities
-            .contains(Capabilities::TRANSACTIONAL_DDL)
-            && statements.len() > 1
+        if let Some(notice) =
+            saveslot_core::partial_failure_notice(statements, r.session.info().capabilities)
         {
-            col = col.child(
-                Label::new(
-                    "These statements run one by one. If one fails, those before it stay applied.",
-                )
-                .text_color(warning),
-            );
+            col = col.child(Label::new(notice).text_color(warning));
         }
         col = col.child(ui::caption("These statements will run", cx));
         let theme = cx.theme();
@@ -1781,6 +2004,8 @@ impl TableDialog {
                 Tab::Options => {
                     caps.contains(Capabilities::TABLE_STORAGE)
                         || caps.contains(Capabilities::ROW_SECURITY)
+                        || MysqlControls::of(caps, false).table_options
+                        || MysqlControls::of(caps, false).online_ddl
                 }
                 _ => true,
             })
@@ -2026,6 +2251,7 @@ impl Render for TableDialog {
                 Button::new("table-stop")
                     .small()
                     .label("Stop")
+                    .with_variant(crate::ui::destructive(cx))
                     .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
             )
         } else {
@@ -2088,5 +2314,33 @@ mod tests {
             .map(|k| key_of(k))
             .collect();
         assert_eq!(keys_text(&keys), "a, lower(b, c) desc, d");
+    }
+}
+
+#[cfg(test)]
+mod mysql_controls_tests {
+    use super::*;
+    #[test]
+    fn the_table_dialog_shows_mysql_fields_only_with_the_capabilities() {
+        // A server without any of the MySQL family's capabilities shows none of its fields.
+        let c = MysqlControls::of(Capabilities::NONE, false);
+        assert!(
+            !(c.table_options
+                || c.online_ddl
+                || c.unsigned_and_on_update
+                || c.invisible
+                || c.auto_increment),
+            "{c:?}"
+        );
+        let caps = Capabilities::TABLE_OPTIONS
+            | Capabilities::ONLINE_DDL_OPTIONS
+            | Capabilities::INVISIBLE_COLUMNS;
+        let existing = MysqlControls::of(caps, false);
+        assert!(existing.table_options && existing.online_ddl && existing.invisible);
+        // A new table has no `ALTER TABLE`, so no algorithm or lock to choose.
+        assert!(!MysqlControls::of(caps, true).online_ddl);
+        // A server that predates invisible columns does not offer them.
+        let old = caps.without(Capabilities::INVISIBLE_COLUMNS);
+        assert!(!MysqlControls::of(old, false).invisible);
     }
 }

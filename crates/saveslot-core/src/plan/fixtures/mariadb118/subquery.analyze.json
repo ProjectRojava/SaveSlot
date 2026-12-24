@@ -1,0 +1,123 @@
+{
+  "query_optimization": {
+    "r_total_time_ms": 0.138656893
+  },
+  "query_block": {
+    "select_id": 1,
+    "cost": 16.5006116,
+    "r_loops": 1,
+    "r_total_time_ms": 7.051135001,
+    "nested_loop": [
+      {
+        "table": {
+          "table_name": "c",
+          "access_type": "ALL",
+          "possible_keys": ["PRIMARY"],
+          "loops": 1,
+          "r_loops": 1,
+          "rows": 1000,
+          "r_rows": 1000,
+          "cost": 0.1764192,
+          "r_table_time_ms": 0.094014866,
+          "r_other_time_ms": 0.0598568,
+          "r_engine_stats": {
+            "pages_accessed": 4
+          },
+          "filtered": 100,
+          "r_total_filtered": 100,
+          "r_filtered": 100
+        }
+      },
+      {
+        "table": {
+          "table_name": "<subquery3>",
+          "access_type": "eq_ref",
+          "possible_keys": ["distinct_key"],
+          "key": "distinct_key",
+          "key_length": "4",
+          "used_key_parts": ["customer_id"],
+          "ref": ["func"],
+          "r_loops": 1000,
+          "r_table_loops": 1047,
+          "rows": 1,
+          "r_rows": 0.047,
+          "r_table_time_ms": 0.051738245,
+          "r_other_time_ms": 0.05341207,
+          "filtered": 100,
+          "r_total_filtered": 100,
+          "r_filtered": 100,
+          "materialized": {
+            "unique": 1,
+            "query_block": {
+              "select_id": 3,
+              "nested_loop": [
+                {
+                  "table": {
+                    "table_name": "orders",
+                    "access_type": "ALL",
+                    "possible_keys": ["orders_customer"],
+                    "loops": 1,
+                    "r_loops": 1,
+                    "rows": 48900,
+                    "r_rows": 50000,
+                    "cost": 8.1183228,
+                    "r_table_time_ms": 4.021811641,
+                    "r_other_time_ms": 2.301048927,
+                    "r_engine_stats": {
+                      "pages_accessed": 115
+                    },
+                    "filtered": 100,
+                    "r_total_filtered": 0.094,
+                    "attached_condition": "orders.total > 999",
+                    "r_filtered": 0.094
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    ],
+    "subqueries": [
+      {
+        "subquery_cache": {
+          "r_loops": 47,
+          "r_hit_ratio": 0,
+          "query_block": {
+            "select_id": 2,
+            "cost": 0.008833485,
+            "r_loops": 47,
+            "r_total_time_ms": 0.44800389,
+            "nested_loop": [
+              {
+                "table": {
+                  "table_name": "o",
+                  "access_type": "ref",
+                  "possible_keys": ["orders_customer"],
+                  "key": "orders_customer",
+                  "key_length": "5",
+                  "used_key_parts": ["customer_id"],
+                  "ref": ["phase16j_fixture.c.id"],
+                  "loops": 1,
+                  "r_loops": 47,
+                  "rows": 49,
+                  "r_rows": 50,
+                  "cost": 0.008833485,
+                  "r_table_time_ms": 0.36573587,
+                  "r_other_time_ms": 0.065680108,
+                  "r_engine_stats": {
+                    "pages_accessed": 97
+                  },
+                  "filtered": 100,
+                  "r_total_filtered": 100,
+                  "r_filtered": 100,
+                  "using_index": true
+                }
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

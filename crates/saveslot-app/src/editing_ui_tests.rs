@@ -3,13 +3,13 @@
 //! panels fill. They call the commands directly: no key was pressed and nothing was seen in a
 //! real window.
 
-use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 use saveslot_lang::CaseMode;
 
 use crate::language_ui_tests::edit_at as edit;
 use crate::query_tab::QueryTab;
 use crate::query_tab::editing::{Hint, Panel};
-use crate::query_ui_tests::fake_workspace;
+use crate::query_ui_tests::fake_main_window;
 
 fn text(cx: &mut TestAppContext, q: &Entity<QueryTab>) -> String {
     q.read_with(cx, |q, cx| q.text(cx))
@@ -27,7 +27,7 @@ fn select(cx: &mut TestAppContext, q: &Entity<QueryTab>, r: std::ops::Range<usiz
 
 #[gpui_kit::test]
 fn problems_lists_the_diagnostics_and_a_click_selects_the_spot(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     edit(cx, window, &q, "select * from where", 0);
     let problems = q.read_with(cx, |q, _| q.problems().to_vec());
     assert!(!problems.is_empty());
@@ -49,7 +49,7 @@ fn problems_lists_the_diagnostics_and_a_click_selects_the_spot(cx: &mut TestAppC
 fn an_inspection_finding_is_listed_with_its_id_and_the_profile_turns_it_off(
     cx: &mut TestAppContext,
 ) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     edit(cx, window, &q, "delete from t", 0);
     let ids = |cx: &mut TestAppContext| {
         q.read_with(cx, |q, _| {
@@ -77,7 +77,7 @@ fn an_inspection_finding_is_listed_with_its_id_and_the_profile_turns_it_off(
 
 #[gpui_kit::test]
 fn a_quick_fix_from_the_code_action_list_edits_the_script_in_one_call(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     edit(cx, window, &q, "delete from t", 0);
     let provider = q.read_with(cx, |q, cx| {
         q.editor.read(cx).lsp().code_action_providers[0].clone()
@@ -107,7 +107,7 @@ fn a_quick_fix_from_the_code_action_list_edits_the_script_in_one_call(cx: &mut T
 fn renaming_an_alias_changes_every_use_and_a_refused_rename_changes_nothing(
     cx: &mut TestAppContext,
 ) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     let sql = "select u.id, u.name from users u where u.id > 1";
     edit(cx, window, &q, sql, 0);
     let at = sql.rfind(" u ").unwrap() + 1;
@@ -144,7 +144,7 @@ fn renaming_an_alias_changes_every_use_and_a_refused_rename_changes_nothing(
 
 #[gpui_kit::test]
 fn the_menu_offers_refactorings_and_a_refused_one_carries_its_reason(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     edit(
         cx,
         window,
@@ -177,7 +177,7 @@ fn the_menu_offers_refactorings_and_a_refused_one_carries_its_reason(cx: &mut Te
 
 #[gpui_kit::test]
 fn structure_lists_statements_with_their_ctes_and_follows_the_caret(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     let sql = "with c as (select 1)\nselect * from c;\n\nselect 2;";
     edit(cx, window, &q, sql, 0);
     let rows = q.read_with(cx, |q, _| q.structure_for_test().to_vec());
@@ -199,7 +199,7 @@ fn structure_lists_statements_with_their_ctes_and_follows_the_caret(cx: &mut Tes
 
 #[gpui_kit::test]
 fn extend_and_shrink_walk_the_syntax_tree(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     let sql = "select a, b from t where a > 1;";
     edit(cx, window, &q, sql, 0);
     let b = sql.find("b from").unwrap();
@@ -216,7 +216,7 @@ fn extend_and_shrink_walk_the_syntax_tree(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn comments_toggle_and_the_edit_is_one_undo_step_of_text(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     edit(cx, window, &q, "select 1;\nselect 2;", 0);
     select(cx, &q, 0..19);
     cx.update_window(window, |_, w, cx| {
@@ -239,7 +239,7 @@ fn comments_toggle_and_the_edit_is_one_undo_step_of_text(cx: &mut TestAppContext
 
 #[gpui_kit::test]
 fn line_commands_duplicate_join_move_and_convert(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     edit(cx, window, &q, "select 1;\n\nselect 2;", 0);
     // Move the second statement above the first.
     select(cx, &q, 12..12);
@@ -271,7 +271,7 @@ fn line_commands_duplicate_join_move_and_convert(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn go_to_declaration_selects_the_alias_definition(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     let sql = "with recent as (select 1 as n) select n from recent";
     edit(cx, window, &q, sql, 0);
     let use_at = sql.rfind("recent").unwrap() + 2;
@@ -293,7 +293,7 @@ fn go_to_declaration_selects_the_alias_definition(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn multi_line_statements_become_fold_candidates(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     edit(
         cx,
         window,
@@ -314,7 +314,7 @@ fn multi_line_statements_become_fold_candidates(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_hint_line_shows_parameter_info_and_can_be_turned_off(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     let sql = "select coalesce(1, ";
     edit(cx, window, &q, sql, sql.len());
     q.update(cx, |q, cx| q.update_highlight(cx));
@@ -332,7 +332,7 @@ fn the_hint_line_shows_parameter_info_and_can_be_turned_off(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn semantic_tokens_name_keywords_and_aliases_in_the_themes_vocabulary(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     let sql = "with recent as (select 1 as n) select n from recent";
     edit(cx, window, &q, sql, 0);
     let tokens = q.read_with(cx, |q, _| q.semantic_tokens_for_test(sql));
@@ -349,7 +349,7 @@ fn semantic_tokens_name_keywords_and_aliases_in_the_themes_vocabulary(cx: &mut T
 #[gpui_kit::test]
 fn running_the_inner_query_runs_only_the_subquery(cx: &mut TestAppContext) {
     use crate::query_ui_tests::finished;
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     let sql = "select * from (select 1 as n) s";
     edit(cx, window, &q, sql, sql.find("1 as").unwrap());
     cx.update_window(window, |_, w, cx| {
@@ -370,7 +370,7 @@ fn running_the_inner_query_runs_only_the_subquery(cx: &mut TestAppContext) {
 fn a_shipped_template_is_offered_and_a_user_template_file_adds_one_on_the_next_edit(
     cx: &mut TestAppContext,
 ) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     edit(cx, window, &q, "sel", 3);
     let labels = q.read_with(cx, |q, _| q.completions_for_test("sel", 3));
     assert!(labels.iter().any(|l| l == "sel"), "{labels:?}");
@@ -392,4 +392,85 @@ fn a_shipped_template_is_offered_and_a_user_template_file_adds_one_on_the_next_e
     let labels = q.read_with(cx, |q, _| q.completions_for_test("phase15", 7));
     std::fs::remove_file(&file).unwrap();
     assert!(labels.iter().any(|l| l == "phase15zz"), "{labels:?}");
+}
+
+/// What local history holds of this tab from before a refactoring: the label and the text.
+fn kept_before_refactoring(cx: &mut TestAppContext, q: &Entity<QueryTab>) -> Vec<(String, String)> {
+    let key = q.read_with(cx, |q, cx| q.history_key(cx)).unwrap();
+    cx.update(|cx| {
+        let h = crate::history_view::history(cx);
+        h.list(&key)
+            .into_iter()
+            .filter(|s| s.reason == saveslot_store::SnapshotReason::Refactor)
+            .map(|s| (s.label.unwrap_or_default(), h.text(s.id).unwrap()))
+            .collect()
+    })
+}
+
+/// Run the menu entry whose title starts with `title`, with the caret at `at`.
+fn choose_action(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    q: &Entity<QueryTab>,
+    at: usize,
+    title: &str,
+) {
+    let provider = q.read_with(cx, |q, cx| {
+        q.editor.read(cx).lsp().code_action_providers[0].clone()
+    });
+    let editor = q.read_with(cx, |q, _| q.editor.clone());
+    let task = cx
+        .update_window(window, |_, w, cx| {
+            provider.code_actions(editor.clone(), at..at, w, cx)
+        })
+        .unwrap();
+    let wanted = cx
+        .foreground_executor()
+        .block_on(task)
+        .unwrap()
+        .into_iter()
+        .find(|a| a.title.starts_with(title))
+        .unwrap_or_else(|| panic!("no {title} entry"));
+    let task = cx
+        .update_window(window, |_, w, cx| {
+            provider.perform_code_action(editor.clone(), wanted, true, w, cx)
+        })
+        .unwrap();
+    cx.foreground_executor().block_on(task).unwrap();
+}
+
+#[gpui_kit::test]
+fn a_refactoring_keeps_the_text_from_before_it_in_local_history(cx: &mut TestAppContext) {
+    let (window, _ws, q) = fake_main_window(cx);
+    let renamed = "select u.id from users u";
+    edit(cx, window, &q, renamed, 0);
+    cx.update_window(window, |_, w, cx| {
+        q.update(cx, |q, cx| q.rename_at(renamed.len() - 1, "usr", w, cx))
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        kept_before_refactoring(cx, &q),
+        [("before renaming to usr".to_string(), renamed.to_string())]
+    );
+
+    let subquery = "select * from (select 1 as a) s";
+    edit(cx, window, &q, subquery, 0);
+    choose_action(
+        cx,
+        window,
+        &q,
+        subquery.find("1 as").unwrap(),
+        "Extract subquery",
+    );
+    assert_ne!(text(cx, &q), subquery);
+    let kept = kept_before_refactoring(cx, &q);
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    assert!(kept[0].0.starts_with("before Extract subquery"), "{kept:?}");
+    assert_eq!(kept[0].1, subquery);
+
+    // A quick fix is not a refactoring.
+    edit(cx, window, &q, "delete from t", 0);
+    choose_action(cx, window, &q, 0, "Add a WHERE");
+    assert_eq!(kept_before_refactoring(cx, &q).len(), 2);
 }

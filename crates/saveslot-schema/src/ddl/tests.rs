@@ -13,9 +13,15 @@ use crate::diff::{DiffOptions, Side};
 
 mod code;
 mod kinds;
+mod mysql;
+mod mysql_alter;
 
 fn column(name: &str, type_name: &str) -> Column {
     Column {
+        auto_increment: false,
+        on_update: None,
+        invisible: false,
+        unsigned: false,
         ordinal: 0,
         name: name.into(),
         type_name: type_name.into(),

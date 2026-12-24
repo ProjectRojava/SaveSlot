@@ -36,6 +36,9 @@ ignore = [
   # it directly, so it cannot leave the build; SaveSlot's own date and time handling uses it too.
   # Revisit when GPUI drops it, then move saveslot-core/saveslot-app to jiff or time.
   { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; required by pinned GPUI, no alternative release" },
+  # Reached only through mysql_async's `client_ed25519` feature (MariaDB ed25519 login, ADR-082). The advisory
+  # concerns AVX-512 code generation (nightly with a --cfg, or target-cpu=native); SaveSlot builds neither.
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend only; not built by SaveSlot (ADR-082)" },
 ]
 
 [bans]

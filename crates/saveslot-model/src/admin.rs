@@ -267,6 +267,8 @@ pub struct StatementStat {
     pub rows: f64,
     /// The engine's extras (buffers, retries), in order.
     pub extra: Vec<(String, String)>,
+    /// `query` is a digest with `?` where values were: it cannot be explained.
+    pub placeholders: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -365,6 +367,15 @@ pub enum Needs {
     ViewClusterSetting,
     ReadAllSettings,
     StatementStatsExtension,
+    /// MySQL and MariaDB: the `PROCESS` privilege.
+    Process,
+    /// `SELECT` on `performance_schema`.
+    PerformanceSchema,
+    /// The server runs with `performance_schema` off.
+    PerformanceSchemaOff,
+    ConnectionAdmin,
+    /// `SELECT` on the `mysql` database.
+    AccountTables,
     Other,
 }
 
@@ -385,6 +396,19 @@ pub fn needs_message(n: Needs) -> &'static str {
         Needs::StatementStatsExtension => {
             "pg_stat_statements is not available. Add it to shared_preload_libraries in postgresql.conf, restart the server, then run CREATE EXTENSION pg_stat_statements in this database. SaveSlot never changes the server's configuration."
         }
+        Needs::Process => {
+            "You need the PROCESS privilege to see other users' sessions and their locks."
+        }
+        Needs::PerformanceSchema => {
+            "You need SELECT on the performance_schema database to see this."
+        }
+        Needs::PerformanceSchemaOff => {
+            "performance_schema is off, so the server keeps no statement statistics or lock waits. Set performance_schema=ON in the server's configuration file and restart it. SaveSlot never changes the server's configuration."
+        }
+        Needs::ConnectionAdmin => {
+            "You need the CONNECTION_ADMIN privilege (CONNECTION ADMIN on MariaDB) to cancel or end another user's session."
+        }
+        Needs::AccountTables => "You need SELECT on the mysql database to list accounts and roles.",
         Needs::Other => "You do not have the privilege this view needs.",
     }
 }
@@ -605,6 +629,11 @@ mod tests {
             Needs::ViewClusterSetting,
             Needs::ReadAllSettings,
             Needs::StatementStatsExtension,
+            Needs::Process,
+            Needs::PerformanceSchema,
+            Needs::PerformanceSchemaOff,
+            Needs::ConnectionAdmin,
+            Needs::AccountTables,
             Needs::Other,
         ] {
             assert!(!needs_message(n).is_empty());

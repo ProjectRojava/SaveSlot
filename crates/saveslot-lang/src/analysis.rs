@@ -5,11 +5,12 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
 
+use saveslot_core::NameRules;
 use saveslot_sql::ast::Statement;
 use saveslot_sql::{Dialect, Parse, SyntaxError, SyntaxKind, SyntaxNode, parse};
 
 use crate::classify::{RelationName, StatementClass, classify, node_range};
-use crate::names::Name;
+use crate::names::{Folding, Name};
 use crate::scope::{CteDef, Reference, Scope, Source};
 use crate::snapshot::ModelSnapshot;
 use crate::ty::Ty;
@@ -31,6 +32,12 @@ pub struct FileContext {
     /// The connection is tagged production: the inspections that guard against unbounded writes
     /// report them as errors.
     pub production: bool,
+    /// MySQL and MariaDB: how the server compares table names and which database is current.
+    /// `None` while unknown, which resolves names leniently.
+    pub name_rules: Option<NameRules>,
+    /// MySQL and MariaDB: the session's `sql_mode`. Inspections that depend on a mode stay silent
+    /// while it is unknown.
+    pub sql_mode: Option<String>,
 }
 
 /// One statement of the script.
@@ -66,6 +73,8 @@ pub struct Analysis {
     version: u64,
     server_version: Option<(u32, u32)>,
     production: bool,
+    sql_mode: Option<String>,
+    folding: Folding,
 }
 
 impl std::fmt::Debug for Analysis {
@@ -86,7 +95,12 @@ impl Analysis {
     ) -> Analysis {
         let parse = parse(text, dialect);
         let root = parse.syntax();
-        let mut walker = Walker::new(&snapshot, dialect, &context.search_path);
+        let mut walker = Walker::new(
+            &snapshot,
+            dialect,
+            &context.search_path,
+            context.name_rules.as_ref(),
+        );
         let mut statements = Vec::new();
         for node in root.children() {
             let Some(stmt) = Statement::cast(node.clone()) else {
@@ -124,7 +138,14 @@ impl Analysis {
             version: context.version,
             server_version: context.server_version,
             production: context.production,
+            sql_mode: context.sql_mode,
+            folding: Folding::with_rules(dialect, context.name_rules.as_ref()),
         }
+    }
+
+    /// How this script's names compare, given the server's rules.
+    pub(crate) fn folding(&self) -> Folding {
+        self.folding
     }
 
     pub fn dialect(&self) -> Dialect {
@@ -146,6 +167,17 @@ impl Analysis {
 
     pub fn production(&self) -> bool {
         self.production
+    }
+
+    /// Whether the session's `sql_mode` makes the server reject a select list that is not
+    /// grouped (`ONLY_FULL_GROUP_BY`, which `ANSI` includes). `None` while the mode is unknown.
+    pub fn only_full_group_by(&self) -> Option<bool> {
+        let mode = self.sql_mode.as_deref()?.to_ascii_uppercase();
+        Some(
+            mode.split(',')
+                .map(str::trim)
+                .any(|m| m == "ONLY_FULL_GROUP_BY" || m == "ANSI"),
+        )
     }
 
     pub fn syntax(&self) -> SyntaxNode {

@@ -12,13 +12,25 @@ pub enum EngineKind {
     Postgres,
     Cockroach,
     Sqlite,
-    /// Planned (roadmap §6.2); no driver yet.
+    /// Served by `saveslot-mysql` (ADR-082).
     MySql,
-    /// Planned (roadmap §6.2); no driver yet.
     MariaDb,
 }
 
 impl EngineKind {
+    pub const ALL: [EngineKind; 5] = [
+        EngineKind::Postgres,
+        EngineKind::Cockroach,
+        EngineKind::Sqlite,
+        EngineKind::MySql,
+        EngineKind::MariaDb,
+    ];
+
+    /// MySQL and MariaDB: one driver and one SQL dialect family.
+    pub fn is_mysql_family(self) -> bool {
+        matches!(self, EngineKind::MySql | EngineKind::MariaDb)
+    }
+
     /// Product name for labels.
     pub fn display_name(self) -> &'static str {
         match self {
@@ -32,15 +44,7 @@ impl EngineKind {
 
     /// The engine a saved [`Self::display_name`] stands for.
     pub fn from_display_name(name: &str) -> Option<Self> {
-        [
-            EngineKind::Postgres,
-            EngineKind::Cockroach,
-            EngineKind::Sqlite,
-            EngineKind::MySql,
-            EngineKind::MariaDb,
-        ]
-        .into_iter()
-        .find(|e| e.display_name() == name)
+        Self::ALL.into_iter().find(|e| e.display_name() == name)
     }
 
     /// Engines reached over the network (host, port, TLS, proxies, passwords).
@@ -51,6 +55,9 @@ impl EngineKind {
     pub fn capabilities(self) -> Capabilities {
         use Capabilities as C;
         let pg_wire = C::NETWORK
+            | C::PGPASS_FILE
+            | C::PG_SESSION_SETTINGS
+            | C::TLS_VERIFY_CA
             | C::TRANSACTIONS
             | C::SAVEPOINTS
             | C::ISOLATION_LEVELS
@@ -68,6 +75,33 @@ impl EngineKind {
             | C::LOCKS
             | C::SERVER_SETTINGS
             | C::STATEMENT_STATS
+            | C::MAINTENANCE;
+        let mysql_family = C::NETWORK
+            | C::LOCAL_SOCKET
+            | C::MY_CNF_FILE
+            | C::TRANSACTIONS
+            | C::SAVEPOINTS
+            | C::ISOLATION_LEVELS
+            | C::REPEATABLE_READ
+            | C::SCHEMAS
+            | C::SERVER_CANCEL
+            | C::STATEMENT_TIMEOUT
+            | C::COMMENTS
+            | C::UPDATE_DEFAULT
+            | C::IMPLICIT_COMMIT_DDL
+            | C::AUTO_INCREMENT
+            | C::MYSQL_CLIENT_TOOLS
+            | C::ISOLATION_BY_SET
+            | C::ONLINE_DDL_OPTIONS
+            | C::TABLE_OPTIONS
+            | C::INVISIBLE_COLUMNS
+            | C::RENAME_COLUMN
+            | C::ACTIVITY
+            | C::CANCEL_SESSIONS
+            | C::LOCKS
+            | C::SERVER_SETTINGS
+            | C::STATEMENT_STATS
+            | C::ACCOUNTS_WITH_HOSTS
             | C::MAINTENANCE;
         match self {
             EngineKind::Postgres => {
@@ -121,7 +155,10 @@ impl EngineKind {
                     | C::TRIGGERS
                     | C::MAINTENANCE
             }
-            EngineKind::MySql | EngineKind::MariaDb => C::NONE,
+            // A server's databases appear as schemas under one database node (ADR-083). Flags are
+            // added by the subphase that builds the feature, so nothing is offered that is missing.
+            EngineKind::MySql => mysql_family,
+            EngineKind::MariaDb => mysql_family | C::RETURNING,
         }
     }
 }
@@ -219,9 +256,50 @@ impl Capabilities {
     pub const COLUMN_PRIVILEGES: Self = Self(1 << 44);
     /// `EXPLAIN (DISTSQL)`: a link that draws how CockroachDB distributes a query.
     pub const DISTSQL_PLAN: Self = Self(1 << 45);
+    /// DDL commits the open transaction by itself (MySQL, MariaDB): the inverse of
+    /// `TRANSACTIONAL_DDL`, so Manual and Smart modes warn before such a statement.
+    pub const IMPLICIT_COMMIT_DDL: Self = Self(1 << 46);
+    /// `AUTO_INCREMENT` columns: the generated key is read back after an insert.
+    pub const AUTO_INCREMENT: Self = Self(1 << 47);
+    /// `mysqldump`/`mysql` (or the MariaDB names) can dump and restore.
+    pub const MYSQL_CLIENT_TOOLS: Self = Self(1 << 48);
+    /// The server can also be reached through a socket file on this computer (MySQL, MariaDB).
+    pub const LOCAL_SOCKET: Self = Self(1 << 49);
+    /// A password can come from `~/.pgpass`.
+    pub const PGPASS_FILE: Self = Self(1 << 50);
+    /// A password can come from `~/.my.cnf`.
+    pub const MY_CNF_FILE: Self = Self(1 << 51);
+    /// Sessions take `SET` settings: lock and idle-in-transaction timeouts, an application name,
+    /// extra `SET` lines and a startup script (the PostgreSQL wire).
+    pub const PG_SESSION_SETTINGS: Self = Self(1 << 52);
+    /// TLS can check the certificate chain without the host name (`verify-ca`). The MySQL driver
+    /// cannot (ADR-083).
+    pub const TLS_VERIFY_CA: Self = Self(1 << 53);
+    /// The isolation level of the next transaction is set by `SET TRANSACTION ISOLATION LEVEL …`
+    /// before `START TRANSACTION`, not inside `BEGIN` (MySQL, MariaDB).
+    pub const ISOLATION_BY_SET: Self = Self(1 << 54);
+    /// `ALTER TABLE … ALGORITHM=…, LOCK=…` and the same on `CREATE`/`DROP INDEX` (MySQL, MariaDB).
+    pub const ONLINE_DDL_OPTIONS: Self = Self(1 << 55);
+    /// Table options in the table's own definition: engine, character set, collation, row
+    /// format and the `AUTO_INCREMENT` start (MySQL, MariaDB).
+    pub const TABLE_OPTIONS: Self = Self(1 << 56);
+    /// A column can be made `INVISIBLE`: left out of `SELECT *` (MySQL 8.0.23, MariaDB 10.3).
+    pub const INVISIBLE_COLUMNS: Self = Self(1 << 57);
+    /// `ALTER TABLE … RENAME COLUMN` (MySQL 8.0, MariaDB 10.5.2); older servers rename with
+    /// `CHANGE`, which restates the column.
+    pub const RENAME_COLUMN: Self = Self(1 << 58);
+    /// The server accepts `LOAD DATA LOCAL INFILE` (`local_infile`, read at connect).
+    pub const LOCAL_INFILE: Self = Self(1 << 59);
+    /// Accounts and roles are `user@host`, granted the MySQL way.
+    pub const ACCOUNTS_WITH_HOSTS: Self = Self(1 << 60);
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
+    }
+
+    /// These capabilities without the ones in `other`.
+    pub fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
     }
 }
 
@@ -235,6 +313,35 @@ impl std::ops::BitOr for Capabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_features_follow_the_engine_family() {
+        use Capabilities as C;
+        for e in [EngineKind::Postgres, EngineKind::Cockroach] {
+            let c = e.capabilities();
+            assert!(c.contains(C::PGPASS_FILE | C::PG_SESSION_SETTINGS), "{e:?}");
+            assert!(
+                !c.contains(C::LOCAL_SOCKET) && !c.contains(C::MY_CNF_FILE),
+                "{e:?}"
+            );
+        }
+        for e in [EngineKind::MySql, EngineKind::MariaDb] {
+            let c = e.capabilities();
+            assert!(c.contains(C::LOCAL_SOCKET | C::MY_CNF_FILE), "{e:?}");
+            assert!(
+                !c.contains(C::PGPASS_FILE) && !c.contains(C::PG_SESSION_SETTINGS),
+                "{e:?}"
+            );
+        }
+        assert!(
+            EngineKind::Postgres
+                .capabilities()
+                .contains(C::TLS_VERIFY_CA)
+        );
+        assert!(!EngineKind::MySql.capabilities().contains(C::TLS_VERIFY_CA));
+        let lite = EngineKind::Sqlite.capabilities();
+        assert!(!lite.contains(C::LOCAL_SOCKET) && !lite.contains(C::PGPASS_FILE));
+    }
 
     #[test]
     fn capabilities_separate_the_engines() {
@@ -257,6 +364,47 @@ mod tests {
         assert!(lite.contains(Capabilities::TRIGGERS));
         assert!(!lite.contains(Capabilities::ROUTINES));
         assert!(!lite.contains(Capabilities::UPDATE_DEFAULT));
-        assert!(EngineKind::MySql.capabilities() == Capabilities::NONE);
+    }
+
+    #[test]
+    fn mysql_capabilities_have_no_transactional_ddl_and_mariadb_has_returning() {
+        let my = EngineKind::MySql.capabilities();
+        let maria = EngineKind::MariaDb.capabilities();
+        for caps in [my, maria] {
+            assert!(caps.contains(Capabilities::NETWORK | Capabilities::SCHEMAS));
+            assert!(caps.contains(Capabilities::SERVER_CANCEL | Capabilities::SAVEPOINTS));
+            assert!(
+                caps.contains(Capabilities::IMPLICIT_COMMIT_DDL | Capabilities::AUTO_INCREMENT)
+            );
+            assert!(caps.contains(Capabilities::MYSQL_CLIENT_TOOLS));
+            assert!(caps.contains(Capabilities::ISOLATION_BY_SET));
+            assert!(!caps.contains(Capabilities::TRANSACTIONAL_DDL));
+            assert!(!caps.contains(Capabilities::MULTIPLE_DATABASES));
+            assert!(!caps.contains(Capabilities::PG_CLIENT_TOOLS));
+        }
+        assert!(maria.contains(Capabilities::RETURNING) && !my.contains(Capabilities::RETURNING));
+        // The other engines keep the new flags to themselves.
+        for engine in [
+            EngineKind::Postgres,
+            EngineKind::Cockroach,
+            EngineKind::Sqlite,
+        ] {
+            let caps = engine.capabilities();
+            assert!(!caps.contains(Capabilities::IMPLICIT_COMMIT_DDL));
+            assert!(!caps.contains(Capabilities::AUTO_INCREMENT));
+            assert!(!caps.contains(Capabilities::ISOLATION_BY_SET));
+        }
+    }
+
+    #[test]
+    fn the_default_dialect_of_a_mysql_family_engine_is_its_own() {
+        assert_eq!(
+            crate::dialect_for(EngineKind::MySql).engine(),
+            EngineKind::MySql
+        );
+        assert_eq!(
+            crate::dialect_for(EngineKind::MariaDb).engine(),
+            EngineKind::MariaDb
+        );
     }
 }

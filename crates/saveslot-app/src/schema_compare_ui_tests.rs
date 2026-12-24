@@ -4,11 +4,11 @@
 use gpui_kit::{Entity, TestAppContext};
 use saveslot_core::{ConnectionProfile, SqliteOpenMode, SqliteSettings};
 
+use crate::main_window::TabView;
 use crate::schema_compare_tab::SchemaCompareTab;
 use crate::sidebar::SidebarEvent;
 use crate::table_dialog_ui_tests::run_sql;
-use crate::ui_tests::{Connected, connect_profile, connect_workspace, wait_for};
-use crate::workspace::TabView;
+use crate::ui_tests::{Connected, connect_main_window, connect_profile, wait_for};
 
 type Result_ = Result<Vec<(String, bool)>, String>;
 
@@ -57,7 +57,7 @@ fn run(cx: &mut TestAppContext, c: &Connected, engine: saveslot_core::EngineKind
 #[gpui_kit::test]
 fn a_database_is_migrated_to_match_its_ddl_files(cx: &mut TestAppContext) {
     for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             eprintln!("SKIP: {var} not set");
             continue;
         };

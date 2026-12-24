@@ -32,8 +32,8 @@ use gpui_kit::{
     px,
 };
 use saveslot_core::value_edit::{
-    EditorKind, ImageKind, XmlError, array_elements, array_literal, bytes_of, bytes_text,
-    image_kind, json_path_at, with_date, xml_check, xml_pretty,
+    EditorKind, ImageKind, XmlError, array_elements, array_literal, bit_decimal, bytes_of,
+    bytes_text, image_kind, json_path_at, set_members, set_text, with_date, xml_check, xml_pretty,
 };
 use saveslot_core::{CellInput, format_bytes, hex_dump, json_pretty};
 
@@ -71,6 +71,8 @@ pub struct ValueEditor {
     items: Vec<ArrayRow>,
     /// Enum and boolean choice; `None` is NULL.
     choice: Option<String>,
+    /// `SET`: the labels currently ticked.
+    picked: Vec<String>,
     labels: Option<Entity<SelectState<Vec<SharedString>>>>,
     date: Option<Entity<DatePickerState>>,
     _subs: Vec<Subscription>,
@@ -120,6 +122,7 @@ impl ValueEditor {
             image: None,
             items: Vec::new(),
             choice: value.clone(),
+            picked: Vec::new(),
             labels: None,
             date: None,
             _subs: Vec::new(),
@@ -144,6 +147,9 @@ impl ValueEditor {
                 for item in items {
                     this.push_item(item, window, cx);
                 }
+            }
+            EditorKind::Set(_) => {
+                this.picked = value.as_deref().map(set_members).unwrap_or_default();
             }
             EditorKind::Enum(labels) => {
                 let items: Vec<SharedString> = labels.iter().cloned().map(Into::into).collect();
@@ -256,10 +262,15 @@ impl ValueEditor {
                 .map(|v| v.to_string())
                 .filter(|v| labels.contains(v))
                 .map_or(CellInput::Null, CellInput::Value),
+            EditorKind::Set(labels) => CellInput::Value(set_text(labels, &self.picked)),
             EditorKind::Bool => self
                 .choice
                 .clone()
                 .map_or(CellInput::Null, CellInput::Value),
+            EditorKind::Bit { width } => {
+                let text = self.text.read(cx).value().to_string();
+                CellInput::Value(bit_decimal(&text, *width).unwrap_or(text))
+            }
             _ => CellInput::Value(self.text.read(cx).value().to_string()),
         }
     }
@@ -363,6 +374,11 @@ impl ValueEditor {
     #[cfg(test)]
     pub fn kind_for_test(&self) -> EditorKind {
         self.kind.clone()
+    }
+
+    #[cfg(test)]
+    pub fn toggle_member_for_test(&mut self, label: &str, cx: &mut Context<Self>) {
+        self.toggle_member(label, cx);
     }
 
     #[cfg(test)]
@@ -615,8 +631,8 @@ impl ValueEditor {
                     .child(
                         Button::new(("value-item-remove", i))
                             .xsmall()
-                            .ghost()
                             .icon(IconName::Close)
+                            .with_variant(crate::ui::destructive(cx))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if i < this.items.len() {
                                     this.items.remove(i);
@@ -639,6 +655,37 @@ impl ValueEditor {
                     ),
             )
             .into_any_element()
+    }
+
+    fn toggle_member(&mut self, label: &str, cx: &mut Context<Self>) {
+        match self.picked.iter().position(|p| p == label) {
+            Some(at) => {
+                self.picked.remove(at);
+            }
+            None => self.picked.push(label.to_owned()),
+        }
+        cx.notify();
+    }
+
+    fn set_body(&self, labels: Vec<String>, cx: &mut Context<Self>) -> AnyElement {
+        let mut list = h_flex().gap(ui::space::SM).flex_wrap();
+        for (i, label) in labels.into_iter().enumerate() {
+            let on = self.picked.contains(&label);
+            let shown = if label.is_empty() {
+                t!("value-empty-label")
+            } else {
+                label.clone()
+            };
+            list = list.child(
+                Button::new(("value-set-member", i))
+                    .small()
+                    .outline()
+                    .label(shown)
+                    .selected(on)
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_member(&label, cx))),
+            );
+        }
+        list.into_any_element()
     }
 
     fn bool_body(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -689,6 +736,7 @@ impl Render for ValueEditor {
             EditorKind::Binary => self.binary_body(cx),
             EditorKind::Array(_) => self.array_body(cx),
             EditorKind::Bool => self.bool_body(cx),
+            EditorKind::Set(labels) => self.set_body(labels.clone(), cx),
             EditorKind::Enum(_) => match &self.labels {
                 Some(l) => Select::new(l).into_any_element(),
                 None => div().into_any_element(),
@@ -754,6 +802,17 @@ impl Render for ValueEditor {
                             .primary()
                             .label(t!("value-save"))
                             .on_click(cx.listener(|this, _, w, cx| {
+                                if let EditorKind::Bit { width } = this.kind {
+                                    let text = this.text.read(cx).value().to_string();
+                                    if bit_decimal(&text, width).is_none() {
+                                        this.say(
+                                            t!("value-bit-invalid", bits = width.to_string()),
+                                            true,
+                                            cx,
+                                        );
+                                        return;
+                                    }
+                                }
                                 let input = this.result(cx);
                                 this.save(input, w, cx)
                             })),

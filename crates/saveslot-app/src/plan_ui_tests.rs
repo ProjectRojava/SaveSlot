@@ -7,7 +7,7 @@ use saveslot_pg::SessionHandle;
 use crate::query_tab::{PlanMode, QueryTab};
 use crate::query_ui_tests::{new_query, set_text};
 use crate::table_dialog_ui_tests::run_sql;
-use crate::ui_tests::{Connected, connect_workspace, wait_for};
+use crate::ui_tests::{Connected, connect_main_window, wait_for};
 
 fn sum(cx: &mut TestAppContext, s: &SessionHandle, table: &str) -> String {
     let rs = cx
@@ -48,7 +48,7 @@ fn explain_analyze_of_a_write_leaves_the_data_alone_outside_and_inside_a_transac
     cx: &mut TestAppContext,
 ) {
     for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             eprintln!("SKIP: {var} not set");
             continue;
         };
@@ -150,7 +150,7 @@ fn a_read_only_profile_refuses_explain_analyze_of_a_write_before_anything_runs(
 ) {
     let mut profile = saveslot_core::ConnectionProfile::new("fake");
     profile.read_only = true;
-    let (window, _ws, q) = crate::query_ui_tests::fake_workspace_with(cx, profile);
+    let (window, _ws, q) = crate::query_ui_tests::fake_main_window_with(cx, profile);
     set_text(cx, window, &q, "UPDATE t SET a = 1 WHERE id = 2", 0);
     cx.update_window(window, |_, w, cx| {
         q.update(cx, |q, cx| q.explain(true, w, cx))
@@ -166,7 +166,7 @@ fn a_read_only_profile_refuses_explain_analyze_of_a_write_before_anything_runs(
 
 #[gpui_kit::test]
 fn the_distsql_link_is_copied_on_cockroach_and_not_offered_on_postgres(cx: &mut TestAppContext) {
-    if let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_CRDB_URL") {
+    if let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_CRDB_URL") {
         let q = new_query(cx, c.window, &c.ws, None);
         set_text(cx, c.window, &q, "SELECT 1", 0);
         cx.update_window(c.window, |_, w, cx| {
@@ -179,7 +179,7 @@ fn the_distsql_link_is_copied_on_cockroach_and_not_offered_on_postgres(cx: &mut 
                 .is_some_and(|t| t.starts_with("https://"))
         });
     }
-    if let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") {
+    if let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") {
         let has = c.conns.read_with(cx, |p, _| {
             p.session
                 .info()
@@ -187,5 +187,76 @@ fn the_distsql_link_is_copied_on_cockroach_and_not_offered_on_postgres(cx: &mut 
                 .contains(saveslot_core::Capabilities::DISTSQL_PLAN)
         });
         assert!(!has);
+    }
+}
+
+/// MySQL and MariaDB (16j): the console asks what a write's tables can undo before measuring it.
+#[gpui_kit::test]
+fn mysql_explain_analyze_measures_a_write_only_on_a_table_that_can_undo_it(
+    cx: &mut TestAppContext,
+) {
+    for var in ["SAVESLOT_TEST_MYSQL_URL", "SAVESLOT_TEST_MARIADB_URL"] {
+        let Some(c) = connect_main_window(cx, var) else {
+            continue;
+        };
+        let session = c.conns.read_with(cx, |p, _| p.session.clone());
+        for sql in [
+            "DROP TABLE IF EXISTS phase16j_ui_t, phase16j_ui_m",
+            "CREATE TABLE phase16j_ui_t (id INT PRIMARY KEY, v INT NOT NULL) ENGINE=InnoDB",
+            "CREATE TABLE phase16j_ui_m (id INT PRIMARY KEY, v INT NOT NULL) ENGINE=MyISAM",
+            "INSERT INTO phase16j_ui_t VALUES (1, 10)",
+            "INSERT INTO phase16j_ui_m VALUES (1, 10)",
+        ] {
+            assert!(run_sql(cx, &session, sql), "{var}: {sql}");
+        }
+        let total = |cx: &mut TestAppContext, table: &str| {
+            let rs = cx
+                .foreground_executor()
+                .block_on(session.query(&format!("SELECT SUM(v) FROM {table}"), 10))
+                .expect("a sum");
+            rs.rows[0][0].as_str().unwrap_or("").to_owned()
+        };
+        let q = new_query(cx, c.window, &c.ws, None);
+
+        let update = "UPDATE phase16j_ui_t SET v = v + 1000 WHERE id = 1";
+        // Not `explain` above: MariaDB's statement has no `EXPLAIN` in it to search for.
+        set_text(cx, c.window, &q, update, 0);
+        cx.update_window(c.window, |_, w, cx| {
+            q.update(cx, |q, cx| q.explain(true, w, cx))
+        })
+        .unwrap();
+        wait_for(cx, "explain finished", |cx| {
+            q.read_with(cx, |q, _| !q.is_explaining_for_test())
+        });
+        let (plan, wrapped) = q
+            .read_with(cx, |q, _| q.plan_for_test().map(|(p, w)| (p.clone(), w)))
+            .expect("a plan");
+        assert!(wrapped, "{var}");
+        assert!(!plan.raw.is_empty(), "{var}");
+        assert_eq!(total(cx, "phase16j_ui_t"), "10", "{var}");
+
+        set_text(
+            cx,
+            c.window,
+            &q,
+            "UPDATE phase16j_ui_m SET v = v + 1000 WHERE id = 1",
+            0,
+        );
+        cx.update_window(c.window, |_, w, cx| {
+            q.update(cx, |q, cx| q.explain(true, w, cx))
+        })
+        .unwrap();
+        wait_for(cx, "refused", |cx| {
+            q.read_with(cx, |q, _| {
+                q.messages_for_test().iter().any(|m| m.contains("InnoDB"))
+            })
+        });
+        assert_eq!(total(cx, "phase16j_ui_m"), "10", "{var}: never run");
+
+        assert!(run_sql(
+            cx,
+            &session,
+            "DROP TABLE phase16j_ui_t, phase16j_ui_m"
+        ));
     }
 }

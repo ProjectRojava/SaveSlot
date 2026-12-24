@@ -1,0 +1,110 @@
+{
+  "query_optimization": {
+    "r_total_time_ms": 0.143314173
+  },
+  "query_block": {
+    "select_id": 1,
+    "r_loops": 1,
+    "r_total_time_ms": 7.957997416,
+    "nested_loop": [
+      {
+        "table": {
+          "table_name": "c",
+          "access_type": "ALL",
+          "possible_keys": ["PRIMARY"],
+          "r_loops": 1,
+          "rows": 1000,
+          "r_rows": 1000,
+          "r_table_time_ms": 0.102042747,
+          "r_other_time_ms": 0.067395254,
+          "r_engine_stats": {
+            "pages_accessed": 4
+          },
+          "filtered": 100,
+          "r_filtered": 100
+        }
+      },
+      {
+        "table": {
+          "table_name": "<subquery3>",
+          "access_type": "eq_ref",
+          "possible_keys": ["distinct_key"],
+          "key": "distinct_key",
+          "key_length": "4",
+          "used_key_parts": ["customer_id"],
+          "ref": ["func"],
+          "r_loops": 1000,
+          "rows": 1,
+          "r_rows": 0.047,
+          "r_table_time_ms": 0.05888164,
+          "r_other_time_ms": 0.184002613,
+          "filtered": 100,
+          "r_filtered": 100,
+          "materialized": {
+            "unique": 1,
+            "query_block": {
+              "select_id": 3,
+              "nested_loop": [
+                {
+                  "table": {
+                    "table_name": "orders",
+                    "access_type": "ALL",
+                    "possible_keys": ["orders_customer"],
+                    "r_loops": 1,
+                    "rows": 48900,
+                    "r_rows": 50000,
+                    "r_table_time_ms": 4.533886299,
+                    "r_other_time_ms": 2.551993412,
+                    "r_engine_stats": {
+                      "pages_accessed": 115
+                    },
+                    "filtered": 100,
+                    "r_filtered": 0.094,
+                    "attached_condition": "orders.total > 999"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    ],
+    "subqueries": [
+      {
+        "expression_cache": {
+          "r_loops": 47,
+          "r_hit_ratio": 0,
+          "query_block": {
+            "select_id": 2,
+            "r_loops": 47,
+            "r_total_time_ms": 0.436727277,
+            "nested_loop": [
+              {
+                "table": {
+                  "table_name": "o",
+                  "access_type": "ref",
+                  "possible_keys": ["orders_customer"],
+                  "key": "orders_customer",
+                  "key_length": "5",
+                  "used_key_parts": ["customer_id"],
+                  "ref": ["phase16j_fixture.c.id"],
+                  "r_loops": 47,
+                  "rows": 25,
+                  "r_rows": 50,
+                  "r_table_time_ms": 0.356797812,
+                  "r_other_time_ms": 0.063615893,
+                  "r_engine_stats": {
+                    "pages_accessed": 97
+                  },
+                  "filtered": 100,
+                  "r_filtered": 100,
+                  "using_index": true
+                }
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

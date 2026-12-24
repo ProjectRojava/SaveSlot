@@ -3,10 +3,10 @@
 
 use std::time::Duration;
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets, targets_skipping};
 use saveslot_core::{
-    ApplyError, ApplyOptions, CellInput, ChangeSet, Dir, PageRequest, PlanOptions, RelationKind,
-    RelationRef, RowIdentity, RowKey, StatementOutcome, StreamEvent, TxStatus, plan,
+    ApplyError, ApplyOptions, Capabilities, CellInput, ChangeSet, Dir, PageRequest, PlanOptions,
+    RelationKind, RelationRef, RowIdentity, RowKey, StatementOutcome, StreamEvent, TxStatus, plan,
 };
 use saveslot_pg::SessionHandle;
 
@@ -43,7 +43,18 @@ fn connect_reports_the_engine_and_its_capabilities() {
         let s = t.connect();
         let info = s.info();
         assert_eq!(info.engine, t.engine, "{}", t.name());
-        assert_eq!(info.capabilities, t.engine.capabilities(), "{}", t.name());
+        // `local_infile` is the server's setting, not the engine's.
+        let read = if info.capabilities.contains(Capabilities::LOCAL_INFILE) {
+            Capabilities::LOCAL_INFILE
+        } else {
+            Capabilities::NONE
+        };
+        assert_eq!(
+            info.capabilities,
+            t.engine.capabilities() | read,
+            "{}",
+            t.name()
+        );
         assert!(!info.server_version.is_empty(), "{}", t.name());
         assert!(!info.read_only, "{}", t.name());
         assert!(block_on(s.ping()).is_ok(), "{}", t.name());
@@ -54,7 +65,10 @@ fn connect_reports_the_engine_and_its_capabilities() {
 #[test]
 fn introspection_describes_the_fixture_table() {
     const TABLE: &str = "phase10_conf_introspect";
-    for t in targets() {
+    for t in targets_skipping(
+        &MYSQL_FAMILY,
+        "listing relations and a table's columns for the explorer arrive in 16f",
+    ) {
         let s = t.connect();
         t.create_fixture(&s, TABLE);
         let n = t.name();
@@ -198,17 +212,24 @@ fn errors_carry_a_sqlstate_and_a_position_and_leave_the_session_usable() {
         let StatementOutcome::Error(e) = exec(&s, "selec 1").outcome else {
             panic!("{n}: a typo ran");
         };
-        assert_eq!((e.sqlstate.as_str(), e.position), ("42601", Some(1)), "{n}");
+        // The same three failures, in each family's SQLSTATEs.
+        let (syntax, unknown_column, duplicate) = match t.engine {
+            saveslot_core::EngineKind::MySql | saveslot_core::EngineKind::MariaDb => {
+                ("42000", "42S22", "23000")
+            }
+            _ => ("42601", "42703", "23505"),
+        };
+        assert_eq!((e.sqlstate.as_str(), e.position), (syntax, Some(1)), "{n}");
         let sql = format!("SELECT nosuch FROM {TABLE}");
         let StatementOutcome::Error(e) = exec(&s, &sql).outcome else {
             panic!("{n}: an unknown column ran");
         };
-        assert_eq!(e.sqlstate, "42703", "{n}: {}", e.message);
+        assert_eq!(e.sqlstate, unknown_column, "{n}: {}", e.message);
         let sql = format!("INSERT INTO {TABLE} VALUES (1, 'dup', 0)");
         let StatementOutcome::Error(e) = exec(&s, &sql).outcome else {
             panic!("{n}: a duplicate key was inserted");
         };
-        assert_eq!(e.sqlstate, "23505", "{n}: {}", e.message);
+        assert_eq!(e.sqlstate, duplicate, "{n}: {}", e.message);
         assert_eq!(column(&t, &s, "SELECT 1"), ["1"], "{n}");
         t.drop_table(&s, TABLE);
     }
@@ -255,6 +276,49 @@ fn cancel_stops_a_running_statement_and_the_session_stays_usable() {
     }
 }
 
+/// Stopping a slow sort in the grid and filtering at once: the filter is a new statement and must
+/// not be what the cancel hits (ADR-092).
+#[test]
+fn a_statement_sent_right_after_a_cancel_is_not_cancelled() {
+    for t in targets() {
+        let s = t.connect();
+        // Long enough for a late cancel to land in it.
+        let short = match s.info().engine {
+            saveslot_core::EngineKind::Sqlite => {
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000) \
+                 SELECT count(*) FROM n"
+            }
+            saveslot_core::EngineKind::MySql | saveslot_core::EngineKind::MariaDb => {
+                "SELECT SLEEP(0.005)"
+            }
+            _ => "SELECT pg_sleep(0.005)",
+        };
+        for i in 0..50 {
+            s.cancel_in_background(&t.rt, Duration::from_secs(5));
+            let r = exec(&s, short);
+            assert!(
+                !r.is_cancelled(),
+                "{}: statement {i} was cancelled",
+                t.name()
+            );
+        }
+        // The same with a statement that really is running when the cancel is sent.
+        for i in 0..5 {
+            let (runner, sql) = (s.clone(), t.endless_query());
+            let running = std::thread::spawn(move || exec(&runner, sql));
+            std::thread::sleep(Duration::from_millis(100));
+            s.cancel_in_background(&t.rt, Duration::from_secs(10));
+            let r = exec(&s, short);
+            assert!(
+                !r.is_cancelled(),
+                "{}: statement {i} was cancelled",
+                t.name()
+            );
+            assert!(running.join().unwrap().is_cancelled(), "{}", t.name());
+        }
+    }
+}
+
 #[test]
 fn edit_plans_apply_atomically_and_a_stale_row_is_a_conflict() {
     const TABLE: &str = "phase10_conf_apply";
@@ -296,9 +360,15 @@ fn edit_plans_apply_atomically_and_a_stale_row_is_a_conflict() {
             column(
                 &t,
                 &s,
-                &format!(
-                    "SELECT CAST(id AS TEXT) || ':' || coalesce(CAST(qty AS TEXT), '-') FROM {TABLE} ORDER BY id"
-                )
+                &if MYSQL_FAMILY.contains(&t.engine) {
+                    format!(
+                        "SELECT CONCAT(id, ':', coalesce(CAST(qty AS CHAR), '-')) FROM {TABLE} ORDER BY id"
+                    )
+                } else {
+                    format!(
+                        "SELECT CAST(id AS TEXT) || ':' || coalesce(CAST(qty AS TEXT), '-') FROM {TABLE} ORDER BY id"
+                    )
+                }
             ),
             ["1:11", "3:-", "9:-"],
             "{n}"
@@ -467,6 +537,11 @@ fn bound_values_reach_the_server_as_values_and_never_as_sql() {
         let evil = "1; DROP TABLE phase11_conf_bound; --";
         let r = run_bound(&s, &sql, &[Some(evil)], &[]);
         match r.outcome {
+            // MySQL and MariaDB read text as the number it starts with (here 1, with a warning):
+            // the row for id 1 comes back, and the value is still only data.
+            StatementOutcome::Rows(rs) if MYSQL_FAMILY.contains(&t.engine) => {
+                assert_eq!(rs.rows.len(), 1, "{n}");
+            }
             StatementOutcome::Rows(rs) => assert!(rs.rows.is_empty(), "{n}"),
             StatementOutcome::Error(_) => {} // not a valid integer: refused, still inert
             other => panic!("{n}: unexpected {other:?}"),
@@ -481,7 +556,12 @@ fn bound_values_reach_the_server_as_values_and_never_as_sql() {
         let sql = format!("SELECT id FROM {TABLE} WHERE id = $1 OR id = $1 + 1 ORDER BY id");
         let r = run_bound(&s, &sql, &[Some("1")], &[]);
         assert_eq!(rows_of(&t, r, &sql), [["1"], ["2"]], "{n}");
-        let sql = format!("SELECT id FROM {TABLE} WHERE qty IS NOT DISTINCT FROM $1");
+        // MySQL and MariaDB spell it `<=>`; the edit planner's form is 16e's.
+        let null_safe = match t.engine {
+            saveslot_core::EngineKind::MySql | saveslot_core::EngineKind::MariaDb => "<=>",
+            _ => "IS NOT DISTINCT FROM",
+        };
+        let sql = format!("SELECT id FROM {TABLE} WHERE qty {null_safe} $1");
         let r = run_bound(&s, &sql, &[None], &[]);
         assert_eq!(rows_of(&t, r, &sql), [["3"]], "{n}");
 

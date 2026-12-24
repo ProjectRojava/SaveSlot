@@ -2,7 +2,9 @@
 
 use std::ops::Range;
 
-use saveslot_core::sql::{TokenKind, tokenize};
+use saveslot_core::EngineKind;
+use saveslot_core::sql::{TokenKind, tokenize_dialect};
+use saveslot_lang::sql_dialect;
 
 /// `text[start..end]` of one token.
 struct Tok {
@@ -14,15 +16,16 @@ pub(super) struct Cursor<'a> {
     text: &'a str,
     toks: Vec<Tok>,
     at: usize,
-    /// Unquoted names keep their case (SQLite), else they are lower-cased.
-    keep_case: bool,
+    /// The engine whose spelling is read: SQLite and the MySQL family keep the case of unquoted
+    /// names, the others lower-case them.
+    engine: EngineKind,
 }
 
 pub(super) type Parsed<T> = Result<T, String>;
 
 impl<'a> Cursor<'a> {
-    pub fn new(text: &'a str, keep_case: bool) -> Self {
-        let toks = tokenize(text)
+    pub fn new(text: &'a str, engine: EngineKind) -> Self {
+        let toks = tokenize_dialect(text, sql_dialect(engine), None)
             .into_iter()
             .filter(|t| {
                 !matches!(
@@ -42,8 +45,12 @@ impl<'a> Cursor<'a> {
             text,
             toks,
             at: 0,
-            keep_case,
+            engine,
         }
+    }
+
+    fn keep_case(&self) -> bool {
+        self.engine == EngineKind::Sqlite || self.engine.is_mysql_family()
     }
 
     fn slice(&self, range: &Range<usize>) -> &'a str {
@@ -110,12 +117,13 @@ impl<'a> Cursor<'a> {
                 .unwrap_or_default()
         };
         let name = match tok.kind {
+            TokenKind::QuotedIdent if text.starts_with('`') => inner().replace("``", "`"),
             TokenKind::QuotedIdent => inner().replace("\"\"", "\""),
-            TokenKind::Word if self.keep_case => text.to_owned(),
+            TokenKind::Word if self.keep_case() => text.to_owned(),
             TokenKind::Word => text.to_ascii_lowercase(),
             // SQLite accepts `'name'` where a name is meant.
-            TokenKind::String if self.keep_case => inner().replace("''", "'"),
-            _ if self.keep_case && text == "[" => {
+            TokenKind::String if self.engine == EngineKind::Sqlite => inner().replace("''", "'"),
+            _ if self.engine == EngineKind::Sqlite && text == "[" => {
                 self.at += 1;
                 let name = self.until_symbol("]");
                 self.expect("]")?;
@@ -149,6 +157,9 @@ impl<'a> Cursor<'a> {
             return Err(format!("expected a string at {text:?}"));
         };
         self.at += 1;
+        if self.engine.is_mysql_family() {
+            return Ok(super::mysql::unescape(inner));
+        }
         Ok(inner.replace("''", "'"))
     }
 
@@ -222,21 +233,21 @@ impl<'a> Cursor<'a> {
     /// The comma-separated items inside the parentheses that open here.
     pub fn list(&mut self) -> Parsed<Vec<&'a str>> {
         let inner = self.parens()?;
-        Ok(split_list(inner, self.keep_case))
+        Ok(split_list(inner, self.engine))
     }
 
     /// The names inside the parentheses that open here.
     pub fn names(&mut self) -> Parsed<Vec<String>> {
         self.list()?
             .into_iter()
-            .map(|item| Cursor::new(item, self.keep_case).name())
+            .map(|item| Cursor::new(item, self.engine).name())
             .collect()
     }
 }
 
 /// `text` split at the commas outside parentheses.
-pub(super) fn split_list(text: &str, keep_case: bool) -> Vec<&str> {
-    let mut c = Cursor::new(text, keep_case);
+pub(super) fn split_list(text: &str, engine: EngineKind) -> Vec<&str> {
+    let mut c = Cursor::new(text, engine);
     let mut out = Vec::new();
     while !c.done() {
         out.push(c.until(|c| c.peek() == ","));

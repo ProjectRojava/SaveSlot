@@ -126,7 +126,7 @@ impl QueryTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.run.is_some() || statements.is_empty() {
+        if self.run.is_some() || statements.is_empty() || self.refuse_elsewhere(window, cx) {
             return;
         }
         self.pending_params = None;

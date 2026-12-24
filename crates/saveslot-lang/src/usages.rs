@@ -343,6 +343,8 @@ pub fn rename_statement(
 pub struct SearchSource {
     pub id: String,
     pub text: String,
+    /// Where unqualified names are looked for in this script (a file mapped to a schema).
+    pub context: crate::FileContext,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -369,7 +371,7 @@ pub fn search(
             &s.text,
             dialect,
             std::sync::Arc::clone(snapshot),
-            crate::FileContext::default(),
+            s.context.clone(),
         );
         let found = usages(&a, target);
         if !found.is_empty() {
@@ -404,7 +406,7 @@ pub fn rename_plan(
             &s.text,
             dialect,
             std::sync::Arc::clone(snapshot),
-            crate::FileContext::default(),
+            s.context.clone(),
         );
         let edits = rename_edits(&a, target, new_name)?;
         if !edits.is_empty() {

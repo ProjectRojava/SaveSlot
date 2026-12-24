@@ -15,7 +15,7 @@ use crate::data_ui_tests::run_sql;
 use crate::import::{ImportStatus, ImportTasks};
 use crate::import_dialog::{ImportDialog, PolicyKind, open_import_dialog, request_for};
 use crate::state::AppState;
-use crate::ui_tests::{Connected, connect_workspace, profile_from, wait_for};
+use crate::ui_tests::{Connected, connect_main_window, profile_from, wait_for};
 
 fn temp_dir() -> PathBuf {
     let d = std::env::temp_dir().join(format!("saveslot-import-ui-{}", uuid::Uuid::new_v4()));
@@ -97,7 +97,7 @@ fn import(cx: &mut TestAppContext, c: &Connected, d: &Entity<ImportDialog>) -> I
 #[gpui_kit::test]
 fn a_semicolon_file_imports_into_a_new_table_with_inferred_types(cx: &mut TestAppContext) {
     for var in servers() {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         let table = "phase13e_ui_new";
@@ -166,7 +166,7 @@ fn a_semicolon_file_imports_into_a_new_table_with_inferred_types(cx: &mut TestAp
 #[gpui_kit::test]
 fn an_existing_table_gets_matched_columns_and_bad_rows_are_skipped(cx: &mut TestAppContext) {
     for var in servers() {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         let table = "phase13e_ui_existing";
@@ -251,7 +251,7 @@ fn an_existing_table_gets_matched_columns_and_bad_rows_are_skipped(cx: &mut Test
 
 #[gpui_kit::test]
 fn read_only_connections_cannot_open_the_wizard(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let db = c.conns.read_with(cx, |c, _| c.profile.database.clone());

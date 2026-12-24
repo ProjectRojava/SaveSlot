@@ -131,8 +131,13 @@ fn a_cancel_stops_a_slow_search_and_leaves_every_session_idle() {
         setup(&t, "phase13i_c");
         let s = t.connect();
         // A "table" whose search runs until it is cancelled.
+        let text = if matches!(t.engine, EngineKind::MySql | EngineKind::MariaDb) {
+            "CHAR"
+        } else {
+            "TEXT"
+        };
         let view = format!(
-            "CREATE VIEW phase13i_slow AS SELECT CAST(({}) AS TEXT) AS t",
+            "CREATE VIEW phase13i_slow AS SELECT CAST(({}) AS {text}) AS t",
             t.endless_query()
         );
         let _ = exec(&s, "DROP VIEW IF EXISTS phase13i_slow");

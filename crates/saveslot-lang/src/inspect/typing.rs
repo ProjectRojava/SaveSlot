@@ -112,7 +112,8 @@ impl Inspection for TypeMismatch {
         Severity::Warning
     }
     fn applies_to(&self, dialect: Dialect) -> bool {
-        dialect != Dialect::Sqlite
+        // PostgreSQL's strict types and `search_path`: MySQL converts, and has no path.
+        matches!(dialect, Dialect::Postgres | Dialect::CockroachDb)
     }
     fn check(&self, c: &Check<'_>, out: &mut Vec<Finding>) {
         for n in c
@@ -449,7 +450,8 @@ impl Inspection for SearchPathShadowing {
         false
     }
     fn applies_to(&self, dialect: Dialect) -> bool {
-        dialect != Dialect::Sqlite
+        // PostgreSQL's strict types and `search_path`: MySQL converts, and has no path.
+        matches!(dialect, Dialect::Postgres | Dialect::CockroachDb)
     }
     fn check(&self, c: &Check<'_>, out: &mut Vec<Finding>) {
         let snap = c.analysis.snapshot();

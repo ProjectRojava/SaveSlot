@@ -35,6 +35,7 @@ mod result_shape;
 mod routines;
 mod scope;
 mod snapshot;
+mod symbols;
 mod templates;
 mod ty;
 mod usages;
@@ -52,7 +53,7 @@ pub use editing::{
     fold_ranges, inner_query_at, join_lines, move_statement, outline, plpgsql_folds,
     toggle_block_comment, toggle_line_comment,
 };
-pub use filter::{Clause, FilterContext};
+pub use filter::{Clause, FilterContext, filter_example};
 pub use format::{
     Case, CommaPosition, FormatStyle, OperatorPosition, StyleError, StyleLayer, TextEdit, Wrap,
     format_range, format_text,
@@ -83,6 +84,7 @@ pub use result_shape::query_shape;
 pub use saveslot_sql::Dialect as SqlDialect;
 pub use scope::{ColumnOwner, CteDef, RefKind, Reference, Resolved, Scope, Source, SourceKind};
 pub use snapshot::{ColumnInfo, ModelSnapshot};
+pub use symbols::{Symbol, SymbolKind, symbols};
 pub use templates::{
     Expansion, Template, TemplateContext, TemplateSet, Variable, context_at,
     expand as expand_template, postfix_completions, template_completions,
@@ -93,14 +95,18 @@ pub use usages::{
     rename_plan, rename_statement, search, target_at, usages,
 };
 
-/// The SQL dialect a connection of `engine` speaks.
+/// The SQL dialect a connection of `engine` speaks (MySQL-family servers in their default mode).
 pub fn sql_dialect(engine: saveslot_core::EngineKind) -> SqlDialect {
-    use saveslot_core::EngineKind;
-    match engine {
-        EngineKind::Cockroach => SqlDialect::CockroachDb,
-        EngineKind::Sqlite => SqlDialect::Sqlite,
-        _ => SqlDialect::Postgres,
-    }
+    saveslot_core::script::sql_dialect(engine)
+}
+
+/// The dialect of a connected server, with a MySQL-family server's `sql_mode` and version.
+pub fn sql_dialect_for(
+    engine: saveslot_core::EngineKind,
+    server: Option<&saveslot_core::MySqlServerInfo>,
+    version: Option<u32>,
+) -> SqlDialect {
+    saveslot_core::script::sql_dialect_for(engine, server, version)
 }
 
 #[cfg(test)]
@@ -113,6 +119,8 @@ mod editing_tests;
 mod format_tests;
 #[cfg(test)]
 mod insight_tests;
+#[cfg(test)]
+mod mysql_names_tests;
 #[cfg(test)]
 mod params_tests;
 #[cfg(all(test, not(debug_assertions)))]

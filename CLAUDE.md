@@ -1,7 +1,7 @@
 # SaveSlot
 
 Native Rust database client for PostgreSQL, CockroachDB and SQLite, built on GPUI + GPUI Kit (`gpui-kit =0.12.0`). Work is planned phase by phase in `docs/phases/vX.Y/phase-N-*.md` (one folder per release; v0.1 is phases 0–8);
-design lives in `docs/design.md`; decisions in `docs/decisions/ADR-NNN-*.md` (next free number: ADR-082). User docs in `docs/user/`.
+design lives in `docs/design.md`; decisions in `docs/decisions/ADR-NNN-*.md` (next free number: ADR-095). User docs in `docs/user/`.
 
 ## Commands
 
@@ -12,8 +12,8 @@ cargo test --workspace            # needs the test servers (env vars below)
 ./scripts/check-deps.sh           # enforces the dependency rules
 ```
 
-Integration and UI tests read `SAVESLOT_TEST_PG_URL`, `SAVESLOT_TEST_PG_TLS_URL`, `SAVESLOT_TEST_CRDB_URL`, `SAVESLOT_TEST_CRDB_TLS_URL`, `SAVESLOT_TEST_POSTGIS_URL` (PostGIS, for the geo viewer) and `SAVESLOT_TEST_SEED_URL` (the seeded PostgreSQL image, `dev/seed/README.md`). A test whose variable is unset skips itself.
-Everything that touches the database must pass on **both** PostgreSQL and CockroachDB, and on SQLite where the feature applies (the conformance suite runs on all three).
+Integration and UI tests read `SAVESLOT_TEST_PG_URL`, `SAVESLOT_TEST_PG_TLS_URL`, `SAVESLOT_TEST_CRDB_URL`, `SAVESLOT_TEST_CRDB_TLS_URL`, `SAVESLOT_TEST_POSTGIS_URL` (PostGIS, for the geo viewer), `SAVESLOT_TEST_SEED_URL` (the seeded PostgreSQL image, `dev/seed/README.md`), and for MySQL and MariaDB `SAVESLOT_TEST_MYSQL_URL`, `SAVESLOT_TEST_MYSQL_TLS_URL`, `SAVESLOT_TEST_MARIADB_URL` and `SAVESLOT_TEST_MARIADB_TLS_URL` (`dev/mysql/README.md`). A test whose variable is unset skips itself.
+Everything that touches the database must pass on **both** PostgreSQL and CockroachDB, on SQLite where the feature applies, and on MySQL and MariaDB wherever the feature's capability is set for them (the conformance suite runs on every engine whose server is available).
 
 ## 1. Coding standards
 
@@ -44,13 +44,14 @@ Everything that touches the database must pass on **both** PostgreSQL and Cockro
 
 Crates and their direction of dependency (arrows = "may depend on"):
 
-`saveslot-app` → `saveslot-pg`, `saveslot-store`, `saveslot-model`, `saveslot-core`, `saveslot-transfer`; `saveslot-transfer` (ADR-049) → `saveslot-pg`, `saveslot-core`, `saveslot-model`; `saveslot-pg` → `saveslot-core`, `saveslot-model`, `saveslot-net`, `saveslot-sqlite`; `saveslot-sqlite` → `saveslot-core`, `saveslot-model`; `saveslot-model` → `saveslot-core`; `saveslot-store` → `saveslot-core`, `saveslot-model`; `saveslot-net` has no workspace dependencies. `saveslot-sql` (lexer, parser, rowan CST, statement framing; no workspace dependencies, ADR-022) is used by `saveslot-core`, which re-exports `split`/`tokenize`. `saveslot-lang` (semantic analysis, ADR-025; later completion and formatter) → `saveslot-sql`, `saveslot-model`, `saveslot-core`; `saveslot-app` may depend on both (not yet wired). `saveslot-schema` (ADR-059: schema diff and DDL generation) → `saveslot-model`, `saveslot-core`, `saveslot-lang`; `saveslot-app` depends on it. `saveslot-diagram` (ADR-070: ER diagram layout and export) → `saveslot-model`, `saveslot-core`; `saveslot-app` depends on it. `saveslot-conformance` (tests only) → `saveslot-pg`, `saveslot-model`, `saveslot-core`, `saveslot-schema`.
+`saveslot-app` → `saveslot-pg`, `saveslot-store`, `saveslot-model`, `saveslot-core`, `saveslot-transfer`; `saveslot-transfer` (ADR-049) → `saveslot-pg`, `saveslot-core`, `saveslot-model`; `saveslot-pg` → `saveslot-core`, `saveslot-model`, `saveslot-net`, `saveslot-sqlite`, `saveslot-mysql`; `saveslot-sqlite` → `saveslot-core`, `saveslot-model`; `saveslot-mysql` (ADR-082: MySQL and MariaDB over `mysql_async`; `saveslot-pg` dispatches to it as it does to SQLite) → `saveslot-core`, `saveslot-model`, `saveslot-net`; `saveslot-model` → `saveslot-core`; `saveslot-store` → `saveslot-core`, `saveslot-model`; `saveslot-net` has no workspace dependencies. `saveslot-sql` (lexer, parser, rowan CST, statement framing; no workspace dependencies, ADR-022) is used by `saveslot-core`, which re-exports `split`/`tokenize`. `saveslot-lang` (semantic analysis, ADR-025; later completion and formatter) → `saveslot-sql`, `saveslot-model`, `saveslot-core`; `saveslot-app` may depend on both (not yet wired). `saveslot-schema` (ADR-059: schema diff and DDL generation) → `saveslot-model`, `saveslot-core`, `saveslot-lang`; `saveslot-app` depends on it. `saveslot-diagram` (ADR-070: ER diagram layout and export) → `saveslot-model`, `saveslot-core`; `saveslot-app` depends on it. `saveslot-conformance` (tests only) → `saveslot-pg`, `saveslot-model`, `saveslot-core`, `saveslot-schema`, `saveslot-lang` (completion timing).
 
 - **`saveslot-core`**: pure model, SQL generation, planning (`edit`, `describe`, lexer). No I/O, no UI, no async runtime. Anything decidable without a connection lives here and is unit/property tested.
-- **`saveslot-pg`**: driver. `DriverRuntime` (tokio) owns all I/O; `SessionHandle` is an actor with commands. Values travel as text protocol (ADR-003). SQLite sessions are the same handle served by a `saveslot-sqlite::Engine` on a dedicated OS thread (ADR-018).
+- **`saveslot-pg`**: driver. `DriverRuntime` (tokio) owns all I/O; `SessionHandle` is an actor with commands. Values travel as text protocol (ADR-003). SQLite sessions are the same handle served by a `saveslot-sqlite::Engine` on a dedicated OS thread (ADR-018); MySQL and MariaDB sessions are the same handle served by an async actor over a `saveslot-mysql::Connection`, cancelled with `KILL QUERY` on a side connection (ADR-082).
 - **`saveslot-schema`** (ADR-059): pure schema diff and DDL code over the object model; no I/O, no UI.
 - **`saveslot-diagram`** (ADR-070): pure ER diagram scene, layout, edge routing and export (SVG, PNG, Mermaid, PlantUML, DBML). No UI, no I/O.
 - **`saveslot-model`**: the typed object model (databases, schemas, every object kind, dependency edges), its lookup index, versioned per-schema codec, level choice and refresh decisions (ADR-019). Pure data and logic: drivers fill it, the store keeps it, the UI reads it.
+- **`saveslot-mysql`** (ADR-082, ADR-083): MySQL and MariaDB driver over `mysql_async` on the caller's tokio runtime: connect, session init (UTF-8, UTC, read-only guard, statement timeout), run, stream in bounded batches, `KILL QUERY`. Values come back as text. TLS, proxies and socket files, and the refusal to send a password over a plain link. Introspection reads `information_schema` into the `saveslot-model` objects. No GPUI, no runtime of its own, no workspace dependency beyond `saveslot-core`, `saveslot-model` and `saveslot-net`.
 - **`saveslot-sqlite`**: synchronous SQLite engine (rusqlite): open modes, introspection, apply, streaming, interrupt. No runtime, no UI.
 - **`saveslot-conformance`**: the engine-generic driver suite; every engine passes the same tests through `SessionHandle`. SQLite always runs; PG/CRDB need the env vars.
 - **`saveslot-store`**: config, keychain, the local SQLite database (`saveslot.db`: history, console drafts, the cached object model), password-source lookups, export files.
@@ -68,7 +69,7 @@ Crates and their direction of dependency (arrows = "may depend on"):
 
 - Product name is **SaveSlot** (ADR-001); crates `saveslot-*`; binary `saveslot`; env vars `SAVESLOT_*`.
 - Rust naming: `snake_case` functions/modules/files, `UpperCamelCase` types/traits/enum variants, `SCREAMING_SNAKE_CASE` consts, no abbreviation beyond established ones (`crdb`, `pg`, `ui`, `sql`, `tx`).
-- Domain vocabulary (use consistently in code, UI text and docs): *profile* (saved connection), *session* (live connection actor), *relation* (table/view/etc.), *row identity* / *row key*, *change set*, *plan*, *apply*, *conflict*, *ambiguous commit*, *pending changes*.
+- Domain vocabulary (use consistently in code, UI text and docs; see `CONTEXT.md`): *profile* (saved connection), *workspace* (a folder opened as a SQL project; never the main window), *main window* (the window of a connected data source), *session* (live connection actor), *relation* (table/view/etc.), *row identity* / *row key*, *change set*, *plan*, *apply*, *conflict*, *ambiguous commit*, *pending changes*.
 - Actions are verb-first UpperCamelCase (`EditCell`, `ApplyChanges`); key contexts are `CTX_*` constants; test-only accessors end in `_for_test`.
 - Tests are named as sentences describing behaviour (`a_concurrent_change_marks_the_row_and_nothing_is_applied`); test tables are prefixed `phaseN_`.
 - Files: phase docs `phase-N-<topic>.md`, ADRs `ADR-NNN-<topic>.md`, user docs `docs/user/<topic>.md` (kebab-case).

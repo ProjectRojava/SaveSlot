@@ -10,8 +10,7 @@ use thiserror::Error;
 
 use crate::copy::{CopyValue, format_csv, format_json, format_json_lines, format_tsv};
 use crate::dialect::Dialect;
-use crate::display::TypeClass;
-use crate::sql::quote_ident;
+use crate::display::{TypeClass, classify};
 
 /// One selected column.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,8 +133,26 @@ fn names(input: &ExtractInput) -> Vec<String> {
     input.columns.iter().map(|c| c.name.clone()).collect()
 }
 
-fn ident(name: &str) -> Result<String, ExtractError> {
-    quote_ident(name).map_err(|_| ExtractError::BadName(name.to_owned()))
+fn ident(d: &dyn Dialect, name: &str) -> Result<String, ExtractError> {
+    d.quote_ident(name)
+        .map_err(|_| ExtractError::BadName(name.to_owned()))
+}
+
+fn mysql_family(d: &dyn Dialect) -> bool {
+    matches!(
+        d.engine(),
+        crate::EngineKind::MySql | crate::EngineKind::MariaDb
+    )
+}
+
+/// The class to write a column's values by. MySQL and MariaDB print `BIT` as a number, and would
+/// store a quoted `'5'` as the character.
+pub fn literal_class(d: &dyn Dialect, type_name: &str) -> TypeClass {
+    if mysql_family(d) && type_name.trim().to_ascii_lowercase().starts_with("bit") {
+        TypeClass::Number
+    } else {
+        classify(type_name)
+    }
 }
 
 /// A value as an SQL literal: numbers and booleans bare, everything else quoted by the dialect.
@@ -149,7 +166,8 @@ pub fn sql_literal(d: &dyn Dialect, class: TypeClass, value: Option<&str>) -> St
         TypeClass::Bool if matches!(v, "f" | "false") => "FALSE".into(),
         // Sessions show blobs as `\x…` hex on every engine; PostgreSQL and CockroachDB read that
         // text back as bytea, but SQLite would store the text itself, so it gets a blob literal.
-        TypeClass::Bytea if d.engine() == crate::EngineKind::Sqlite => {
+        // MySQL and MariaDB would store the text too.
+        TypeClass::Bytea if d.engine() == crate::EngineKind::Sqlite || mysql_family(d) => {
             match v.strip_prefix("\\x") {
                 Some(hex) if hex.len() % 2 == 0 && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
                     format!("X'{hex}'")
@@ -172,7 +190,7 @@ fn equals(
     col: &ExtractColumn,
     value: Option<&str>,
 ) -> Result<String, ExtractError> {
-    let c = ident(&col.name)?;
+    let c = ident(d, &col.name)?;
     Ok(match value {
         None => format!("{c} IS NULL"),
         Some(_) => format!("{c} = {}", sql_literal(d, col.class, value)),
@@ -275,10 +293,10 @@ impl Extractor for SqlInsert {
 }
 
 /// The quoted column list `("a", "b")`.
-fn column_list(columns: &[ExtractColumn]) -> Result<String, ExtractError> {
+fn column_list(d: &dyn Dialect, columns: &[ExtractColumn]) -> Result<String, ExtractError> {
     let cols = columns
         .iter()
-        .map(|c| ident(&c.name))
+        .map(|c| ident(d, &c.name))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(format!("({})", cols.join(", ")))
 }
@@ -308,7 +326,7 @@ pub fn insert_statement(
     rows: &[Vec<Option<&str>>],
 ) -> Result<String, ExtractError> {
     let cols = if with_columns {
-        format!(" {}", column_list(columns)?)
+        format!(" {}", column_list(d, columns)?)
     } else {
         String::new()
     };
@@ -324,7 +342,8 @@ pub const SQLITE_REPLACE_NOTE: &str = "-- INSERT OR REPLACE deletes a conflictin
 
 /// Insert-or-update `rows` matched on `key` (all of whose columns must be among `columns`), in the
 /// dialect's own form: PostgreSQL `INSERT … ON CONFLICT … DO UPDATE`, CockroachDB `UPSERT` (which
-/// matches on the primary key), SQLite `INSERT OR REPLACE` (see [`SQLITE_REPLACE_NOTE`]).
+/// matches on the primary key), SQLite `INSERT OR REPLACE` (see [`SQLITE_REPLACE_NOTE`]), MySQL
+/// and MariaDB `INSERT … ON DUPLICATE KEY UPDATE` (which matches on any unique key).
 pub fn upsert_statement(
     d: &dyn Dialect,
     table: &str,
@@ -338,22 +357,48 @@ pub fn upsert_statement(
     if let Some(k) = key.iter().find(|k| !columns.iter().any(|c| &c.name == *k)) {
         return Err(ExtractError::MissingKeyColumn(k.clone()));
     }
-    let cols = column_list(columns)?;
+    let cols = column_list(d, columns)?;
     let vals = values(d, columns, rows);
     Ok(match d.engine() {
         crate::EngineKind::Cockroach => format!("UPSERT INTO {table} {cols} VALUES\n{vals};"),
         crate::EngineKind::Sqlite => {
             format!("INSERT OR REPLACE INTO {table} {cols} VALUES\n{vals};")
         }
+        engine @ (crate::EngineKind::MySql | crate::EngineKind::MariaDb) => {
+            let mut set = Vec::new();
+            for c in columns.iter().filter(|c| !key.contains(&c.name)) {
+                let n = ident(d, &c.name)?;
+                // MySQL names the new row; MariaDB has only `VALUES()`, which MySQL deprecates.
+                set.push(if engine == crate::EngineKind::MySql {
+                    format!("{n} = saveslot_new.{n}")
+                } else {
+                    format!("{n} = VALUES({n})")
+                });
+            }
+            let alias = if engine == crate::EngineKind::MySql && !set.is_empty() {
+                " AS saveslot_new"
+            } else {
+                ""
+            };
+            // With nothing but key columns, a duplicate is left as it is.
+            if set.is_empty() {
+                let k = ident(d, key.first().ok_or(ExtractError::NoIdentity)?)?;
+                set.push(format!("{k} = {k}"));
+            }
+            format!(
+                "INSERT INTO {table} {cols} VALUES\n{vals}{alias}\nON DUPLICATE KEY UPDATE {};",
+                set.join(", ")
+            )
+        }
         _ => {
             let keys = key
                 .iter()
-                .map(|k| ident(k))
+                .map(|k| ident(d, k))
                 .collect::<Result<Vec<_>, _>>()?;
             let set = columns
                 .iter()
                 .filter(|c| !key.contains(&c.name))
-                .map(|c| ident(&c.name).map(|n| format!("{n} = EXCLUDED.{n}")))
+                .map(|c| ident(d, &c.name).map(|n| format!("{n} = EXCLUDED.{n}")))
                 .collect::<Result<Vec<_>, _>>()?;
             let action = if set.is_empty() {
                 "DO NOTHING".to_owned()
@@ -392,7 +437,7 @@ pub fn update_statement(
         if !key.contains(&c.name) {
             set.push(format!(
                 "{} = {}",
-                ident(&c.name)?,
+                ident(d, &c.name)?,
                 sql_literal(d, c.class, *v)
             ));
         }
@@ -597,7 +642,7 @@ impl Extractor for SqlUpdate {
                     let v = row.get(*i).cloned().flatten();
                     Ok(format!(
                         "{} = {}",
-                        ident(&c.name)?,
+                        ident(x.dialect, &c.name)?,
                         sql_literal(x.dialect, c.class, v.as_deref())
                     ))
                 })
@@ -764,6 +809,48 @@ mod tests {
             snap(CopyAs::SqlWhere),
             "WHERE (\"id\" = 1 AND \"Name\" = 'it''s | a\nb' AND \"ok\" = TRUE AND \"price\" = 'NaN')\n   \
              OR (\"id\" = 2 AND \"Name\" IS NULL AND \"ok\" = FALSE AND \"price\" = -3.5)"
+        );
+    }
+
+    #[test]
+    fn mysql_and_mariadb_sql_uses_backticks_blob_literals_and_their_upsert() {
+        let c = vec![
+            col("id", TypeClass::Number),
+            col("a`b", TypeClass::Text),
+            col("bin", TypeClass::Bytea),
+        ];
+        let r = vec![vec![Some("1"), Some("x\\y"), Some("\\x00ff")]];
+        let my = dialect_for(EngineKind::MySql);
+        assert_eq!(
+            upsert_statement(my, "`t`", &c, &["id".into()], &r).unwrap(),
+            "INSERT INTO `t` (`id`, `a``b`, `bin`) VALUES\n  (1, 'x\\\\y', X'00ff') AS saveslot_new\n\
+             ON DUPLICATE KEY UPDATE `a``b` = saveslot_new.`a``b`, `bin` = saveslot_new.`bin`;"
+        );
+        let maria = dialect_for(EngineKind::MariaDb);
+        assert_eq!(
+            upsert_statement(maria, "`t`", &c[..1], &["id".into()], &[vec![Some("1")]]).unwrap(),
+            "INSERT INTO `t` (`id`) VALUES\n  (1)\nON DUPLICATE KEY UPDATE `id` = `id`;"
+        );
+        assert_eq!(
+            upsert_statement(
+                maria,
+                "`t`",
+                &c[..2],
+                &["id".into()],
+                &[vec![Some("1"), None]]
+            )
+            .unwrap(),
+            "INSERT INTO `t` (`id`, `a``b`) VALUES\n  (1, NULL)\n\
+             ON DUPLICATE KEY UPDATE `a``b` = VALUES(`a``b`);"
+        );
+        assert_eq!(
+            update_statement(my, "`t`", &c[..2], &["id".into()], &[Some("1"), Some("v")]).unwrap(),
+            "UPDATE `t` SET `a``b` = 'v' WHERE `id` = 1;"
+        );
+        assert_eq!(literal_class(my, "bit"), TypeClass::Number);
+        assert_eq!(
+            literal_class(dialect_for(EngineKind::Postgres), "bit"),
+            TypeClass::Other
         );
     }
 

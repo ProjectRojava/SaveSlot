@@ -21,6 +21,33 @@ const COPY: &str = "phase13e_rt_copy";
 
 /// The fixture's columns with each engine's types (as `create_type_fixture` declares them).
 fn fixture_columns(engine: EngineKind) -> Vec<LoadColumn> {
+    if matches!(engine, EngineKind::MySql | EngineKind::MariaDb) {
+        let uuid = if engine == EngineKind::MariaDb {
+            "uuid"
+        } else {
+            "char(36)"
+        };
+        return [
+            ("id", "int"),
+            ("b", "tinyint(1)"),
+            ("i", "bigint"),
+            ("n", "decimal(40,3)"),
+            ("f", "double"),
+            ("t", "text"),
+            ("d", "date"),
+            ("ts", "datetime"),
+            ("tstz", "timestamp"),
+            ("by", "varbinary(64)"),
+            ("j", "json"),
+            ("u", uuid),
+        ]
+        .into_iter()
+        .map(|(n, t)| LoadColumn {
+            name: n.into(),
+            type_name: t.into(),
+        })
+        .collect();
+    }
     let lite = engine == EngineKind::Sqlite;
     let pick = |pg: &str, sqlite: &str| if lite { sqlite } else { pg }.to_owned();
     [
@@ -94,8 +121,9 @@ fn import(
         columns,
     };
     let spec = LoadSpec {
+        creates: create.then_some(saveslot_core::load::Creates::NewTable),
         setup_sql: if create {
-            vec![create_table_sql(&target).unwrap()]
+            vec![create_table_sql(s.info().dialect(), &target).unwrap()]
         } else {
             vec![]
         },
@@ -161,10 +189,15 @@ fn every_readable_format_round_trips_the_type_fixture_on_every_engine() {
             assert_eq!((summary.loaded, summary.rejected), (4, 0), "{what}");
             // Excel has no NULL: an empty string and an empty cell read back alike (documented),
             // so `t` is compared with '' as NULL there; every other value must be identical.
-            let cols = if imf == ImportFormat::Excel {
-                "id, b, i, n, f, NULLIF(t, '') AS t, d, ts, tstz, by, j, u"
+            let by = if matches!(t.engine, EngineKind::MySql | EngineKind::MariaDb) {
+                "`by`"
             } else {
-                "*"
+                "by"
+            };
+            let cols = if imf == ImportFormat::Excel {
+                format!("id, b, i, n, f, NULLIF(t, '') AS t, d, ts, tstz, {by}, j, u")
+            } else {
+                "*".to_owned()
             };
             for (a, b) in [(TABLE, COPY), (COPY, TABLE)] {
                 let sql = format!(
@@ -239,7 +272,16 @@ fn bad_rows_follow_the_error_policy() {
         assert_eq!((sum.loaded, sum.rejected), (3, 2), "{}", t.name());
         let lines: Vec<_> = sum.errors.iter().map(|e| e.line).collect();
         assert_eq!(lines, [Some(4), Some(5)], "{}", t.name());
-        assert!(sum.errors[1].message.contains("23502"), "{}", sum.errors[1]);
+        let not_null = if matches!(t.engine, EngineKind::MySql | EngineKind::MariaDb) {
+            "23000"
+        } else {
+            "23502"
+        };
+        assert!(
+            sum.errors[1].message.contains(not_null),
+            "{}",
+            sum.errors[1]
+        );
         assert_eq!(std::fs::read_to_string(&rejects).unwrap(), "3\n4,\n");
         assert_eq!(scalar(&t, &s, &count), "3", "{}", t.name());
 

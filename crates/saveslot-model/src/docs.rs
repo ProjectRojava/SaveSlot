@@ -99,6 +99,21 @@ pub fn quick_doc(db: &DatabaseModel, index: &ModelIndex, id: &ObjectId) -> Optio
             if t.unlogged {
                 lines.push(("Unlogged".into(), "yes".into()));
             }
+            if let Some(m) = &t.mysql {
+                lines.push(("Engine".into(), m.engine.clone()));
+                lines.push((
+                    "Character set".into(),
+                    format!("{} ({})", m.charset, m.collation),
+                ));
+                if let Some(next) = m.auto_increment {
+                    lines.push(("Next auto-increment".into(), next.to_string()));
+                }
+            }
+        }
+        Body::Event(e) => {
+            lines.push(("Schedule".into(), e.schedule.clone()));
+            lines.push(("Status".into(), e.status.clone()));
+            lines.push(("Definer".into(), e.definer.clone()));
         }
         Body::View(v) => lines.push(("Columns".into(), v.columns.len().to_string())),
         Body::Routine(r) => {

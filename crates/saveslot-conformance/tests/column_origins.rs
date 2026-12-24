@@ -44,10 +44,16 @@ fn result_columns_carry_their_table_origin() {
                 )
             }
             OriginTable::Named { schema, table } => {
-                assert_eq!(t.engine, EngineKind::Sqlite);
+                // SQLite names the attached database; MySQL and MariaDB name the database the
+                // table lives in, and carry both names on the wire (no OID to look up).
+                let expected = match t.engine {
+                    EngineKind::Sqlite => "main",
+                    EngineKind::MySql | EngineKind::MariaDb => t.database(),
+                    other => panic!("{other:?} names its origin tables by OID"),
+                };
                 assert_eq!(
                     (schema.as_str(), table.as_str()),
-                    ("main", "phase12_origin_a")
+                    (expected, "phase12_origin_a")
                 );
                 None
             }

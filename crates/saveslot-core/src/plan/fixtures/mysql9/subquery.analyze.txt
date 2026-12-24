@@ -1,0 +1,12 @@
+-> Nested loop inner join  (cost=1.66e+6 rows=16.6e+6) (actual time=7.98..8.44 rows=47 loops=1)
+    -> Filter: (c.id is not null)  (cost=101 rows=1000) (actual time=0.027..0.211 rows=1000 loops=1)
+        -> Table scan on c  (cost=101 rows=1000) (actual time=0.026..0.157 rows=1000 loops=1)
+    -> Single-row index lookup on <subquery3> using <auto_distinct_key> (customer_id = c.id)  (cost=8855..8855 rows=1) (actual time=0.00814..0.00815 rows=0.047 loops=1000)
+        -> Materialize with deduplication  (cost=8855..8855 rows=16617) (actual time=7.92..7.92 rows=47 loops=1)
+            -> Filter: (orders.customer_id is not null)  (cost=5026 rows=16617) (actual time=0.575..7.91 rows=47 loops=1)
+                -> Filter: (orders.total > 999.00)  (cost=5026 rows=16617) (actual time=0.575..7.91 rows=47 loops=1)
+                    -> Table scan on orders  (cost=5026 rows=49857) (actual time=0.294..5.28 rows=50000 loops=1)
+-> Select #2 (subquery in projection; dependent)
+    -> Aggregate: count(0)  (cost=17.2 rows=1) (actual time=0.0103..0.0103 rows=1 loops=47)
+        -> Covering index lookup on o using orders_customer (customer_id = c.id)  (cost=5.39 rows=51.2) (actual time=0.00604..0.00858 rows=50 loops=47)
+

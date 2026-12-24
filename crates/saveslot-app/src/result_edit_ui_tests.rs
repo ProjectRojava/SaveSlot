@@ -8,7 +8,7 @@ use saveslot_core::CellInput;
 
 use crate::query_tab::{EditStatus, QueryTab, RunScope};
 use crate::query_ui_tests::{finished, new_query, run, set_text};
-use crate::ui_tests::{Connected, connect_workspace, wait_for};
+use crate::ui_tests::{Connected, connect_main_window, wait_for};
 
 fn run_sql(cx: &mut TestAppContext, c: &Connected, q: &Entity<QueryTab>, sql: &str) {
     set_text(cx, c.window, q, sql, 0);
@@ -144,7 +144,7 @@ fn edit_a_single_table_result(cx: &mut TestAppContext, c: &Connected, table: &st
 #[gpui_kit::test]
 fn a_single_table_result_is_edited_and_a_join_is_refused_on_both_servers(cx: &mut TestAppContext) {
     for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         edit_a_single_table_result(cx, &c, "phase12_redit");
@@ -170,7 +170,7 @@ fn a_single_table_result_is_edited_and_a_join_is_refused_on_sqlite(cx: &mut Test
 
 #[gpui_kit::test]
 fn applying_is_refused_while_the_console_has_a_transaction_open(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let table = "phase12_redit_tx";
@@ -210,7 +210,7 @@ fn applying_is_refused_while_the_console_has_a_transaction_open(cx: &mut TestApp
 
 #[gpui_kit::test]
 fn the_check_after_applying_results_counts_towards_the_apply(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let table = "phase16_redit_timing";

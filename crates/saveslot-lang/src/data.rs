@@ -283,3 +283,38 @@ pub(crate) const BUILTINS: &[(&str, &str, &str)] = &[
     ("typeof", "value", "text"),
     ("upper", "string text", "text"),
 ];
+
+/// What may follow the column list of `CREATE TABLE` on MySQL and MariaDB.
+pub(crate) fn mysql_table_options(mariadb: bool) -> &'static [&'static str] {
+    if mariadb {
+        &[
+            "ENGINE",
+            "AUTO_INCREMENT",
+            "DEFAULT CHARSET",
+            "CHARACTER SET",
+            "COLLATE",
+            "COMMENT",
+            "ROW_FORMAT",
+            "PAGE_CHECKSUM",
+            "TRANSACTIONAL",
+            "KEY_BLOCK_SIZE",
+            "PARTITION BY",
+            "AS SELECT",
+        ]
+    } else {
+        &[
+            "ENGINE",
+            "AUTO_INCREMENT",
+            "DEFAULT CHARSET",
+            "CHARACTER SET",
+            "COLLATE",
+            "COMMENT",
+            "ROW_FORMAT",
+            "ENCRYPTION",
+            "KEY_BLOCK_SIZE",
+            "TABLESPACE",
+            "PARTITION BY",
+            "AS SELECT",
+        ]
+    }
+}

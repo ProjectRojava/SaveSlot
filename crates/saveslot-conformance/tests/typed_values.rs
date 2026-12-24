@@ -6,10 +6,12 @@
 
 use std::time::Duration;
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets_skipping};
 use saveslot_core::value::{TypeCategory, Value, canonical_text, compare_cells, parse};
 use saveslot_core::{EngineKind, ExecOptions, StatementOutcome, dialect_for};
 use saveslot_pg::SessionHandle;
+
+const SKIP_MYSQL: &str = "this test draws PostgreSQL types with generate_series; the MySQL types are in typed_values_mysql.rs";
 
 const N: usize = 10_000;
 
@@ -260,7 +262,7 @@ fn check(t: &Target, s: &SessionHandle, label: &str, expr: &str) -> usize {
 
 #[test]
 fn server_values_of_every_type_round_trip_through_the_typed_parsers() {
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         if t.engine == EngineKind::Sqlite {
             continue;
         }
@@ -283,7 +285,7 @@ fn server_values_of_every_type_round_trip_through_the_typed_parsers() {
 #[test]
 fn sqlite_values_parse_by_declared_affinity() {
     const TABLE: &str = "phase12_typed_values";
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         if t.engine != EngineKind::Sqlite {
             continue;
         }
@@ -336,7 +338,7 @@ fn local_typed_order_agrees_with_the_server_order() {
         "geometry line",
         "geography",
     ];
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         if t.engine == EngineKind::Sqlite {
             continue;
         }

@@ -6,14 +6,17 @@
 use std::collections::BTreeSet;
 
 use saveslot_core::{
-    Capabilities, EngineKind, IndexKey, SchemaStatement, dialect_for, sql::tokenize,
+    Capabilities, EngineKind, IndexKey, SchemaStatement, dialect_for, sql::tokenize_dialect,
 };
+use saveslot_lang::sql_dialect;
 use saveslot_model::{
-    Body, Column, Constraint, ConstraintKind, DatabaseModel, ForeignRef, Index, Level, Object,
-    ObjectId, ObjectKind, Partition, SchemaModel, TableBody, mentions,
+    Body, Column, Constraint, ConstraintKind, DatabaseModel, ForeignRef, Index, Level,
+    MySqlTableOptions, Object, ObjectId, ObjectKind, Partition, SchemaModel, TableBody, mentions,
 };
 
-use crate::ddl::{DdlError, DdlOptions, script};
+use crate::ddl::{
+    DdlError, DdlOptions, OnlineAlgorithm, OnlineLock, rename_column_with_change, script,
+};
 use crate::diff::{DiffOptions, Side, diff};
 
 #[cfg(test)]
@@ -81,6 +84,12 @@ pub struct TableDraft {
     rest: TableBody,
     /// Partitions to create with or after the table.
     pub partitions: Vec<NewPartition>,
+    /// What the server can do, where that depends on its version (`RENAME COLUMN`). The engine's
+    /// own capabilities until [`TableDraft::set_capabilities`] says otherwise.
+    caps: Capabilities,
+    /// MySQL and MariaDB: how the server may run the `ALTER TABLE`.
+    pub algorithm: Option<OnlineAlgorithm>,
+    pub lock: Option<OnlineLock>,
 }
 
 /// Indexes behind a key constraint, or SQLite's automatic ones.
@@ -95,6 +104,10 @@ fn backs_a_constraint(t: &TableBody, i: &Index) -> bool {
 
 fn new_column(ordinal: usize, name: String, type_name: &str) -> Column {
     Column {
+        auto_increment: false,
+        on_update: None,
+        invisible: false,
+        unsigned: false,
         ordinal: u32::try_from(ordinal).unwrap_or(u32::MAX),
         name,
         type_name: type_name.to_owned(),
@@ -146,16 +159,22 @@ pub fn new_index() -> Index {
 
 /// `text` with the identifier `old` written as `new`. String literals and function names are left
 /// alone. The server rewrites expressions the same way when something is renamed.
-fn renamed_in(text: &str, old: &str, new: &str) -> String {
-    let quoted = dialect_for(EngineKind::Postgres)
+fn renamed_in(text: &str, old: &str, new: &str, engine: EngineKind) -> String {
+    let quoted = dialect_for(engine)
         .quote_ident(new)
         .unwrap_or_else(|_| new.to_owned());
-    let tokens = tokenize(text);
+    // Backticks are what a MySQL or MariaDB expression quotes with; the PostgreSQL lexer does
+    // not read them as one word.
+    let tokens = tokenize_dialect(text, sql_dialect(engine), None);
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     for (n, t) in tokens.iter().enumerate() {
         let word = &text[t.range.clone()];
-        let matches = match word.strip_prefix('"').and_then(|w| w.strip_suffix('"')) {
+        let matches = match word
+            .strip_prefix('"')
+            .and_then(|w| w.strip_suffix('"'))
+            .or_else(|| word.strip_prefix('`').and_then(|w| w.strip_suffix('`')))
+        {
             Some(inner) => inner == old,
             None => !word.starts_with('\'') && word.eq_ignore_ascii_case(old),
         };
@@ -181,11 +200,17 @@ fn rename_in_list(list: &mut [String], old: &str, new: &str) {
 }
 
 /// Renames column `old` wherever the table itself names it.
-fn rename_in_table(constraints: &mut [Constraint], indexes: &mut [Index], old: &str, new: &str) {
+fn rename_in_table(
+    constraints: &mut [Constraint],
+    indexes: &mut [Index],
+    old: &str,
+    new: &str,
+    engine: EngineKind,
+) {
     for c in constraints {
         rename_in_list(&mut c.columns, old, new);
         if let Some(e) = &mut c.check_expr {
-            *e = renamed_in(e, old, new);
+            *e = renamed_in(e, old, new, engine);
         }
     }
     for i in indexes {
@@ -193,12 +218,12 @@ fn rename_in_table(constraints: &mut [Constraint], indexes: &mut [Index], old: &
             if k.expr == old {
                 k.expr = new.to_owned();
             } else {
-                k.expr = renamed_in(&k.expr, old, new);
+                k.expr = renamed_in(&k.expr, old, new, engine);
             }
         }
         rename_in_list(&mut i.include, old, new);
         if let Some(p) = &mut i.predicate {
-            *p = renamed_in(p, old, new);
+            *p = renamed_in(p, old, new, engine);
         }
     }
 }
@@ -237,6 +262,9 @@ impl TableDraft {
             indexes: Vec::new(),
             rest: TableBody::default(),
             partitions: Vec::new(),
+            caps: engine.capabilities(),
+            algorithm: None,
+            lock: None,
         }
     }
 
@@ -286,8 +314,26 @@ impl TableDraft {
             indexes,
             rest: t.clone(),
             partitions: Vec::new(),
+            caps: engine.capabilities(),
+            algorithm: None,
+            lock: None,
             base: schema,
         })
+    }
+
+    /// The capabilities of the server the table is on: some depend on its version.
+    pub fn set_capabilities(&mut self, caps: Capabilities) {
+        self.caps = caps;
+    }
+
+    /// MySQL and MariaDB: engine, character set, collation, row format and `AUTO_INCREMENT` start
+    /// as they are in the form (empty where the table says nothing).
+    pub fn mysql_options(&self) -> MySqlTableOptions {
+        self.rest.mysql.clone().unwrap_or_default()
+    }
+
+    pub fn set_mysql_options(&mut self, options: MySqlTableOptions) {
+        self.rest.mysql = Some(options);
     }
 
     /// The table's storage, security and partitioning as they are in the form.
@@ -406,7 +452,13 @@ impl TableDraft {
             .count()
             > 1;
         if !old.is_empty() && !new.is_empty() && !shared {
-            rename_in_table(&mut self.constraints, &mut self.indexes, &old, new);
+            rename_in_table(
+                &mut self.constraints,
+                &mut self.indexes,
+                &old,
+                new,
+                self.engine,
+            );
         }
     }
 
@@ -686,6 +738,28 @@ impl TableDraft {
         let mut renames = Vec::new();
         if let Some(origin) = &self.origin {
             let object = format!("{schema}.{name}");
+            let column_renames = self.column_renames()?;
+            // MySQL and MariaDB refuse to rename a column that a check reads. The check goes
+            // first and comes back with the new name: it is taken out of what the diff starts from,
+            // so the diff adds it again if the form still has it.
+            if self.engine.is_mysql_family() {
+                let verb = if self.engine == EngineKind::MariaDb {
+                    "CONSTRAINT"
+                } else {
+                    "CHECK"
+                };
+                for check in take_checks_reading(&mut left, origin, &column_renames) {
+                    renames.push(SchemaStatement::new(
+                        format!(
+                            "ALTER TABLE {}.{} DROP {verb} {}",
+                            quote(schema)?,
+                            quote(origin)?,
+                            quote(&check)?
+                        ),
+                        object.clone(),
+                    ));
+                }
+            }
             if origin != name {
                 if left
                     .objects
@@ -703,20 +777,32 @@ impl TableDraft {
                     ),
                     object.clone(),
                 ));
-                rename_table(&mut left, origin, name);
+                rename_table(&mut left, origin, name, self.engine);
             }
-            for (old, new) in self.column_renames()? {
-                renames.push(SchemaStatement::new(
+            for (old, new) in column_renames {
+                // Older MySQL and MariaDB servers know only `CHANGE`, which restates the column.
+                let text = if self.engine.is_mysql_family()
+                    && !self.caps.contains(Capabilities::RENAME_COLUMN)
+                {
+                    rename_column_with_change(
+                        self.engine,
+                        &self.model(left.clone()),
+                        schema,
+                        name,
+                        &old,
+                        &new,
+                    )?
+                } else {
                     format!(
                         "ALTER TABLE {}.{} RENAME COLUMN {} TO {}",
                         quote(schema)?,
                         quote(name)?,
                         quote(&old)?,
                         quote(&new)?
-                    ),
-                    object.clone(),
-                ));
-                rename_column(&mut left, name, &old, &new);
+                    )
+                };
+                renames.push(SchemaStatement::new(text, object.clone()));
+                rename_column(&mut left, name, &old, &new, self.engine);
             }
         } else if left
             .objects
@@ -750,14 +836,20 @@ impl TableDraft {
             }
         }
         // Spike S26: it refuses to rename what a view depends on.
-        if !renames.is_empty()
-            && self.engine == EngineKind::Cockroach
-            && self.something_reads_the_table()
-        {
-            return Err(invalid(
-                "CockroachDB cannot rename a table or column that a view or trigger uses. Drop it \
-                 first, then rename.",
-            ));
+        if !renames.is_empty() && self.something_reads_the_table() {
+            if self.engine == EngineKind::Cockroach {
+                return Err(invalid(
+                    "CockroachDB cannot rename a table or column that a view or trigger uses. Drop \
+                     it first, then rename.",
+                ));
+            }
+            // They rename, and leave the view or trigger reading a name that is gone.
+            if self.engine.is_mysql_family() {
+                return Err(invalid(
+                    "MySQL and MariaDB do not update a view or trigger that uses a renamed table or \
+                     column: it would stop working. Drop it first, then rename and create it again.",
+                ));
+            }
         }
         for p in &self.partitions {
             let child = p.name.trim();
@@ -809,6 +901,8 @@ impl TableDraft {
         let keep = DdlOptions {
             owners: true,
             grants: true,
+            algorithm: self.algorithm,
+            lock: self.lock,
             ..DdlOptions::default()
         };
         let rest = script(&changes, side(&left), side(&right), &keep)?;
@@ -970,7 +1064,36 @@ fn merge<T: Clone + PartialEq>(
     out
 }
 
-fn rename_table(schema: &mut SchemaModel, old: &str, new: &str) {
+/// Takes the checks of `table` that read a column about to be renamed out of `schema`, and gives
+/// their names.
+fn take_checks_reading(
+    schema: &mut SchemaModel,
+    table: &str,
+    renames: &[(String, String)],
+) -> Vec<String> {
+    let mut taken = Vec::new();
+    for o in schema
+        .objects
+        .iter_mut()
+        .filter(|o| o.meta.name == table && o.meta.kind.is_relation())
+    {
+        let Body::Table(t) = &mut o.body else {
+            continue;
+        };
+        t.constraints.retain(|c| {
+            let text = c.check_expr.as_deref().unwrap_or(&c.definition);
+            let reads = c.kind == ConstraintKind::Check
+                && renames.iter().any(|(old, _)| mentions(text, old));
+            if reads {
+                taken.push(c.name.clone());
+            }
+            !reads
+        });
+    }
+    taken
+}
+
+fn rename_table(schema: &mut SchemaModel, old: &str, new: &str, engine: EngineKind) {
     let own = schema.name.clone();
     for o in &mut schema.objects {
         if o.meta.name == old && o.meta.kind.is_relation() {
@@ -986,7 +1109,7 @@ fn rename_table(schema: &mut SchemaModel, old: &str, new: &str) {
             }
             Body::View(v) => {
                 if let Some(d) = &mut v.definition {
-                    *d = renamed_in(d, old, new);
+                    *d = renamed_in(d, old, new, engine);
                 }
             }
             Body::Trigger(t) if t.table.1 == old => t.table.1 = new.to_owned(),
@@ -1002,7 +1125,7 @@ fn rename_table(schema: &mut SchemaModel, old: &str, new: &str) {
     }
 }
 
-fn rename_column(schema: &mut SchemaModel, table: &str, old: &str, new: &str) {
+fn rename_column(schema: &mut SchemaModel, table: &str, old: &str, new: &str, engine: EngineKind) {
     let own = schema.name.clone();
     for o in &mut schema.objects {
         let this = o.meta.name == table;
@@ -1014,10 +1137,10 @@ fn rename_column(schema: &mut SchemaModel, table: &str, old: &str, new: &str) {
                     }
                     for c in t.columns.iter_mut() {
                         if let Some(g) = &mut c.generated {
-                            g.expr = renamed_in(&g.expr, old, new);
+                            g.expr = renamed_in(&g.expr, old, new, engine);
                         }
                     }
-                    rename_in_table(&mut t.constraints, &mut t.indexes, old, new);
+                    rename_in_table(&mut t.constraints, &mut t.indexes, old, new, engine);
                 }
                 for f in t.constraints.iter_mut().filter_map(|c| c.foreign.as_mut()) {
                     if f.schema == own && f.table == table {
@@ -1029,7 +1152,7 @@ fn rename_column(schema: &mut SchemaModel, table: &str, old: &str, new: &str) {
                 if let Some(d) = &mut v.definition
                     && mentions(d, table)
                 {
-                    *d = renamed_in(d, old, new);
+                    *d = renamed_in(d, old, new, engine);
                 }
             }
             Body::Sequence(q) => {

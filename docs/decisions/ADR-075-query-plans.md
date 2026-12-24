@@ -21,3 +21,9 @@
 ## Consequences
 
 `EXPLAIN ANALYZE` of a statement with side effects outside the transaction still has them; the label says so. Plan formats change between server majors, so parsers are tolerant and the corpus grows with each new major.
+
+## MySQL and MariaDB (16j)
+
+- **Three plan shapes** are read: the `query_block` JSON of MySQL 8 and MariaDB, the `query_plan` JSON of MySQL 9, and the `->` tree of MySQL's `EXPLAIN ANALYZE` (MySQL has no JSON form for measured plans before 8.3). Fixtures captured from MySQL 8.0, 8.4 and 9 and MariaDB 10.11 and 11.8 are in `crates/saveslot-core/src/plan/fixtures/`.
+- **A measured write needs a transaction that can undo it.** MyISAM and other engines keep changes through `ROLLBACK`, so SaveSlot first asks the server about every table the statement names (`transactional_check_sql`): a transactional base table, and no trigger on it while the server has user tables that are not transactional. Anything it cannot establish counts as no. The cost: a write through a view, or on a table with a trigger on a server with MyISAM tables, cannot be measured.
+- MySQL below 8.0.18 has no `EXPLAIN ANALYZE` and is refused before anything runs.

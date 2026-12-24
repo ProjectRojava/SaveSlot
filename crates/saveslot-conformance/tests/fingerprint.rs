@@ -10,7 +10,7 @@
 //! length is `SAVESLOT_FP_OPS` (default 200; 60 on CockroachDB, where each DDL statement and each
 //! introspection takes about a second, so 200 operations run for five minutes).
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets};
 use saveslot_core::{EngineKind, StatementOutcome};
 use saveslot_model::{Body, Level, ObjectKind, SchemaModel};
 use saveslot_pg::SessionHandle;
@@ -57,6 +57,7 @@ fn random_op(
     step: usize,
 ) -> Option<String> {
     let sqlite = t.engine == EngineKind::Sqlite;
+    let mysql = MYSQL_FAMILY.contains(&t.engine);
     let q = |name: &str| {
         if sqlite {
             name.to_owned()
@@ -79,10 +80,13 @@ fn random_op(
         Body::Table(b) => b.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
         _ => vec![],
     };
-    let sql = match rng.below(14) {
+    // MySQL and MariaDB have operations of their own (routines, triggers, events, renames), and
+    // their own spelling of the shared ones: a TEXT column cannot be indexed without a length.
+    let sql = match rng.below(if mysql { 21 } else { 14 }) {
         0 | 1 => format!(
-            "CREATE TABLE {} (id INTEGER PRIMARY KEY, a TEXT)",
-            q(&format!("t{step}"))
+            "CREATE TABLE {} (id INTEGER PRIMARY KEY, a {})",
+            q(&format!("t{step}")),
+            if mysql { "VARCHAR(50)" } else { "TEXT" }
         ),
         2 => format!("DROP TABLE {}", q(&table?.meta.name)),
         3 | 4 => format!(
@@ -102,7 +106,9 @@ fn random_op(
             let t = table?;
             let Body::Table(b) = &t.body else { return None };
             let idx = b.indexes.iter().find(|i| !i.primary && !i.unique)?;
-            if sqlite {
+            if mysql {
+                format!("DROP INDEX {} ON {}", idx.name, q(&t.meta.name))
+            } else if sqlite {
                 format!("DROP INDEX {}", idx.name)
             } else {
                 format!("DROP INDEX {}.{}", schema, idx.name)
@@ -117,8 +123,12 @@ fn random_op(
             "DROP VIEW {}",
             q(&views.get(rng.below(views.len()))?.meta.name)
         ),
+        10 if mysql => format!(
+            "ALTER TABLE {} COMMENT = 'note {step}'",
+            q(&table?.meta.name)
+        ),
         10 if !sqlite => format!("COMMENT ON TABLE {} IS 'note {step}'", q(&table?.meta.name)),
-        11 if !sqlite => {
+        11 if !sqlite && !mysql => {
             let name = q(&table?.meta.name);
             if rng.below(2) == 0 {
                 format!("GRANT SELECT ON {name} TO PUBLIC")
@@ -136,6 +146,48 @@ fn random_op(
         }
         13 if !sqlite => format!(
             "ALTER TABLE {} ADD CONSTRAINT k{step} CHECK (id > {step})",
+            q(&table?.meta.name)
+        ),
+        14 if mysql => format!(
+            "RENAME TABLE {} TO {}",
+            q(&table?.meta.name),
+            q(&format!("r{step}"))
+        ),
+        15 if mysql => format!(
+            "CREATE PROCEDURE {} () SELECT {step}",
+            q(&format!("p{step}"))
+        ),
+        16 if mysql => {
+            let routine = m
+                .objects
+                .iter()
+                .find(|o| o.meta.kind == ObjectKind::Procedure)?;
+            format!("DROP PROCEDURE {}", q(&routine.meta.name))
+        }
+        17 if mysql => format!(
+            "CREATE TRIGGER {} BEFORE INSERT ON {} FOR EACH ROW SET NEW.a = 'x{step}'",
+            q(&format!("g{step}")),
+            q(&table?.meta.name)
+        ),
+        18 if mysql => format!(
+            "CREATE EVENT {} ON SCHEDULE EVERY {} DAY DISABLE DO SELECT 1",
+            q(&format!("e{step}")),
+            step + 1
+        ),
+        19 if mysql => {
+            let event = m
+                .objects
+                .iter()
+                .find(|o| o.meta.kind == ObjectKind::Event)?;
+            format!(
+                "ALTER EVENT {} ON SCHEDULE EVERY {} HOUR",
+                q(&event.meta.name),
+                step + 1
+            )
+        }
+        20 if mysql => format!(
+            "CREATE OR REPLACE VIEW {} AS SELECT id, a FROM {}",
+            q(&views.get(rng.below(views.len()))?.meta.name),
             q(&table?.meta.name)
         ),
         _ => return None,
@@ -159,10 +211,18 @@ fn random_ddl_never_leaves_the_fingerprint_unchanged_when_the_model_changed() {
                 200
             },
         ) as usize;
-        let s = t.connect();
+        let mysql = MYSQL_FAMILY.contains(&t.engine);
+        // A MySQL database is the schema: the test works in one of its own.
+        let s = if mysql {
+            t.create_private_database("phase10_fp")
+        } else {
+            t.connect()
+        };
         let n = t.name();
         let schema = if t.engine == EngineKind::Sqlite {
             "main".to_owned()
+        } else if mysql {
+            "phase10_fp".to_owned()
         } else {
             let sql = "DROP SCHEMA IF EXISTS phase10_fp CASCADE";
             ok(&t, &exec(&s, sql), sql);
@@ -198,7 +258,9 @@ fn random_ddl_never_leaves_the_fingerprint_unchanged_when_the_model_changed() {
             model = after;
         }
         eprintln!("{n}: {applied} operations applied, {false_positives} false positives");
-        if t.engine != EngineKind::Sqlite {
+        if mysql {
+            t.drop_private_database("phase10_fp");
+        } else if t.engine != EngineKind::Sqlite {
             let sql = "DROP SCHEMA IF EXISTS phase10_fp CASCADE";
             ok(&t, &exec(&s, sql), sql);
         } else {

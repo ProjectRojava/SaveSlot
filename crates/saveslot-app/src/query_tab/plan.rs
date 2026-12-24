@@ -6,7 +6,7 @@ use saveslot_core::timing::ActionTag;
 use std::collections::HashMap;
 
 use saveslot_core::plan::{self, Advice, ExplainPlan, Plan};
-use saveslot_core::{EngineKind, EnvTag, ExecOptions};
+use saveslot_core::{Capabilities, EngineKind, EnvTag, ExecOptions, GuardClass};
 
 use super::*;
 
@@ -56,8 +56,13 @@ fn plan_from(engine: EngineKind, rs: &saveslot_core::ResultSet) -> Plan {
 impl QueryTab {
     /// Explain the statement at the caret (or the selection).
     pub fn explain(&mut self, analyze: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.run.is_some() || self.explaining {
+        if self.run.is_some() || self.explaining || self.refuse_elsewhere(window, cx) {
             return;
+        }
+        if self.schema_to_set(cx).is_some() {
+            return self.with_schema_set(window, cx, move |this, window, cx| {
+                this.explain(analyze, window, cx)
+            });
         }
         let Some((sql, _)) = self
             .statements_for(RunScope::Statement, cx)
@@ -75,16 +80,78 @@ impl QueryTab {
             );
             return;
         };
-        let (engine, dialect, read_only, env) = {
+        let dialect = saveslot_lang::sql_dialect(self.conns.read(cx).session.info().engine);
+        let guarded = saveslot_lang::guard_statement(&sql, dialect);
+        let session = self
+            .session
+            .clone()
+            .unwrap_or_else(|| self.conns.read(cx).session.clone());
+        // Where tables have a storage engine, running a write to measure it is only safe when
+        // every table it names can undo it: ask the server first.
+        let writes = matches!(
+            guarded.guard,
+            GuardClass::WriteBounded | GuardClass::WriteUnbounded
+        );
+        if analyze
+            && writes
+            && session
+                .info()
+                .capabilities
+                .contains(Capabilities::TABLE_OPTIONS)
+        {
+            let tables: Vec<(Option<String>, String)> = guarded
+                .targets
+                .iter()
+                .map(|t| {
+                    (
+                        t.schema.as_ref().map(|s| s.text.clone()),
+                        t.name.text.clone(),
+                    )
+                })
+                .collect();
+            let asked = plan::transactional_check_sql(&tables);
+            let named = tables.len();
+            self.explaining = true;
+            self.explain_task = Some(cx.spawn_in(window, async move |this, cx| {
+                let transactional = match asked {
+                    Some((check, params)) => {
+                        session.query_params(&check, params).await.is_ok_and(|rs| {
+                            rs.rows.len() == named
+                                && rs
+                                    .rows
+                                    .iter()
+                                    .all(|r| r.first().and_then(|c| c.as_str()) == Some("1"))
+                        })
+                    }
+                    // A write that names no table cannot be checked.
+                    None => false,
+                };
+                this.update_in(cx, |t, w, cx| {
+                    t.explaining = false;
+                    t.explain_checked(sql, analyze, transactional, w, cx);
+                })
+                .ok();
+            }));
+            return;
+        }
+        self.explain_checked(sql, analyze, true, window, cx);
+    }
+
+    /// Explain `sql`, knowing whether the tables it writes can undo the write.
+    fn explain_checked(
+        &mut self,
+        sql: String,
+        analyze: bool,
+        transactional: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (info, read_only, env) = {
             let c = self.conns.read(cx);
-            let engine = c.session.info().engine;
-            (
-                engine,
-                saveslot_lang::sql_dialect(engine),
-                c.profile.read_only,
-                c.profile.color,
-            )
+            (c.session.info(), c.profile.read_only, c.profile.color)
         };
+        let engine = info.engine;
+        let dialect = saveslot_lang::sql_dialect(engine);
         let guarded = saveslot_lang::guard_statement(&sql, dialect);
         let session = self
             .session
@@ -94,10 +161,14 @@ impl QueryTab {
             &sql,
             guarded.guard,
             analyze,
-            session.tx_status().is_open(),
-            engine,
-            engine.capabilities(),
-            read_only,
+            &plan::ExplainOn {
+                engine,
+                caps: engine.capabilities(),
+                server_version: &info.server_version,
+                in_transaction: session.tx_status().is_open(),
+                read_only,
+                transactional,
+            },
         );
         let request = match request {
             Ok(r) => r,
@@ -757,7 +828,7 @@ impl QueryTab {
         else {
             return;
         };
-        let dialect = saveslot_lang::sql_dialect(self.conns.read(cx).session.info().engine);
+        let dialect = self.conns.read(cx).session.info().sql_dialect();
         let class = saveslot_lang::guard_statement(&sql, dialect).guard;
         let request = match saveslot_core::plan::distsql_request(&sql, class) {
             Ok(r) => r,

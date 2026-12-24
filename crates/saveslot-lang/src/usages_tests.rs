@@ -119,6 +119,7 @@ fn a_search_over_many_sources_lists_only_those_that_use_the_target_and_honours_c
     let sources: Vec<_> = (0..50)
         .map(|i| crate::SearchSource {
             id: format!("f{i}.sql"),
+            context: Default::default(),
             text: if i % 10 == 0 {
                 "SELECT id FROM users".into()
             } else {

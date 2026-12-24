@@ -5,7 +5,7 @@ mod common;
 use std::time::Duration;
 
 use saveslot_core::{ConnectionProfile, CoreError, SessionOptions, SetOption};
-use saveslot_pg::{DriverRuntime, SessionHandle};
+use saveslot_pg::{DriverRuntime, SessionHandle, SessionState};
 
 fn servers() -> Vec<(&'static str, String)> {
     [("pg", common::pg_url()), ("crdb", common::crdb_url())]
@@ -147,4 +147,23 @@ fn keepalive_pings_an_idle_session() {
     let off = age(&observer, "SaveSlot - ka-off");
     assert!(on < 2.2, "pinged within the last interval: {on}s");
     assert!(off > 3.0, "without keep-alive nothing happens: {off}s");
+}
+
+#[test]
+fn a_lost_connection_stays_broken_when_another_query_is_sent() {
+    let rt = DriverRuntime::with_defaults().unwrap();
+    // PostgreSQL only: CockroachDB has no `pg_terminate_backend`.
+    let Some(url) = common::pg_url() else { return };
+    let s = common::block_on(common::connect_url(&rt, &url)).unwrap();
+    let other = common::block_on(common::connect_url(&rt, &url)).unwrap();
+    let pid = common::block_on(s.query("select pg_backend_pid()", 1)).unwrap();
+    let pid = pid.rows[0][0].as_str().expect("a pid").to_owned();
+    common::block_on(other.query(&format!("select pg_terminate_backend({pid})"), 1)).unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while s.state() != SessionState::Broken {
+        assert!(std::time::Instant::now() < until, "never became broken");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(common::block_on(s.query("select 1", 1)).is_err());
+    assert_eq!(s.state(), SessionState::Broken);
 }

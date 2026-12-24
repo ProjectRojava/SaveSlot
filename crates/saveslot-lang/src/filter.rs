@@ -4,16 +4,23 @@
 //! columns, all with ranges in the bar's own text. The same shape the page query gives the text,
 //! without its alias.
 
+use std::ops::Range;
 use std::sync::Arc;
 
-use saveslot_model::Body;
+use saveslot_model::{Body, Column, Constraint};
 
 use crate::SqlDialect;
 use crate::allowed::{AllowedValues, allowed_values};
 use crate::analysis::{Analysis, FileContext};
-use crate::completion::{CompletionItem, CompletionKind, completions};
+use crate::completion::{CompletionItem, CompletionKind, completions, written_name};
 use crate::insight::{Diagnostic, Hover, SemanticToken, diagnostics, hover, semantic_tokens};
 use crate::snapshot::ModelSnapshot;
+
+mod example;
+mod hints;
+mod operators;
+
+pub use example::filter_example;
 
 /// Which clause the bar's text is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +46,7 @@ impl FilterContext {
         dialect: SqlDialect,
         snapshot: Arc<ModelSnapshot>,
     ) -> Self {
-        let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+        let quote = |s: &str| written_name(dialect, s, true);
         let keyword = match clause {
             Clause::Where => "WHERE",
             Clause::OrderBy => "ORDER BY",
@@ -70,20 +77,43 @@ impl FilterContext {
     /// Completions at byte `offset` of `filter`, with `replace` ranges in `filter`.
     pub fn completions(&self, filter: &str, offset: usize) -> Vec<CompletionItem> {
         if self.clause == Clause::Where
-            && let Some(values) = self.value_completions(filter, offset)
+            && let Some(items) = self
+                .value_completions(filter, offset)
+                .or_else(|| self.operator_completions(filter, offset))
         {
-            return values;
+            return items;
         }
         let shift = self.prefix.len();
+        // A value written without quotes must not be replaced on Enter by a name that only
+        // resembles it (`bob` and `jsonb_build_object`).
+        let word = word_at(filter, offset);
+        let typed = filter.get(word.clone()).unwrap_or_default();
+        let exact = self.clause == Clause::Where
+            && filter
+                .get(..word.start)
+                .is_some_and(|before| hints::value_goes_after(before, self.dialect));
         let analysis = self.analyse(filter);
-        completions(&analysis, shift + offset.min(filter.len()))
+        let items: Vec<CompletionItem> = completions(&analysis, shift + offset.min(filter.len()))
             .into_iter()
             .filter(|c| c.replace.start >= shift)
+            .filter(|c| self.clause != Clause::Where || operators::works_in_a_filter(c))
+            .filter(|c| !exact || starts_with(&c.label, typed))
             .map(|mut c| {
                 c.replace = c.replace.start - shift..c.replace.end - shift;
                 c
             })
-            .collect()
+            .collect();
+        // A finished condition (`active`, `active = true`): Enter applies it, so nothing may be
+        // offered that Enter would take instead.
+        let finished = self.clause == Clause::Where
+            && items
+                .iter()
+                .any(|c| c.insert_text.trim_end().eq_ignore_ascii_case(typed))
+            && (exact
+                || filter
+                    .get(..word.end)
+                    .is_some_and(|before| self.ends_with_a_boolean(before)));
+        if finished { Vec::new() } else { items }
     }
 
     /// The labels of the enum type of the column the caret's value is compared with
@@ -151,26 +181,36 @@ impl FilterContext {
         Some(hover)
     }
 
-    /// What limits the values of `column` of this table, if the model says (see `allowed_values`).
-    fn allowed_values_of(&self, column: &Ident) -> Option<AllowedValues> {
-        let db = self.snapshot.database();
-        let table = db
+    /// This table's columns and constraints, if the model has them.
+    fn table_parts(&self) -> Option<(&[Column], &[Constraint])> {
+        let table = self
+            .snapshot
+            .database()
             .schemas
             .iter()
             .filter(|s| s.name == self.schema)
             .flat_map(|s| &s.objects)
             .find(|o| o.meta.name == self.table)?;
-        let (columns, constraints) = match &table.body {
-            Body::Table(t) => (&t.columns, t.constraints.as_slice()),
-            Body::View(v) => (&v.columns, &[][..]),
-            _ => return None,
-        };
-        let found = columns.iter().find(|c| column.matches(&c.name))?;
+        match &table.body {
+            Body::Table(t) => Some((&t.columns, &t.constraints)),
+            Body::View(v) => Some((&v.columns, &[])),
+            _ => None,
+        }
+    }
+
+    fn column(&self, name: &Ident) -> Option<&Column> {
+        let (columns, _) = self.table_parts()?;
+        columns.iter().find(|c| name.matches(&c.name))
+    }
+
+    /// What limits the values of `column` of this table, if the model says (see `allowed_values`).
+    fn allowed_values_of(&self, column: &Ident) -> Option<AllowedValues> {
+        let (_, constraints) = self.table_parts()?;
         allowed_values(
-            db,
+            self.snapshot.database(),
             &self.schema,
             self.snapshot.dialect().default_schema(),
-            found,
+            self.column(column)?,
             constraints,
         )
     }
@@ -188,7 +228,11 @@ impl FilterContext {
             .filter(|d| d.range.start >= shift || d.range.end > shift)
             .filter(|d| d.code != "unknown-relation")
             .map(|mut d| {
+                let unknown = d.code == "unknown-column";
                 d.range = d.range.start.max(shift).min(end) - shift..d.range.end.min(end) - shift;
+                if unknown && let Some(hint) = self.hint(filter, &d.range) {
+                    d.message = hint;
+                }
                 d
             })
             .collect()
@@ -212,6 +256,26 @@ impl Ident {
     }
 }
 
+/// The unquoted word that ends at byte `offset` of `text`.
+fn word_at(text: &str, offset: usize) -> Range<usize> {
+    let end = offset.min(text.len());
+    let start = text
+        .get(..end)
+        .and_then(|before| {
+            before
+                .char_indices()
+                .rev()
+                .take_while(|(_, c)| c.is_alphanumeric() || *c == '_')
+                .last()
+        })
+        .map_or(end, |(i, _)| i);
+    start..end
+}
+
+fn starts_with(name: &str, typed: &str) -> bool {
+    name.to_lowercase().starts_with(&typed.to_lowercase())
+}
+
 /// Where a value is being typed and what it is compared with.
 #[derive(Debug, PartialEq, Eq)]
 struct ValuePosition {
@@ -231,12 +295,7 @@ fn value_position(before: &str) -> Option<ValuePosition> {
     let word_start = if in_string {
         before.rfind('\'')?
     } else {
-        before
-            .char_indices()
-            .rev()
-            .take_while(|(_, c)| c.is_alphanumeric() || *c == '_')
-            .last()
-            .map_or(before.len(), |(i, _)| i)
+        word_at(before, before.len()).start
     };
     let head = before[..word_start].trim_end();
     let before_operand = if let Some(op) = ["<>", "!=", "<=", ">=", "=", "<", ">"]

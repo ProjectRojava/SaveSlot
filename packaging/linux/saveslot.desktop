@@ -2,10 +2,10 @@
 Type=Application
 Name=SaveSlot
 GenericName=Database client
-Comment=A native client for PostgreSQL and CockroachDB
+Comment=A native client for PostgreSQL, CockroachDB, MySQL, MariaDB and SQLite
 Exec=saveslot
 Icon=saveslot
 Terminal=false
 Categories=Development;Database;
-Keywords=postgres;postgresql;cockroachdb;sql;database;
+Keywords=postgres;postgresql;cockroachdb;mysql;mariadb;sqlite;sql;database;
 StartupWMClass=saveslot

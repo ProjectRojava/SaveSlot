@@ -12,6 +12,7 @@ use crate::parser::Parser;
 use crate::syntax_kind::SyntaxKind::{self, *};
 
 use super::expr::{expect_close, type_name};
+use super::mysql_ddl;
 use super::select::{column_list, name_token, query, starts_query};
 use super::{at_any, skip_item, skip_tail, target_ref};
 
@@ -69,7 +70,7 @@ fn at_if_exists(p: &mut Parser<'_>) {
 }
 
 /// `( … )` after a function or procedure name: its parameter types, kept loose.
-fn loose_parens(p: &mut Parser<'_>) {
+pub(super) fn loose_parens(p: &mut Parser<'_>) {
     if p.at_symbol("(") {
         p.bump();
         loop {
@@ -84,15 +85,19 @@ fn loose_parens(p: &mut Parser<'_>) {
 
 pub(super) fn create_body(p: &mut Parser<'_>) -> SyntaxKind {
     p.bump(); // CREATE
-    while CREATE_MODIFIERS.iter().any(|k| p.at_keyword(k)) {
-        p.bump();
+    loop {
+        if CREATE_MODIFIERS.iter().any(|k| p.at_keyword(k)) {
+            p.bump();
+        } else if !(p.mysql() && mysql_ddl::definer_and_options(p)) {
+            break;
+        }
     }
     let kind = if p.at(TokenKind::Word) {
         p.current_text().to_ascii_lowercase()
     } else {
         String::new()
     };
-    if !TARGETED.contains(&kind.as_str()) {
+    if !TARGETED.contains(&kind.as_str()) && !(p.mysql() && kind == "event") {
         skip_tail(p, false);
         return CREATE_STMT;
     }
@@ -101,6 +106,14 @@ pub(super) fn create_body(p: &mut Parser<'_>) -> SyntaxKind {
     at_if_not_exists(p);
     let mut sqlite_trigger = false;
     match kind.as_str() {
+        "trigger" if p.mysql() => mysql_ddl::trigger(p),
+        "event" => mysql_ddl::event(p),
+        "function" | "procedure" if p.mysql() => mysql_ddl::routine(p, kind == "function"),
+        "user" if p.mysql() => {
+            if !mysql_ddl::account(p) {
+                p.error_expected("an account name");
+            }
+        }
         "index" => {
             if !p.at_keyword("on") {
                 target_ref(p);
@@ -169,6 +182,9 @@ pub(super) fn create_body(p: &mut Parser<'_>) -> SyntaxKind {
 /// `( column_def | table_constraint, … )`
 fn table_elements(p: &mut Parser<'_>) {
     p.bump(); // (
+    if p.mysql() && p.at_symbol(")") {
+        p.error_expected("a column or constraint");
+    }
     if !p.at_symbol(")") {
         loop {
             table_element(p);
@@ -228,11 +244,19 @@ pub(super) fn alter_body(p: &mut Parser<'_>) -> SyntaxKind {
     p.bump();
     at_if_exists(p);
     p.eat_keyword("only");
-    target_ref(p);
+    if p.mysql() && kind == "user" {
+        if !mysql_ddl::account(p) {
+            p.error_expected("an account name");
+        }
+    } else {
+        target_ref(p);
+    }
     if matches!(kind.as_str(), "function" | "procedure") {
         loose_parens(p);
     } else if kind == "trigger" && p.eat_keyword("on") {
         target_ref(p);
+    } else if p.mysql() && kind == "table" {
+        mysql_ddl::alter_table_specs(p);
     }
     skip_tail(p, false);
     ALTER_STMT
@@ -254,7 +278,15 @@ pub(super) fn drop_body(p: &mut Parser<'_>) -> SyntaxKind {
     p.eat_keyword("concurrently");
     at_if_exists(p);
     loop {
-        if !target_ref(p) {
+        let named = if p.mysql() && kind == "user" {
+            mysql_ddl::account(p) || {
+                p.error_expected("an account name");
+                false
+            }
+        } else {
+            target_ref(p)
+        };
+        if !named {
             break;
         }
         if matches!(kind.as_str(), "function" | "procedure") {

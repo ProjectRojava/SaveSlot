@@ -11,6 +11,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
@@ -32,11 +33,14 @@ use crate::keymap::CTX_CONNECTION_MANAGER;
 use crate::state::AppState;
 use crate::theme::{env_color, env_label};
 use crate::ui;
+use crate::workspace_state;
 
 /// Width of the connection form's dialog: two columns of fields side by side.
 const FORM_WIDTH: f32 = 680.;
 
-/// Emitted when a connection is open and the workspace should take over.
+/// Emitted when a connection is open and the main window should take over.
+// One event per connect or folder picked: boxing the common variant would buy nothing.
+#[allow(clippy::large_enum_variant)]
 pub enum ManagerEvent {
     Opened {
         profile: ConnectionProfile,
@@ -45,6 +49,8 @@ pub enum ManagerEvent {
         /// The connect, so the object load that follows counts towards it (ADR-080).
         action: ActionTag,
     },
+    /// A folder picked from the recent ones.
+    OpenFolder(std::path::PathBuf),
 }
 
 impl EventEmitter<ManagerEvent> for ConnectionManager {}
@@ -76,6 +82,11 @@ pub struct ConnectionManager {
     failure: Option<Failure>,
     /// Notice from loading `connections.toml` (e.g. a corrupt file was quarantined).
     pub load_notice: Option<String>,
+    /// The listed profiles that belong to the open workspace (never written to
+    /// `connections.toml`).
+    shared: BTreeSet<Uuid>,
+    /// What the user should know about the open workspace.
+    pub workspace_notice: Option<String>,
     /// Filters the list by name, address or folder.
     search: Entity<InputState>,
     _search_sub: Subscription,
@@ -107,14 +118,41 @@ impl ConnectionManager {
             test_task: None,
             failure: None,
             load_notice: loaded.notice,
+            shared: BTreeSet::new(),
+            workspace_notice: None,
             search,
             _search_sub: search_sub,
             list_scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
         };
-        this.sort_by_last_used(cx);
+        this.load_workspace(cx);
         this.selected = (!this.profiles.is_empty()).then_some(0);
         this
+    }
+
+    pub fn is_shared(&self, id: Uuid) -> bool {
+        self.shared.contains(&id)
+    }
+
+    /// List the open workspace's data sources after the user's own, or drop them.
+    pub fn load_workspace(&mut self, cx: &mut Context<Self>) {
+        let selected = self.selected_profile().map(|p| p.id);
+        let shared = std::mem::take(&mut self.shared);
+        self.profiles.retain(|p| !shared.contains(&p.id));
+        self.workspace_notice = None;
+        if let Some(workspace) = workspace_state::current(cx) {
+            let workspace = workspace.read(cx);
+            self.workspace_notice = workspace.notice.clone();
+            for p in workspace.sources() {
+                self.shared.insert(p.id);
+                self.profiles.push(p.clone());
+            }
+        }
+        self.sort_by_last_used(cx);
+        self.selected = selected
+            .and_then(|id| self.profiles.iter().position(|p| p.id == id))
+            .or_else(|| (!self.profiles.is_empty()).then_some(0));
+        cx.notify();
     }
 
     fn sort_by_last_used(&mut self, cx: &mut Context<Self>) {
@@ -124,10 +162,16 @@ impl ConnectionManager {
     }
 
     fn persist(&mut self, cx: &mut Context<Self>) {
+        let own: Vec<ConnectionProfile> = self
+            .profiles
+            .iter()
+            .filter(|p| !self.shared.contains(&p.id))
+            .cloned()
+            .collect();
         if let Err(e) = cx
             .global::<AppState>()
             .store
-            .save_connections(&self.profiles, &self.folders)
+            .save_connections(&own, &self.folders)
         {
             tracing::error!(error = %e, "could not save connections.toml");
             self.failure = Some(Failure {
@@ -136,6 +180,36 @@ impl ConnectionManager {
                 details: e.to_string().into(),
                 show_details: false,
             });
+        }
+        self.write_shared(cx);
+    }
+
+    /// Write workspace data sources that the list changed (a move between folders) to the file.
+    fn write_shared(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = workspace_state::current(cx) else {
+            return;
+        };
+        let changed: Vec<ConnectionProfile> = {
+            let workspace = workspace.read(cx);
+            self.profiles
+                .iter()
+                .filter(|p| self.shared.contains(&p.id) && workspace.source(p.id) != Some(*p))
+                .cloned()
+                .collect()
+        };
+        if changed.is_empty() {
+            return;
+        }
+        let store = cx.global::<AppState>().store.clone();
+        for p in changed {
+            if let Err(e) = workspace.update(cx, |w, _| w.save_source(&store, &p)) {
+                self.failure = Some(Failure {
+                    title: "Could not save the workspace".into(),
+                    hint: "Your change is only kept until you close the folder.".into(),
+                    details: e.into(),
+                    show_details: true,
+                });
+            }
         }
     }
 
@@ -200,6 +274,7 @@ impl ConnectionManager {
         if self.form.is_some() {
             return;
         }
+        let edit_id = edit.as_ref().map(|p| p.id);
         let persistent = cx.global::<AppState>().keychain_persistent;
         let recent = cx.global::<AppState>().settings.state.recent_files.clone();
         let title = match &edit {
@@ -214,6 +289,10 @@ impl ConnectionManager {
         });
         let paths = folders::all_paths(&self.profiles, &self.folders);
         form.update(cx, |f, cx| f.set_folders(paths, cx));
+        if workspace_state::current(cx).is_some() {
+            let existing = edit_id.map(|id| self.shared.contains(&id));
+            form.update(cx, |f, cx| f.offer_workspace(existing, cx));
+        }
         self.form_sub = Some(cx.subscribe_in(&form, window, Self::on_form_event));
         self.form = Some(form.clone());
         let me = cx.entity();
@@ -319,9 +398,10 @@ impl ConnectionManager {
                 profile,
                 password,
                 save_password,
+                in_workspace,
             } => {
                 // Two entries for one database only invite connecting to the wrong one.
-                if let Some(other) = self.duplicate_of(profile) {
+                if let Some(other) = self.duplicate_of(profile, *in_workspace) {
                     let msg = t!(
                         "connections-form-duplicate",
                         name = other.name.clone(),
@@ -335,7 +415,21 @@ impl ConnectionManager {
                     }
                     return;
                 }
-                self.save_profile(profile.clone(), password.clone(), *save_password, cx);
+                if let Err(e) = self.save_profile(
+                    profile.clone(),
+                    password.clone(),
+                    *save_password,
+                    *in_workspace,
+                    cx,
+                ) {
+                    if let Some(form) = &self.form {
+                        form.update(cx, |f, cx| {
+                            f.error = Some(e.into());
+                            cx.notify();
+                        });
+                    }
+                    return;
+                }
                 self.forget_form(cx);
                 // The form's dialog is the topmost one: it is modal, and Save is in it.
                 window.close_dialog(cx);
@@ -347,18 +441,34 @@ impl ConnectionManager {
         }
     }
 
+    /// Save `profile` on this computer, or in the open workspace's file.
     pub fn save_profile(
         &mut self,
         mut profile: ConnectionProfile,
         password: Option<Secret>,
         persist: bool,
+        in_workspace: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), String> {
+        let old = profile.id;
+        // The proxy password goes to the keychain; the saved profile never holds it.
+        let proxy_password = profile.proxy_password.take();
+        if in_workspace {
+            let workspace = workspace_state::current(cx).ok_or("No folder is open.")?;
+            let store = cx.global::<AppState>().store.clone();
+            profile = workspace.update(cx, |w, _| w.save_source(&store, &profile))?;
+            self.shared.insert(profile.id);
+        }
         let id = profile.id;
         {
             let st = cx.global::<AppState>();
-            // The proxy password goes to the keychain; the saved profile never holds it.
-            match profile.proxy_password.take() {
+            // A workspace data source pointed elsewhere leaves its passwords behind.
+            if old != id {
+                st.forget_secret(old);
+                st.forget_proxy_secret(old);
+                self.shared.remove(&old);
+            }
+            match proxy_password {
                 Some(pw) => st.store_proxy_secret(id, &pw),
                 None if profile.transport.is_default() => st.forget_proxy_secret(id),
                 None => {}
@@ -372,7 +482,7 @@ impl ConnectionManager {
                 None => {}
             }
         }
-        match self.profiles.iter().position(|p| p.id == id) {
+        match self.profiles.iter().position(|p| p.id == old) {
             Some(i) => {
                 self.profiles[i] = profile;
                 self.selected = Some(i);
@@ -398,15 +508,24 @@ impl ConnectionManager {
         }
         self.persist(cx);
         cx.notify();
+        Ok(())
     }
 
     // ---- list actions ----------------------------------------------------------------------
 
     /// The saved connection, other than `profile` itself, that reaches the same target.
-    fn duplicate_of(&self, profile: &ConnectionProfile) -> Option<&ConnectionProfile> {
-        self.profiles
-            .iter()
-            .find(|p| p.id != profile.id && p.same_target(profile))
+    /// Only the list it is saved in counts: your own connection and the workspace's may well
+    /// reach the same database.
+    fn duplicate_of(
+        &self,
+        profile: &ConnectionProfile,
+        in_workspace: bool,
+    ) -> Option<&ConnectionProfile> {
+        self.profiles.iter().find(|p| {
+            p.id != profile.id
+                && self.shared.contains(&p.id) == in_workspace
+                && p.same_target(profile)
+        })
     }
 
     /// Open New connection prefilled from the selected one. It is not saved as is: saving is
@@ -438,6 +557,22 @@ impl ConnectionManager {
     }
 
     pub fn delete_profile(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if self.shared.contains(&id)
+            && let Some(workspace) = workspace_state::current(cx)
+        {
+            let store = cx.global::<AppState>().store.clone();
+            if let Err(e) = workspace.update(cx, |w, _| w.remove_source(&store, id)) {
+                self.failure = Some(Failure {
+                    title: "Could not save the workspace".into(),
+                    hint: "The data source was not deleted.".into(),
+                    details: e.into(),
+                    show_details: true,
+                });
+                cx.notify();
+                return;
+            }
+            self.shared.remove(&id);
+        }
         cx.global::<AppState>().forget_secret(id);
         self.profiles.retain(|p| p.id != id);
         self.selected = (!self.profiles.is_empty())
@@ -656,9 +791,71 @@ impl ConnectionManager {
         );
     }
 
+    /// *Open folder*, or the open one's name with a way to close it.
+    fn workspace_controls(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(workspace) = workspace_state::current(cx) {
+            let name = workspace.read(cx).open.name();
+            return h_flex()
+                .gap(ui::space::XS)
+                .child(Icon::new(IconName::FolderOpen).size_3())
+                .child(Label::new(name).text_size(ui::text::MD))
+                .child(
+                    ui::icon_button("close-workspace", IconName::X, t!("workspace-close"))
+                        .with_variant(crate::ui::destructive(cx))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(CloseWorkspace), cx)
+                        }),
+                )
+                .into_any_element();
+        }
+        let recent = cx
+            .global::<AppState>()
+            .settings
+            .state
+            .recent_workspaces
+            .clone();
+        let me = cx.entity().downgrade();
+        Button::new("open-folder")
+            .small()
+            .ghost()
+            .icon(IconName::FolderOpen)
+            .label(t!("workspace-open-folder"))
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = menu
+                    .item(PopupMenuItem::new(t!("workspace-choose-folder")).on_click(
+                        |_, window, cx| window.dispatch_action(Box::new(OpenFolder), cx),
+                    ));
+                if !recent.is_empty() {
+                    menu = menu.separator().label(t!("workspace-recent"));
+                }
+                for path in &recent {
+                    let (me, path) = (me.clone(), path.clone());
+                    menu = menu.item(PopupMenuItem::new(path.display().to_string()).on_click(
+                        move |_, _, cx| {
+                            let path = path.clone();
+                            me.update(cx, |_, cx| cx.emit(ManagerEvent::OpenFolder(path)))
+                                .ok();
+                        },
+                    ));
+                }
+                menu
+            })
+            .into_any_element()
+    }
+
     // ---- connect / test --------------------------------------------------------------------
 
     /// Start connecting to the selected profile, prompting for a password when none is stored.
+    /// Select the data source `id`; `false` when there is none.
+    pub fn select_profile(&mut self, id: uuid::Uuid, cx: &mut Context<Self>) -> bool {
+        let found = self.profiles.iter().position(|p| p.id == id);
+        if found.is_some() {
+            self.selected = found;
+            cx.notify();
+        }
+        found.is_some()
+    }
+
     pub fn connect_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.connecting.is_some() {
             return;
@@ -681,7 +878,7 @@ impl ConnectionManager {
                 Some(s) => self.connect_with(profile, Some(s), cx),
                 None => self.prompt_password(profile, true, window, cx),
             },
-            Src::PgPass | Src::EnvVar { .. } | Src::Command { .. } => {
+            Src::PgPass | Src::EnvVar { .. } | Src::Command { .. } | Src::MyCnf => {
                 self.connect_with_external(profile, cx)
             }
         }
@@ -889,8 +1086,20 @@ impl ConnectionManager {
             let res = SessionHandle::connect_in(&rt, &profile, password, Some(&tag)).await;
             let out = match res {
                 Ok(s) => {
-                    let msg = success_summary(s.info(), started.elapsed());
+                    let mut msg = success_summary(s.info(), started.elapsed());
                     s.close();
+                    if profile.auth_source == saveslot_core::AuthSource::MyCnf {
+                        let ignored = cx
+                            .background_spawn(async {
+                                saveslot_store::read_my_cnf(&|k| std::env::var(k).ok())
+                                    .map(|c| c.ignored)
+                                    .unwrap_or_default()
+                            })
+                            .await;
+                        if let Some(note) = crate::form_model::my_cnf_ignored_note(&ignored) {
+                            msg = format!("{msg} {note}");
+                        }
+                    }
                     Ok(SharedString::from(msg))
                 }
                 Err(e) => {
@@ -1030,6 +1239,8 @@ impl Render for ConnectionManager {
                 ),
             )
             .child(ui::spacer())
+            .child(self.workspace_controls(cx))
+            .child(ui::separator(cx))
             .child(
                 ui::icon_button(
                     "new-folder",
@@ -1050,6 +1261,12 @@ impl Render for ConnectionManager {
             );
 
         let mut body = v_flex().size_full().min_w_0().child(toolbar);
+        if let Some(n) = &self.workspace_notice {
+            body = body.child(
+                banner(IconName::TriangleAlert, cx.theme().warning, cx)
+                    .child(Label::new(n.clone()).text_size(ui::text::SM)),
+            );
+        }
         if let Some(n) = &self.load_notice {
             body = body.child(
                 banner(IconName::TriangleAlert, cx.theme().danger, cx)
@@ -1072,9 +1289,9 @@ impl Render for ConnectionManager {
                     .child(
                         Button::new("cancel-connect")
                             .small()
-                            .ghost()
                             .label(t!("connections-cancel"))
                             .tooltip_with_action(t!("connections-cancel"), &CancelConnect, None)
+                            .with_variant(crate::ui::destructive(cx))
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_connect(cx))),
                     ),
             );
@@ -1205,15 +1422,6 @@ fn env_badge(
     cx: &gpui_kit::App,
 ) -> Option<gpui_kit::Div> {
     env_color(tag, dark).map(|c| ui::badge_on(env_label(tag), c, backdrop, cx))
-}
-
-/// Engine glyph of a profile: a file for SQLite, a server for networked engines.
-fn engine_icon(p: &ConnectionProfile) -> IconName {
-    if p.engine.is_networked() {
-        IconName::Database
-    } else {
-        IconName::FileBox
-    }
 }
 
 /// A full-width message strip above the list, tinted with `color`, without a leading mark.

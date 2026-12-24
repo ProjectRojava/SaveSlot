@@ -12,7 +12,7 @@ use crate::copy_dialog::{CopyDialog, CopySource, open_copy_dialog, request_for};
 use crate::data_ui_tests::run_sql;
 use crate::import::{ImportStatus, ImportTasks};
 use crate::state::AppState;
-use crate::ui_tests::{Connected, connect_workspace, wait_for};
+use crate::ui_tests::{Connected, connect_main_window, wait_for};
 
 fn servers() -> [&'static str; 2] {
     ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"]
@@ -116,7 +116,7 @@ fn seed(cx: &mut TestAppContext, var: &str, table: &str) {
 #[gpui_kit::test]
 fn a_table_copies_within_the_connection_with_its_key_and_index(cx: &mut TestAppContext) {
     for var in servers() {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         let table = "phase13f_ui_orders";
@@ -172,7 +172,7 @@ fn a_table_copies_to_another_saved_connection_and_read_only_targets_refuse(
     cx: &mut TestAppContext,
 ) {
     let var = "SAVESLOT_TEST_PG_URL";
-    let Some(c) = connect_workspace(cx, var) else {
+    let Some(c) = connect_main_window(cx, var) else {
         return;
     };
     let table = "phase13f_ui_cross";

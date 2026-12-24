@@ -1,0 +1,33 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "nested_loop": [
+      {
+        "table": {
+          "table_name": "c",
+          "access_type": "range",
+          "possible_keys": ["PRIMARY"],
+          "key": "PRIMARY",
+          "key_length": "4",
+          "used_key_parts": ["id"],
+          "rows": 19,
+          "filtered": 100,
+          "attached_condition": "c.`id` < 20"
+        }
+      },
+      {
+        "table": {
+          "table_name": "o",
+          "access_type": "ref",
+          "possible_keys": ["orders_customer"],
+          "key": "orders_customer",
+          "key_length": "5",
+          "used_key_parts": ["customer_id"],
+          "ref": ["phase16j_fixture.c.id"],
+          "rows": 25,
+          "filtered": 100
+        }
+      }
+    ]
+  }
+}

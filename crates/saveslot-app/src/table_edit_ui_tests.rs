@@ -11,7 +11,7 @@ use crate::structure::StructureTab;
 use crate::table_dialog::{Field, TableDialog};
 use crate::table_dialog_ui_tests::run_sql;
 use crate::tabs::SubView;
-use crate::ui_tests::{Connected, connect_profile, connect_workspace, wait_for};
+use crate::ui_tests::{Connected, connect_main_window, connect_profile, wait_for};
 
 fn relation(cx: &mut TestAppContext, c: &Connected, schema: &str, name: &str) -> RelationRef {
     RelationRef {
@@ -200,7 +200,7 @@ fn check(cx: &mut TestAppContext, c: &Connected, schema: &str, name: &str) {
 #[gpui_kit::test]
 fn a_table_is_changed_in_its_structure_tab_on_both_servers(cx: &mut TestAppContext) {
     for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             eprintln!("SKIP: {var} not set");
             continue;
         };

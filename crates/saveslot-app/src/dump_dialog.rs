@@ -5,7 +5,12 @@
 //! driver (`saveslot_pg::tools`) runs it. Runs are background tasks with a live log.
 //!
 //! Restores write: a read-only connection refuses, a production one needs a confirmation, and so
-//! does "clean" (which drops objects first) and every SQLite restore.
+//! does "clean" (which drops objects first) and every SQLite, MySQL and MariaDB restore.
+//!
+//! MySQL and MariaDB use their own programs ([`saveslot_core::mysql_tools`]); that part of the
+//! dialog is in [`mysql`].
+
+mod mysql;
 
 use crate::i18n::t;
 use saveslot_core::timing::ActionTag;
@@ -25,13 +30,14 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, Window, div, px,
 };
+use saveslot_core::mysql::flavor_from_version;
 use saveslot_core::pg_tools::{
     ArchiveKind, Chosen, Content, DumpFormat, DumpOptions, RestoreOptions, TocItem, Tool, Version,
     archive_kind, choose, dump_args, list_args, needs_script_filter, needs_script_restore,
     parse_toc, toc_list,
 };
 use saveslot_core::tasks::{TaskKind, TaskState};
-use saveslot_core::{Capabilities, ConnectionProfile, EnvTag, Secret};
+use saveslot_core::{Capabilities, ConnectionProfile, EnvTag, MySqlFlavor, Secret};
 use saveslot_pg::tools::{
     ToolCommand, ToolEvent, ToolKiller, find_tools, plain_restore_command, restore_command,
     run_tool,
@@ -53,6 +59,8 @@ pub struct DumpRequest {
     pub password: Option<Secret>,
     pub caps: Capabilities,
     pub server: Option<Version>,
+    /// Set when the MySQL or MariaDB client programs do the work.
+    pub mysql: Option<MySqlFlavor>,
     /// The schema the dump was asked for (preselected), from the schema's menu.
     pub schema: Option<String>,
     pub restore: bool,
@@ -69,10 +77,14 @@ pub fn request_for(
     let c = conns.read(cx);
     let (profile, password) = c.connection_params(db);
     let info = c.session.info();
+    let caps = info.engine.capabilities();
     DumpRequest {
         profile,
         password,
-        caps: info.engine.capabilities(),
+        mysql: caps
+            .contains(Capabilities::MYSQL_CLIENT_TOOLS)
+            .then(|| flavor_from_version(&info.version_string)),
+        caps,
         server: saveslot_core::pg_tools::parse_version(&info.server_version),
         schema,
         restore,
@@ -82,6 +94,8 @@ pub fn request_for(
 enum Tools {
     Finding,
     Found(HashMap<Tool, Option<Chosen>>),
+    /// The one MySQL or MariaDB program the dialog needs.
+    MySql(Option<Chosen>),
 }
 
 enum Contents {
@@ -110,6 +124,9 @@ pub struct DumpDialog {
     clean: bool,
     if_exists: bool,
     single_transaction: bool,
+    routines: bool,
+    triggers: bool,
+    events: bool,
     tools: Tools,
     contents: Contents,
     selected: BTreeSet<u32>,
@@ -144,7 +161,12 @@ impl DumpDialog {
                 "File to write"
             },
         );
-        let database = input(window, cx, &req.profile.database, "Database");
+        // On MySQL a schema is a database: the one the dialog was asked from.
+        let database = match (req.mysql, &req.schema) {
+            (Some(_), Some(schema)) => schema.clone(),
+            _ => req.profile.database.clone(),
+        };
+        let database = input(window, cx, &database, "Database");
         let mut subs = Vec::new();
         if req.restore {
             subs.push(cx.subscribe(&path, |this, _, ev: &InputEvent, cx| {
@@ -175,6 +197,9 @@ impl DumpDialog {
             clean: false,
             if_exists: false,
             single_transaction: true,
+            routines: true,
+            triggers: true,
+            events: true,
             tools: Tools::Finding,
             contents: Contents::None,
             selected: BTreeSet::new(),
@@ -195,6 +220,10 @@ impl DumpDialog {
     }
 
     fn find_tools(&mut self, cx: &mut Context<Self>) {
+        if let Some(flavor) = self.req.mysql {
+            self.find_my_tool(flavor, cx);
+            return;
+        }
         if !self.uses_tools() {
             self.tools = Tools::Found(HashMap::new());
             return;
@@ -228,7 +257,7 @@ impl DumpDialog {
     fn tool(&self, t: Tool) -> Option<&Chosen> {
         match &self.tools {
             Tools::Found(m) => m.get(&t)?.as_ref(),
-            Tools::Finding => None,
+            Tools::Finding | Tools::MySql(_) => None,
         }
     }
 
@@ -274,6 +303,9 @@ impl DumpDialog {
 
     fn default_name(&self) -> String {
         let base = &self.req.profile.database;
+        if self.req.mysql.is_some() {
+            return format!("{base}.sql");
+        }
         if !self.uses_tools() {
             return format!("{}-backup.sqlite", self.req.profile.name);
         }
@@ -396,13 +428,16 @@ impl DumpDialog {
         }
         let db = self.database.read(cx).value().trim().to_owned();
         let mut profile = self.req.profile.clone();
-        if self.uses_tools() {
+        if self.uses_tools() || self.req.mysql.is_some() {
             if db.is_empty() {
                 return Err("Name the database.".into());
             }
             profile.database = db.clone();
         }
         let password = self.req.password.clone();
+        if let Some(flavor) = self.req.mysql {
+            return self.mysql_job(flavor, (profile, password), path, db, cx);
+        }
         if !self.req.restore {
             if path.exists() {
                 return Err(format!(
@@ -659,6 +694,9 @@ impl Render for DumpDialog {
                     .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
             ),
         );
+        if let Some(flavor) = self.req.mysql {
+            body = self.mysql_body(body, flavor, cx);
+        }
         if tools {
             // Which tool runs, and its version check (criterion 4: warn before running).
             let through_psql = restore && self.restores_through_psql();
@@ -882,7 +920,15 @@ impl Render for DumpDialog {
                     |d, v| d.production_confirmed = v,
                 ));
             }
-            if !tools {
+            if self.req.mysql.is_some() {
+                body = body.child(flag(
+                    "replace-ok",
+                    "Tables in the file replace the ones with the same name",
+                    self.replace_confirmed,
+                    cx,
+                    |d, v| d.replace_confirmed = v,
+                ));
+            } else if !tools {
                 body = body.child(flag(
                     "replace-ok",
                     "Replace the rows of every table the backup has (tables only here are kept)",
@@ -1378,7 +1424,18 @@ async fn run_statements_job(
                 break;
             }
             Ok(r) => {
-                let lines: Vec<String> = r.notices.iter().map(|n| n.message.clone()).collect();
+                let mut lines: Vec<String> = r.notices.iter().map(|n| n.message.clone()).collect();
+                // MySQL reports a failed maintenance action in the rows, not as an error.
+                let report = match &r.outcome {
+                    saveslot_core::StatementOutcome::Rows(rows) => {
+                        saveslot_core::maintenance::server_report(rows)
+                    }
+                    _ => None,
+                };
+                let failure = report.and_then(|report| {
+                    lines.extend(report.lines);
+                    report.failure
+                });
                 cx.update(|cx| {
                     manager.update(cx, |m, cx| {
                         for l in lines {
@@ -1388,6 +1445,10 @@ async fn run_statements_job(
                 });
                 if let saveslot_core::StatementOutcome::Error(e) = r.outcome {
                     outcome = Err(format!("{} ({})", e.message, e.sqlstate));
+                    break;
+                }
+                if let Some(failure) = failure {
+                    outcome = Err(failure);
                     break;
                 }
             }
@@ -1569,7 +1630,7 @@ async fn run_command(
 #[cfg(test)]
 impl DumpDialog {
     pub fn tools_ready_for_test(&self) -> bool {
-        matches!(self.tools, Tools::Found(_)) && !matches!(self.contents, Contents::Loading)
+        !matches!(self.tools, Tools::Finding) && !matches!(self.contents, Contents::Loading)
     }
 
     pub fn toc_for_test(&self) -> Vec<TocItem> {

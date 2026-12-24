@@ -10,8 +10,8 @@
 //! A statement longer than the buffer makes the buffer grow geometrically before the next split,
 //! so a huge statement costs linear time, not one re-split per chunk.
 
-pub use saveslot_sql::Dialect as SqlDialect;
-use saveslot_sql::split_dialect;
+use saveslot_sql::split_dialect_from;
+pub use saveslot_sql::{Dialect as SqlDialect, MySqlSyntax};
 
 use crate::EngineKind;
 
@@ -38,11 +38,29 @@ pub enum ScriptError {
     NotUtf8(u64),
 }
 
-/// The splitter's dialect for an engine.
+/// The splitter's dialect for an engine, without a server to ask: MySQL and MariaDB are read in
+/// their default mode (backslash escapes, `"` a string), version unknown.
 pub fn sql_dialect(engine: EngineKind) -> SqlDialect {
+    sql_dialect_for(engine, None, None)
+}
+
+/// The dialect of a connected server: a MySQL-family one follows the session's `sql_mode`
+/// (`ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES`) and version, which decide where strings and version
+/// comments end. `version` is `major * 10000 + minor * 100 + patch`; `None` is unknown.
+pub fn sql_dialect_for(
+    engine: EngineKind,
+    server: Option<&crate::MySqlServerInfo>,
+    version: Option<u32>,
+) -> SqlDialect {
     match engine {
         EngineKind::Cockroach => SqlDialect::CockroachDb,
         EngineKind::Sqlite => SqlDialect::Sqlite,
+        EngineKind::MySql | EngineKind::MariaDb => SqlDialect::MySql(saveslot_sql::MySqlSyntax {
+            mariadb: engine == EngineKind::MariaDb,
+            ansi_quotes: server.is_some_and(crate::MySqlServerInfo::ansi_quotes),
+            no_backslash_escapes: server.is_some_and(crate::MySqlServerInfo::no_backslash_escapes),
+            version: version.unwrap_or(0),
+        }),
         _ => SqlDialect::Postgres,
     }
 }
@@ -61,6 +79,9 @@ pub struct ScriptSplitter {
     next_split: usize,
     /// A UTF-8 byte-order mark is skipped once, at the start.
     started: bool,
+    /// The MySQL `DELIMITER` in force where `buf` starts (`None` is `;`), carried across chunks:
+    /// the command itself was handed out with the statements before it.
+    delimiter: Option<String>,
 }
 
 impl ScriptSplitter {
@@ -73,6 +94,7 @@ impl ScriptSplitter {
             line: 1,
             next_split: MIN_SPLIT,
             started: false,
+            delimiter: None,
         }
     }
 
@@ -135,7 +157,7 @@ impl ScriptSplitter {
 
     /// Hand out the complete statements (all of them at the end of the file).
     fn split(&mut self, all: bool) -> Vec<ScriptStatement> {
-        let spans = split_dialect(&self.buf, self.dialect);
+        let spans = split_dialect_from(&self.buf, self.dialect, self.delimiter.as_deref());
         let keep = if all {
             spans.len()
         } else {
@@ -146,6 +168,11 @@ impl ScriptSplitter {
                 self.buf.clear();
             }
             return Vec::new();
+        }
+        for s in &spans[..keep] {
+            if let Some(d) = &s.delimiter {
+                self.delimiter = (d != ";").then(|| d.clone());
+            }
         }
         let mut out = Vec::with_capacity(keep);
         // Lines are counted incrementally from the buffer's start.
@@ -181,6 +208,7 @@ fn newlines(s: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
+    use saveslot_sql::split_dialect;
 
     use super::*;
 
@@ -226,6 +254,32 @@ mod tests {
                 "chunk {size}"
             );
         }
+    }
+
+    #[test]
+    fn a_mysql_delimiter_holds_across_chunks_of_every_size() {
+        let text = "USE d;\nDELIMITER $$\nCREATE PROCEDURE p()\nBEGIN\n  SELECT 1;\n  SELECT 2;\nEND$$\n\
+                    CREATE TRIGGER t BEFORE INSERT ON x FOR EACH ROW SET NEW.a = 1; SELECT 3$$\n\
+                    DELIMITER ;\nSELECT 4; SELECT 5;\n";
+        let dialect = SqlDialect::MySql(Default::default());
+        let want = whole(text, dialect);
+        let non_meta: Vec<&str> = want.iter().map(|(t, _)| t.as_str()).collect();
+        assert!(
+            non_meta.contains(&"CREATE PROCEDURE p()\nBEGIN\n  SELECT 1;\n  SELECT 2;\nEND"),
+            "{want:#?}"
+        );
+        assert!(non_meta.contains(&"SELECT 5"), "{want:#?}");
+        for size in 1..text.len() + 1 {
+            assert_eq!(chunked(text, size, dialect), want, "chunk {size}");
+        }
+        let mut sp = ScriptSplitter::new(dialect);
+        let mut all = sp.push(text.as_bytes()).unwrap();
+        all.extend(sp.finish().unwrap());
+        assert_eq!(
+            all.iter().filter(|s| s.is_meta).count(),
+            2,
+            "the two DELIMITER lines are client commands"
+        );
     }
 
     #[test]

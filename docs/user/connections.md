@@ -1,13 +1,13 @@
 # Connections
 
-SaveSlot connects to **PostgreSQL** and **CockroachDB** (stub: expanded before the beta release). It also opens
+SaveSlot connects to **PostgreSQL** and **CockroachDB** (stub: expanded before the beta release), to **MySQL** and **MariaDB** (see [MySQL and MariaDB](#mysql-and-mariadb)), and opens
 **SQLite** files: see [SQLite files](sqlite.md).
 
 ## Creating a connection
 
-1. **New connection** (Ctrl+N, or ⌘N on macOS) opens the form in a dialog. Pick what you connect to: **Server** (PostgreSQL or CockroachDB; which one is detected when you connect) or **SQLite file** (see [SQLite files](sqlite.md)).
+1. **New connection** (Ctrl+N, or ⌘N on macOS) opens the form in a dialog. Pick what you connect to: **Server** (PostgreSQL or CockroachDB; which one is detected when you connect), **MySQL** (MySQL or MariaDB, detected the same way) or **SQLite file** (see [SQLite files](sqlite.md)).
 2. For a server, paste a `postgresql://` URL into the box under the *Server* / *SQLite file* switch and every field fills at once (a URL you type is applied when you press Enter);
-   the password moves to the password field and is never kept in the URL or the config file. The URL then takes the box's place, coloured by part (user, password, host, port, database, TLS settings), with the password shown as dots; each field it filled has a dot in the same colour beside its label until you change that field, and the *Security* tab's dot takes the TLS colour when the URL set TLS. The **×** beside it gives you an empty box to paste another URL. A URL for this machine (`localhost`, `*.localhost`, `127.0.0.1` or `::1`) sets the environment to *Dev* if you have not picked one; change it under *Organise* if that is wrong. Or fill in the fields yourself:
+   the password moves to the password field and is never kept in the URL or the config file. A URL with no password makes a connection that signs in without one: connecting does not ask. If the server does want a password, type it in the password field, or choose **Ask every time** under **Password from**. The URL then takes the box's place, coloured by part (user, password, host, port, database, TLS settings), with the password shown as dots; each field it filled has a dot in the same colour beside its label until you change that field, and the *Security* tab's dot takes the TLS colour when the URL set TLS. The **×** beside it gives you an empty box to paste another URL. A URL for this machine (`localhost`, `*.localhost`, `127.0.0.1` or `::1`) sets the environment to *Dev* if you have not picked one; change it under *Organise* if that is wrong. Or fill in the fields yourself:
    the **Connection** tab has the host and port, database and user, where the password comes from, and how the connection is organised (folder, environment, read-only).
    The **Name** is optional: an unnamed connection is named after its host (or its file).
 3. The other tabs hold what most connections never change: **Security** (TLS mode, CA certificate, client certificate and key), **Proxy** (SOCKS5 or HTTP CONNECT) and **Session** (timeouts, keep-alive, application name, extra settings, startup script).
@@ -117,6 +117,17 @@ Set TLS to `verify-full` (RDS requires TLS for IAM login). The token is valid fo
 ## Connecting through a proxy
 
 Under **Route** choose *SOCKS5 proxy* or *HTTP proxy (CONNECT)* and enter `host:port` (and optionally a user and password; the password is kept in the keychain). The database host is given to the proxy by name, so the proxy resolves it. TLS runs inside the tunnel, and **Cancel** works through the proxy too. SSH tunnels are not available yet.
+
+## MySQL and MariaDB
+
+What the explorer shows for these servers, and what is not available yet, is on [MySQL and MariaDB](mysql-mariadb.md). Choose **MySQL** at the top of the form (it covers MariaDB too: the server says which it is when you connect). The port becomes 3306 if it was still the PostgreSQL default, and a pasted `mysql://` or `mariadb://` URL fills the form.
+
+- **TLS.** `prefer` and `require` encrypt without checking the certificate; `verify-full` checks the chain and the host name against your CA file (or the built-in roots). There is no `verify-ca` for MySQL and MariaDB yet: the driver cannot check the chain without the name, so the mode is not offered. A client certificate and key are sent when both are set. *Test connection* says whether the link is encrypted and whether the certificate was verified.
+- **Passwords over a link that is not encrypted.** If TLS is off and the server checks passwords with `caching_sha2_password` (MySQL 8 and later), SaveSlot refuses to send the password, because the key it would be encrypted with arrives over the same unprotected link. Turn TLS on, or set the option `mysql.allow_rsa_password_exchange` to `true` in the profile to accept that risk. A server with TLS turned on never meets this.
+- **Password from `~/.my.cnf`.** The password source list has `~/.my.cnf`. SaveSlot reads `[client]`, `[mysql]` and `[mariadb]` (later sections win, `!include` and `!includedir` are followed) and uses the password only when the file's `user` and `host`, if it names them, are the ones in the connection. A file that other users can write to is refused. Other options in the file are not used; *Test connection* lists their names so nothing looks applied that is not.
+- **Socket file.** The **Socket file** field connects through a Unix socket (or a Windows named pipe, which is untested) instead of the host and port. A socket is on this computer, so TLS and proxies do not apply.
+- **Proxies** work as for PostgreSQL, and **Cancel** goes through them too. Accounts that use `mysql_native_password` or MariaDB's `ed25519` connect; an account that needs another authentication plugin fails with the plugin's name.
+- **Session.** Only the statement timeout and the keep-alive interval apply; the lock timeout, application name, extra settings and startup script are PostgreSQL's.
 
 ## Session options
 

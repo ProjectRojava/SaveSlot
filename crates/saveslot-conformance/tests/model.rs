@@ -1,7 +1,7 @@
 //! Object-model introspection on every engine (phase 10.6): the same schema, the same expectations.
 //! Tables are prefixed `phase10_model_` and dropped at the end of each test.
 
-use saveslot_conformance::{block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, block_on, exec, ok, targets, targets_skipping};
 use saveslot_core::dialect_for;
 use saveslot_model::{
     Body, ConstraintKind, DependencyKind, Level, ModelIndex, ObjectKind, SchemaModel,
@@ -9,13 +9,24 @@ use saveslot_model::{
 };
 use saveslot_pg::SessionHandle;
 
+const SKIP_MYSQL: &str = "the multi-schema pipeline run is covered for MySQL in model_mysql.rs; the relation size has its own test below";
+
+/// Engines whose schema is the connection's own database: tables carry the test's prefix and are
+/// dropped one by one, there is no schema to create.
+fn single_schema(t: &saveslot_conformance::Target) -> bool {
+    t.engine == saveslot_core::EngineKind::Sqlite || MYSQL_FAMILY.contains(&t.engine)
+}
+
 const NOW: u64 = 1_700_000_000;
 
 /// The schema a test works in: its own on servers (tests run in parallel and the shared `public`
 /// schema changes under them), the only one on SQLite.
 fn setup(t: &saveslot_conformance::Target, s: &SessionHandle, p: &str) -> String {
     let mut stmts = Vec::new();
-    let schema = if t.engine == saveslot_core::EngineKind::Sqlite {
+    let schema = if MYSQL_FAMILY.contains(&t.engine) {
+        // The database the session is in: the profile's, or one a test made for itself.
+        s.info().current_database.clone()
+    } else if single_schema(t) {
         t.schema().to_owned()
     } else {
         stmts.push(format!("DROP SCHEMA IF EXISTS {p} CASCADE"));
@@ -27,9 +38,10 @@ fn setup(t: &saveslot_conformance::Target, s: &SessionHandle, p: &str) -> String
         format!("DROP VIEW IF EXISTS {p}_view"),
         format!("DROP TABLE IF EXISTS {p}_child"),
         format!("DROP TABLE IF EXISTS {p}_parent"),
-        format!("CREATE TABLE {p}_parent (id INTEGER PRIMARY KEY, name TEXT NOT NULL)"),
+        format!("CREATE TABLE {p}_parent (id INTEGER PRIMARY KEY, name VARCHAR(255) NOT NULL)"),
         format!(
-            "CREATE TABLE {p}_child (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL REFERENCES {p}_parent (id) ON DELETE CASCADE, qty INTEGER DEFAULT 1)"
+            // A table-level key: MySQL reads a column-level `REFERENCES` and ignores it.
+            "CREATE TABLE {p}_child (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL, qty INTEGER DEFAULT 1, FOREIGN KEY (parent_id) REFERENCES {p}_parent (id) ON DELETE CASCADE)"
         ),
         format!("CREATE INDEX {p}_child_qty ON {p}_child (qty)"),
         format!(
@@ -42,7 +54,7 @@ fn setup(t: &saveslot_conformance::Target, s: &SessionHandle, p: &str) -> String
 }
 
 fn teardown(t: &saveslot_conformance::Target, s: &SessionHandle, p: &str) {
-    let drops = if t.engine == saveslot_core::EngineKind::Sqlite {
+    let drops = if single_schema(t) {
         vec![
             format!("DROP VIEW IF EXISTS {p}_view"),
             format!("DROP TABLE IF EXISTS {p}_child"),
@@ -101,10 +113,10 @@ fn every_engine_describes_tables_keys_indexes_and_views() {
         assert_eq!(target.columns, ["id"], "{n}");
         assert_eq!(target.on_delete, "CASCADE", "{n}");
         assert!(
-            table
-                .indexes
-                .iter()
-                .any(|i| i.keys.len() == 1 && i.keys[0].expr == "qty" && !i.unique),
+            table.indexes.iter().any(|i| i.keys.len() == 1
+                    // MySQL writes the identifier quoted, as its own `SHOW CREATE` does.
+                    && i.keys[0].expr.trim_matches('`') == "qty"
+                    && !i.unique),
             "{n}: the qty index in {:?}",
             table.indexes
         );
@@ -164,7 +176,8 @@ fn the_model_knows_what_a_view_and_a_child_table_depend_on() {
             "{n}: the child references the parent"
         );
         // SQLite keeps no dependency catalog; edges derived from view text arrive with Phase 11.
-        if t.engine != saveslot_core::EngineKind::Sqlite {
+        // MySQL's views are read without their dependencies (ADR-083).
+        if t.engine != saveslot_core::EngineKind::Sqlite && !MYSQL_FAMILY.contains(&t.engine) {
             assert!(
                 uses(&view).contains(&child),
                 "{n}: the view reads the child"
@@ -221,7 +234,14 @@ fn levels_add_detail_and_sources_carry_definitions() {
 fn the_fingerprint_changes_with_ddl_and_not_with_data() {
     for t in targets() {
         let p = "phase10_model_d";
-        let s = t.connect();
+        // The fingerprint covers the whole schema, so a MySQL test that other tests share the
+        // database with (they run side by side) gets a database of its own.
+        let mysql = MYSQL_FAMILY.contains(&t.engine);
+        let s = if mysql {
+            t.create_private_database(p)
+        } else {
+            t.connect()
+        };
         let schema_name = setup(&t, &s, p);
         let n = t.name();
         let fp = || block_on(s.schema_fingerprint(schema_name.as_str())).expect("a fingerprint");
@@ -240,7 +260,11 @@ fn the_fingerprint_changes_with_ddl_and_not_with_data() {
         let sql = format!("CREATE INDEX {p}_parent_name ON {p}_parent (name)");
         ok(&t, &exec(&s, &sql), &sql);
         assert_ne!(after, fp(), "{n}: a new index changes it");
-        teardown(&t, &s, p);
+        if mysql {
+            t.drop_private_database(p);
+        } else {
+            teardown(&t, &s, p);
+        }
     }
 }
 
@@ -261,7 +285,9 @@ fn a_stored_model_loads_back_unchanged() {
 mod pipeline {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use saveslot_conformance::{Target, block_on, exec, ok, targets};
+    use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets_skipping};
+
+    use crate::SKIP_MYSQL;
     use saveslot_core::{CoreError, EngineKind, PatternList, Visibility};
     use saveslot_model::{DatabaseModel, Level};
     use saveslot_pg::{PipelineOptions, PipelineResult, SessionHandle};
@@ -344,7 +370,7 @@ mod pipeline {
 
     #[test]
     fn only_visible_schemas_are_read_and_progress_counts_them() {
-        for t in targets() {
+        for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
             let s = t.connect();
             let (names, opts) = setup(&t, &s, "visible");
             let mut steps = Vec::new();
@@ -371,7 +397,7 @@ mod pipeline {
 
     #[test]
     fn a_second_run_keeps_unchanged_schemas_and_refreshes_changed_ones() {
-        for t in targets() {
+        for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
             let s = t.connect();
             let (names, opts) = setup(&t, &s, "keep");
             let n = t.name();
@@ -414,7 +440,7 @@ mod pipeline {
 
     #[test]
     fn pinning_a_schema_reads_its_sources_and_a_vanished_schema_is_reported() {
-        for t in targets() {
+        for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
             let s = t.connect();
             let (names, mut opts) = setup(&t, &s, "pin");
             let n = t.name();
@@ -453,7 +479,7 @@ mod pipeline {
 
     #[test]
     fn a_cancelled_run_returns_nothing_and_leaves_the_prior_model_to_the_caller() {
-        for t in targets() {
+        for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
             let s = t.connect();
             let (names, opts) = setup(&t, &s, "cancel");
             let cancel = AtomicBool::new(false);
@@ -467,7 +493,7 @@ mod pipeline {
 
 #[test]
 fn a_relations_size_is_read_on_demand() {
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         let p = "phase10_model_f";
         let s = t.connect();
         let schema = setup(&t, &s, p);
@@ -577,5 +603,49 @@ fn large_database_introspection_times() {
             started.elapsed(),
             again.stats.kept.len()
         );
+    }
+}
+
+#[test]
+fn a_mysql_relations_size_follows_its_rows_and_a_view_has_none() {
+    for t in targets().into_iter().filter(|t| t.engine.is_mysql_family()) {
+        let s = t.connect();
+        let n = t.name();
+        let schema = t.schema().to_owned();
+        let (table, view) = ("phase16k_size", "phase16k_size_v");
+        let drop = [
+            format!("DROP VIEW IF EXISTS {view}"),
+            format!("DROP TABLE IF EXISTS {table}"),
+        ];
+        let create = [
+            format!(
+                "CREATE TABLE {table} (id INT PRIMARY KEY, note VARCHAR(200), KEY k_note (note))"
+            ),
+            format!("CREATE VIEW {view} AS SELECT id FROM {table}"),
+        ];
+        for sql in drop.iter().chain(&create) {
+            ok(&t, &exec(&s, sql), sql);
+        }
+        let total = |stats: saveslot_model::RelationStats| stats.total_bytes.expect(n);
+        let empty = total(block_on(s.relation_stats(&schema, table)).expect(n));
+        for sql in [
+            format!(
+                "INSERT INTO {table} WITH RECURSIVE g(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM g WHERE i < 900) SELECT i, REPEAT('x', 200) FROM g"
+            ),
+            format!("ANALYZE TABLE {table}"),
+        ] {
+            ok(&t, &exec(&s, &sql), &sql);
+        }
+        let stats = block_on(s.relation_stats(&schema, table)).expect(n);
+        assert!(total(stats) > empty, "{n}: {stats:?} after {empty}");
+        let (rows, indexes) = (stats.table_bytes.expect(n), stats.index_bytes.expect(n));
+        assert!(indexes > 0, "{n}: {stats:?}");
+        assert_eq!(total(stats), rows + indexes, "{n}");
+        // A view holds nothing: unknown sizes, not an error.
+        let of_view = block_on(s.relation_stats(&schema, view)).expect(n);
+        assert_eq!(of_view, saveslot_model::RelationStats::default(), "{n}");
+        for sql in &drop {
+            ok(&t, &exec(&s, sql), sql);
+        }
     }
 }

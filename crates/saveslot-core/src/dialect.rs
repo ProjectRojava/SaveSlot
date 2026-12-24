@@ -16,6 +16,11 @@ pub trait Dialect: Send + Sync + std::fmt::Debug {
         crate::sql::quote_ident(name)
     }
 
+    /// Schemas the engine keeps for itself: hidden from the explorer unless asked for.
+    fn is_system_schema(&self, name: &str) -> bool {
+        crate::is_system_schema(name)
+    }
+
     /// How the engine folds an unquoted identifier, for name lookups.
     fn fold_case(&self, name: &str) -> String {
         name.to_lowercase()
@@ -39,6 +44,12 @@ pub trait Dialect: Send + Sync + std::fmt::Debug {
         "public"
     }
 
+    /// The statement that changes a server setting, for the console (never run by SaveSlot).
+    /// `name` is the server's own setting name.
+    fn set_setting_sql(&self, name: &str, value: &str) -> String {
+        format!("ALTER SYSTEM SET {name} = {}", self.literal(value))
+    }
+
     /// Type names offered for new columns and completion.
     fn type_catalog(&self) -> &'static [&'static str];
 
@@ -52,6 +63,65 @@ pub trait Dialect: Send + Sync + std::fmt::Debug {
     /// Where `ORDER BY x ASC` puts NULLs without a `NULLS FIRST/LAST` clause (ADR-035): PostgreSQL
     /// last, CockroachDB and SQLite first. `DESC` puts them at the other end.
     fn nulls_first_when_ascending(&self) -> bool;
+
+    /// `a` equals `b`, a NULL being equal to a NULL (the optimistic checks of edits).
+    fn not_distinct(&self, a: &str, b: &str) -> String {
+        format!("{a} IS NOT DISTINCT FROM {b}")
+    }
+
+    /// A column (already quoted) as the text a page shows. The default is [`text_expr`]
+    /// (Self::text_expr); a dialect whose driver cannot print a type the way the server compares it
+    /// returns the server's own text.
+    fn select_expr(&self, quoted_column: &str, _type_name: &str) -> String {
+        self.text_expr(quoted_column)
+    }
+
+    /// A column as the text an optimistic check compares with what the grid read. PostgreSQL's
+    /// text compares exactly; MySQL's collation does not (`'a'` equals `'A'` and `'a '`), so its
+    /// form compares bytes.
+    fn exact_text_expr(&self, quoted_column: &str, _type_name: &str) -> String {
+        self.text_expr(quoted_column)
+    }
+
+    /// Parameter `n` as the text it is compared with by [`exact_text_expr`](Self::exact_text_expr).
+    fn exact_text_param(&self, n: usize) -> String {
+        self.text_param(n)
+    }
+
+    /// Whether `(a, b) > (x, y)` is one index range scan. MySQL and MariaDB read the index from its
+    /// start and filter instead, so a deep page needs the expanded comparison there.
+    fn row_comparison_seeks(&self) -> bool {
+        true
+    }
+
+    /// The quoted alias every planner gives the table it reads (`"_t"`).
+    fn row_alias(&self) -> String {
+        self.quote_ident("_t").unwrap_or_else(|_| "\"_t\"".into())
+    }
+
+    /// The `ESCAPE` clause after a `LIKE` whose pattern escapes with a backslash (empty where
+    /// the backslash is already the default).
+    fn like_escape(&self) -> &'static str {
+        " ESCAPE '\\'"
+    }
+
+    /// Whether `UPDATE` and `DELETE` can end in `RETURNING 1`, which is how the planner proves a
+    /// row matched. Where not (MySQL), the driver counts the rows the server matched.
+    fn counts_rows_by_returning(&self) -> bool {
+        true
+    }
+
+    /// Whether `INSERT` can end in `RETURNING <columns>`. Where not, the plan carries a re-select.
+    fn insert_returning(&self) -> bool {
+        self.engine()
+            .capabilities()
+            .contains(crate::Capabilities::RETURNING)
+    }
+
+    /// An `INSERT` of one row with every column at its default.
+    fn insert_default_values(&self, table: &str) -> String {
+        format!("INSERT INTO {table} DEFAULT VALUES")
+    }
 
     /// Whether `UPDATE … SET col = DEFAULT` is valid.
     fn update_default(&self) -> bool {
@@ -68,12 +138,15 @@ pub struct CockroachDialect;
 #[derive(Debug)]
 pub struct SqliteDialect;
 
-/// The dialect of an engine. Engines without a driver get PostgreSQL's (never used to run SQL).
+/// The dialect of an engine. A MySQL-family dialect here assumes the default SQL mode; a caller
+/// holding a session's `ServerInfo` asks [`crate::mysql::dialect_for_server`] so literals follow
+/// `NO_BACKSLASH_ESCAPES`.
 pub fn dialect_for(engine: EngineKind) -> &'static dyn Dialect {
     match engine {
         EngineKind::Cockroach => &CockroachDialect,
         EngineKind::Sqlite => &SqliteDialect,
-        EngineKind::Postgres | EngineKind::MySql | EngineKind::MariaDb => &PostgresDialect,
+        EngineKind::Postgres => &PostgresDialect,
+        EngineKind::MySql | EngineKind::MariaDb => crate::mysql::dialect_for_server(engine, ""),
     }
 }
 
@@ -136,6 +209,9 @@ impl Dialect for PostgresDialect {
 }
 
 impl Dialect for CockroachDialect {
+    fn set_setting_sql(&self, name: &str, value: &str) -> String {
+        format!("SET CLUSTER SETTING {name} = {}", self.literal(value))
+    }
     fn engine(&self) -> EngineKind {
         EngineKind::Cockroach
     }
@@ -295,5 +371,32 @@ mod tests {
                 .explain_sql("select 1", true)
                 .is_none()
         );
+    }
+}
+
+#[cfg(test)]
+mod setting_tests {
+    use super::*;
+
+    #[test]
+    fn a_setting_is_set_in_each_engines_own_words() {
+        let set = |engine, value| dialect_for(engine).set_setting_sql("max_x", value);
+        assert_eq!(
+            set(EngineKind::Postgres, "o'n"),
+            "ALTER SYSTEM SET max_x = 'o''n'"
+        );
+        assert_eq!(
+            set(EngineKind::Cockroach, "5"),
+            "SET CLUSTER SETTING max_x = '5'"
+        );
+        // MySQL refuses a quoted number for a numeric variable.
+        for engine in [EngineKind::MySql, EngineKind::MariaDb] {
+            assert_eq!(set(engine, "151"), "SET GLOBAL max_x = 151");
+            assert_eq!(set(engine, "-1.5"), "SET GLOBAL max_x = -1.5");
+            assert_eq!(set(engine, "OFF"), "SET GLOBAL max_x = OFF");
+            assert_eq!(set(engine, "a'b"), "SET GLOBAL max_x = 'a''b'");
+            assert_eq!(set(engine, ""), "SET GLOBAL max_x = ''");
+            assert_eq!(set(engine, "1.2.3"), "SET GLOBAL max_x = '1.2.3'");
+        }
     }
 }

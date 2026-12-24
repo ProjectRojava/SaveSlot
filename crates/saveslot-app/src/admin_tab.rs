@@ -19,9 +19,8 @@ use gpui_kit::{
 };
 use saveslot_core::{Capabilities, EnvTag};
 use saveslot_model::{
-    ActivityRow, ActivityView, AdminRead, AdminView, BlockRow, Needs, RoleInfo, SettingRow,
-    StatementStat, TopSort, activity_view, blocking_tree, needs_message, settings_view,
-    sort_statements,
+    ActivityRow, ActivityView, AdminRead, AdminView, BlockRow, RoleInfo, SettingRow, StatementStat,
+    TopSort, activity_view, blocking_tree, needs_message, settings_view, sort_statements,
 };
 
 use crate::profile_connections::ProfileConnections;
@@ -41,7 +40,7 @@ enum Data {
     Locks(AdminRead<BlockRow>),
     Settings(AdminRead<SettingRow>),
     Statements(AdminRead<StatementStat>),
-    Roles(Vec<RoleInfo>),
+    Roles(AdminRead<RoleInfo>),
 }
 
 /// A cancel or terminate waiting for the user's confirmation.
@@ -193,7 +192,7 @@ impl AdminTab {
                     }
                     AdminView::Settings => Data::Settings(s.list_settings().await?),
                     AdminView::Statements => Data::Statements(s.top_statements().await?),
-                    AdminView::Roles => Data::Roles(s.list_roles().await?),
+                    AdminView::Roles => Data::Roles(s.role_overview().await?),
                 };
                 Ok((data, kept))
             }
@@ -296,6 +295,7 @@ impl AdminTab {
             self.message = Some(why.to_owned());
             return;
         }
+        let needs = self.conns.read(cx).session.signal_needs();
         let weak = self.conns.downgrade();
         let db = self.database.clone();
         self._task = Some(cx.spawn(async move |this, cx| {
@@ -308,10 +308,7 @@ impl AdminTab {
             this.update(cx, |t, cx| {
                 t.message = Some(match res {
                     Ok(true) => "Done.".to_owned(),
-                    Ok(false) => format!(
-                        "The server did not do it: {}",
-                        needs_message(Needs::SignalBackend)
-                    ),
+                    Ok(false) => format!("The server did not do it: {}", needs_message(needs)),
                     Err(e) => crate::grid::error_text(&e),
                 });
                 t.refresh(cx);
@@ -330,8 +327,13 @@ impl AdminTab {
     /// Explain a statistics query. One with `$n` parameters has to be a generic plan, which the
     /// server returns as text, so that one opens in the console unrun; any other goes to the plan
     /// tab. Nothing here ever runs the statement itself (no ANALYZE).
-    fn explain(&mut self, text: String, cx: &mut Context<Self>) {
-        if text.starts_with("EXPLAIN") || text.contains('$') {
+    fn explain(&mut self, text: String, placeholders: bool, cx: &mut Context<Self>) {
+        if placeholders {
+            self.message = Some(
+                "This is a statement digest: its values are shown as ?, so it cannot be explained. Explain the statement with real values in the console.".to_owned(),
+            );
+            cx.notify();
+        } else if text.starts_with("EXPLAIN") || text.contains('$') {
             self.open_in_console(text, cx);
         } else {
             cx.emit(AdminEvent::Explain {
@@ -368,8 +370,13 @@ impl AdminTab {
             Data::Locks(a) => format!("locks {} {:?}", a.rows.len(), a.needs),
             Data::Settings(a) => format!("settings {} {:?}", a.rows.len(), a.needs),
             Data::Statements(a) => format!("statements {} {:?}", a.rows.len(), a.needs),
-            Data::Roles(r) => format!("roles {}", r.len()),
+            Data::Roles(a) => format!("roles {} {:?}", a.rows.len(), a.needs),
         }
+    }
+
+    #[cfg(test)]
+    pub fn explain_for_test(&mut self, text: &str, placeholders: bool, cx: &mut Context<Self>) {
+        self.explain(text.to_owned(), placeholders, cx);
     }
 
     #[cfg(test)]
@@ -600,7 +607,7 @@ impl Render for AdminTab {
                     .child(
                         Button::new("signal-confirm")
                             .small()
-                            .primary()
+                            .danger()
                             .label(if p.terminate {
                                 "End session"
                             } else {
@@ -624,6 +631,7 @@ impl Render for AdminTab {
             Data::Locks(a) => a.needs,
             Data::Settings(a) => a.needs,
             Data::Statements(a) => a.needs,
+            Data::Roles(a) => a.needs,
             _ => None,
         };
         if let Some(n) = needs {
@@ -678,8 +686,8 @@ impl Render for AdminTab {
                             .child(
                                 Button::new(SharedString::from(format!("cancel-{}", r.id)))
                                     .small()
-                                    .ghost()
                                     .label("Cancel query")
+                                    .with_variant(crate::ui::destructive(cx))
                                     .on_click(
                                         cx.listener(move |t, _, _, cx| t.ask(&r2, false, cx)),
                                     ),
@@ -687,8 +695,8 @@ impl Render for AdminTab {
                             .child(
                                 Button::new(SharedString::from(format!("end-{}", r.id)))
                                     .small()
-                                    .ghost()
                                     .label("End session")
+                                    .with_variant(crate::ui::destructive(cx))
                                     .on_click(cx.listener(move |t, _, _, cx| t.ask(&r3, true, cx))),
                             ),
                     );
@@ -728,8 +736,8 @@ impl Render for AdminTab {
                                     r.id, r.depth
                                 )))
                                 .small()
-                                .ghost()
                                 .label("Cancel query")
+                                .with_variant(crate::ui::destructive(cx))
                                 .on_click(cx.listener(move |t, _, _, cx| t.ask(&r1, false, cx))),
                             )
                             .child(
@@ -738,8 +746,8 @@ impl Render for AdminTab {
                                     r.id, r.depth
                                 )))
                                 .small()
-                                .ghost()
                                 .label("End session")
+                                .with_variant(crate::ui::destructive(cx))
                                 .on_click(cx.listener(move |t, _, _, cx| t.ask(&r2, true, cx))),
                             ),
                     );
@@ -747,26 +755,9 @@ impl Render for AdminTab {
             }
             Data::Settings(a) => {
                 for r in settings_view(&a.rows, self.changed_only, None, &self.filter_text) {
-                    let stmt = if self
-                        .conns
-                        .read(cx)
-                        .session
-                        .info()
-                        .capabilities
-                        .contains(Capabilities::CLUSTER_SETTINGS)
-                    {
-                        format!(
-                            "SET CLUSTER SETTING {} = {}",
-                            r.name,
-                            saveslot_core::quote_literal(r.value.as_deref().unwrap_or(""))
-                        )
-                    } else {
-                        format!(
-                            "ALTER SYSTEM SET {} = {}",
-                            r.name,
-                            saveslot_core::quote_literal(r.value.as_deref().unwrap_or(""))
-                        )
-                    };
+                    let engine = self.conns.read(cx).session.info().engine;
+                    let stmt = saveslot_core::dialect_for(engine)
+                        .set_setting_sql(&r.name, r.value.as_deref().unwrap_or(""));
                     list = list.child(
                         row()
                             .child(cell(r.name.clone(), 260.))
@@ -806,6 +797,7 @@ impl Render for AdminTab {
                 sort_statements(&mut rows, self.sort);
                 for (i, r) in rows.iter().enumerate() {
                     let (q1, q2) = (r.query.clone(), self.explain_text(&r.query, cx));
+                    let placeholders = r.placeholders;
                     let extra = r
                         .extra
                         .iter()
@@ -839,14 +831,15 @@ impl Render for AdminTab {
                                     .small()
                                     .ghost()
                                     .label("Explain")
-                                    .on_click(
-                                        cx.listener(move |t, _, _, cx| t.explain(q2.clone(), cx)),
-                                    ),
+                                    .on_click(cx.listener(move |t, _, _, cx| {
+                                        t.explain(q2.clone(), placeholders, cx)
+                                    })),
                             ),
                     );
                 }
             }
-            Data::Roles(roles) => {
+            Data::Roles(a) => {
+                let roles = &a.rows;
                 let needle = self.filter_text.to_lowercase();
                 for r in roles
                     .iter()

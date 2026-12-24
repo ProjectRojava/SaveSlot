@@ -139,7 +139,7 @@ impl ModelSnapshot {
         self.db
             .schemas
             .iter()
-            .find(|s| folding.matches(&s.name, name))
+            .find(|s| folding.matches_table(&s.name, name))
             .map(|s| s.name.as_str())
     }
 
@@ -155,7 +155,14 @@ impl ModelSnapshot {
         self.index
             .find(&self.db, self.dialect, schema, &name.text)
             .into_iter()
-            .filter(|o| keep(o.meta.kind) && folding.matches(&o.meta.name, name))
+            .filter(|o| {
+                keep(o.meta.kind)
+                    && if o.meta.kind.is_relation() {
+                        folding.matches_table(&o.meta.name, name)
+                    } else {
+                        folding.matches(&o.meta.name, name)
+                    }
+            })
             .collect()
     }
 }

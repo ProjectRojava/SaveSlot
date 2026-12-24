@@ -6,10 +6,11 @@
 
 use crate::i18n::t;
 use saveslot_core::timing::ActionTag;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -23,24 +24,48 @@ use gpui_kit::component::{
 use gpui_kit::{
     AppContext as _, ClipboardItem, Context, Entity, EventEmitter, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, Window, div, px,
+    Styled as _, Task, WeakEntity, Window, div, px,
 };
 use saveslot_core::{EnvTag, GuardAction, SchemaError, SchemaStatement};
 use saveslot_lang::{
     Access, Analysis, FileContext, ModelSnapshot, SearchSource, TextEdit, UsageTarget,
 };
-use saveslot_store::{ScriptFile, read_folder, write_all_or_none};
+use saveslot_store::{
+    ScriptFile, SnapshotReason, TextFile, read_folder, read_text, save_all_or_none,
+    write_all_or_none,
+};
 
+use crate::history_view;
 use crate::notify::{Notice, Severity, notify};
 use crate::profile_connections::ProfileConnections;
+use crate::query_tab::QueryTab;
 use crate::schema_run_ui;
 
-/// An open console whose text is searched and may be rewritten.
-#[derive(Clone)]
+/// An open console or file tab whose text is searched and may be rewritten.
+#[derive(Clone, Default)]
 pub struct ConsoleSource {
     pub tab_id: u64,
     pub title: String,
     pub text: String,
+    /// Set for a file tab: the file is then not read from disk.
+    pub path: Option<PathBuf>,
+    /// The schema unqualified names are looked for in.
+    pub search_path: Vec<String>,
+    /// The tab, to notice a change between the search and the rewrite.
+    pub tab: Option<WeakEntity<QueryTab>>,
+}
+
+/// How many scripts are searched between two progress reports.
+const CHUNK: usize = 50;
+
+/// Something to search.
+struct Todo {
+    origin: Origin,
+    label: String,
+    /// `None`: a file still to be read.
+    text: Option<String>,
+    path: PathBuf,
+    search_path: Vec<String>,
 }
 
 pub enum UsagesEvent {
@@ -48,7 +73,7 @@ pub enum UsagesEvent {
         database: String,
         sql: String,
     },
-    /// New text for these consoles (tab id, text): the workspace sets it.
+    /// New text for these consoles (tab id, text): the main window sets it.
     ApplyToConsoles(Vec<(u64, String)>),
 }
 
@@ -61,10 +86,15 @@ pub struct UsagesTarget {
     pub label: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy, PartialEq)]
 enum Origin {
     Console(u64),
+    /// A file of the typed folder.
     File(usize),
+    /// A file of the workspace.
+    Project,
+    /// The source of an object in the database: listed, never rewritten.
+    Database,
 }
 
 #[derive(Clone)]
@@ -86,6 +116,9 @@ struct Group {
     label: String,
     origin: Origin,
     text: String,
+    search_path: Vec<String>,
+    /// A workspace file as it was read, for writing it back.
+    file: Option<(PathBuf, TextFile)>,
     items: Vec<Occurrence>,
 }
 
@@ -97,6 +130,14 @@ pub struct UsagesDialog {
     consoles: Vec<ConsoleSource>,
     files: Vec<ScriptFile>,
     groups: Vec<Group>,
+    /// What the last search found; a preview starts from it.
+    found: Vec<Group>,
+    /// A workspace is open: its files are searched instead of a typed folder.
+    in_workspace: bool,
+    cancel: Arc<AtomicBool>,
+    searching: bool,
+    /// The last search did not finish.
+    partial: bool,
     new_name: Entity<InputState>,
     folder: Entity<InputState>,
     env: EnvTag,
@@ -127,6 +168,56 @@ fn occurrences(text: &str, usages: &[saveslot_lang::Usage]) -> Vec<Occurrence> {
                 after: None,
                 checked: !u.possible,
             }
+        })
+        .collect()
+}
+
+fn context(search_path: &[String]) -> FileContext {
+    FileContext {
+        search_path: search_path.to_vec(),
+        ..FileContext::default()
+    }
+}
+
+/// Read what is still on disk and search; only scripts with a hit come back.
+fn search_chunk(
+    chunk: Vec<Todo>,
+    snapshot: &Arc<ModelSnapshot>,
+    engine: saveslot_core::EngineKind,
+    target: &UsageTarget,
+    cancel: &AtomicBool,
+) -> Vec<Group> {
+    chunk
+        .into_iter()
+        .filter_map(|todo| {
+            let (text, file) = match todo.text {
+                Some(text) => (text, None),
+                None => {
+                    let read = read_text(&todo.path).ok()?;
+                    (read.text.clone(), Some((todo.path, read)))
+                }
+            };
+            let source = SearchSource {
+                id: String::new(),
+                text,
+                context: context(&todo.search_path),
+            };
+            let hits = saveslot_lang::search(
+                std::slice::from_ref(&source),
+                snapshot,
+                saveslot_lang::sql_dialect(engine),
+                target,
+                cancel,
+            );
+            let items = occurrences(&source.text, &hits.first()?.usages);
+            Some(Group {
+                label: todo.label,
+                origin: todo.origin,
+                text: source.text,
+                search_path: todo.search_path,
+                file,
+                items,
+            })
         })
         .collect()
 }
@@ -162,6 +253,11 @@ impl UsagesDialog {
             consoles,
             files: Vec::new(),
             groups: Vec::new(),
+            found: Vec::new(),
+            in_workspace: crate::workspace_state::current(cx).is_some(),
+            cancel: Arc::default(),
+            searching: false,
+            partial: false,
             new_name,
             folder,
             env,
@@ -181,100 +277,173 @@ impl UsagesDialog {
         this
     }
 
-    fn sources(&self) -> Vec<SearchSource> {
-        let mut out: Vec<SearchSource> = self
+    /// The workspace's files that belong to this data source and database, and how many are
+    /// mapped elsewhere. `Err` while the workspace is still being read.
+    fn workspace_files(&self, cx: &gpui_kit::App) -> Result<(Vec<Todo>, usize), ()> {
+        let Some(workspace) = crate::workspace_state::current(cx) else {
+            return Ok((Vec::new(), 0));
+        };
+        let workspace = workspace.read(cx);
+        let index = workspace.index().ok_or(())?;
+        let profile = self.conns.read(cx).profile.id;
+        let open: HashSet<&PathBuf> = self
             .consoles
             .iter()
-            .map(|c| SearchSource {
-                id: format!("console:{}", c.tab_id),
-                text: c.text.clone(),
-            })
+            .filter_map(|c| c.path.as_ref())
             .collect();
-        out.extend(self.files.iter().enumerate().map(|(i, f)| SearchSource {
-            id: format!("file:{i}"),
-            text: f.text.clone(),
-        }));
-        out
-    }
-
-    fn group_for(&self, id: &str) -> Option<(String, Origin, String)> {
-        if let Some(n) = id
-            .strip_prefix("console:")
-            .and_then(|n| n.parse::<u64>().ok())
-        {
-            let c = self.consoles.iter().find(|c| c.tab_id == n)?;
-            return Some((c.title.clone(), Origin::Console(n), c.text.clone()));
+        let (mut todo, mut elsewhere) = (Vec::new(), 0);
+        for (rel, _) in index.files() {
+            let path = workspace.open.root.join(rel.as_str());
+            let sql = path
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("sql"));
+            if !sql || open.contains(&path) {
+                continue;
+            }
+            // A file for another data source or database names other tables.
+            let mapping = workspace.mapping_for(&path);
+            let other_source = mapping
+                .source
+                .is_some_and(|id| workspace.source_in_file(id).map(|p| p.id) != Some(profile));
+            let other_database = mapping
+                .database
+                .as_ref()
+                .is_some_and(|d| *d != self.target.database);
+            if other_source || other_database {
+                elsewhere += 1;
+                continue;
+            }
+            todo.push(Todo {
+                origin: Origin::Project,
+                label: rel.as_str().to_owned(),
+                text: None,
+                path,
+                search_path: mapping.schema.into_iter().collect(),
+            });
         }
-        let i = id.strip_prefix("file:")?.parse::<usize>().ok()?;
-        let f = self.files.get(i)?;
-        Some((
-            f.path.display().to_string(),
-            Origin::File(i),
-            f.text.clone(),
-        ))
+        Ok((todo, elsewhere))
     }
 
-    /// Read the folder (when one is typed) and search every source.
+    /// The source of the database's views and routines.
+    fn database_sources(&self, cx: &gpui_kit::App) -> Vec<Todo> {
+        let c = self.conns.read(cx);
+        let Some(model) = c
+            .models
+            .get(&self.target.database)
+            .and_then(|m| m.model.as_ref())
+        else {
+            return Vec::new();
+        };
+        model
+            .schemas
+            .iter()
+            .flat_map(|s| s.objects.iter().map(move |o| (s, o)))
+            .filter_map(|(s, o)| {
+                Some(Todo {
+                    origin: Origin::Database,
+                    label: format!("{} {}.{}", o.meta.kind.label(), s.name, o.meta.name),
+                    text: Some(o.source()?.to_owned()),
+                    path: PathBuf::new(),
+                    search_path: vec![s.name.clone()],
+                })
+            })
+            .collect()
+    }
+
+    /// Search every script, a few at a time, so that progress shows and it can be cancelled.
     fn search(&mut self, cx: &mut Context<Self>) {
         let Some(snapshot) = self.snapshot.clone() else {
             return;
         };
-        let folder = self.folder.read(cx).value().trim().to_owned();
+        let Ok((project, elsewhere)) = self.workspace_files(cx) else {
+            self.message = Some("The workspace is still being read; search again.".into());
+            cx.notify();
+            return;
+        };
+        let folder = if self.in_workspace {
+            String::new()
+        } else {
+            self.folder.read(cx).value().trim().to_owned()
+        };
+        let mut todo: Vec<Todo> = self
+            .consoles
+            .iter()
+            .map(|c| Todo {
+                origin: Origin::Console(c.tab_id),
+                label: c.title.clone(),
+                text: Some(c.text.clone()),
+                path: PathBuf::new(),
+                search_path: c.search_path.clone(),
+            })
+            .collect();
+        todo.extend(project);
+        let database = self.database_sources(cx);
         let (target, engine) = (self.target.target.clone(), self.engine);
-        let consoles = self.consoles.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = cancel.clone();
         self.busy = true;
+        self.searching = true;
+        self.partial = false;
         self.previewing = false;
+        self.groups.clear();
+        self.found.clear();
         self.message = Some("Searching…".into());
         self._task = Some(cx.spawn(async move |this, cx| {
-            let cancel = Arc::new(AtomicBool::new(false));
-            let c2 = cancel.clone();
-            let found = cx
-                .background_spawn(async move {
-                    let files = if folder.is_empty() {
-                        Vec::new()
-                    } else {
-                        read_folder(&PathBuf::from(&folder), &c2)
-                    };
-                    let mut sources: Vec<SearchSource> = consoles
-                        .iter()
-                        .map(|c| SearchSource {
-                            id: format!("console:{}", c.tab_id),
-                            text: c.text.clone(),
-                        })
-                        .collect();
-                    sources.extend(files.iter().enumerate().map(|(i, f)| SearchSource {
-                        id: format!("file:{i}"),
-                        text: f.text.clone(),
-                    }));
-                    let hits = saveslot_lang::search(
-                        &sources,
-                        &snapshot,
-                        saveslot_lang::sql_dialect(engine),
-                        &target,
-                        &c2,
-                    );
-                    (files, hits)
-                })
-                .await;
-            this.update(cx, |d, cx| {
-                let (files, hits) = found;
-                d.files = files;
-                d.groups = hits
-                    .iter()
-                    .filter_map(|h| {
-                        let (label, origin, text) = d.group_for(&h.source)?;
-                        let items = occurrences(&text, &h.usages);
-                        Some(Group {
-                            label,
-                            origin,
-                            text,
-                            items,
-                        })
+            if !folder.is_empty() {
+                let stop = cancel.clone();
+                let files = cx
+                    .background_spawn(async move { read_folder(&PathBuf::from(&folder), &stop) })
+                    .await;
+                todo.extend(files.iter().enumerate().map(|(i, f)| Todo {
+                    origin: Origin::File(i),
+                    label: f.path.display().to_string(),
+                    text: Some(f.text.clone()),
+                    path: PathBuf::new(),
+                    search_path: Vec::new(),
+                }));
+                if this.update(cx, |d, _| d.files = files).is_err() {
+                    return;
+                }
+            }
+            todo.extend(database);
+            let total = todo.len();
+            let mut done = 0;
+            let mut todo = todo.into_iter();
+            while !cancel.load(Ordering::Relaxed) && done < total {
+                let chunk: Vec<Todo> = todo.by_ref().take(CHUNK).collect();
+                done += chunk.len();
+                let (snapshot, target, stop) = (snapshot.clone(), target.clone(), cancel.clone());
+                let groups = cx
+                    .background_spawn(async move {
+                        search_chunk(chunk, &snapshot, engine, &target, &stop)
                     })
-                    .collect();
+                    .await;
+                let went_on = this.update(cx, |d, cx| {
+                    d.groups.extend(groups);
+                    d.message = Some(format!("Searching… {done} of {total}"));
+                    cx.notify();
+                });
+                if went_on.is_err() {
+                    return;
+                }
+            }
+            this.update(cx, |d, cx| {
                 d.busy = false;
+                d.searching = false;
+                d.partial = cancel.load(Ordering::Relaxed);
+                d.found = d.groups.clone();
                 let n: usize = d.groups.iter().map(|g| g.items.len()).sum();
-                d.message = Some(format!("{n} usage(s) in {} script(s).", d.groups.len()));
+                let mut said = if d.partial {
+                    format!("Search cancelled after {done} of {total}: {n} usage(s) so far.")
+                } else {
+                    format!("{n} usage(s) in {} script(s).", d.groups.len())
+                };
+                if elsewhere > 0 {
+                    said.push_str(&format!(
+                        " {elsewhere} file(s) mapped elsewhere were not searched."
+                    ));
+                }
+                d.message = Some(said);
                 cx.notify();
             })
             .ok();
@@ -287,38 +456,48 @@ impl UsagesDialog {
         let Some(snapshot) = self.snapshot.clone() else {
             return;
         };
+        if self.busy {
+            return;
+        }
+        if self.partial {
+            self.message = Some("The search was cancelled. Search again before renaming.".into());
+            cx.notify();
+            return;
+        }
         let name = self.new_name.read(cx).value().trim().to_owned();
         let (target, engine) = (self.target.target.clone(), self.engine);
-        let sources = self.sources();
+        let found = self.found.clone();
         self.busy = true;
         self._task = Some(cx.spawn(async move |this, cx| {
-            let n2 = name.clone();
             let plan = cx
                 .background_spawn(async move {
-                    saveslot_lang::rename_plan(
+                    let sources: Vec<SearchSource> = found
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, g)| g.origin != Origin::Database)
+                        .map(|(i, g)| SearchSource {
+                            id: i.to_string(),
+                            text: g.text.clone(),
+                            context: context(&g.search_path),
+                        })
+                        .collect();
+                    let plan = saveslot_lang::rename_plan(
                         &sources,
                         &snapshot,
                         saveslot_lang::sql_dialect(engine),
                         &target,
-                        &n2,
+                        &name,
                         &AtomicBool::new(false),
-                    )
-                })
-                .await;
-            this.update(cx, |d, cx| {
-                d.busy = false;
-                match plan {
-                    Err(e) => d.message = Some(e.0),
-                    Ok(plan) => {
-                        d.groups = plan
-                            .iter()
+                    )?;
+                    Ok::<_, saveslot_lang::Refusal>(
+                        plan.into_iter()
                             .filter_map(|(id, edits)| {
-                                let (label, origin, text) = d.group_for(id)?;
+                                let g = found.get(id.parse::<usize>().ok()?)?;
                                 let items = edits
                                     .iter()
                                     .map(|e| {
                                         let (line, column, context) =
-                                            saveslot_lang::locate(&text, e.range.start);
+                                            saveslot_lang::locate(&g.text, e.range.start);
                                         Occurrence {
                                             range: e.range.clone(),
                                             line,
@@ -331,14 +510,18 @@ impl UsagesDialog {
                                         }
                                     })
                                     .collect();
-                                Some(Group {
-                                    label,
-                                    origin,
-                                    text,
-                                    items,
-                                })
+                                Some(Group { items, ..g.clone() })
                             })
-                            .collect();
+                            .collect::<Vec<Group>>(),
+                    )
+                })
+                .await;
+            this.update(cx, |d, cx| {
+                d.busy = false;
+                match plan {
+                    Err(e) => d.message = Some(e.0),
+                    Ok(groups) => {
+                        d.groups = groups;
                         d.previewing = true;
                         let n: usize = d.groups.iter().map(|g| g.items.len()).sum();
                         d.message = Some(format!(
@@ -354,7 +537,7 @@ impl UsagesDialog {
     }
 
     /// What the checked occurrences do to each script: its new text.
-    fn rewrites(&self) -> Result<Vec<(Origin, String)>, String> {
+    fn rewrites(&self) -> Result<Vec<(&Group, String)>, String> {
         let mut out = Vec::new();
         for g in &self.groups {
             let edits: Vec<TextEdit> = g
@@ -372,20 +555,38 @@ impl UsagesDialog {
                 continue;
             }
             let text = saveslot_lang::apply_edits(&g.text, &edits).map_err(|e| e.0)?;
-            out.push((g.origin.clone(), text));
+            out.push((g, text));
         }
         Ok(out)
     }
 
-    /// Change the scripts: the consoles through the workspace, the files all or none.
+    /// The open tab whose text is no longer what was searched, if there is one.
+    fn changed_tab(&self, rewrites: &[(&Group, String)], cx: &gpui_kit::App) -> Option<String> {
+        rewrites.iter().find_map(|(g, _)| {
+            let Origin::Console(id) = g.origin else {
+                return None;
+            };
+            let tab = self.consoles.iter().find(|c| c.tab_id == id)?;
+            let text = tab.tab.as_ref()?.upgrade()?.read(cx).text(cx);
+            (text != g.text).then(|| tab.title.clone())
+        })
+    }
+
+    /// Change the scripts: the consoles through the main window, the files all or none.
     fn apply_scripts(&mut self, cx: &mut Context<Self>) {
-        let rewrites = match self.rewrites() {
-            Ok(r) if !r.is_empty() => r,
-            Ok(_) => {
-                self.message = Some("Preview a rename and tick something first.".into());
-                cx.notify();
-                return;
+        let checked = self.rewrites().and_then(|r| {
+            if r.is_empty() {
+                Err("Preview a rename and tick something first.".to_owned())
+            } else if let Some(title) = self.changed_tab(&r, cx) {
+                Err(format!(
+                    "{title} changed since it was searched; search again. Every file is as it was."
+                ))
+            } else {
+                Ok(r)
             }
+        });
+        let rewrites = match checked {
+            Ok(r) => r,
             Err(m) => {
                 self.message = Some(m);
                 cx.notify();
@@ -394,31 +595,67 @@ impl UsagesDialog {
         };
         let consoles: Vec<(u64, String)> = rewrites
             .iter()
-            .filter_map(|(o, t)| match o {
-                Origin::Console(id) => Some((*id, t.clone())),
-                Origin::File(_) => None,
+            .filter_map(|(g, t)| match g.origin {
+                Origin::Console(id) => Some((id, t.clone())),
+                _ => None,
             })
             .collect();
-        let files: Vec<(ScriptFile, String)> = rewrites
+        let folder: Vec<(ScriptFile, String)> = rewrites
             .iter()
-            .filter_map(|(o, t)| match o {
-                Origin::File(i) => self.files.get(*i).map(|f| (f.clone(), t.clone())),
-                Origin::Console(_) => None,
+            .filter_map(|(g, t)| match g.origin {
+                Origin::File(i) => self.files.get(i).map(|f| (f.clone(), t.clone())),
+                _ => None,
             })
             .collect();
-        // Files first: if they cannot all be written, no console is touched either.
-        let (n_files, n_consoles) = (files.len(), consoles.len());
+        let project: Vec<(PathBuf, TextFile, String)> = rewrites
+            .iter()
+            .filter_map(|(g, t)| {
+                let (path, read) = g.file.clone()?;
+                Some((path, read, t.clone()))
+            })
+            .collect();
+        // What is rewritten can be got back from the local history.
+        let label = t!(
+            "usages-before-rename",
+            name = self.new_name.read(cx).value().trim().to_owned()
+        );
+        let paths: Vec<PathBuf> = project
+            .iter()
+            .map(|(p, ..)| p.clone())
+            .chain(folder.iter().map(|(f, _)| f.path.clone()))
+            .collect();
+        if !history_view::snapshot_before(&paths, SnapshotReason::Refactor, &label, cx) {
+            self.message = Some(t!("history-not-kept"));
+            cx.notify();
+            return;
+        }
+        let tabs: Vec<WeakEntity<QueryTab>> = self
+            .consoles
+            .iter()
+            .filter(|c| consoles.iter().any(|(id, _)| *id == c.tab_id))
+            .filter_map(|c| c.tab.clone())
+            .collect();
+        // Files first: if they cannot all be written, no tab is touched either.
+        let (n_files, n_consoles) = (project.len() + folder.len(), consoles.len());
         self.busy = true;
         self._task = Some(cx.spawn(async move |this, cx| {
-            let written = if files.is_empty() {
-                Ok(())
-            } else {
-                cx.background_spawn(async move { write_all_or_none(&files) }).await
-            };
+            let written = cx
+                .background_spawn(async move {
+                    if !folder.is_empty() {
+                        write_all_or_none(&folder).map_err(|e| e.to_string())?;
+                    }
+                    save_all_or_none(&project)
+                        .map_err(|(path, e)| format!("{}: {e}", path.display()))
+                })
+                .await;
             this.update(cx, |d, cx| {
                 d.busy = false;
                 match written {
                     Ok(()) => {
+                        for tab in tabs {
+                            tab.update(cx, |q, cx| q.snapshot(SnapshotReason::Refactor, cx))
+                                .ok();
+                        }
                         if !consoles.is_empty() {
                             cx.emit(UsagesEvent::ApplyToConsoles(consoles));
                         }
@@ -426,6 +663,7 @@ impl UsagesDialog {
                             "Changed {n_files} file(s) and {n_consoles} console(s). The database has not been renamed yet."
                         ));
                         d.groups.clear();
+                        d.found.clear();
                         d.previewing = false;
                     }
                     Err(e) => {
@@ -536,6 +774,21 @@ impl UsagesDialog {
         cx.notify();
     }
 
+    fn tick_group(&mut self, group: usize, checked: bool, cx: &mut Context<Self>) {
+        if let Some(g) = self.groups.get_mut(group) {
+            for o in g.items.iter_mut().filter(|o| !o.possible) {
+                o.checked = checked;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Stop a search; what it found so far stays listed.
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        self.cancel.store(true, Ordering::Relaxed);
+        cx.notify();
+    }
+
     #[cfg(test)]
     pub fn counts_for_test(&self) -> (usize, usize, bool) {
         (
@@ -585,6 +838,18 @@ impl UsagesDialog {
     }
 
     #[cfg(test)]
+    pub fn untick_file_for_test(&mut self, name: &str, cx: &mut Context<Self>) {
+        if let Some(i) = self.groups.iter().position(|g| g.label.ends_with(name)) {
+            self.tick_group(i, false, cx);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn cancel_for_test(&mut self, cx: &mut Context<Self>) {
+        self.stop(cx);
+    }
+
+    #[cfg(test)]
     pub fn apply_scripts_for_test(&mut self, cx: &mut Context<Self>) {
         self.apply_scripts(cx);
     }
@@ -617,7 +882,25 @@ impl Render for UsagesDialog {
             .overflow_y_scroll()
             .gap_1();
         for (gi, g) in self.groups.iter().enumerate() {
-            list = list.child(Label::new(g.label.clone()).font_semibold());
+            let in_database = g.origin == Origin::Database;
+            let all = g.items.iter().any(|o| o.checked)
+                && g.items.iter().all(|o| o.checked || o.possible);
+            list = list.child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Checkbox::new(SharedString::from(format!("group-{gi}")))
+                            .checked(all && !in_database)
+                            .disabled(in_database)
+                            .on_click(
+                                cx.listener(move |d, v: &bool, _, cx| d.tick_group(gi, *v, cx)),
+                            ),
+                    )
+                    .child(Label::new(g.label.clone()).font_semibold())
+                    .children(in_database.then(|| {
+                        Label::new("in the database, not changed here").text_color(muted)
+                    })),
+            );
             for (ii, o) in g.items.iter().enumerate() {
                 let kind = match (o.access, o.possible) {
                     (_, true) => "possible",
@@ -635,8 +918,8 @@ impl Render for UsagesDialog {
                     .gap_2()
                     .child(
                         Checkbox::new(SharedString::from(format!("occ-{gi}-{ii}")))
-                            .checked(o.checked)
-                            .disabled(o.possible)
+                            .checked(o.checked && !in_database)
+                            .disabled(o.possible || in_database)
                             .on_click(cx.listener(move |d, v: &bool, _, cx| {
                                 if let Some(o) =
                                     d.groups.get_mut(gi).and_then(|g| g.items.get_mut(ii))
@@ -651,22 +934,32 @@ impl Render for UsagesDialog {
             }
         }
         let statement = self.statement(cx);
+        let scope = if self.in_workspace {
+            div().flex_1().child(
+                Label::new("Open tabs, every file of the workspace and the database")
+                    .text_color(muted),
+            )
+        } else {
+            div().flex_1().child(Input::new(&self.folder))
+        };
+        let search = if self.searching {
+            Button::new("usages-cancel")
+                .small()
+                .label("Cancel")
+                .with_variant(crate::ui::destructive(cx))
+                .on_click(cx.listener(|d, _, _, cx| d.stop(cx)))
+        } else {
+            Button::new("usages-search")
+                .small()
+                .label("Search")
+                .disabled(self.busy)
+                .on_click(cx.listener(|d, _, _, cx| d.search(cx)))
+        };
         let mut col = v_flex()
             .gap_2()
             .p_2()
             .child(Label::new(self.target.label.clone()).font_semibold())
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.folder)))
-                    .child(
-                        Button::new("usages-search")
-                            .small()
-                            .label("Search")
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|d, _, _, cx| d.search(cx))),
-                    ),
-            );
+            .child(h_flex().gap_2().child(scope).child(search));
         if let Some(m) = &self.message {
             col = col.child(Label::new(m.clone()).text_color(muted));
         }

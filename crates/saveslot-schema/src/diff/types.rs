@@ -13,6 +13,8 @@ use crate::normalize::normalize_expression as norm;
 /// path.
 pub(crate) fn unqualified(text: &str, schema: &str) -> String {
     text.replace(&format!("\"{schema}\"."), "")
+        // MySQL and MariaDB: the generator names a trigger's table and the object itself.
+        .replace(&format!("`{schema}`."), "")
         .replace(&format!("{schema}."), "")
 }
 
@@ -243,5 +245,22 @@ impl Compare<'_> {
             Some(risk.into()),
         );
         self.alter(Phase::DropType, key, AlterOp::DropReplaced, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unqualified;
+
+    #[test]
+    fn a_backticked_schema_is_unqualified_like_a_double_quoted_one() {
+        assert_eq!(
+            unqualified("CREATE TRIGGER `s`.d_bi BEFORE INSERT ON `s`.d", "s"),
+            "CREATE TRIGGER d_bi BEFORE INSERT ON d"
+        );
+        assert_eq!(
+            unqualified("SELECT \"s\".t.id FROM \"s\".t", "s"),
+            "SELECT t.id FROM t"
+        );
     }
 }

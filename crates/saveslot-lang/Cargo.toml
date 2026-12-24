@@ -10,6 +10,7 @@ license.workspace = true
 saveslot-core.workspace = true
 saveslot-model.workspace = true
 saveslot-sql.workspace = true
+serde = { workspace = true, features = ["derive"] }
 rowan.workspace = true
 toml.workspace = true
 thiserror.workspace = true

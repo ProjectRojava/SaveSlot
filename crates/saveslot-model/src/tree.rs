@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use saveslot_core::{Dialect, is_system_schema, match_range};
+use saveslot_core::{Dialect, match_range};
 
 use crate::index::ModelIndex;
 use crate::types::{
@@ -62,10 +62,11 @@ pub enum Group {
     Collations,
     Operators,
     Extensions,
+    Events,
 }
 
 impl Group {
-    pub const ALL: [Group; 12] = [
+    pub const ALL: [Group; 13] = [
         Group::Tables,
         Group::Views,
         Group::MaterializedViews,
@@ -78,6 +79,7 @@ impl Group {
         Group::Collations,
         Group::Operators,
         Group::Extensions,
+        Group::Events,
     ];
 
     pub fn label(self) -> &'static str {
@@ -94,6 +96,7 @@ impl Group {
             Group::Collations => "Collations",
             Group::Operators => "Operators",
             Group::Extensions => "Extensions",
+            Group::Events => "Events",
         }
     }
 
@@ -111,6 +114,7 @@ impl Group {
             Group::Collations => "collations",
             Group::Operators => "operators",
             Group::Extensions => "extensions",
+            Group::Events => "events",
         }
     }
 
@@ -132,6 +136,7 @@ impl Group {
             ObjectKind::Collation => Group::Collations,
             ObjectKind::Operator => Group::Operators,
             ObjectKind::Extension => Group::Extensions,
+            ObjectKind::Event => Group::Events,
             _ => return None,
         })
     }
@@ -359,7 +364,7 @@ fn database_rows(
         }
     }
     for schema in &db.schemas {
-        let system = is_system_schema(&schema.name);
+        let system = dialect.is_system_schema(&schema.name);
         if system && !opts.show_system {
             continue;
         }

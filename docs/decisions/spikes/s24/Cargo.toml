@@ -1,0 +1,13 @@
+[package]
+name = "s24"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+gix = { version = "=0.90.0", default-features = false, features = ["status", "index", "excludes", "parallel", "sha1"] }
+
+[profile.release]
+debug = false
+
+[workspace]

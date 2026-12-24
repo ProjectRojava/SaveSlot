@@ -287,3 +287,108 @@ fn a_read_only_connection_cannot_change_a_table(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!run_sql(cx, &f.session, "SELECT added FROM phase14_t"));
 }
+
+const MYSQL_SERVERS: [&str; 2] = ["SAVESLOT_TEST_MYSQL_URL", "SAVESLOT_TEST_MARIADB_URL"];
+
+#[gpui_kit::test]
+fn the_table_dialog_creates_a_table_with_engine_charset_and_algorithm(cx: &mut TestAppContext) {
+    use crate::ui_tests::connect_main_window;
+    for var in MYSQL_SERVERS {
+        let Some(c) = connect_main_window(cx, var) else {
+            continue;
+        };
+        let session = c.conns.read_with(cx, |p, _| p.session.clone());
+        let ddl = |cx: &mut TestAppContext, sql: &str| {
+            assert!(run_sql(cx, &session, sql), "{var}: {sql}");
+        };
+        ddl(cx, "DROP TABLE IF EXISTS phase16_dialog");
+        let (database, schema) = c.conns.read_with(cx, |p, _| {
+            (p.primary_database(), p.profile.database.clone())
+        });
+        let target = TableTarget {
+            database,
+            schema,
+            table: None,
+        };
+        let conns = c.conns.clone();
+        let d = cx
+            .update_window(c.window, |_, w, cx| {
+                let d = cx.new(|cx| TableDialog::new(conns, target, w, cx));
+                let shown = d.clone();
+                w.open_dialog(cx, move |dialog, _, _| dialog.child(shown.clone()));
+                d
+            })
+            .unwrap();
+        wait_for(cx, "form", |cx| {
+            d.read_with(cx, |d, _| d.preview_for_test().is_some())
+        });
+        type_in(cx, &c, &d, Field::Name, "phase16_dialog");
+        type_in(cx, &c, &d, Field::MysqlEngine, "InnoDB");
+        type_in(cx, &c, &d, Field::MysqlCharset, "utf8mb4");
+        type_in(cx, &c, &d, Field::MysqlCollation, "utf8mb4_bin");
+        let created = preview(cx, &d);
+        assert_eq!(created.len(), 1, "{var}: {created:?}");
+        for want in [
+            "ENGINE=InnoDB",
+            "DEFAULT CHARSET=utf8mb4",
+            "COLLATE=utf8mb4_bin",
+        ] {
+            assert!(created[0].contains(want), "{var}: {want} in {created:?}");
+        }
+        d.update(cx, |d, _| d.confirm_for_test());
+        execute(cx, &c, &d);
+        wait_for(cx, "created", |cx| ran(cx, &created[0]));
+        // Now change it on the server's terms: an algorithm the change cannot honour reaches the
+        // user with the server's own words.
+        let target = TableTarget {
+            database: c.conns.read_with(cx, |p, _| p.primary_database()),
+            schema: c.conns.read_with(cx, |p, _| p.profile.database.clone()),
+            table: Some("phase16_dialog".into()),
+        };
+        let conns = c.conns.clone();
+        let m = cx
+            .update_window(c.window, |_, w, cx| {
+                let d = cx.new(|cx| TableDialog::new(conns, target, w, cx));
+                let shown = d.clone();
+                w.open_dialog(cx, move |dialog, _, _| dialog.child(shown.clone()));
+                d
+            })
+            .unwrap();
+        wait_for(cx, "form", |cx| {
+            m.read_with(cx, |d, _| d.preview_for_test().is_some())
+        });
+        add_column(cx, &c, &m, "note");
+        cx.update_window(c.window, |_, w, cx| {
+            m.update(cx, |d, cx| {
+                d.edit_for_test(
+                    |draft| {
+                        // Changing the type of a column (the new table's key is a bigint) cannot be INSTANT.
+                        draft.columns[0].column.type_name = "int".into();
+                        draft.algorithm = Some(saveslot_schema::OnlineAlgorithm::Instant);
+                    },
+                    w,
+                    cx,
+                )
+            })
+        })
+        .unwrap();
+        let alter = preview(cx, &m);
+        assert!(
+            alter[0].ends_with(", ALGORITHM=INSTANT"),
+            "{var}: {alter:?}"
+        );
+        m.update(cx, |d, _| d.confirm_for_test());
+        execute(cx, &c, &m);
+        wait_for(cx, "refused", |cx| {
+            m.read_with(cx, |d, _| d.outcome_for_test().1.is_some())
+        });
+        let error = m
+            .read_with(cx, |d, _| d.outcome_for_test().1)
+            .unwrap_or_default();
+        assert!(
+            error.to_ascii_uppercase().contains("ALGORITHM"),
+            "{var}: the server's refusal reaches the user unchanged: {error}"
+        );
+        ddl(cx, "DROP TABLE IF EXISTS phase16_dialog");
+    }
+}

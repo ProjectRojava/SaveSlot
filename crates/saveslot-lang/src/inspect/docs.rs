@@ -17,12 +17,13 @@ fn engines(i: &dyn Inspection) -> String {
         (Postgres, "PostgreSQL"),
         (CockroachDb, "CockroachDB"),
         (Sqlite, "SQLite"),
+        (MySql(Default::default()), "MySQL, MariaDB"),
     ]
     .into_iter()
     .filter(|(d, _)| i.applies_to(*d))
     .map(|(_, n)| n)
     .collect();
-    if names.len() == 3 {
+    if names.len() == 4 {
         "all engines".into()
     } else {
         names.join(", ")

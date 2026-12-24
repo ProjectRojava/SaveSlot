@@ -3,6 +3,8 @@
 //! again whenever a list is shown (Copy as, the Export dialog, the template editor), so a file
 //! added or edited outside SaveSlot appears without a restart and without a file watcher.
 
+use std::collections::BTreeSet;
+
 use gpui_kit::{App, Global};
 use saveslot_core::{Cell, ColumnMeta, EngineKind};
 use saveslot_transfer::RowWriter as _;
@@ -27,6 +29,8 @@ pub struct Extractors {
     pub list: Vec<Extractor>,
     /// Files that could not be read, as `(name, reason)`.
     pub unreadable: Vec<(String, String)>,
+    /// The names that come from the open workspace: those win over the user's.
+    pub shared: BTreeSet<String>,
 }
 
 impl Global for Extractors {}
@@ -34,7 +38,16 @@ impl Global for Extractors {}
 impl Extractors {
     /// Read the folder again and compile what changed.
     pub fn reload(cx: &mut App) -> &Extractors {
-        let files = cx.global::<AppState>().store.read_extractor_files();
+        let mut files = cx.global::<AppState>().store.read_extractor_files();
+        let layer = crate::workspace_state::current(cx)
+            .map(|w| {
+                saveslot_store::read_workspace_folder(&w.read(cx).open.root, "extractors", "jinja")
+            })
+            .unwrap_or_default();
+        let shared: BTreeSet<String> = layer.iter().map(|(n, _)| n.clone()).collect();
+        files.retain(|(name, _)| !shared.contains(name));
+        files.extend(layer.into_iter().map(|(n, text)| (n, Ok(text))));
+        files.sort_by(|a, b| a.0.cmp(&b.0));
         let old = cx.try_global::<Extractors>().map(|e| e.list.clone());
         let cached = |name: &str, source: &str| {
             old.as_ref()
@@ -69,7 +82,11 @@ impl Extractors {
                 compiled: cached(name, source).unwrap_or_else(|| Template::compile(name, source)),
             });
         }
-        cx.set_global(Extractors { list, unreadable });
+        cx.set_global(Extractors {
+            list,
+            unreadable,
+            shared,
+        });
         cx.global::<Extractors>()
     }
 

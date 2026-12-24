@@ -7,7 +7,7 @@ use crate::lexer::TokenKind;
 use crate::parser::{CompletedMarker, MAX_CHAIN, Parser};
 use crate::syntax_kind::SyntaxKind::*;
 
-use super::select;
+use super::{select, skip_item};
 
 // Binding powers, lowest to highest (PostgreSQL docs, "Operator Precedence"). A left-associative
 // operator with power `n` parses its right side with `n + 1`.
@@ -193,6 +193,7 @@ fn infix(p: &Parser<'_>) -> Option<(u8, Infix)> {
             Some((bp, Infix::Binary))
         }
         TokenKind::Punct => match p.current_text() {
+            ":=" if p.mysql() => Some((1, Infix::Binary)),
             "::" | ":::" => Some((CAST, Infix::Cast)),
             "[" => Some((CAST, Infix::Subscript)),
             "." => Some((FIELD, Infix::Field)),
@@ -212,6 +213,10 @@ fn infix(p: &Parser<'_>) -> Option<(u8, Infix)> {
                     Some((PREDICATE, Infix::Like(false)))
                 }
                 "similar" if p.nth_is_keyword(1, "to") => Some((PREDICATE, Infix::Like(false))),
+                "regexp" | "rlike" if p.mysql() => Some((PREDICATE, Infix::Like(false))),
+                "div" | "mod" if p.mysql() => Some((MUL, Infix::Binary)),
+                // `XOR` binds between `OR` and `AND`.
+                "xor" if p.mysql() => Some((3, Infix::Binary)),
                 "not" => {
                     let negated = |kw: &str| p.nth_is_keyword(1, kw);
                     if negated("between") {
@@ -223,6 +228,7 @@ fn infix(p: &Parser<'_>) -> Option<(u8, Infix)> {
                         || negated("similar")
                         || (p.dialect() == Dialect::Sqlite
                             && (negated("glob") || negated("regexp") || negated("match")))
+                        || (p.mysql() && (negated("regexp") || negated("rlike")))
                     {
                         Some((PREDICATE, Infix::Like(true)))
                     } else {
@@ -327,6 +333,11 @@ fn atom(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             p.bump();
             Some(m.complete(p, PARAM_REF))
         }
+        Some(TokenKind::UserVariable) => {
+            let m = p.start();
+            p.bump();
+            Some(m.complete(p, VARIABLE_REF))
+        }
         Some(TokenKind::Operator) => {
             let m = p.start();
             if p.current_text() == "*" {
@@ -362,8 +373,21 @@ fn word_atom(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             p.bump();
             Some(m.complete(p, LITERAL))
         }
+        "next" | "previous"
+            if p.mariadb() && p.nth_is_keyword(1, "value") && p.nth_is_keyword(2, "for") =>
+        {
+            let m = p.start();
+            p.bump();
+            p.bump();
+            p.bump();
+            name_path(p, "a sequence name");
+            Some(m.complete(p, FUNC_CALL))
+        }
         "case" => Some(case_expr(p)),
         "cast" if call => Some(cast_expr(p)),
+        "convert" if call && p.mysql() => Some(mysql_convert(p)),
+        "interval" if !call && p.mysql() => Some(mysql_interval(p)),
+        "match" if call && p.mysql() => Some(mysql_match(p)),
         "array" => Some(array_expr(p)),
         "row" if call => {
             let m = p.start();
@@ -526,9 +550,75 @@ fn cast_expr(p: &mut Parser<'_>) -> CompletedMarker {
     p.bump();
     expr(p);
     p.expect_keyword("as");
-    type_name(p);
+    if p.mysql() {
+        mysql_cast_type(p);
+    } else {
+        type_name(p);
+    }
     expect_close(p);
     m.complete(p, CAST_EXPR)
+}
+
+/// The type after `CAST(x AS` in MySQL: `SIGNED [INTEGER]`, `UNSIGNED`, `CHAR(10) CHARACTER SET x`,
+/// `DECIMAL(10, 2)`, `JSON`, … Kept as written, up to the `)` or `,` that ends it.
+fn mysql_cast_type(p: &mut Parser<'_>) {
+    let m = p.start();
+    if p.at_symbol(")") || p.at_statement_end() {
+        p.error_expected("a type name");
+    }
+    skip_item(p);
+    m.complete(p, TYPE_NAME);
+}
+
+/// `CONVERT(expr USING charset)` and `CONVERT(expr, type)`.
+fn mysql_convert(p: &mut Parser<'_>) -> CompletedMarker {
+    let m = p.start();
+    p.bump();
+    p.bump();
+    expr(p);
+    if p.eat_keyword("using") {
+        if !p.at(TokenKind::Word) && !p.at(TokenKind::QuotedIdent) {
+            p.error_expected("a character set name");
+        } else {
+            p.bump();
+        }
+    } else if p.expect_symbol(",") {
+        mysql_cast_type(p);
+    }
+    expect_close(p);
+    m.complete(p, CAST_EXPR)
+}
+
+/// `INTERVAL expr unit`: the unit is a word (`DAY`, `HOUR_MINUTE`, …). The amount stops before
+/// `+`/`-`, so `INTERVAL 1 DAY + x` adds `x` to the interval's date, not to its amount.
+fn mysql_interval(p: &mut Parser<'_>) -> CompletedMarker {
+    let m = p.start();
+    p.bump();
+    expr_bp(p, ADD + 1);
+    if p.at(TokenKind::Word) && !keywords::is_reserved(p.current_text()) {
+        p.bump();
+    } else {
+        p.error_expected("an interval unit such as `DAY`");
+    }
+    m.complete(p, INTERVAL_EXPR)
+}
+
+/// `MATCH (a, b) AGAINST (expr [IN NATURAL LANGUAGE MODE | IN BOOLEAN MODE | WITH QUERY EXPANSION])`.
+fn mysql_match(p: &mut Parser<'_>) -> CompletedMarker {
+    let m = p.start();
+    p.bump();
+    p.bump();
+    expr_list(p);
+    expect_close(p);
+    p.expect_keyword("against");
+    if p.expect_symbol("(") {
+        expr_bp(p, PREDICATE + 1);
+        while p.at(TokenKind::Word) {
+            p.bump();
+        }
+        expect_close(p);
+    }
+    m.complete(p, MATCH_EXPR)
 }
 
 fn array_expr(p: &mut Parser<'_>) -> CompletedMarker {
@@ -608,6 +698,7 @@ fn func_call(p: &mut Parser<'_>, name: CompletedMarker, word: &str) -> Completed
         if p.at_keyword("order") {
             select::order_by_clause(p);
         }
+        mysql_call_tail(p);
     }
     expect_close(p);
     args.complete(p, ARG_LIST);
@@ -634,6 +725,34 @@ fn func_call(p: &mut Parser<'_>, name: CompletedMarker, word: &str) -> Completed
         select::over_clause(p);
     }
     m.complete(p, FUNC_CALL)
+}
+
+/// What MySQL puts at the end of an argument list: `GROUP_CONCAT(… SEPARATOR ',')` and
+/// `JSON_TABLE(doc, path COLUMNS (…))`, the column definitions kept as written.
+pub(super) fn mysql_call_tail(p: &mut Parser<'_>) {
+    if !p.mysql() {
+        return;
+    }
+    if p.eat_keyword("separator") {
+        expr(p);
+    } else if p.eat_keyword("columns") {
+        if p.at_symbol("(") {
+            let mut depth = 0usize;
+            while !p.at_statement_end() {
+                if p.at_symbol("(") {
+                    depth += 1;
+                } else if p.at_symbol(")") {
+                    depth -= 1;
+                }
+                p.bump();
+                if depth == 0 {
+                    break;
+                }
+            }
+        } else {
+            p.error_expected("`(`");
+        }
+    }
 }
 
 fn call_arg(p: &mut Parser<'_>) {

@@ -52,7 +52,6 @@ pub struct Aggregates {
 }
 
 const TOO_LARGE: &str = "value too large to compute exactly here";
-const NO_RULE: &str = "not computed for this database yet";
 
 fn is_numeric(scalar: Scalar) -> bool {
     matches!(
@@ -231,8 +230,9 @@ fn exact_avg(engine: EngineKind, d: &[Decimal]) -> Stat {
             let f = f64::try_from(sum).unwrap_or(f64::NAN) / n as f64;
             return Stat::Approximate(float_text(engine, f));
         }
-        // No driver yet, so no rounding rule copied from them.
-        EngineKind::MySql | EngineKind::MariaDb => return Stat::Unavailable(NO_RULE),
+        EngineKind::MySql | EngineKind::MariaDb => {
+            my_avg(sum, d.iter().map(Decimal::scale).max().unwrap_or(0), n)
+        }
     };
     text.map_or(Stat::Unavailable(TOO_LARGE), Stat::Exact)
 }
@@ -334,6 +334,17 @@ fn gda_text(negative: bool, coefficient: u128, exponent: i64) -> String {
 }
 
 /// PostgreSQL: `sum / n` at `select_div_scale`'s result scale.
+/// MySQL and MariaDB: the average of a `DECIMAL` has the terms' scale plus
+/// `div_precision_increment` (4), the last digit rounded half away from zero.
+fn my_avg(sum: Decimal, scale: u32, n: u128) -> Option<String> {
+    let a = sum.mantissa().unsigned_abs();
+    let rscale = scale + 4;
+    let shift = rscale.checked_sub(sum.scale())?;
+    let scaled = a.checked_mul(10u128.checked_pow(shift)?)?;
+    let q = div_round(scaled, n)?;
+    Some(plain_text(sum.is_sign_negative(), q, rscale))
+}
+
 fn pg_avg(sum: Decimal, n: u128) -> Option<String> {
     let a = sum.mantissa().unsigned_abs();
     let scale = sum.scale();
@@ -433,6 +444,17 @@ mod tests {
 
     /// Server output recorded on PostgreSQL 18 and CockroachDB (2026-12); the conformance test
     /// `aggregates.rs` checks the same against the live servers.
+    /// Recorded on MySQL 8.4 and MariaDB 11.8: `avg(x)` of `decimal(20,3)` values prints seven digits.
+    #[test]
+    fn a_mysql_average_has_four_more_digits_than_its_terms() {
+        for engine in [EngineKind::MySql, EngineKind::MariaDb] {
+            assert_eq!(avg(engine, &["1.50", "2.25"]), exact("1.875000"));
+            assert_eq!(avg(engine, &["1", "2", "2"]), exact("1.6667"));
+            assert_eq!(avg(engine, &["-1", "-2", "-2"]), exact("-1.6667"));
+            assert_eq!(avg(engine, &["0.001", "0.002"]), exact("0.0015000"));
+        }
+    }
+
     #[test]
     fn averages_are_rounded_as_each_server_rounds_them() {
         let pg = EngineKind::Postgres;

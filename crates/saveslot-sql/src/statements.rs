@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use crate::syntax_kind::SyntaxKind;
-use crate::{Dialect, SyntaxNode, parse};
+use crate::{Dialect, SyntaxNode, parse_from};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatementSpan {
@@ -18,6 +18,9 @@ pub struct StatementSpan {
     /// A psql meta-command line (`\set x 1`) rather than SQL. It stays in the list, so what was
     /// sent to the server before is still sent; the editor can treat it specially later.
     pub is_meta: bool,
+    /// For a MySQL `DELIMITER x` line: the terminator it sets (`;` for the default). Such a line
+    /// is a client command, never sent to the server.
+    pub delimiter: Option<String>,
 }
 
 impl StatementSpan {
@@ -36,7 +39,16 @@ pub fn split(sql: &str) -> Vec<StatementSpan> {
 }
 
 pub fn split_dialect(sql: &str, dialect: Dialect) -> Vec<StatementSpan> {
-    spans(&parse(sql, dialect).syntax(), sql.len())
+    split_dialect_from(sql, dialect, None)
+}
+
+/// As [`split_dialect`], for text that starts inside a MySQL `DELIMITER x` of an earlier chunk.
+pub fn split_dialect_from(
+    sql: &str,
+    dialect: Dialect,
+    delimiter: Option<&str>,
+) -> Vec<StatementSpan> {
+    spans(&parse_from(sql, dialect, delimiter).syntax(), sql.len())
 }
 
 fn spans(root: &SyntaxNode, text_len: usize) -> Vec<StatementSpan> {
@@ -44,7 +56,8 @@ fn spans(root: &SyntaxNode, text_len: usize) -> Vec<StatementSpan> {
     let mut elements = root.children_with_tokens().peekable();
     while let Some(el) = elements.next() {
         let Some(node) = el.into_node() else { continue };
-        let is_meta = node.kind() == SyntaxKind::META_STMT;
+        let is_delimiter = node.kind() == SyntaxKind::DELIMITER_STMT;
+        let is_meta = is_delimiter || node.kind() == SyntaxKind::META_STMT;
         let range = node.text_range();
         let byte_range = usize::from(range.start())..usize::from(range.end());
         // The region runs to the `;` that ends the statement, else to the end of the input when
@@ -75,11 +88,20 @@ fn spans(root: &SyntaxNode, text_len: usize) -> Vec<StatementSpan> {
             .filter(|t| t.kind() == SyntaxKind::WORD && !is_meta)
             .map(|t| t.text().to_uppercase())
             .unwrap_or_default();
+        let delimiter = is_delimiter.then(|| {
+            node.text()
+                .to_string()
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or(";")
+                .to_owned()
+        });
         out.push(StatementSpan {
             byte_range,
             first_keyword,
             region_end,
             is_meta,
+            delimiter,
         });
     }
     out
@@ -92,7 +114,12 @@ fn spans(root: &SyntaxNode, text_len: usize) -> Vec<StatementSpan> {
 /// cursor after the last statement picks the last one. On a blank line or a comment set apart by
 /// one, between statements, it picks the statement before; before the first statement, the first.
 pub fn statement_at(sql: &str, cursor: usize) -> Option<StatementSpan> {
-    let spans = split(sql);
+    statement_at_dialect(sql, cursor, Dialect::Postgres)
+}
+
+/// As [`statement_at`], with the statements framed the way `dialect` reads them.
+pub fn statement_at_dialect(sql: &str, cursor: usize, dialect: Dialect) -> Option<StatementSpan> {
+    let spans = split_dialect(sql, dialect);
     // A cursor inside a multi-byte character would panic the slicing below; snap it back to the
     // start of that character.
     let cursor = sql.floor_char_boundary(cursor);

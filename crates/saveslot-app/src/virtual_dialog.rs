@@ -216,8 +216,8 @@ impl VirtualDialog {
                 h_flex().gap_2().child(Label::new(text)).child(
                     Button::new(("virtual-remove-key", i))
                         .xsmall()
-                        .ghost()
                         .label("Remove")
+                        .with_variant(crate::ui::destructive(cx))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let mut declared = this.declared(cx);
                             if i < declared.foreign_keys.len() {
@@ -239,8 +239,8 @@ impl VirtualDialog {
                     .child(
                         Button::new(("virtual-remove-column", i))
                             .xsmall()
-                            .ghost()
                             .label("Remove")
+                            .with_variant(crate::ui::destructive(cx))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let mut declared = this.declared(cx);
                                 if i < declared.columns.len() {
@@ -311,6 +311,7 @@ impl Render for VirtualDialog {
                 .small()
                 .primary()
                 .label("Close")
+                .with_variant(crate::ui::destructive(cx))
                 .on_click(|_, window, cx| window.close_dialog(cx)),
         );
         div()

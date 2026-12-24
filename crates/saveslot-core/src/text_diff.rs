@@ -274,9 +274,127 @@ pub fn hunk_starts(rows: &[LinePair]) -> Vec<usize> {
         .collect()
 }
 
+/// What happened to a run of lines since the older text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineChange {
+    Added,
+    Modified,
+    Deleted,
+}
+
+/// The runs of `current` that differ from `head`, line by line as `git diff` has it. Ranges are
+/// bytes of `current`: whole lines without the last line end; empty, where lines were deleted.
+pub fn line_changes(head: &str, current: &str) -> Vec<(Range<usize>, LineChange)> {
+    let old: Vec<&str> = head.split_inclusive('\n').collect();
+    let new: Vec<&str> = current.split_inclusive('\n').collect();
+    let mut starts = vec![0];
+    for line in &new {
+        starts.push(starts.last().copied().unwrap_or(0) + line.len());
+    }
+    let at = |line: usize| starts.get(line).copied().unwrap_or(current.len());
+    let lines = |from: usize, len: usize| {
+        let (start, end) = (at(from), at(from + len));
+        let text = current.get(start..end).unwrap_or_default();
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        start..start + text.len()
+    };
+    let deadline = Some(Instant::now() + DEADLINE);
+    capture_diff_slices_deadline(Algorithm::Myers, &old, &new, deadline)
+        .into_iter()
+        .filter_map(|op| match op {
+            DiffOp::Equal { .. } => None,
+            DiffOp::Insert {
+                new_index, new_len, ..
+            } => Some((lines(new_index, new_len), LineChange::Added)),
+            DiffOp::Delete { new_index, .. } => {
+                Some((at(new_index)..at(new_index), LineChange::Deleted))
+            }
+            DiffOp::Replace {
+                new_index, new_len, ..
+            } => Some((lines(new_index, new_len), LineChange::Modified)),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The changes written as the headers of `git diff --unified=0`, without the old line numbers.
+    fn headers(head: &str, current: &str) -> Vec<String> {
+        line_changes(head, current)
+            .into_iter()
+            .map(|(range, change)| {
+                let before = current.get(..range.start).expect("a boundary");
+                let of = current.get(range.clone()).expect("a boundary");
+                let count = of.matches('\n').count() + 1;
+                match change {
+                    LineChange::Deleted => format!("+{},0", before.split_inclusive('\n').count()),
+                    _ => {
+                        let first = before.matches('\n').count() + 1;
+                        let kind = if change == LineChange::Added {
+                            "a"
+                        } else {
+                            "m"
+                        };
+                        if count == 1 {
+                            format!("{kind}+{first}")
+                        } else {
+                            format!("{kind}+{first},{count}")
+                        }
+                    }
+                }
+            })
+            .collect()
+    }
+
+    /// `-a,b +c,d` as [`headers`] writes it.
+    fn expected(git: &str) -> String {
+        let (old, new) = git.split_once(' ').expect("two halves");
+        if new.ends_with(",0") {
+            new.to_owned()
+        } else if old.ends_with(",0") {
+            format!("a{new}")
+        } else {
+            format!("m{new}")
+        }
+    }
+
+    #[test]
+    fn markers_match_git_diff_unified_0() {
+        // Headers printed by git 2.x with `--unified=0 --diff-algorithm=myers`.
+        let cases: &[(&str, &str, &[&str])] = &[
+            ("a\nb\nc\n", "x\nb\nc\n", &["-1 +1"]),
+            ("a\nb\nc\n", "a\nb\nc\nd\ne\n", &["-3,0 +4,2"]),
+            ("a\nb\n", "z\na\nb\n", &["-0,0 +1"]),
+            ("a\nb\nc\n", "b\nc\n", &["-1 +0,0"]),
+            ("a\nb\nc\n", "a\n", &["-2,2 +1,0"]),
+            ("a\nb", "a\nb\n", &["-2 +2"]),
+            ("a\nb", "a\nB", &["-2 +2"]),
+            (
+                "a\r\nb\r\nc\r\n",
+                "a\r\nB\r\nc\r\nd\r\n",
+                &["-2 +2", "-3,0 +4"],
+            ),
+            (
+                "-- héllo\nSELECT 'ü';\n-- 漢字\n",
+                "-- héllo\nSELECT 'ü😀';\nSELECT 1;\n-- 漢字\n",
+                &["-2 +2,2"],
+            ),
+            (
+                "1\n2\n3\n4\n5\n6\n7\n",
+                "1\nTWO\n3\n4\n5\n7\n8\n",
+                &["-2 +2", "-6 +5,0", "-7,0 +7"],
+            ),
+            ("", "a\nb\n", &["-0,0 +1,2"]),
+            ("a\nb\n", "", &["-1,2 +0,0"]),
+        ];
+        for (head, current, git) in cases {
+            let want: Vec<String> = git.iter().map(|h| expected(h)).collect();
+            assert_eq!(headers(head, current), want, "{head:?} → {current:?}");
+        }
+        assert!(line_changes("a\n", "a\n").is_empty());
+    }
     use proptest::prelude::*;
 
     fn changed(line: &TextLine) -> Vec<&str> {

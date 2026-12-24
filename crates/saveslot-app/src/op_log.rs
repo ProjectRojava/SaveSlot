@@ -456,10 +456,10 @@ impl OpLogView {
                     )
                     .child(
                         Button::new("op-log-clear")
-                            .ghost()
                             .xsmall()
                             .map(|b| crate::ui::label_font(b, cx))
                             .label(t!("op-log-clear"))
+                            .with_variant(crate::ui::destructive(cx))
                             .on_click(move |_, _, cx| this.update(cx, |v, cx| v.clear(cx))),
                     ),
             )

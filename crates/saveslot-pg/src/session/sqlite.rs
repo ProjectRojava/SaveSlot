@@ -52,6 +52,7 @@ impl SessionHandle {
             state: state_rx,
             info,
             tx_status,
+            cancels: Default::default(),
             timing: Default::default(),
         })
     }
@@ -210,6 +211,8 @@ fn serve(
                 crate::load::serve_sqlite_load(&mut engine, spec, rx, ready)
             }
             Command::Sqlite(job) => job(&mut engine),
+            // Dropping the job drops its reply: the caller sees `SessionClosed`.
+            Command::MySql(_) => {}
             Command::Close => {}
         }
         let _ = state.send(SessionState::Idle);

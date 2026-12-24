@@ -24,7 +24,7 @@ body:
     id: db
     attributes:
       label: Database
-      options: ["PostgreSQL", "CockroachDB", "Both / not database related"]
+      options: ["PostgreSQL", "CockroachDB", "MySQL", "MariaDB", "SQLite", "Several / not database related"]
     validations:
       required: true
   - type: input

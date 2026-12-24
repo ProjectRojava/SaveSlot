@@ -1,0 +1,72 @@
+{
+  "query": "/* select#1 */ select `c`.`name` AS `name`,`o`.`total` AS `total` from `phase16j_fixture`.`customers` `c` join `phase16j_fixture`.`orders` `o` where ((`o`.`customer_id` = `c`.`id`) and (`c`.`id` < 20))",
+  "query_plan": {
+    "inputs": [
+      {
+        "inputs": [
+          {
+            "alias": "c",
+            "ranges": [
+              "(id < 20)"
+            ],
+            "covering": false,
+            "operation": "Index range scan on c using PRIMARY over (id < 20)",
+            "index_name": "PRIMARY",
+            "table_name": "customers",
+            "access_type": "index",
+            "key_columns": [
+              "id"
+            ],
+            "schema_name": "phase16j_fixture",
+            "used_columns": [
+              "id",
+              "name"
+            ],
+            "estimated_rows": 19.0,
+            "index_access_type": "index_range_scan",
+            "estimated_total_cost": 4.064832146490336
+          }
+        ],
+        "condition": "(c.id < 20)",
+        "operation": "Filter: (c.id < 20)",
+        "access_type": "filter",
+        "estimated_rows": 19.0,
+        "filter_columns": [
+          "c.id"
+        ],
+        "estimated_total_cost": 4.064832146490336
+      },
+      {
+        "alias": "o",
+        "covering": false,
+        "operation": "Index lookup on o using orders_customer (customer_id = c.id)",
+        "index_name": "orders_customer",
+        "table_name": "orders",
+        "access_type": "index",
+        "key_columns": [
+          "customer_id"
+        ],
+        "schema_name": "phase16j_fixture",
+        "used_columns": [
+          "customer_id",
+          "total"
+        ],
+        "estimated_rows": 51.24049377441406,
+        "lookup_condition": "customer_id = c.id",
+        "index_access_type": "index_lookup",
+        "lookup_references": [
+          "phase16j_fixture.c.id"
+        ],
+        "estimated_total_cost": 13.079810252942536
+      }
+    ],
+    "join_type": "inner join",
+    "operation": "Nested loop inner join",
+    "access_type": "join",
+    "estimated_rows": 973.5693817138672,
+    "join_algorithm": "nested_loop",
+    "estimated_total_cost": 344.8141157463439
+  },
+  "query_type": "select",
+  "json_schema_version": "2.0"
+}

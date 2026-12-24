@@ -318,7 +318,8 @@ impl Inspection for UnsupportedSyntax {
         Severity::Warning
     }
     fn applies_to(&self, dialect: Dialect) -> bool {
-        dialect != Dialect::CockroachDb
+        // MySQL and MariaDB have `unsupported-syntax-for-version`.
+        matches!(dialect, Dialect::Postgres | Dialect::Sqlite)
     }
     fn check(&self, c: &Check<'_>, out: &mut Vec<Finding>) {
         let Some(have) = c.analysis.server_version() else {

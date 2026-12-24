@@ -14,6 +14,7 @@ use saveslot_model::{
 };
 
 mod cursor;
+mod mysql;
 mod statements;
 mod table;
 #[cfg(test)]
@@ -72,10 +73,6 @@ struct Reader {
 }
 
 impl Reader {
-    fn keep_case(&self) -> bool {
-        self.engine == EngineKind::Sqlite
-    }
-
     fn server(&self) -> bool {
         self.engine.capabilities().contains(Capabilities::ROLES)
     }
@@ -139,21 +136,25 @@ impl Reader {
 
     fn statement(&mut self, statement: &ScriptStatement) -> Parsed<Option<&'static str>> {
         let text = statement.text.trim().trim_end_matches(';').trim_end();
-        let mut c = Cursor::new(text, self.keep_case());
+        let mut c = Cursor::new(text, self.engine);
         if statement.is_meta {
             return Ok(Some("a psql command"));
         }
         match c.upper().as_str() {
             "CREATE" => self.create(&mut c, text)?,
+            "USE" if self.engine.is_mysql_family() => self.mysql_use(&mut c)?,
             "ALTER" => self.alter(&mut c)?,
             "DROP" => self.drop_statement(&mut c)?,
             "COMMENT" => self.comment(&mut c)?,
             "GRANT" | "REVOKE" => self.grant(&mut c)?,
-            "INSERT" | "UPDATE" | "DELETE" | "COPY" | "SELECT" | "WITH" | "TRUNCATE" => {
+            "INSERT" | "UPDATE" | "DELETE" | "COPY" | "SELECT" | "WITH" | "TRUNCATE"
+            | "REPLACE" | "LOAD" => {
                 return Ok(Some("data statements are not read"));
             }
             "SET" | "RESET" | "PRAGMA" | "BEGIN" | "COMMIT" | "END" | "START" | "ROLLBACK"
-            | "ANALYZE" | "VACUUM" => return Ok(Some("a setting or transaction statement")),
+            | "ANALYZE" | "VACUUM" | "LOCK" | "UNLOCK" | "DELIMITER" => {
+                return Ok(Some("a setting or transaction statement"));
+            }
             "" => return Ok(None),
             _ => return Err("this kind of statement is not read".into()),
         }
@@ -241,7 +242,6 @@ impl Reader {
 
 /// What reads what, from the names in the texts: the diff orders its statements by it.
 fn dependencies(schema: &mut SchemaModel, engine: EngineKind) {
-    let keep_case = engine == EngineKind::Sqlite;
     let mut edges = Vec::new();
     for o in &schema.objects {
         let text = match &o.body {
@@ -250,7 +250,7 @@ fn dependencies(schema: &mut SchemaModel, engine: EngineKind) {
             _ => None,
         };
         let Some(text) = text else { continue };
-        let mut c = Cursor::new(text, keep_case);
+        let mut c = Cursor::new(text, engine);
         let mut words = Vec::new();
         while !c.done() {
             match c.name() {

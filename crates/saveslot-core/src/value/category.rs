@@ -75,6 +75,12 @@ impl TypeCategory {
                 .as_deref()
                 .map_or(TypeCategory::Scalar(Scalar::Other), sqlite_category);
         }
+        if matches!(dialect.engine(), EngineKind::MySql | EngineKind::MariaDb) {
+            return column
+                .type_name
+                .as_deref()
+                .map_or(TypeCategory::Scalar(Scalar::Other), mysql_category);
+        }
         of_oid(column.type_oid)
             .or_else(|| column.type_name.as_deref().and_then(of_name))
             .unwrap_or(TypeCategory::Scalar(Scalar::Other))
@@ -86,6 +92,35 @@ impl TypeCategory {
             TypeCategory::Scalar(s) | TypeCategory::Array(s) | TypeCategory::Range(s) => s,
         }
     }
+}
+
+/// MySQL and MariaDB have no type oids: the type is the name, either the column type
+/// (`int unsigned`, `varchar(40)`, `enum('a','b')`) or the wire type (`bigint unsigned`, `blob`).
+/// Everything the text of which is not worth a parser (`year`, `bit`, `enum`, `set`, spatial)
+/// is text or an integer; zero dates fail their parser and stay text.
+fn mysql_category(type_name: &str) -> TypeCategory {
+    let base = type_name
+        .trim()
+        .split(|c: char| c == '(' || c.is_whitespace())
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    TypeCategory::Scalar(match base.as_str() {
+        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "year" | "bit" => {
+            Scalar::Int
+        }
+        "decimal" | "numeric" | "dec" | "fixed" => Scalar::Numeric,
+        // A FLOAT is read as a double (see `Dialect::select_expr`).
+        "float" | "double" | "real" => Scalar::Float64,
+        "char" | "varchar" | "tinytext" | "text" | "mediumtext" | "longtext" | "enum" | "set"
+        | "string" | "var_string" => Scalar::Text,
+        "binary" | "varbinary" | "tinyblob" | "blob" | "mediumblob" | "longblob" => Scalar::Bytes,
+        "date" => Scalar::Date,
+        "time" => Scalar::Time,
+        "datetime" | "timestamp" => Scalar::Timestamp,
+        "json" => Scalar::Json,
+        _ => Scalar::Other,
+    })
 }
 
 fn sqlite_category(declared: &str) -> TypeCategory {
@@ -192,6 +227,27 @@ mod tests {
         assert_eq!(
             TypeCategory::of_column(d, &col(90_001, Some("my_enum"))),
             TypeCategory::Scalar(Scalar::Other)
+        );
+    }
+
+    #[test]
+    fn mysql_columns_are_categorised_by_name_whether_column_type_or_wire_type() {
+        let d = dialect_for(EngineKind::MySql);
+        let of = |name: &str| TypeCategory::of_column(d, &col(0, Some(name))).scalar();
+        assert_eq!(of("int unsigned"), Scalar::Int);
+        assert_eq!(of("bigint unsigned"), Scalar::Int);
+        assert_eq!(of("tinyint(1)"), Scalar::Int);
+        assert_eq!(of("decimal(65,30)"), Scalar::Numeric);
+        assert_eq!(of("float"), Scalar::Float64);
+        assert_eq!(of("varchar(40)"), Scalar::Text);
+        assert_eq!(of("enum('a','b')"), Scalar::Text);
+        assert_eq!(of("longblob"), Scalar::Bytes);
+        assert_eq!(of("datetime(6)"), Scalar::Timestamp);
+        assert_eq!(of("json"), Scalar::Json);
+        assert_eq!(of("point"), Scalar::Other);
+        assert_eq!(
+            TypeCategory::of_column(dialect_for(EngineKind::MariaDb), &col(0, None)).scalar(),
+            Scalar::Other
         );
     }
 

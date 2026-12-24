@@ -4,6 +4,8 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -16,6 +18,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
+use saveslot_lang::SymbolKind;
 use saveslot_model::{Boosts, ObjectId, SearchIndex, fuzzy_match};
 
 use crate::actions::*;
@@ -24,20 +27,25 @@ use crate::profile_connections::ProfileConnections;
 use crate::settings_view::{SETTINGS, Setting};
 use crate::sidebar::ObjectRef;
 use crate::state::AppState;
+use crate::workspace_state::Index;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaletteTab {
     All,
     Objects,
+    Files,
+    Symbols,
     Actions,
     Settings,
     Sources,
 }
 
 impl PaletteTab {
-    pub const ALL: [PaletteTab; 5] = [
+    pub const ALL: [PaletteTab; 7] = [
         PaletteTab::All,
         PaletteTab::Objects,
+        PaletteTab::Files,
+        PaletteTab::Symbols,
         PaletteTab::Actions,
         PaletteTab::Settings,
         PaletteTab::Sources,
@@ -47,6 +55,8 @@ impl PaletteTab {
         match self {
             PaletteTab::All => "All",
             PaletteTab::Objects => "Objects",
+            PaletteTab::Files => "Files",
+            PaletteTab::Symbols => "Symbols",
             PaletteTab::Actions => "Actions",
             PaletteTab::Settings => "Settings",
             PaletteTab::Sources => "Sources",
@@ -57,6 +67,8 @@ impl PaletteTab {
         match self {
             PaletteTab::All => "Search objects, actions and settings",
             PaletteTab::Objects => "Go to object (kind:view, schema.name, ord_it)",
+            PaletteTab::Files => "Go to file",
+            PaletteTab::Symbols => "Go to symbol in the workspace's files",
             PaletteTab::Actions => "Find action",
             PaletteTab::Settings => "Find setting",
             PaletteTab::Sources => "Search in view, routine and trigger sources",
@@ -74,6 +86,13 @@ pub enum Target {
     Source {
         object: ObjectRef,
         line: usize,
+    },
+    /// A file of the workspace.
+    File(PathBuf),
+    /// A place in a file: a byte offset in its text.
+    Symbol {
+        path: PathBuf,
+        offset: usize,
     },
 }
 
@@ -93,6 +112,24 @@ struct ResultRow {
     tag: &'static str,
     highlight: Vec<Range<usize>>,
     target: Target,
+}
+
+/// The workspace's folder and its files, once read.
+fn indexed(cx: &App) -> Option<(PathBuf, Arc<Index>)> {
+    let workspace = crate::workspace_state::current(cx)?;
+    let workspace = workspace.read(cx);
+    Some((workspace.open.root.clone(), workspace.index()?.clone()))
+}
+
+/// The `limit` best matches: highest score, then the shortest text.
+fn best<T>(mut found: Vec<(i32, &str, T)>, limit: usize) -> Vec<(i32, &str, T)> {
+    found.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.len().cmp(&b.1.len()))
+            .then_with(|| a.1.cmp(b.1))
+    });
+    found.truncate(limit);
+    found
 }
 
 /// Actions that are not for people: developer demos and the palette's own keys.
@@ -154,6 +191,11 @@ impl SearchPalette {
             focus: cx.focus_handle(),
             _subs: vec![s1],
         };
+        if let Some(workspace) = crate::workspace_state::current(cx) {
+            // The first read may finish, or files change, while the palette is open.
+            this._subs
+                .push(cx.observe(&workspace, |this: &mut Self, _, cx| this.refresh(cx)));
+        }
         this.refresh(cx);
         this
     }
@@ -253,6 +295,73 @@ impl SearchPalette {
             .collect()
     }
 
+    fn file_rows(&self, q: &str, limit: usize, cx: &App) -> Vec<ResultRow> {
+        let Some((root, index)) = indexed(cx) else {
+            return Vec::new();
+        };
+        let found = index
+            .files()
+            .filter_map(|(path, _)| {
+                let (score, highlight) = if q.trim().is_empty() {
+                    (0, Vec::new())
+                } else {
+                    fuzzy_match(path.as_str(), q)?
+                };
+                Some((score, path.as_str(), highlight))
+            })
+            .collect();
+        best(found, limit)
+            .into_iter()
+            .map(|(_, path, highlight)| ResultRow {
+                title: path.to_owned(),
+                detail: String::new(),
+                tag: "File",
+                highlight,
+                target: Target::File(root.join(path)),
+            })
+            .collect()
+    }
+
+    /// What the files declare: created objects, `WITH` names and, with `statements`, statements.
+    fn symbol_rows(&self, q: &str, limit: usize, statements: bool, cx: &App) -> Vec<ResultRow> {
+        let Some((root, index)) = indexed(cx) else {
+            return Vec::new();
+        };
+        let found = index
+            .files()
+            .flat_map(|(path, entry)| entry.symbols.iter().map(move |s| (path.as_str(), s)))
+            .filter(|(_, s)| match s.kind {
+                SymbolKind::Created | SymbolKind::Cte => true,
+                SymbolKind::Statement => statements,
+                SymbolKind::Referenced => false,
+            })
+            .filter_map(|(path, s)| {
+                let (score, highlight) = fuzzy_match(&s.name, q)?;
+                Some((score, s.name.as_str(), (highlight, path, s)))
+            })
+            .collect();
+        best(found, limit)
+            .into_iter()
+            .map(|(_, name, (highlight, path, s))| {
+                let kind = match s.kind {
+                    SymbolKind::Created => "Created",
+                    SymbolKind::Cte => "WITH",
+                    SymbolKind::Statement | SymbolKind::Referenced => "Statement",
+                };
+                ResultRow {
+                    title: name.to_owned(),
+                    detail: format!("{kind} · {path}:{}", s.line),
+                    tag: "Symbol",
+                    highlight,
+                    target: Target::Symbol {
+                        path: root.join(path),
+                        offset: s.offset,
+                    },
+                }
+            })
+            .collect()
+    }
+
     fn source_rows(&mut self, q: &str, limit: usize) -> Vec<ResultRow> {
         let total = self.index.len();
         let with = self.index.searchable_sources();
@@ -295,16 +404,31 @@ impl SearchPalette {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let q = self.query(cx);
         self.note = None;
-        self.results = if q.trim().is_empty() && self.tab != PaletteTab::Objects {
+        let workspace = crate::workspace_state::current(cx);
+        if matches!(self.tab, PaletteTab::Files | PaletteTab::Symbols) {
+            self.note = match &workspace {
+                None => Some("Open a folder as a workspace to search its files.".to_owned()),
+                Some(w) if w.read(cx).index().is_none() => {
+                    Some("Still reading the workspace…".to_owned())
+                }
+                Some(_) => None,
+            };
+        }
+        let lists_all = matches!(self.tab, PaletteTab::Objects | PaletteTab::Files);
+        self.results = if q.trim().is_empty() && !lists_all {
             Vec::new()
         } else {
             match self.tab {
                 PaletteTab::Objects => self.object_rows(&q, 50),
+                PaletteTab::Files => self.file_rows(&q, 50, cx),
+                PaletteTab::Symbols => self.symbol_rows(&q, 50, true, cx),
                 PaletteTab::Actions => self.action_rows(&q, 50),
                 PaletteTab::Settings => self.setting_rows(&q, 50),
                 PaletteTab::Sources => self.source_rows(&q, 50),
                 PaletteTab::All => {
                     let mut v = self.object_rows(&q, 8);
+                    v.extend(self.file_rows(&q, 5, cx));
+                    v.extend(self.symbol_rows(&q, 5, false, cx));
                     v.extend(self.action_rows(&q, 5));
                     v.extend(self.setting_rows(&q, 3));
                     v

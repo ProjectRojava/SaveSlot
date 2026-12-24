@@ -58,19 +58,15 @@ fn panel_aggregates_over_100k_numeric_cells_equal_the_servers() {
         } else {
             format!("{value} * 0.001")
         };
-        let source = if sqlite {
-            format!(
-                "WITH RECURSIVE s(g) AS (SELECT 1 UNION ALL SELECT g + 1 FROM s WHERE g < {N}) \
-                 SELECT g, CASE WHEN g % 97 = 0 THEN NULL ELSE {value} END FROM s"
-            )
-        } else {
-            format!(
-                "SELECT g, CASE WHEN g % 97 = 0 THEN NULL ELSE {value} END \
-                 FROM generate_series(1, {N}) AS g"
-            )
-        };
+        let source = format!(
+            "SELECT g, CASE WHEN g % 97 = 0 THEN NULL ELSE {value} END FROM ({}) AS s",
+            t.series(N)
+        );
         for sql in [
-            format!("CREATE TABLE {TABLE} (id INTEGER PRIMARY KEY, x NUMERIC)"),
+            format!(
+                "CREATE TABLE {TABLE} (id INTEGER PRIMARY KEY, x {})",
+                if sqlite { "NUMERIC" } else { "NUMERIC(20,3)" }
+            ),
             format!("INSERT INTO {TABLE} (id, x) {source}"),
         ] {
             ok(&t, &exec(&s, &sql), &sql);
@@ -87,13 +83,23 @@ fn panel_aggregates_over_100k_numeric_cells_equal_the_servers() {
                 .map(|r| (category, r.first().and_then(|c| c.as_str()))),
         );
 
-        let cast = if sqlite { "" } else { "::text" };
+        let as_text = |e: &str| match t.engine {
+            EngineKind::Sqlite => e.to_owned(),
+            EngineKind::MySql | EngineKind::MariaDb => format!("CAST({e} AS CHAR)"),
+            _ => format!("{e}::text"),
+        };
         let server = query(
             &t,
             &s,
             &format!(
-                "SELECT count(*){cast}, count(x){cast}, count(DISTINCT x){cast}, sum(x){cast}, \
-                 avg(x){cast}, min(x){cast}, max(x){cast} FROM {TABLE}"
+                "SELECT {}, {}, {}, {}, {}, {}, {} FROM {TABLE}",
+                as_text("count(*)"),
+                as_text("count(x)"),
+                as_text("count(DISTINCT x)"),
+                as_text("sum(x)"),
+                as_text("avg(x)"),
+                as_text("min(x)"),
+                as_text("max(x)")
             ),
         );
         let server = server.first().expect("one row");

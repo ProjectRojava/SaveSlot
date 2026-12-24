@@ -1,0 +1,59 @@
+{
+  "query": "/* select#1 */ select `phase16j_fixture`.`orders`.`customer_id` AS `customer_id`,sum(`phase16j_fixture`.`orders`.`total`) AS `s` from `phase16j_fixture`.`orders` group by `phase16j_fixture`.`orders`.`customer_id` order by `s` desc limit 5",
+  "query_plan": {
+    "limit": 5,
+    "inputs": [
+      {
+        "inputs": [
+          {
+            "inputs": [
+              {
+                "inputs": [
+                  {
+                    "covering": false,
+                    "operation": "Index scan on orders using orders_customer",
+                    "index_name": "orders_customer",
+                    "table_name": "orders",
+                    "access_type": "index",
+                    "schema_name": "phase16j_fixture",
+                    "used_columns": [
+                      "id",
+                      "customer_id",
+                      "total"
+                    ],
+                    "estimated_rows": 49857.0,
+                    "index_access_type": "index_scan",
+                    "estimated_total_cost": 5025.950000000001
+                  }
+                ],
+                "group_by": true,
+                "functions": [
+                  "sum(orders.total)"
+                ],
+                "operation": "Group aggregate: sum(orders.total)",
+                "access_type": "aggregate",
+                "estimated_rows": 973.0,
+                "estimated_total_cost": 16513.73801843318
+              }
+            ],
+            "operation": "Stream results",
+            "access_type": "stream",
+            "estimated_rows": 973.0,
+            "estimated_total_cost": 16513.73801843318
+          }
+        ],
+        "operation": "Sort: s DESC, limit input to 5 row(s) per chunk",
+        "access_type": "sort",
+        "sort_fields": [
+          "s DESC"
+        ],
+        "per_chunk_limit": 5
+      }
+    ],
+    "operation": "Limit: 5 row(s)",
+    "access_type": "limit",
+    "limit_offset": 0
+  },
+  "query_type": "select",
+  "json_schema_version": "2.0"
+}

@@ -16,6 +16,7 @@ tempfile = "3"
 [dev-dependencies]
 proptest = "1"
 saveslot-core = { workspace = true }
+saveslot-lang = { workspace = true, features = ["testing"] }
 saveslot-schema = { workspace = true, features = ["testing"] }
 
 [lints]

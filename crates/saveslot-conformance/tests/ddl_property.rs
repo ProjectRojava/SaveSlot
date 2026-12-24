@@ -7,7 +7,7 @@
 
 use proptest::strategy::{Strategy, ValueTree};
 use proptest::test_runner::TestRunner;
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets};
 use saveslot_core::{EngineKind, SchemaStatement};
 use saveslot_model::{Body, DatabaseModel, Level, ObjectKind, SchemaModel};
 use saveslot_pg::SessionHandle;
@@ -89,8 +89,11 @@ fn statements(
     let mut changes = diff(side(from), side(to), &options).expect("comparable");
     if !as_read {
         // `depends_on` is not used by `script`.
+        // A MySQL or MariaDB view is stored as the server rewrote it (`select `t`.`id` AS `id` …`).
+        let unspelled =
+            |kind| is_code(kind) || (t.engine.is_mysql_family() && kind == ObjectKind::View);
         changes.retain(|c| {
-            !matches!(&c.object, Subject::Object(k) if is_code(k.kind)
+            !matches!(&c.object, Subject::Object(k) if unspelled(k.kind)
                 && from.schemas.iter().any(|s| s.objects.iter().any(|o| o.meta.name == k.name)))
         });
     }
@@ -140,7 +143,45 @@ impl Drop for Cleanup<'_> {
     }
 }
 
+/// Drops the private database of a MySQL or MariaDB pair even when the test fails.
+struct DropDatabase<'a> {
+    target: &'a Target,
+    name: String,
+}
+
+impl Drop for DropDatabase<'_> {
+    fn drop(&mut self) {
+        self.target.drop_private_database(&self.name);
+    }
+}
+
+/// MySQL and MariaDB: the schema is a database, which the test user may not create, so a private
+/// one is made for the pair (and again between its two halves).
+fn mysql_pair(t: &Target, n: usize, a: DatabaseModel, b: DatabaseModel) {
+    let name = format!("phase16h_prop_{}_{n}", std::process::id());
+    let _drop = DropDatabase {
+        target: t,
+        name: name.clone(),
+    };
+    let (a, b) = (moved(a, t.database(), &name), moved(b, t.database(), &name));
+    let empty = DatabaseModel {
+        name: t.database().to_owned(),
+        schemas: vec![SchemaModel::new(&name, Level::Sources)],
+        shared: Vec::new(),
+    };
+    let s = t.create_private_database(&name);
+    apply(t, &s, &empty, &b, false);
+    let wanted = read(t, &s, &name);
+    let s = t.create_private_database(&name);
+    apply(t, &s, &empty, &a, false);
+    let got = read(t, &s, &name);
+    apply(t, &s, &got, &wanted, true);
+}
+
 fn pair(t: &Target, n: usize, a: DatabaseModel, b: DatabaseModel) {
+    if MYSQL_FAMILY.contains(&t.engine) {
+        return mysql_pair(t, n, a, b);
+    }
     let s = t.connect();
     let server = t.engine != EngineKind::Sqlite;
     let schema = if server {

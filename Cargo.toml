@@ -5,7 +5,7 @@ members = ["crates/*"]
 exclude = ["spikes", "vendor", "fuzz"]
 
 [workspace.package]
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-only"
@@ -16,6 +16,7 @@ saveslot-pg = { path = "crates/saveslot-pg" }
 saveslot-store = { path = "crates/saveslot-store" }
 saveslot-net = { path = "crates/saveslot-net" }
 saveslot-sqlite = { path = "crates/saveslot-sqlite" }
+saveslot-mysql = { path = "crates/saveslot-mysql" }
 saveslot-model = { path = "crates/saveslot-model" }
 saveslot-sql = { path = "crates/saveslot-sql" }
 saveslot-lang = { path = "crates/saveslot-lang" }
@@ -25,11 +26,21 @@ saveslot-transfer = { path = "crates/saveslot-transfer" }
 saveslot-conformance = { path = "crates/saveslot-conformance" }
 
 async-trait = "0.1"
+# MySQL and MariaDB driver (ADR-082). Pinned: the 0.x line changes its API between minors. The `client_ed25519`
+# feature is MariaDB's ed25519 login; it pulls curve25519-dalek (advisory ignored in deny.toml).
+bytes = "1"
+mysql_async = { version = "=0.37.1", default-features = false, features = ["default-rustls-ring", "client_ed25519"] }
+# The protocol crate under `mysql_async`, patched below (ADR-094); named here for the test of the patch.
+mysql_common = { version = "=0.37.3", default-features = false }
 # Pinned: the 0.18 line is alpha (ADR-022).
 rowan = "=0.16.1"
 percent-encoding = "2"
 url = "2"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
+# File stamps of the workspace's files, and the move to the trash (ADR-089). `trash` 5.4.2 is its
+# last release.
+sha2 = "=0.10.9"
+trash = "=5.4.2"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 # Excel export (S18): constant-memory worksheets keep a million-row export at a few MB.
 rust_xlsxwriter = { version = "=0.105.0", features = ["constant_memory", "chrono"] }
@@ -94,3 +105,6 @@ opt-level = 2
 # upstream makes the margin configurable.
 [patch.crates-io]
 gpui-component = { path = "vendor/gpui-component" }
+# mysql_common 0.37.3 with the ed25519 login fix of 0.38.2 (ADR-094). Drop this once a released
+# `mysql_async` uses 0.38.2 or later.
+mysql_common = { path = "vendor/mysql_common" }

@@ -534,6 +534,178 @@ fn contains_aggregate(expr: &SyntaxNode) -> bool {
     false
 }
 
+/// Calls `found(text, range)` for each column of a select list that is neither grouped nor inside
+/// an aggregate: the columns a server that enforces `GROUP BY` rejects. `single_source` skips
+/// queries with a join, for the engines that deduce more than a primary key (MySQL).
+pub(super) fn ungrouped_columns(
+    c: &Check<'_>,
+    single_source: bool,
+    mut found: impl FnMut(&str, std::ops::Range<usize>),
+) {
+    for core in c
+        .node
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::SELECT_CORE)
+    {
+        let Some(select) = core
+            .children()
+            .find(|n| n.kind() == SyntaxKind::SELECT_CLAUSE)
+        else {
+            continue;
+        };
+        if single_source
+            && core
+                .children()
+                .find(|n| n.kind() == SyntaxKind::FROM_CLAUSE)
+                .is_some_and(|f| {
+                    f.children().count() > 1
+                        || f.descendants().any(|n| n.kind() == SyntaxKind::JOIN_CLAUSE)
+                })
+        {
+            continue;
+        }
+        let items: Vec<SyntaxNode> = select
+            .children()
+            .filter(|n| n.kind() == SyntaxKind::SELECT_ITEM)
+            .collect();
+        let group = core
+            .children()
+            .find(|n| n.kind() == SyntaxKind::GROUP_BY_CLAUSE);
+        if group.as_ref().is_some_and(|g| {
+            g.descendants()
+                .any(|n| n.kind() == SyntaxKind::GROUPING_SETS)
+                || g.text().to_string().to_ascii_lowercase().contains("rollup")
+                || g.text().to_string().to_ascii_lowercase().contains("cube")
+        }) {
+            continue;
+        }
+        let has_aggregate = items.iter().any(contains_aggregate)
+            || core
+                .children()
+                .any(|n| n.kind() == SyntaxKind::HAVING_CLAUSE);
+        if group.is_none() && !has_aggregate {
+            continue;
+        }
+        let exprs: Vec<SyntaxNode> = group
+            .as_ref()
+            .map(|g| g.children().collect())
+            .unwrap_or_default();
+        // `GROUP BY 1` and `GROUP BY alias` group a whole select item.
+        let mut grouped_items = BTreeSet::new();
+        let mut group_texts = BTreeSet::new();
+        let alias_of = |item: &SyntaxNode| {
+            item.children()
+                .find(|n| n.kind() == SyntaxKind::ALIAS)
+                .and_then(|a| {
+                    a.children_with_tokens()
+                        .filter_map(|e| e.into_token())
+                        .filter(|t| matches!(t.kind(), SyntaxKind::WORD | SyntaxKind::QUOTED_IDENT))
+                        .last()
+                })
+                .map(|t| ident_text(&t).to_lowercase())
+        };
+        for e in &exprs {
+            let text = normalized(e);
+            if e.kind() == SyntaxKind::LITERAL
+                && let Ok(n) = text.parse::<usize>()
+            {
+                grouped_items.insert(n.wrapping_sub(1));
+                continue;
+            }
+            if let Some(i) = items
+                .iter()
+                .position(|it| alias_of(it).is_some_and(|a| a == text))
+            {
+                grouped_items.insert(i);
+            }
+            group_texts.insert(text);
+        }
+        // Columns of a table whose whole primary key is grouped.
+        let mut grouped_columns: BTreeMap<ObjectId, BTreeSet<String>> = BTreeMap::new();
+        let resolve = |col: &SyntaxNode| -> Option<(ObjectId, String)> {
+            let r = c.analysis.reference_at(range(col).end)?;
+            if r.range != range(col) {
+                return None;
+            }
+            match &r.resolved {
+                Resolved::Column {
+                    owner: ColumnOwner::Object(id),
+                    name,
+                    ..
+                } => Some((id.clone(), name.to_lowercase())),
+                _ => None,
+            }
+        };
+        for e in &exprs {
+            for col in std::iter::once(e.clone())
+                .chain(e.descendants())
+                .filter(|n| n.kind() == SyntaxKind::COLUMN_REF)
+            {
+                if let Some((id, name)) = resolve(&col) {
+                    grouped_columns.entry(id).or_default().insert(name);
+                }
+            }
+        }
+        let key_grouped = |id: &ObjectId| -> bool {
+            let snap = c.analysis.snapshot();
+            let Some(Body::Table(t)) = snap.index().get(snap.database(), id).map(|o| &o.body)
+            else {
+                return false;
+            };
+            let Some(pk) = t
+                .constraints
+                .iter()
+                .find(|k| k.kind == ConstraintKind::PrimaryKey)
+            else {
+                return false;
+            };
+            let have = grouped_columns.get(id);
+            !pk.columns.is_empty()
+                && pk
+                    .columns
+                    .iter()
+                    .all(|k| have.is_some_and(|h| h.contains(&k.to_lowercase())))
+        };
+        for (i, item) in items.iter().enumerate() {
+            if grouped_items.contains(&i) {
+                continue;
+            }
+            let Some(expr) = child_nodes(item)
+                .into_iter()
+                .find(|n| n.kind() != SyntaxKind::ALIAS)
+            else {
+                continue;
+            };
+            if group_texts.contains(&normalized(&expr)) {
+                continue;
+            }
+            for col in ungrouped_refs(&expr) {
+                // Inside a grouped expression such as `date_trunc('day', x)`.
+                if col
+                    .ancestors()
+                    .take_while(|a| range(a) != range(item))
+                    .any(|a| group_texts.contains(&normalized(&a)))
+                {
+                    continue;
+                }
+                let Some(cr) = ColumnRef::cast(col.clone()) else {
+                    continue;
+                };
+                if cr.is_star() {
+                    continue;
+                }
+                let Some((id, name)) = resolve(&col) else {
+                    continue;
+                };
+                if grouped_columns.get(&id).is_some_and(|g| g.contains(&name)) || key_grouped(&id) {
+                    continue;
+                }
+                found(&col.text().to_string(), range(&col));
+            }
+        }
+    }
+}
+
 impl Inspection for GroupByMissing {
     fn id(&self) -> &'static str {
         "group-by-missing"
@@ -548,176 +720,28 @@ impl Inspection for GroupByMissing {
         Severity::Error
     }
     fn applies_to(&self, dialect: Dialect) -> bool {
-        // SQLite accepts bare columns next to aggregates.
-        dialect != Dialect::Sqlite
+        // SQLite accepts bare columns next to aggregates; MySQL has `non-aggregated-column`.
+        !matches!(dialect, Dialect::Sqlite | Dialect::MySql(_))
     }
     fn check(&self, c: &Check<'_>, out: &mut Vec<Finding>) {
-        for core in c
-            .node
-            .descendants()
-            .filter(|n| n.kind() == SyntaxKind::SELECT_CORE)
-        {
-            let Some(select) = core
-                .children()
-                .find(|n| n.kind() == SyntaxKind::SELECT_CLAUSE)
-            else {
-                continue;
-            };
-            let items: Vec<SyntaxNode> = select
-                .children()
-                .filter(|n| n.kind() == SyntaxKind::SELECT_ITEM)
-                .collect();
-            let group = core
-                .children()
-                .find(|n| n.kind() == SyntaxKind::GROUP_BY_CLAUSE);
-            if group.as_ref().is_some_and(|g| {
-                g.descendants()
-                    .any(|n| n.kind() == SyntaxKind::GROUPING_SETS)
-                    || g.text().to_string().to_ascii_lowercase().contains("rollup")
-                    || g.text().to_string().to_ascii_lowercase().contains("cube")
-            }) {
-                continue;
-            }
-            let has_aggregate = items.iter().any(contains_aggregate)
-                || core
-                    .children()
-                    .any(|n| n.kind() == SyntaxKind::HAVING_CLAUSE);
-            if group.is_none() && !has_aggregate {
-                continue;
-            }
-            let exprs: Vec<SyntaxNode> = group
-                .as_ref()
-                .map(|g| g.children().collect())
-                .unwrap_or_default();
-            // `GROUP BY 1` and `GROUP BY alias` group a whole select item.
-            let mut grouped_items = BTreeSet::new();
-            let mut group_texts = BTreeSet::new();
-            let alias_of = |item: &SyntaxNode| {
-                item.children()
-                    .find(|n| n.kind() == SyntaxKind::ALIAS)
-                    .and_then(|a| {
-                        a.children_with_tokens()
-                            .filter_map(|e| e.into_token())
-                            .filter(|t| {
-                                matches!(t.kind(), SyntaxKind::WORD | SyntaxKind::QUOTED_IDENT)
-                            })
-                            .last()
-                    })
-                    .map(|t| ident_text(&t).to_lowercase())
-            };
-            for e in &exprs {
-                let text = normalized(e);
-                if e.kind() == SyntaxKind::LITERAL
-                    && let Ok(n) = text.parse::<usize>()
-                {
-                    grouped_items.insert(n.wrapping_sub(1));
-                    continue;
-                }
-                if let Some(i) = items
-                    .iter()
-                    .position(|it| alias_of(it).is_some_and(|a| a == text))
-                {
-                    grouped_items.insert(i);
-                }
-                group_texts.insert(text);
-            }
-            // Columns of a table whose whole primary key is grouped.
-            let mut grouped_columns: BTreeMap<ObjectId, BTreeSet<String>> = BTreeMap::new();
-            let resolve = |col: &SyntaxNode| -> Option<(ObjectId, String)> {
-                let r = c.analysis.reference_at(range(col).end)?;
-                if r.range != range(col) {
-                    return None;
-                }
-                match &r.resolved {
-                    Resolved::Column {
-                        owner: ColumnOwner::Object(id),
-                        name,
-                        ..
-                    } => Some((id.clone(), name.to_lowercase())),
-                    _ => None,
-                }
-            };
-            for e in &exprs {
-                for col in std::iter::once(e.clone())
-                    .chain(e.descendants())
-                    .filter(|n| n.kind() == SyntaxKind::COLUMN_REF)
-                {
-                    if let Some((id, name)) = resolve(&col) {
-                        grouped_columns.entry(id).or_default().insert(name);
-                    }
-                }
-            }
-            let key_grouped = |id: &ObjectId| -> bool {
-                let snap = c.analysis.snapshot();
-                let Some(Body::Table(t)) = snap.index().get(snap.database(), id).map(|o| &o.body)
-                else {
-                    return false;
-                };
-                let Some(pk) = t
-                    .constraints
-                    .iter()
-                    .find(|k| k.kind == ConstraintKind::PrimaryKey)
-                else {
-                    return false;
-                };
-                let have = grouped_columns.get(id);
-                !pk.columns.is_empty()
-                    && pk
-                        .columns
-                        .iter()
-                        .all(|k| have.is_some_and(|h| h.contains(&k.to_lowercase())))
-            };
-            for (i, item) in items.iter().enumerate() {
-                if grouped_items.contains(&i) {
-                    continue;
-                }
-                let Some(expr) = child_nodes(item)
-                    .into_iter()
-                    .find(|n| n.kind() != SyntaxKind::ALIAS)
-                else {
-                    continue;
-                };
-                if group_texts.contains(&normalized(&expr)) {
-                    continue;
-                }
-                for col in ungrouped_refs(&expr) {
-                    // Inside a grouped expression such as `date_trunc('day', x)`.
-                    if col
-                        .ancestors()
-                        .take_while(|a| range(a) != range(item))
-                        .any(|a| group_texts.contains(&normalized(&a)))
-                    {
-                        continue;
-                    }
-                    let Some(cr) = ColumnRef::cast(col.clone()) else {
-                        continue;
-                    };
-                    if cr.is_star() {
-                        continue;
-                    }
-                    let Some((id, name)) = resolve(&col) else {
-                        continue;
-                    };
-                    if grouped_columns.get(&id).is_some_and(|g| g.contains(&name))
-                        || key_grouped(&id)
-                    {
-                        continue;
-                    }
-                    out.push(
-                        Finding::new(
-                            self.id(),
-                            range(&col),
-                            format!(
-                                "{} must appear in the GROUP BY clause or be used in an aggregate function.",
-                                col.text()
-                            ),
-                            Severity::Error,
-                        )
-                        .fix(FixId::AddToGroupBy),
-                    );
-                }
-            }
+        // MySQL sees through joins and equalities this check does not (functional dependence),
+        // so there the question is `non-aggregated-column`, and only where it is not an error.
+        if matches!(c.dialect(), Dialect::MySql(_)) {
+            return;
         }
+        ungrouped_columns(c, false, |text, at| {
+            out.push(
+                Finding::new(
+                    self.id(),
+                    at,
+                    format!(
+                        "{text} must appear in the GROUP BY clause or be used in an aggregate function."
+                    ),
+                    Severity::Error,
+                )
+                .fix(FixId::AddToGroupBy),
+            );
+        });
     }
     fn positives(&self) -> &'static [&'static str] {
         &[

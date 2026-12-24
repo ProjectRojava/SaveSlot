@@ -12,14 +12,15 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px,
+    Styled as _, Window, div, px, rems,
 };
-use saveslot_core::EnvTag;
 use saveslot_core::folders::{self, Row};
+use saveslot_core::{EngineKind, EnvTag};
 use uuid::Uuid;
 
-use super::{ConnectionManager, SelectedBg as _, details, engine_icon, env_badge};
+use super::{ConnectionManager, SelectedBg as _, details, env_badge};
 use crate::actions::*;
+use crate::engine_icon::EngineIcon;
 use crate::i18n::t;
 use crate::state::AppState;
 use crate::theme::{env_color, folder_color, is_dark};
@@ -33,15 +34,27 @@ const PROFILE_HEIGHT: f32 = 48.;
 /// What is being dragged; also the picture that follows the pointer.
 #[derive(Clone)]
 pub(super) enum Dragged {
-    Profile { id: Uuid, name: SharedString },
-    Folder { path: String },
+    Profile {
+        id: Uuid,
+        name: SharedString,
+        engine: EngineKind,
+    },
+    Folder {
+        path: String,
+    },
 }
 
 impl Render for Dragged {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (icon, label) = match self {
-            Self::Profile { name, .. } => (IconName::Database, name.clone()),
-            Self::Folder { path } => (IconName::Folder, folders::leaf(path).to_owned().into()),
+            Self::Profile { name, engine, .. } => (
+                EngineIcon::new(*engine, rems(1.)).into_any_element(),
+                name.clone(),
+            ),
+            Self::Folder { path } => (
+                Icon::new(IconName::Folder).size_4().into_any_element(),
+                folders::leaf(path).to_owned().into(),
+            ),
         };
         h_flex()
             .gap(ui::space::SM)
@@ -53,7 +66,7 @@ impl Render for Dragged {
             .border_color(cx.theme().primary)
             .text_color(cx.theme().foreground)
             .text_size(ui::text::MD)
-            .child(Icon::new(icon).size_4())
+            .child(icon)
             .child(label)
     }
 }
@@ -318,6 +331,7 @@ impl ConnectionManager {
         let used = details::age(now, st.last_used(p.id));
         // Which server it reached last time, so similar names are told apart at a glance.
         let server = st.last_server(p.id).map(str::to_owned);
+        let engine = p.engine_reached(server.as_deref());
         // Name, environment and read-only together on the first line, the address under it; both
         // cut with an ellipsis rather than pushing the time away.
         let title = h_flex()
@@ -325,6 +339,14 @@ impl ConnectionManager {
             .gap(ui::space::SM)
             .child(div().min_w_0().truncate().child(p.name.clone()))
             .children(env_badge(shown, dark, badge_backdrop, cx))
+            .children(self.is_shared(p.id).then(|| {
+                ui::badge_on(
+                    t!("connections-workspace-badge"),
+                    cx.theme().info,
+                    badge_backdrop,
+                    cx,
+                )
+            }))
             .children(p.read_only.then(|| {
                 Icon::new(IconName::Lock)
                     .size_3()
@@ -336,6 +358,7 @@ impl ConnectionManager {
         let dragged = Dragged::Profile {
             id: p.id,
             name: p.name.clone().into(),
+            engine,
         };
         let row = h_flex()
             .id(("conn", i))
@@ -367,7 +390,7 @@ impl ConnectionManager {
                             .justify_center()
                             .bg(tile_bg)
                     })
-                    .child(Icon::new(engine_icon(p)).size_5()),
+                    .child(EngineIcon::new(engine, rems(1.5))),
             )
             .child(
                 v_flex().flex_1().min_w_0().child(title).child(

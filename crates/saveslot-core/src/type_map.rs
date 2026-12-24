@@ -36,7 +36,19 @@ pub fn map_type(from: EngineKind, to: EngineKind, source: &str) -> TargetType {
             fidelity: Fidelity::Exact,
         };
     }
-    let (name, exact) = render(to, &parse(from, source));
+    // MySQL and MariaDB spell each other's types; only MariaDB's own have no MySQL spelling.
+    if is_mysql(from) && is_mysql(to) && (from == to || !mariadb_only(source)) {
+        return TargetType {
+            name: source.trim().to_owned(),
+            fidelity: Fidelity::Exact,
+        };
+    }
+    let canon = if is_mysql(from) {
+        parse_mysql(source)
+    } else {
+        parse(from, source)
+    };
+    let (name, exact) = render(to, &canon);
     TargetType {
         name,
         fidelity: if exact {
@@ -45,6 +57,55 @@ pub fn map_type(from: EngineKind, to: EngineKind, source: &str) -> TargetType {
             Fidelity::Approximate
         },
     }
+}
+
+fn is_mysql(e: EngineKind) -> bool {
+    matches!(e, EngineKind::MySql | EngineKind::MariaDb)
+}
+
+fn mariadb_only(source: &str) -> bool {
+    let s = source.trim().to_ascii_lowercase();
+    matches!(s.as_str(), "uuid" | "inet4" | "inet6")
+}
+
+/// What a column of type `source` may lose on its way from `from` to `to`, for the copy preview.
+/// `None`: nothing worth a warning.
+pub fn lossy_reason(from: EngineKind, to: EngineKind, source: &str) -> Option<&'static str> {
+    if from == to || (is_mysql(from) && is_mysql(to)) {
+        return None;
+    }
+    if is_mysql(from) {
+        return match parse_mysql(source) {
+            Canon::Choice => Some(
+                "SET and ENUM values become plain text; the list of allowed values is not kept",
+            ),
+            Canon::Year => Some("YEAR becomes a number"),
+            Canon::Bit(_) => Some("BIT values become numbers"),
+            Canon::Geometry => Some("spatial values become raw bytes"),
+            Canon::Date | Canon::Timestamp | Canon::TimestampTz => {
+                Some("a zero date (0000-00-00) is not a valid date on the target")
+            }
+            Canon::Time => Some("TIME values below zero or past 24 hours do not fit"),
+            Canon::Numeric(_)
+                if to == EngineKind::Sqlite && source.to_ascii_lowercase().contains("unsigned") =>
+            {
+                Some("unsigned values above 9223372036854775807 are rounded")
+            }
+            _ => None,
+        };
+    }
+    if is_mysql(to) {
+        return match parse(from, source) {
+            Canon::TimestampTz => Some("the time zone is not kept: values are stored as UTC"),
+            Canon::TimeTz => Some("the time zone offset is kept as text"),
+            Canon::Interval => Some("intervals are stored as text"),
+            Canon::Array(_) => Some("arrays are stored as text"),
+            Canon::Numeric(None) => Some("more than 65 digits or 30 decimals do not fit"),
+            Canon::Float4 | Canon::Float8 => Some("NaN and infinity are refused"),
+            _ => None,
+        };
+    }
+    None
 }
 
 /// `map_type`, unless the user chose a type for this column.
@@ -132,6 +193,14 @@ enum Canon {
     Inet,
     Cidr,
     Array(Box<Canon>),
+    /// MySQL's `YEAR`.
+    Year,
+    /// MySQL's `SET` and `ENUM`.
+    Choice,
+    /// MySQL's `BIT`, with its width; values travel as decimal numbers.
+    Bit(u32),
+    /// MySQL's spatial types; values travel as `\x` bytes.
+    Geometry,
     /// Enums, domains, extension types, anything unknown.
     Other,
 }
@@ -219,6 +288,107 @@ fn parse(from: EngineKind, source: &str) -> Canon {
     }
 }
 
+/// A type as MySQL and MariaDB spell it (`int(10) unsigned`, `enum('a','b')`). Kept apart from
+/// [`parse`], which schema comparison uses: there `int unsigned` and `bigint` must stay different.
+fn parse_mysql(source: &str) -> Canon {
+    let lower = source.trim().to_ascii_lowercase();
+    let (head, tail) = match lower.split_once('(') {
+        Some((h, rest)) => {
+            let (args, after) = rest.rsplit_once(')').unwrap_or((rest, ""));
+            (h.trim(), (Some(args.replace(' ', "")), after))
+        }
+        None => (lower.as_str(), (None, "")),
+    };
+    let (args, after) = tail;
+    let mut words = head.split_whitespace().chain(after.split_whitespace());
+    let base = words.next().unwrap_or("");
+    let unsigned = words.any(|w| w == "unsigned" || w == "zerofill");
+    let args = args.filter(|a| !a.is_empty());
+    match base {
+        "bool" | "boolean" => Canon::Bool,
+        "tinyint" => Canon::Int2,
+        "smallint" if unsigned => Canon::Int4,
+        "smallint" => Canon::Int2,
+        "mediumint" => Canon::Int4,
+        "int" | "integer" if unsigned => Canon::Int8,
+        "int" | "integer" => Canon::Int4,
+        "bigint" if unsigned => Canon::Numeric(Some("20,0".into())),
+        "bigint" => Canon::Int8,
+        "decimal" | "numeric" | "dec" | "fixed" => {
+            Canon::Numeric(Some(args.unwrap_or_else(|| "10,0".into())))
+        }
+        "float" => Canon::Float4,
+        "double" | "real" => Canon::Float8,
+        "tinytext" | "text" | "mediumtext" | "longtext" => Canon::Text,
+        "varchar" => Canon::Varchar(args),
+        "char" => Canon::Char(args),
+        "binary" | "varbinary" | "tinyblob" | "blob" | "mediumblob" | "longblob" => Canon::Bytes,
+        "date" => Canon::Date,
+        "datetime" => Canon::Timestamp,
+        "timestamp" => Canon::TimestampTz,
+        "time" => Canon::Time,
+        "year" => Canon::Year,
+        "json" => Canon::Json,
+        "enum" | "set" => Canon::Choice,
+        "bit" => Canon::Bit(args.and_then(|a| a.parse().ok()).unwrap_or(64)),
+        "geometry" | "point" | "linestring" | "polygon" | "multipoint" | "multilinestring"
+        | "multipolygon" | "geometrycollection" | "geomcollection" => Canon::Geometry,
+        "uuid" => Canon::Uuid,
+        "inet4" | "inet6" => Canon::Inet,
+        _ => Canon::Other,
+    }
+}
+
+/// The MySQL and MariaDB spellings. `TEXT` and `BLOB` are the long forms: the short ones stop at
+/// 64 KiB.
+fn render_mysql(to: EngineKind, c: &Canon) -> (String, bool) {
+    let exact = |s: &str| (s.to_owned(), true);
+    let approx = |s: &str| (s.to_owned(), false);
+    let length = |a: &Option<String>| a.as_deref().and_then(|a| a.parse::<u32>().ok());
+    let fits = |a: &str| {
+        let (p, s) = a.split_once(',').unwrap_or((a, "0"));
+        matches!(
+            (p.parse::<u32>(), s.parse::<u32>()),
+            (Ok(p), Ok(s)) if p <= 65 && s <= 30 && s <= p
+        )
+    };
+    match c {
+        Canon::Bool => exact("tinyint(1)"),
+        Canon::Int2 => exact("smallint"),
+        Canon::Int4 => exact("int"),
+        Canon::Int8 => exact("bigint"),
+        Canon::Numeric(Some(a)) if fits(a) => (format!("decimal({a})"), true),
+        Canon::Numeric(_) => approx("decimal(65,30)"),
+        Canon::Float4 => exact("float"),
+        Canon::Float8 => exact("double"),
+        Canon::Text => exact("longtext"),
+        Canon::Varchar(a) => match length(a) {
+            Some(n) if n <= 16_383 => (format!("varchar({n})"), true),
+            _ => approx("longtext"),
+        },
+        Canon::Char(a) => match length(a) {
+            Some(n) if n <= 255 => (format!("char({n})"), true),
+            _ => approx("longtext"),
+        },
+        Canon::Bytes => exact("longblob"),
+        Canon::Uuid if to == EngineKind::MariaDb => exact("uuid"),
+        Canon::Uuid => approx("char(36)"),
+        Canon::Date => exact("date"),
+        Canon::Time => exact("time(6)"),
+        Canon::TimeTz => approx("varchar(32)"),
+        Canon::Timestamp => exact("datetime(6)"),
+        Canon::TimestampTz => approx("datetime(6)"),
+        Canon::Interval => approx("varchar(64)"),
+        Canon::Json => exact("json"),
+        Canon::Jsonb => approx("json"),
+        Canon::Inet | Canon::Cidr => approx("varchar(43)"),
+        Canon::Year => exact("year"),
+        Canon::Bit(n) => (format!("bit({n})"), true),
+        Canon::Geometry => approx("longblob"),
+        Canon::Array(_) | Canon::Choice | Canon::Other => approx("longtext"),
+    }
+}
+
 /// The target spelling and whether it is exact.
 fn render(to: EngineKind, c: &Canon) -> (String, bool) {
     let with = |name: &str, args: &Option<String>| match args {
@@ -239,6 +409,9 @@ fn render(to: EngineKind, c: &Canon) -> (String, bool) {
             Canon::Bool => approx("boolean"),
             Canon::Date => approx("date"),
             Canon::Timestamp => approx("datetime"),
+            Canon::Year => approx("integer"),
+            Canon::Bit(_) => approx("numeric"),
+            Canon::Geometry => approx("blob"),
             _ => approx("text"),
         },
         EngineKind::Postgres | EngineKind::Cockroach => {
@@ -285,11 +458,18 @@ fn render(to: EngineKind, c: &Canon) -> (String, bool) {
                         (format!("{name}[]"), ok)
                     }
                 }
-                Canon::Other => approx(if crdb { "string" } else { "text" }),
+                Canon::Year => approx(if crdb { "int2" } else { "smallint" }),
+                Canon::Bit(1) => approx(if crdb { "int2" } else { "smallint" }),
+                Canon::Bit(_) => approx(if crdb {
+                    "decimal(20,0)"
+                } else {
+                    "numeric(20,0)"
+                }),
+                Canon::Geometry => approx(if crdb { "bytes" } else { "bytea" }),
+                Canon::Choice | Canon::Other => approx(if crdb { "string" } else { "text" }),
             }
         }
-        // No driver yet: keep the source name, which may well not exist there.
-        EngineKind::MySql | EngineKind::MariaDb => approx("text"),
+        EngineKind::MySql | EngineKind::MariaDb => render_mysql(to, c),
     }
 }
 
@@ -297,14 +477,48 @@ fn render(to: EngineKind, c: &Canon) -> (String, bool) {
 mod tests {
     use super::*;
 
-    const ENGINES: [(EngineKind, &str); 3] = [
+    const ENGINES: [(EngineKind, &str); 5] = [
         (EngineKind::Postgres, "PostgreSQL"),
         (EngineKind::Cockroach, "CockroachDB"),
         (EngineKind::Sqlite, "SQLite"),
+        (EngineKind::MySql, "MySQL"),
+        (EngineKind::MariaDb, "MariaDB"),
     ];
 
     /// Source types per engine, spelled as each engine's catalog shows them.
-    const SOURCES: [(EngineKind, &[&str]); 3] = [
+    const MYSQL_SOURCES: &[&str] = &[
+        "tinyint(1)",
+        "tinyint unsigned",
+        "smallint",
+        "mediumint",
+        "int",
+        "int unsigned",
+        "bigint",
+        "bigint unsigned",
+        "decimal(10,2)",
+        "float",
+        "double",
+        "varchar(20)",
+        "char(3)",
+        "text",
+        "longtext",
+        "varbinary(16)",
+        "blob",
+        "date",
+        "time",
+        "datetime(6)",
+        "timestamp",
+        "year",
+        "bit(8)",
+        "json",
+        "enum('a','b')",
+        "set('a','b')",
+        "geometry",
+    ];
+
+    const SOURCES: [(EngineKind, &[&str]); 5] = [
+        (EngineKind::MySql, MYSQL_SOURCES),
+        (EngineKind::MariaDb, MYSQL_SOURCES),
         (
             EngineKind::Postgres,
             &[
@@ -415,7 +629,7 @@ mod tests {
             for (_, n) in ENGINES {
                 out.push_str(&format!(" {n} |"));
             }
-            out.push_str("\n|---|---|---|---|\n");
+            out.push_str(&format!("\n|---|{}\n", "---|".repeat(ENGINES.len())));
             for t in types {
                 let shown = if t.is_empty() {
                     "(no type)".to_owned()
@@ -514,6 +728,60 @@ mod tests {
             (t.name.as_str(), t.fidelity),
             ("text", Fidelity::Approximate)
         );
+    }
+
+    #[test]
+    fn mysql_types_keep_their_meaning_on_other_engines() {
+        use EngineKind::*;
+        let m = |to, s: &str| {
+            let t = map_type(MySql, to, s);
+            (t.name, t.fidelity)
+        };
+        let exact = |n: &str| (n.to_owned(), Fidelity::Exact);
+        assert_eq!(m(Postgres, "int"), exact("integer"));
+        assert_eq!(m(Postgres, "int(11)"), exact("integer"));
+        assert_eq!(m(Postgres, "int unsigned"), exact("bigint"));
+        assert_eq!(m(Postgres, "bigint unsigned"), exact("numeric(20,0)"));
+        assert_eq!(m(Postgres, "tinyint(1)"), exact("smallint"));
+        assert_eq!(m(Postgres, "datetime(6)"), exact("timestamp"));
+        assert_eq!(m(Postgres, "timestamp"), exact("timestamptz"));
+        assert_eq!(m(Postgres, "longtext"), exact("text"));
+        assert_eq!(m(Postgres, "varbinary(16)"), exact("bytea"));
+        assert_eq!(m(Sqlite, "int"), exact("integer"));
+        for lossy in ["year", "set('a','b')", "enum('a')", "geometry", "bit(8)"] {
+            assert_eq!(m(Postgres, lossy).1, Fidelity::Approximate, "{lossy}");
+        }
+    }
+
+    #[test]
+    fn other_engines_types_get_mysql_spellings() {
+        use EngineKind::*;
+        let m = |s: &str| map_type(Postgres, MySql, s).name;
+        assert_eq!(m("boolean"), "tinyint(1)");
+        assert_eq!(m("integer"), "int");
+        assert_eq!(m("text"), "longtext");
+        assert_eq!(m("bytea"), "longblob");
+        assert_eq!(m("timestamp without time zone"), "datetime(6)");
+        assert_eq!(m("timestamp with time zone"), "datetime(6)");
+        assert_eq!(m("uuid"), "char(36)");
+        assert_eq!(m("jsonb"), "json");
+        assert_eq!(m("character varying(20)"), "varchar(20)");
+        assert_eq!(m("numeric"), "decimal(65,30)");
+        assert_eq!(map_type(MariaDb, MySql, "uuid").name, "char(36)");
+        assert_eq!(map_type(Postgres, MariaDb, "uuid").name, "uuid");
+    }
+
+    #[test]
+    fn lossy_pairs_say_why() {
+        use EngineKind::*;
+        assert!(lossy_reason(MySql, Postgres, "set('a')").is_some());
+        assert!(lossy_reason(MySql, Postgres, "datetime").is_some_and(|r| r.contains("zero date")));
+        assert!(
+            lossy_reason(Postgres, MySql, "timestamp with time zone")
+                .is_some_and(|r| r.contains("zone"))
+        );
+        assert_eq!(lossy_reason(MySql, Postgres, "int"), None);
+        assert_eq!(lossy_reason(MySql, MySql, "set('a')"), None);
     }
 
     #[test]

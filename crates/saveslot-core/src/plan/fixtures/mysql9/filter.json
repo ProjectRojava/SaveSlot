@@ -1,0 +1,31 @@
+{
+  "query": "/* select#1 */ select `phase16j_fixture`.`orders`.`id` AS `id`,`phase16j_fixture`.`orders`.`customer_id` AS `customer_id`,`phase16j_fixture`.`orders`.`total` AS `total`,`phase16j_fixture`.`orders`.`note` AS `note` from `phase16j_fixture`.`orders` where (`phase16j_fixture`.`orders`.`total` > 990.00)",
+  "query_plan": {
+    "inputs": [
+      {
+        "operation": "Table scan on orders",
+        "table_name": "orders",
+        "access_type": "table",
+        "schema_name": "phase16j_fixture",
+        "used_columns": [
+          "id",
+          "customer_id",
+          "total",
+          "note"
+        ],
+        "estimated_rows": 49857.0,
+        "estimated_total_cost": 5025.95
+      }
+    ],
+    "condition": "(orders.total > 990.00)",
+    "operation": "Filter: (orders.total > 990.00)",
+    "access_type": "filter",
+    "estimated_rows": 16617.337824225426,
+    "filter_columns": [
+      "phase16j_fixture.orders.total"
+    ],
+    "estimated_total_cost": 5025.95
+  },
+  "query_type": "select",
+  "json_schema_version": "2.0"
+}

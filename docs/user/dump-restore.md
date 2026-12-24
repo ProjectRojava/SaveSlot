@@ -1,11 +1,11 @@
 # Dump and restore
 
-Back up a PostgreSQL database with `pg_dump` and restore it with `pg_restore` or `psql`. SaveSlot runs the tools for you with the connection's settings, or backs up and restores a SQLite file. The run happens in the background and its output shows live in **Background tasks**.
+Back up a PostgreSQL database with `pg_dump` and restore it with `pg_restore` or `psql`, or a MySQL or MariaDB database with its own programs. SaveSlot runs the tools for you with the connection's settings, or backs up and restores a SQLite file. The run happens in the background and its output shows live in **Background tasks**.
 
 ## Where
 
 - **Schema tree → right-click a database → Back up (dump)…** or **Restore…**
-- **Schema tree → right-click a schema → Dump schema…** (PostgreSQL) starts with that schema selected.
+- **Schema tree → right-click a schema → Dump schema…** (PostgreSQL, MySQL, MariaDB) starts with that schema selected. On MySQL and MariaDB a schema is a database.
 
 CockroachDB is not supported: `pg_dump` cannot read its catalogs. Use CockroachDB's own `BACKUP` and `RESTORE` statements in the SQL editor.
 
@@ -47,6 +47,22 @@ Choose the file or folder. SaveSlot recognises a `pg_dump` archive (custom, dire
 - **Content**, **No owner**, **No privileges** and **Extra arguments** work as for a dump.
 
 A read-only connection refuses to restore. On a connection tagged **Production** you must confirm first.
+
+## MySQL and MariaDB
+
+SaveSlot does not include the programs. Install `mysqldump` and `mysql` for a MySQL server, or `mariadb-dump` and `mariadb` for a MariaDB one. It looks in **Settings → Advanced → MySQL and MariaDB client tools folder**, then on your `PATH`, then in the usual install places, and uses the newest copy at least as new as the server (with a warning, as above, when there is none).
+
+**Back up** writes a SQL file.
+
+- **Database**, **Tables** and **Leave out tables** choose what is dumped (table names, separated by commas).
+- **Content:** everything, the structure only, or the data only.
+- **Single transaction** (on by default) gives a consistent copy of transactional (InnoDB) tables without locking them.
+- **Routines**, **Triggers** and **Events** include stored code (on by default). Your account needs the privilege to read each.
+- **Extra arguments** go to the program as typed, in their long form (`--skip-comments`). The connection, the password and the file cannot be given here.
+
+**Restore** sends a SQL file to `mysql` or `mariadb`, into the database you name. It stops at the first error. Each structure change is committed at once, so a failed or cancelled restore can leave part of the file applied. A dump replaces the tables it holds, so you must confirm. The client's own commands in the file (such as `\!`) are not run.
+
+The password goes into a temporary option file that only you can read, deleted when the program exits. SaveSlot tells the program to read that file only, so your `~/.my.cnf` and saved login paths are not used. TLS settings are passed on; "verify CA" also checks the server's name on MariaDB, and "verify full" cannot be used through a proxy.
 
 ## SQLite
 

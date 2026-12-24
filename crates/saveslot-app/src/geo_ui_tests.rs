@@ -110,7 +110,7 @@ fn latitude_and_longitude_map_and_a_click_selects_the_row_in_the_grid(cx: &mut T
 /// a hole in EPSG:4326, a geography point, an empty geometry and a NULL.
 #[gpui_kit::test]
 fn the_map_renders_the_postgis_fixture(cx: &mut TestAppContext) {
-    let Some(c) = crate::ui_tests::connect_workspace(cx, "SAVESLOT_TEST_POSTGIS_URL") else {
+    let Some(c) = crate::ui_tests::connect_main_window(cx, "SAVESLOT_TEST_POSTGIS_URL") else {
         eprintln!("SKIP: SAVESLOT_TEST_POSTGIS_URL not set");
         return;
     };

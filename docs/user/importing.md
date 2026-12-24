@@ -66,8 +66,17 @@ Each database uses its fastest way to load:
 - **PostgreSQL:** `COPY … FROM STDIN`, hundreds of thousands of rows per second.
 - **CockroachDB:** `INSERT` statements of up to 1,000 rows each (CockroachDB does not accept `COPY` from SaveSlot's driver), typically over 100,000 rows per second on one node.
 - **SQLite:** one prepared `INSERT` reused for every row, inside a transaction.
+- **MySQL and MariaDB:** `LOAD DATA LOCAL INFILE` when the server has `local_infile` on, otherwise `INSERT` statements of many rows. The dialog says which one will be used.
 
 Rows travel in batches of 5,000. If the server rejects a batch, SaveSlot loads that batch again row by row under a savepoint, so it can tell which rows are bad and load the others. Many bad rows make the load slower; the *stop after N* limit keeps it in check.
+
+On MySQL and MariaDB a value the server would cut short or change counts as a bad row. Some things differ, because these servers commit a structure change at once:
+
+- A table created by the import is dropped again if the import fails.
+- **Replace** keeps the old table under another name until the load has worked, then drops it; it is refused for a table that other tables reference.
+- A table stored without transactions (MyISAM) is loaded row by row. Rows loaded before a failure or a cancel stay, and it cannot be emptied first.
+
+To turn on the faster load, set `local_infile=1` on the server. SaveSlot only ever sends the rows it is loading.
 
 SQLite stores most values as given: a word in an `INTEGER` column is kept as text, not rejected. SaveSlot does convert for two kinds of column: in a `BOOLEAN` column `true`/`t` and `false`/`f` are stored as 1 and 0, and in a `BLOB` column a `\x…` hex value (as SaveSlot exports blobs) is stored as bytes.
 

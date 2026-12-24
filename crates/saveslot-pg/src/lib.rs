@@ -1,11 +1,15 @@
 //! PostgreSQL / CockroachDB driver. Owns the tokio runtime (design §6.2): every socket and
 //! session actor runs on [`DriverRuntime`]; the UI only awaits `tokio::sync` channels.
 
+mod addresses;
 mod admin;
+mod admin_mysql;
+
 mod apply;
 pub mod catalog;
 mod classify;
 mod describe;
+pub use admin_mysql::SchemaGrantForm;
 pub use describe::TableDdl;
 mod exec;
 mod introspect;

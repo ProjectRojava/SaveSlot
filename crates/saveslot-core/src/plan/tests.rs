@@ -339,6 +339,17 @@ fn the_tree_layout_centres_parents_over_children_and_the_flame_stays_inside_its_
     }
 }
 
+fn on(engine: EngineKind, tx: bool, caps: Capabilities, ro: bool) -> ExplainOn<'static> {
+    ExplainOn {
+        engine,
+        caps,
+        server_version: "8.4.3",
+        in_transaction: tx,
+        read_only: ro,
+        transactional: true,
+    }
+}
+
 fn run(
     class: GuardClass,
     analyze: bool,
@@ -351,10 +362,7 @@ fn run(
         "UPDATE t SET a = 1 WHERE id = 2;",
         class,
         analyze,
-        tx,
-        engine,
-        caps,
-        ro,
+        &on(engine, tx, caps, ro),
     )
 }
 
@@ -465,10 +473,7 @@ fn reads_are_explained_as_they_are_and_everything_unsafe_is_refused_with_a_reaso
             "  ;",
             GuardClass::Read,
             false,
-            false,
-            EngineKind::Postgres,
-            caps,
-            false
+            &on(EngineKind::Postgres, false, caps, false)
         )
         .is_err()
     );
@@ -575,4 +580,276 @@ fn a_distsql_request_never_analyzes_and_its_link_is_the_web_address_in_the_resul
             .capabilities()
             .contains(Capabilities::DISTSQL_PLAN)
     );
+}
+
+macro_rules! fixtures {
+    ($($server:literal $name:literal $file:literal),* $(,)?) => {
+        [$(($server, $name, include_str!(concat!("fixtures/", $server, "/", $file)))),*]
+    };
+}
+
+const MYSQL_JSON: [(&str, &str, &str); 30] = fixtures!(
+    "mysql80" "join" "join.json", "mysql80" "filter" "filter.json",
+    "mysql80" "subquery" "subquery.json", "mysql80" "aggregate" "aggregate.json",
+    "mysql80" "union" "union.json", "mysql80" "update" "update.json",
+    "mysql84" "join" "join.json", "mysql84" "filter" "filter.json",
+    "mysql84" "subquery" "subquery.json", "mysql84" "aggregate" "aggregate.json",
+    "mysql84" "union" "union.json", "mysql84" "update" "update.json",
+    "mysql9" "join" "join.json", "mysql9" "filter" "filter.json",
+    "mysql9" "subquery" "subquery.json", "mysql9" "aggregate" "aggregate.json",
+    "mysql9" "union" "union.json", "mysql9" "update" "update.json",
+    "mariadb1011" "join" "join.json", "mariadb1011" "filter" "filter.json",
+    "mariadb1011" "subquery" "subquery.json", "mariadb1011" "aggregate" "aggregate.json",
+    "mariadb1011" "union" "union.json", "mariadb1011" "update" "update.json",
+    "mariadb118" "join" "join.json", "mariadb118" "filter" "filter.json",
+    "mariadb118" "subquery" "subquery.json", "mariadb118" "aggregate" "aggregate.json",
+    "mariadb118" "union" "union.json", "mariadb118" "update" "update.json",
+);
+
+const MYSQL_ANALYZED: [(&str, &str, &str); 25] = fixtures!(
+    "mysql80" "join" "join.analyze.txt", "mysql80" "filter" "filter.analyze.txt",
+    "mysql80" "subquery" "subquery.analyze.txt", "mysql80" "aggregate" "aggregate.analyze.txt",
+    "mysql80" "union" "union.analyze.txt",
+    "mysql84" "join" "join.analyze.txt", "mysql84" "filter" "filter.analyze.txt",
+    "mysql84" "subquery" "subquery.analyze.txt", "mysql84" "aggregate" "aggregate.analyze.txt",
+    "mysql84" "union" "union.analyze.txt",
+    "mysql9" "join" "join.analyze.txt", "mysql9" "filter" "filter.analyze.txt",
+    "mysql9" "subquery" "subquery.analyze.txt", "mysql9" "aggregate" "aggregate.analyze.txt",
+    "mysql9" "union" "union.analyze.txt",
+    "mariadb1011" "join" "join.analyze.json", "mariadb1011" "filter" "filter.analyze.json",
+    "mariadb1011" "subquery" "subquery.analyze.json", "mariadb1011" "aggregate" "aggregate.analyze.json",
+    "mariadb1011" "union" "union.analyze.json",
+    "mariadb118" "join" "join.analyze.json", "mariadb118" "filter" "filter.analyze.json",
+    "mariadb118" "subquery" "subquery.analyze.json", "mariadb118" "aggregate" "aggregate.analyze.json",
+    "mariadb118" "union" "union.analyze.json",
+);
+
+fn mysql_engine(server: &str) -> EngineKind {
+    if server.starts_with("maria") {
+        EngineKind::MariaDb
+    } else {
+        EngineKind::MySql
+    }
+}
+
+fn parse_one(server: &str, raw: &str) -> Plan {
+    let rows: Vec<Vec<Option<&str>>> = vec![vec![Some(raw)]];
+    parse_rows(mysql_engine(server), &rows)
+}
+
+fn relations(p: &Plan) -> Vec<String> {
+    p.nodes()
+        .iter()
+        .filter_map(|n| n.relation.clone())
+        .collect()
+}
+
+#[test]
+fn every_mysql_and_mariadb_plan_parses_into_a_tree_that_names_its_tables() {
+    for (server, name, raw) in MYSQL_JSON {
+        let p = parse_one(server, raw);
+        assert_eq!(p.raw, raw);
+        assert_eq!(p.engine, mysql_engine(server));
+        assert!(!p.analyzed, "{server} {name}");
+        // MySQL 9 gives no JSON plan for a single-table update; the note says so.
+        if server == "mysql9" && name == "update" {
+            assert!(p.root.is_none() && !p.header.is_empty(), "{p:?}");
+            continue;
+        }
+        let tables = relations(&p);
+        let expected: &[&str] = match name {
+            "join" => &["c", "o"],
+            "filter" | "aggregate" | "update" => &["orders"],
+            "subquery" => &["c", "o", "orders"],
+            _ => &["customers", "orders"],
+        };
+        for table in expected {
+            assert!(
+                tables.iter().any(|t| t == table),
+                "{server} {name}: {table} in {tables:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn analyzed_mysql_and_mariadb_plans_carry_actual_rows_and_milliseconds() {
+    for (server, name, raw) in MYSQL_ANALYZED {
+        let p = parse_one(server, raw);
+        assert!(p.analyzed, "{server} {name}");
+        let nodes = p.nodes();
+        assert!(!relations(&p).is_empty(), "{server} {name}");
+        assert!(
+            nodes.iter().any(|n| n.actual_rows.is_some()),
+            "{server} {name}"
+        );
+        assert!(
+            nodes.iter().any(|n| n.actual_ms.is_some()),
+            "{server} {name}"
+        );
+    }
+}
+
+#[test]
+fn a_tree_plan_keeps_its_shape_estimates_and_loops() {
+    let raw = include_str!("fixtures/mysql84/subquery.analyze.txt");
+    let p = parse_one("mysql84", raw);
+    let root = p.root.as_ref().unwrap();
+    assert_eq!(root.op, "Nested loop inner join");
+    assert_eq!(root.est_rows, Some(16.7e6));
+    assert_eq!(root.actual_rows, Some(47.0));
+    assert_eq!(root.actual_ms, Some(9.17));
+    let lookup = p
+        .nodes()
+        .into_iter()
+        .find(|n| n.relation.as_deref() == Some("<subquery3>"))
+        .cloned()
+        .unwrap();
+    assert_eq!(lookup.index.as_deref(), Some("<auto_distinct_key>"));
+    assert_eq!(lookup.loops, Some(1000.0));
+    assert_eq!(lookup.actual_rows, Some(0.047));
+}
+
+#[test]
+fn a_mariadb_time_is_per_loop_and_a_filter_stays_with_its_table() {
+    let p = parse_one(
+        "mariadb1011",
+        include_str!("fixtures/mariadb1011/subquery.analyze.json"),
+    );
+    assert!(p.execution_ms.is_some() && p.planning_ms.is_some());
+    let o = p
+        .nodes()
+        .into_iter()
+        .find(|n| n.relation.as_deref() == Some("o"))
+        .cloned()
+        .unwrap();
+    assert_eq!(o.loops, Some(47.0));
+    assert_eq!(o.actual_rows, Some(50.0));
+    assert!(
+        (o.total_ms().unwrap() - 0.420_413_705).abs() < 1e-6,
+        "{o:?}"
+    );
+    let orders = p
+        .nodes()
+        .into_iter()
+        .find(|n| n.relation.as_deref() == Some("orders"))
+        .cloned()
+        .unwrap();
+    assert_eq!(orders.extra("Filter"), Some("orders.total > 999"));
+    assert_eq!(orders.index, None);
+}
+
+#[test]
+fn mutated_mysql_plans_never_panic() {
+    for (server, _, raw) in MYSQL_JSON.iter().chain(MYSQL_ANALYZED.iter()) {
+        for end in (0..raw.len())
+            .step_by(11)
+            .filter(|i| raw.is_char_boundary(*i))
+        {
+            let _ = parse_one(server, &raw[..end]);
+            let _ = parse_one(server, &raw[end..]);
+        }
+    }
+    for raw in [
+        "->",
+        "-> x (cost=",
+        "-> a (actual time=.. rows= loops=)",
+        "{",
+        "{}",
+        "",
+    ] {
+        let _ = parse_one("mysql84", raw);
+    }
+    let deep = format!(
+        "{{\"query_block\":{}{}}}",
+        "{\"nested_loop\":[".repeat(300),
+        "]}".repeat(300)
+    );
+    let _ = parse_one("mysql84", &deep);
+}
+
+#[test]
+fn a_full_scan_and_a_sort_without_an_index_are_pointed_out() {
+    for (server, raw) in [
+        ("mysql84", include_str!("fixtures/mysql84/filter.json")),
+        ("mysql9", include_str!("fixtures/mysql9/filter.json")),
+        (
+            "mariadb118",
+            include_str!("fixtures/mariadb118/filter.json"),
+        ),
+        (
+            "mysql84",
+            include_str!("fixtures/mysql84/filter.analyze.txt"),
+        ),
+    ] {
+        let p = parse_one(server, raw);
+        assert!(rules(&p).contains(&"seq-scan-large"), "{server}: {p:?}");
+    }
+    for (server, raw) in [
+        ("mysql84", include_str!("fixtures/mysql84/aggregate.json")),
+        (
+            "mariadb118",
+            include_str!("fixtures/mariadb118/aggregate.json"),
+        ),
+    ] {
+        let p = parse_one(server, raw);
+        assert!(rules(&p).contains(&"filesort"), "{server}: {p:?}");
+    }
+    // A scan through an index is not a full scan.
+    let p = parse_one("mysql84", include_str!("fixtures/mysql84/join.json"));
+    assert!(!rules(&p).contains(&"seq-scan-large"), "{p:?}");
+}
+
+#[test]
+fn mysql_and_mariadb_explain_in_their_own_words_and_refuse_what_they_cannot_undo() {
+    let caps = Capabilities::SAVEPOINTS;
+    let request = |engine, version: &'static str, class, analyze, transactional| {
+        explain_request(
+            "SELECT 1;",
+            class,
+            analyze,
+            &ExplainOn {
+                server_version: version,
+                transactional,
+                ..on(engine, false, caps, false)
+            },
+        )
+    };
+    let read = GuardClass::Read;
+    for (engine, analyze, expected) in [
+        (EngineKind::MySql, false, "EXPLAIN FORMAT=JSON SELECT 1"),
+        (EngineKind::MySql, true, "EXPLAIN ANALYZE SELECT 1"),
+        (EngineKind::MariaDb, false, "EXPLAIN FORMAT=JSON SELECT 1"),
+        (EngineKind::MariaDb, true, "ANALYZE FORMAT=JSON SELECT 1"),
+    ] {
+        let p = request(engine, "11.8.2", read, analyze, true).unwrap();
+        assert_eq!(p.explain, expected);
+    }
+    // EXPLAIN ANALYZE arrived in MySQL 8.0.18.
+    assert!(
+        request(EngineKind::MySql, "8.0.17", read, true, true)
+            .unwrap_err()
+            .0
+            .contains("8.0.18")
+    );
+    assert!(request(EngineKind::MySql, "8.0.18", read, true, true).is_ok());
+    assert!(request(EngineKind::MySql, "8.0.17", read, false, true).is_ok());
+    let write = GuardClass::WriteBounded;
+    for engine in [EngineKind::MySql, EngineKind::MariaDb] {
+        let refused = request(engine, "11.8.2", write, true, false).unwrap_err();
+        assert!(refused.0.contains("InnoDB"), "{refused}");
+        let wrapped = request(engine, "11.8.2", write, true, true).unwrap();
+        assert!(wrapped.wrapped && wrapped.before == ["BEGIN"]);
+    }
+}
+
+#[test]
+fn the_check_before_explaining_a_write_asks_about_every_named_table() {
+    let (sql, params) =
+        transactional_check_sql(&[(None, "o'r".into()), (Some("s".into()), "t".into())]).unwrap();
+    assert!(sql.contains("t.table_schema = DATABASE() AND t.table_name = $1 "));
+    assert!(sql.contains("t.table_schema = $2 AND t.table_name = $3 "));
+    assert_eq!(params, ["o'r", "s", "t"]);
+    assert_eq!(sql.matches("UNION ALL SELECT").count(), 1);
+    assert_eq!(transactional_check_sql(&[]), None);
 }

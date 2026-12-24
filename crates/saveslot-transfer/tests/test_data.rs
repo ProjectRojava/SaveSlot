@@ -39,12 +39,15 @@ fn setup(t: &Target) {
          first_name TEXT, city TEXT NOT NULL, created_at TIMESTAMP NOT NULL)",
         "CREATE TABLE phase13j_products (id INTEGER PRIMARY KEY, sku VARCHAR(12) NOT NULL UNIQUE, \
          name TEXT NOT NULL, price NUMERIC(8,2) NOT NULL, active BOOLEAN NOT NULL)",
-        "CREATE TABLE phase13j_orders (id INTEGER PRIMARY KEY, \
-         customer_id INTEGER NOT NULL REFERENCES phase13j_customers (id), \
-         placed_on DATE NOT NULL, note TEXT)",
-        "CREATE TABLE phase13j_items (order_id INTEGER NOT NULL REFERENCES phase13j_orders (id), \
-         product_id INTEGER NOT NULL REFERENCES phase13j_products (id), qty SMALLINT NOT NULL, \
-         PRIMARY KEY (order_id, product_id))",
+        // Table constraints: MySQL reads and drops a `REFERENCES` written on a column.
+        "CREATE TABLE phase13j_orders (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL, \
+         placed_on DATE NOT NULL, note TEXT, \
+         FOREIGN KEY (customer_id) REFERENCES phase13j_customers (id))",
+        "CREATE TABLE phase13j_items (order_id INTEGER NOT NULL, \
+         product_id INTEGER NOT NULL, qty SMALLINT NOT NULL, \
+         PRIMARY KEY (order_id, product_id), \
+         FOREIGN KEY (order_id) REFERENCES phase13j_orders (id), \
+         FOREIGN KEY (product_id) REFERENCES phase13j_products (id))",
     ] {
         ok(t, &exec(&s, sql), sql);
     }

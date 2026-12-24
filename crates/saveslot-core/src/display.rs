@@ -29,20 +29,30 @@ pub fn classify(type_name: &str) -> TypeClass {
         return TypeClass::Array;
     }
     let base = t.split('(').next().unwrap_or(&t).trim();
+    // MySQL appends these to a result column's type.
+    let base = base
+        .trim_end_matches(" zerofill")
+        .trim_end_matches(" unsigned");
     match base {
         "smallint" | "integer" | "bigint" | "int" | "int2" | "int4" | "int8" | "numeric"
         | "decimal" | "real" | "double precision" | "float" | "float4" | "float8" | "oid"
-        | "money" | "serial" | "bigserial" => TypeClass::Number,
+        | "money" | "serial" | "bigserial" | "tinyint" | "mediumint" | "double" | "year" => {
+            TypeClass::Number
+        }
         "boolean" | "bool" => TypeClass::Bool,
         "text" | "character varying" | "varchar" | "character" | "char" | "bpchar" | "name"
-        | "string" | "citext" | "uuid" => TypeClass::Text,
+        | "string" | "citext" | "uuid" | "tinytext" | "mediumtext" | "longtext" | "enum"
+        | "set" => TypeClass::Text,
         // SQLite reports the declared type; its BLOB cells arrive as `\x…` hex like bytea.
-        "bytea" | "bytes" | "blob" => TypeClass::Bytea,
+        // MySQL's binary and spatial values arrive as `\x…` hex too.
+        "bytea" | "bytes" | "blob" | "binary" | "varbinary" | "tinyblob" | "mediumblob"
+        | "longblob" | "geometry" => TypeClass::Bytea,
         "json" | "jsonb" => TypeClass::Json,
         "timestamp"
         | "timestamptz"
         | "timestamp with time zone"
         | "timestamp without time zone"
+        | "datetime"
         | "date"
         | "time"
         | "timetz"
@@ -383,6 +393,14 @@ mod tests {
             ("text", TypeClass::Text),
             ("character varying(30)", TypeClass::Text),
             ("bytea", TypeClass::Bytea),
+            // MySQL and MariaDB spell these differently, unsigned included.
+            ("int unsigned", TypeClass::Number),
+            ("tinyint(1)", TypeClass::Number),
+            ("double", TypeClass::Number),
+            ("datetime", TypeClass::Timestamp),
+            ("varbinary", TypeClass::Bytea),
+            ("longblob", TypeClass::Bytea),
+            ("geometry", TypeClass::Bytea),
             ("jsonb", TypeClass::Json),
             ("timestamp with time zone", TypeClass::Timestamp),
             ("interval", TypeClass::Interval),

@@ -3,7 +3,9 @@
 //! dropped at the end.
 
 use saveslot_conformance::{block_on, exec, ok, targets};
-use saveslot_core::EngineKind;
+use saveslot_core::value::{Scalar, TypeCategory};
+use saveslot_core::value_edit::{EditorKind, editor_kind};
+use saveslot_core::{EngineKind, classify};
 
 #[test]
 fn enum_labels_come_in_declared_order() {
@@ -17,6 +19,43 @@ fn enum_labels_come_in_declared_order() {
             continue;
         }
         t.drop_table(&s, "phase12_enum");
+        if matches!(t.engine, EngineKind::MySql | EngineKind::MariaDb) {
+            // MySQL keeps the labels in the column's type, so the editor reads them from there.
+            let sql = "CREATE TABLE phase12_enum (id INT PRIMARY KEY, m ENUM('it''s','a,b','',\'x\\\\y\'), \
+                 f SET('p','q r'))";
+            ok(&t, &exec(&s, sql), sql);
+            let cols = block_on(s.table_columns(t.schema(), "phase12_enum")).expect("columns");
+            let kind = |name: &str| {
+                let c = cols.iter().find(|c| c.name == name).expect("column");
+                editor_kind(
+                    classify(&c.type_name),
+                    TypeCategory::Scalar(Scalar::Other),
+                    &c.type_name,
+                    &[],
+                    None,
+                )
+            };
+            assert_eq!(
+                kind("m"),
+                EditorKind::Enum(vec![
+                    "it's".into(),
+                    "a,b".into(),
+                    String::new(),
+                    "x\\y".into()
+                ]),
+                "{}",
+                t.name()
+            );
+            assert_eq!(
+                kind("f"),
+                EditorKind::Set(vec!["p".into(), "q r".into()]),
+                "{}",
+                t.name()
+            );
+            assert_eq!(kind("id"), EditorKind::Text, "{}", t.name());
+            t.drop_table(&s, "phase12_enum");
+            continue;
+        }
         for sql in [
             "DROP TYPE IF EXISTS phase12_mood",
             "CREATE TYPE phase12_mood AS ENUM ('sad', 'ok', 'happy')",

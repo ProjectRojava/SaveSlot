@@ -12,6 +12,10 @@ fn schema() -> SchemaModel {
     );
     table.body = Body::Table(TableBody {
         columns: vec![Column {
+            auto_increment: false,
+            on_update: None,
+            invisible: false,
+            unsigned: false,
             ordinal: 1,
             name: "a".into(),
             type_name: "integer".into(),
@@ -358,4 +362,110 @@ fn role_ddl_per_dialect_snapshots() {
             .contains("CONNECTION LIMIT 2")
     );
     assert!(role_statements(EngineKind::Cockroach, None, &limited).is_err());
+}
+
+fn mysql_sql(engine: EngineKind, old: Option<&Role>, new: &Role) -> Result<Vec<String>, String> {
+    role_statements(engine, old, new)
+        .map(|s| s.into_iter().map(|s| s.sql).collect())
+        .map_err(|e| e.to_string())
+}
+
+#[test]
+fn mysql_users_and_roles_are_created_altered_and_granted_with_a_masked_password() {
+    let user = Role {
+        name: "bob".into(),
+        login: true,
+        member_of: vec!["reader@%".into()],
+        set_password: true,
+        ..Role::default()
+    };
+    assert_eq!(
+        mysql_sql(EngineKind::MySql, None, &user).unwrap(),
+        [
+            "CREATE USER 'bob'@'%' IDENTIFIED BY '***'",
+            "GRANT 'reader'@'%' TO 'bob'@'%'",
+        ]
+    );
+    assert!(MYSQL_PASSWORD_MASK.contains("'***'"));
+    // A new account without a password would let anyone in.
+    let bare = Role {
+        set_password: false,
+        ..user.clone()
+    };
+    assert!(mysql_sql(EngineKind::MySql, None, &bare).is_err());
+    let role = Role {
+        name: "r".into(),
+        ..Role::default()
+    };
+    assert_eq!(
+        mysql_sql(EngineKind::MySql, None, &role).unwrap(),
+        ["CREATE ROLE 'r'@'%'"]
+    );
+    assert_eq!(
+        mysql_sql(EngineKind::MariaDb, None, &role).unwrap(),
+        ["CREATE ROLE 'r'"]
+    );
+    assert!(
+        mysql_sql(
+            EngineKind::MySql,
+            None,
+            &Role {
+                set_password: true,
+                ..role.clone()
+            }
+        )
+        .is_err()
+    );
+    // An existing account: only what differs.
+    let old = Role {
+        name: "bob@%".into(),
+        login: true,
+        member_of: vec!["r@".into()],
+        ..Role::default()
+    };
+    let same = old.clone();
+    assert!(
+        mysql_sql(EngineKind::MariaDb, Some(&old), &same)
+            .unwrap()
+            .is_empty()
+    );
+    let changed = Role {
+        login: false,
+        member_of: Vec::new(),
+        set_password: true,
+        ..old.clone()
+    };
+    assert_eq!(
+        mysql_sql(EngineKind::MariaDb, Some(&old), &changed).unwrap(),
+        [
+            "ALTER USER 'bob'@'%' IDENTIFIED BY '***' ACCOUNT LOCK",
+            "REVOKE 'r' FROM 'bob'@'%'",
+        ]
+    );
+}
+
+#[test]
+fn the_mysql_form_has_only_what_an_account_has() {
+    let mut draft = RoleDraft::new(EngineKind::MySql, Vec::new());
+    let labels: Vec<&str> = draft.fields().iter().map(|f| f.label).collect();
+    assert_eq!(
+        labels,
+        ["Role", "Name", "Can log in", "Member of", "Password"]
+    );
+    let at = |d: &RoleDraft, label: &str| d.fields().iter().position(|f| f.label == label).unwrap();
+    let name = at(&draft, "Name");
+    draft.set(name, "bob@localhost");
+    let password = at(&draft, "Password");
+    draft.set(password, "hunter2 '\\");
+    let preview: Vec<String> = draft
+        .statements()
+        .unwrap()
+        .into_iter()
+        .map(|s| s.sql)
+        .collect();
+    assert_eq!(
+        preview,
+        ["CREATE USER 'bob'@'localhost' IDENTIFIED BY '***'"]
+    );
+    assert!(!preview.join("").contains("hunter2"));
 }

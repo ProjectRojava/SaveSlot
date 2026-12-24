@@ -47,7 +47,7 @@ impl Render for GuardDialog {
         for f in pending.findings.iter().take(SHOWN) {
             list = list
                 .child(
-                    Label::new(format!("Statement {} {}", f.number, f.class.describe()))
+                    Label::new(format!("Statement {} {}", f.number, f.describe()))
                         .text_color(muted),
                 )
                 .child(Label::new(one_line(&f.sql)));

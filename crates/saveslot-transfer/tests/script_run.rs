@@ -1,11 +1,11 @@
-//! Phase 13h: running a SQL file on PostgreSQL, CockroachDB and SQLite under each policy. A
-//! single transaction rolls back when the script stops on an error; continuing in one
+//! Phase 13h: running a SQL file under each policy (16i: MySQL and MariaDB, where DDL commits by
+//! itself and `DELIMITER` lines frame bodies). A single transaction rolls back when the script stops on an error; continuing in one
 //! transaction keeps the statements that worked. Tables are `phase13h_*`, dropped at the end.
 
 use std::io::Write as _;
 use std::path::Path;
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets, targets_skipping};
 use saveslot_core::StatementOutcome;
 use saveslot_pg::SessionHandle;
 use saveslot_transfer::script::{ScriptControl, ScriptOptions, ScriptSummary, run_script};
@@ -59,7 +59,10 @@ fn run(
 
 #[test]
 fn stop_continue_and_single_transaction_on_every_engine() {
-    for t in targets() {
+    for t in targets_skipping(
+        &MYSQL_FAMILY,
+        "their DDL commits by itself; the MySQL test below covers them",
+    ) {
         let s = t.connect();
         let dir = tempfile::tempdir().unwrap();
         let table = "phase13h_script";
@@ -135,5 +138,83 @@ fn a_script_cannot_run_on_a_read_only_connection() {
         ));
         assert!(r.is_err(), "{}", t.name());
         assert_eq!(count(&t, &rw, "phase13h_never"), None, "{}", t.name());
+    }
+}
+
+#[test]
+fn on_mysql_and_mariadb_delimiters_frame_bodies_and_ddl_cannot_be_one_transaction() {
+    for t in targets()
+        .into_iter()
+        .filter(|t| MYSQL_FAMILY.contains(&t.engine))
+    {
+        let s = t.connect();
+        let name = t.name();
+        let dir = tempfile::tempdir().unwrap();
+        let table = "phase16i_script";
+        let drop = format!("DROP TABLE IF EXISTS {table}, phase16i_script_other");
+        ok(&t, &exec(&s, &drop), &drop);
+        let file = |name: &str, text: String| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+
+        // The `DELIMITER` lines are the client's: the trigger's body arrives whole.
+        let trigger = file(
+            "trigger.sql",
+            format!(
+                "CREATE TABLE {table} (id int PRIMARY KEY, v int);\nDELIMITER //\n\
+                 CREATE TRIGGER phase16i_script_t BEFORE INSERT ON {table} FOR EACH ROW\n\
+                 BEGIN\n  SET NEW.v = NEW.id * 10;\n  SET NEW.v = NEW.v + 1;\nEND//\n\
+                 DELIMITER ;\nINSERT INTO {table} (id) VALUES (1);\n"
+            ),
+        );
+        let (sum, log) = run(&s, &trigger, true, false);
+        assert_eq!((sum.succeeded, sum.failed), (3, 0), "{name}: {log:?}");
+        let v = format!("SELECT v FROM {table} WHERE id = 1");
+        let r = exec(&s, &v);
+        assert!(
+            matches!(&r.outcome, StatementOutcome::Rows(rs) if rs.rows[0][0].as_str() == Some("11")),
+            "{name}: {r:?}"
+        );
+
+        // Asked for one transaction, a script whose DDL would commit half of it does not start.
+        let ddl = file(
+            "ddl.sql",
+            format!(
+                "INSERT INTO {table} (id) VALUES (2);\n\n\
+                 CREATE TABLE phase16i_script_other (id int);\n"
+            ),
+        );
+        let e = block_on(run_script(
+            &s,
+            &ddl,
+            ScriptOptions {
+                stop_on_error: true,
+                single_transaction: true,
+            },
+            &ScriptControl::default(),
+        ))
+        .expect_err("refused")
+        .to_string();
+        assert!(e.contains("statement 2 (line 3)"), "{name}: {e}");
+        assert_eq!(count(&t, &s, table).as_deref(), Some("1"), "{name}");
+        assert_eq!(count(&t, &s, "phase16i_script_other"), None, "{name}");
+
+        // Rows alone are one transaction: all or nothing, or everything that worked.
+        let rows = file(
+            "rows.sql",
+            format!(
+                "INSERT INTO {table} (id) VALUES (2);\nINSERT INTO {table} (id) VALUES (1);\n\
+                 INSERT INTO {table} (id) VALUES (3);\n"
+            ),
+        );
+        let (sum, _) = run(&s, &rows, true, true);
+        assert!(sum.rolled_back, "{name}");
+        assert_eq!(count(&t, &s, table).as_deref(), Some("1"), "{name}");
+        let (sum, log) = run(&s, &rows, false, true);
+        assert_eq!((sum.succeeded, sum.failed), (2, 1), "{name}: {log:?}");
+        assert_eq!(count(&t, &s, table).as_deref(), Some("3"), "{name}");
+        ok(&t, &exec(&s, &drop), &drop);
     }
 }

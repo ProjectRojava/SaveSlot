@@ -4,7 +4,7 @@
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 
 use crate::query_tab::{QueryTab, RunScope};
-use crate::query_ui_tests::{fake_workspace, finished, run, set_text};
+use crate::query_ui_tests::{fake_main_window, finished, run, set_text};
 
 fn titles(cx: &mut TestAppContext, q: &Entity<QueryTab>) -> Vec<String> {
     q.read_with(cx, |q, _| {
@@ -20,7 +20,7 @@ fn run_text(cx: &mut TestAppContext, w: AnyWindowHandle, q: &Entity<QueryTab>, t
 
 #[gpui_kit::test]
 fn a_pinned_result_survives_the_next_run_and_an_unpinned_one_does_not(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     run_text(cx, window, &q, "select 1");
     assert_eq!(titles(cx, &q).len(), 1);
     q.update(cx, |q, cx| q.toggle_pin(0, cx));
@@ -46,7 +46,7 @@ fn a_pinned_result_survives_the_next_run_and_an_unpinned_one_does_not(cx: &mut T
 
 #[gpui_kit::test]
 fn close_others_keeps_the_chosen_and_the_pinned_results(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     run_text(cx, window, &q, "select 1; select 2; select 3; select 4");
     assert_eq!(titles(cx, &q).len(), 4);
     q.update(cx, |q, cx| q.toggle_pin(0, cx));
@@ -68,7 +68,7 @@ fn close_others_keeps_the_chosen_and_the_pinned_results(cx: &mut TestAppContext)
 
 #[gpui_kit::test]
 fn closing_a_pinned_result_asks_first(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     run_text(cx, window, &q, "select 1");
     q.update(cx, |q, cx| q.toggle_pin(0, cx));
     cx.update_window(window, |_, w, cx| {
@@ -80,7 +80,7 @@ fn closing_a_pinned_result_asks_first(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_result_can_be_renamed_and_an_empty_name_is_ignored(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     run_text(cx, window, &q, "select 1");
     q.update(cx, |q, cx| q.rename_result(0, "orders today", cx));
     assert_eq!(titles(cx, &q), ["orders today"]);
@@ -90,7 +90,7 @@ fn a_result_can_be_renamed_and_an_empty_name_is_ignored(cx: &mut TestAppContext)
 
 #[gpui_kit::test]
 fn output_lists_every_statement_across_runs_and_points_back_at_it(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     let first = "select 1;\nupdate t set a = 2;\nselect 3";
     run_text(cx, window, &q, first);
     // Click-to-source moves the caret to the statement.
@@ -136,7 +136,7 @@ fn output_lists_every_statement_across_runs_and_points_back_at_it(cx: &mut TestA
 
 #[gpui_kit::test]
 fn an_error_entry_jumps_to_the_failing_position(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     let text = "select 1;\nerror";
     run_text(cx, window, &q, text);
     let source = q.read_with(cx, |q, _| {

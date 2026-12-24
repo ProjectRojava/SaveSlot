@@ -1,13 +1,15 @@
-//! Resolving a profile's password from where it is kept: `~/.pgpass`, an environment variable or
-//! a command. The secret is returned and nothing else: no value, command output or file content is
+//! Resolving a profile's password from where it is kept: `~/.pgpass`, `~/.my.cnf`, an environment
+//! variable or a command. The secret is returned and nothing else: no value, command output or file content is
 //! ever logged or put in an error message.
 
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use saveslot_core::{AuthSource, ConnectionProfile, Secret, find_password, parse_pgpass};
+use saveslot_core::{
+    AuthSource, ConnectionProfile, MyCnf, Secret, find_password, parse_my_cnf, parse_pgpass,
+};
 
 /// How long a password command may run.
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -35,6 +37,49 @@ pub fn pgpass_path(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     }
 }
 
+/// Where the MySQL and MariaDB clients keep per-user options: `.my.cnf` in the home directory.
+pub fn my_cnf_path(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let home = env(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| directories::BaseDirs::new().map(|d| d.home_dir().to_owned()))?;
+    Some(home.join(".my.cnf"))
+}
+
+/// More than this is not an option file.
+const MAX_OPTION_FILE: u64 = 1024 * 1024;
+
+/// An option file from disk, or for a directory the names of the files in it. A file every user
+/// may write is not read, as the `mysql` client does not: anyone could point it at their own host.
+fn read_option_file(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if world_writable(&meta) {
+        return None;
+    }
+    if meta.is_dir() {
+        let names: Vec<String> = std::fs::read_dir(path)
+            .ok()?
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .collect();
+        return Some(names.join("\n"));
+    }
+    if meta.len() > MAX_OPTION_FILE {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
+#[cfg(unix)]
+fn world_writable(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    meta.permissions().mode() & 0o002 != 0
+}
+
+#[cfg(not(unix))]
+fn world_writable(_: &std::fs::Metadata) -> bool {
+    false
+}
+
 /// Resolve with the process environment.
 pub fn resolve_external(p: &ConnectionProfile) -> Result<Secret, AuthError> {
     resolve_with(p, &|k| std::env::var(k).ok())
@@ -46,7 +91,17 @@ pub fn resolve_with(
     p: &ConnectionProfile,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Secret, AuthError> {
+    resolve_with_files(p, env, &read_option_file)
+}
+
+/// [`resolve_with`] with an injectable reader for option files (tests).
+fn resolve_with_files(
+    p: &ConnectionProfile,
+    env: &dyn Fn(&str) -> Option<String>,
+    files: &dyn Fn(&Path) -> Option<String>,
+) -> Result<Secret, AuthError> {
     match &p.auth_source {
+        AuthSource::MyCnf => from_my_cnf(p, env, files),
         AuthSource::PgPass => from_pgpass(p, env),
         AuthSource::EnvVar { name } => match env(name) {
             Some(v) if !v.is_empty() => Ok(Secret::new(v)),
@@ -108,6 +163,67 @@ fn from_pgpass(
                 p.user
             ))
         })
+}
+
+/// The options `~/.my.cnf` gives (and what it includes), for the connection test to list what
+/// SaveSlot ignores. `Ok` only when the file exists.
+pub fn read_my_cnf(env: &dyn Fn(&str) -> Option<String>) -> Result<MyCnf, AuthError> {
+    read_my_cnf_with(env, &read_option_file)
+}
+
+fn read_my_cnf_with(
+    env: &dyn Fn(&str) -> Option<String>,
+    files: &dyn Fn(&Path) -> Option<String>,
+) -> Result<MyCnf, AuthError> {
+    let path = my_cnf_path(env)
+        .ok_or_else(|| AuthError::Failed("cannot work out where ~/.my.cnf is".into()))?;
+    #[cfg(unix)]
+    if let Ok(meta) = std::fs::metadata(&path)
+        && world_writable(&meta)
+    {
+        return Err(AuthError::Failed(format!(
+            "{} is writable by every user, so it is not used. Run: chmod go-w {}",
+            path.display(),
+            path.display()
+        )));
+    }
+    if files(&path).is_none() {
+        return Err(AuthError::NotFound(format!(
+            "the option file {} does not exist or cannot be read",
+            path.display()
+        )));
+    }
+    Ok(parse_my_cnf(files, &path))
+}
+
+/// The password `~/.my.cnf` gives this profile. A file that names another user or host is not
+/// this profile's: its password would go to a server it was not meant for.
+fn from_my_cnf(
+    p: &ConnectionProfile,
+    env: &dyn Fn(&str) -> Option<String>,
+    files: &dyn Fn(&Path) -> Option<String>,
+) -> Result<Secret, AuthError> {
+    let cnf = read_my_cnf_with(env, files)?;
+    if let Some(user) = cnf.user.as_deref().filter(|u| *u != p.user) {
+        return Err(AuthError::NotFound(format!(
+            "~/.my.cnf is for the user {user}, and this profile uses {}",
+            p.user
+        )));
+    }
+    if let Some(host) = cnf
+        .host
+        .as_deref()
+        .filter(|h| !h.eq_ignore_ascii_case(&p.host))
+    {
+        return Err(AuthError::NotFound(format!(
+            "~/.my.cnf is for the host {host}, and this profile uses {}",
+            p.host
+        )));
+    }
+    cnf.password
+        .filter(|pw| !pw.is_empty())
+        .map(Secret::new)
+        .ok_or_else(|| AuthError::NotFound("there is no password in ~/.my.cnf".into()))
 }
 
 /// Run `program args…` without a shell; the trimmed single-line stdout is the password.
@@ -234,6 +350,133 @@ mod tests {
             resolve_with(&p, &missing),
             Err(AuthError::NotFound(_))
         ));
+    }
+
+    /// An in-memory option-file system for the `~/.my.cnf` tests.
+    fn cnf_files<'a>(
+        files: &'a [(&'a str, &'a str)],
+    ) -> impl Fn(&std::path::Path) -> Option<String> + 'a {
+        move |p| {
+            files
+                .iter()
+                .find(|(path, _)| std::path::Path::new(path) == p)
+                .map(|(_, text)| (*text).to_owned())
+        }
+    }
+
+    fn home(k: &str) -> Option<String> {
+        (k == "HOME" || k == "USERPROFILE").then(|| "/home/alice".to_owned())
+    }
+
+    fn mysql_profile(user: &str, host: &str) -> ConnectionProfile {
+        let mut p = profile(AuthSource::MyCnf);
+        p.engine = saveslot_core::EngineKind::MySql;
+        p.user = user.into();
+        p.host = host.into();
+        p.port = 3306;
+        p
+    }
+
+    #[test]
+    fn my_cnf_gives_the_password_of_the_profiles_user() {
+        let files = [(
+            "/home/alice/.my.cnf",
+            "[client]\nuser=alice\npassword=cnf-pw\n",
+        )];
+        let p = mysql_profile("alice", "db.example.com");
+        let got = resolve_with_files(&p, &home, &cnf_files(&files)).unwrap();
+        assert_eq!(got.expose(), "cnf-pw");
+        // Without a `user` line the password is the profile's to use, whoever it is.
+        let files = [("/home/alice/.my.cnf", "[client]\npassword=anon-pw\n")];
+        let got = resolve_with_files(&mysql_profile("bob", "h"), &home, &cnf_files(&files));
+        assert_eq!(got.unwrap().expose(), "anon-pw");
+    }
+
+    #[test]
+    fn my_cnf_for_another_user_or_host_is_not_used_and_its_password_is_not_shown() {
+        let files = [(
+            "/home/alice/.my.cnf",
+            "[client]\nuser=alice\npassword=cnf-secret\nhost=localhost\n",
+        )];
+        for p in [
+            mysql_profile("mallory", "localhost"),
+            mysql_profile("alice", "db.example.com"),
+        ] {
+            let e = resolve_with_files(&p, &home, &cnf_files(&files)).unwrap_err();
+            assert!(matches!(e, AuthError::NotFound(_)), "{e}");
+            assert!(!format!("{e} {e:?}").contains("cnf-secret"), "{e}");
+        }
+        // The host compares without regard to case.
+        let ok = mysql_profile("alice", "LocalHost");
+        assert!(resolve_with_files(&ok, &home, &cnf_files(&files)).is_ok());
+    }
+
+    #[test]
+    fn my_cnf_without_a_password_or_a_file_says_so() {
+        let no_pw = [("/home/alice/.my.cnf", "[client]\nuser=alice\n")];
+        let p = mysql_profile("alice", "h");
+        let e = resolve_with_files(&p, &home, &cnf_files(&no_pw)).unwrap_err();
+        assert!(
+            matches!(&e, AuthError::NotFound(m) if m.contains("no password")),
+            "{e}"
+        );
+        let e = resolve_with_files(&p, &home, &cnf_files(&[])).unwrap_err();
+        assert!(
+            matches!(&e, AuthError::NotFound(m) if m.contains(".my.cnf")),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn keychain_beats_my_cnf() {
+        // A profile that keeps its password in the keychain never reads the option file: the
+        // source is the profile's own choice, and `~/.my.cnf` is only the one it names.
+        let files = [("/home/alice/.my.cnf", "[client]\npassword=cnf-pw\n")];
+        let reads = std::cell::Cell::new(0);
+        let counting = |p: &std::path::Path| {
+            reads.set(reads.get() + 1);
+            cnf_files(&files)(p)
+        };
+        for src in [
+            AuthSource::Keychain,
+            AuthSource::AskEveryTime,
+            AuthSource::RememberUntilRestart,
+        ] {
+            let mut p = mysql_profile("alice", "h");
+            p.auth_source = src;
+            assert!(resolve_with_files(&p, &home, &counting).is_err());
+        }
+        assert_eq!(
+            reads.get(),
+            0,
+            "the option file was read for a keychain profile"
+        );
+    }
+
+    #[test]
+    fn my_cnf_lives_in_the_home_directory() {
+        assert_eq!(
+            my_cnf_path(&home),
+            Some(PathBuf::from("/home/alice/.my.cnf"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_world_writable_option_file_is_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join(".my.cnf");
+        std::fs::write(&f, "[client]\npassword=real-pw\n").unwrap();
+        let dir = d.path().to_string_lossy().into_owned();
+        let env = move |k: &str| (k == "HOME").then(|| dir.clone());
+        let p = mysql_profile("alice", "h");
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let e = resolve_with(&p, &env).unwrap_err();
+        assert!(e.to_string().contains("writable"), "{e}");
+        // Readable by others is common for this file and what the mysql client accepts.
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(resolve_with(&p, &env).unwrap().expose(), "real-pw");
     }
 
     #[cfg(unix)]

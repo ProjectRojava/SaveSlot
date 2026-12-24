@@ -5,18 +5,20 @@
 use std::io::{self, Write};
 
 use saveslot_core::extract::{
-    ExtractColumn, SQLITE_REPLACE_NOTE, insert_statement, update_statement, upsert_statement,
+    ExtractColumn, SQLITE_REPLACE_NOTE, insert_statement, literal_class, update_statement,
+    upsert_statement,
 };
-use saveslot_core::sql::quote_ident;
 use saveslot_core::{Cell, ColumnMeta, Dialect, EngineKind, dialect_for};
 
 use super::{RowWriter, borrow_row, extract_columns};
 
 /// The dialects a SQL export can be written for.
-pub const SQL_TARGETS: [EngineKind; 3] = [
+pub const SQL_TARGETS: [EngineKind; 5] = [
     EngineKind::Postgres,
     EngineKind::Cockroach,
     EngineKind::Sqlite,
+    EngineKind::MySql,
+    EngineKind::MariaDb,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,10 +61,17 @@ impl SqlOptions {
     /// A caution to show before writing this upsert, when the target's form has surprising
     /// semantics (SQLite's `INSERT OR REPLACE`).
     pub fn upsert_warning(&self) -> Option<&'static str> {
-        (self.target == EngineKind::Sqlite).then_some(
-            "SQLite's INSERT OR REPLACE deletes a conflicting row and inserts the new one: \
-             columns not exported get their defaults, and delete triggers run.",
-        )
+        match self.target {
+            EngineKind::Sqlite => Some(
+                "SQLite's INSERT OR REPLACE deletes a conflicting row and inserts the new one: \
+                 columns not exported get their defaults, and delete triggers run.",
+            ),
+            EngineKind::MySql | EngineKind::MariaDb => Some(
+                "ON DUPLICATE KEY UPDATE updates a row that clashes on any unique key of the \
+                 table, not only the key you named.",
+            ),
+            EngineKind::Postgres | EngineKind::Cockroach => None,
+        }
     }
 }
 
@@ -154,10 +163,17 @@ impl<W: Write> RowWriter for SqlWriter<W> {
             .opts
             .table
             .iter()
-            .map(|p| quote_ident(p).map_err(|_| invalid(format!("{p:?} cannot be a table name"))))
+            .map(|p| {
+                self.dialect
+                    .quote_ident(p)
+                    .map_err(|_| invalid(format!("{p:?} cannot be a table name")))
+            })
             .collect::<io::Result<Vec<_>>>()?;
         self.table = parts.join(".");
         self.columns = extract_columns(columns);
+        for (c, meta) in self.columns.iter_mut().zip(columns) {
+            c.class = literal_class(self.dialect, meta.type_name.as_deref().unwrap_or(""));
+        }
         if self.kind != SqlKind::Insert {
             if self.opts.key.is_empty() {
                 return Err(invalid(
@@ -283,6 +299,22 @@ mod tests {
         let sqlite = run(&opts(ExportFormat::SqlUpsert, EngineKind::Sqlite), &c, &r);
         assert!(sqlite.starts_with(SQLITE_REPLACE_NOTE));
         assert!(sqlite.contains("INSERT OR REPLACE INTO"));
+    }
+
+    #[test]
+    fn mysql_and_mariadb_name_the_table_their_way_and_write_bits_as_numbers() {
+        let c = cols(&[("id", "int"), ("flags", "bit")]);
+        let r = vec![row(&[Some("1"), Some("5")])];
+        let mut o = opts(ExportFormat::SqlUpsert, EngineKind::MariaDb);
+        o.sql.table = vec!["shop".into(), "a`b".into()];
+        assert_eq!(
+            run(&o, &c, &r),
+            "INSERT INTO `shop`.`a``b` (`id`, `flags`) VALUES\n  (1, 5)\n\
+             ON DUPLICATE KEY UPDATE `flags` = VALUES(`flags`);\n"
+        );
+        assert!(o.sql.upsert_warning().is_some_and(|w| w.contains("unique")));
+        assert!(SQL_TARGETS.contains(&EngineKind::MySql));
+        assert!(SQL_TARGETS.contains(&EngineKind::MariaDb));
     }
 
     #[test]

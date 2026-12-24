@@ -4,10 +4,12 @@
 
 use std::fmt::Write as _;
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets_skipping};
 use saveslot_core::EngineKind;
 use saveslot_model::{Level, SchemaModel};
 use saveslot_pg::SessionHandle;
+
+const SKIP_MYSQL: &str = "the snapshot fixture is PostgreSQL-shaped (types, sequences, policies); the MySQL model is tested in model_mysql.rs";
 
 const SCHEMA: &str = "phase14_core";
 
@@ -67,7 +69,7 @@ fn render(model: &SchemaModel) -> String {
 
 #[test]
 fn every_core_feature_is_modeled_as_the_snapshot_says() {
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         let s = t.connect();
         let (schema, fixture) = match t.engine {
             EngineKind::Postgres => (SCHEMA, POSTGRES),

@@ -3,14 +3,23 @@
 use std::fs;
 
 mod auth_source;
+mod bookmarks;
 mod connections;
 mod db;
 mod diagrams;
 mod drafts;
 mod export_file;
+mod file_history;
+mod files;
 mod filters;
 mod fsutil;
+mod git;
+#[cfg(test)]
+mod git_tests;
 mod history;
+mod index;
+#[cfg(test)]
+mod index_tests;
 mod layouts;
 mod model_store;
 mod params;
@@ -21,18 +30,29 @@ mod secrets;
 mod settings;
 mod snapshots;
 mod virtual_keys;
+mod watch;
+mod workspace;
 
 pub use auth_source::{
-    AuthError, COMMAND_TIMEOUT, pgpass_path, resolve_external, resolve_with, run_command,
+    AuthError, COMMAND_TIMEOUT, my_cnf_path, pgpass_path, read_my_cnf, resolve_external,
+    resolve_with, run_command,
 };
+pub use bookmarks::{load_bookmarks, save_bookmarks};
 pub use connections::{CONNECTIONS_VERSION, LoadedConnections};
 pub use db::LocalDb;
 pub use diagrams::{DiagramPosition, DiagramState, DiagramTable};
-pub use drafts::{Draft, DraftStore, MAX_DRAFT_CHARS};
+pub use drafts::{Draft, DraftStore, MAX_DRAFT_CHARS, Recovery};
 pub use export_file::{ExportSink, default_export_dir};
+pub use file_history::{FileHistory, HistorySnapshot, SnapshotReason};
+pub use files::{
+    DirEntry, FileError, FileStamp, MAX_TEXT_FILE, TextFile, create_dir, create_file, list_dir,
+    move_to_trash, read_text, rename, save_all_or_none, save_text, scratch_dir,
+};
 pub use filters::{FilterHistory, MAX_FILTERS};
 pub use fsutil::atomic_write;
+pub use git::{GitState, GitStatus, GitUnreadable, Head, git_status, head_text};
 pub use history::{DEFAULT_MAX_ENTRIES, HistoryEntry, HistoryQuery, HistoryStore, MAX_SQL_CHARS};
+pub use index::{FileIndex, IndexEntry};
 pub use layouts::ColumnLayouts;
 pub use model_store::ModelStore;
 pub use params::{MAX_REMEMBERED, ParamStore};
@@ -48,6 +68,11 @@ pub use settings::{
 };
 pub use snapshots::{ModelSnapshots, SnapshotInfo};
 use std::path::{Path, PathBuf};
+pub use watch::Watcher;
+pub use workspace::{
+    OpenWorkspace, WORKSPACE_DIR, WorkspaceError, WorkspaceUser, claiming_workspace, index_cache,
+    open_workspace, read_workspace_file, read_workspace_folder,
+};
 
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
@@ -121,6 +146,9 @@ pub struct AppStateFile {
     /// Database files used in connections (SQLite), newest first.
     #[serde(default)]
     pub recent_files: Vec<PathBuf>,
+    /// Folders opened as workspaces, newest first.
+    #[serde(default)]
+    pub recent_workspaces: Vec<PathBuf>,
 }
 
 /// How many recent database files are kept.
@@ -132,6 +160,13 @@ impl AppStateFile {
         self.recent_files.retain(|p| p != path);
         self.recent_files.insert(0, path.to_path_buf());
         self.recent_files.truncate(RECENT_FILES);
+    }
+
+    /// Put `path` first among the recent workspaces.
+    pub fn remember_workspace(&mut self, path: &std::path::Path) {
+        self.recent_workspaces.retain(|p| p != path);
+        self.recent_workspaces.insert(0, path.to_path_buf());
+        self.recent_workspaces.truncate(RECENT_FILES);
     }
 }
 
@@ -410,6 +445,7 @@ mod tests {
             recent_filters: Default::default(),
             query_split: None,
             recent_files: vec![PathBuf::from("/data/app.db")],
+            recent_workspaces: vec![PathBuf::from("/data/shop")],
         };
         s.save_state(&st).unwrap();
         assert_eq!(s.load_state(), st);

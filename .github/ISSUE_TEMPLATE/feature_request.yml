@@ -16,4 +16,4 @@ body:
     id: db
     attributes:
       label: Database
-      options: ["PostgreSQL", "CockroachDB", "Both"]
+      options: ["PostgreSQL", "CockroachDB", "MySQL", "MariaDB", "SQLite", "Several / all"]

@@ -301,6 +301,16 @@ impl TableDelegate for ResultSetDelegate {
         self.order.len()
     }
 
+    /// Nothing: the query tab draws "returned no rows" over the grid, and the table's built-in
+    /// icon would sit on top of it.
+    fn render_empty(
+        &mut self,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        gpui_kit::div()
+    }
+
     fn context_menu(
         &mut self,
         _row: usize,

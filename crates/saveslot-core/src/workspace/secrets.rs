@@ -1,0 +1,174 @@
+//! The check on every write under `.saveslot/` (ADR-085): a committed file must not carry a
+//! password, token or key. It errs towards refusing: the user is told which key, and can fix it.
+
+use toml_edit::{DocumentMut, Item, TableLike, Value};
+
+/// What was found, and where: a dotted key, or a line of a file that is not TOML.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretFound {
+    pub key: String,
+    pub what: &'static str,
+}
+
+const SECRET_KEYS: [&str; 7] = [
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "api_key",
+    "apikey",
+    "private_key",
+];
+
+/// Checks the text of the file `name` before it is written.
+pub fn check_secrets(name: &str, text: &str) -> Result<(), SecretFound> {
+    if name.ends_with(".toml")
+        && let Ok(doc) = text.parse::<DocumentMut>()
+    {
+        walk_table(doc.as_table(), "")?;
+    }
+    // Comments and files that are not TOML.
+    for (i, line) in text.lines().enumerate() {
+        if let Some(what) = in_text(line) {
+            return Err(SecretFound {
+                key: format!("line {}", i + 1),
+                what,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn walk_table(table: &dyn TableLike, prefix: &str) -> Result<(), SecretFound> {
+    for (key, item) in table.iter() {
+        let path = if prefix.is_empty() {
+            key.to_string()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        let lower = key.to_ascii_lowercase();
+        // Under `[mapping]` the keys are file names.
+        if prefix != "mapping" && SECRET_KEYS.iter().any(|s| lower.contains(s)) {
+            return Err(SecretFound {
+                key: path,
+                what: "a password, secret or token",
+            });
+        }
+        walk_item(item, &path)?;
+    }
+    Ok(())
+}
+
+fn walk_item(item: &Item, path: &str) -> Result<(), SecretFound> {
+    match item {
+        Item::None => Ok(()),
+        Item::Value(v) => walk_value(v, path),
+        Item::Table(t) => walk_table(t, path),
+        Item::ArrayOfTables(all) => all.iter().try_for_each(|t| walk_table(t, path)),
+    }
+}
+
+fn walk_value(v: &Value, path: &str) -> Result<(), SecretFound> {
+    match v {
+        Value::String(s) => {
+            let s = s.value();
+            let conninfo = s.to_ascii_lowercase().contains("password=");
+            match in_text(s).or(conninfo.then_some("a password")) {
+                Some(what) => Err(SecretFound {
+                    key: path.to_string(),
+                    what,
+                }),
+                None => Ok(()),
+            }
+        }
+        Value::Array(a) => a.iter().try_for_each(|v| walk_value(v, path)),
+        Value::InlineTable(t) => walk_table(t, path),
+        _ => Ok(()),
+    }
+}
+
+/// A secret that can be told by its shape, wherever it stands.
+fn in_text(s: &str) -> Option<&'static str> {
+    if let Some(begin) = s.find("-----BEGIN ")
+        && s.get(begin..)
+            .is_some_and(|rest| rest.contains("PRIVATE KEY-----"))
+    {
+        return Some("a private key");
+    }
+    let access_key = s.match_indices("AKIA").any(|(at, _)| {
+        let tail = s.get(at + 4..at + 20);
+        tail.is_some_and(|t| {
+            t.bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        })
+    });
+    if access_key {
+        return Some("a cloud access key");
+    }
+    url_with_password(s).then_some("a URL with a password")
+}
+
+fn url_with_password(s: &str) -> bool {
+    s.match_indices("://").any(|(at, sep)| {
+        let rest = s.get(at + sep.len()..).unwrap_or_default();
+        let url = rest
+            .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>'))
+            .next()
+            .unwrap_or_default();
+        let authority = url.split(['/', '?', '#']).next().unwrap_or_default();
+        let userinfo = authority
+            .rsplit_once('@')
+            .is_some_and(|(user, _)| user.split_once(':').is_some_and(|(_, p)| !p.is_empty()));
+        userinfo || url.contains("?password=") || url.contains("&password=")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_corpus_of_secrets_is_refused() {
+        let toml = [
+            "password = \"x\"",
+            "[a.b]\nMyPasswd = 1",
+            "[[data_source]]\nclient_secret = \"x\"",
+            "x = { api_token = \"x\" }",
+            "api_key = \"x\"",
+            "private_key = \"x\"",
+            "url = \"postgres://u:pw@host/db\"",
+            "url = \"postgres://host/db?password=pw\"",
+            "options = \"host=a password=b\"",
+            "# postgres://u:pw@host",
+            "k = \"AKIAABCDEFGHIJKLMNOP\"",
+            "k = \"-----BEGIN RSA PRIVATE KEY-----\"",
+        ];
+        for text in toml {
+            assert!(check_secrets("workspace.toml", text).is_err(), "{text}");
+        }
+        for text in ["see mysql://a:b@c", "-----BEGIN PRIVATE KEY-----"] {
+            assert!(check_secrets("templates/t.sql", text).is_err(), "{text}");
+        }
+        let found = check_secrets("workspace.toml", "[[data_source]]\ntoken = 1").unwrap_err();
+        assert_eq!(found.key, "data_source.token");
+    }
+
+    #[test]
+    fn ordinary_workspace_text_is_allowed() {
+        let toml = [
+            "[data_source.auth_source]\nkind = \"keychain\"",
+            "auth = \"password\"",
+            "[tls]\nclient_key = \"certs/client.key\"",
+            "user = \"postgres\"",
+            "url = \"postgres://user@host/db\"",
+            "url = \"http://host:8080/a@b\"",
+            "[mapping.\"reset_password.sql\"]\nschema = \"public\"",
+            "note = \"AKIA is a prefix\"",
+        ];
+        for text in toml {
+            assert_eq!(check_secrets("workspace.toml", text), Ok(()), "{text}");
+        }
+        let sql = "UPDATE users SET password = $1 WHERE token = $2;";
+        assert_eq!(check_secrets("templates/t.sql", sql), Ok(()));
+    }
+}

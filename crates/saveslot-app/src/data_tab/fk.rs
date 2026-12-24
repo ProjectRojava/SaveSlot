@@ -1,7 +1,7 @@
 //! Foreign-key navigation in the data view (Phase 12e, ADR-040): **Go to referenced row** from a
 //! foreign-key cell, and **Show referencing rows** from any row, through a picker of the keys
 //! that point at this table. The links and filters come from `saveslot_core::fk_nav`; the
-//! workspace opens (or reuses) the other table's tab with those filters as value filters, so a
+//! main window opens (or reuses) the other table's tab with those filters as value filters, so a
 //! navigated tab is an ordinary filtered table tab. The **detail split** is a second data view
 //! below the grid, on its own data session, whose value filters follow the selected row.
 
@@ -75,6 +75,13 @@ impl DataTab {
         let Some(table) = self.table().cloned() else {
             return;
         };
+        // An open cell editor stores its text on blur, which comes after this: without storing it
+        // here the key would be followed by its old value, and past the pending-changes guard.
+        if table.read(cx).delegate().editing_cell().is_some()
+            && !self.finish_cell_edit(None, true, window, cx)
+        {
+            return;
+        }
         let links = self.links(cx);
         let (filters, link) = {
             let d = table.read(cx).delegate();
@@ -253,8 +260,8 @@ impl DataTab {
                         .child(
                             Button::new("fk-detail-close")
                                 .xsmall()
-                                .ghost()
                                 .label("Close")
+                                .with_variant(crate::ui::destructive(cx))
                                 .on_click(cx.listener(|this, _, _, cx| this.close_detail(cx))),
                         ),
                 )
@@ -272,6 +279,15 @@ impl DataTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Following a key in the detail split below leaves this grid's editor open, and its blur
+        // comes after this: store its text first, so the pending-changes guard sees it.
+        if self
+            .table()
+            .is_some_and(|t| t.read(cx).delegate().editing_cell().is_some())
+            && !self.finish_cell_edit(None, false, window, cx)
+        {
+            return;
+        }
         self.came_from = came_from.map(|(tab, title)| CameFrom { tab, title });
         if self.table().is_some() {
             self.update_value_filters(window, cx, move |v| *v = filters.clone());

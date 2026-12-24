@@ -243,6 +243,8 @@ fn meta_class(node: &SyntaxNode) -> StatementClass {
         "\\set" | "\\unset" | "\\echo" | "\\qecho" | "\\warn" | "\\timing" | "\\pset" | "\\x"
         | "\\encoding" | "\\prompt" | "\\c" | "\\connect" | "\\conninfo" | "\\t" | "\\a"
         | "\\f" | "\\H" | "\\unsetenv" | "\\setenv" => StatementClass::Session,
+        // MySQL's client command; it never reaches the server.
+        c if c.eq_ignore_ascii_case("delimiter") => StatementClass::Session,
         _ => StatementClass::Unknown,
     }
 }
@@ -267,6 +269,10 @@ fn opaque_class(node: &SyntaxNode) -> StatementClass {
             "vacuum" | "analyze" | "analyse" | "reindex" | "cluster" | "refresh" | "checkpoint"
             | "security" | "import" | "reassign",
         ) => StatementClass::Ddl,
+        // MySQL's `LOAD DATA` and `LOAD XML` insert rows; PostgreSQL's `LOAD 'library'` does not.
+        Some("load") if matches!(words.get(1).map(String::as_str), Some("data" | "xml")) => {
+            StatementClass::Write { bounded: true }
+        }
         Some(
             "listen" | "unlisten" | "notify" | "discard" | "deallocate" | "close" | "declare"
             | "fetch" | "move" | "lock" | "load" | "detach",

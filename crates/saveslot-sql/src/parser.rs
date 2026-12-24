@@ -35,6 +35,8 @@ pub struct Parser<'a> {
     last_error_at: Option<usize>,
     /// Recursion depth of the grammar, bounded so hostile input cannot overflow the stack.
     depth: u32,
+    /// The statement being parsed has a body that may hold `;` (a MySQL routine, trigger or event).
+    compound: bool,
 }
 
 /// Deepest nesting of parentheses and subqueries the grammar follows; beyond it the rest of the
@@ -68,7 +70,30 @@ impl<'a> Parser<'a> {
             dialect,
             last_error_at: None,
             depth: 0,
+            compound: false,
         }
+    }
+
+    pub(crate) fn set_compound(&mut self, on: bool) {
+        self.compound = on;
+    }
+
+    pub(crate) fn compound(&self) -> bool {
+        self.compound
+    }
+
+    /// How many significant tokens have been consumed.
+    pub fn position(&self) -> usize {
+        self.pos
+    }
+
+    /// MySQL or MariaDB.
+    pub fn mysql(&self) -> bool {
+        matches!(self.dialect, Dialect::MySql(_))
+    }
+
+    pub fn mariadb(&self) -> bool {
+        matches!(self.dialect, Dialect::MySql(s) if s.mariadb)
     }
 
     pub fn dialect(&self) -> Dialect {

@@ -1,0 +1,28 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "cost_info": {
+      "query_cost": "5056.25"
+    },
+    "table": {
+      "table_name": "orders",
+      "access_type": "ALL",
+      "rows_examined_per_scan": 50160,
+      "rows_produced_per_join": 16718,
+      "filtered": "33.33",
+      "cost_info": {
+        "read_cost": "3384.42",
+        "eval_cost": "1671.83",
+        "prefix_cost": "5056.25",
+        "data_read_per_join": "2M"
+      },
+      "used_columns": [
+        "id",
+        "customer_id",
+        "total",
+        "note"
+      ],
+      "attached_condition": "(`phase16j_fixture`.`orders`.`total` > 990.00)"
+    }
+  }
+}

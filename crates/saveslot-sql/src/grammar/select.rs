@@ -7,7 +7,10 @@ use crate::lexer::TokenKind;
 use crate::parser::{CompletedMarker, MAX_CHAIN, Parser};
 use crate::syntax_kind::SyntaxKind::*;
 
-use super::expr::{OTHER_OP, expect_close, expr, expr_bp, expr_list, name_path, type_name};
+use super::expr::{
+    COMPARE, OTHER_OP, expect_close, expr, expr_bp, expr_list, mysql_call_tail, name_path,
+    type_name,
+};
 
 /// Does a query start at the `n`-th token ahead (after any run of opening parentheses)?
 pub(super) fn starts_query(p: &Parser<'_>, n: usize) -> bool {
@@ -61,6 +64,10 @@ pub(super) fn trailing_clauses(p: &mut Parser<'_>) {
             p.bump();
             if !p.eat_keyword("all") {
                 expr(p);
+                // MySQL's `LIMIT offset, count`.
+                if p.mysql() && p.eat_symbol(",") {
+                    expr(p);
+                }
             }
             l.complete(p, LIMIT_CLAUSE);
         } else if p.at_keyword("offset") {
@@ -75,6 +82,15 @@ pub(super) fn trailing_clauses(p: &mut Parser<'_>) {
             fetch_clause(p);
         } else if p.at_keyword("for") {
             locking_clause(p);
+        } else if p.mysql() && p.at_keyword("lock") && p.nth_is_keyword(1, "in") {
+            let m = p.start();
+            p.bump();
+            p.bump();
+            p.expect_keyword("share");
+            p.expect_keyword("mode");
+            m.complete(p, LOCKING_CLAUSE);
+        } else if p.mysql() && p.at_keyword("into") {
+            mysql_into(p);
         } else {
             break;
         }
@@ -213,13 +229,16 @@ fn set_operand(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     }
 }
 
-fn values_clause(p: &mut Parser<'_>) -> CompletedMarker {
+pub(super) fn values_clause(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
     p.bump();
     loop {
         let r = p.start();
         if p.expect_symbol("(") {
-            expr_list(p);
+            // `INSERT … VALUES ()` is MySQL's way to insert a row of defaults.
+            if !(p.mysql() && p.at_symbol(")")) {
+                expr_list(p);
+            }
             expect_close(p);
         }
         r.complete(p, VALUES_ROW);
@@ -230,10 +249,116 @@ fn values_clause(p: &mut Parser<'_>) -> CompletedMarker {
     m.complete(p, VALUES_CLAUSE)
 }
 
+/// Words that may follow `SELECT` in MySQL and MariaDB.
+const MYSQL_SELECT_MODIFIERS: [&str; 11] = [
+    "all",
+    "distinct",
+    "distinctrow",
+    "high_priority",
+    "straight_join",
+    "sql_small_result",
+    "sql_big_result",
+    "sql_buffer_result",
+    "sql_cache",
+    "sql_no_cache",
+    "sql_calc_found_rows",
+];
+
+/// `INTO @a, @b`, `INTO x`, `INTO OUTFILE 'f' …`, `INTO DUMPFILE 'f'`. The file options are kept
+/// as written.
+fn mysql_into(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump();
+    if p.at_keyword("outfile") || p.at_keyword("dumpfile") {
+        p.bump();
+        expr(p);
+        while !p.at_statement_end()
+            && !p.at_symbol(")")
+            && !p.at_keyword("for")
+            && !p.at_keyword("lock")
+        {
+            p.bump();
+        }
+    } else {
+        loop {
+            if p.at(TokenKind::UserVariable) {
+                p.bump();
+            } else if !name_token(p) {
+                p.error_expected("a variable name");
+                break;
+            }
+            if !p.eat_symbol(",") {
+                break;
+            }
+        }
+    }
+    m.complete(p, INTO_CLAUSE);
+}
+
+/// MySQL's `USE|IGNORE|FORCE INDEX|KEY [FOR JOIN|ORDER BY|GROUP BY] (name, …)` after a table.
+fn mysql_index_hints(p: &mut Parser<'_>) {
+    while p.mysql()
+        && (p.at_keyword("use") || p.at_keyword("ignore") || p.at_keyword("force"))
+        && (p.nth_is_keyword(1, "index") || p.nth_is_keyword(1, "key"))
+    {
+        let m = p.start();
+        p.bump();
+        p.bump();
+        if p.eat_keyword("for") && !p.eat_keyword("join") {
+            if p.at_keyword("order") || p.at_keyword("group") {
+                p.bump();
+                p.expect_keyword("by");
+            } else {
+                p.error_expected("`JOIN`, `ORDER BY` or `GROUP BY`");
+            }
+        }
+        if p.expect_symbol("(") {
+            while matches!(p.current(), Some(TokenKind::Word | TokenKind::QuotedIdent)) {
+                p.bump();
+                if !p.eat_symbol(",") {
+                    break;
+                }
+            }
+            expect_close(p);
+        }
+        m.complete(p, INDEX_HINT);
+    }
+}
+
+/// MariaDB's `FOR SYSTEM_TIME AS OF x | ALL | BETWEEN a AND b | FROM a TO b` after a table.
+fn mariadb_system_time(p: &mut Parser<'_>) {
+    if !(p.mariadb() && p.at_keyword("for") && p.nth_is_keyword(1, "system_time")) {
+        return;
+    }
+    let m = p.start();
+    p.bump();
+    p.bump();
+    if p.eat_keyword("as") {
+        p.expect_keyword("of");
+        expr_bp(p, COMPARE);
+    } else if p.eat_keyword("all") {
+    } else if p.eat_keyword("between") {
+        expr_bp(p, COMPARE);
+        p.expect_keyword("and");
+        expr_bp(p, COMPARE);
+    } else if p.eat_keyword("from") {
+        expr_bp(p, COMPARE);
+        p.expect_keyword("to");
+        expr_bp(p, COMPARE);
+    } else {
+        p.error_expected("`AS OF`, `ALL`, `BETWEEN` or `FROM`");
+    }
+    m.complete(p, TEMPORAL_CLAUSE);
+}
+
 fn select_core(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
     p.bump(); // SELECT
-    if p.eat_keyword("distinct") {
+    if p.mysql() {
+        while MYSQL_SELECT_MODIFIERS.iter().any(|k| p.at_keyword(k)) {
+            p.bump();
+        }
+    } else if p.eat_keyword("distinct") {
         if p.at_keyword("on") {
             p.bump();
             if p.expect_symbol("(") {
@@ -245,7 +370,9 @@ fn select_core(p: &mut Parser<'_>) -> CompletedMarker {
         p.eat_keyword("all");
     }
     select_clause(p);
-    if p.at_keyword("into") {
+    if p.mysql() && p.at_keyword("into") {
+        mysql_into(p);
+    } else if p.at_keyword("into") {
         let i = p.start();
         p.bump();
         for kw in ["temporary", "temp", "unlogged"] {
@@ -348,8 +475,17 @@ pub(super) fn alias(p: &mut Parser<'_>, table: bool) -> bool {
         m.complete(p, ALIAS);
         return true;
     }
+    // Words that start the next clause, not an alias, in MySQL (`t USE INDEX (i)`, `UPDATE t SET`).
+    let clause_word = p.mysql()
+        && (["use", "ignore", "force", "set", "lock", "straight_join"]
+            .iter()
+            .any(|k| p.at_keyword(k))
+            || (p.at_keyword("partition") && p.nth_is_symbol(1, "(")));
     if matches!(p.current(), Some(TokenKind::QuotedIdent))
-        || (p.at(TokenKind::Word) && keywords::is_name(p.current_text()) && !as_of_system_time(p))
+        || (p.at(TokenKind::Word)
+            && keywords::is_name(p.current_text())
+            && !as_of_system_time(p)
+            && !clause_word)
     {
         let m = p.start();
         p.bump();
@@ -414,6 +550,7 @@ fn table_ref_inner(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             ["inner", "left", "right", "full", "cross", "join"]
                 .iter()
                 .any(|k| p.nth_is_keyword(i, k))
+                || (p.mysql() && p.nth_is_keyword(i, "straight_join"))
         };
         if !is_join_word(kw) {
             break;
@@ -423,13 +560,17 @@ fn table_ref_inner(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             p.bump();
         }
         let kind = p.current_text().to_ascii_lowercase();
-        if kind != "join" {
+        if kind == "straight_join" {
             p.bump();
-            if kind != "inner" && kind != "cross" {
-                p.eat_keyword("outer");
+        } else {
+            if kind != "join" {
+                p.bump();
+                if kind != "inner" && kind != "cross" {
+                    p.eat_keyword("outer");
+                }
             }
+            p.expect_keyword("join");
         }
-        p.expect_keyword("join");
         if table_primary(p).is_none() {
             // The error is reported; let the join stand without its right side.
         }
@@ -450,7 +591,11 @@ fn table_ref_inner(p: &mut Parser<'_>) -> Option<CompletedMarker> {
                 alias(p, true);
             }
             c.complete(p, JOIN_USING);
-        } else if !natural && kind != "cross" {
+        } else if !natural
+            && kind != "cross"
+            // MySQL reads `a JOIN b` without a condition as a cross join.
+            && !(p.mysql() && matches!(kind.as_str(), "join" | "inner" | "straight_join"))
+        {
             p.error_expected("`ON` or `USING`");
         }
         lhs = m.complete(p, JOIN_CLAUSE);
@@ -520,6 +665,7 @@ fn table_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         p.bump();
         if !p.at_symbol(")") {
             expr_list(p);
+            mysql_call_tail(p);
         }
         expect_close(p);
         p.bump_if_ordinality();
@@ -530,6 +676,11 @@ fn table_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     if p.dialect() == Dialect::CockroachDb && p.at_symbol("@") {
         index_hint(p);
     }
+    if p.mysql() && p.at_keyword("partition") && p.nth_is_symbol(1, "(") {
+        p.bump();
+        column_list(p, false);
+    }
+    mariadb_system_time(p);
     if p.at_keyword("tablesample") {
         let t = p.start();
         p.bump();
@@ -548,6 +699,7 @@ fn table_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         t.complete(p, TABLESAMPLE_CLAUSE);
     }
     table_alias(p);
+    mysql_index_hints(p);
     Some(m.complete(p, TABLE_REF))
 }
 
@@ -783,6 +935,8 @@ fn locking_clause(p: &mut Parser<'_>) {
     if p.eat_keyword("no") {
         p.expect_keyword("key");
         p.expect_keyword("update");
+    } else if p.mysql() && p.at_keyword("share") {
+        p.bump();
     } else if !p.eat_keyword("update") {
         p.eat_keyword("key");
         p.expect_keyword("share");
@@ -795,7 +949,9 @@ fn locking_clause(p: &mut Parser<'_>) {
             }
         }
     }
-    if !p.eat_keyword("nowait") && p.eat_keyword("skip") {
+    if p.mariadb() && p.eat_keyword("wait") {
+        expr(p);
+    } else if !p.eat_keyword("nowait") && p.eat_keyword("skip") {
         p.expect_keyword("locked");
     }
     m.complete(p, LOCKING_CLAUSE);

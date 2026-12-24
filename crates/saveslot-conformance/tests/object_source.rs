@@ -69,6 +69,49 @@ fn a_source_missing_from_the_model_is_read_from_the_server() {
             );
             continue;
         }
+        if matches!(t.engine, EngineKind::MySql | EngineKind::MariaDb) {
+            run_all(
+                &t,
+                &s,
+                &[
+                    "DROP TRIGGER IF EXISTS test_objsrc_audit",
+                    "DROP FUNCTION IF EXISTS test_objsrc_double",
+                    "DROP TABLE IF EXISTS test_objsrc_item",
+                    "CREATE TABLE test_objsrc_item (id INT PRIMARY KEY)",
+                    "CREATE FUNCTION test_objsrc_double(x INT) RETURNS INT DETERMINISTIC RETURN x * 2",
+                    "CREATE TRIGGER test_objsrc_audit BEFORE INSERT ON test_objsrc_item FOR EACH ROW SET @n = 1",
+                ],
+            );
+            let m = structure(&s, &t);
+            let text =
+                source_on_demand(&t, &s, find(&m, "test_objsrc_double", ObjectKind::Function));
+            assert!(
+                text.contains("FUNCTION") && text.contains("test_objsrc_double"),
+                "{}: {text}",
+                t.name()
+            );
+            let text = source_on_demand(&t, &s, find(&m, "test_objsrc_audit", ObjectKind::Trigger));
+            assert!(
+                text.contains("TRIGGER") && text.contains("test_objsrc_audit"),
+                "{}: {text}",
+                t.name()
+            );
+            let gone = ObjectId::path([t.schema(), "function", "test_objsrc_gone"]);
+            assert_eq!(
+                block_on(s.object_source(t.schema(), &gone)).expect("not an error"),
+                None
+            );
+            run_all(
+                &t,
+                &s,
+                &[
+                    "DROP TRIGGER test_objsrc_audit",
+                    "DROP FUNCTION test_objsrc_double",
+                    "DROP TABLE test_objsrc_item",
+                ],
+            );
+            continue;
+        }
         let drop = [
             "DROP FUNCTION IF EXISTS test_objsrc_double(INT)",
             "DROP TYPE IF EXISTS test_objsrc_status",

@@ -23,6 +23,10 @@ fn columns(d: &TableDescription) -> Vec<Column> {
     d.columns
         .iter()
         .map(|c| Column {
+            auto_increment: false,
+            on_update: None,
+            invisible: false,
+            unsigned: false,
             ordinal: u32::try_from(c.ordinal).unwrap_or(0),
             name: c.name.clone(),
             type_name: c.type_name.clone(),
@@ -170,6 +174,7 @@ pub fn body_from_description(d: &TableDescription, with_sources: bool) -> Body {
             security_barrier: false,
         }),
         _ => Body::Table(TableBody {
+            mysql: None,
             inherited: Default::default(),
             storage: Default::default(),
             tablespace: Default::default(),

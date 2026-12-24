@@ -15,6 +15,14 @@ Running an `INSERT`, `UPDATE` or `DELETE` to measure it would change your data, 
 
 Read-only profiles refuse Explain Analyze of a write before anything is sent. Production profiles ask first. Schema changes, `TRUNCATE`, `DROP`, transaction control and statements SaveSlot does not recognise are refused with a reason; use Explain for them. SQLite has no `EXPLAIN ANALYZE`: it shows `EXPLAIN QUERY PLAN` and says so.
 
+### MySQL and MariaDB
+
+Explain shows `EXPLAIN FORMAT=JSON`. Explain Analyze runs `EXPLAIN ANALYZE` on MySQL (8.0.18 or newer) and `ANALYZE FORMAT=JSON` on MariaDB.
+
+- A write is measured only when every table it names can undo it: an InnoDB (transactional) base table, and no trigger on it while the server holds tables that cannot roll back. A view, a MyISAM table or a name SaveSlot cannot check is refused; use Explain.
+- MySQL does not measure a plain single-table `INSERT`, `UPDATE` or `DELETE`: the plan says it gives none, and nothing is changed. Explain still shows their plan, except on MySQL 9, which gives no JSON plan for them either.
+- A used `AUTO_INCREMENT` value is not given back by the rollback.
+
 ## Reading the plan
 
 **Tree** lists the operations: estimated rows, actual rows, how far off the estimate was ("Off by"), loops, self time (the node without its children) and total time. Nodes that take 30% or more of the time are highlighted. Click a node for all its fields. **Advice** lists what looks wrong; click one to select its node:
@@ -23,7 +31,8 @@ Read-only profiles refuse Explain Analyze of a write before anything is sent. Pr
 - estimates more than 10x off (statistics may be stale);
 - a sort or hash spilling to disk;
 - a nested loop over a large outer input;
-- a filter that throws most rows away.
+- a filter that throws most rows away;
+- on MySQL and MariaDB, a large result sorted because no index returns it in order (a filesort).
 
 **Diagram** draws the tree as boxes, **Flame graph** draws width by total time. **Copy plan text** copies the server's own text; plans can contain the values you ran with, so nothing is saved unless you paste it somewhere.
 

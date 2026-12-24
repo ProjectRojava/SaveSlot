@@ -1,0 +1,348 @@
+{
+  "columns": [
+    {
+      "charset": 63,
+      "decimals": 0,
+      "flags": "ColumnFlags(0x0)",
+      "name": "c_tinyint",
+      "type": "MYSQL_TYPE_TINY"
+    },
+    {
+      "charset": 63,
+      "decimals": 0,
+      "flags": "ColumnFlags(UNSIGNED_FLAG)",
+      "name": "c_utinyint",
+      "type": "MYSQL_TYPE_TINY"
+    },
+    {
+      "charset": 63,
+      "decimals": 0,
+      "flags": "ColumnFlags(0x0)",
+      "name": "c_smallint",
+      "type": "MYSQL_TYPE_SHORT"
+    },
+    {
+      "charset": 63,
+      "decimals": 0,
+      "flags": "ColumnFlags(0x0)",
+      "name": "c_mediumint",
+      "type": "MYSQL_TYPE_INT24"
+    },
+    {
+      "charset": 63,
+      "decimals": 0,
+      "flags": "ColumnFlags(0x0)",
+      "name": "c_int",
+      "type": "MYSQL_TYPE_LONG"
+    },
+    {
+      "charset": 63,
+      "decimals": 0,
+      "flags": "ColumnFlags(UNSIGNED_FLAG)",
+      "name": "c_uint",
+      "type": "MYSQL_TYPE_LONG"
+    },
+    {
+      "charset": 63,
+      "decimals": 0,
+      "flags": "ColumnFlags(0x0)",
+      "name": "c_bigint",
+      "type": "MYSQL_TYPE_LONGLONG"
+    },
+    {
+      "charset": 63,
+      "decimals": 0,
+      "flags": "ColumnFlags(UNSIGNED_FLAG)",
+      "name": "c_ubigint",
+      "type": "MYSQL_TYPE_LONGLONG"
+    },
+    {
+      "charset": 63,
+      "decimals": 0,
+      "flags": "ColumnFlags(0x0)",
+      "name": "c_bool",
+      "type": "MYSQL_TYPE_TINY"
+    },
+    {
+      "charset": 63,
+      "decimals": 2,
+      "flags": "ColumnFlags(0x0)",
+      "name": "c_dec",
+      "type": "MYSQL_TYPE_NEWDECIMAL"
+    },
+    {
+      "charset": 63,
+      "decimals": 30,
+      "flags": "ColumnFlags(0x0)",
+      "name": "c_dec65",
+      "type": "MYSQL_TYPE_NEWDECIMAL"
+    },
+    {
+      "charset": 63,
+      "decimals": 31,
+      "flags": "ColumnFlags(0x0)",
+      "name": "c_float",
+      "type": "MYSQL_TYPE_FLOAT"
+    },
+    {
+      "charset": 63,
+      "decimals": 31,
+      "flags": "ColumnFlags(0x0)",
+      "name": "c_double",
+      "type": "MYSQL_TYPE_DOUBLE"
+    },
+    {
+      "charset": 63,
+      "decimals": 0,
+      "flags": "ColumnFlags(UNSIGNED_FLAG)",
+      "name": "c_bit1",
+      "type": "MYSQL_TYPE_BIT"
+    },
+    {
+      "charset": 63,
+      "decimals": 0,
+      "flags": "ColumnFlags(UNSIGNED_FLAG)",
+      "name": "c_bit64",
+      "type": "MYSQL_TYPE_BIT"
+    },
+    {
+      "charset": 255,
+      "decimals": 0,
+      "flags": "ColumnFlags(0x0)",
+      "name": "c_char",
+      "type": "MYSQL_TYPE_STRING"
+    },
+    {
+      "charset": 255,
+      "decimals": 0,
+      "flags": "ColumnFlags(0x0)",
+      "name": "c_varchar",
+      "type": "MYSQL_TYPE_VAR_STRING"
+    },
+    {
+      "charset": 255,
+      "decimals": 0,
+      "flags": "ColumnFlags(BLOB_FLAG)",
+      "name": "c_text",
+      "type": "MYSQL_TYPE_BLOB"
+    },
+    {
+      "charset": 255,
+      "decimals": 0,
+      "flags": "ColumnFlags(BLOB_FLAG)",
+      "name": "c_longtext",
+      "type": "MYSQL_TYPE_BLOB"
+    },
+    {
+      "charset": 63,
+      "decimals": 0,
+      "flags": "ColumnFlags(BINARY_FLAG)",
+      "name": "c_binary",
+      "type": "MYSQL_TYPE_STRING"
+    },
+    {
+      "charset": 63,
+      "decimals": 0,
+      "flags": "ColumnFlags(BINARY_FLAG)",
+      "name": "c_varbinary",
+      "type": "MYSQL_TYPE_VAR_STRING"
+    },
+    {
+      "charset": 63,
+      "decimals": 0,
+      "flags": "ColumnFlags(BLOB_FLAG | BINARY_FLAG)",
+      "name": "c_blob",
+      "type": "MYSQL_TYPE_BLOB"
+    },
+    {
+      "charset": 255,
+      "decimals": 0,
+      "flags": "ColumnFlags(ENUM_FLAG)",
+      "name": "c_enum",
+      "type": "MYSQL_TYPE_STRING"
+    },
+    {
+      "charset": 255,
+      "decimals": 0,
+      "flags": "ColumnFlags(SET_FLAG)",
+      "name": "c_set",
+      "type": "MYSQL_TYPE_STRING"
+    },
+    {
+      "charset": 63,
+      "decimals": 0,
+      "flags": "ColumnFlags(BINARY_FLAG)",
+      "name": "c_date",
+      "type": "MYSQL_TYPE_DATE"
+    },
+    {
+      "charset": 63,
+      "decimals": 6,
+      "flags": "ColumnFlags(BINARY_FLAG)",
+      "name": "c_datetime",
+      "type": "MYSQL_TYPE_DATETIME"
+    },
+    {
+      "charset": 63,
+      "decimals": 6,
+      "flags": "ColumnFlags(BINARY_FLAG)",
+      "name": "c_timestamp",
+      "type": "MYSQL_TYPE_TIMESTAMP"
+    },
+    {
+      "charset": 63,
+      "decimals": 3,
+      "flags": "ColumnFlags(BINARY_FLAG)",
+      "name": "c_time",
+      "type": "MYSQL_TYPE_TIME"
+    },
+    {
+      "charset": 63,
+      "decimals": 0,
+      "flags": "ColumnFlags(UNSIGNED_FLAG | ZEROFILL_FLAG)",
+      "name": "c_year",
+      "type": "MYSQL_TYPE_YEAR"
+    },
+    {
+      "charset": 63,
+      "decimals": 0,
+      "flags": "ColumnFlags(BLOB_FLAG | BINARY_FLAG)",
+      "name": "c_json",
+      "type": "MYSQL_TYPE_JSON"
+    },
+    {
+      "charset": 63,
+      "decimals": 0,
+      "flags": "ColumnFlags(BLOB_FLAG | BINARY_FLAG)",
+      "name": "c_point",
+      "type": "MYSQL_TYPE_GEOMETRY"
+    },
+    {
+      "charset": 63,
+      "decimals": 0,
+      "flags": "ColumnFlags(0x0)",
+      "name": "c_gen_virtual",
+      "type": "MYSQL_TYPE_LONG"
+    },
+    {
+      "charset": 63,
+      "decimals": 0,
+      "flags": "ColumnFlags(0x0)",
+      "name": "c_gen_stored",
+      "type": "MYSQL_TYPE_LONG"
+    }
+  ],
+  "invisible_column_in_select_star": {
+    "named_select_returns": "9"
+  },
+  "rows": [
+    [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "1",
+      "12.50",
+      "1.500000000000000000000000000000",
+      "1.5",
+      "2.25",
+      "\u0001",
+      "hex:0000000000000005",
+      "ab",
+      "hello",
+      "text",
+      "long",
+      "abcd",
+      "vb",
+      "blob",
+      "small",
+      "a,b",
+      "2024-02-29",
+      "2024-02-29 23:59:59.123456",
+      "2024-02-29 23:59:59.123456",
+      "12:34:56.789",
+      "2024",
+      "{\"a\": [1, 2.5, null], \"b\": \"x\"}",
+      "hex:000000000101000000000000000000f03f0000000000000040",
+      "10",
+      "6"
+    ],
+    [
+      "-128",
+      "255",
+      "-32768",
+      "-8388608",
+      "-2147483648",
+      "4294967295",
+      "-9223372036854775808",
+      "18446744073709551615",
+      "0",
+      "-99999999.99",
+      "12345678901234567890123456789012345.123456789012345678901234567890",
+      "3.40282e38",
+      "-0.1",
+      "hex:00",
+      "hex:ffffffffffffffff",
+      "😀é中",
+      "😀 é 中 \\ ' \"",
+      "multi\nline",
+      "",
+      "hex:61620000",
+      "hex:00ff",
+      "hex:00ff10",
+      "large",
+      "",
+      "0000-00-00",
+      "0000-00-00 00:00:00.000000",
+      "2038-01-19 03:14:07.999999",
+      "-838:59:59.000",
+      "0000",
+      "[]",
+      "hex:000000000101000000000000000000f8bf0000000000000000",
+      "-2147483648",
+      "-2147483647"
+    ],
+    [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  ],
+  "server": "mysql80",
+  "sql_mode": "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION",
+  "version": "8.0.46"
+}

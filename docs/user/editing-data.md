@@ -40,6 +40,7 @@ The value editor suits the column's type. Every editor has **Set NULL**, **Cance
 - **Dates and timestamps:** pick a day in the calendar to replace the date part; the time and time zone you typed are kept. You can also type the value.
 - **Enums:** a list of the type's values in their declared order. The list is read when the table opens; reopen the tab to see values added since.
 - **Booleans:** true, false or NULL.
+- **MySQL and MariaDB `ENUM`:** a list of the labels, read from the column's type. **`SET`:** one button per label, written as `a,b` in declared order. **`BIT(n)`:** type a whole number or a bit string like `b'101'`; a value that does not fit in `n` bits is refused. See [MySQL and MariaDB](mysql-mariadb.md#value-editors).
 
 The editors help you write the value; the server still checks it when you apply. A value it rejects stops the apply and names the cell.
 
@@ -50,7 +51,8 @@ On a connection tagged *production* you must tick a confirmation box first.
 All changes run in **one transaction**: either everything is applied or nothing is.
 - Each row is only changed if it still has the values you saw. If someone else changed it, nothing is applied, the row is highlighted and your edits stay so you can refresh and redo them.
 - A value the database rejects (NOT NULL, CHECK, unique, type, foreign key) rolls everything back and marks the cell.
-- If the server asks for a retry (CockroachDB serialization failures) SaveSlot retries automatically, up to 5 times; the success message tells you when it did.
+- If the server asks for a retry (CockroachDB serialization failures, or a MySQL or MariaDB deadlock or lock wait) SaveSlot retries automatically, up to 5 times; the success message tells you when it did.
+- On MySQL and MariaDB the check compares the bytes of what you edited, so a change of only a letter's case or a trailing space by someone else is a conflict too, and a new row shows the key the server generated. See [MySQL and MariaDB](mysql-mariadb.md#how-changes-are-checked-and-applied).
 - If the connection drops while committing, the outcome is *unknown*. SaveSlot does not retry; it reloads the table so you can check, and keeps your changes.
 
 Sorting, filtering, refreshing, closing the tab, disconnecting or quitting with pending changes asks whether to discard them.

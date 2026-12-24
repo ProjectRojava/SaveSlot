@@ -285,8 +285,9 @@ impl Load<'_> {
                 }
                 Ok(())
             }
-            // An embedded engine's path; a wire session has none, so it inserts row by row.
-            LoadPath::PreparedInsert => {
+            // Other engines' paths; a PostgreSQL wire session has neither, so it inserts row by
+            // row.
+            LoadPath::PreparedInsert | LoadPath::LocalInfile => {
                 for row in rows {
                     self.insert(std::slice::from_ref(row)).await?;
                 }

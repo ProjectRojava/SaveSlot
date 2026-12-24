@@ -16,10 +16,12 @@ use tokio_postgres::tls::MakeTlsConnect;
 use tokio_postgres::{CancelToken, Client, NoTls, SimpleQueryMessage};
 
 use crate::DriverRuntime;
+use crate::addresses;
 use crate::classify::{classify_sqlstate, connect_error};
 use crate::exec::{NoticeQueue, exec_statement};
 use crate::tls::{RustlsConnector, client_config};
 
+mod mysql;
 mod sqlite;
 pub use sqlite::BackupProgress;
 
@@ -90,6 +92,8 @@ enum Command {
     },
     /// Engine-specific work for a SQLite session; any other actor drops it (`SessionClosed`).
     Sqlite(sqlite::SqliteJob),
+    /// Engine-specific work for a MySQL or MariaDB session; any other actor drops it.
+    MySql(mysql::MySqlJob),
     Close,
 }
 
@@ -170,37 +174,99 @@ impl ProxyDial {
     }
 }
 
+/// How a cancel request reaches the server.
+#[derive(Clone)]
+pub(crate) enum CancelRoute {
+    /// The address the session itself is connected to.
+    Address(std::net::SocketAddr, Duration),
+    /// Through a proxy: a cancel needs its own tunnel.
+    Proxy(ProxyDial),
+    SocketFile,
+}
+
+/// Send a cancel request and wait until the server has acted on it: it signals the session, then
+/// closes this connection. `tokio_postgres` returns once the request is written, when the signal
+/// can still arrive after the next statement began.
+async fn cancel_over(
+    stream: tokio::net::TcpStream,
+    token: &CancelToken,
+    host: &str,
+    tls: Option<&RustlsConnector>,
+) -> Result<(), CoreError> {
+    use tokio::io::AsyncReadExt;
+    let io_error = |e: std::io::Error| connect_error(&e);
+    // A second handle on the same socket, because the driver consumes the first.
+    let stream = stream.into_std().map_err(io_error)?;
+    let watched = stream.try_clone().map_err(io_error)?;
+    let mut watched = tokio::net::TcpStream::from_std(watched).map_err(io_error)?;
+    let stream = tokio::net::TcpStream::from_std(stream).map_err(io_error)?;
+    match tls {
+        None => token.cancel_query_raw(stream, NoTls).await,
+        Some(c) => {
+            let connect =
+                MakeTlsConnect::<tokio::net::TcpStream>::make_tls_connect(&mut c.clone(), host)
+                    .map_err(|e| CoreError::Invalid(e.to_string()))?;
+            token.cancel_query_raw(stream, connect).await
+        }
+    }
+    .map_err(|e| to_core(&e))?;
+    // Bounded: a proxy may keep its side open. An error means closed too.
+    let closed = async { while watched.read(&mut [0; 64]).await.is_ok_and(|n| n > 0) {} };
+    let _ = tokio::time::timeout(Duration::from_secs(2), closed).await;
+    Ok(())
+}
+
+#[derive(Clone)]
+pub(crate) struct PgCancel {
+    token: CancelToken,
+    route: CancelRoute,
+    /// The server's name, for the certificate check.
+    host: String,
+    tls: Option<RustlsConnector>,
+}
+
 #[derive(Clone)]
 pub(crate) enum Canceller {
-    Plain(CancelToken),
-    Tls(CancelToken, RustlsConnector),
-    /// Through a proxy: cancel requests need their own tunnel.
-    Proxied(CancelToken, ProxyDial, Option<RustlsConnector>),
+    /// PostgreSQL's cancel request, on a connection of its own.
+    Pg(Box<PgCancel>),
     /// Flag polled by the fake session's long-running statements.
     Fake(Arc<AtomicBool>),
     /// `sqlite3_interrupt`: stops the statement running on the engine's thread.
     Sqlite(Arc<saveslot_sqlite::InterruptHandle>),
+    /// `KILL QUERY` over a side connection, sent only while the session is busy.
+    MySql(
+        Arc<saveslot_mysql::KillHandle>,
+        watch::Receiver<SessionState>,
+    ),
 }
 
 impl Canceller {
     pub(crate) async fn fire(&self) -> Result<(), CoreError> {
         match self {
-            Canceller::Plain(t) => t.cancel_query(NoTls).await.map_err(|e| to_core(&e)),
-            Canceller::Tls(t, c) => t.cancel_query(c.clone()).await.map_err(|e| to_core(&e)),
-            Canceller::Proxied(t, dial, tls) => {
-                let stream = dial.dial().await?;
-                match tls {
-                    None => t.cancel_query_raw(stream, NoTls).await,
-                    Some(c) => {
-                        let mut c = c.clone();
-                        let connect = MakeTlsConnect::<tokio::net::TcpStream>::make_tls_connect(
-                            &mut c, &dial.host,
-                        )
-                        .map_err(|e| CoreError::Invalid(e.to_string()))?;
-                        t.cancel_query_raw(stream, connect).await
+            Canceller::Pg(pg) => {
+                let PgCancel {
+                    token,
+                    route,
+                    host,
+                    tls,
+                } = &**pg;
+                let stream = match route {
+                    CancelRoute::Address(addr, timeout) => {
+                        tokio::time::timeout(*timeout, tokio::net::TcpStream::connect(addr))
+                            .await
+                            .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()))
+                            .map_err(|e| connect_error(&e))?
                     }
-                }
-                .map_err(|e| to_core(&e))
+                    CancelRoute::Proxy(dial) => dial.dial().await?,
+                    CancelRoute::SocketFile => {
+                        return match tls {
+                            None => token.cancel_query(NoTls).await,
+                            Some(c) => token.cancel_query(c.clone()).await,
+                        }
+                        .map_err(|e| to_core(&e));
+                    }
+                };
+                cancel_over(stream, token, host, tls.as_ref()).await
             }
             Canceller::Fake(f) => {
                 f.store(true, Ordering::SeqCst);
@@ -210,6 +276,7 @@ impl Canceller {
                 h.interrupt();
                 Ok(())
             }
+            Canceller::MySql(kill, state) => Self::fire_mysql(kill, state).await,
         }
     }
 }
@@ -242,67 +309,56 @@ async fn raw_connect(
         TlsMode::Prefer => SslMode::Prefer,
         _ => SslMode::Require,
     });
-    let dial = ProxyDial::from_profile(profile);
-    if profile.tls.mode == TlsMode::Disable {
-        let (c, cancel) = match &dial {
-            None => {
-                let (c, conn) = cfg.connect(NoTls).await.map_err(|e| connect_error(&e))?;
-                spawn_connection(conn, state_tx, notices);
-                let t = c.cancel_token();
-                (c, Canceller::Plain(t))
-            }
-            Some(d) => {
-                let stream = d.dial().await?;
-                let (c, conn) = cfg
-                    .connect_raw(stream, NoTls)
-                    .await
-                    .map_err(|e| connect_error(&e))?;
-                spawn_connection(conn, state_tx, notices);
-                let t = c.cancel_token();
-                (c, Canceller::Proxied(t, d.clone(), None))
-            }
-        };
-        Ok((c, cancel, TlsState::Off))
-    } else {
-        let connector = RustlsConnector::new(client_config(&profile.tls)?);
-        let (c, via) = match &dial {
-            None => {
-                let (c, conn) = cfg
-                    .connect(connector.clone())
-                    .await
-                    .map_err(|e| connect_error(&e))?;
-                spawn_connection(conn, state_tx, notices);
-                (c, None)
-            }
-            Some(d) => {
-                let stream = d.dial().await?;
-                let mut maker = connector.clone();
-                let tls = MakeTlsConnect::<tokio::net::TcpStream>::make_tls_connect(
-                    &mut maker,
-                    &profile.host,
-                )
-                .map_err(|e| CoreError::Invalid(e.to_string()))?;
-                let (c, conn) = cfg
-                    .connect_raw(stream, tls)
-                    .await
-                    .map_err(|e| connect_error(&e))?;
-                spawn_connection(conn, state_tx, notices);
-                (c, Some(d.clone()))
-            }
-        };
-        let tls_state = if !connector.handshaken() {
-            TlsState::Off
-        } else if profile.tls.mode.verifies() {
-            TlsState::Verified
-        } else {
-            TlsState::Unverified
-        };
-        let cancel = match via {
-            None => Canceller::Tls(c.cancel_token(), connector),
-            Some(d) => Canceller::Proxied(c.cancel_token(), d, Some(connector)),
-        };
-        Ok((c, cancel, tls_state))
-    }
+    let tls = match profile.tls.mode {
+        TlsMode::Disable => None,
+        _ => Some(RustlsConnector::new(client_config(&profile.tls)?)),
+    };
+    let (client, route) = match (ProxyDial::from_profile(profile), &tls) {
+        (None, None) => {
+            let (c, conn, route) = addresses::connect(&cfg, profile, NoTls).await?;
+            spawn_connection(conn, state_tx, notices);
+            (c, route)
+        }
+        (None, Some(connector)) => {
+            let (c, conn, route) = addresses::connect(&cfg, profile, connector.clone()).await?;
+            spawn_connection(conn, state_tx, notices);
+            (c, route)
+        }
+        (Some(d), None) => {
+            let (c, conn) = cfg
+                .connect_raw(d.dial().await?, NoTls)
+                .await
+                .map_err(|e| connect_error(&e))?;
+            spawn_connection(conn, state_tx, notices);
+            (c, CancelRoute::Proxy(d))
+        }
+        (Some(d), Some(connector)) => {
+            let stream = d.dial().await?;
+            let connect = MakeTlsConnect::<tokio::net::TcpStream>::make_tls_connect(
+                &mut connector.clone(),
+                &profile.host,
+            )
+            .map_err(|e| CoreError::Invalid(e.to_string()))?;
+            let (c, conn) = cfg
+                .connect_raw(stream, connect)
+                .await
+                .map_err(|e| connect_error(&e))?;
+            spawn_connection(conn, state_tx, notices);
+            (c, CancelRoute::Proxy(d))
+        }
+    };
+    let tls_state = match &tls {
+        Some(c) if c.handshaken() && profile.tls.mode.verifies() => TlsState::Verified,
+        Some(c) if c.handshaken() => TlsState::Unverified,
+        _ => TlsState::Off,
+    };
+    let cancel = Canceller::Pg(Box::new(PgCancel {
+        token: client.cancel_token(),
+        route,
+        host: profile.host.clone(),
+        tls,
+    }));
+    Ok((client, cancel, tls_state))
 }
 
 /// Receiving end of [`SessionHandle::stream`]. Dropping it cancels the statement.
@@ -330,6 +386,38 @@ impl RowStream {
     }
 }
 
+/// Counts the cancels in progress on a session. A cancel names the connection, not a statement, so
+/// one still on its way would stop whatever runs next.
+#[derive(Clone)]
+struct CancelGate(Arc<watch::Sender<usize>>);
+
+impl Default for CancelGate {
+    fn default() -> Self {
+        Self(Arc::new(watch::channel(0).0))
+    }
+}
+
+impl CancelGate {
+    /// Holds commands back until the returned guard is dropped.
+    fn close(&self) -> ClosedGate {
+        self.0.send_modify(|n| *n += 1);
+        ClosedGate(self.clone())
+    }
+
+    async fn opened(&self) {
+        // Fails only when the sender is gone, and `self` owns it.
+        let _ = self.0.subscribe().wait_for(|n| *n == 0).await;
+    }
+}
+
+struct ClosedGate(CancelGate);
+
+impl Drop for ClosedGate {
+    fn drop(&mut self) {
+        self.0.0.send_modify(|n| *n -= 1);
+    }
+}
+
 /// Cheap, cloneable handle to a session actor running on the [`DriverRuntime`].
 /// When the last handle is dropped the actor stops and the connection closes.
 #[derive(Clone)]
@@ -340,6 +428,8 @@ pub struct SessionHandle {
     info: Arc<ServerInfo>,
     /// Transaction status after the last editor statement (`TxStatus::to_u8`).
     tx_status: Arc<AtomicU8>,
+    /// Cancels in progress: commands are not queued until they end (ADR-092).
+    cancels: CancelGate,
     /// Where and as what this clone reports its operations (ADR-079).
     timing: crate::timing::Timing,
 }
@@ -394,6 +484,9 @@ impl SessionHandle {
     ) -> Result<Self, CoreError> {
         if profile.engine == EngineKind::Sqlite {
             return Self::connect_sqlite(profile).await;
+        }
+        if matches!(profile.engine, EngineKind::MySql | EngineKind::MariaDb) {
+            return Self::connect_mysql(rt, profile, password).await;
         }
         let profile = profile.clone();
         let (tx_res, rx_res) = oneshot::channel();
@@ -478,7 +571,7 @@ impl SessionHandle {
                         opts,
                         reply,
                     } => {
-                        let _ = state_tx.send(SessionState::Busy);
+                        set_live_state(&state_tx, SessionState::Busy);
                         let mut fut = std::pin::pin!(exec_statement(
                             &client,
                             crdb,
@@ -511,17 +604,13 @@ impl SessionHandle {
                             );
                         }
                         actor_tx_status.store(res.tx.to_u8(), Ordering::SeqCst);
-                        if *state_tx.borrow() == SessionState::Busy {
-                            let _ = state_tx.send(SessionState::Idle);
-                        }
+                        set_live_state(&state_tx, SessionState::Idle);
                         let _ = reply.send(res);
                     }
                     Command::Apply { plan, opts, reply } => {
-                        let _ = state_tx.send(SessionState::Busy);
+                        set_live_state(&state_tx, SessionState::Busy);
                         let res = crate::apply::apply_plan(&client, crdb, &plan, opts).await;
-                        if *state_tx.borrow() == SessionState::Busy {
-                            let _ = state_tx.send(SessionState::Idle);
-                        }
+                        set_live_state(&state_tx, SessionState::Idle);
                         let _ = reply.send(res);
                     }
                     Command::RunSchema {
@@ -529,11 +618,9 @@ impl SessionHandle {
                         atomic,
                         reply,
                     } => {
-                        let _ = state_tx.send(SessionState::Busy);
+                        set_live_state(&state_tx, SessionState::Busy);
                         let res = crate::schema_run::run_schema(&client, &statements, atomic).await;
-                        if *state_tx.borrow() == SessionState::Busy {
-                            let _ = state_tx.send(SessionState::Idle);
-                        }
+                        set_live_state(&state_tx, SessionState::Idle);
                         let _ = reply.send(res);
                     }
                     Command::Ping { reply } => {
@@ -551,7 +638,7 @@ impl SessionHandle {
                         timeout,
                         reply,
                     } => {
-                        let _ = state_tx.send(SessionState::Busy);
+                        set_live_state(&state_tx, SessionState::Busy);
                         // Per-request timeout (off unless the caller asks). The statement may keep
                         // running server-side; callers can follow up with `cancel`.
                         let res = match timeout {
@@ -560,9 +647,7 @@ impl SessionHandle {
                                 .unwrap_or(Err(CoreError::Timeout)),
                             None => run_query(&client, &sql, max_rows).await,
                         };
-                        if *state_tx.borrow() == SessionState::Busy {
-                            let _ = state_tx.send(SessionState::Idle);
-                        }
+                        set_live_state(&state_tx, SessionState::Idle);
                         // The requester may have been dropped; that is not an error.
                         let _ = reply.send(res);
                     }
@@ -573,7 +658,7 @@ impl SessionHandle {
                         snapshot,
                         out,
                     } => {
-                        let _ = state_tx.send(SessionState::Busy);
+                        set_live_state(&state_tx, SessionState::Busy);
                         crate::stream::run_stream(
                             &client,
                             crdb,
@@ -587,30 +672,24 @@ impl SessionHandle {
                             &actor_cancel,
                         )
                         .await;
-                        if *state_tx.borrow() == SessionState::Busy {
-                            let _ = state_tx.send(SessionState::Idle);
-                        }
+                        set_live_state(&state_tx, SessionState::Idle);
                     }
                     Command::Params { sql, params, reply } => {
-                        let _ = state_tx.send(SessionState::Busy);
+                        set_live_state(&state_tx, SessionState::Busy);
                         let res = run_params(&client, &sql, &params).await;
-                        if *state_tx.borrow() == SessionState::Busy {
-                            let _ = state_tx.send(SessionState::Idle);
-                        }
+                        set_live_state(&state_tx, SessionState::Idle);
                         let _ = reply.send(res);
                     }
                     Command::Load { spec, rx, ready } => {
-                        let _ = state_tx.send(SessionState::Busy);
+                        set_live_state(&state_tx, SessionState::Busy);
                         crate::load::run_load(&client, caps, dialect, spec, rx, ready).await;
-                        if *state_tx.borrow() == SessionState::Busy {
-                            let _ = state_tx.send(SessionState::Idle);
-                        }
+                        set_live_state(&state_tx, SessionState::Idle);
                     }
                     Command::Sleep { reply, .. } => {
                         let _ = reply.send(Err(CoreError::Invalid("not a fake session".into())));
                     }
                     // Dropping the job drops its reply: the caller sees `SessionClosed`.
-                    Command::Sqlite(_) => {}
+                    Command::Sqlite(_) | Command::MySql(_) => {}
                     Command::Close => break,
                 }
             }
@@ -622,6 +701,7 @@ impl SessionHandle {
             state: state_rx,
             info,
             tx_status,
+            cancels: CancelGate::default(),
             timing: Default::default(),
         })
     }
@@ -763,7 +843,7 @@ impl SessionHandle {
                             statements: statements.len(),
                         }));
                     }
-                    Command::Sqlite(_) => {}
+                    Command::Sqlite(_) | Command::MySql(_) => {}
                     Command::Close => break,
                 }
             }
@@ -777,6 +857,7 @@ impl SessionHandle {
             current_database: "fake".into(),
             tls: TlsState::Off,
             read_only: false,
+            mysql: None,
         });
         Self {
             tx,
@@ -784,6 +865,7 @@ impl SessionHandle {
             state: state_rx,
             info,
             tx_status,
+            cancels: CancelGate::default(),
             timing: crate::timing::Timing {
                 sink: rt.timing_sink(),
                 connection: Arc::from("fake"),
@@ -888,6 +970,7 @@ impl SessionHandle {
 
     /// Queue `cmd` for the actor, with the start mark it sets. `Err` when the actor is gone.
     async fn send(&self, cmd: Command, started: Option<crate::timing::Mark>) -> Result<(), ()> {
+        self.cancels.opened().await;
         self.tx
             .send(Envelope::new(cmd, started))
             .await
@@ -1178,55 +1261,81 @@ impl SessionHandle {
     /// Out-of-band cancel over a separate socket; bypasses the command queue.
     /// The future is driven on `rt`, so it can be called (and awaited) from the UI thread.
     pub async fn cancel(&self, rt: &DriverRuntime) -> Result<(), CoreError> {
-        let cancel = self.cancel.clone();
+        let (cancel, gate) = (self.cancel.clone(), self.cancels.close());
         let (tx, rx) = oneshot::channel();
         rt.spawn(async move {
-            let _ = tx.send(cancel.fire().await);
+            let res = cancel.fire().await;
+            drop(gate);
+            let _ = tx.send(res);
         });
-        match rx.await {
-            Ok(r) => r,
-            Err(_) => Err(CoreError::SessionClosed),
-        }
+        rx.await.unwrap_or(Err(CoreError::SessionClosed))
     }
 
     /// Cancel and keep cancelling until the running statement ends (or `max` passes).
     ///
     /// A cancel request only reaches a statement that is already executing: one sent while the
     /// driver is between the steps of a statement (prepare, cursor setup) is silently lost, so it is
-    /// re-sent every 400 ms. Returns once the session is idle again.
+    /// re-sent every 400 ms. Returns once the session is idle again. Statements sent meanwhile wait,
+    /// so the cancel cannot hit them.
     pub async fn cancel_until_idle(
         &self,
         rt: &DriverRuntime,
         max: Duration,
     ) -> Result<(), CoreError> {
-        let deadline = Instant::now() + max;
-        loop {
-            self.cancel(rt).await?;
-            // Wait on the state channel with a timer on the driver runtime (executor-agnostic).
-            let mut rx = self.state.clone();
-            let (tx, done) = oneshot::channel::<()>();
-            rt.spawn(async move {
-                let _ = tokio::time::timeout(Duration::from_millis(400), async {
-                    while *rx.borrow_and_update() == SessionState::Busy {
-                        if rx.changed().await.is_err() {
-                            break;
-                        }
-                    }
-                })
-                .await;
-                let _ = tx.send(());
-            });
-            let _ = done.await;
-            if self.state() != SessionState::Busy || Instant::now() >= deadline {
-                return Ok(());
-            }
-        }
+        self.start_cancel(rt, max)
+            .await
+            .unwrap_or(Err(CoreError::SessionClosed))
+    }
+
+    /// [`cancel_until_idle`](Self::cancel_until_idle) for callers that go on at once.
+    pub fn cancel_in_background(&self, rt: &DriverRuntime, max: Duration) {
+        drop(self.start_cancel(rt, max));
+    }
+
+    fn start_cancel(
+        &self,
+        rt: &DriverRuntime,
+        max: Duration,
+    ) -> oneshot::Receiver<Result<(), CoreError>> {
+        let (cancel, mut state) = (self.cancel.clone(), self.state.clone());
+        let gate = self.cancels.close();
+        let (tx, rx) = oneshot::channel();
+        rt.spawn(async move {
+            let deadline = Instant::now() + max;
+            let res = loop {
+                if let Err(e) = cancel.fire().await {
+                    break Err(e);
+                }
+                let busy = |s: &SessionState| *s == SessionState::Busy;
+                let _ =
+                    tokio::time::timeout(Duration::from_millis(400), state.wait_for(|s| !busy(s)))
+                        .await;
+                if !busy(&state.borrow()) || Instant::now() >= deadline {
+                    break Ok(());
+                }
+            };
+            drop(gate);
+            let _ = tx.send(res);
+        });
+        rx
     }
 
     /// Ask the actor to stop (best effort, never blocks).
     pub fn close(&self) {
         let _ = self.tx.try_send(Envelope::new(Command::Close, None));
     }
+}
+
+/// Set `Busy` or `Idle`, unless the connection is gone: the connection task reports `Broken` once,
+/// and a command taken after that must not hide it (watchers only see the latest value).
+fn set_live_state(state: &watch::Sender<SessionState>, next: SessionState) {
+    state.send_if_modified(|current| {
+        let change = *current != SessionState::Broken && *current != next;
+        if change {
+            *current = next;
+        }
+        change
+    });
 }
 
 fn spawn_connection<S, T>(
@@ -1400,6 +1509,7 @@ async fn detect_info(
         current_database: get(2),
         tls,
         read_only,
+        mysql: None,
     })
 }
 

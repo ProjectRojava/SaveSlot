@@ -197,12 +197,7 @@ pub(crate) fn format_statement_checked(
 /// The tokens of `text` that formatting must keep: everything but whitespace, words in lower case.
 /// Comments are in it, so none can be lost, changed or reordered.
 pub(crate) fn signature(text: &str, dialect: Dialect) -> Vec<(TokenKind, String)> {
-    let cfg = saveslot_sql::LexConfig {
-        backtick_quote: dialect == Dialect::Sqlite,
-        bracket_quote: dialect == Dialect::Sqlite,
-        ..saveslot_sql::LexConfig::default()
-    };
-    tokenize_with(text, cfg)
+    tokenize_with(text, crate::cursor::plain_lex(dialect))
         .into_iter()
         .filter(|t| t.kind != TokenKind::Whitespace)
         .map(|t| {

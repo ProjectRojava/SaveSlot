@@ -33,6 +33,24 @@ fn text(result: &ResultSet, row: usize, column: usize) -> String {
 impl SessionHandle {
     /// The roles of the server, without the built-in `pg_` ones.
     pub async fn roles(&self) -> Result<Vec<RoleInfo>, CoreError> {
+        if self.is_mysql_family() {
+            let accounts = self.list_roles().await?;
+            return Ok(accounts
+                .into_iter()
+                .map(|a| RoleInfo {
+                    name: a.name,
+                    login: a.login,
+                    superuser: false,
+                    create_database: false,
+                    create_role: false,
+                    replication: false,
+                    bypass_rls: false,
+                    connection_limit: None,
+                    valid_until: None,
+                    member_of: a.member_of.into_iter().map(|m| m.role).collect(),
+                })
+                .collect());
+        }
         let result = self
             .query(
                 "SELECT rolname, rolcanlogin, rolsuper, rolcreatedb, rolcreaterole, rolreplication, \
