@@ -4,53 +4,52 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
-### Changed
-- Every button that closes, deletes, removes, discards, rolls back, clears or stops running work is now red, like Disconnect, and so is the confirm button of the prompts that throw something away. A *Cancel* that only closes a dialog is unchanged.
-
 ### Added
 
-- **Workspaces**: open a folder as a SQL project. Data sources, file mappings, code style, inspections, templates, extractors and virtual foreign keys saved in its `.saveslot/` folder travel with the repository; passwords stay in each person's keychain. See `docs/user/workspaces.md`.
-- A **Files** window (Alt+1) with the workspace, attached folders and Scratches: create, rename, move and move to the trash.
-- SQL **files in the editor**: Ctrl+S saves, Ctrl+Alt+S saves as; unsaved text survives a restart, and a change made by another program is never overwritten without asking.
-- A file or folder can be **mapped to a data source, database and schema**. A file mapped to another data source than the connected one does not run, nor does a mapped file whose workspace is not open or whose `workspace.toml` cannot be read.
-- **Go to file** (Ctrl+Shift+N) and **Go to symbol** (Ctrl+Alt+Shift+N): Search Everywhere finds the workspace's files, the objects and `WITH` names they declare, and their statements.
-- **Find usages and rename** search every `.sql` file of the workspace, with progress and Cancel. Files are rewritten all or none, and kept in local history first.
-- **Bookmarks**: F11 on a line or an explorer object, Ctrl+F11 for a digit or letter, Shift+F11 to list them.
-- **Local history**: earlier versions of every file and console are kept, can be compared with the current text and restored, deleted files included. A refactoring or rename in the editor first keeps the text as it was, under a label naming it. Settings → History limits how much is kept.
-- **Git status** (read-only): in a workspace that is a Git repository, Files shows changed files with a colour and a letter, the editor marks changed lines and offers Diff with HEAD, and the status bar names the branch.
-- Each database engine has its own icon in its brand colours: an elephant for PostgreSQL, a cockroach for CockroachDB, a feather for SQLite, a dolphin for MySQL and a seal for MariaDB. They show in the connection list, the connection form, the explorer and the status bar, in pixels with the pixel themes and in lines with the others.
-- The status bar's background has a tint of the database's brand colour. The environment (production, staging, development) keeps its coloured block and the line along the top.
-- MySQL and MariaDB: copying and importing now map column types to and from MySQL and MariaDB (before, every column became text).
-- MySQL and MariaDB: rows can be loaded into them (import, copy, generated test data). SaveSlot uses `LOAD DATA LOCAL INFILE` when the server allows it and batched `INSERT` otherwise; a value the server would have shortened or changed is reported as a failed row. A failed or cancelled load drops a table it created and puts back a table it was replacing.
-- MySQL and MariaDB: SQL export (insert, update, upsert) can be written for them.
-- MySQL and MariaDB: running a SQL file works, `DELIMITER` lines included. Asked for a single transaction, a script with a statement that commits by itself (DDL, for one) is refused before anything runs.
-- MySQL and MariaDB: copying to and from them keeps what values mean: zoned times are written as UTC (and read back as UTC), bit values keep their bits, and a long text key becomes a `varchar(768)` column so it can be indexed.
-- MySQL and MariaDB: **back up and restore** with `mysqldump`/`mysql` or `mariadb-dump`/`mariadb`, from the tree. The password travels in a temporary file only you can read, never on the command line. A new setting names the folder of these programs.
-- MySQL and MariaDB: **Explain and Explain Analyze**, with the plan as a tree, diagram or flame graph and advice (full scans, filesorts). A write is measured only when every table it names can roll it back.
-- MySQL and MariaDB: **administration**: live Activity (with Cancel query and End session), Locks, Server settings and Top statements views, each saying which privilege is missing instead of failing.
-- MySQL and MariaDB: **users, roles and grants**: create and change accounts and roles, and edit table and database privileges with a preview of every statement. Passwords never appear in previews, history or messages.
-- MySQL and MariaDB: **table maintenance** (Analyze, Optimize, Check, Repair); a failure the server reports in its result rows fails the task.
-- A guide to what works with MySQL and MariaDB and where they differ: `docs/user/mysql-mariadb.md`.
+- **Clickable foreign keys**: they look like links. Ctrl+click (Cmd+click on macOS) opens the linked row. A normal click still just selects the cell. ([#16](https://github.com/ProjectRojava/SaveSlot/issues/16))
+- **Workspaces**: open a folder as a SQL project and share its settings with your team. Passwords stay on your own computer. See `docs/user/workspaces.md`.
+- **Files window** (Alt+1): create, rename, move and delete your project's files. Deleted files go to the trash.
+- **SQL files**: save with Ctrl+S, or "save as" with Ctrl+Alt+S. Unsaved text survives a restart, and you are asked before a change made elsewhere is overwritten.
+- **Link a file or folder to a database**, so its SQL does not run against the wrong connection.
+- **Go to file** (Ctrl+Shift+N) and **Go to symbol** (Ctrl+Alt+Shift+N).
+- **Find usages and rename** across all SQL files in a workspace.
+- **Bookmarks**: F11 adds one, Shift+F11 lists them.
+- **Local history**: compare and restore earlier versions of files and consoles, even deleted files.
+- **Git status**: see changed files, changed lines and the current branch. It only reads your repository.
+- **Database icons**: each database type has its own icon, and the status bar is tinted to match.
+- **MySQL and MariaDB** can now do much more:
+  - Import, copy and generate test data.
+  - Export rows as SQL and run SQL files.
+  - Back up and restore (needs the MySQL or MariaDB command-line tools).
+  - Explain query plans, with tips on slow spots.
+  - Watch activity, locks and server settings.
+  - Manage users, roles and permissions.
+  - Analyze, optimize, check and repair tables.
+  - See `docs/user/mysql-mariadb.md` for what works.
+
+### Changed
+
+- Buttons that delete, discard, disconnect or stop something are now red.
 
 ### Fixed
 
-- macOS: a downloaded `SaveSlot.app` was reported as "damaged" and would not open. The whole app bundle is now signed (ad hoc; it is still not notarised, so the first start needs **Open Anyway** in System Settings → Privacy & Security). The 0.8.0 macOS downloads were replaced with signed ones on 23 December 2026; for an older copy, download it again or run `xattr -dr com.apple.quarantine /Applications/SaveSlot.app`.
-- A failed connection to a host with several addresses (such as `localhost`, often both IPv4 and IPv6) now shows the real reason, for example a wrong password or an untrusted certificate, instead of "connection refused" from the other address.
-- MySQL and MariaDB: Cancel pressed just as a statement finished can no longer stop the next one instead.
-- Cancelling a slow sort, filter, count or query no longer cancels what you run next. Before, filtering a table right after cancelling its sort could fail with "canceling statement due to user request".
-- PostgreSQL and CockroachDB: a lost connection is always shown as lost. If SaveSlot sent another query just as the connection ended, it could keep looking connected.
-- A query that returns no rows no longer draws an empty-box icon on top of the "returned no rows" message.
-- "Maintenance…" is no longer offered on CockroachDB schemas and databases, where it had nothing to do.
-- A pasted connection string with no password no longer makes SaveSlot ask for one when you connect.
-- MySQL and MariaDB: **Info and sizes** failed with "session closed"; it now shows the table, index and total size.
-- MySQL and MariaDB: "Select top rows", table export, "Copy as" SQL and "Copy qualified name" quoted names with double quotes, which these servers read as text.
-- MySQL and MariaDB: the object tree could not be opened in the app ("access denied to database 'server'"), and was empty until "all databases" was turned on.
+- **macOS**: the app was reported as "damaged" and would not open. On first start, choose **Open Anyway** in System Settings → Privacy & Security. If an older download still fails, download it again.
+- A failed connection now shows the real reason, such as a wrong password.
+- Cancelling a slow action no longer cancels the next one too.
+- PostgreSQL and CockroachDB: a lost connection is now always shown as lost.
+- Pasting a connection string without a password no longer makes you enter one when you connect.
+- An empty result no longer shows an icon over its message.
+- CockroachDB: removed a "Maintenance…" option that did nothing.
+- MySQL and MariaDB: the object tree now opens and shows your databases.
+- MySQL and MariaDB: **Info and sizes** works again.
+- MySQL and MariaDB: "Select top rows", export and copy no longer produce SQL with the wrong quotes.
 
 ### Internal
 
 - ADR-090: how a connection error is chosen when a host has several addresses.
 - ADR-091: the packaging script signs the macOS app bundle ad hoc and verifies it.
 - ADR-092: a session holds new statements back until a cancel has finished.
+- ADR-093: foreign-key values are links followed with a modified click, not a button in each cell ([#16](https://github.com/ProjectRojava/SaveSlot/issues/16)).
 - Four tests that assumed Linux or a slower computer now pass on macOS too: search shortcuts (Cmd instead of Ctrl), certificate name checks (PostgreSQL, and the MySQL and MariaDB one like it), the MySQL socket file and the SQLite timing test.
 - The MySQL and MariaDB lock test no longer fails now and then (it polled faster than MariaDB refreshes its lock tables).
 - The PostGIS test server starts on Apple Silicon and other arm64 machines (its image exists for amd64 only, so it runs emulated).

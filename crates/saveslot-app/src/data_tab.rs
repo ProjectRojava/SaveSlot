@@ -377,6 +377,7 @@ impl DataTab {
             delegate.value_filters = filters;
         }
         delegate.set_virtual_columns(self.virtual_columns(cx));
+        delegate.set_virtual_keys(self.conns.read(cx).virtual_schema.foreign_keys.clone());
         if let Some(tag) = self.open_action.take() {
             delegate.begin_action(tag);
         }
@@ -402,10 +403,11 @@ impl DataTab {
                 }
             }));
         self._subs.push(cx.observe(&state, |_, _, cx| cx.notify()));
-        // Virtual columns are declared elsewhere, and can change while the table is open.
+        // Virtual columns and keys are declared elsewhere, and can change while the table is open.
         let conns = self.conns.clone();
         self._subs.push(cx.observe(&conns, |this, _, cx| {
             this.follow_virtual_columns(cx);
+            this.follow_virtual_keys(cx);
             // The model of the table's database may have just arrived or changed.
             this.bar_changed(true, cx);
             this.bar_changed(false, cx);
@@ -795,6 +797,20 @@ impl DataTab {
             if d.set_virtual_columns(declared) {
                 d.refresh(cx);
                 t.refresh(cx);
+            }
+        });
+    }
+
+    /// Show the links of the virtual keys as now declared. Unlike virtual columns this reloads
+    /// nothing, so pending changes do not hold it back.
+    fn follow_virtual_keys(&mut self, cx: &mut Context<Self>) {
+        let Some(table) = self.table().cloned() else {
+            return;
+        };
+        let keys = self.conns.read(cx).virtual_schema.foreign_keys.clone();
+        table.update(cx, |t, cx| {
+            if t.delegate_mut().set_virtual_keys(keys) {
+                cx.notify();
             }
         });
     }

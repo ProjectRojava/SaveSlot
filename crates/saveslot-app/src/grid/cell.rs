@@ -176,6 +176,20 @@ pub fn render_cell(cell: &GridCell, edit: &EditState, in_range: bool, cx: &App) 
     }
 }
 
+/// Draw one cell whose text is `link`, an element of its own; the box is that of [`render_cell`].
+pub(crate) fn render_link_cell(
+    cell: &GridCell,
+    edit: &EditState,
+    in_range: bool,
+    link: AnyElement,
+    cx: &App,
+) -> AnyElement {
+    cell_frame(edit, in_range, cx)
+        .when(cell.right, |d| d.justify_end())
+        .child(link)
+        .into_any_element()
+}
+
 /// What a NULL shows as: the user's setting. `fallback` is used when no app state exists (unit tests).
 pub(crate) fn null_text(cx: &App, fallback: &gpui_kit::SharedString) -> gpui_kit::SharedString {
     cx.try_global::<crate::state::AppState>().map_or_else(

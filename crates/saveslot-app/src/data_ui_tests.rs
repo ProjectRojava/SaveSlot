@@ -2,10 +2,15 @@
 
 use std::time::Duration;
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::table::{TableDelegate as _, TableEvent, TableState};
-use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use gpui_kit::{
+    AppContext as _, Bounds, Entity, Focusable as _, Modifiers, Pixels, TestAppContext,
+    VisualTestContext,
+};
 use saveslot_core::{
-    ConnectionProfile, CoreError, Dir, RelationKind, RelationRef, Secret, TlsMode,
+    CellInput, ConnectionProfile, CoreError, Dir, RelationKind, RelationRef, Secret, TlsMode,
+    VirtualForeignKey, VirtualSchema,
 };
 use saveslot_pg::SessionHandle;
 
@@ -916,6 +921,462 @@ fn from_an_order_go_to_its_customer_back_and_on_to_the_customers_orders(cx: &mut
         for sql in &fk_sql("phase12_fknav")[..2] {
             run_sql(cx, var, sql);
         }
+    }
+}
+
+#[gpui_kit::test]
+fn foreign_key_columns_are_links_to_their_table(cx: &mut TestAppContext) {
+    for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
+        let Some(c) = connect_main_window(cx, var) else {
+            continue;
+        };
+        for sql in fk_sql("phase16_cols") {
+            run_sql(cx, var, &sql);
+        }
+        let (data, grid) = open_table(cx, &c, "phase16_cols_orders");
+        let target = |cx: &mut TestAppContext, column: &str| {
+            grid.read_with(cx, |t, _| {
+                t.delegate().link_target(column).map(str::to_owned)
+            })
+        };
+        let customers = Some("phase16_cols_customers".to_owned());
+        assert_eq!(target(cx, "customer_id"), customers, "{var}");
+        assert_eq!(target(cx, "id"), None, "{var}: referenced only");
+        assert_eq!(target(cx, "total"), None, "{var}");
+
+        // A pending change holds back virtual columns, but not links.
+        grid.update(cx, |t, _| {
+            t.delegate_mut()
+                .set_input(0, 2, CellInput::Value("6".into()))
+                .expect("set");
+        });
+        let database = data.read_with(cx, |d, _| d.object.database.clone());
+        let declare = |cx: &mut TestAppContext, foreign_keys: Vec<VirtualForeignKey>| {
+            c.conns.update(cx, |p, cx| {
+                let mut declared = VirtualSchema::clone(&p.virtual_schema);
+                declared.foreign_keys = foreign_keys;
+                p.set_virtual_schema(declared, cx).expect("saved");
+            });
+            cx.run_until_parked();
+        };
+        let key = |column: &str, ref_table: &str| VirtualForeignKey {
+            database: database.clone(),
+            schema: "public".into(),
+            table: "phase16_cols_orders".into(),
+            columns: vec![column.into()],
+            ref_schema: "public".into(),
+            ref_table: ref_table.into(),
+            ref_columns: vec!["id".into()],
+        };
+        declare(
+            cx,
+            vec![
+                key("total", "phase16_cols_customers"),
+                key("customer_id", "phase16_cols_elsewhere"),
+            ],
+        );
+        assert_eq!(target(cx, "total"), customers, "{var}: declared");
+        assert_eq!(
+            target(cx, "customer_id"),
+            customers,
+            "{var}: the real key wins over a virtual one"
+        );
+        declare(cx, Vec::new());
+        assert_eq!(target(cx, "total"), None, "{var}: removed");
+        for sql in &fk_sql("phase16_cols")[..2] {
+            run_sql(cx, var, sql);
+        }
+    }
+}
+
+/// Where the element with this debug selector was last drawn, if it was.
+fn drawn(cx: &mut TestAppContext, c: &Connected, selector: &'static str) -> Option<Bounds<Pixels>> {
+    VisualTestContext::from_window(c.window, cx).debug_bounds(selector)
+}
+
+fn click_on(cx: &mut TestAppContext, c: &Connected, selector: &'static str, modifiers: Modifiers) {
+    let at = drawn(cx, c, selector).expect("the link is drawn").center();
+    VisualTestContext::from_window(c.window, cx).simulate_click(at, modifiers);
+    cx.run_until_parked();
+}
+
+/// Whether this notice is on screen. A notice's text is private to the toast, but its id is that
+/// text (`notify`), so showing the same one again replaces it instead of adding a second.
+fn notice_shown(cx: &mut TestAppContext, c: &Connected, title: &str, body: &str) -> bool {
+    cx.update_window(c.window, |_, w, cx| {
+        let before = w.notifications(cx).len();
+        crate::notify::notify(
+            w,
+            cx,
+            crate::notify::Notice::new(crate::notify::Severity::Info, title, body),
+        );
+        w.notifications(cx).len() == before
+    })
+    .unwrap()
+}
+
+/// Open the in-cell editor on a cell, type `text` over its value and leave the editor open.
+fn type_in_cell(
+    cx: &mut TestAppContext,
+    c: &Connected,
+    data: &Entity<DataTab>,
+    grid: &Table,
+    (row, col): (usize, usize),
+    text: &str,
+) {
+    // Blur only commits in an active window.
+    cx.update_window(c.window, |_, w, _| w.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    grid.update(cx, |t, _| t.delegate_mut().select_cell(row, col, false));
+    cx.update_window(c.window, |_, w, cx| {
+        data.update(cx, |d, cx| d.begin_inline(row, col, None, w, cx))
+    })
+    .unwrap();
+    frame(cx, c);
+    let input = grid
+        .read_with(cx, |t, _| t.delegate().editing_input())
+        .expect("the editor is open");
+    cx.update_window(c.window, |_, w, cx| {
+        input.update(cx, |i, cx| i.set_value(text.to_owned(), w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        grid.read_with(cx, |t, _| t.delegate().editing_cell()),
+        Some((row, col))
+    );
+}
+
+#[gpui_kit::test]
+fn cmd_click_on_a_foreign_key_value_follows_it_and_a_plain_click_only_selects(
+    cx: &mut TestAppContext,
+) {
+    let secondary = cx.update(|cx| Modifiers::secondary_key(cx));
+    for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
+        let Some(c) = connect_main_window(cx, var) else {
+            continue;
+        };
+        for sql in fk_sql("phase16_click") {
+            run_sql(cx, var, &sql);
+        }
+        let click = |cx: &mut TestAppContext, selector: &'static str, modifiers: Modifiers| {
+            click_on(cx, &c, selector, modifiers)
+        };
+        let active =
+            |cx: &mut TestAppContext| c.ws.read_with(cx, |w, _| w.active.map(|a| w.tabs[a].id));
+        let label = |cx: &mut TestAppContext, grid: &Table| {
+            grid.read_with(cx, |t, _| {
+                t.delegate().value_filters.first().map(|f| f.label())
+            })
+        };
+
+        let (orders, grid) = open_table(cx, &c, "phase16_click_orders");
+        let orders_tab = active(cx);
+        wait_for(cx, "links are drawn", |cx| {
+            drawn(cx, &c, "fk-link-0-1").is_some()
+        });
+        assert_eq!(drawn(cx, &c, "fk-link-3-1"), None, "{var}: NULL");
+        assert_eq!(drawn(cx, &c, "fk-link-0-2"), None, "{var}: not a key");
+
+        // Without the modifier the link is an ordinary cell.
+        for modifiers in [Modifiers::none(), Modifiers::shift()] {
+            click(cx, "fk-link-0-1", modifiers);
+            assert_eq!(active(cx), orders_tab, "{var}: {modifiers:?}");
+            assert_eq!(
+                grid.read_with(cx, |t, _| t.delegate().focus),
+                Some((0, 1)),
+                "{var}: {modifiers:?}"
+            );
+        }
+
+        // With it the key is followed, also while the keyboard is in the filter box.
+        grid.update(cx, |t, cx| t.set_selected_cell(2, 0, cx));
+        cx.update_window(c.window, |_, w, cx| {
+            orders.update(cx, |d, cx| d.focus_filter_for_test(w, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        click(cx, "fk-link-0-1", secondary);
+        assert_ne!(active(cx), orders_tab, "{var}: followed");
+        assert_eq!(
+            grid.read_with(cx, |t, _| (t.delegate().focus, t.selected_cell())),
+            (Some((0, 1)), Some((0, 1))),
+            "{var}: the followed cell is the selected one"
+        );
+        let (_, customers_grid) = active_data(cx, &c);
+        wait_for(cx, "customer 2 only", |cx| {
+            val(cx, &customers_grid, 0, 1) == Some(Some("Grace".into()))
+                && val(cx, &customers_grid, 1, 0).is_none()
+        });
+        assert_eq!(
+            label(cx, &customers_grid).as_deref(),
+            Some("id = 2"),
+            "{var}"
+        );
+
+        // An edit that is not applied yet: the link follows the value shown.
+        c.ws.update(cx, |w, cx| {
+            w.active = w.tabs.iter().position(|t| Some(t.id) == orders_tab);
+            cx.notify();
+        });
+        grid.update(cx, |t, cx| {
+            t.delegate_mut()
+                .set_input(0, 1, CellInput::Value("1".into()))
+                .expect("set");
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "fk-link-0-1", secondary);
+        assert_ne!(active(cx), orders_tab, "{var}: followed the edit");
+        wait_for(cx, "customer 1 only", |cx| {
+            val(cx, &customers_grid, 0, 1) == Some(Some("Ada".into()))
+        });
+        assert_eq!(
+            label(cx, &customers_grid).as_deref(),
+            Some("id = 1"),
+            "{var}"
+        );
+        grid.update(cx, |t, _| t.delegate_mut().discard_changes());
+
+        // A composite key with a NULL part: the other part is a link that leads nowhere.
+        for sql in [
+            "DROP TABLE IF EXISTS phase16_click_child",
+            "DROP TABLE IF EXISTS phase16_click_parent",
+            "CREATE TABLE phase16_click_parent (a INT, b INT, PRIMARY KEY (a, b))",
+            "CREATE TABLE phase16_click_child (id INT PRIMARY KEY, a INT, b INT, \
+             CONSTRAINT phase16_click_key FOREIGN KEY (a, b) REFERENCES phase16_click_parent)",
+            "INSERT INTO phase16_click_child VALUES (1, 1, NULL)",
+        ] {
+            run_sql(cx, var, sql);
+        }
+        let (_, child) = open_table(cx, &c, "phase16_click_child");
+        let child_tab = active(cx);
+        assert_ne!(child_tab, orders_tab, "{var}");
+        wait_for(cx, "the child's links are drawn", |cx| {
+            drawn(cx, &c, "fk-link-0-1").is_some()
+        });
+        assert_eq!(drawn(cx, &c, "fk-link-0-2"), None, "{var}: NULL part");
+        click(cx, "fk-link-0-1", secondary);
+        assert_eq!(active(cx), child_tab, "{var}: goes nowhere");
+        assert!(
+            notice_shown(
+                cx,
+                &c,
+                "Foreign key",
+                "phase16_click_key: b is NULL, so there is no row to go to."
+            ),
+            "{var}: and says why"
+        );
+        assert_eq!(
+            child.read_with(cx, |t, _| t.delegate().focus),
+            Some((0, 1)),
+            "{var}: selected all the same"
+        );
+
+        for sql in [
+            "DROP TABLE phase16_click_child",
+            "DROP TABLE phase16_click_parent",
+            "DROP TABLE phase16_click_orders",
+            "DROP TABLE phase16_click_customers",
+        ] {
+            run_sql(cx, var, sql);
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn following_a_composite_key_uses_what_is_typed_in_the_open_cell_editor(cx: &mut TestAppContext) {
+    let secondary = cx.update(|cx| Modifiers::secondary_key(cx));
+    for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
+        let Some(c) = connect_main_window(cx, var) else {
+            continue;
+        };
+        for sql in [
+            "DROP TABLE IF EXISTS phase16_typed_child",
+            "DROP TABLE IF EXISTS phase16_typed_parent",
+            "CREATE TABLE phase16_typed_parent (a INT, b INT, PRIMARY KEY (a, b))",
+            "CREATE TABLE phase16_typed_child (id INT PRIMARY KEY, a INT, b INT, \
+             FOREIGN KEY (a, b) REFERENCES phase16_typed_parent)",
+            "INSERT INTO phase16_typed_parent VALUES (1, 1), (1, 2)",
+            "INSERT INTO phase16_typed_child VALUES (1, 1, 1)",
+        ] {
+            run_sql(cx, var, sql);
+        }
+        let (data, child) = open_table(cx, &c, "phase16_typed_child");
+        wait_for(cx, "links are drawn", |cx| {
+            drawn(cx, &c, "fk-link-0-1").is_some()
+        });
+        type_in_cell(cx, &c, &data, &child, (0, 2), "2");
+        click_on(cx, &c, "fk-link-0-1", secondary);
+
+        let (_, parent) = active_data(cx, &c);
+        assert!(parent != child, "{var}: followed");
+        assert_eq!(
+            parent.read_with(cx, |t, _| {
+                let filters = &t.delegate().value_filters;
+                filters.iter().map(|f| f.label()).collect::<Vec<_>>()
+            }),
+            ["a = 1", "b = 2"],
+            "{var}"
+        );
+        assert_eq!(
+            child.read_with(cx, |t, _| t.delegate().pending_count()),
+            1,
+            "{var}: the typed value is kept"
+        );
+        child.update(cx, |t, _| t.delegate_mut().discard_changes());
+        for sql in [
+            "DROP TABLE phase16_typed_child",
+            "DROP TABLE phase16_typed_parent",
+        ] {
+            run_sql(cx, var, sql);
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn following_a_key_into_the_same_table_asks_about_what_is_typed_in_the_open_cell_editor(
+    cx: &mut TestAppContext,
+) {
+    let secondary = cx.update(|cx| Modifiers::secondary_key(cx));
+    for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
+        let Some(c) = connect_main_window(cx, var) else {
+            continue;
+        };
+        for sql in [
+            "DROP TABLE IF EXISTS phase16_emp",
+            "CREATE TABLE phase16_emp (id INT PRIMARY KEY, name TEXT, \
+             boss INT CONSTRAINT phase16_emp_key REFERENCES phase16_emp (id))",
+            "INSERT INTO phase16_emp VALUES (1, 'Ada', NULL), (2, 'Bob', 1)",
+        ] {
+            run_sql(cx, var, sql);
+        }
+        let (data, grid) = open_table(cx, &c, "phase16_emp");
+        let filters =
+            |cx: &mut TestAppContext| grid.read_with(cx, |t, _| t.delegate().value_filters.len());
+        let asked = |cx: &mut TestAppContext| {
+            cx.update_window(c.window, |_, w, cx| w.has_active_dialog(cx))
+                .unwrap()
+        };
+        wait_for(cx, "links are drawn", |cx| {
+            drawn(cx, &c, "fk-link-1-2").is_some()
+        });
+        type_in_cell(cx, &c, &data, &grid, (0, 1), "Grace");
+        click_on(cx, &c, "fk-link-1-2", secondary);
+        assert!(asked(cx), "{var}: asks about the pending change");
+        assert_eq!(filters(cx), 0, "{var}: not filtered yet");
+        assert_eq!(
+            grid.read_with(cx, |t, _| t.delegate().pending_count()),
+            1,
+            "{var}: the typed value is kept"
+        );
+        cx.update_window(c.window, |_, w, cx| w.close_all_dialogs(cx))
+            .unwrap();
+        cx.run_until_parked();
+
+        // What was typed is refused (the row is marked for deletion): say so and stay.
+        grid.update(cx, |t, _| {
+            t.delegate_mut().discard_changes();
+            t.delegate_mut().delete_row(0).expect("marked");
+        });
+        type_in_cell(cx, &c, &data, &grid, (0, 1), "Grace");
+        click_on(cx, &c, "fk-link-1-2", secondary);
+        assert!(
+            notice_shown(
+                cx,
+                &c,
+                "Cannot edit",
+                "This row is marked for deletion; revert that first."
+            ),
+            "{var}"
+        );
+        assert!(!asked(cx), "{var}: the key is not followed");
+        assert_eq!(filters(cx), 0, "{var}");
+
+        // The shortcut works from inside the editor. When the key leads nowhere the grid has the
+        // keyboard, not the editor that is gone.
+        grid.update(cx, |t, _| t.delegate_mut().discard_changes());
+        type_in_cell(cx, &c, &data, &grid, (0, 2), "");
+        cx.update_window(c.window, |_, w, cx| {
+            w.dispatch_action(Box::new(crate::actions::GoToReferencedRow), cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(
+            notice_shown(
+                cx,
+                &c,
+                "Foreign key",
+                "phase16_emp_key: boss is NULL, so there is no row to go to."
+            ),
+            "{var}"
+        );
+        assert_eq!(
+            grid.read_with(cx, |t, _| t.delegate().editing_cell()),
+            None,
+            "{var}"
+        );
+        assert!(
+            cx.update_window(c.window, |_, w, cx| {
+                data.read(cx).focus_handle(cx).is_focused(w)
+            })
+            .unwrap(),
+            "{var}: the grid has the keyboard"
+        );
+        run_sql(cx, var, "DROP TABLE phase16_emp");
+    }
+}
+
+#[gpui_kit::test]
+fn following_a_key_in_the_detail_split_asks_about_what_is_typed_above(cx: &mut TestAppContext) {
+    let secondary = cx.update(|cx| Modifiers::secondary_key(cx));
+    for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
+        let Some(c) = connect_main_window(cx, var) else {
+            continue;
+        };
+        for sql in [
+            "DROP TABLE IF EXISTS phase16_split",
+            "CREATE TABLE phase16_split (id INT PRIMARY KEY, name TEXT, \
+             boss INT REFERENCES phase16_split (id))",
+            "INSERT INTO phase16_split VALUES (1, 'Ada', NULL), (2, 'Bob', 1)",
+        ] {
+            run_sql(cx, var, sql);
+        }
+        let (data, grid) = open_table(cx, &c, "phase16_split");
+        // Below Ada: Bob, whose boss key leads back to this table.
+        grid.update(cx, |t, cx| {
+            t.delegate_mut().select_cell(0, 0, false);
+            cx.notify();
+        });
+        let detail = cx
+            .update_window(c.window, |_, w, cx| {
+                data.update(cx, |d, cx| d.show_below_for_test(0, w, cx))
+            })
+            .unwrap()
+            .expect("detail opens");
+        wait_for(cx, "detail ready", |cx| {
+            detail.read_with(cx, |d, _| d.is_ready())
+        });
+        // Only Bob's key is a link: Ada's, in the grid above, is NULL.
+        wait_for(cx, "the detail's link is drawn", |cx| {
+            drawn(cx, &c, "fk-link-0-2").is_some()
+        });
+        type_in_cell(cx, &c, &data, &grid, (0, 1), "Grace");
+        click_on(cx, &c, "fk-link-0-2", secondary);
+        assert!(
+            cx.update_window(c.window, |_, w, cx| w.has_active_dialog(cx))
+                .unwrap(),
+            "{var}: asks about the pending change"
+        );
+        grid.read_with(cx, |t, _| {
+            let d = t.delegate();
+            assert!(d.value_filters.is_empty(), "{var}: not filtered yet");
+            assert_eq!(d.pending_count(), 1, "{var}: the typed value is kept");
+        });
+        cx.update_window(c.window, |_, w, cx| w.close_all_dialogs(cx))
+            .unwrap();
+        run_sql(cx, var, "DROP TABLE phase16_split");
     }
 }
 

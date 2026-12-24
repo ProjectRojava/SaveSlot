@@ -75,6 +75,13 @@ impl DataTab {
         let Some(table) = self.table().cloned() else {
             return;
         };
+        // An open cell editor stores its text on blur, which comes after this: without storing it
+        // here the key would be followed by its old value, and past the pending-changes guard.
+        if table.read(cx).delegate().editing_cell().is_some()
+            && !self.finish_cell_edit(None, true, window, cx)
+        {
+            return;
+        }
         let links = self.links(cx);
         let (filters, link) = {
             let d = table.read(cx).delegate();
@@ -272,6 +279,15 @@ impl DataTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Following a key in the detail split below leaves this grid's editor open, and its blur
+        // comes after this: store its text first, so the pending-changes guard sees it.
+        if self
+            .table()
+            .is_some_and(|t| t.read(cx).delegate().editing_cell().is_some())
+            && !self.finish_cell_edit(None, false, window, cx)
+        {
+            return;
+        }
         self.came_from = came_from.map(|(tab, title)| CameFrom { tab, title });
         if self.table().is_some() {
             self.update_value_filters(window, cx, move |v| *v = filters.clone());

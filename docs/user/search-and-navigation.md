@@ -10,7 +10,7 @@ One search window finds objects, actions, settings and text inside sources. Open
 | Find an action | Ctrl+Shift+A |
 | Search everywhere (all tabs) | Ctrl+K, or press Shift twice quickly |
 | Search in view, routine and trigger sources | Ctrl+Shift+F |
-| Go to the row a foreign-key cell references (data grid) | Ctrl+B |
+| Go to the row a foreign-key cell references (data grid) | Ctrl+B, or Ctrl+click the value |
 | Back to the previous tab | Ctrl+Alt+Left (Cmd+[ on macOS) |
 | Forward | Ctrl+Alt+Right (Cmd+] on macOS) |
 | Add or remove a bookmark | F11 |
@@ -20,6 +20,8 @@ One search window finds objects, actions, settings and text inside sources. Open
 In the window, Up and Down move through the results, Enter opens the selected one, Tab and Shift+Tab switch between the tabs *All*, *Objects*, *Files*, *Symbols*, *Actions*, *Settings* and *Sources*, and Esc closes it.
 
 This window searches names and source text. To find a value inside the rows of your tables, see [Search data](data-search.md).
+
+In the data grid, the values of a foreign-key column (a virtual foreign key's too) are underlined links. Ctrl+click one (Cmd+click on macOS) to open the row it references; the tooltip names the table. A plain click only selects the cell, as everywhere else in the grid. If you changed the value and have not applied it yet, the link follows the value you see. NULL is not a link.
 
 ## Objects
 

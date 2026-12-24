@@ -490,6 +490,7 @@ data-review-apply = Review & apply
 data-apply-failed = Last apply failed: { $message }
 data-value-filters = Filtered by value:
 data-remove-value-filter = Remove this condition
+data-follow-link = { $key }+click to open { $table }
 data-showing-approx-tip = You jumped here with the scrollbar, so row numbers are counted from where you landed. Rows added or removed above since then can shift them. Rows are never skipped or repeated.
 data-cancel-load = Cancel
 data-total = Total

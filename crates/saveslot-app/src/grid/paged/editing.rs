@@ -65,6 +65,7 @@ impl PagedTableDelegate {
         self.edit.desc = Some(d);
         self.edit.desc_error = None;
         self.edit.read_only_profile = read_only_profile;
+        self.rebuild_links();
     }
 
     /// The table could not be described: the grid stays read-only and says why.
@@ -72,6 +73,7 @@ impl PagedTableDelegate {
         self.edit.desc = None;
         self.edit.desc_error = Some(message);
         self.edit.read_only_profile = read_only_profile;
+        self.rebuild_links();
     }
 
     /// True when describing the table failed (as opposed to never having been tried).
