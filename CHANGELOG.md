@@ -4,6 +4,10 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Internal
+
+- The two tests that run a fake `pg_dump` and `psql` no longer fail now and then on Linux ("Text file busy"): a program started by one test could briefly hold the other's script open for writing.
+
 ## [0.9.0] - 2026-12-24
 
 Workspaces for your SQL files, much more for MySQL and MariaDB, and a filter bar that helps while you type.

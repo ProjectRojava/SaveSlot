@@ -777,17 +777,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_fake_tool_is_found_run_and_killed() {
-        use std::os::unix::fs::PermissionsExt;
         let rt = DriverRuntime::new(1).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let tool = dir.path().join("pg_dump");
-        std::fs::write(
+        write_script(
             &tool,
             "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pg_dump (PostgreSQL) 16.4'; exit 0; fi\n\
              echo \"args: $*\" >&2\necho \"pass: $(cat \"$PGPASSFILE\")\" >&2\necho out\nexit 3\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let found = block_on(find_tools(&rt, Tool::PgDump, Some(dir.path().to_owned())));
         assert_eq!(found[0].path, tool);
         assert_eq!(found[0].version.major, 16);
@@ -870,13 +867,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_script_is_committed_only_when_all_of_it_arrived() {
-        use std::os::unix::fs::PermissionsExt;
         let rt = DriverRuntime::new(1).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let script = |name: &str, body: &str| {
             let path = dir.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            write_script(&path, &format!("#!/bin/sh\n{body}\n"));
             path
         };
         let received = dir.path().join("received");
@@ -926,6 +921,20 @@ mod tests {
         );
         let got = std::fs::read_to_string(&received).unwrap_or_default();
         assert!(!got.contains("COMMIT"), "{got}");
+    }
+
+    /// Write an executable script from a child process. Were this process to open the file for
+    /// writing, a program started by another test at that moment would inherit the handle until
+    /// its `exec`, and Linux refuses to run a file that is open for writing (`ETXTBSY`).
+    #[cfg(unix)]
+    fn write_script(path: &Path, text: &str) {
+        let status = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s' "$1" > "$0" && chmod 755 "$0""#])
+            .arg(path)
+            .arg(text)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{} was not written", path.display());
     }
 
     /// The tests' executor: the futures above only wait on the driver runtime's channels.
