@@ -7,6 +7,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 ### Fixed
 
 - PostgreSQL: loading a schema no longer fails with "could not open relation with OID" when someone drops a table at that moment.
+- PostgreSQL and CockroachDB: a schema change that replaces a view in place now also takes away the privileges, grant options and comment the new view should not have. Before, they stayed.
 
 ### Internal
 

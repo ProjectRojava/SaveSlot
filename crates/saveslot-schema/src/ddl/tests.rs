@@ -3,9 +3,9 @@
 
 use saveslot_core::{EngineKind, IndexKey, Placement, SchemaStatement};
 use saveslot_model::{
-    Body, Column, Constraint, ConstraintKind, DatabaseModel, ForeignRef, GeneratedColumn, Identity,
-    Index, Level, Object, ObjectId, ObjectKind, SchemaModel, SequenceBody, SequenceOptions,
-    TableBody, ViewBody,
+    Body, Column, Constraint, ConstraintKind, DatabaseModel, ForeignRef, GeneratedColumn, Grant,
+    Identity, Index, Level, Object, ObjectId, ObjectKind, SchemaModel, SequenceBody,
+    SequenceOptions, TableBody, ViewBody,
 };
 
 use super::{DdlError, DdlOptions, migration};
@@ -345,6 +345,59 @@ fn a_view_that_only_gains_a_column_is_replaced_in_place() {
     // The other way round a column goes away, which `OR REPLACE` cannot do.
     let back = run(EngineKind::Postgres, &new, &old, DdlOptions::default()).expect("recreate");
     assert_eq!(back.len(), 2, "{back:?}");
+}
+
+/// `CREATE OR REPLACE VIEW` keeps the comment and the privileges the view had, so what the new
+/// one does not have must be taken away.
+#[test]
+fn a_view_replaced_in_place_loses_the_comment_and_privileges_it_should_not_have() {
+    let grant = |grantee: &str, grantable: bool| Grant {
+        grantee: grantee.into(),
+        privilege: "SELECT".into(),
+        grantable,
+        column: None,
+    };
+    let with = |text: &str, comment: Option<&str>, grants: Vec<Grant>| {
+        let mut m = everything(EngineKind::Postgres);
+        for o in &mut m.schemas[0].objects {
+            if let Body::View(v) = &mut o.body {
+                v.definition = Some(text.into());
+                o.meta.comment = comment.map(str::to_owned);
+                o.meta.grants = grants.clone();
+            }
+        }
+        m
+    };
+    let old = with(
+        "SELECT id FROM child",
+        Some("old"),
+        vec![
+            grant("gone", false),
+            grant("kept", false),
+            grant("less", true),
+        ],
+    );
+    let new = with(
+        "SELECT id FROM child WHERE id > 0",
+        None,
+        vec![grant("kept", false), grant("less", false)],
+    );
+    let options = DdlOptions {
+        grants: true,
+        ..DdlOptions::default()
+    };
+    let script = run(EngineKind::Postgres, &old, &new, options).expect("replace");
+    let sql: Vec<&str> = script.iter().map(|s| s.sql.as_str()).collect();
+    assert!(sql[0].starts_with("CREATE OR REPLACE VIEW"), "{sql:?}");
+    assert_eq!(
+        sql[1..],
+        [
+            "COMMENT ON VIEW \"s\".\"v\" IS NULL",
+            "REVOKE SELECT ON TABLE \"s\".\"v\" FROM \"gone\"",
+            "REVOKE SELECT ON TABLE \"s\".\"v\" FROM \"less\"",
+            "GRANT SELECT ON TABLE \"s\".\"v\" TO \"less\"",
+        ]
+    );
 }
 
 #[test]
