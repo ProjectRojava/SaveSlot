@@ -52,7 +52,18 @@ fn explain_analyze_of_a_write_leaves_the_data_alone_outside_and_inside_a_transac
             eprintln!("SKIP: {var} not set");
             continue;
         };
-        let session = c.conns.read_with(cx, |p, _| p.session.clone());
+        // A session of its own, as a query tab opens for its first run: the main one also reads
+        // the catalog in the background, and on CockroachDB a read that must restart (`40001`)
+        // aborts the transaction it is in.
+        let (rt, profile, password) = c.conns.read_with(cx, |p, cx| {
+            let (profile, password) = p.connection_params(&p.primary_database());
+            let rt = cx.global::<crate::state::AppState>().runtime.clone();
+            (rt, profile, password)
+        });
+        let session = cx
+            .foreground_executor()
+            .block_on(SessionHandle::connect(&rt, &profile, password))
+            .expect("a session for the tab");
         let table = "phase15_plan_t";
         assert!(run_sql(
             cx,
@@ -70,6 +81,7 @@ fn explain_analyze_of_a_write_leaves_the_data_alone_outside_and_inside_a_transac
             &format!("INSERT INTO {table} VALUES (1, 10), (2, 20)")
         ));
         let q = new_query(cx, c.window, &c.ws, None);
+        q.update(cx, |q, _| q.use_session_for_test(session.clone()));
         let update = format!("UPDATE {table} SET v = v + 1000 WHERE id = 1");
 
         // Outside a transaction: real numbers, data unchanged, plan marked as rolled back.

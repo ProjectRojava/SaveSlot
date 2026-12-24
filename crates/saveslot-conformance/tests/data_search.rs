@@ -170,8 +170,13 @@ fn a_cancel_stops_a_slow_search_and_leaves_every_session_idle() {
         let done = progress.done.load(std::sync::atomic::Ordering::Relaxed);
         assert!(
             done < TABLES + 1,
-            "{}: the slow table never finished ({done})",
-            t.name()
+            "{}: the slow table finished before the cancel: {:?}",
+            t.name(),
+            progress
+                .take()
+                .iter()
+                .map(|h| (&h.table, &h.error))
+                .collect::<Vec<_>>()
         );
         // The sessions still work.
         assert!(matches!(
