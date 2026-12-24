@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use saveslot_core::definitions::{CrdbCreate, parse_crdb_create, parse_index_definition};
-use saveslot_core::{CoreError, EngineKind, dialect_for, parse_fk_actions};
+use saveslot_core::{CoreError, EngineKind, TxStatus, dialect_for, parse_fk_actions};
 use saveslot_model::{
     Attribute, Body, Column, ColumnFamily, Constraint, ConstraintKind, Dependency, DependencyKind,
     DomainBody, ForeignRef, GeneratedColumn, GenericBody, Grant, Identity, Index, JobAction,
@@ -38,6 +38,10 @@ const CLASS_POLICY: u32 = 3256;
 const CLASS_TYPE: u32 = 1247;
 const CLASS_PROC: u32 = 1255;
 const CLASS_NAMESPACE: u32 = 2615;
+
+/// How often a model query is sent when objects keep being dropped under it (ADR-095). Each new
+/// attempt no longer lists what the last one failed on, so more than one retry is already rare.
+const MODEL_QUERY_ATTEMPTS: u32 = 5;
 
 /// Separates the elements of an aggregated list inside one text cell (never part of a name).
 const LIST_SEPARATOR: char = '\u{1f}';
@@ -631,17 +635,31 @@ impl SessionHandle {
             .and_then(|r| string(r, 2)))
     }
 
-    /// One model query over `scope`.
+    /// One model query over `scope`, read again when an object it listed was dropped before the
+    /// server described it (ADR-095). Not inside a transaction: the error has aborted it.
     async fn model_query(
         &self,
         id: QueryId,
         scope: &Scope,
     ) -> Result<std::sync::Arc<saveslot_core::ResultSet>, CoreError> {
-        match scope {
-            Scope::Schema(ns) => self.run_query_id(id, &[ns]).await,
-            Scope::Relations(oids) => {
-                self.query_params(&narrowed(self.catalog().sql(id)), vec![oids.clone()])
-                    .await
+        let mut attempt = 1;
+        loop {
+            let result = match scope {
+                Scope::Schema(ns) => self.run_query_id(id, &[ns]).await,
+                Scope::Relations(oids) => {
+                    self.query_params(&narrowed(self.catalog().sql(id)), vec![oids.clone()])
+                        .await
+                }
+            };
+            match result {
+                Err(CoreError::Db(e))
+                    if attempt < MODEL_QUERY_ATTEMPTS
+                        && e.is_dropped_meanwhile()
+                        && self.tx_status() == TxStatus::Idle =>
+                {
+                    attempt += 1;
+                }
+                other => return other,
             }
         }
     }

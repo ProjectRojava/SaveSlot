@@ -96,6 +96,19 @@ impl DbError {
     pub fn is_retryable(&self) -> bool {
         self.sqlstate == "40001"
     }
+
+    /// PostgreSQL's internal error for an object that was dropped after a catalog query listed it
+    /// and before a function such as `pg_get_indexdef` looked it up (ADR-095). The server never
+    /// translates its internal errors, so the text can be relied on.
+    pub fn is_dropped_meanwhile(&self) -> bool {
+        self.sqlstate == "XX000"
+            && [
+                "could not open relation with OID ",
+                "cache lookup failed for ",
+            ]
+            .iter()
+            .any(|start| self.message.starts_with(start))
+    }
 }
 
 #[derive(Debug, Clone, Error)]
@@ -121,5 +134,34 @@ pub enum CoreError {
 impl From<DbError> for CoreError {
     fn from(e: DbError) -> Self {
         CoreError::Db(Box::new(e))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db(sqlstate: &str, message: &str) -> DbError {
+        DbError {
+            sqlstate: sqlstate.into(),
+            severity: "ERROR".into(),
+            message: message.into(),
+            detail: None,
+            hint: None,
+            position: None,
+            context: None,
+        }
+    }
+
+    #[test]
+    fn only_an_object_that_vanished_counts_as_dropped_meanwhile() {
+        for text in [
+            "could not open relation with OID 112123",
+            "cache lookup failed for index 16390",
+        ] {
+            assert!(db("XX000", text).is_dropped_meanwhile(), "{text}");
+        }
+        assert!(!db("XX000", "tuple concurrently updated").is_dropped_meanwhile());
+        assert!(!db("42P01", "relation \"t\" does not exist").is_dropped_meanwhile());
     }
 }
