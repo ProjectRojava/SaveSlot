@@ -752,6 +752,79 @@ mod tests {
         }
     }
 
+    /// An icon needs 3:1 against what it sits on (WCAG 1.4.11): the page, the panels, the bars and
+    /// the tile behind it in the connection list.
+    #[test]
+    fn engine_icon_colours_read_on_every_built_in_theme() {
+        let mut themes = classics();
+        for dark in [false, true] {
+            themes.push(pixel(dark));
+            themes.extend((0..360).step_by(30).map(|hue| pastel(hue, dark)));
+        }
+        let mut low = Vec::new();
+        for p in &themes {
+            for l in crate::engine_icon::LAYERS {
+                let fg = format!("#{:06x}", if p.dark { l.on_dark } else { l.on_light });
+                for bg in [&p.bg, &p.surface, &p.chrome, &p.raised] {
+                    let r = contrast(&fg, bg);
+                    if r < 3.0 {
+                        low.push(format!("{} {} {fg} on {bg}: {r:.2}", p.name, l.stem));
+                    }
+                }
+            }
+        }
+        assert!(low.is_empty(), "{low:#?}");
+    }
+
+    /// The status bar takes a tint of the database's colour. Its text must read at least as well as
+    /// it did on the plain bar (or pass 4.5:1), and the engine's icon keep its 3:1.
+    #[test]
+    fn the_brand_tint_never_makes_status_bar_text_harder_to_read() {
+        use gpui_kit::{Hsla, Rgba};
+        let color = |hex: &str| Hsla::from(Rgba::try_from(hex).unwrap());
+        let hex = |c: Hsla| {
+            let c = Rgba::from(c);
+            let [r, g, b] = [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8);
+            format!("#{r:02x}{g:02x}{b:02x}")
+        };
+        let mut themes = classics();
+        for dark in [false, true] {
+            themes.push(pixel(dark));
+            themes.extend((0..360).step_by(30).map(|hue| pastel(hue, dark)));
+        }
+        let mut low = Vec::new();
+        for p in &themes {
+            for brand in crate::engine_icon::LAYERS {
+                let (bar, text) = crate::engine_icon::brand_bar(
+                    brand.color(p.dark),
+                    color(&p.chrome),
+                    color(&p.muted),
+                    color(&p.fg),
+                    p.dark,
+                );
+                let (bar, text) = (hex(bar), hex(text));
+                assert_ne!(bar, p.chrome, "{} {}: no tint", p.name, brand.stem);
+                let (r, before) = (contrast(&text, &bar), contrast(&p.muted, &p.chrome));
+                if r < before.min(4.5) {
+                    low.push(format!(
+                        "{} {} text: {before:.2} to {r:.2}",
+                        p.name, brand.stem
+                    ));
+                }
+                // An engine's overlays are named after its main drawing.
+                let own = |l: &&crate::engine_icon::Layer| l.stem.starts_with(brand.stem);
+                for l in crate::engine_icon::LAYERS.iter().filter(own) {
+                    let icon = format!("#{:06x}", if p.dark { l.on_dark } else { l.on_light });
+                    let r = contrast(&icon, &bar);
+                    if r < 3.0 {
+                        low.push(format!("{} {}: {r:.2}", p.name, l.stem));
+                    }
+                }
+            }
+        }
+        assert!(low.is_empty(), "{low:#?}");
+    }
+
     #[test]
     fn pastel_dark_is_black_whatever_the_hue() {
         for hue in [0, 120, 250] {

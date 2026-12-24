@@ -20,7 +20,7 @@ fn or_replace(definition: &str) -> String {
 }
 
 /// Who may do something before any `GRANT`: the privileges a new object already has.
-fn built_in(kind: ObjectKind) -> Vec<Grant> {
+pub(super) fn built_in(kind: ObjectKind) -> Vec<Grant> {
     let privilege = match kind {
         ObjectKind::Function | ObjectKind::Procedure => "EXECUTE",
         ObjectKind::Type | ObjectKind::Domain => "USAGE",
@@ -179,8 +179,13 @@ impl Generator<'_> {
         Ok(())
     }
 
-    /// The privileges of an object that was just created.
-    pub(super) fn new_grants(&mut self, key: &ObjectKey, o: &Object) -> Result<(), DdlError> {
+    /// The privileges of an object that was just created and already has `had`.
+    pub(super) fn new_grants(
+        &mut self,
+        key: &ObjectKey,
+        o: &Object,
+        had: &[Grant],
+    ) -> Result<(), DdlError> {
         if !self.options.grants {
             return Ok(());
         }
@@ -189,7 +194,7 @@ impl Generator<'_> {
         };
         let target = self.target(key, o)?;
         let name = format!("{}.{}", key.schema, key.name);
-        self.grants(noun, &target, &built_in(key.kind), &o.meta.grants, &name)
+        self.grants(noun, &target, had, &o.meta.grants, &name)
     }
 
     /// What `GRANT … ON` calls an object of `kind`, when it takes privileges.

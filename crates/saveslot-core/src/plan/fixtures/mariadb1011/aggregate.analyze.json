@@ -1,0 +1,42 @@
+{
+  "query_optimization": {
+    "r_total_time_ms": 0.067495769
+  },
+  "query_block": {
+    "select_id": 1,
+    "r_loops": 1,
+    "r_total_time_ms": 41.8250222,
+    "filesort": {
+      "sort_key": "sum(orders.total) desc",
+      "r_loops": 1,
+      "r_total_time_ms": 0.042477605,
+      "r_limit": 5,
+      "r_used_priority_queue": true,
+      "r_output_rows": 6,
+      "r_sort_mode": "sort_key,rowid",
+      "temporary_table": {
+        "nested_loop": [
+          {
+            "table": {
+              "table_name": "orders",
+              "access_type": "index",
+              "key": "orders_customer",
+              "key_length": "5",
+              "used_key_parts": ["customer_id"],
+              "r_loops": 1,
+              "rows": 48900,
+              "r_rows": 50000,
+              "r_table_time_ms": 38.03848444,
+              "r_other_time_ms": 3.728912561,
+              "r_engine_stats": {
+                "pages_accessed": 100064
+              },
+              "filtered": 100,
+              "r_filtered": 100
+            }
+          }
+        ]
+      }
+    }
+  }
+}

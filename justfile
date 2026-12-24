@@ -20,8 +20,20 @@ test-seeded:
     SAVESLOT_TEST_SEED_URL="postgresql://saveslot:saveslot@localhost:54323/shopdb" \
     cargo test -p saveslot-conformance --test seeded
 
+# MySQL 8.4 and MariaDB 11.8 (and their TLS twins) with the variables the tests read (dev/mysql/README.md).
+db-up-mysql:
+    ./dev/certs/generate.sh
+    {{compose}} --profile secure up -d --wait mysql84 mariadb118 mysql84-tls mariadb118-tls
+
+test-mysql:
+    SAVESLOT_TEST_MYSQL_URL="mysql://saveslot:saveslot@localhost:33084/saveslot" \
+    SAVESLOT_TEST_MYSQL_TLS_URL="mysql://saveslot:saveslot@localhost:33184/saveslot" \
+    SAVESLOT_TEST_MARIADB_URL="mariadb://saveslot:saveslot@localhost:33118/saveslot" \
+    SAVESLOT_TEST_MARIADB_TLS_URL="mariadb://saveslot:saveslot@localhost:33218/saveslot" \
+    cargo test -p saveslot-conformance -p saveslot-mysql
+
 db-down:
-    {{compose}} --profile seeded down -v
+    {{compose}} --profile seeded --profile secure --profile mysql-matrix down -v
 
 db-seed:
     for f in dev/fixtures/*.sql; do psql "{{pg_url}}" -v ON_ERROR_STOP=1 -q -f "$f"; done

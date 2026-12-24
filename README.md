@@ -4,9 +4,9 @@
 
 # SaveSlot
 
-A fast, native database client for **PostgreSQL**, **CockroachDB** and **SQLite**, built with Rust, [GPUI](https://www.gpui.rs) and GPUI Kit.
+A fast, native database client for **PostgreSQL**, **CockroachDB**, **MySQL**, **MariaDB** and **SQLite**, built with Rust, [GPUI](https://www.gpui.rs) and GPUI Kit.
 
-> **Beta (v0.8.0).** Expect rough edges; please [report them](https://github.com/ProjectRojava/SaveSlot/issues/new?template=bug_report.yml). Builds are unsigned (see [Install](docs/user/install.md)).
+> **Beta (v0.9.0).** Expect rough edges; please [report them](https://github.com/ProjectRojava/SaveSlot/issues/new?template=bug_report.yml). Builds are unsigned (see [Install](docs/user/install.md)).
 
 ## What it does
 
@@ -18,6 +18,8 @@ A fast, native database client for **PostgreSQL**, **CockroachDB** and **SQLite*
 - **Control transactions:** Auto-commit, Manual or Smart mode per console (Smart by default for PROD), isolation levels, savepoints, and consoles that come back after a crash.
 - **Understand** tables: columns, keys, indexes, constraints, partitions and generated DDL.
 - **Change your schema** with the SQL in view before anything runs: create and modify tables and other objects, edit functions and triggers, drop with a list of what depends on it, compare schemas and build migration scripts, generate SQL, and draw ER diagrams ([schema tools](docs/user/schema-tools.md)).
+- **Work with files:** open a folder as a workspace with your SQL scripts, shared settings, local history and read-only Git status ([workspaces](docs/user/workspaces.md)).
+- **Import and copy** data from files or between servers, dump and restore, and generate test data ([importing](docs/user/importing.md)).
 - **Export** tables, query results or loaded rows to CSV, JSON or NDJSON without loading them into memory (a 10M-row export stayed within +4 MB in our measurement).
 
 ## Supported
@@ -26,6 +28,8 @@ A fast, native database client for **PostgreSQL**, **CockroachDB** and **SQLite*
 |---|---|
 | PostgreSQL | 15, 16, 17, 18 (CI runs the driver tests on each) |
 | CockroachDB | latest (v26.4) and the previous major (v26.3) in CI |
+| MySQL | 8.0, 8.4 and 9; 8.4 on every pull request ([what works](docs/user/mysql-mariadb.md)) |
+| MariaDB | 10.11 and 11.8; 11.8 on every pull request |
 | SQLite | files opened through the bundled SQLite (see [docs/user/sqlite.md](docs/user/sqlite.md)) |
 | Linux | x86_64 and aarch64; needs a working **Vulkan** driver |
 | macOS | 15 or newer; Apple Silicon and Intel |
@@ -44,11 +48,11 @@ Download from the [Releases](https://github.com/ProjectRojava/SaveSlot/releases)
 3. Press **Ctrl/Cmd+T** for a query tab, **Ctrl/Cmd+Enter** to run the statement under the cursor.
 4. Press **F1** to see every keyboard shortcut.
 
-More: [the window](docs/user/interface.md) · [connections](docs/user/connections.md) · [schema browser](docs/user/schema-browser.md) · [search & navigation](docs/user/search-and-navigation.md) · [data viewer](docs/user/data-viewer.md) · [SQL editor](docs/user/sql-editor.md) · [table structure](docs/user/table-structure.md) · [schema tools](docs/user/schema-tools.md) · [editing data](docs/user/editing-data.md) · [exporting](docs/user/exporting.md) · [importing](docs/user/importing.md) · [copying tables](docs/user/copying.md) · [dump & restore](docs/user/dump-restore.md) · [run a SQL file](docs/user/run-sql-file.md) · [search data](docs/user/data-search.md) · [test data](docs/user/test-data.md) · [extractors](docs/user/extractors.md) · [settings & shortcuts](docs/user/settings.md) · [troubleshooting](docs/user/troubleshooting.md)
+More: [the window](docs/user/interface.md) · [connections](docs/user/connections.md) · [schema browser](docs/user/schema-browser.md) · [search & navigation](docs/user/search-and-navigation.md) · [workspaces and files](docs/user/workspaces.md) · [MySQL and MariaDB](docs/user/mysql-mariadb.md) · [data viewer](docs/user/data-viewer.md) · [SQL editor](docs/user/sql-editor.md) · [table structure](docs/user/table-structure.md) · [schema tools](docs/user/schema-tools.md) · [editing data](docs/user/editing-data.md) · [exporting](docs/user/exporting.md) · [importing](docs/user/importing.md) · [copying tables](docs/user/copying.md) · [dump & restore](docs/user/dump-restore.md) · [run a SQL file](docs/user/run-sql-file.md) · [search data](docs/user/data-search.md) · [test data](docs/user/test-data.md) · [extractors](docs/user/extractors.md) · [settings & shortcuts](docs/user/settings.md) · [troubleshooting](docs/user/troubleshooting.md)
 
 ## Known limitations (beta)
 
-Unsigned builds · `OFFSET` paging is slow deep into huge tables · no editing of query results, no import, no schema editing, no SSH tunnels, no built-in cloud IAM authentication (AWS RDS, Google Cloud SQL, Azure: generate the token with the provider's CLI and use the **Command** password source) · PostgreSQL tables without a primary key or a NOT NULL unique key are read-only · PostgreSQL DDL reconstruction omits triggers, policies, grants and storage parameters · some VMs and remote desktops lack Vulkan and will not start.
+Unsigned builds · `OFFSET` paging is slow deep into huge tables · no SSH tunnels, no built-in cloud IAM authentication (AWS RDS, Google Cloud SQL, Azure: generate the token with the provider's CLI and use the **Command** password source) · PostgreSQL tables without a primary key or a NOT NULL unique key are read-only · generated PostgreSQL DDL leaves out triggers, rules, policies, grants and ownership · some VMs and remote desktops lack Vulkan and will not start.
 
 **Accessibility: not verified.** The interface scales (Settings → Interface size) and the main flows have keyboard shortcuts, but screen-reader support (VoiceOver, Narrator/NVDA, Orca), focus order and contrast have not been checked on any platform.
 
@@ -206,4 +210,4 @@ The passwords are public, so keep this container on localhost and never put real
 
 ## License
 
-[AGPL-3.0-only](LICENSE). Icons are [Lucide](https://lucide.dev) (ISC); see the third-party notices.
+[AGPL-3.0-only](LICENSE). Icons are [Lucide](https://lucide.dev) (ISC) and [Pixelarticons](https://github.com/halfmage/pixelarticons) (MIT); see the third-party notices.

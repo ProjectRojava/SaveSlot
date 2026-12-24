@@ -1,22 +1,28 @@
-//! Running `pg_dump`, `pg_restore` and `psql` (Phase 13g, ADR-051): finding them, asking their
-//! version, and running one with a profile's connection settings on the driver runtime
+//! Running the database's own client programs: `pg_dump`, `pg_restore` and `psql` (Phase 13g,
+//! ADR-051), and `mysqldump`/`mysql` and `mariadb-dump`/`mariadb` (16i, ADR-086). Finding them,
+//! asking their version, and running one with a profile's connection settings on the driver runtime
 //! (`tokio::process`), its output streamed line by line.
 //!
 //! The password goes into a temporary pgpass file (`0600`, deleted when the process ends) named
 //! by `PGPASSFILE`, never into the arguments or the environment, where other users could read
 //! them (`/proc/<pid>/cmdline`). A connection through a proxy gets a local forwarder: the tool
 //! connects to `127.0.0.1` (`PGHOSTADDR`) while TLS still checks the real host name.
+//!
+//! The MySQL and MariaDB programs get the account in a temporary option file, in a folder of its
+//! own, named by `--defaults-file` (not `--defaults-extra-file`: the user's `~/.my.cnf` is read
+//! after that one and would replace the profile's password).
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use saveslot_core::mysql_tools::{self, MyTool};
 use saveslot_core::pg_tools::{
-    CLEARED_ENV, Found, Os, RestoreOptions, ScriptFilter, Tool, ToolConn, known_locations,
+    CLEARED_ENV, Found, Os, RestoreOptions, ScriptFilter, Tool, ToolConn, Version, known_locations,
     parse_version, pgpass_line, psql_args, restore_args, restore_script_args, search_dirs,
 };
-use saveslot_core::{ConnectionProfile, CoreError, Secret};
+use saveslot_core::{ConnectionProfile, CoreError, EngineKind, MySqlFlavor, Secret};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot};
@@ -30,20 +36,44 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 /// Every copy of `tool` found in the configured folder, on `PATH` and in the usual install
 /// locations, with its version. Files that do not answer `--version` are left out.
 pub async fn find_tools(rt: &DriverRuntime, tool: Tool, configured: Option<PathBuf>) -> Vec<Found> {
+    let name = tool.file_name(cfg!(windows));
+    let known = known_locations(Os::current());
+    find(rt, name, known, configured, parse_version).await
+}
+
+/// [`find_tools`] for the MySQL or MariaDB programs. A program of the other one of the two, under
+/// the same name, is left out.
+pub async fn find_my_tools(
+    rt: &DriverRuntime,
+    flavor: MySqlFlavor,
+    tool: MyTool,
+    configured: Option<PathBuf>,
+) -> Vec<Found> {
+    let name = tool.file_name(flavor, cfg!(windows));
+    let known = mysql_tools::known_locations(Os::current());
+    find(rt, name, known, configured, move |text| {
+        mysql_tools::parse_version(flavor, text)
+    })
+    .await
+}
+
+async fn find(
+    rt: &DriverRuntime,
+    name: String,
+    known: &'static [&'static str],
+    configured: Option<PathBuf>,
+    parse: impl Fn(&str) -> Option<Version> + Send + Sync + 'static,
+) -> Vec<Found> {
     let job = rt.spawn(async move {
         let dirs = tokio::task::spawn_blocking(move || {
             let path_env: Vec<PathBuf> = std::env::var_os("PATH")
                 .map(|p| std::env::split_paths(&p).collect())
                 .unwrap_or_default();
-            let known: Vec<PathBuf> = known_locations(Os::current())
-                .iter()
-                .flat_map(|p| expand(p))
-                .collect();
+            let known: Vec<PathBuf> = known.iter().flat_map(|p| expand(p)).collect();
             search_dirs(configured.as_deref(), &path_env, &known)
         })
         .await
         .unwrap_or_default();
-        let name = tool.file_name(cfg!(windows));
         let mut out: Vec<Found> = Vec::new();
         for d in dirs {
             let path = d.join(&name);
@@ -58,7 +88,7 @@ pub async fn find_tools(rt: &DriverRuntime, tool: Tool, configured: Option<PathB
             {
                 continue;
             }
-            if let Some(version) = version_of(&path).await {
+            if let Some(version) = version_of(&path, &parse).await {
                 out.push(Found { path, version });
             }
         }
@@ -105,7 +135,7 @@ fn background_command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::C
     command
 }
 
-async fn version_of(path: &Path) -> Option<saveslot_core::pg_tools::Version> {
+async fn version_of(path: &Path, parse: impl Fn(&str) -> Option<Version>) -> Option<Version> {
     let mut cmd = background_command(path);
     cmd.arg("--version")
         .stdin(Stdio::null())
@@ -116,7 +146,7 @@ async fn version_of(path: &Path) -> Option<saveslot_core::pg_tools::Version> {
         .await
         .ok()?
         .ok()?;
-    parse_version(&String::from_utf8_lossy(&out.stdout))
+    parse(&String::from_utf8_lossy(&out.stdout))
 }
 
 /// A tool to run.
@@ -358,7 +388,7 @@ async fn supervise(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    for k in CLEARED_ENV {
+    for k in prepared.cleared {
         command.env_remove(k);
     }
     command.envs(prepared.env.iter().map(|(k, v)| (k, v)));
@@ -565,63 +595,116 @@ async fn collect<R: AsyncRead + Unpin>(r: R) -> String {
 struct Prepared {
     args: Vec<String>,
     env: Vec<(String, String)>,
+    /// Variables the program must not inherit.
+    cleared: &'static [&'static str],
     /// Deleted on drop.
     _pgpass: Option<tempfile::NamedTempFile>,
+    /// The folder of the MySQL option file; deleted on drop.
+    _option_dir: Option<tempfile::TempDir>,
     /// The local forwarder of a proxied connection; stops on drop.
-    _forwarder: Option<tokio::task::JoinHandle<()>>,
+    forwarder: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Drop for Prepared {
     fn drop(&mut self) {
-        if let Some(f) = &self._forwarder {
+        if let Some(f) = &self.forwarder {
             f.abort();
         }
     }
 }
 
 async fn prepare(cmd: &ToolCommand) -> Result<Prepared, CoreError> {
-    let Some((profile, password)) = &cmd.connection else {
-        return Ok(Prepared {
-            args: cmd.args.clone(),
-            env: vec![],
-            _pgpass: None,
-            _forwarder: None,
-        });
+    let mut prepared = Prepared {
+        args: Vec::new(),
+        env: Vec::new(),
+        cleared: CLEARED_ENV,
+        _pgpass: None,
+        _option_dir: None,
+        forwarder: None,
     };
-    let mut conn = ToolConn::of(profile, &profile.database);
-    let mut forwarder = None;
-    if let Some(dial) = ProxyDial::from_profile(profile) {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .map_err(|e| CoreError::Invalid(format!("a local port for the proxy: {e}")))?;
-        let port = listener
-            .local_addr()
-            .map_err(|e| CoreError::Invalid(format!("a local port for the proxy: {e}")))?
-            .port();
-        conn.hostaddr = Some("127.0.0.1".into());
-        conn.port = port;
-        forwarder = Some(tokio::spawn(forward(listener, dial)));
-    }
-    let mut env = conn.env();
-    let pgpass = match password {
-        Some(p) => {
-            let file = pgpass_file(p)?;
-            env.push((
-                "PGPASSFILE".into(),
-                file.path().to_string_lossy().into_owned(),
-            ));
-            Some(file)
+    let Some((profile, password)) = &cmd.connection else {
+        prepared.args = cmd.args.clone();
+        return Ok(prepared);
+    };
+    let local_port = match ProxyDial::from_profile(profile) {
+        Some(dial) => {
+            let io = |e| CoreError::Invalid(format!("a local port for the proxy: {e}"));
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .map_err(io)?;
+            let port = listener.local_addr().map_err(io)?.port();
+            prepared.forwarder = Some(tokio::spawn(forward(listener, dial)));
+            Some(port)
         }
         None => None,
     };
-    let mut args = conn.args();
-    args.extend(cmd.args.iter().cloned());
-    Ok(Prepared {
-        args,
-        env,
-        _pgpass: pgpass,
-        _forwarder: forwarder,
-    })
+    let flavor = match profile.engine {
+        EngineKind::MySql => Some(MySqlFlavor::MySql),
+        EngineKind::MariaDb => Some(MySqlFlavor::MariaDb),
+        _ => None,
+    };
+    if let Some(flavor) = flavor {
+        let (dir, file) = option_file(&profile.user, password.as_ref())?;
+        prepared
+            .args
+            .push(format!("--defaults-file={}", file.display()));
+        prepared
+            .args
+            .extend(mysql_tools::connection_args(profile, flavor, local_port)?);
+        prepared.args.extend(cmd.args.iter().cloned());
+        // A saved `mysql_config_editor` login would replace the profile's account.
+        let nowhere = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        prepared
+            .env
+            .push((mysql_tools::LOGIN_FILE_ENV.into(), nowhere.into()));
+        prepared.cleared = mysql_tools::CLEARED_ENV;
+        prepared._option_dir = Some(dir);
+        return Ok(prepared);
+    }
+    let mut conn = ToolConn::of(profile, &profile.database);
+    if let Some(port) = local_port {
+        conn.hostaddr = Some("127.0.0.1".into());
+        conn.port = port;
+    }
+    prepared.env = conn.env();
+    if let Some(p) = password {
+        let file = pgpass_file(p)?;
+        prepared.env.push((
+            "PGPASSFILE".into(),
+            file.path().to_string_lossy().into_owned(),
+        ));
+        prepared._pgpass = Some(file);
+    }
+    prepared.args = conn.args();
+    prepared.args.extend(cmd.args.iter().cloned());
+    Ok(prepared)
+}
+
+/// The account in an option file readable by this user only, in a new folder of its own.
+fn option_file(
+    user: &str,
+    password: Option<&Secret>,
+) -> Result<(tempfile::TempDir, PathBuf), CoreError> {
+    use std::io::Write;
+    let io = |e: std::io::Error| CoreError::Invalid(format!("the temporary option file: {e}"));
+    let dir = tempfile::Builder::new()
+        .prefix("saveslot-my-")
+        .tempdir()
+        .map_err(io)?;
+    let path = dir.path().join("client.cnf");
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).map_err(io)?;
+        open.mode(0o600);
+    }
+    let mut f = open.open(&path).map_err(io)?;
+    f.write_all(mysql_tools::option_file(user, password.map(Secret::expose)).as_bytes())
+        .map_err(io)?;
+    f.flush().map_err(io)?;
+    Ok((dir, path))
 }
 
 /// A temporary pgpass file holding `password`, readable by this user only.
@@ -694,17 +777,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_fake_tool_is_found_run_and_killed() {
-        use std::os::unix::fs::PermissionsExt;
         let rt = DriverRuntime::new(1).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let tool = dir.path().join("pg_dump");
-        std::fs::write(
+        write_script(
             &tool,
             "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pg_dump (PostgreSQL) 16.4'; exit 0; fi\n\
              echo \"args: $*\" >&2\necho \"pass: $(cat \"$PGPASSFILE\")\" >&2\necho out\nexit 3\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let found = block_on(find_tools(&rt, Tool::PgDump, Some(dir.path().to_owned())));
         assert_eq!(found[0].path, tool);
         assert_eq!(found[0].version.major, 16);
@@ -787,13 +867,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_script_is_committed_only_when_all_of_it_arrived() {
-        use std::os::unix::fs::PermissionsExt;
         let rt = DriverRuntime::new(1).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let script = |name: &str, body: &str| {
             let path = dir.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            write_script(&path, &format!("#!/bin/sh\n{body}\n"));
             path
         };
         let received = dir.path().join("received");
@@ -843,6 +921,20 @@ mod tests {
         );
         let got = std::fs::read_to_string(&received).unwrap_or_default();
         assert!(!got.contains("COMMIT"), "{got}");
+    }
+
+    /// Write an executable script from a child process. Were this process to open the file for
+    /// writing, a program started by another test at that moment would inherit the handle until
+    /// its `exec`, and Linux refuses to run a file that is open for writing (`ETXTBSY`).
+    #[cfg(unix)]
+    fn write_script(path: &Path, text: &str) {
+        let status = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s' "$1" > "$0" && chmod 755 "$0""#])
+            .arg(path)
+            .arg(text)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{} was not written", path.display());
     }
 
     /// The tests' executor: the futures above only wait on the driver runtime's channels.

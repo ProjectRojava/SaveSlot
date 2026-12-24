@@ -345,7 +345,8 @@ impl Generator<'_> {
         self.describe(key, noun, qualified, object)
     }
 
-    /// The comment, owner and privileges of an object that was just created.
+    /// The comment, owner and privileges of an object that was just created. `CREATE OR REPLACE
+    /// VIEW` leaves the ones the view had, so there the difference is written.
     fn describe(
         &mut self,
         key: &ObjectKey,
@@ -363,8 +364,14 @@ impl Generator<'_> {
         } else {
             qualified
         };
-        if let Some(comment) = &object.meta.comment {
-            self.comment(noun, &target, Some(comment), &name);
+        let kept = if self.replaced.contains(key) {
+            Some(find(self.left, key)?)
+        } else {
+            None
+        };
+        let comment = object.meta.comment.as_deref();
+        if comment.is_some() || kept.is_some_and(|o| o.meta.comment.is_some()) {
+            self.comment(noun, &target, comment, &name);
         }
         let owner = object.meta.owner.as_ref().filter(|_| !attached);
         if let Some(owner) = owner.filter(|_| self.options.owners) {
@@ -372,7 +379,8 @@ impl Generator<'_> {
             self.w
                 .push(format!("ALTER {noun} {target} OWNER TO {owner}"), &name);
         }
-        self.new_grants(key, object)
+        let had = kept.map_or_else(|| code::built_in(key.kind), |o| o.meta.grants.clone());
+        self.new_grants(key, object, &had)
     }
 
     fn comment(&mut self, noun: &str, target: &str, comment: Option<&str>, object: &str) {

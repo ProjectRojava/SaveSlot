@@ -10,10 +10,12 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets_skipping};
 use saveslot_core::{EngineKind, dialect_for};
 use saveslot_model::{Body, DatabaseModel, Level, ModelIndex, Object, ObjectId, SchemaModel};
 use saveslot_pg::SessionHandle;
+
+const SKIP_MYSQL: &str = "the snapshot fixture is PostgreSQL-shaped (types, sequences, policies); the MySQL kinds are tested in model_mysql.rs";
 
 const SQLITE_FIXTURE: &[&str] = &[
     "CREATE TABLE account (id INTEGER PRIMARY KEY, region_id INTEGER REFERENCES region (code), email TEXT NOT NULL UNIQUE, balance REAL DEFAULT 0, CHECK (balance >= 0))",
@@ -184,6 +186,13 @@ fn render_object(out: &mut String, o: &Object) {
                 let _ = writeln!(out, "    | {}", l.trim_end());
             }
         }
+        Body::Event(e) => {
+            let _ = writeln!(
+                out,
+                "    event {} {} by {}",
+                e.schedule, e.status, e.definer
+            );
+        }
         Body::Generic(g) => {
             for (k, v) in &g.attrs {
                 let _ = writeln!(out, "    {k}: {v}");
@@ -299,7 +308,7 @@ fn introspect(s: &SessionHandle, schema: &str) -> SchemaModel {
 
 #[test]
 fn every_object_kind_is_modeled_as_the_snapshot_says() {
-    for t in targets() {
+    for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
         let s = t.connect();
         let schemas: Vec<&str> = if t.engine == EngineKind::Sqlite {
             for sql in SQLITE_FIXTURE {

@@ -214,6 +214,7 @@ pub async fn generate(
                     table: job.plan.table.clone(),
                     columns,
                 },
+                creates: None,
                 setup_sql: Vec::new(),
                 finish_sql: Vec::new(),
                 truncate: false,

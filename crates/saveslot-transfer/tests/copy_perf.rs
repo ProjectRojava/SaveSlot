@@ -55,13 +55,14 @@ fn measure(src: &Target, dst: &Target) -> (f64, f64) {
     .unwrap();
     let spec = LoadSpec {
         target,
+        creates: None,
         setup_sql: ddl.setup,
         finish_sql: ddl.finish,
         truncate: false,
         disable_triggers: false,
         commit_every: None,
     };
-    let sql = select_sql(src.schema(), TABLE, &columns).unwrap();
+    let sql = select_sql(src.engine, dst.engine, src.schema(), TABLE, &columns).unwrap();
     let baseline = rss_mb();
     let done = Arc::new(AtomicBool::new(false));
     let d2 = done.clone();

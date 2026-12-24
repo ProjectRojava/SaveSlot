@@ -21,6 +21,10 @@ fn columns(spec: &[(&str, &str)]) -> Vec<Column> {
     spec.iter()
         .enumerate()
         .map(|(i, (name, ty))| Column {
+            auto_increment: false,
+            on_update: None,
+            invisible: false,
+            unsigned: false,
             ordinal: i as u32 + 1,
             name: (*name).into(),
             type_name: (*ty).into(),

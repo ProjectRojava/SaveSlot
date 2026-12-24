@@ -30,11 +30,13 @@ Without Vulkan SaveSlot cannot open its window. Some virtual machines and remote
 
 ## macOS
 
-Unpack the `.tar.gz` and move `SaveSlot.app` to Applications. Because the app is unsigned, macOS says it "cannot be opened". Either right-click the app → **Open** → **Open**, or remove the quarantine flag once:
+Unpack the `.tar.gz` and move `SaveSlot.app` to Applications. The app is not signed by a registered developer or notarised, so macOS blocks its first start. Try to open it once, then go to **System Settings → Privacy & Security** and choose **Open Anyway**. Or remove the quarantine flag once:
 
 ```bash
-xattr -d com.apple.quarantine /Applications/SaveSlot.app
+xattr -dr com.apple.quarantine /Applications/SaveSlot.app
 ```
+
+**0.8.0 says "SaveSlot is damaged and can't be opened".** You have a copy downloaded before 23 December 2026, when the app bundle was not signed as a whole. Download it again, or use the command above (**Open Anyway** is not offered for that copy).
 
 Apple Silicon and Intel have separate downloads (`macos-aarch64`, `macos-x86_64`).
 

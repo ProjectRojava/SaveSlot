@@ -5,6 +5,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
+use saveslot_core::NameRules;
 use saveslot_model::{Object, ObjectKind};
 use saveslot_sql::ast::{
     Alias, AstNode, ColumnList, ColumnRef, CreateStmt, FuncCall, FuncTableRef, JoinClause,
@@ -137,10 +138,18 @@ impl<'a> Walker<'a> {
         snapshot: &'a ModelSnapshot,
         dialect: Dialect,
         search_path: &[String],
+        rules: Option<&NameRules>,
     ) -> Self {
         let default_path: Vec<Name> = if search_path.is_empty() {
             if dialect == Dialect::Sqlite {
                 vec![Name::exact("temp"), Name::exact("main")]
+            } else if matches!(dialect, Dialect::MySql(_)) {
+                // The session's current database; none when it has not been told.
+                rules
+                    .and_then(|r| r.default_schema.as_deref())
+                    .map(Name::exact)
+                    .into_iter()
+                    .collect()
             } else {
                 vec![Name::exact(snapshot.dialect().default_schema())]
             }
@@ -149,7 +158,7 @@ impl<'a> Walker<'a> {
         };
         Self {
             snapshot,
-            folding: Folding::new(dialect),
+            folding: Folding::with_rules(dialect, rules),
             dialect,
             state: ScriptState {
                 search_path: default_path.clone(),
@@ -204,7 +213,24 @@ impl<'a> Walker<'a> {
             }
             Statement::Set(s) => self.set(s),
             Statement::Meta(node) => self.meta(node),
+            Statement::Opaque(node) if matches!(self.dialect, Dialect::MySql(_)) => {
+                self.use_database(node)
+            }
             _ => {}
+        }
+    }
+
+    /// `USE db`: later statements look unqualified names up in `db` (MySQL's one-name path).
+    fn use_database(&mut self, node: &SyntaxNode) {
+        if first_token(node).is_none_or(|t| !t.text().eq_ignore_ascii_case("use")) {
+            return;
+        }
+        let database = node
+            .children()
+            .find_map(TargetRef::cast)
+            .and_then(|t| t.parts().last().map(Name::from_token));
+        if let Some(database) = database {
+            self.state.search_path = vec![database];
         }
     }
 
@@ -1162,7 +1188,7 @@ impl<'a> Walker<'a> {
 
     fn effective_path(&self) -> Vec<Name> {
         let mut path = Vec::new();
-        if self.dialect != Dialect::Sqlite
+        if !matches!(self.dialect, Dialect::Sqlite | Dialect::MySql(_))
             && !self
                 .state
                 .search_path

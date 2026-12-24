@@ -1,0 +1,73 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "nested_loop": [
+      {
+        "read_sorted_file": {
+          "filesort": {
+            "sort_key": "u.`id`",
+            "table": {
+              "table_name": "<derived2>",
+              "access_type": "ALL",
+              "rows": 104,
+              "filtered": 100,
+              "materialized": {
+                "query_block": {
+                  "union_result": {
+                    "table_name": "<union2,3>",
+                    "access_type": "ALL",
+                    "query_specifications": [
+                      {
+                        "query_block": {
+                          "select_id": 2,
+                          "nested_loop": [
+                            {
+                              "table": {
+                                "table_name": "customers",
+                                "access_type": "range",
+                                "possible_keys": ["PRIMARY"],
+                                "key": "PRIMARY",
+                                "key_length": "4",
+                                "used_key_parts": ["id"],
+                                "rows": 4,
+                                "filtered": 100,
+                                "attached_condition": "customers.`id` < 5",
+                                "using_index": true
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "query_block": {
+                          "select_id": 3,
+                          "operation": "UNION",
+                          "nested_loop": [
+                            {
+                              "table": {
+                                "table_name": "orders",
+                                "access_type": "range",
+                                "possible_keys": ["orders_customer"],
+                                "key": "orders_customer",
+                                "key_length": "5",
+                                "used_key_parts": ["customer_id"],
+                                "rows": 100,
+                                "filtered": 100,
+                                "attached_condition": "orders.customer_id < 3",
+                                "using_index": true
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+}

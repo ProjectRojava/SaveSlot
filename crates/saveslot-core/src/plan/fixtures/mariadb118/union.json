@@ -1,0 +1,81 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "cost": 0.081793899,
+    "nested_loop": [
+      {
+        "read_sorted_file": {
+          "filesort": {
+            "sort_key": "u.`id`",
+            "table": {
+              "table_name": "<derived2>",
+              "access_type": "ALL",
+              "loops": 1,
+              "rows": 104,
+              "cost": 0.014647198,
+              "filtered": 100,
+              "materialized": {
+                "query_block": {
+                  "union_result": {
+                    "table_name": "<union2,3>",
+                    "access_type": "ALL",
+                    "query_specifications": [
+                      {
+                        "query_block": {
+                          "select_id": 2,
+                          "cost": 0.00320452,
+                          "nested_loop": [
+                            {
+                              "table": {
+                                "table_name": "customers",
+                                "access_type": "range",
+                                "possible_keys": ["PRIMARY"],
+                                "key": "PRIMARY",
+                                "key_length": "4",
+                                "used_key_parts": ["id"],
+                                "loops": 1,
+                                "rows": 4,
+                                "cost": 0.00320452,
+                                "filtered": 100,
+                                "attached_condition": "customers.`id` < 5"
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "query_block": {
+                          "select_id": 3,
+                          "operation": "UNION",
+                          "cost": 0.01710554,
+                          "nested_loop": [
+                            {
+                              "table": {
+                                "table_name": "orders",
+                                "access_type": "range",
+                                "possible_keys": ["orders_customer"],
+                                "key": "orders_customer",
+                                "key_length": "5",
+                                "used_key_parts": ["customer_id"],
+                                "loops": 1,
+                                "rows": 100,
+                                "cost": 0.01710554,
+                                "filtered": 100,
+                                "attached_condition": "orders.customer_id < 3",
+                                "using_index": true
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "table": {
+      "update": true,
+      "table_name": "orders",
+      "access_type": "range",
+      "possible_keys": [
+        "orders_customer"
+      ],
+      "key": "orders_customer",
+      "used_key_parts": [
+        "customer_id"
+      ],
+      "key_length": "5",
+      "ref": [
+        "const"
+      ],
+      "rows_examined_per_scan": 50,
+      "filtered": "100.00",
+      "attached_condition": "(`phase16j_fixture`.`orders`.`customer_id` = 3)"
+    }
+  }
+}

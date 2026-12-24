@@ -24,9 +24,15 @@ pub(crate) fn is_routine(kind: ObjectKind) -> bool {
     matches!(kind, ObjectKind::Function | ObjectKind::Procedure)
 }
 
-/// Routines, triggers, rules and policies: they share names with other objects and each other.
+/// A MySQL or MariaDB event: a scheduled statement, recreated when it changes.
+pub(crate) fn is_event(kind: ObjectKind) -> bool {
+    kind == ObjectKind::Event
+}
+
+/// Routines, triggers, rules, policies and events: they share names with other objects and each
+/// other.
 pub(crate) fn is_code(kind: ObjectKind) -> bool {
-    is_attached(kind) || is_routine(kind)
+    is_attached(kind) || is_routine(kind) || is_event(kind)
 }
 
 /// The relation a trigger, rule or policy is on.
@@ -70,7 +76,7 @@ impl Compare<'_> {
     pub(super) fn create_code(&mut self, key: &ObjectKey) -> bool {
         let phase = if is_routine(key.kind) {
             Phase::CreateRoutine
-        } else if is_attached(key.kind) {
+        } else if is_attached(key.kind) || is_event(key.kind) {
             Phase::CreateTrigger
         } else {
             return false;
@@ -88,6 +94,8 @@ impl Compare<'_> {
     pub(super) fn drop_code(&mut self, key: &ObjectKey, relation_stays: bool) -> bool {
         let (phase, why) = if is_routine(key.kind) {
             (Phase::DropRoutine, "the routine is deleted")
+        } else if is_event(key.kind) {
+            (Phase::DropTrigger, "the event is deleted")
         } else if is_attached(key.kind) {
             if !relation_stays {
                 return true;

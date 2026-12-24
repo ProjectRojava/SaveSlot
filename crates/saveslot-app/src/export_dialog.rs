@@ -853,11 +853,12 @@ pub fn request_for_tables(
     tables: Vec<RelationRef>,
     cx: &gpui_kit::App,
 ) -> ExportRequest {
+    let d = conns.read(cx).session.info().dialect();
     let sources = tables
         .into_iter()
         .map(|t| ExportSource {
             title: format!("{}.{}", t.schema, t.name),
-            sql: t.export_all_sql(),
+            sql: t.export_all_sql(d),
             params: Vec::new(),
             relation: Some(t),
         })

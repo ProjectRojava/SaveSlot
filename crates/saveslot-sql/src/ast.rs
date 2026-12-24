@@ -414,7 +414,7 @@ impl Statement {
             K::ATTACH_STMT => Self::Attach(AttachStmt(node)),
             K::BACKUP_STMT => Self::Backup(BackupStmt(node)),
             K::RESTORE_STMT => Self::Restore(RestoreStmt(node)),
-            K::META_STMT => Self::Meta(node),
+            K::META_STMT | K::DELIMITER_STMT => Self::Meta(node),
             K::OPAQUE_STMT => Self::Opaque(node),
             _ => return None,
         })

@@ -9,7 +9,6 @@
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::{
@@ -154,7 +153,7 @@ impl ResourceMonitor {
 }
 
 impl Render for ResourceMonitor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let Some(u) = self.usage else {
             return div().into_any_element();
         };
@@ -177,7 +176,6 @@ impl Render for ResourceMonitor {
             .h_full()
             .px(px(6.))
             .gap(px(10.))
-            .text_color(cx.theme().muted_foreground)
             .child(part(IconName::Cpu, cpu))
             .child(part(IconName::MemoryStick, memory))
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))

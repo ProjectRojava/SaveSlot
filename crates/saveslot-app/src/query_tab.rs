@@ -32,7 +32,8 @@ use gpui_kit::{
     Window, div, px, uniform_list,
 };
 use saveslot_core::sql::{
-    TokenKind, error_offset_in_document, is_ddl_keyword, split, statement_at, tokenize,
+    TokenKind, error_offset_in_document, is_ddl_keyword, split, split_dialect,
+    statement_at_dialect, tokenize,
 };
 use saveslot_core::{
     DbError, ExecOptions, ExecResult, GuardAction, GuardClass, GuardRules, Isolation, Notice,
@@ -59,8 +60,14 @@ use crate::ui;
 use saveslot_core::timing::ActionTag;
 
 mod compare;
+mod file;
+pub use file::FileState;
+pub(crate) use file::leads_out;
 pub(crate) mod editing;
+mod git;
+mod history;
 pub(crate) mod language;
+mod marks;
 mod output;
 mod params;
 mod plan;
@@ -106,6 +113,17 @@ pub enum QueryEvent {
     OpenTableDialog(crate::table_dialog::TableTarget),
     /// Open `sql` in a new query tab (double-click in the history).
     OpenInNewTab { database: String, sql: String },
+    /// The tab's file was written.
+    FileSaved(std::path::PathBuf),
+    /// The tab became a file (*Save as*).
+    FileBound,
+    /// The toolbar's *Local history*.
+    ShowHistory,
+    /// Connect to the data source a file is mapped to, and open it there.
+    SwitchSource {
+        profile: uuid::Uuid,
+        path: std::path::PathBuf,
+    },
 }
 
 impl EventEmitter<QueryEvent> for QueryTab {}
@@ -215,6 +233,21 @@ pub struct GuardFinding {
     pub number: usize,
     pub sql: String,
     pub class: GuardClass,
+    /// A guard rule asks about this statement's class.
+    pub by_rule: bool,
+    /// The server will commit the open transaction when it runs (MySQL, MariaDB).
+    pub commits_open_transaction: bool,
+}
+
+impl GuardFinding {
+    /// What the dialog says the statement does.
+    pub fn describe(&self) -> String {
+        match (self.by_rule, self.commits_open_transaction) {
+            (true, true) => format!("{} and commits the open transaction", self.class.describe()),
+            (false, true) => "commits the open transaction".to_owned(),
+            _ => self.class.describe().to_owned(),
+        }
+    }
 }
 
 /// A script held back by the guard rails until the user answers.
@@ -240,6 +273,16 @@ struct RunState {
 }
 
 pub struct QueryTab {
+    /// Set when the tab is a file rather than a console.
+    file: Option<file::FileBinding>,
+    /// A mapped schema the console's session has not been told yet.
+    schema_unset: bool,
+    /// Typed in since the last history snapshot, and when that was.
+    edited: bool,
+    edit_seen: SharedString,
+    marks: marks::Marks,
+    git: git::GitMarks,
+    last_snapshot: Instant,
     conns: Entity<ProfileConnections>,
     tab_id: u64,
     pub database: String,
@@ -409,7 +452,29 @@ impl QueryTab {
             }
         }));
         // Current-statement highlight, recomputed (debounced) after edits and cursor moves.
-        subs.push(cx.observe(&editor, |this, _, cx| this.schedule_highlight(cx)));
+        subs.push(cx.observe(&editor, |this, _, cx| {
+            this.schedule_highlight(cx);
+            this.sync_file_dirty(cx);
+            this.note_edit(cx);
+            this.follow_marks(cx);
+            this.follow_head(cx);
+        }));
+        if let Some(workspace) = crate::workspace_state::current(cx) {
+            subs.push(cx.observe_in(&workspace, window, |this, _, window, cx| {
+                this.apply_mapping(window, cx);
+                this.follow_git_status(cx);
+            }));
+        }
+        // A file is looked at again when its tab is used.
+        let editor_focus = editor.focus_handle(cx);
+        subs.push(cx.on_focus_in(&editor_focus, window, |this, window, cx| {
+            this.check_disk(window, cx)
+        }));
+        subs.push(cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.check_disk(window, cx);
+            }
+        }));
         let current_rows = Rc::new(Cell::new(None));
         let band = editor.update(cx, |e, cx| {
             e.create_line_decorations_collection(
@@ -420,9 +485,9 @@ impl QueryTab {
             )
         });
         let language = {
-            let engine = conns.read(cx).session.info().engine;
-            let dialect = saveslot_lang::sql_dialect(engine);
             let info = conns.read(cx).session.info();
+            let engine = info.engine;
+            let dialect = info.sql_dialect();
             let server_version = saveslot_lang::parse_server_version(&info.server_version);
             let config_dir = cx.global::<AppState>().store.config_dir.clone();
             language::Language::new(
@@ -430,11 +495,25 @@ impl QueryTab {
                 dialect,
                 Self::language_patterns(dialect, cx),
                 production,
-                server_version,
+                language::ServerFacts {
+                    version: server_version,
+                    name_rules: info
+                        .mysql
+                        .as_ref()
+                        .map(|my| saveslot_core::NameRules::new(my, &info.current_database)),
+                    sql_mode: info.mysql.as_ref().map(|my| my.sql_mode.clone()),
+                },
                 config_dir,
             )
         };
         let mut this = Self {
+            file: None,
+            schema_unset: false,
+            edited: false,
+            edit_seen: editor.read(cx).value(),
+            marks: marks::Marks::default(),
+            git: git::GitMarks::default(),
+            last_snapshot: cx.background_executor().now(),
             conns,
             tab_id,
             database,
@@ -522,7 +601,8 @@ impl QueryTab {
             let e = self.editor.read(cx);
             (e.value().to_string(), e.cursor())
         };
-        let rows = statement_at(&text, cursor).map(|s| {
+        let dialect = self.conns.read(cx).session.info().sql_dialect();
+        let rows = statement_at_dialect(&text, cursor, dialect).map(|s| {
             let first = saveslot_core::sql::byte_to_line_col(&text, s.byte_range.start).0;
             let last = saveslot_core::sql::byte_to_line_col(&text, s.byte_range.end).0;
             (first, last)
@@ -630,23 +710,30 @@ impl QueryTab {
         let ed = self.editor.read(cx);
         let text = ed.value().to_string();
         let sel = ed.selected_range();
+        // Statements are framed as the server reads them (MySQL: its quotes, comments and
+        // `DELIMITER`), and a client `DELIMITER x` line is never sent.
+        let dialect = self.conns.read(cx).session.info().sql_dialect();
+        let sent = |s: &&saveslot_core::sql::StatementSpan| s.delimiter.is_none();
         if !sel.is_empty()
             && sel.end <= text.len()
             && text.is_char_boundary(sel.start)
             && text.is_char_boundary(sel.end)
         {
             let part = &text[sel.clone()];
-            return split(part)
+            return split_dialect(part, dialect)
                 .iter()
+                .filter(sent)
                 .map(|s| (s.text(part).to_owned(), sel.start + s.byte_range.start))
                 .collect();
         }
         match scope {
-            RunScope::All => split(&text)
+            RunScope::All => split_dialect(&text, dialect)
                 .iter()
+                .filter(sent)
                 .map(|s| (s.text(&text).to_owned(), s.byte_range.start))
                 .collect(),
-            RunScope::Statement => statement_at(&text, ed.cursor())
+            RunScope::Statement => statement_at_dialect(&text, ed.cursor(), dialect)
+                .filter(|s| s.delimiter.is_none())
                 .map(|s| vec![(s.text(&text).to_owned(), s.byte_range.start)])
                 .unwrap_or_default(),
         }
@@ -729,11 +816,39 @@ impl QueryTab {
     ) -> (Gate, Vec<(String, usize)>) {
         let conns = self.conns.read(cx);
         let profile = &conns.profile;
-        let dialect = saveslot_lang::sql_dialect(conns.session.info().engine);
+        let dialect = conns.session.info().sql_dialect();
         let rules = GuardRules::from_settings(&cx.global::<AppState>().settings.user.guard);
         let tag = crate::theme::env_label(profile.color);
-        let mut findings = Vec::new();
+        let mut findings: Vec<GuardFinding> = Vec::new();
         let mut controls_tx = false;
+        let tx_open = self
+            .session
+            .as_ref()
+            .map_or(self.tx.is_open(), |s| s.tx_status().is_open());
+        // MySQL and MariaDB commit by themselves on DDL and a few other statements: say so before
+        // the statement takes the user's pending work with it.
+        let auto_commits = conns
+            .session
+            .info()
+            .capabilities
+            .contains(saveslot_core::Capabilities::IMPLICIT_COMMIT_DDL);
+        let sent: Vec<&str> = statements
+            .iter()
+            .enumerate()
+            .map(|(i, (original, _))| {
+                bound
+                    .get(i)
+                    .and_then(Option::as_ref)
+                    .map_or(original.as_str(), |b| b.sql.as_str())
+            })
+            .collect();
+        let commits_work = if auto_commits {
+            saveslot_core::commits_open_work(&sent, self.tx_mode, tx_open)
+        } else {
+            Vec::new()
+        };
+        let commits_on_own =
+            auto_commits && sent.iter().any(|s| saveslot_core::commits_implicitly(s));
         for (i, (original, _)) in statements.iter().enumerate() {
             let number = i + 1;
             // The guard rails judge what will be sent, with `${var}` text already pasted in.
@@ -767,13 +882,34 @@ impl QueryTab {
                     number,
                     sql: sql.clone(),
                     class: g.guard,
+                    by_rule: true,
+                    commits_open_transaction: false,
                 }),
             }
+            if commits_work.contains(&i) && !dry_run {
+                match findings.last_mut().filter(|f| f.number == number) {
+                    Some(f) => f.commits_open_transaction = true,
+                    None => findings.push(GuardFinding {
+                        number,
+                        sql: sql.clone(),
+                        class: g.guard,
+                        by_rule: false,
+                        commits_open_transaction: true,
+                    }),
+                }
+            }
         }
-        let tx_open = self
-            .session
-            .as_ref()
-            .map_or(self.tx.is_open(), |s| s.tx_status().is_open());
+        if dry_run && commits_on_own {
+            // The server would commit the dry run's own transaction, and the rollback would then
+            // undo nothing: the "dry" run would have been a real one.
+            return (
+                Gate::Refuse(
+                    "A dry run cannot contain a statement that commits by itself (DDL, LOCK TABLES, GRANT …): it would be applied for real."
+                        .into(),
+                ),
+                statements,
+            );
+        }
         if dry_run && controls_tx {
             return (
                 Gate::Refuse(
@@ -796,7 +932,7 @@ impl QueryTab {
             return (Gate::Go, statements);
         }
         let pending = PendingGuard {
-            can_dry_run: !controls_tx && !tx_open,
+            can_dry_run: !controls_tx && !tx_open && !commits_on_own,
             statements: statements.clone(),
             bound: bound.to_vec(),
             findings,
@@ -885,6 +1021,8 @@ impl QueryTab {
             }
         }));
 
+        self.snapshot(saveslot_store::SnapshotReason::Run, cx);
+        let mapped = self.schema_to_set(cx);
         let conns = self.conns.clone();
         let (db, tab_id) = (self.database.clone(), self.tab_id);
         let existing = self.session.clone();
@@ -922,6 +1060,19 @@ impl QueryTab {
             };
             // Every statement of the run is a step of one action (ADR-080).
             let session = session.in_action(&tag);
+            if let Some((schema, set)) = mapped {
+                match session.execute(&set, ExecOptions::default()).await {
+                    Ok(_) => {
+                        this.update(cx, |t, _| t.schema_was_set(&schema)).ok();
+                    }
+                    Err(e) => {
+                        let msg = error_text(&e);
+                        this.update_in(cx, |t, window, cx| t.finish_run(Some(msg), window, cx))
+                            .ok();
+                        return;
+                    }
+                }
+            }
             if dry_run {
                 let r = session.execute("BEGIN", ExecOptions::default()).await;
                 let ok = this
@@ -974,14 +1125,31 @@ impl QueryTab {
                         open,
                         saveslot_core::classify_statement(&send),
                         isolation,
+                        session.info().capabilities,
                     )
                 {
-                    let r = session.execute(&begin, ExecOptions::default()).await;
-                    let ok = this
-                        .update_in(cx, |t, window, cx| {
-                            t.on_auto_begin(&begin, mode, r, window, cx)
-                        })
-                        .unwrap_or(false);
+                    // In order; the first one that fails ends the start, and its result is the one shown.
+                    let mut last = None;
+                    for statement in &begin {
+                        let r = session.execute(statement, ExecOptions::default()).await;
+                        let failed = match &r {
+                            Ok(done) => matches!(done.outcome, StatementOutcome::Error(_)),
+                            Err(_) => true,
+                        };
+                        last = Some(r);
+                        if failed {
+                            break;
+                        }
+                    }
+                    let shown = begin.join("; ");
+                    let ok = match last {
+                        Some(r) => this
+                            .update_in(cx, |t, window, cx| {
+                                t.on_auto_begin(&shown, mode, r, window, cx)
+                            })
+                            .unwrap_or(false),
+                        None => false,
+                    };
                     if !ok {
                         break;
                     }
@@ -1656,14 +1824,9 @@ impl QueryTab {
         run.cancelling = true;
         let _ = window;
         if let Some(session) = self.session.clone() {
-            let rt = cx.global::<AppState>().runtime.clone();
+            let rt = &cx.global::<AppState>().runtime;
             // Keeps re-sending until the statement ends: a cancel only reaches a running statement.
-            cx.spawn(async move |_, _| {
-                let _ = session
-                    .cancel_until_idle(&rt, Duration::from_secs(15))
-                    .await;
-            })
-            .detach();
+            session.cancel_in_background(rt, Duration::from_secs(15));
         }
         cx.notify();
     }
@@ -1674,7 +1837,8 @@ impl QueryTab {
             return;
         }
         let name = self.savepoints.suggest_name();
-        match Savepoints::create_sql(&name) {
+        let dialect = self.conns.read(cx).session.info().dialect();
+        match Savepoints::create_sql(dialect, &name) {
             Ok(sql) => self.run_statements(vec![(sql, 0)], window, cx),
             Err(e) => self.log(true, e.to_string()),
         }
@@ -1687,7 +1851,8 @@ impl QueryTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match Savepoints::rollback_sql(name) {
+        let dialect = self.conns.read(cx).session.info().dialect();
+        match Savepoints::rollback_sql(dialect, name) {
             Ok(sql) => self.run_statements(vec![(sql, 0)], window, cx),
             Err(e) => self.log(true, e.to_string()),
         }
@@ -1812,7 +1977,7 @@ impl QueryTab {
         let Some(s) = self.conns.update(cx, |c, cx| c.attach(tab, owner, cx)) else {
             return Err("That console no longer has a session.".into());
         };
-        self.database = s.info().current_database.clone();
+        self.database = s.tree_database();
         let name = self.database.clone();
         self.db_select
             .update(cx, |s, cx| s.set_selected_value(&name, window, cx));
@@ -2303,6 +2468,7 @@ impl Render for QueryTab {
                     &CancelQuery,
                 )
                 .disabled(running.is_none())
+                .with_variant(crate::ui::destructive(cx))
                 .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
             )
             .child(ui::separator(cx))
@@ -2318,6 +2484,27 @@ impl Render for QueryTab {
                         .small()
                         .placeholder(t!("query-schema")),
                 ),
+            );
+        }
+        if let Some(mapping) = self.mapping_button(cx) {
+            toolbar = toolbar.child(mapping);
+        }
+        toolbar = toolbar.child(
+            Button::new("local-history")
+                .ghost()
+                .small()
+                .icon(IconName::Clock)
+                .tooltip(t!("history-show"))
+                .on_click(cx.listener(|this, _, _, cx| this.show_history(cx))),
+        );
+        if self.has_head() {
+            toolbar = toolbar.child(
+                Button::new("diff-head")
+                    .ghost()
+                    .small()
+                    .icon(IconName::GitCompare)
+                    .tooltip(t!("git-diff-head"))
+                    .on_click(cx.listener(|this, _, window, cx| this.diff_with_head(window, cx))),
             );
         }
         // Transaction mode and isolation share one menu: both decide how the next BEGIN looks.
@@ -2379,11 +2566,11 @@ impl Render for QueryTab {
                 .child(
                     Button::new("rollback")
                         .small()
-                        .outline()
                         .icon(IconName::Undo2)
                         .map(|b| ui::label_font(b, cx))
                         .label(t!("query-rollback"))
                         .tooltip_with_action(t!("query-rollback"), &RollbackTransaction, None)
+                        .with_variant(crate::ui::destructive(cx))
                         .on_click(cx.listener(|this, _, w, cx| this.rollback(w, cx))),
                 )
                 .child(
@@ -2399,6 +2586,7 @@ impl Render for QueryTab {
                         t!("query-rollback-to"),
                     )
                     .dropdown_caret(true)
+                    .with_variant(crate::ui::destructive(cx))
                     .dropdown_menu(move |menu, _, _| {
                         let mut menu = menu.label(t!("query-rollback-to"));
                         for name in &names {
@@ -2672,12 +2860,14 @@ impl Render for QueryTab {
                             IconName::ListX,
                             t!("query-close-others"),
                         )
+                        .with_variant(crate::ui::destructive(cx))
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.close_other_results(i, cx)),
                         ),
                     )
                     .child(
                         ui::icon_button("result-close", IconName::X, t!("query-close-result"))
+                            .with_variant(crate::ui::destructive(cx))
                             .on_click(
                                 cx.listener(move |this, _, w, cx| this.close_result(i, w, cx)),
                             ),
@@ -2687,6 +2877,7 @@ impl Render for QueryTab {
             strip = strip.child(
                 ui::icon_button("output-clear", IconName::Eraser, t!("query-clear-output"))
                     .disabled(self.messages.is_empty())
+                    .with_variant(crate::ui::destructive(cx))
                     .on_click(cx.listener(|this, _, _, cx| this.clear_output(cx))),
             );
         }
@@ -2814,7 +3005,7 @@ impl Render for QueryTab {
                                     .xsmall()
                                     .outline()
                                     .label(label)
-                                    .icon(IconName::Close)
+                                    .icon(Icon::new(IconName::Close).text_color(cx.theme().danger))
                                     .tooltip(t!("data-remove-value-filter"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.change_result_filters(tab, cx, |d| {
@@ -3123,6 +3314,7 @@ impl Render for QueryTab {
                 .flex_1()
                 .size_full()
                 .child(toolbar)
+                .children(self.file_banner(cx))
                 .child(div().flex_1().child(main)),
         );
         if self.show_history {
@@ -3133,6 +3325,16 @@ impl Render for QueryTab {
             .id(("query-tab", self.tab_id))
             .key_context(CTX_SQL_EDITOR)
             .size_full()
+            .on_action(cx.listener(|this, _: &SaveFile, w, cx| this.save_file(w, cx)))
+            .on_action(cx.listener(|this, _: &ShowHistory, _, cx| this.show_history(cx)))
+            .on_action(
+                cx.listener(|this, _: &DiffWithHead, window, cx| this.diff_with_head(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ToggleBookmark, _, cx| this.toggle_bookmark(cx)))
+            .on_action(cx.listener(|this, _: &ToggleMnemonicBookmark, window, cx| {
+                this.ask_mnemonic(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SaveFileAs, w, cx| this.save_file_as(w, cx)))
             .on_action(
                 cx.listener(|this, _: &RunStatement, w, cx| this.run(RunScope::Statement, w, cx)),
             )

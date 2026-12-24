@@ -5,6 +5,7 @@
 use saveslot_core::{CoreError, EngineKind};
 use saveslot_model::{
     ActivityRow, AdminRead, BlockPair, Needs, RoleInfo, RoleMembership, SettingRow, StatementStat,
+    needs_message,
 };
 
 use crate::session::SessionHandle;
@@ -41,9 +42,25 @@ impl SessionHandle {
         self.info().engine
     }
 
+    fn mysql_family(&self) -> bool {
+        matches!(self.admin_engine(), EngineKind::MySql | EngineKind::MariaDb)
+    }
+
+    /// What a refused [`signal_session`](Self::signal_session) lacks.
+    pub fn signal_needs(&self) -> Needs {
+        if self.mysql_family() {
+            Needs::ConnectionAdmin
+        } else {
+            Needs::SignalBackend
+        }
+    }
+
     /// The server's sessions, longest running first. Other users' sessions may come back with
     /// their details hidden (S31).
     pub async fn list_activity(&self) -> Result<AdminRead<ActivityRow>, CoreError> {
+        if self.mysql_family() {
+            return self.mysql_list_activity().await;
+        }
         let sql = match self.admin_engine() {
             EngineKind::Cockroach => {
                 "SELECT session_id, '', user_name, application_name, client_address, status, '', '', \
@@ -109,6 +126,9 @@ impl SessionHandle {
 
     /// Who waits for whom, one pair per waiting lock.
     pub async fn list_blocking(&self) -> Result<AdminRead<BlockPair>, CoreError> {
+        if self.mysql_family() {
+            return self.mysql_list_blocking().await;
+        }
         let sql = match self.admin_engine() {
             EngineKind::Cockroach => {
                 "SELECT tw.session_id, th.session_id, coalesce(w.database_name || '.' || w.table_name, ''), coalesce(w.lock_strength, '') \
@@ -151,6 +171,9 @@ impl SessionHandle {
     /// Cancel the running query of a session (`terminate` ends the session). The result says
     /// whether the server did it; `false` is "not a backend" or "not allowed", not an error.
     pub async fn signal_session(&self, id: &str, terminate: bool) -> Result<bool, CoreError> {
+        if self.mysql_family() {
+            return self.mysql_signal_session(id, terminate).await;
+        }
         match self.admin_engine() {
             EngineKind::Cockroach => {
                 // A session id is hex; nothing else may reach the statement.
@@ -195,6 +218,9 @@ impl SessionHandle {
     }
 
     pub async fn list_settings(&self) -> Result<AdminRead<SettingRow>, CoreError> {
+        if self.mysql_family() {
+            return self.mysql_list_settings().await;
+        }
         let (sql, cockroach) = match self.admin_engine() {
             EngineKind::Cockroach => (
                 "SELECT variable, value, '', 'cluster', setting_type, description, 'false', (value <> default_value)::text \
@@ -239,6 +265,9 @@ impl SessionHandle {
     /// The statements that cost the most. PostgreSQL needs `pg_stat_statements` loaded and
     /// created; without it the answer is the "how to enable" note, never a change.
     pub async fn top_statements(&self) -> Result<AdminRead<StatementStat>, CoreError> {
+        if self.mysql_family() {
+            return self.mysql_top_statements().await;
+        }
         match self.admin_engine() {
             EngineKind::Cockroach => {
                 let sql = "SELECT query, coalesce(max(app_name), ''), database, \
@@ -264,6 +293,7 @@ impl SessionHandle {
                                     mean_ms: if calls > 0.0 { total / calls } else { 0.0 },
                                     rows: number(r, 5),
                                     extra: vec![("max retries".into(), text(r, 6).to_owned())],
+                                    placeholders: false,
                                 }
                             })
                             .collect(),
@@ -298,6 +328,7 @@ impl SessionHandle {
                                     ("shared hit".into(), text(r, 7).to_owned()),
                                     ("shared read".into(), text(r, 8).to_owned()),
                                 ],
+                                placeholders: false,
                             })
                             .collect(),
                         needs: None,
@@ -319,8 +350,26 @@ impl SessionHandle {
         }
     }
 
+    /// [`list_roles`](Self::list_roles) for a view: a missing privilege is a note, not an error.
+    pub async fn role_overview(&self) -> Result<AdminRead<RoleInfo>, CoreError> {
+        if self.mysql_family() {
+            return self.mysql_list_roles().await;
+        }
+        Ok(AdminRead {
+            rows: self.list_roles().await?,
+            needs: None,
+        })
+    }
+
     /// Roles with their attributes and memberships.
     pub async fn list_roles(&self) -> Result<Vec<RoleInfo>, CoreError> {
+        if self.mysql_family() {
+            let read = self.mysql_list_roles().await?;
+            return match read.needs {
+                Some(needs) => Err(CoreError::Invalid(needs_message(needs).to_owned())),
+                None => Ok(read.rows),
+            };
+        }
         let sql = "SELECT r.rolname, r.rolcanlogin::text, r.rolsuper::text, r.rolcreaterole::text, r.rolcreatedb::text, \
             r.rolreplication::text, r.rolbypassrls::text, r.rolconnlimit::text, coalesce(r.rolvaliduntil::text, ''), \
             coalesce((SELECT string_agg(g.rolname || ':' || m.admin_option::text, ',' ORDER BY g.rolname) \
@@ -387,6 +436,9 @@ impl SessionHandle {
         name: Option<&str>,
         columns: bool,
     ) -> Result<Vec<saveslot_model::Grant>, CoreError> {
+        if self.mysql_family() {
+            return self.mysql_object_grants(schema, name).await;
+        }
         let (sql, params) = match name {
             Some(n) => (
                 "SELECT coalesce(g.rolname, 'PUBLIC'), a.privilege_type, a.is_grantable::text, '' \

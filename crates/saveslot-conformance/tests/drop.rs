@@ -1,7 +1,7 @@
 //! Dropping with a dependency preview, and the schema change runner, on every engine
 //! (Phase 14b). Objects are prefixed `phase14_drop_` and dropped at the end of each test.
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets};
 use saveslot_core::{
     Capabilities, EngineKind, SchemaError, SchemaStatement, StatementOutcome, dialect_for,
 };
@@ -10,10 +10,17 @@ use saveslot_model::{
 };
 use saveslot_pg::SessionHandle;
 
+/// SQLite has the one schema `main`, and on MySQL and MariaDB a schema is a database, which the
+/// test user may not create: both work in the profile's own schema with prefixed names and drop
+/// their objects one by one at the end.
+fn schemaless(t: &Target) -> bool {
+    t.engine == EngineKind::Sqlite || MYSQL_FAMILY.contains(&t.engine)
+}
+
 /// The schema a test works in: its own on servers, `main` on SQLite.
 fn setup(t: &Target, s: &SessionHandle, p: &str, statements: &[String]) -> String {
     let mut all = Vec::new();
-    let schema = if t.engine == EngineKind::Sqlite {
+    let schema = if schemaless(t) {
         t.schema().to_owned()
     } else {
         all.push(format!("DROP SCHEMA IF EXISTS {p} CASCADE"));
@@ -28,7 +35,7 @@ fn setup(t: &Target, s: &SessionHandle, p: &str, statements: &[String]) -> Strin
 }
 
 fn teardown(t: &Target, s: &SessionHandle, p: &str, sqlite: &[String]) {
-    let drops = if t.engine == EngineKind::Sqlite {
+    let drops = if schemaless(t) {
         sqlite.to_vec()
     } else {
         vec![format!("DROP SCHEMA IF EXISTS {p} CASCADE")]
@@ -51,7 +58,7 @@ fn plan(
     name: &str,
     cascade: bool,
 ) -> (Vec<Dependent>, SchemaStatement) {
-    let level = if t.engine == EngineKind::Sqlite {
+    let level = if schemaless(t) {
         Level::Sources
     } else {
         Level::Structure
@@ -87,7 +94,7 @@ fn dropping_a_table_with_three_dependent_views_lists_all_three() {
             .collect();
         let create = views
             .iter()
-            .filter(|_| t.engine == EngineKind::Sqlite)
+            .filter(|_| schemaless(&t))
             .cloned()
             .chain([
                 format!("CREATE TABLE {p}_base (id INTEGER PRIMARY KEY, a TEXT)"),
@@ -133,8 +140,9 @@ fn dropping_a_table_with_three_dependent_views_lists_all_three() {
 #[test]
 fn what_uses_a_sequence_or_a_referenced_table_is_listed() {
     for t in targets() {
-        if t.engine == EngineKind::Sqlite {
-            // SQLite has no sequences; foreign keys are covered by the model's derived edges.
+        if t.engine == EngineKind::Sqlite || MYSQL_FAMILY.contains(&t.engine) {
+            // SQLite has no sequences and MySQL no user types; foreign keys are covered by the
+            // model's derived edges.
             continue;
         }
         let s = t.connect();
@@ -188,7 +196,7 @@ fn a_failing_change_leaves_nothing_behind_where_ddl_is_transactional() {
         let s = t.connect();
         let p = "phase14_drop_atomic";
         let drops = vec![format!("DROP TABLE IF EXISTS {p}_a")];
-        let before: Vec<String> = if t.engine == EngineKind::Sqlite {
+        let before: Vec<String> = if schemaless(&t) {
             drops.clone()
         } else {
             Vec::new()

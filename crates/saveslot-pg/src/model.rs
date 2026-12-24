@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use saveslot_core::definitions::{CrdbCreate, parse_crdb_create, parse_index_definition};
-use saveslot_core::{CoreError, EngineKind, dialect_for, parse_fk_actions};
+use saveslot_core::{CoreError, EngineKind, TxStatus, dialect_for, parse_fk_actions};
 use saveslot_model::{
     Attribute, Body, Column, ColumnFamily, Constraint, ConstraintKind, Dependency, DependencyKind,
     DomainBody, ForeignRef, GeneratedColumn, GenericBody, Grant, Identity, Index, JobAction,
@@ -38,6 +38,10 @@ const CLASS_POLICY: u32 = 3256;
 const CLASS_TYPE: u32 = 1247;
 const CLASS_PROC: u32 = 1255;
 const CLASS_NAMESPACE: u32 = 2615;
+
+/// How often a model query is sent when objects keep being dropped under it (ADR-095). Each new
+/// attempt no longer lists what the last one failed on, so more than one retry is already rare.
+const MODEL_QUERY_ATTEMPTS: u32 = 5;
 
 /// Separates the elements of an aggregated list inside one text cell (never part of a name).
 const LIST_SEPARATOR: char = '\u{1f}';
@@ -84,6 +88,19 @@ impl SessionHandle {
             let schema = schema.to_owned();
             return self.on_sqlite(move |e| e.schema_fingerprint(&schema)).await;
         }
+        if self.is_mysql_family() {
+            let schema = schema.to_owned();
+            let value = self
+                .on_mysql(move |conn| {
+                    Box::pin(async move {
+                        saveslot_mysql::fingerprint(conn, &schema)
+                            .await
+                            .map_err(CoreError::from)
+                    })
+                })
+                .await?;
+            return Ok(format!("{value:016x}"));
+        }
         let ns = self.namespace_oid(schema).await?;
         let rs = self.run_query_id(QueryId::ModelFingerprint, &[&ns]).await?;
         rs.rows
@@ -123,7 +140,7 @@ impl SessionHandle {
     /// details for the table and its sequences. Nothing for a new table. Each catalog query is
     /// matched by oid: over a remote connection to CockroachDB, a schema-wide read builds the
     /// catalog of the whole database on every query, which takes minutes. SQLite, a local file,
-    /// reads the whole schema.
+    /// reads the whole schema, as does MySQL and MariaDB.
     pub async fn read_table_form_schema(
         &self,
         schema: &str,
@@ -138,6 +155,10 @@ impl SessionHandle {
             empty.introspected_at = now;
             return Ok(empty);
         };
+        // The MySQL family has no oids to scope by and reads a schema quickly: the whole schema.
+        if self.is_mysql_family() {
+            return self.introspect_schema(schema, Level::Sources, now).await;
+        }
         let dialect = dialect_for(self.info().engine);
         let qualified = format!(
             "{}.{}",
@@ -208,6 +229,31 @@ impl SessionHandle {
             let schema = schema.to_owned();
             return self
                 .on_sqlite(move |e| e.introspect_schema(&schema, level, now))
+                .await;
+        }
+        if self.is_mysql_family() {
+            let schema = schema.to_owned();
+            return self
+                .on_mysql(move |conn| {
+                    Box::pin(async move {
+                        // Taken first, as on the other engines: a change racing with the reads
+                        // makes the next check differ, so the model is read again.
+                        let fingerprint = match known_fingerprint {
+                            Some(f) => f,
+                            None => format!(
+                                "{:016x}",
+                                saveslot_mysql::fingerprint(conn, &schema)
+                                    .await
+                                    .map_err(CoreError::from)?
+                            ),
+                        };
+                        let mut model = saveslot_mysql::load_schema(conn, &schema, level, now)
+                            .await
+                            .map_err(CoreError::from)?;
+                        model.fingerprint = Some(fingerprint);
+                        Ok(model)
+                    })
+                })
                 .await;
         }
         let ns = self.namespace_oid(schema).await?;
@@ -308,7 +354,7 @@ impl SessionHandle {
                     "false"
                 };
                 for r in &self
-                    .run_query_id(QueryId::ModelRoutines, &[ns, sources])
+                    .describing_query(self.catalog().sql(QueryId::ModelRoutines), &[ns, sources])
                     .await?
                     .rows
                 {
@@ -359,6 +405,9 @@ impl SessionHandle {
         if self.is_sqlite() {
             return Ok(Vec::new());
         }
+        if self.is_mysql_family() {
+            return self.mysql_accounts(now).await;
+        }
         let rs = match self.run_query_id(QueryId::ModelShared, &[]).await {
             Ok(rs) => rs,
             Err(CoreError::SessionClosed) => return Err(CoreError::SessionClosed),
@@ -374,6 +423,54 @@ impl SessionHandle {
             .collect())
     }
 
+    /// The server's accounts and roles as database-level objects. A session that may not read the
+    /// account tables lists none, with the reason in the log: the explorer still loads.
+    async fn mysql_accounts(&self, now: u64) -> Result<Vec<Object>, CoreError> {
+        let accounts = self
+            .on_mysql(|conn| {
+                Box::pin(async move {
+                    saveslot_mysql::list_accounts(conn)
+                        .await
+                        .map_err(CoreError::from)
+                })
+            })
+            .await?;
+        let found = match accounts {
+            saveslot_mysql::Accounts::Listed(found) => found,
+            saveslot_mysql::Accounts::Skipped(note) => {
+                tracing::info!("{note}");
+                return Ok(Vec::new());
+            }
+        };
+        Ok(found
+            .into_iter()
+            .map(|a| {
+                let kind = if a.role {
+                    ObjectKind::Role
+                } else {
+                    ObjectKind::User
+                };
+                let name = format!("{}@{}", a.user, a.host);
+                let mut o = Object::named(
+                    ObjectId::path([kind.label(), a.user.as_str(), a.host.as_str()]),
+                    &name,
+                    kind,
+                    Level::Structure,
+                );
+                o.meta.introspected_at = now;
+                o.body = Body::Generic(GenericBody {
+                    attrs: vec![
+                        ("user".into(), a.user),
+                        ("host".into(), a.host),
+                        ("locked".into(), if a.locked { "yes" } else { "no" }.into()),
+                    ],
+                    source: None,
+                });
+                o
+            })
+            .collect())
+    }
+
     /// Sizes of one relation, read when the user asks (they change with every write, so they are
     /// not part of the cached model).
     pub async fn relation_stats(
@@ -385,6 +482,18 @@ impl SessionHandle {
             let (schema, name) = (schema.to_owned(), name.to_owned());
             return self
                 .on_sqlite(move |e| e.relation_stats(&schema, &name))
+                .await;
+        }
+        if self.is_mysql_family() {
+            let (schema, name) = (schema.to_owned(), name.to_owned());
+            return self
+                .on_mysql(move |conn| {
+                    Box::pin(async move {
+                        saveslot_mysql::relation_stats(conn, &schema, &name)
+                            .await
+                            .map_err(CoreError::from)
+                    })
+                })
                 .await;
         }
         if self.info().engine == EngineKind::Cockroach {
@@ -486,6 +595,21 @@ impl SessionHandle {
                 })
                 .await;
         }
+        if self.is_mysql_family() {
+            let ObjectId::Path(path) = id else {
+                return Ok(None);
+            };
+            let (schema, path) = (schema.to_owned(), path.clone());
+            return self
+                .on_mysql(move |conn| {
+                    Box::pin(async move {
+                        saveslot_mysql::object_source(conn, &schema, &path)
+                            .await
+                            .map_err(CoreError::from)
+                    })
+                })
+                .await;
+        }
         let &ObjectId::Oid { class, oid } = id else {
             return Ok(None);
         };
@@ -493,7 +617,7 @@ impl SessionHandle {
         let oid = oid.to_string();
         if class == CLASS_PROC {
             let rs = self
-                .run_query_id(QueryId::ModelRoutines, &[&ns, "true"])
+                .describing_query(self.catalog().sql(QueryId::ModelRoutines), &[&ns, "true"])
                 .await?;
             return Ok(rs
                 .rows
@@ -501,7 +625,9 @@ impl SessionHandle {
                 .find(|r| text(r, 0) == Some(oid.as_str()))
                 .and_then(|r| string(r, 4)));
         }
-        let rs = self.run_query_id(QueryId::ModelSources, &[&ns]).await?;
+        let rs = self
+            .describing_query(self.catalog().sql(QueryId::ModelSources), &[&ns])
+            .await?;
         Ok(rs
             .rows
             .iter()
@@ -517,11 +643,32 @@ impl SessionHandle {
         id: QueryId,
         scope: &Scope,
     ) -> Result<std::sync::Arc<saveslot_core::ResultSet>, CoreError> {
+        let sql = self.catalog().sql(id);
         match scope {
-            Scope::Schema(ns) => self.run_query_id(id, &[ns]).await,
-            Scope::Relations(oids) => {
-                self.query_params(&narrowed(self.catalog().sql(id)), vec![oids.clone()])
-                    .await
+            Scope::Schema(ns) => self.describing_query(sql, &[ns]).await,
+            Scope::Relations(oids) => self.describing_query(&narrowed(sql), &[oids]).await,
+        }
+    }
+
+    /// A catalog query that has the server describe what it lists, read again when an object was
+    /// dropped in between (ADR-095). Not inside a transaction: the error has aborted it.
+    async fn describing_query(
+        &self,
+        sql: &str,
+        params: &[&str],
+    ) -> Result<std::sync::Arc<saveslot_core::ResultSet>, CoreError> {
+        let mut attempt = 1;
+        loop {
+            let params = params.iter().map(|p| (*p).to_owned()).collect();
+            match self.query_params(sql, params).await {
+                Err(CoreError::Db(e))
+                    if attempt < MODEL_QUERY_ATTEMPTS
+                        && e.is_dropped_meanwhile()
+                        && self.tx_status() == TxStatus::Idle =>
+                {
+                    attempt += 1;
+                }
+                other => return other,
             }
         }
     }
@@ -786,6 +933,10 @@ impl Builder {
             (_, expr) => (expr, None),
         };
         let col = Column {
+            auto_increment: false,
+            on_update: None,
+            invisible: false,
+            unsigned: false,
             ordinal,
             name,
             type_name,

@@ -17,7 +17,30 @@ fn cell(row: &[saveslot_core::Cell], i: usize) -> Option<String> {
     row.get(i).and_then(|c| c.as_str()).map(str::to_owned)
 }
 
+/// The name of the model's one database for a MySQL or MariaDB server.
+pub const MYSQL_SERVER_NODE: &str = "server";
+
 impl SessionHandle {
+    /// The object tree's name for the database this session is in. On MySQL and MariaDB the tree
+    /// has one node for the whole server ([`MYSQL_SERVER_NODE`]).
+    pub fn tree_database(&self) -> String {
+        if self.is_mysql_family() {
+            MYSQL_SERVER_NODE.to_owned()
+        } else {
+            self.info().current_database.clone()
+        }
+    }
+
+    /// The database to connect to for the object tree's node `node`: there is none called after
+    /// MySQL's server node, so the profile's own is used.
+    pub fn node_database(&self, node: &str, profile_database: &str) -> String {
+        if self.is_mysql_family() && node == MYSQL_SERVER_NODE {
+            profile_database.to_owned()
+        } else {
+            node.to_owned()
+        }
+    }
+
     /// Catalog queries for this session (PostgreSQL-wire engines).
     pub fn catalog(&self) -> Catalog {
         Catalog::from_info(self.info())
@@ -31,6 +54,16 @@ impl SessionHandle {
     pub async fn list_databases(&self) -> Result<Vec<DatabaseInfo>, CoreError> {
         if self.is_sqlite() {
             return self.on_sqlite(|e| Ok(e.list_databases())).await;
+        }
+        if self.is_mysql_family() {
+            // A server's databases are the model's schemas (ADR-083): the server is the one
+            // database node.
+            return Ok(vec![DatabaseInfo {
+                name: MYSQL_SERVER_NODE.into(),
+                owner: None,
+                comment: None,
+                is_system: false,
+            }]);
         }
         let engine = self.info().engine;
         let rs = self.run_query_id(QueryId::ListDatabases, &[]).await?;
@@ -53,6 +86,26 @@ impl SessionHandle {
         if self.is_sqlite() {
             return self.on_sqlite(|e| e.list_schemas()).await;
         }
+        if self.is_mysql_family() {
+            let dialect = dialect_for(self.info().engine);
+            let names = self
+                .on_mysql(|conn| {
+                    Box::pin(async move {
+                        saveslot_mysql::list_schemas(conn)
+                            .await
+                            .map_err(CoreError::from)
+                    })
+                })
+                .await?;
+            return Ok(names
+                .into_iter()
+                .map(|name| SchemaInfo {
+                    is_system: dialect.is_system_schema(&name),
+                    owner: None,
+                    name,
+                })
+                .collect());
+        }
         let rs = self.run_query_id(QueryId::ListSchemas, &[]).await?;
         Ok(rs
             .rows
@@ -72,6 +125,18 @@ impl SessionHandle {
         if self.is_sqlite() {
             let schema = schema.to_owned();
             return self.on_sqlite(move |e| e.list_relations(&schema)).await;
+        }
+        if self.is_mysql_family() {
+            let schema = schema.to_owned();
+            return self
+                .on_mysql(move |conn| {
+                    Box::pin(async move {
+                        saveslot_mysql::list_relations(conn, &schema)
+                            .await
+                            .map_err(CoreError::from)
+                    })
+                })
+                .await;
         }
         let rs = self.run_query_id(QueryId::ListRelations, &[schema]).await?;
         Ok(rs
@@ -103,6 +168,18 @@ impl SessionHandle {
         // SQLite keeps no row estimates (`sqlite_stat1` only after ANALYZE, and per index).
         if self.is_sqlite() {
             return Ok(None);
+        }
+        if self.is_mysql_family() {
+            let (schema, table) = (schema.to_owned(), table.to_owned());
+            return self
+                .on_mysql(move |conn| {
+                    Box::pin(async move {
+                        saveslot_mysql::estimate_rows(conn, &schema, &table)
+                            .await
+                            .map_err(CoreError::from)
+                    })
+                })
+                .await;
         }
         let rs = self
             .run_query_id(QueryId::EstimateRows, &[schema, table])
@@ -168,6 +245,18 @@ impl SessionHandle {
                 .on_sqlite(move |e| e.table_columns(&schema, &table))
                 .await;
         }
+        if self.is_mysql_family() {
+            let (schema, table) = (schema.to_owned(), table.to_owned());
+            return self
+                .on_mysql(move |conn| {
+                    Box::pin(async move {
+                        saveslot_mysql::table_columns(conn, &schema, &table)
+                            .await
+                            .map_err(CoreError::from)
+                    })
+                })
+                .await;
+        }
         let rs = self
             .run_query_id(QueryId::TableColumns, &[schema, table])
             .await?;
@@ -193,7 +282,7 @@ impl SessionHandle {
         req: &PageRequest,
         meta: &[TableColumn],
     ) -> Result<(Arc<ResultSet>, Duration), CoreError> {
-        let q = build_page_query(dialect_for(self.info().engine), req)?;
+        let q = build_page_query(self.info().dialect(), req, meta)?;
         let quiet = self.untimed();
         self.as_page(req, &quiet, quiet.run_page(req, meta, q, false))
             .await
@@ -208,7 +297,7 @@ impl SessionHandle {
         seek: &Seek,
         meta: &[TableColumn],
     ) -> Result<(Arc<ResultSet>, Duration), CoreError> {
-        let q = build_keyset_query(dialect_for(self.info().engine), req, keys, seek)?;
+        let q = build_keyset_query(self.info().dialect(), req, keys, seek, meta)?;
         let quiet = self.untimed();
         self.as_page(
             req,
@@ -276,12 +365,7 @@ impl SessionHandle {
         filter: &Option<String>,
         value_filters: &[saveslot_core::ValueFilter],
     ) -> Result<i64, CoreError> {
-        let q = build_count_query(
-            dialect_for(self.info().engine),
-            table,
-            filter,
-            value_filters,
-        )?;
+        let q = build_count_query(self.info().dialect(), table, filter, value_filters)?;
         let rs = self.query_params(&q.sql, q.params).await?;
         rs.rows
             .first()

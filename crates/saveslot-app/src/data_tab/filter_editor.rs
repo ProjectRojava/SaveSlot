@@ -93,13 +93,16 @@ impl BarProvider {
     }
 
     /// Completions for the word being typed at byte `caret` of `text` (none between words, so the
-    /// menu stays out of the way, except a column's values after a comparison). A keyword at the
-    /// end of the text brings a space so the next word completes straight away.
+    /// menu stays out of the way, except a column's operators and its values after a comparison).
+    /// A keyword at the end of the text brings a space so the next word completes straight away.
     pub fn completions(&self, text: &str, caret: usize, cx: &App) -> Vec<CompletionItem> {
         self.context(cx)
             .completions(text, caret)
             .into_iter()
-            .filter(|c| !c.replace.is_empty() || c.kind == CompletionKind::Value)
+            .filter(|c| {
+                !c.replace.is_empty()
+                    || matches!(c.kind, CompletionKind::Value | CompletionKind::Operator)
+            })
             .take(MAX_ITEMS)
             .map(|mut c| {
                 let at_end = text.get(c.replace.end..).is_some_and(str::is_empty);
@@ -115,14 +118,19 @@ impl BarProvider {
             .collect()
     }
 
-    /// The problems of `text`, except one ending at the caret: that word or clause is still being
+    /// The problems of `text`, except one ending at `typing_at`: that word or clause is still being
     /// typed. Advisory: the model may be stale, so applying is never blocked; the server has the
     /// last word.
-    pub fn problems(&self, text: &str, caret: usize, cx: &App) -> Vec<saveslot_lang::Diagnostic> {
+    pub fn problems(
+        &self,
+        text: &str,
+        typing_at: Option<usize>,
+        cx: &App,
+    ) -> Vec<saveslot_lang::Diagnostic> {
         self.context(cx)
             .diagnostics(text)
             .into_iter()
-            .filter(|d| d.range.end != caret)
+            .filter(|d| Some(d.range.end) != typing_at)
             .collect()
     }
 }
@@ -142,6 +150,8 @@ impl CompletionProvider for BarProvider {
             .enumerate()
             .map(|(i, c)| lsp::CompletionItem {
                 detail: Some(match &c.detail {
+                    // What an operator means says enough.
+                    Some(d) if c.kind == CompletionKind::Operator => d.clone(),
                     Some(d) => format!("{} · {d}", c.kind.label()),
                     None => c.kind.label().to_owned(),
                 }),
@@ -164,8 +174,8 @@ impl CompletionProvider for BarProvider {
         Task::ready(Ok(lsp::CompletionResponse::Array(items)))
     }
 
-    /// Any typed text: between words the analysis offers nothing but a column's values, so the
-    /// menu opens after `=` and closes by itself where there is nothing to say.
+    /// Any typed text: between words the analysis offers only a column's operators or values, so
+    /// the menu opens after `id ` or `=` and closes by itself where there is nothing to say.
     fn is_completion_trigger(&self, _offset: usize, new_text: &str, _cx: &mut App) -> bool {
         !new_text.is_empty()
     }

@@ -14,6 +14,7 @@ use saveslot_model::{
 
 use crate::diff::{Change, DiffError, DiffOptions, Side, diff};
 
+mod mysql;
 mod server;
 mod sqlite;
 
@@ -36,6 +37,64 @@ pub struct DdlOptions {
     pub grants: bool,
     /// Create materialized views `WITH NO DATA`: they stay empty until refreshed.
     pub no_data: bool,
+    /// MySQL and MariaDB: `ALGORITHM=…` on an `ALTER TABLE`. `None` leaves it to the server.
+    pub algorithm: Option<OnlineAlgorithm>,
+    /// MySQL and MariaDB: `LOCK=…` on an `ALTER TABLE`. `None` leaves it to the server.
+    pub lock: Option<OnlineLock>,
+}
+
+/// How the server may carry out an `ALTER TABLE`. A choice the change cannot honour is refused by
+/// the server, and its message reaches the user unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnlineAlgorithm {
+    Default,
+    Instant,
+    Inplace,
+    Copy,
+}
+
+impl OnlineAlgorithm {
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Self::Default => "DEFAULT",
+            Self::Instant => "INSTANT",
+            Self::Inplace => "INPLACE",
+            Self::Copy => "COPY",
+        }
+    }
+}
+
+/// What other sessions may do while an `ALTER TABLE` runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnlineLock {
+    Default,
+    None,
+    Shared,
+    Exclusive,
+}
+
+impl OnlineLock {
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Self::Default => "DEFAULT",
+            Self::None => "NONE",
+            Self::Shared => "SHARED",
+            Self::Exclusive => "EXCLUSIVE",
+        }
+    }
+}
+
+/// `ALTER TABLE … CHANGE COLUMN old new <definition>`: how MySQL before 8.0 and MariaDB before
+/// 10.5.2 rename a column. The column keeps the definition it has in `model`.
+pub(crate) fn rename_column_with_change(
+    engine: EngineKind,
+    model: &DatabaseModel,
+    schema: &str,
+    table: &str,
+    old: &str,
+    new: &str,
+) -> Result<String, DdlError> {
+    mysql::change_column(Side { model, engine }, schema, table, old, new)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +149,7 @@ pub fn script(
 ) -> Result<Vec<SchemaStatement>, DdlError> {
     match left.engine {
         EngineKind::Sqlite => sqlite::script(changes, left, right, options),
+        EngineKind::MySql | EngineKind::MariaDb => mysql::script(changes, left, right, options),
         _ => server::script(changes, left, right, options),
     }
 }

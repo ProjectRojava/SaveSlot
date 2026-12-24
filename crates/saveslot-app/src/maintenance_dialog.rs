@@ -122,6 +122,26 @@ impl Origin {
     }
 }
 
+/// Which tree nodes besides tables have something to maintain.
+pub(crate) struct MaintenanceMenus {
+    pub schema: bool,
+    pub database: bool,
+    pub index: bool,
+}
+
+pub(crate) fn maintenance_menus(engine: EngineKind) -> MaintenanceMenus {
+    let has = |target: Target| !offered(engine, &target).is_empty();
+    MaintenanceMenus {
+        schema: has(Target::Schema(String::new())),
+        database: has(Target::Database(String::new())),
+        index: has(Target::Index {
+            schema: String::new(),
+            table: String::new(),
+            name: String::new(),
+        }),
+    }
+}
+
 pub struct MaintenanceDialog {
     conns: Entity<ProfileConnections>,
     table: RelationRef,
@@ -153,12 +173,16 @@ impl MaintenanceDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (table, scopes) = origin.into_parts();
+        let (table, mut scopes) = origin.into_parts();
         let (engine, version, caps) = {
             let c = conns.read(cx);
             let info = c.session.info();
             (info.engine, info.server_version.clone(), info.capabilities)
         };
+        // Some engines maintain tables only: offer no scope that would have nothing to do.
+        if scopes.iter().any(|(_, t)| !offered(engine, t).is_empty()) {
+            scopes.retain(|(_, t)| !offered(engine, t).is_empty());
+        }
         let split =
             cx.new(|cx| InputState::new(window, cx).placeholder("Key values, comma-separated"));
         let mut this = Self {
@@ -237,7 +261,7 @@ impl MaintenanceDialog {
                     .filter(|v| !v.is_empty())
                     .collect(),
             },
-            Action::Scatter => Action::Scatter,
+            other => other,
         })
     }
 
@@ -315,6 +339,11 @@ impl MaintenanceDialog {
     }
 
     #[cfg(test)]
+    pub fn scopes_for_test(&self) -> Vec<&'static str> {
+        self.scopes.iter().map(|(label, _)| *label).collect()
+    }
+
+    #[cfg(test)]
     pub fn run_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.run(window, cx)
     }
@@ -333,6 +362,9 @@ fn action_label(a: &Action) -> &'static str {
         Action::Refresh { .. } => "Refresh",
         Action::SplitAt { .. } => "Split at",
         Action::Scatter => "Scatter",
+        Action::Optimize => "Optimize",
+        Action::Check => "Check",
+        Action::Repair => "Repair",
     }
 }
 

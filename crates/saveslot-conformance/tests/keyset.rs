@@ -219,7 +219,7 @@ fn a_composite_key_walks_with_a_row_comparison() {
         let s = t.connect();
         t.drop_table(&s, TABLE);
         let create = format!(
-            "CREATE TABLE {TABLE} (region text NOT NULL, id int NOT NULL, PRIMARY KEY (region, id))"
+            "CREATE TABLE {TABLE} (region varchar(20) NOT NULL, id int NOT NULL, PRIMARY KEY (region, id))"
         );
         ok(&t, &exec(&s, &create), &create);
         let values: Vec<String> = (1..=90u32)
@@ -264,8 +264,14 @@ fn rows_inserted_during_a_walk_are_neither_skipped_nor_repeated() {
             let behind = (at - 11).max(1) | 1;
             let ahead = (at + 13) | 1;
             for id in [behind, ahead] {
-                let sql =
-                    format!("INSERT INTO {TABLE} VALUES ({id}, 'new') ON CONFLICT DO NOTHING");
+                let sql = if matches!(
+                    t.engine,
+                    saveslot_core::EngineKind::MySql | saveslot_core::EngineKind::MariaDb
+                ) {
+                    format!("INSERT IGNORE INTO {TABLE} VALUES ({id}, 'new')")
+                } else {
+                    format!("INSERT INTO {TABLE} VALUES ({id}, 'new') ON CONFLICT DO NOTHING")
+                };
                 ok(&t, &exec(&writer, &sql), &sql);
             }
             step += 1;
@@ -299,7 +305,7 @@ fn plan(
     seek: &Seek,
 ) -> String {
     let d = dialect_for(t.engine);
-    let q = build_keyset_query(d, req, keys, seek).expect("keyset query");
+    let q = build_keyset_query(d, req, keys, seek, &[]).expect("keyset query");
     let sql = d.explain_sql(&q.sql, false).expect("every engine explains");
     let rs = block_on(s.query_params(&sql, q.params)).expect("explain");
     rs.rows
@@ -321,18 +327,18 @@ fn keyset_pages_are_read_from_an_index_without_a_sort() {
         let index = format!("CREATE INDEX {TABLE}_n ON {TABLE} (n, id)");
         ok(&t, &exec(&s, &index), &index);
         let insert = format!(
-            "INSERT INTO {TABLE} SELECT g, g % 97, 'x' FROM generate_series(1, 20000) AS g"
+            "INSERT INTO {TABLE} SELECT g, g % 97, 'x' FROM ({}) AS s",
+            t.series(20_000)
         );
-        let insert = if t.engine == saveslot_core::EngineKind::Sqlite {
-            format!(
-                "WITH RECURSIVE g(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM g WHERE v < 20000) \
-                 INSERT INTO {TABLE} SELECT v, v % 97, 'x' FROM g"
-            )
-        } else {
-            insert
-        };
         ok(&t, &exec(&s, &insert), &insert);
-        let analyze = format!("ANALYZE {TABLE}");
+        let analyze = if matches!(
+            t.engine,
+            saveslot_core::EngineKind::MySql | saveslot_core::EngineKind::MariaDb
+        ) {
+            format!("ANALYZE TABLE {TABLE}")
+        } else {
+            format!("ANALYZE {TABLE}")
+        };
         ok(&t, &exec(&s, &analyze), &analyze);
         let meta = block_on(s.table_columns(t.schema(), TABLE)).expect("columns");
         let d = dialect_for(t.engine);
@@ -352,6 +358,9 @@ fn keyset_pages_are_read_from_an_index_without_a_sort() {
             let sorted = match t.engine {
                 saveslot_core::EngineKind::Sqlite => p.contains("TEMP B-TREE"),
                 saveslot_core::EngineKind::Cockroach => p.contains("• sort"),
+                saveslot_core::EngineKind::MySql | saveslot_core::EngineKind::MariaDb => {
+                    p.contains("filesort")
+                }
                 _ => p.contains("Sort"),
             };
             assert!(!sorted, "{}: {order:?} {seek:?} sorts:\n{p}", t.name());
@@ -361,6 +370,10 @@ fn keyset_pages_are_read_from_an_index_without_a_sort() {
                 }
                 saveslot_core::EngineKind::Cockroach => {
                     !matches!(seek, Seek::End) && p.contains("FULL SCAN")
+                }
+                // The `type` column of EXPLAIN: ALL is a full table scan.
+                saveslot_core::EngineKind::MySql | saveslot_core::EngineKind::MariaDb => {
+                    p.split_whitespace().any(|w| w == "ALL")
                 }
                 _ => !p.contains("Index"),
             };

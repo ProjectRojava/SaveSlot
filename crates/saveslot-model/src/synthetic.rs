@@ -47,6 +47,10 @@ fn object(id: ObjectId, name: String, kind: ObjectKind, body: Body) -> Object {
 
 fn column(i: usize) -> Column {
     Column {
+        auto_increment: false,
+        on_update: None,
+        invisible: false,
+        unsigned: false,
         ordinal: i as u32 + 1,
         name: if i == 0 {
             "id".into()

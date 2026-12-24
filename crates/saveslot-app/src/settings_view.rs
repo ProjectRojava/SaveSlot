@@ -336,6 +336,27 @@ pub(crate) const SETTINGS: &[Setting] = &[
         "Delete every saved statement. This cannot be undone.",
     ),
     row(
+        "history.snapshot_minutes",
+        Page::History,
+        "File history",
+        "Keep a snapshot while editing every",
+        "Files and consoles are also kept on save and on run. 0 turns the timed ones off.",
+    ),
+    row(
+        "history.snapshot_days",
+        Page::History,
+        "File history",
+        "Delete snapshots older than",
+        "Snapshots you named are kept. 0 keeps all, up to the size limit.",
+    ),
+    row(
+        "history.snapshot_max_mb",
+        Page::History,
+        "File history",
+        "Use at most",
+        "The oldest unnamed snapshots go first.",
+    ),
+    row(
         "advanced.log_level",
         Page::Advanced,
         "Diagnostics",
@@ -348,6 +369,13 @@ pub(crate) const SETTINGS: &[Setting] = &[
         "Tools",
         "PostgreSQL client tools folder",
         "Where pg_dump, pg_restore and psql are. Leave empty to search for them.",
+    ),
+    row(
+        "advanced.mysql_tools_dir",
+        Page::Advanced,
+        "Tools",
+        "MySQL and MariaDB client tools folder",
+        "Where mysqldump and mysql, or mariadb-dump and mariadb, are. Leave empty to search for them.",
     ),
     action(
         Page::Advanced,
@@ -394,6 +422,9 @@ pub struct SettingsView {
     timeout: Entity<InputState>,
     history_max: Entity<InputState>,
     history_days: Entity<InputState>,
+    snapshot_minutes: Entity<InputState>,
+    snapshot_days: Entity<InputState>,
+    snapshot_max: Entity<InputState>,
     pastel_hue: Entity<InputState>,
     font_family: Entity<InputState>,
     font_size: Entity<InputState>,
@@ -402,6 +433,7 @@ pub struct SettingsView {
     schema_refresh: Entity<InputState>,
     tile_url: Entity<InputState>,
     pg_tools_dir: Entity<InputState>,
+    mysql_tools_dir: Entity<InputState>,
     tile_attribution: Entity<InputState>,
     search: Entity<InputState>,
     page: Page,
@@ -519,6 +551,30 @@ impl SettingsView {
                 36_500.,
                 1.,
             ),
+            snapshot_minutes: number(
+                window,
+                cx,
+                draft.history.snapshot_minutes.to_string(),
+                0.,
+                1_440.,
+                1.,
+            ),
+            snapshot_days: number(
+                window,
+                cx,
+                draft.history.snapshot_days.to_string(),
+                0.,
+                36_500.,
+                1.,
+            ),
+            snapshot_max: number(
+                window,
+                cx,
+                draft.history.snapshot_max_mb.to_string(),
+                10.,
+                10_000.,
+                10.,
+            ),
             pastel_hue: number(
                 window,
                 cx,
@@ -532,6 +588,11 @@ impl SettingsView {
                 InputState::new(window, cx)
                     .placeholder("Search automatically")
                     .default_value(draft.advanced.pg_tools_dir.clone())
+            }),
+            mysql_tools_dir: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Search automatically")
+                    .default_value(draft.advanced.mysql_tools_dir.clone())
             }),
             tile_attribution: input(window, cx, draft.map.tile_attribution.clone()),
             search,
@@ -567,7 +628,7 @@ impl SettingsView {
     }
 
     /// Every text field with the value it shows for `d`.
-    fn inputs_for(&self, d: &UserSettings) -> [(&Entity<InputState>, String); 17] {
+    fn inputs_for(&self, d: &UserSettings) -> [(&Entity<InputState>, String); 21] {
         [
             (&self.page_size, d.data.page_size.to_string()),
             (&self.max_rows, d.data.max_result_rows.to_string()),
@@ -575,6 +636,7 @@ impl SettingsView {
             (&self.timezone, d.data.timezone.clone()),
             (&self.tile_url, d.map.tile_url.clone()),
             (&self.pg_tools_dir, d.advanced.pg_tools_dir.clone()),
+            (&self.mysql_tools_dir, d.advanced.mysql_tools_dir.clone()),
             (&self.tile_attribution, d.map.tile_attribution.clone()),
             (&self.max_sessions, d.connections.max_sessions.to_string()),
             (
@@ -583,6 +645,12 @@ impl SettingsView {
             ),
             (&self.history_max, d.history.max_entries.to_string()),
             (&self.history_days, d.history.max_age_days.to_string()),
+            (
+                &self.snapshot_minutes,
+                d.history.snapshot_minutes.to_string(),
+            ),
+            (&self.snapshot_days, d.history.snapshot_days.to_string()),
+            (&self.snapshot_max, d.history.snapshot_max_mb.to_string()),
             (&self.pastel_hue, d.general.pastel_hue.to_string()),
             (&self.font_family, d.editor.font_family.clone()),
             (&self.font_size, d.editor.font_size.to_string()),
@@ -598,7 +666,7 @@ impl SettingsView {
         ]
     }
 
-    fn inputs(&self) -> [(&Entity<InputState>, String); 17] {
+    fn inputs(&self) -> [(&Entity<InputState>, String); 21] {
         self.inputs_for(&self.draft)
     }
 
@@ -616,12 +684,16 @@ impl SettingsView {
         s.data.timezone = text(&self.timezone);
         s.map.tile_url = text(&self.tile_url);
         s.advanced.pg_tools_dir = text(&self.pg_tools_dir);
+        s.advanced.mysql_tools_dir = text(&self.mysql_tools_dir);
         s.map.tile_attribution = text(&self.tile_attribution);
         s.connections.max_sessions = num(text(&self.max_sessions), s.connections.max_sessions);
         s.connections.statement_timeout_secs =
             num(text(&self.timeout), s.connections.statement_timeout_secs);
         s.history.max_entries = num(text(&self.history_max), s.history.max_entries);
         s.history.max_age_days = num(text(&self.history_days), s.history.max_age_days);
+        s.history.snapshot_minutes = num(text(&self.snapshot_minutes), s.history.snapshot_minutes);
+        s.history.snapshot_days = num(text(&self.snapshot_days), s.history.snapshot_days);
+        s.history.snapshot_max_mb = num(text(&self.snapshot_max), s.history.snapshot_max_mb);
         s.general.pastel_hue = num(text(&self.pastel_hue), s.general.pastel_hue);
         s.editor.font_family = text(&self.font_family);
         s.editor.font_size = num(text(&self.font_size), s.editor.font_size);
@@ -669,6 +741,7 @@ impl SettingsView {
             "max_sessions" => &self.max_sessions,
             "timeout" => &self.timeout,
             "history_days" => &self.history_days,
+            "snapshot_minutes" => &self.snapshot_minutes,
             "pastel_hue" => &self.pastel_hue,
             "font_family" => &self.font_family,
             "font_size" => &self.font_size,
@@ -677,6 +750,7 @@ impl SettingsView {
             "schema_refresh" => &self.schema_refresh,
             "tile_url" => &self.tile_url,
             "pg_tools_dir" => &self.pg_tools_dir,
+            "mysql_tools_dir" => &self.mysql_tools_dir,
             "tile_attribution" => &self.tile_attribution,
             _ => &self.history_max,
         };
@@ -849,7 +923,8 @@ impl SettingsView {
         });
     }
 
-    fn browse_pg_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Choose the folder of the PostgreSQL client tools, or with `mysql` of MySQL's.
+    fn browse_tools(&mut self, mysql: bool, window: &mut Window, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
             files: false,
             directories: true,
@@ -862,8 +937,12 @@ impl SettingsView {
             {
                 this.update_in(cx, |v, window, cx| {
                     let text = p.display().to_string();
-                    v.pg_tools_dir
-                        .update(cx, |s, cx| s.set_value(text, window, cx));
+                    let input = if mysql {
+                        &v.mysql_tools_dir
+                    } else {
+                        &v.pg_tools_dir
+                    };
+                    input.update(cx, |s, cx| s.set_value(text, window, cx));
                     cx.notify();
                 })
                 .ok();
@@ -1243,6 +1322,15 @@ impl SettingsView {
             (Some("history.max_age_days"), _) => {
                 line(Self::number_field(&self.history_days, "days", cx))
             }
+            (Some("history.snapshot_minutes"), _) => {
+                line(Self::number_field(&self.snapshot_minutes, "minutes", cx))
+            }
+            (Some("history.snapshot_days"), _) => {
+                line(Self::number_field(&self.snapshot_days, "days", cx))
+            }
+            (Some("history.snapshot_max_mb"), _) => {
+                line(Self::number_field(&self.snapshot_max, "MiB", cx))
+            }
             (Some("advanced.log_level"), _) => {
                 let selected = LOG_LEVELS
                     .iter()
@@ -1280,9 +1368,29 @@ impl SettingsView {
                             .outline()
                             .icon(IconName::FolderOpen)
                             .label("Browse…")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.browse_pg_tools(window, cx)),
-                            ),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.browse_tools(false, window, cx)
+                            })),
+                    )
+                    .into_any_element(),
+            ),
+            (Some("advanced.mysql_tools_dir"), _) => line(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(260.))
+                            .child(Input::new(&self.mysql_tools_dir).small()),
+                    )
+                    .child(
+                        Button::new("browse-mysql-tools")
+                            .small()
+                            .outline()
+                            .icon(IconName::FolderOpen)
+                            .label("Browse…")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.browse_tools(true, window, cx)
+                            })),
                     )
                     .into_any_element(),
             ),

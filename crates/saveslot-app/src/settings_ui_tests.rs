@@ -10,7 +10,7 @@ use crate::keymap::{self, DEFAULT_BINDINGS, UNBOUND_ACTIONS};
 use crate::query_ui_tests::new_query;
 use crate::settings_view::SettingsView;
 use crate::state::AppState;
-use crate::ui_tests::{connect_workspace_with, open, setup, wait_for};
+use crate::ui_tests::{connect_main_window_with, open, setup, wait_for};
 
 #[gpui_kit::test]
 fn every_default_binding_is_a_real_action_and_every_action_is_bound_or_explained(
@@ -256,7 +256,7 @@ fn page_size_and_row_limit_settings_reach_new_tabs(cx: &mut TestAppContext) {
     if std::env::var(var).is_err() {
         return;
     }
-    let Some(c) = connect_workspace_with(cx, var, |u| {
+    let Some(c) = connect_main_window_with(cx, var, |u| {
         u.data.page_size = 120;
         u.data.max_result_rows = 300;
     }) else {
@@ -276,7 +276,7 @@ fn time_zone_and_statement_timeout_apply_to_connections_opened_after_saving(
     if std::env::var(var).is_err() {
         return;
     }
-    let Some(c) = connect_workspace_with(cx, var, |u| {
+    let Some(c) = connect_main_window_with(cx, var, |u| {
         u.data.timezone = "Asia/Tokyo".into();
         u.connections.statement_timeout_secs = 45;
     }) else {
@@ -308,7 +308,7 @@ fn time_zone_and_statement_timeout_apply_to_connections_opened_after_saving(
 #[gpui_kit::test]
 fn an_empty_table_knows_it_is_empty_so_the_grid_can_say_so(cx: &mut TestAppContext) {
     let var = "SAVESLOT_TEST_PG_URL";
-    let Some(c) = connect_workspace_with(cx, var, |_| {}) else {
+    let Some(c) = connect_main_window_with(cx, var, |_| {}) else {
         return;
     };
     crate::data_ui_tests::run_sql(cx, var, "drop table if exists phase7_empty");
@@ -498,7 +498,7 @@ fn departure_mono_is_available_after_load_fonts(cx: &mut TestAppContext) {
     );
 }
 
-/// The real screens read the live theme: a workspace on a SQLite file with a selected cell in an
+/// The real screens read the live theme: a main window on a SQLite file with a selected cell in an
 /// open table. Under the pixel theme the tab strip has no border of its own (its 2 px rule is a
 /// child, so the selected tab can cover it), the status bar uses the pixel label font and the
 /// selected cell has a 2 px primary outline; under Nord the strip has its 1 px border, the bar the
@@ -582,6 +582,23 @@ fn the_pixel_theme_reaches_the_tab_strip_and_status_bar(cx: &mut TestAppContext)
             bar.style().text.font_family.as_ref().map(|f| f.as_ref()),
             pixel.then_some(crate::ui::PIXEL_FONT),
             "status bar font, pixel={pixel}"
+        );
+        // The bar is tinted with the colour of the database it is connected to (ADR-088).
+        let (engine, plain) = c.ws.read_with(cx, |ws, cx| {
+            let engine = ws.conns.read(cx).session.info().engine;
+            (engine, cx.theme().status_bar)
+        });
+        let tinted = cx.update(|cx| {
+            let t = cx.theme();
+            let dark = crate::theme::is_dark(cx);
+            let brand = crate::engine_icon::brand_color(engine, dark).expect("a brand colour");
+            crate::engine_icon::brand_bar(brand, plain, t.muted_foreground, t.foreground, dark).0
+        });
+        assert_ne!(tinted, plain, "pixel={pixel}");
+        assert_eq!(
+            bar.style().background,
+            Some(tinted.into()),
+            "status bar background, pixel={pixel}"
         );
         // The server's version and the Recent actions popover carry data (names, versions,
         // sentences): they stay in the UI font inside the label-font bar.

@@ -1,0 +1,19 @@
+#!/bin/sh
+# Test-only: the client program from the database's own Docker image, for machines without it
+# installed (SAVESLOT_TEST_MYSQL_BIN). The host network reaches the test servers; only the folders
+# of the option file and of the dump are mounted.
+image=mysql:8.4
+tool=mysqldump
+dirs=""
+for a in "$@"; do
+  case "$a" in
+    --defaults-file=* | --result-file=*)
+      d=$(dirname "${a#*=}")
+      case " $dirs " in *" $d "*) ;; *) dirs="$dirs $d" ;; esac
+      ;;
+  esac
+done
+mounts=""
+for d in $dirs; do mounts="$mounts -v $d:$d"; done
+# shellcheck disable=SC2086 # one word per mount flag; the folders are temporary ones
+exec docker run --rm -i --network host --user "$(id -u):$(id -g)" $mounts "$image" "$tool" "$@"

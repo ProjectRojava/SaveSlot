@@ -56,7 +56,7 @@ fn an_email_is_found_across_500_tables_and_the_search_can_be_cancelled() {
                 format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY, email TEXT, note TEXT)"),
                 format!(
                     "INSERT INTO {table} SELECT g, CASE WHEN g = 1 THEN '{hit}' ELSE 'user' || g || '@example.com' END, 'note ' || g FROM ({}) AS s",
-                    series(&t, rows)
+                    t.series(rows)
                 ),
             ] {
                 ok(&t, &exec(&s, &sql), &sql);
@@ -131,15 +131,5 @@ fn an_email_is_found_across_500_tables_and_the_search_can_be_cancelled() {
             let sql = format!("DROP TABLE IF EXISTS phase13i_perf_{i}");
             ok(&t, &exec(&s, &sql), &sql);
         }
-    }
-}
-
-/// `1..=n` as a query of one column, `g`.
-fn series(t: &Target, n: usize) -> String {
-    match t.engine {
-        saveslot_core::EngineKind::Sqlite => format!(
-            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < {n}) SELECT x AS g FROM c"
-        ),
-        _ => format!("SELECT generate_series(1, {n}) AS g"),
     }
 }

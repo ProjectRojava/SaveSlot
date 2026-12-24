@@ -1,0 +1,8 @@
+-> Sort: u.id  (cost=116..116 rows=104) (actual time=0.428..0.428 rows=4 loops=1)
+    -> Table scan on u  (cost=31.8..35.5 rows=104) (actual time=0.417..0.417 rows=4 loops=1)
+        -> Union materialize with deduplication  (cost=31.7..31.7 rows=104) (actual time=0.415..0.415 rows=4 loops=1)
+            -> Filter: (customers.id < 5)  (cost=1.06 rows=4) (actual time=0.214..0.217 rows=4 loops=1)
+                -> Covering index range scan on customers using PRIMARY over (id < 5)  (cost=1.06 rows=4) (actual time=0.212..0.214 rows=4 loops=1)
+            -> Filter: (orders.customer_id < 3)  (cost=20.3 rows=100) (actual time=0.0281..0.0399 rows=100 loops=1)
+                -> Covering index range scan on orders using orders_customer over (NULL < customer_id < 3)  (cost=20.3 rows=100) (actual time=0.0279..0.0341 rows=100 loops=1)
+

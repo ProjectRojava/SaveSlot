@@ -536,6 +536,11 @@ pub fn plan_table(engine: EngineKind, desc: &TableDescription) -> TablePlan {
 }
 
 fn scalar_of(engine: EngineKind, c: &ColumnDef) -> Scalar {
+    // MySQL and MariaDB have no boolean type; `tinyint(1)` is how they spell one.
+    let family = matches!(engine, EngineKind::MySql | EngineKind::MariaDb);
+    if family && c.type_name.trim().eq_ignore_ascii_case("tinyint(1)") {
+        return Scalar::Bool;
+    }
     let meta = ColumnMeta {
         name: c.name.clone(),
         type_oid: c.type_oid,
@@ -681,11 +686,17 @@ fn suggest(
             Fake::Words
         }),
         Scalar::Int => {
-            let small = {
-                let t = type_name.to_ascii_lowercase();
-                t.contains("smallint") || t.contains("int2")
-            };
-            if has(&["age"]) {
+            let t = type_name.to_ascii_lowercase();
+            let small = t.contains("smallint") || t.contains("int2");
+            // MySQL's one-byte and year types hold little.
+            if t.starts_with("tinyint") {
+                Generator::Integer { min: 0, max: 127 }
+            } else if t.starts_with("year") {
+                Generator::Integer {
+                    min: 1990,
+                    max: 2026,
+                }
+            } else if has(&["age"]) {
                 Generator::Integer { min: 18, max: 90 }
             } else if has(&["year"]) {
                 Generator::Integer {
@@ -749,6 +760,15 @@ fn suggest(
 
 // ---- SQL for the runner -----------------------------------------------------------------------
 
+/// `expr` read as text. MySQL and MariaDB have no `TEXT` cast and send every value as text
+/// anyway, binary keys as `\x` and hex.
+fn as_text(engine: EngineKind, expr: &str) -> String {
+    match engine {
+        EngineKind::MySql | EngineKind::MariaDb => expr.to_owned(),
+        _ => format!("CAST({expr} AS TEXT)"),
+    }
+}
+
 /// The current maximum of `column` as text (`NULL` for an empty table).
 pub fn max_sql(
     engine: EngineKind,
@@ -757,9 +777,10 @@ pub fn max_sql(
     column: &str,
 ) -> Result<String, CoreError> {
     let d = dialect_for(engine);
+    let max = format!("max({})", d.quote_ident(column)?);
     Ok(format!(
-        "SELECT CAST(max({}) AS TEXT) FROM {}.{}",
-        d.quote_ident(column)?,
+        "SELECT {} FROM {}.{}",
+        as_text(engine, &max),
         d.quote_ident(schema)?,
         d.quote_ident(table)?
     ))
@@ -775,7 +796,7 @@ pub fn sample_keys_sql(engine: EngineKind, fk: &ForeignKeyDef) -> Result<String,
         .collect::<Result<Vec<_>, _>>()?;
     let select = cols
         .iter()
-        .map(|c| format!("CAST({c} AS TEXT)"))
+        .map(|c| as_text(engine, c))
         .collect::<Vec<_>>()
         .join(", ");
     let filter = cols
@@ -1359,6 +1380,35 @@ mod tests {
     use crate::describe::{KeyDef, RowIdentity};
     use crate::schema::RelationKind;
     use proptest::prelude::*;
+
+    #[test]
+    fn mysql_types_get_values_their_ranges_can_hold() {
+        let d = desc(
+            vec![
+                col("active", "tinyint(1)", 0, false),
+                col("level", "tinyint", 0, false),
+                col("kind", "tinyint unsigned", 0, false),
+                col("made", "year", 0, false),
+            ],
+            &[],
+            vec![],
+            vec![],
+        );
+        for engine in [EngineKind::MySql, EngineKind::MariaDb] {
+            let plan = plan_table(engine, &d);
+            let g: Vec<&Generator> = plan.columns.iter().map(|c| &c.generator).collect();
+            assert_eq!(*g[0], Generator::Fake(Fake::Bool), "{engine:?}");
+            assert_eq!(*g[1], Generator::Integer { min: 0, max: 127 });
+            assert_eq!(*g[2], Generator::Integer { min: 0, max: 127 });
+            assert_eq!(
+                *g[3],
+                Generator::Integer {
+                    min: 1990,
+                    max: 2026
+                }
+            );
+        }
+    }
 
     fn col(name: &str, type_name: &str, oid: u32, nullable: bool) -> ColumnDef {
         ColumnDef {

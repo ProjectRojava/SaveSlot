@@ -470,6 +470,13 @@ impl ProfileConnections {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn set_model_for_test(&mut self, db: &str, model: DatabaseModel, cx: &mut Context<Self>) {
+        let index = ModelIndex::build(&model, dialect_for(self.session.info().engine));
+        self.models.entry(db.to_string()).or_default();
+        self.set_model(db, Arc::new(model), Arc::new(index), cx);
+    }
+
     fn set_model(
         &mut self,
         db: &str,

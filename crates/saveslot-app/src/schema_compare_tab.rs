@@ -238,7 +238,7 @@ fn ddl_of(side: &Loaded, subject: &Subject, owners: bool, grants: bool) -> Strin
             .before
             .iter()
             .filter(|s| !s.sql.starts_with("CREATE SCHEMA") && !s.sql.starts_with("SET "))
-            .map(|s| format!("{};\n", s.sql))
+            .map(|s| format!("{}\n", s.script()))
             .collect(),
         Err(e) => format!("-- {e}"),
     }
@@ -627,10 +627,17 @@ impl SchemaCompareTab {
         self.compared.as_ref()?.script.as_deref().ok()
     }
 
-    fn save_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub(crate) fn save_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let Some(text) = self.script_text().map(str::to_owned) else {
             return;
         };
+        // The script of the time before stays in the file's local history.
+        crate::history_view::snapshot_before(
+            std::slice::from_ref(&path),
+            saveslot_store::SnapshotReason::Migration,
+            &crate::i18n::t!("history-before-migration"),
+            cx,
+        );
         cx.spawn(async move |this, cx| {
             let target = path.clone();
             let written = cx
@@ -719,6 +726,7 @@ impl SchemaCompareTab {
                     Button::new(SharedString::from(format!("delete-snapshot-{side}")))
                         .xsmall()
                         .label("Delete snapshot")
+                        .with_variant(crate::ui::destructive(cx))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.delete_snapshot(side, window, cx);
                         })),
@@ -991,6 +999,7 @@ impl Render for SchemaCompareTab {
                     Button::new("compare-cancel")
                         .small()
                         .label("Cancel")
+                        .with_variant(crate::ui::destructive(cx))
                         .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                 )
             });

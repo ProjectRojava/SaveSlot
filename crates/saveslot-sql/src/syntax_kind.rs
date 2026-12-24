@@ -35,6 +35,7 @@ syntax_kinds! {
     OPERATOR,
     META_COMMAND,
     PUNCT,
+    USER_VARIABLE,
     // Nodes.
     /// The whole input: statements, `;` and the trivia between them.
     ROOT,
@@ -42,6 +43,8 @@ syntax_kinds! {
     OPAQUE_STMT,
     /// A psql meta-command line (`\set x 1`), kept apart from SQL statements.
     META_STMT,
+    /// A MySQL client `DELIMITER x` line: never sent to the server.
+    DELIMITER_STMT,
     /// Tokens the parser could not place; never contains a `;` or the next statement.
     ERROR,
     /// A complete query: optional `WITH`, a body, then `ORDER BY` / `LIMIT` / locking. Also the body of every subquery and CTE.
@@ -65,6 +68,8 @@ syntax_kinds! {
     JOIN_USING,
     AS_OF_CLAUSE,
     INDEX_HINT,
+    /// MariaDB `FOR SYSTEM_TIME …` after a table.
+    TEMPORAL_CLAUSE,
     TABLESAMPLE_CLAUSE,
     WHERE_CLAUSE,
     GROUP_BY_CLAUSE,
@@ -95,6 +100,12 @@ syntax_kinds! {
     COLUMN_REF,
     STAR_EXPR,
     PARAM_REF,
+    /// A MySQL user or system variable (`@a`, `@@session.x`).
+    VARIABLE_REF,
+    /// MySQL `INTERVAL expr unit`.
+    INTERVAL_EXPR,
+    /// MySQL `MATCH (cols) AGAINST (expr [modifier])`.
+    MATCH_EXPR,
     PAREN_EXPR,
     ROW_EXPR,
     ARRAY_EXPR,
@@ -188,6 +199,7 @@ impl From<TokenKind> for SyntaxKind {
             TokenKind::Operator => SyntaxKind::OPERATOR,
             TokenKind::MetaCommand => SyntaxKind::META_COMMAND,
             TokenKind::Punct => SyntaxKind::PUNCT,
+            TokenKind::UserVariable => SyntaxKind::USER_VARIABLE,
         }
     }
 }

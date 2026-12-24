@@ -1,5 +1,6 @@
 //! The shortcut overlay and the About dialog.
 
+use gpui_kit::component::button::ButtonVariants as _;
 use std::collections::BTreeMap;
 
 use gpui_kit::component::button::Button;
@@ -238,6 +239,7 @@ pub fn open_about(window: &mut Window, cx: &mut gpui_kit::App) {
                     Button::new("about-close")
                         .small()
                         .label("Close")
+                        .with_variant(crate::ui::destructive(cx))
                         .on_click(|_, window, cx| window.close_dialog(cx)),
                 ),
         )

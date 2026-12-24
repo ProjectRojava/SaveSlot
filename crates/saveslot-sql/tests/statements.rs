@@ -369,7 +369,7 @@ fn sqlite_statements() {
 #[test]
 fn the_dialect_matrix() {
     // The same text means different things per dialect.
-    let cases: [(&str, [SyntaxKind; 3]); 5] = [
+    let cases: [(&str, [SyntaxKind; 3]); 4] = [
         (
             "upsert into t values (1)",
             [OPAQUE_STMT, INSERT_STMT, OPAQUE_STMT],
@@ -385,10 +385,6 @@ fn the_dialect_matrix() {
         (
             "attach database 'x' as y",
             [OPAQUE_STMT, OPAQUE_STMT, ATTACH_STMT],
-        ),
-        (
-            "replace into t values (1)",
-            [OPAQUE_STMT, OPAQUE_STMT, INSERT_STMT],
         ),
     ];
     for (sql, [pg, crdb, sqlite]) in cases {
@@ -406,6 +402,14 @@ fn the_dialect_matrix() {
             );
         }
     }
+    // `REPLACE` is SQLite's and MySQL's; PostgreSQL and CockroachDB report it.
+    let replace = "replace into t values (1)";
+    for dialect in [Pg, Crdb] {
+        assert!(!parse(replace, dialect).errors().is_empty(), "{dialect:?}");
+    }
+    let sqlite = parse(replace, Sqlite);
+    assert!(sqlite.errors().is_empty());
+    assert_eq!(sqlite.syntax().first_child().unwrap().kind(), INSERT_STMT);
     // Quoting: `x` and [x] are identifiers only in SQLite.
     let sqlite = parse("select [a b]", Sqlite);
     assert!(sqlite.errors().is_empty());

@@ -14,8 +14,10 @@ use saveslot_model::{
 };
 
 use crate::normalize::{normalize_expression as norm, normalize_view};
+use mysql::mysql_aware;
 
 mod code;
+mod mysql;
 mod types;
 
 pub(crate) use code::{attached_to, grant_set, is_routine};
@@ -82,6 +84,8 @@ pub enum ColumnChange {
     Generated,
     Collation,
     Comment,
+    /// MySQL and MariaDB: `AUTO_INCREMENT`, `ON UPDATE`, `INVISIBLE`.
+    Attributes,
 }
 
 /// Names refer to the left model for drops and to the right model for everything else.
@@ -345,7 +349,15 @@ fn generated_name(name: &str) -> bool {
         name.rsplit_once(mark)
             .is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
     };
-    name.starts_with("sqlite_autoindex_") || numbered("_fk") || numbered("_check")
+    name.starts_with("sqlite_autoindex_")
+        || numbered("_fk")
+        || numbered("_check")
+        // MySQL and MariaDB: a primary key is always `PRIMARY`, and the server names the foreign
+        // keys and checks nobody named.
+        || name == "PRIMARY"
+        || numbered("_ibfk_")
+        || numbered("_chk_")
+        || name.strip_prefix("CONSTRAINT_").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 type ConstraintShape = (
@@ -358,19 +370,29 @@ type ConstraintShape = (
     String,
 );
 
-fn constraint_shape(c: &Constraint) -> ConstraintShape {
+/// `mysql`: the constraint is MySQL's or MariaDB's, where identifiers are quoted in what the
+/// server reports and a foreign key without an action is `RESTRICT`, which `NO ACTION` is too.
+fn constraint_shape(c: &Constraint, mysql: bool) -> ConstraintShape {
+    let norm = |text: &str| mysql_aware(text, mysql);
     let text = match (&c.check_expr, c.kind) {
         (Some(e), _) => norm(e),
         (None, ConstraintKind::Check | ConstraintKind::Exclusion) => norm(&c.definition),
         _ => String::new(),
+    };
+    let action = |a: &str| {
+        if mysql && matches!(a, "" | "NO ACTION") {
+            "RESTRICT".to_owned()
+        } else {
+            a.to_owned()
+        }
     };
     let foreign = c.foreign.as_ref().map(|f| {
         (
             f.schema.clone(),
             f.table.clone(),
             f.columns.clone(),
-            f.on_update.clone(),
-            f.on_delete.clone(),
+            action(&f.on_update),
+            action(&f.on_delete),
             f.match_full,
         )
     });
@@ -401,7 +423,8 @@ type IndexShape = (
     Option<u32>,
 );
 
-fn index_shape(i: &Index) -> IndexShape {
+fn index_shape(i: &Index, mysql: bool) -> IndexShape {
+    let norm = |text: &str| mysql_aware(text, mysql);
     let keys = i
         .keys
         .iter()
@@ -417,8 +440,11 @@ fn index_shape(i: &Index) -> IndexShape {
         })
         .collect();
     // `prefix` is CockroachDB's name for its ordinary index.
-    let method = match i.method.as_str() {
+    let lower = i.method.to_ascii_lowercase();
+    let method = match lower.as_str() {
         "prefix" => "btree",
+        // The catalog says RTREE for what is declared `SPATIAL`.
+        "rtree" => "spatial",
         other => other,
     };
     (
@@ -433,8 +459,8 @@ fn index_shape(i: &Index) -> IndexShape {
 }
 
 /// The constraints a schema really declares. CockroachDB's key over its hidden `rowid` column is
-/// not one. With `fold_unique` (a CockroachDB side), unique constraints count as the unique
-/// indexes they are there.
+/// not one. With `fold_unique` (a CockroachDB or MySQL-family side), unique constraints count as
+/// the unique indexes they are there.
 pub(crate) fn constraints(t: &TableBody, fold_unique: bool) -> Vec<&Constraint> {
     let hidden = |name: &String| t.columns.iter().any(|c| c.hidden && c.name == *name);
     t.constraints
@@ -464,7 +490,7 @@ fn unmatched<'a, T, S: PartialEq>(
     left: &[&'a T],
     right: &[&'a T],
     name: fn(&T) -> &str,
-    shape: fn(&T) -> S,
+    shape: impl Fn(&T) -> S,
 ) -> (Vec<&'a T>, Vec<&'a T>) {
     let mut used = vec![false; right.len()];
     let mut only_left = Vec::new();
@@ -498,15 +524,34 @@ struct Compare<'a> {
 }
 
 impl<'a> Compare<'a> {
+    /// CockroachDB and the MySQL family have no unique constraint apart from the unique index:
+    /// what a server lists as both is one thing, and `CREATE UNIQUE INDEX` in a script is the
+    /// same as `UNIQUE KEY` in a table.
     fn fold_unique(&self) -> bool {
-        self.left.engine == EngineKind::Cockroach || self.right.engine == EngineKind::Cockroach
+        self.left.engine == EngineKind::Cockroach
+            || self.right.engine == EngineKind::Cockroach
+            || self.mysql()
     }
 
     fn same_type(&self, a: &str, b: &str) -> bool {
         canonical_type(self.left.engine, a) == canonical_type(self.right.engine, b)
     }
 
-    fn column_changes(&self, schema: &str, a: &Column, b: &Column) -> Vec<ColumnChange> {
+    /// MySQL or MariaDB on both sides (a comparison across engines is refused).
+    fn mysql(&self) -> bool {
+        matches!(self.left.engine, EngineKind::MySql | EngineKind::MariaDb)
+    }
+
+    fn column_changes(
+        &self,
+        schema: &str,
+        tables: (&TableBody, &TableBody),
+        a: &Column,
+        b: &Column,
+    ) -> Vec<ColumnChange> {
+        if self.mysql() {
+            return self.mysql_column_changes(tables, a, b);
+        }
         let mut out = Vec::new();
         let local = |text: &str| types::unqualified(text, schema);
         if !self.same_type(&local(&a.type_name), &local(&b.type_name)) {
@@ -714,7 +759,7 @@ impl<'a> Compare<'a> {
                     );
                 }
                 Some(c) => {
-                    let changes = self.column_changes(&key.schema, c, d);
+                    let changes = self.column_changes(&key.schema, (a, b), c, d);
                     if changes.is_empty() {
                         continue;
                     }
@@ -749,6 +794,7 @@ impl<'a> Compare<'a> {
             }
         }
         let fold = self.fold_unique();
+        let mysql = self.mysql();
         // What the parent gives is not compared where the partition stays. Attaching one brings
         // it too, so the new side never asks for it; detaching leaves it behind, to be kept.
         let own = |t: &TableBody, name: &str, filter: bool| {
@@ -768,7 +814,7 @@ impl<'a> Compare<'a> {
             &own_constraints(a, stays),
             &own_constraints(b, true),
             |c: &Constraint| &c.name,
-            constraint_shape,
+            |c: &Constraint| constraint_shape(c, mysql),
         );
         for c in gone {
             self.drop_constraint(key, c);
@@ -780,7 +826,7 @@ impl<'a> Compare<'a> {
             &own_indexes(a, stays),
             &own_indexes(b, true),
             |i: &Index| &i.name,
-            index_shape,
+            |i: &Index| index_shape(i, mysql),
         );
         for i in gone {
             self.alter(
@@ -817,7 +863,7 @@ impl<'a> Compare<'a> {
                 t.autoincrement,
             )
         };
-        if options(a) != options(b) {
+        if options(a) != options(b) || (mysql && mysql::options_differ(a, b)) {
             self.alter(Phase::AlterTable, key, AlterOp::TableOptions, None);
         }
     }
@@ -825,6 +871,7 @@ impl<'a> Compare<'a> {
     /// A key that is dropped and added again (or just dropped) cannot keep the foreign keys that
     /// point at it: those that stay are dropped before it and added back after.
     fn rekey(&mut self) {
+        let mysql = self.mysql();
         let mut gone: HashSet<(String, String, Vec<String>)> = HashSet::new();
         for p in &self.plan.changes {
             let (Subject::Object(k), ChangeKind::Alter(ops)) = (&p.change.object, &p.change.kind)
@@ -875,10 +922,9 @@ impl<'a> Compare<'a> {
                     let Some(f) = &c.foreign else { continue };
                     let mut columns = f.columns.clone();
                     columns.sort();
-                    let stays = kept
-                        .constraints
-                        .iter()
-                        .find(|d| constraint_shape(d) == constraint_shape(c) && d.name == c.name);
+                    let stays = kept.constraints.iter().find(|d| {
+                        constraint_shape(d, mysql) == constraint_shape(c, mysql) && d.name == c.name
+                    });
                     if let Some(d) = stays
                         && gone.contains(&(f.schema.clone(), f.table.clone(), columns))
                     {
@@ -899,7 +945,12 @@ impl<'a> Compare<'a> {
                 .as_deref()
                 .map(|d| normalize_view(d, &side.model.name, schema))
         };
-        let indexes = |v: &ViewBody| v.indexes.iter().map(index_shape).collect::<Vec<_>>();
+        let indexes = |v: &ViewBody| {
+            v.indexes
+                .iter()
+                .map(|i| index_shape(i, false))
+                .collect::<Vec<_>>()
+        };
         // The query is compared without its `CREATE VIEW` head, so the column names it may
         // have declared are compared as columns.
         // A CockroachDB materialized view has a hidden row id of its own.

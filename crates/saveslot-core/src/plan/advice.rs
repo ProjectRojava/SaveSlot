@@ -21,6 +21,17 @@ fn is_scan_without_index(n: &PlanNode) -> bool {
     (op.contains("seq scan") || (op == "scan" && n.index.is_none()) && n.relation.is_some())
         || (op == "scan" && n.extra("spans").is_some_and(|s| s.contains("FULL SCAN")))
         || (op == "scan" && n.relation.is_some() && n.index.is_none())
+        // MySQL and MariaDB.
+        || (op.starts_with("table scan") && n.relation.is_some() && n.index.is_none())
+}
+
+/// The most rows any node of the subtree is estimated to return.
+fn largest_estimate(n: &PlanNode) -> Option<f64> {
+    n.children
+        .iter()
+        .filter_map(largest_estimate)
+        .chain(n.est_rows)
+        .reduce(f64::max)
 }
 
 fn removed_by_filter(n: &PlanNode) -> Option<f64> {
@@ -65,6 +76,16 @@ pub fn advise(plan: &Plan) -> Vec<Advice> {
             out.push(Advice {
                 rule: "misestimate",
                 message: format!("{} was estimated at {} rows and returned {} ({:.0}x off); the statistics may be stale.", n.op, fmt_rows(n.est_rows.unwrap_or(0.0)), fmt_rows(n.actual_rows.unwrap_or(0.0)), ratio),
+                node: id,
+            });
+        }
+        // MySQL and MariaDB sort what no index orders for them.
+        // MariaDB names the sort by its key instead.
+        let sorts = n.extra("using_filesort") == Some("true") || n.extra("sort_key").is_some();
+        if sorts && largest_estimate(n).is_none_or(|r| r >= LARGE_TABLE_ROWS) {
+            out.push(Advice {
+                rule: "filesort",
+                message: format!("{} sorts the rows because no index returns them in order; an index on the sort columns may help.", n.op),
                 node: id,
             });
         }

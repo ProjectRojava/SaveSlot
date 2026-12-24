@@ -21,23 +21,25 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    Disableable as _, Icon, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
+    Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _, StyledExt as _, h_flex,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Div, Entity, EventEmitter, HighlightStyle, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window,
-    div, px,
+    div, px, rems,
 };
 use saveslot_core::{
-    Capabilities, ConnectionProfile, EngineKind, EnvTag, Secret, SqliteOpenMode, TlsMode, UrlPart,
-    UrlSegment, url_segments,
+    ConnectionProfile, EngineKind, EnvTag, Secret, SqliteOpenMode, TlsMode, UrlPart, UrlSegment,
+    url_segments,
 };
 
+use crate::engine_icon::EngineIcon;
 use crate::form_model::{
-    AUTH_SOURCES, ENV_CHOICES, FormValues, OPEN_MODES, ROUTES, auth_source_name,
-    open_mode_from_name, open_mode_name, route_name,
+    AUTH_SOURCES, ENV_CHOICES, FormLayout, FormValues, MY_CNF_SOURCE, OPEN_MODES, ROUTES,
+    auth_source_name, open_mode_from_name, open_mode_name, port_after_engine_change, route_name,
 };
 use crate::i18n::t;
 use crate::theme::{env_color, is_dark};
@@ -49,6 +51,7 @@ pub enum FormEvent {
         profile: ConnectionProfile,
         password: Option<Secret>,
         save_password: bool,
+        in_workspace: bool,
     },
     Test {
         profile: ConnectionProfile,
@@ -117,11 +120,16 @@ fn part_color(part: UrlPart, cx: &gpui_kit::App) -> Option<Hsla> {
 const BODY_HEIGHT: f32 = 430.;
 
 pub struct ConnectionForm {
+    /// Save in the open workspace rather than on this computer; `None` without one.
+    in_workspace: Option<bool>,
+    choose_save_in: bool,
     base: ConnectionProfile,
     is_new: bool,
     engine: EngineKind,
     tab: FormTab,
     file_path: Entity<InputState>,
+    /// MySQL and MariaDB: a socket file instead of host and port.
+    socket: Entity<InputState>,
     open_mode: Entity<SelectState<Vec<&'static str>>>,
     /// Recently used database files, newest first (from `state.json`).
     recent_files: Vec<PathBuf>,
@@ -154,6 +162,7 @@ pub struct ConnectionForm {
     color: EnvTag,
     tls: Entity<SelectState<Vec<&'static str>>>,
     save_password: bool,
+    passwordless: bool,
     read_only: bool,
     keychain_persistent: bool,
     /// The values the form opened with: anything else is an unsaved change.
@@ -223,6 +232,47 @@ impl ConnectionForm {
             recent_files,
             window,
             cx,
+        )
+    }
+
+    /// A folder is open. `existing` is where the connection being edited lives; a new one (or a
+    /// copy) may be saved in either place.
+    pub fn offer_workspace(&mut self, existing: Option<bool>, cx: &mut Context<Self>) {
+        self.in_workspace = Some(existing.unwrap_or(false));
+        self.choose_save_in = existing.is_none();
+        cx.notify();
+    }
+
+    /// Where Save puts the connection; `None` without an open folder.
+    #[cfg(test)]
+    pub fn in_workspace(&self) -> Option<bool> {
+        self.in_workspace
+    }
+
+    pub fn set_in_workspace(&mut self, shared: bool, cx: &mut Context<Self>) {
+        self.in_workspace = Some(shared);
+        cx.notify();
+    }
+
+    fn save_in_choice(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let chosen = self.in_workspace.filter(|_| self.choose_save_in)?;
+        let chips = [
+            (false, t!("connections-form-save-in-computer")),
+            (true, t!("connections-form-save-in-workspace")),
+        ]
+        .map(|(shared, label)| {
+            Button::new(("save-in", usize::from(shared)))
+                .small()
+                .outline()
+                .selected(chosen == shared)
+                .label(label)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_in_workspace(shared, cx)))
+        });
+        Some(
+            h_flex()
+                .gap(ui::space::SM)
+                .child(ui::caption(t!("connections-form-save-in"), cx))
+                .children(chips),
         )
     }
 
@@ -352,11 +402,13 @@ impl ConnectionForm {
                 .masked(true)
                 .placeholder(t!("connections-form-proxy-password-placeholder"))
         });
+        let layout = FormLayout::for_capabilities(base.engine.capabilities());
         let auth_source = cx.new(|cx| {
             SelectState::new(
-                AUTH_SOURCES.to_vec(),
+                layout.auth_sources.clone(),
                 Some(IndexPath::new(
-                    AUTH_SOURCES
+                    layout
+                        .auth_sources
                         .iter()
                         .position(|n| *n == auth_source_name(&base.auth_source))
                         .unwrap_or(0),
@@ -365,8 +417,9 @@ impl ConnectionForm {
                 cx,
             )
         });
-        let tls_names: Vec<&'static str> = TlsMode::ALL.iter().map(|m| m.as_str()).collect();
-        let tls_ix = TlsMode::ALL
+        let tls_names: Vec<&'static str> = layout.tls_modes.iter().map(|m| m.as_str()).collect();
+        let tls_ix = layout
+            .tls_modes
             .iter()
             .position(|m| *m == base.tls.mode)
             .unwrap_or(1);
@@ -374,11 +427,14 @@ impl ConnectionForm {
             cx.new(|cx| SelectState::new(tls_names, Some(IndexPath::new(tls_ix)), window, cx));
         let folder = input(window, cx, t!("connections-form-folder-placeholder"));
         let mut this = Self {
+            in_workspace: None,
+            choose_save_in: false,
             base: base.clone(),
             is_new,
-            engine: base.engine,
+            engine: FormValues::from_profile(&base).engine,
             tab: FormTab::Connection,
             file_path: input(window, cx, "/path/to/database.sqlite".into()),
+            socket: input(window, cx, t!("connections-form-socket-placeholder")),
             open_mode,
             recent_files,
             name: input(window, cx, t!("connections-form-name-placeholder")),
@@ -414,6 +470,7 @@ impl ConnectionForm {
             color: base.color,
             tls,
             save_password: true,
+            passwordless: false,
             read_only: base.read_only,
             keychain_persistent,
             initial: FormValues::from_profile(&base),
@@ -472,6 +529,7 @@ impl ConnectionForm {
 
     pub fn values(&self, cx: &gpui_kit::App) -> FormValues {
         FormValues {
+            socket: Self::text(&self.socket, cx),
             engine: self.engine,
             file_path: Self::text(&self.file_path, cx),
             open_mode: open_mode_from_name(
@@ -508,6 +566,7 @@ impl ConnectionForm {
             extra_sets: self.extra_sets.read(cx).value().to_string(),
             startup_script: self.startup_script.read(cx).value().to_string(),
             save_password: self.save_password,
+            passwordless: self.passwordless,
             read_only: self.read_only,
             color: self.color,
             tls_mode: self
@@ -535,8 +594,9 @@ impl ConnectionForm {
             let t = t.to_owned();
             e.update(cx, |s, cx| s.set_value(t, window, cx));
         };
-        self.set_engine(v.engine, cx);
+        self.set_engine(v.engine, window, cx);
         set(&self.file_path, &v.file_path, window, cx);
+        set(&self.socket, &v.socket, window, cx);
         let mode = open_mode_name(v.open_mode);
         self.open_mode
             .update(cx, |s, cx| s.set_selected_value(&mode, window, cx));
@@ -568,10 +628,10 @@ impl ConnectionForm {
             .update(cx, |e, cx| e.set_value(sets, window, cx));
         self.startup_script
             .update(cx, |e, cx| e.set_value(script, window, cx));
-        let src: &'static str = AUTH_SOURCES
-            .iter()
-            .find(|n| **n == v.auth_source)
-            .copied()
+        let src: &'static str = FormLayout::for_capabilities(self.engine.capabilities())
+            .auth_sources
+            .into_iter()
+            .find(|n| *n == v.auth_source)
             .unwrap_or(AUTH_SOURCES[0]);
         self.auth_source
             .update(cx, |s, cx| s.set_selected_value(&src, window, cx));
@@ -579,6 +639,7 @@ impl ConnectionForm {
         set(&self.cert, &v.client_cert, window, cx);
         set(&self.key, &v.client_key, window, cx);
         self.save_password = v.save_password;
+        self.passwordless = v.passwordless;
         self.read_only = v.read_only;
         self.color = v.color;
         let mode = v.tls_mode.as_str();
@@ -587,19 +648,52 @@ impl ConnectionForm {
         cx.notify();
     }
 
-    /// Switch between a server and a file connection. A tab the new kind does not have falls back
-    /// to Connection.
-    fn set_engine(&mut self, engine: EngineKind, cx: &mut Context<Self>) {
+    /// Switch between a server, a MySQL or MariaDB server, and a file connection. A tab the new
+    /// kind does not have falls back to Connection, a default port follows the engine, and the
+    /// lists of password sources and TLS modes become the new engine's.
+    fn set_engine(&mut self, engine: EngineKind, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.engine;
         self.engine = engine;
+        let layout = self.layout();
+        let port = port_after_engine_change(from, engine, &Self::text(&self.port, cx));
+        self.port.update(cx, |s, cx| s.set_value(port, window, cx));
+        let source = self.auth_source_name(cx);
+        let keep = layout.auth_sources.iter().position(|n| *n == source);
+        self.auth_source.update(cx, |s, cx| {
+            s.set_items(layout.auth_sources.clone(), window, cx);
+            s.set_selected_index(Some(IndexPath::new(keep.unwrap_or(0))), window, cx);
+        });
+        let mode = self.tls.read(cx).selected_value().copied();
+        let keep = layout
+            .tls_modes
+            .iter()
+            .position(|m| Some(m.as_str()) == mode)
+            // verify-ca is not offered here: the nearest mode that still verifies is verify-full.
+            .or_else(|| {
+                layout
+                    .tls_modes
+                    .iter()
+                    .position(|m| *m == TlsMode::VerifyFull)
+            })
+            .unwrap_or(0);
+        let names: Vec<&'static str> = layout.tls_modes.iter().map(|m| m.as_str()).collect();
+        self.tls.update(cx, |s, cx| {
+            s.set_items(names, window, cx);
+            s.set_selected_index(Some(IndexPath::new(keep)), window, cx);
+        });
         if !self.tabs().contains(&self.tab) {
             self.tab = FormTab::Connection;
         }
         cx.notify();
     }
 
+    fn layout(&self) -> FormLayout {
+        FormLayout::for_capabilities(self.engine.capabilities())
+    }
+
     /// The tabs the current engine has, in order.
     fn tabs(&self) -> Vec<FormTab> {
-        if self.engine.capabilities().contains(Capabilities::NETWORK) {
+        if self.layout().server_fields {
             vec![
                 FormTab::Connection,
                 FormTab::Security,
@@ -623,8 +717,18 @@ impl ConnectionForm {
     }
 
     #[cfg(test)]
-    pub fn set_engine_for_test(&mut self, engine: EngineKind, cx: &mut Context<Self>) {
-        self.set_engine(engine, cx);
+    pub fn set_engine_for_test(
+        &mut self,
+        engine: EngineKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_engine(engine, window, cx);
+    }
+
+    #[cfg(test)]
+    pub fn layout_for_test(&self) -> FormLayout {
+        self.layout()
     }
 
     /// Put `url` in the paste box and apply it (what typing + Enter does).
@@ -719,6 +823,7 @@ impl ConnectionForm {
                 profile,
                 password,
                 save_password,
+                in_workspace: self.in_workspace == Some(true),
             });
         }
     }
@@ -926,14 +1031,14 @@ impl ConnectionForm {
         let t = cx.theme();
         let (primary, border, hover, muted_fg) =
             (t.primary, t.border, t.list_hover, t.muted_foreground);
-        let networked = self.engine.is_networked();
+        let current = self.engine;
         let segment = |id: &'static str,
                        engine: EngineKind,
-                       icon: IconName,
+                       icons: &[EngineKind],
                        title: String,
                        caption: String,
                        cx: &mut Context<Self>| {
-            let selected = networked == engine.is_networked();
+            let selected = current == engine;
             h_flex()
                 .id(id)
                 .h(px(28.))
@@ -951,23 +1056,33 @@ impl ConnectionForm {
                         el.text_color(muted_fg).hover(move |s| s.bg(hover))
                     }
                 })
-                .child(Icon::new(icon).size_3p5())
+                .children(icons.iter().map(|e| EngineIcon::new(*e, rems(0.875))))
                 .child(title)
                 .tooltip(move |window, cx| Tooltip::new(caption.clone()).build(window, cx))
-                .on_click(cx.listener(move |this, _, _, cx| this.set_engine(engine, cx)))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.set_engine(engine, window, cx)),
+                )
         };
         let server = segment(
             "type-server",
             EngineKind::Postgres,
-            IconName::Database,
+            &[EngineKind::Postgres, EngineKind::Cockroach],
             t!("connections-form-type-server"),
             t!("connections-form-type-server-caption"),
+            cx,
+        );
+        let mysql = segment(
+            "type-mysql",
+            EngineKind::MySql,
+            &[EngineKind::MySql, EngineKind::MariaDb],
+            t!("connections-form-type-mysql"),
+            t!("connections-form-type-mysql-caption"),
             cx,
         );
         let file = segment(
             "type-file",
             EngineKind::Sqlite,
-            IconName::FileBox,
+            &[EngineKind::Sqlite],
             t!("connections-form-type-file"),
             t!("connections-form-type-file-caption"),
             cx,
@@ -980,16 +1095,13 @@ impl ConnectionForm {
                 .border_1()
                 .border_color(border)
                 .child(server)
+                .child(mysql)
                 .child(file),
         )
     }
 
     fn tints(&self, cx: &gpui_kit::App) -> Tints {
-        let Some(p) = self
-            .pasted
-            .as_ref()
-            .filter(|_| self.engine.capabilities().contains(Capabilities::NETWORK))
-        else {
+        let Some(p) = self.pasted.as_ref().filter(|_| self.layout().server_fields) else {
             return Tints::default();
         };
         let (now, then) = (self.values(cx), &p.values);
@@ -1107,6 +1219,7 @@ impl ConnectionForm {
                         t!("connections-form-paste-another"),
                     )
                     .xsmall()
+                    .with_variant(crate::ui::destructive(cx))
                     .on_click(cx.listener(|this, _, window, cx| this.paste_another(window, cx))),
                 ),
         )
@@ -1217,7 +1330,7 @@ impl ConnectionForm {
 
 impl ConnectionForm {
     fn connection_tab(&self, cx: &mut Context<Self>) -> Div {
-        let networked = self.engine.capabilities().contains(Capabilities::NETWORK);
+        let networked = self.layout().server_fields;
         let mut col = v_flex().gap(ui::space::MD).child(field(
             t!("connections-form-name"),
             Input::new(&self.name),
@@ -1307,6 +1420,7 @@ impl ConnectionForm {
                 match source {
                     s if s == AUTH_SOURCES[1] => t!("connections-form-ask-every-time-note"),
                     s if s == AUTH_SOURCES[2] => t!("connections-form-ask-once-note"),
+                    s if s == MY_CNF_SOURCE => t!("connections-form-my-cnf-note"),
                     _ => t!("connections-form-pgpass-note"),
                 },
                 muted,
@@ -1346,6 +1460,16 @@ impl ConnectionForm {
                     cx,
                 )),
         )
+        .children(self.layout().socket_field.then(|| {
+            field(
+                t!("connections-form-socket"),
+                v_flex()
+                    .gap(ui::space::XS)
+                    .child(Input::new(&self.socket))
+                    .child(note(t!("connections-form-socket-note"), muted)),
+                cx,
+            )
+        }))
         .child(group(t!("connections-form-group-sign-in"), cx))
         .child(sign_in)
         .child(notes)
@@ -1509,51 +1633,59 @@ impl ConnectionForm {
                 .child(note(t!("connections-form-startup-script-note"), muted)),
             cx,
         );
-        if !self.engine.capabilities().contains(Capabilities::NETWORK) {
+        let layout = self.layout();
+        if !layout.server_fields {
             return v_flex().gap(ui::space::MD).child(script);
         }
-        v_flex()
-            .gap(ui::space::MD)
-            .child(
-                row()
-                    .child(field(
-                        t!("connections-form-statement-timeout"),
-                        Input::new(&self.statement_timeout),
-                        cx,
-                    ))
-                    .child(field(
-                        t!("connections-form-lock-timeout"),
-                        Input::new(&self.lock_timeout),
-                        cx,
-                    )),
-            )
-            .child(
-                row()
-                    .child(field(
-                        t!("connections-form-idle-timeout"),
-                        Input::new(&self.idle_tx_timeout),
-                        cx,
-                    ))
-                    .child(field(
-                        t!("connections-form-keepalive"),
-                        Input::new(&self.keepalive),
-                        cx,
-                    )),
-            )
-            .child(note(t!("connections-form-seconds-note"), muted))
-            .child(field(
-                t!("connections-form-app-suffix"),
-                Input::new(&self.app_suffix),
+        let mut col = v_flex().gap(ui::space::MD);
+        let mut timeouts = row();
+        if layout.statement_timeout {
+            timeouts = timeouts.child(field(
+                t!("connections-form-statement-timeout"),
+                Input::new(&self.statement_timeout),
                 cx,
-            ))
-            .child(field(
-                t!("connections-form-extra-settings"),
-                div()
-                    .h(px(70.))
-                    .child(Editor::new(&self.extra_sets).h(gpui_kit::relative(1.))),
+            ));
+        }
+        if layout.pg_session_fields {
+            timeouts = timeouts.child(field(
+                t!("connections-form-lock-timeout"),
+                Input::new(&self.lock_timeout),
                 cx,
-            ))
-            .child(script)
+            ));
+        }
+        col = col.child(timeouts);
+        let mut second = row();
+        if layout.pg_session_fields {
+            second = second.child(field(
+                t!("connections-form-idle-timeout"),
+                Input::new(&self.idle_tx_timeout),
+                cx,
+            ));
+        }
+        col = col
+            .child(second.child(field(
+                t!("connections-form-keepalive"),
+                Input::new(&self.keepalive),
+                cx,
+            )))
+            .child(note(t!("connections-form-seconds-note"), muted));
+        if layout.pg_session_fields {
+            col = col
+                .child(field(
+                    t!("connections-form-app-suffix"),
+                    Input::new(&self.app_suffix),
+                    cx,
+                ))
+                .child(field(
+                    t!("connections-form-extra-settings"),
+                    div()
+                        .h(px(70.))
+                        .child(Editor::new(&self.extra_sets).h(gpui_kit::relative(1.))),
+                    cx,
+                ))
+                .child(script);
+        }
+        col
     }
 
     /// Error, test result and the Test / Cancel / Save buttons. The owner puts them in the dialog's
@@ -1613,6 +1745,7 @@ impl ConnectionForm {
             .border_t_1()
             .border_color(t.border)
             .child(status)
+            .children(self.save_in_choice(cx))
             .child(
                 h_flex()
                     .gap(ui::space::SM)
@@ -1653,7 +1786,7 @@ impl ConnectionForm {
 
 impl Render for ConnectionForm {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let networked = self.engine.capabilities().contains(Capabilities::NETWORK);
+        let networked = self.layout().server_fields;
         let muted = cx.theme().muted_foreground;
         let body: AnyElement = match self.tab {
             FormTab::Connection => self.connection_tab(cx).into_any_element(),

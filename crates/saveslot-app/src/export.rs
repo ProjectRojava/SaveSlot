@@ -517,7 +517,10 @@ async fn complete_sql_options(
         let d = session
             .describe_table(&rel.database, &rel.schema, &rel.name)
             .await
-            .map_err(|e| format!("could not read the key of {}: {e}", rel.qualified()))?;
+            .map_err(|e| {
+                let name = rel.qualified(session.info().dialect());
+                format!("could not read the key of {name}: {e}")
+            })?;
         o.sql.key = d
             .row_identity
             .columns()

@@ -4,7 +4,8 @@
 mod text;
 
 pub use saveslot_sql::{
-    StatementSpan, Token, TokenKind, split, split_dialect, statement_at, tokenize,
+    StatementSpan, Token, TokenKind, split, split_dialect, statement_at, statement_at_dialect,
+    tokenize, tokenize_dialect,
 };
 pub use text::*;
 

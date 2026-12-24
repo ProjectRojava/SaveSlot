@@ -9,6 +9,8 @@ use crate::{LocalDb, StoreError};
 
 /// Texts above this size are not saved (a pasted data dump is not a draft worth restoring).
 pub const MAX_DRAFT_CHARS: usize = 2_000_000;
+/// The largest file the editor opens, with room for what was typed.
+const MAX_RECOVERY_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
@@ -20,6 +22,14 @@ pub struct Draft {
     pub text: String,
     /// Cursor position as a byte offset into `text`.
     pub caret: usize,
+}
+
+/// The unsaved text of an open file, and the hash of the content it was typed over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recovery {
+    pub path: std::path::PathBuf,
+    pub text: String,
+    pub base: [u8; 32],
 }
 
 #[derive(Clone)]
@@ -64,6 +74,54 @@ impl DraftStore {
             )
             .map(|_| ())
         })
+    }
+
+    /// Keep a file's unsaved text. A path that is not UTF-8, or a text too long for a draft, is
+    /// not kept.
+    pub fn keep_recovery(&self, r: &Recovery) -> Result<(), StoreError> {
+        let Some(path) = r.path.to_str() else {
+            return Ok(());
+        };
+        if r.text.len() > MAX_RECOVERY_BYTES {
+            return self.drop_recovery(&r.path);
+        }
+        self.db.with(|c| {
+            c.execute(
+                "INSERT INTO file_recovery(path, text, base, saved) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(path) DO UPDATE SET
+                    text = excluded.text, base = excluded.base, saved = excluded.saved",
+                params![path, r.text, r.base.as_slice(), now()],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn drop_recovery(&self, path: &std::path::Path) -> Result<(), StoreError> {
+        let Some(path) = path.to_str() else {
+            return Ok(());
+        };
+        self.db.with(|c| {
+            c.execute("DELETE FROM file_recovery WHERE path = ?1", [path])
+                .map(|_| ())
+        })
+    }
+
+    pub fn recoveries(&self) -> Vec<Recovery> {
+        self.db
+            .with(|c| {
+                let mut st =
+                    c.prepare("SELECT path, text, base FROM file_recovery ORDER BY path")?;
+                st.query_map([], |r| {
+                    let base: Vec<u8> = r.get(2)?;
+                    Ok(Recovery {
+                        path: r.get::<_, String>(0)?.into(),
+                        text: r.get(1)?,
+                        base: base.try_into().unwrap_or_default(),
+                    })
+                })?
+                .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// The profile's drafts, in the order the consoles were opened.

@@ -110,7 +110,8 @@ SaveSlot/
 │       ├── actions.rs          #   actions!(…) definitions
 │       ├── keymap.rs           #   KeyBindings per platform + key contexts
 │       ├── connection_manager/ #   start screen view entities
-│       ├── workspace/          #   Workspace entity: dock/resizable layout, tab bar, status bar
+│       ├── main_window/        #   main window entity: dock/resizable layout, tab bar, status bar
+│       ├── workspace_state/    #   the open workspace (a folder of SQL): file index, Git status
 │       ├── sidebar/            #   schema tree (GPUI Kit Tree)
 │       ├── table_tab/          #   data / structure / DDL views
 │       ├── query_tab/          #   SQL editor (GPUI Kit Editor) + results
@@ -520,7 +521,7 @@ RETURNING 1;
 - **Shortcuts are GPUI actions.** Every command is an action from `actions!(saveslot, […])`, bound with `KeyBinding::new(chord, Action, Some(context))` in `keymap.rs`. Views declare a **key context** (`Workspace`, `Sidebar`, `DataGrid`, `SqlEditor`, `Dialog`), so the same chord can mean different things by focus, and menus show the bound shortcut automatically.
 - **Themes:** light and dark via GPUI Kit's `Theme` (`cx.theme()`, `ThemeRegistry`). Following the OS appearance is a goal; GPUI Kit's docs don't confirm it, so Phase 0 checks it. The environment color tag tints the toolbar and status bar so "production" is unmistakable.
 - **Async feedback:** every long operation shows a spinner, elapsed time, and a Cancel button. Errors show as non-blocking toasts plus an inline panel. Modals are reserved for destructive confirmations.
-- **Icons:** GPUI Kit's bundled Lucide icons (`Icon::new(IconName::Table)`), registered with `with_assets(...)` at startup. Custom SVGs (e.g. a CockroachDB logo badge) go through the app's own `AssetSource`.
+- **Icons:** GPUI Kit's bundled Lucide icons (`Icon::new(IconName::Table)`), registered with `with_assets(...)` at startup. The database engines' own icons (ADR-088) and the pixel set (ADR-081) go through the app's own `AssetSource`.
 - **Accessibility:** GPUI exposes an accessibility tree through AccessKit. SaveSlot sets labels on custom elements and implements `cell_label` in its table delegates. Screen reader behavior is checked manually per platform (Phase 7).
 
 ## 12. Persistence, secrets, and security
@@ -538,6 +539,10 @@ Locations come from `directories::ProjectDirs` (e.g. `~/.config/saveslot/` on Li
 | `logs/saveslot.log.*` | Rolling logs |
 
 Each file has a `version` field for forward migrations. Writes are atomic (write a temp file, then rename).
+
+A **workspace** is a folder of SQL files with its shared settings in `.saveslot/` (ADR-085,
+ADR-089). Its file index, local history, bookmarks and read-only Git status stay on the computer
+that opens it: `saveslot.db` for history, `.saveslot/local/` for the index cache and bookmarks.
 
 ### 12.2 Secrets
 

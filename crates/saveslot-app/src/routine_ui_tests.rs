@@ -6,11 +6,11 @@ use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use saveslot_core::{ConnectionProfile, EnvTag, SqliteOpenMode, SqliteSettings};
 use saveslot_model::ObjectKind;
 
+use crate::main_window::TabView;
 use crate::routine_tab::RoutineTab;
 use crate::sidebar::SidebarEvent;
 use crate::table_dialog_ui_tests::run_sql;
-use crate::ui_tests::{Connected, connect_profile, connect_workspace, wait_for};
-use crate::workspace::TabView;
+use crate::ui_tests::{Connected, connect_main_window, connect_profile, wait_for};
 
 fn editor(cx: &mut TestAppContext, c: &Connected) -> Entity<RoutineTab> {
     c.ws.read_with(cx, |w, _| {
@@ -59,7 +59,7 @@ fn function(body: &str) -> String {
 #[gpui_kit::test]
 fn a_function_is_fixed_compiled_and_run(cx: &mut TestAppContext) {
     for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             eprintln!("SKIP: {var} not set");
             continue;
         };
@@ -159,7 +159,7 @@ fn a_function_is_fixed_compiled_and_run(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_trigger_is_edited_with_its_function_beside_it(cx: &mut TestAppContext) {
     for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             eprintln!("SKIP: {var} not set");
             continue;
         };
@@ -248,7 +248,7 @@ fn a_trigger_is_edited_with_its_function_beside_it(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_rule_the_server_wrote_compiles_again(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         eprintln!("SKIP: SAVESLOT_TEST_PG_URL not set");
         return;
     };
@@ -352,7 +352,7 @@ fn a_sqlite_trigger_is_replaced_and_production_asks_first(cx: &mut TestAppContex
 fn an_unresolved_variable_in_a_body_is_flagged_at_its_place_for_both_quoting_styles(
     cx: &mut TestAppContext,
 ) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         eprintln!("SKIP: SAVESLOT_TEST_PG_URL not set");
         return;
     };

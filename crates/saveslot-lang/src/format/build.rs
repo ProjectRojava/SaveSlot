@@ -245,7 +245,7 @@ impl<'s> Builder<'s> {
         match n.kind() {
             K::SELECT_STMT => self.select_stmt(n, 0),
             K::INSERT_STMT | K::UPDATE_STMT | K::DELETE_STMT | K::MERGE_STMT => self.dml(n, 0),
-            K::OPAQUE_STMT | K::META_STMT | K::ERROR => self.verbatim(n),
+            K::OPAQUE_STMT | K::META_STMT | K::DELIMITER_STMT | K::ERROR => self.verbatim(n),
             _ => {
                 self.loose = true;
                 self.inline(n, 0);
@@ -671,7 +671,7 @@ impl<'s> Builder<'s> {
             K::INSERT_STMT | K::UPDATE_STMT | K::DELETE_STMT | K::MERGE_STMT => {
                 self.dml(n, depth);
             }
-            K::OPAQUE_STMT | K::META_STMT | K::ERROR => self.verbatim(n),
+            K::OPAQUE_STMT | K::META_STMT | K::DELIMITER_STMT | K::ERROR => self.verbatim(n),
             K::BIN_EXPR if bool_op(n).is_some() => {
                 self.open(FrameKind::Group(None));
                 self.chain(n);
@@ -690,7 +690,10 @@ impl<'s> Builder<'s> {
                 NodeOrToken::Node(c) => match c.kind() {
                     K::WITH_CLAUSE => {
                         self.with_clause(&c);
-                        self.sep(depth);
+                        // Nothing follows while the statement is still being written.
+                        if c.text_range().end() < n.text_range().end() {
+                            self.sep(depth);
+                        }
                     }
                     K::ORDER_BY_CLAUSE => {
                         self.sep(depth);
@@ -817,7 +820,10 @@ impl<'s> Builder<'s> {
                 NodeOrToken::Node(c) => match c.kind() {
                     K::WITH_CLAUSE => {
                         self.with_clause(&c);
-                        self.sep(depth);
+                        // Nothing follows while the statement is still being written.
+                        if c.text_range().end() < n.text_range().end() {
+                            self.sep(depth);
+                        }
                     }
                     K::SET_CLAUSE | K::RETURNING_CLAUSE => {
                         self.sep(depth);

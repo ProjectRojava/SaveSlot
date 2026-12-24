@@ -7,9 +7,9 @@ use saveslot_core::{ConnectionProfile, EnvTag};
 
 use crate::query_tab::{QueryTab, RunScope};
 use crate::query_ui_tests::{
-    fake_workspace, fake_workspace_with, finished, new_query, run, set_text,
+    fake_main_window, fake_main_window_with, finished, new_query, run, set_text,
 };
-use crate::ui_tests::connect_workspace;
+use crate::ui_tests::connect_main_window;
 
 fn confirm(
     cx: &mut TestAppContext,
@@ -35,7 +35,7 @@ fn entry(cx: &mut TestAppContext, q: &Entity<QueryTab>) -> crate::query_tab::Par
 
 #[gpui_kit::test]
 fn a_script_with_a_parameter_asks_and_offers_the_last_value_next_time(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     set_text(cx, window, &q, "select * from t where id = :id", 0);
     run(cx, window, &q, RunScope::All);
     // Nothing runs before the values are in.
@@ -64,7 +64,7 @@ fn a_script_with_a_parameter_asks_and_offers_the_last_value_next_time(cx: &mut T
 
 #[gpui_kit::test]
 fn cancelling_the_question_runs_nothing(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     set_text(cx, window, &q, "select :a", 0);
     run(cx, window, &q, RunScope::All);
     assert!(q.read_with(cx, |q, _| q.pending_params().is_some()));
@@ -76,7 +76,7 @@ fn cancelling_the_question_runs_nothing(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn names_that_look_like_secrets_are_never_remembered(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     set_text(
         cx,
         window,
@@ -99,7 +99,7 @@ fn text_substitution_shows_the_final_statement_and_the_guard_rails_judge_it(
 ) {
     let mut profile = ConnectionProfile::new("prod");
     profile.color = EnvTag::Prod;
-    let (window, _ws, q) = fake_workspace_with(cx, profile);
+    let (window, _ws, q) = fake_main_window_with(cx, profile);
     set_text(cx, window, &q, "delete from ${tbl}", 0);
     run(cx, window, &q, RunScope::All);
     let preview = q.read_with(cx, |q, _| {
@@ -120,7 +120,7 @@ fn text_substitution_shows_the_final_statement_and_the_guard_rails_judge_it(
 
 #[gpui_kit::test]
 fn the_same_name_used_twice_is_asked_once_and_text_is_the_fallback_type(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     set_text(cx, window, &q, "select :x, :x, :y", 0);
     run(cx, window, &q, RunScope::All);
     let names = q.read_with(cx, |q, _| {
@@ -140,7 +140,7 @@ fn the_same_name_used_twice_is_asked_once_and_text_is_the_fallback_type(cx: &mut
 #[gpui_kit::test]
 fn a_value_that_looks_like_sql_is_only_ever_a_value_on_a_real_server(cx: &mut TestAppContext) {
     for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         let q = new_query(cx, c.window, &c.ws, None);

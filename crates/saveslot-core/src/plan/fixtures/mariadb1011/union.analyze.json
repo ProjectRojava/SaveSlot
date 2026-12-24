@@ -1,0 +1,112 @@
+{
+  "query_optimization": {
+    "r_total_time_ms": 0.118738275
+  },
+  "query_block": {
+    "select_id": 1,
+    "r_loops": 1,
+    "r_total_time_ms": 0.391334739,
+    "nested_loop": [
+      {
+        "read_sorted_file": {
+          "r_rows": 4,
+          "filesort": {
+            "sort_key": "u.`id`",
+            "r_loops": 1,
+            "r_total_time_ms": 0.151757427,
+            "r_used_priority_queue": false,
+            "r_output_rows": 4,
+            "r_buffer_size": "320",
+            "r_sort_mode": "sort_key,rowid",
+            "table": {
+              "table_name": "<derived2>",
+              "access_type": "ALL",
+              "r_loops": 1,
+              "rows": 104,
+              "r_rows": 4,
+              "r_table_time_ms": 0.004794562,
+              "r_other_time_ms": 0.00707625,
+              "filtered": 100,
+              "r_filtered": 100,
+              "materialized": {
+                "query_block": {
+                  "union_result": {
+                    "table_name": "<union2,3>",
+                    "access_type": "ALL",
+                    "r_loops": 1,
+                    "r_rows": 4,
+                    "query_specifications": [
+                      {
+                        "query_block": {
+                          "select_id": 2,
+                          "r_loops": 1,
+                          "r_total_time_ms": 0.169759649,
+                          "nested_loop": [
+                            {
+                              "table": {
+                                "table_name": "customers",
+                                "access_type": "range",
+                                "possible_keys": ["PRIMARY"],
+                                "key": "PRIMARY",
+                                "key_length": "4",
+                                "used_key_parts": ["id"],
+                                "r_loops": 1,
+                                "rows": 4,
+                                "r_rows": 4,
+                                "r_table_time_ms": 0.009036291,
+                                "r_other_time_ms": 0.157426468,
+                                "r_engine_stats": {
+                                  "pages_accessed": 2
+                                },
+                                "filtered": 100,
+                                "r_filtered": 100,
+                                "attached_condition": "customers.`id` < 5",
+                                "using_index": true
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "query_block": {
+                          "select_id": 3,
+                          "operation": "UNION",
+                          "r_loops": 1,
+                          "r_total_time_ms": 0.040819109,
+                          "nested_loop": [
+                            {
+                              "table": {
+                                "table_name": "orders",
+                                "access_type": "range",
+                                "possible_keys": ["orders_customer"],
+                                "key": "orders_customer",
+                                "key_length": "5",
+                                "used_key_parts": ["customer_id"],
+                                "r_loops": 1,
+                                "rows": 100,
+                                "r_rows": 100,
+                                "r_table_time_ms": 0.018635466,
+                                "r_other_time_ms": 0.019962263,
+                                "r_engine_stats": {
+                                  "pages_accessed": 2
+                                },
+                                "filtered": 100,
+                                "r_filtered": 100,
+                                "attached_condition": "orders.customer_id < 3",
+                                "using_index": true
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+}

@@ -75,6 +75,7 @@ fn rename_round_trip(cx: &mut TestAppContext, var: &str, table: &str, renamed: &
         tab_id: 99,
         title: "console 1".into(),
         text: format!("SELECT * FROM public.{table};"),
+        ..ConsoleSource::default()
     }];
     let conns = c.conns.clone();
     let d = cx

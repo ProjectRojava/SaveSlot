@@ -668,9 +668,9 @@ impl QueryTab {
                         .child(
                             Button::new(("result-edit-discard", tab))
                                 .xsmall()
-                                .ghost()
                                 .map(|b| ui::label_font(b, cx))
                                 .label(t!("result-edit-discard"))
+                                .with_variant(crate::ui::destructive(cx))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.discard_result_changes(tab, cx)
                                 })),

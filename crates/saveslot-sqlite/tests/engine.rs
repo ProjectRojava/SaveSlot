@@ -211,7 +211,7 @@ fn pages_are_read_as_text_with_sort_filter_and_limit() {
         limit: 1,
         offset: 1,
     };
-    let q = build_page_query(dialect_for(EngineKind::Sqlite), &req).unwrap();
+    let q = build_page_query(dialect_for(EngineKind::Sqlite), &req, &[]).unwrap();
     let rs = e.query_params(&q.sql, &q.params).unwrap();
     assert_eq!(rs.rows.len(), 1);
     assert_eq!(rs.rows[0][0].as_str(), Some("1"));
@@ -238,7 +238,7 @@ fn a_page_computes_its_virtual_columns() {
         limit: 1,
         offset: 0,
     };
-    let q = build_page_query(dialect_for(EngineKind::Sqlite), &req).unwrap();
+    let q = build_page_query(dialect_for(EngineKind::Sqlite), &req, &[]).unwrap();
     let rs = e.query_params(&q.sql, &q.params).unwrap();
     let id: i64 = rs.rows[0][0].as_str().unwrap().parse().unwrap();
     assert_eq!(rs.rows[0][1].as_str(), Some((id * 2).to_string().as_str()));

@@ -62,11 +62,11 @@ fn foreign_keys_lead_to_the_referenced_and_referencing_rows() {
         t.drop_table(&s, PARENT);
         for sql in [
             format!(
-                "CREATE TABLE {PARENT} (region TEXT NOT NULL, code INTEGER NOT NULL, name TEXT, \
+                "CREATE TABLE {PARENT} (region VARCHAR(20) NOT NULL, code INTEGER NOT NULL, name TEXT, \
                  PRIMARY KEY (region, code))"
             ),
             format!(
-                "CREATE TABLE {CHILD} (id INTEGER PRIMARY KEY, region TEXT, code INTEGER, \
+                "CREATE TABLE {CHILD} (id INTEGER PRIMARY KEY, region VARCHAR(20), code INTEGER, \
                  CONSTRAINT phase12_fk_child_parent FOREIGN KEY (region, code) \
                  REFERENCES {PARENT} (region, code))"
             ),

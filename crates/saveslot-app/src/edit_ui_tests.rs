@@ -6,7 +6,7 @@ use saveslot_core::{CellInput, ChangeRef, RowKey};
 
 use crate::data_ui_tests::{open_table, run_sql, val};
 use crate::grid::EditState;
-use crate::ui_tests::{Connected, connect_workspace, wait_for};
+use crate::ui_tests::{Connected, connect_main_window, wait_for};
 
 type Table = Entity<gpui_kit::component::table::TableState<crate::grid::PagedTableDelegate>>;
 
@@ -57,7 +57,7 @@ pub(crate) fn open_editable(
     ddl: &str,
     rows: &str,
 ) -> Option<(Connected, Entity<crate::data_tab::DataTab>, Table)> {
-    let c = connect_workspace(cx, var)?;
+    let c = connect_main_window(cx, var)?;
     setup_table(cx, var, name, ddl, rows);
     let (data, table) = open_table(cx, &c, name);
     wait_for(cx, "editable", |cx| {
@@ -514,7 +514,7 @@ fn cockroach_hidden_rowid_rows_can_be_edited(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn tables_without_identity_and_views_are_read_only_and_say_why(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     setup_table(
@@ -560,10 +560,10 @@ fn read_only_profiles_cannot_edit_even_keyed_tables(cx: &mut TestAppContext) {
     let (window, view) = open(cx);
     view.read_with(cx, |v, _| v.connections.clone())
         .update(cx, |m, cx| m.connect_with(profile, pw, cx));
-    wait_for(cx, "workspace", |cx| {
-        view.read_with(cx, |v, _| matches!(v.screen, Screen::Workspace))
+    wait_for(cx, "main window", |cx| {
+        view.read_with(cx, |v, _| matches!(v.screen, Screen::MainWindow))
     });
-    let ws = view.read_with(cx, |v, _| v.workspace.clone().unwrap());
+    let ws = view.read_with(cx, |v, _| v.main_window.clone().unwrap());
     let db = ws.read_with(cx, |w, cx| w.conns.read(cx).primary_database());
     let target = saveslot_core::RelationRef {
         database: db,

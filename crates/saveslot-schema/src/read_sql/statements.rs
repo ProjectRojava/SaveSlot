@@ -1,6 +1,6 @@
 //! Every statement but `CREATE TABLE`.
 
-use saveslot_core::IndexKey;
+use saveslot_core::{EngineKind, IndexKey};
 use saveslot_model::{
     Attribute, Body, DomainBody, GenericBody, Grant, Index, ObjectKind, RoutineBody, SequenceBody,
     TriggerBody, TypeBody, TypeShape, ViewBody,
@@ -21,8 +21,8 @@ const LONG_TYPES: [&str; 6] = [
 ];
 
 /// The type of one routine argument, when it is an input.
-fn input_type(argument: &str, keep_case: bool) -> Option<String> {
-    let mut c = Cursor::new(argument, keep_case);
+fn input_type(argument: &str, engine: EngineKind) -> Option<String> {
+    let mut c = Cursor::new(argument, engine);
     if c.eat("out") {
         return None;
     }
@@ -38,10 +38,10 @@ fn input_type(argument: &str, keep_case: bool) -> Option<String> {
     })
 }
 
-fn argument_types(arguments: &str, keep_case: bool) -> String {
-    split_list(arguments, keep_case)
+fn argument_types(arguments: &str, engine: EngineKind) -> String {
+    split_list(arguments, engine)
         .into_iter()
-        .filter_map(|a| input_type(a, keep_case))
+        .filter_map(|a| input_type(a, engine))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -72,6 +72,9 @@ impl Reader {
 
     pub(super) fn create(&mut self, c: &mut Cursor<'_>, text: &str) -> Parsed<()> {
         c.expect("create")?;
+        if self.engine.is_mysql_family() {
+            return self.create_mysql(c, text);
+        }
         c.eat("or replace");
         if c.eat("temp") || c.eat("temporary") {
             return Err("temporary objects are not part of a schema".into());
@@ -196,11 +199,11 @@ impl Reader {
         } else {
             "btree".into()
         };
-        let keep_case = self.keep_case();
+        let engine = self.engine;
         let keys = c
             .list()?
             .into_iter()
-            .map(|item| index_key(item, keep_case))
+            .map(|item| index_key(item, engine))
             .collect::<Parsed<Vec<_>>>()?;
         let mut index = Index {
             name: name.unwrap_or_else(|| {
@@ -249,7 +252,7 @@ impl Reader {
         Ok(())
     }
 
-    fn create_view(&mut self, c: &mut Cursor<'_>, materialized: bool) -> Parsed<()> {
+    pub(super) fn create_view(&mut self, c: &mut Cursor<'_>, materialized: bool) -> Parsed<()> {
         let if_not_exists = c.eat("if not exists");
         let (schema, name) = c.qualified()?;
         let mut body = ViewBody::default();
@@ -310,18 +313,18 @@ impl Reader {
     fn create_type(&mut self, c: &mut Cursor<'_>, text: &str) -> Parsed<()> {
         let (schema, name) = c.qualified()?;
         c.expect("as")?;
-        let keep_case = self.keep_case();
+        let engine = self.engine;
         let shape = if c.eat("enum") {
             let labels = c
                 .list()?
                 .into_iter()
-                .map(|l| Cursor::new(l, keep_case).string())
+                .map(|l| Cursor::new(l, engine).string())
                 .collect::<Parsed<Vec<_>>>()?;
             TypeShape::Enum(labels)
         } else if c.eat("range") {
             let mut subtype = None;
             for option in c.list()? {
-                let mut o = Cursor::new(option, keep_case);
+                let mut o = Cursor::new(option, engine);
                 if o.eat("subtype") {
                     o.expect("=")?;
                     subtype = Some(o.rest().to_owned());
@@ -337,7 +340,7 @@ impl Reader {
                 .list()?
                 .into_iter()
                 .map(|a| {
-                    let mut a = Cursor::new(a, keep_case);
+                    let mut a = Cursor::new(a, engine);
                     Ok(Attribute {
                         name: a.name()?,
                         type_name: a.rest().to_owned(),
@@ -406,7 +409,7 @@ impl Reader {
         c.eat("if not exists");
         let (schema, name) = c.qualified()?;
         let arguments = c.parens()?;
-        let types = argument_types(arguments, self.keep_case());
+        let types = argument_types(arguments, self.engine);
         let mut returns = None;
         let mut language = None;
         while !c.done() {
@@ -457,7 +460,7 @@ impl Reader {
         Ok(())
     }
 
-    fn create_trigger(&mut self, c: &mut Cursor<'_>, text: &str) -> Parsed<()> {
+    pub(super) fn create_trigger(&mut self, c: &mut Cursor<'_>, text: &str) -> Parsed<()> {
         c.eat("if not exists");
         let (own_schema, name) = c.qualified()?;
         let timing = if c.eat("before") {
@@ -502,7 +505,7 @@ impl Reader {
         if owner.eq_ignore_ascii_case("none") {
             return Ok(());
         }
-        let mut c = Cursor::new(owner, self.keep_case());
+        let mut c = Cursor::new(owner, self.engine);
         let mut parts = vec![c.name()?];
         while c.eat(".") {
             parts.push(c.name()?);
@@ -533,7 +536,7 @@ impl Reader {
         c.eat("only");
         let (schema, name) = c.qualified()?;
         let arguments = if matches!(kind.as_str(), "FUNCTION" | "PROCEDURE") && c.peek() == "(" {
-            Some(argument_types(c.parens()?, self.keep_case()))
+            Some(argument_types(c.parens()?, self.engine))
         } else {
             None
         };
@@ -559,16 +562,20 @@ impl Reader {
 
     fn alter_table(&mut self, c: &mut Cursor<'_>, schema: Option<&str>, name: &str) -> Parsed<()> {
         let schema_name = self.resolved(schema);
-        let keep_case = self.keep_case();
-        let actions = split_list(c.rest(), keep_case);
+        let engine = self.engine;
+        let actions = split_list(c.rest(), engine);
         for action in actions {
-            let mut a = Cursor::new(action, keep_case);
+            let mut a = Cursor::new(action, engine);
             let relation = self.relation(schema, name)?;
             let Body::Table(table) = &mut relation.body else {
                 return Err(format!("{name} is not a table"));
             };
             let mut body = std::mem::take(table);
-            let done = self.table_action(&mut a, &schema_name, name, &mut body);
+            let done = if self.engine.is_mysql_family() {
+                self.mysql_action(&mut a, name, &mut body)
+            } else {
+                self.table_action(&mut a, &schema_name, name, &mut body)
+            };
             // Put back whatever happened.
             if let Body::Table(t) = &mut self.relation(schema, name)?.body {
                 *t = body;
@@ -662,7 +669,20 @@ impl Reader {
         c.eat("concurrently");
         let if_exists = c.eat("if exists");
         let (schema, name) = c.qualified()?;
-        if kind == "SCHEMA" {
+        if kind == "INDEX" && self.engine.is_mysql_family() {
+            c.expect("on")?;
+            let (table_schema, table) = c.qualified()?;
+            let relation = self.relation(table_schema.as_deref().or(schema.as_deref()), &table)?;
+            if let Body::Table(t) = &mut relation.body {
+                let before = t.indexes.len();
+                t.indexes.retain(|i| i.name != name);
+                if before == t.indexes.len() && !if_exists {
+                    return Err(format!("{table} has no index {name}"));
+                }
+            }
+            return Ok(());
+        }
+        if kind == "SCHEMA" || (kind == "DATABASE" && self.engine.is_mysql_family()) {
             self.schemas.retain(|s| s.name != name);
             self.schema(None);
             return Ok(());
@@ -676,6 +696,8 @@ impl Reader {
             "DOMAIN" => vec![ObjectKind::Domain],
             "FUNCTION" => vec![ObjectKind::Function],
             "PROCEDURE" => vec![ObjectKind::Procedure],
+            "TRIGGER" if self.engine.is_mysql_family() => vec![ObjectKind::Trigger],
+            "EVENT" if self.engine.is_mysql_family() => vec![ObjectKind::Event],
             _ => return Err(format!("DROP {kind} is not read")),
         };
         let objects = &mut self.schema(schema.as_deref()).objects;
@@ -697,7 +719,7 @@ impl Reader {
             parts.push(c.name()?);
         }
         let arguments = if c.peek() == "(" {
-            Some(argument_types(c.parens()?, self.keep_case()))
+            Some(argument_types(c.parens()?, self.engine))
         } else {
             None
         };
@@ -793,7 +815,7 @@ impl Reader {
         }
         let (schema, name) = c.qualified()?;
         let arguments = if c.peek() == "(" {
-            Some(argument_types(c.parens()?, self.keep_case()))
+            Some(argument_types(c.parens()?, self.engine))
         } else {
             None
         };
@@ -877,12 +899,12 @@ impl Reader {
 }
 
 /// One key of an index: a column or expression, its collation, operator class and order.
-fn index_key(item: &str, keep_case: bool) -> Parsed<IndexKey> {
-    let mut c = Cursor::new(item, keep_case);
+fn index_key(item: &str, engine: EngineKind) -> Parsed<IndexKey> {
+    let mut c = Cursor::new(item, engine);
     let mut key = IndexKey::default();
     let ends = |c: &Cursor<'_>| ["collate", "asc", "desc", "nulls"].iter().any(|w| c.is(w));
     let expression = c.until(ends);
-    let mut inner = Cursor::new(expression, keep_case);
+    let mut inner = Cursor::new(expression, engine);
     key.expr = match inner.name() {
         Ok(name) if inner.done() => name,
         _ => expression.to_owned(),

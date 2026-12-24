@@ -17,6 +17,7 @@ mod dml;
 mod docs;
 mod fixes;
 mod json;
+mod mysql;
 mod plpgsql;
 mod profile;
 mod query;
@@ -115,6 +116,10 @@ pub trait Inspection: Sync {
     fn fixture_dialect(&self) -> Dialect {
         Dialect::Postgres
     }
+    /// What else the fixtures assume about the session (`sql_mode`, name rules).
+    fn fixture_context(&self) -> crate::FileContext {
+        crate::FileContext::default()
+    }
     /// Statements that must each produce a finding of this inspection (at least five).
     fn positives(&self) -> &'static [&'static str];
     /// Statements that must produce none (at least five).
@@ -144,6 +149,9 @@ pub fn registry() -> &'static [&'static dyn Inspection] {
         &plpgsql::Ambiguous,
         &plpgsql::UnusedVariable,
         &plpgsql::CockroachUnsupported,
+        &mysql::ImplicitCommitInTransaction,
+        &mysql::NonAggregatedColumn,
+        &mysql::UnsupportedSyntaxForVersion,
     ]
 }
 

@@ -27,7 +27,9 @@ Export a table, several tables, a query result, or the rows already on screen, t
 
 **Your own formats:** the Export dialog also lists your templates (extractors). Pick one to write the rows in any text format; see [Extractors](extractors.md).
 
-SQL exports are written for the **dialect** you choose (PostgreSQL, CockroachDB or SQLite; the source's by default), so you can export from one and run the file on another. The **table** name is filled in for you (without the default schema, so the SQL runs elsewhere too) and can be changed. For a query, name the table and, for UPDATE and upsert, the key columns. SaveSlot never runs the file; it is yours to review and run.
+SQL exports are written for the **dialect** you choose (PostgreSQL, CockroachDB, SQLite, MySQL or MariaDB; the source's by default), so you can export from one and run the file on another. The **table** name is filled in for you (without the default schema, so the SQL runs elsewhere too) and can be changed. For a query, name the table and, for UPDATE and upsert, the key columns. SaveSlot never runs the file; it is yours to review and run.
+
+For MySQL and MariaDB, names are written in backticks and an upsert is `INSERT … ON DUPLICATE KEY UPDATE`. That form updates the row on **any** unique key that matches, not only the key shown, and the MySQL spelling needs MySQL 8.0.19 or newer.
 
 ## Destination
 

@@ -35,6 +35,7 @@ use saveslot_model::{
 };
 
 use crate::actions::*;
+use crate::engine_icon::EngineIcon;
 use crate::i18n::t;
 use crate::keymap::CTX_SIDEBAR;
 use crate::object_dialog::ObjectTarget;
@@ -117,6 +118,8 @@ pub enum SidebarEvent {
     /// Fill a table with generated test rows.
     GenerateTestData(RelationRef),
     Maintenance(crate::maintenance_dialog::Origin),
+    /// Add or remove a bookmark on an object.
+    Bookmark(ObjectRef),
     FindUsages {
         database: String,
         schema: String,
@@ -297,19 +300,7 @@ impl SchemaSidebar {
                         let caps = c.session.info().capabilities;
                         saveslot_model::AdminView::ALL
                             .into_iter()
-                            .filter(|v| {
-                                caps.contains(match v {
-                                    saveslot_model::AdminView::Activity => Capabilities::ACTIVITY,
-                                    saveslot_model::AdminView::Locks => Capabilities::LOCKS,
-                                    saveslot_model::AdminView::Settings => {
-                                        Capabilities::SERVER_SETTINGS
-                                    }
-                                    saveslot_model::AdminView::Statements => {
-                                        Capabilities::STATEMENT_STATS
-                                    }
-                                    saveslot_model::AdminView::Roles => Capabilities::ROLES,
-                                })
-                            })
+                            .filter(|v| admin_offered(caps, *v))
                             .collect()
                     },
                 },
@@ -444,6 +435,11 @@ impl SchemaSidebar {
     fn selected_row(&self) -> Option<ExplorerRow> {
         let id = self.selected.as_ref()?;
         self.rows.iter().find(|r| &r.id == id).cloned()
+    }
+
+    #[cfg(test)]
+    pub fn selected_id_for_test(&self) -> Option<String> {
+        self.selected.clone()
     }
 
     pub fn select(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1013,6 +1009,7 @@ fn group_icon(group: Group) -> IconName {
         Group::Collations => IconName::CaseSensitive,
         Group::Operators => IconName::Equal,
         Group::Extensions => IconName::Puzzle,
+        Group::Events => IconName::Clock,
     }
 }
 
@@ -1037,7 +1034,9 @@ fn object_icon(kind: ObjectKind) -> IconName {
         ObjectKind::Publication => IconName::Rss,
         ObjectKind::Subscription => IconName::Radio,
         ObjectKind::Region => IconName::Globe,
-        ObjectKind::Job => IconName::Clock,
+        ObjectKind::Job | ObjectKind::Event => IconName::Clock,
+        ObjectKind::User => IconName::User,
+        ObjectKind::Role => IconName::ShieldCheck,
         ObjectKind::Changefeed => IconName::Activity,
     }
 }
@@ -1221,8 +1220,8 @@ fn can_modify(kind: ObjectKind, caps: Capabilities) -> bool {
     }
 }
 
-fn database_menu(mut menu: PopupMenu, caps: Capabilities) -> PopupMenu {
-    if caps.contains(Capabilities::MAINTENANCE) {
+fn database_menu(mut menu: PopupMenu, caps: Capabilities, maintenance: bool) -> PopupMenu {
+    if maintenance && caps.contains(Capabilities::MAINTENANCE) {
         menu = menu.menu("Maintenance…", Box::new(MaintenanceDialog));
     }
     if caps.contains(Capabilities::USER_TYPES) {
@@ -1231,10 +1230,27 @@ fn database_menu(mut menu: PopupMenu, caps: Capabilities) -> PopupMenu {
     if caps.contains(Capabilities::DOMAINS_AND_EXTENSIONS) {
         menu = menu.menu("New extension…", Box::new(NewExtension));
     }
-    if caps.contains(Capabilities::ROLES) {
+    if manages_roles(caps) {
         menu = menu.menu("Roles…", Box::new(ManageRoles));
     }
     menu
+}
+
+/// Whether a data source offers an administration view.
+pub(crate) fn admin_offered(caps: Capabilities, view: saveslot_model::AdminView) -> bool {
+    use saveslot_model::AdminView;
+    match view {
+        AdminView::Activity => caps.contains(Capabilities::ACTIVITY),
+        AdminView::Locks => caps.contains(Capabilities::LOCKS),
+        AdminView::Settings => caps.contains(Capabilities::SERVER_SETTINGS),
+        AdminView::Statements => caps.contains(Capabilities::STATEMENT_STATS),
+        AdminView::Roles => manages_roles(caps),
+    }
+}
+
+/// PostgreSQL's roles, or MySQL's accounts and roles.
+fn manages_roles(caps: Capabilities) -> bool {
+    caps.contains(Capabilities::ROLES) || caps.contains(Capabilities::ACCOUNTS_WITH_HOSTS)
 }
 
 fn render_row(
@@ -1311,6 +1327,10 @@ fn render_row(
     let (icon, tone) = row_icon(&row.kind, row.expanded, &row.badges);
     el = el.child(if matches!(row.kind, NodeKind::Spinner) {
         Spinner::new().xsmall().into_any_element()
+    } else if matches!(row.kind, NodeKind::Database) {
+        // A database shows the engine it lives in.
+        let engine = view.read(cx).conns.read(cx).session.info().engine;
+        EngineIcon::new(engine, px(14.)).into_any_element()
     } else {
         Icon::new(icon)
             .size(px(14.))
@@ -1436,9 +1456,13 @@ fn render_row(
         );
     }
     let caps = view.read(cx).conns.read(cx).session.info().capabilities;
-    // Dump and restore: the PostgreSQL client tools, or a SQLite file's backup (Phase 13g).
-    let pg_tools = caps.contains(Capabilities::PG_CLIENT_TOOLS);
-    let dumpable = pg_tools || caps.contains(Capabilities::LOCAL_FILE);
+    let maintains = crate::maintenance_dialog::maintenance_menus(
+        view.read(cx).conns.read(cx).session.info().engine,
+    );
+    // Dump and restore: the server's client tools, or a SQLite file's backup (Phase 13g).
+    let client_tools = caps.contains(Capabilities::PG_CLIENT_TOOLS)
+        || caps.contains(Capabilities::MYSQL_CLIENT_TOOLS);
+    let dumpable = client_tools || caps.contains(Capabilities::LOCAL_FILE);
     let menu_kind = match &row.kind {
         NodeKind::Database => MenuKind::Database,
         NodeKind::Schema { .. } => MenuKind::Schema,
@@ -1504,13 +1528,13 @@ fn render_row(
         });
     })
     .context_menu(move |menu, _, _| match menu_kind {
-        MenuKind::Database if dumpable => database_menu(menu, caps)
+        MenuKind::Database if dumpable => database_menu(menu, caps, maintains.database)
             .menu("Search data…", Box::new(SearchData))
             .menu("Run SQL script…", Box::new(RunSqlScript))
             .menu("Back up (dump)…", Box::new(DumpDatabase))
             .menu("Restore…", Box::new(RestoreDatabase))
             .menu("Refresh", Box::new(Refresh)),
-        MenuKind::Database => database_menu(menu, caps)
+        MenuKind::Database => database_menu(menu, caps, maintains.database)
             .menu("Search data…", Box::new(SearchData))
             .menu("Run SQL script…", Box::new(RunSqlScript))
             .menu("Refresh", Box::new(Refresh)),
@@ -1525,8 +1549,13 @@ fn render_row(
                     Box::new(ResetSchemaLevel),
                 )
                 .menu("Export tables…", Box::new(ExportSchemaTables))
-                .menu("Grants…", Box::new(EditGrants))
-                .menu("Maintenance…", Box::new(MaintenanceDialog))
+                .menu("Grants…", Box::new(EditGrants));
+            let m = if maintains.schema {
+                m.menu("Maintenance…", Box::new(MaintenanceDialog))
+            } else {
+                m
+            };
+            let m = m
                 .menu("New table…", Box::new(NewTable))
                 .menu("Import into new table…", Box::new(ImportIntoNewTable))
                 .menu("Copy tables to…", Box::new(CopySchemaTablesTo));
@@ -1555,7 +1584,7 @@ fn render_row(
             if caps.contains(Capabilities::DOMAINS_AND_EXTENSIONS) {
                 m = m.menu("New domain…", Box::new(NewDomain));
             }
-            let m = if pg_tools {
+            let m = if client_tools {
                 m.menu("Dump schema…", Box::new(DumpSchema))
             } else {
                 m
@@ -1606,6 +1635,7 @@ fn render_row(
                 .menu("Copy qualified name", Box::new(CopyQualifiedName))
                 .menu("SELECT * in new query tab", Box::new(SelectStarQuery))
                 .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
+                .menu("Add to or remove from bookmarks", Box::new(ToggleBookmark))
                 .menu("Export…", Box::new(ExportRelation))
                 .menu("Import data…", Box::new(ImportIntoTable))
                 .menu("Generate test data…", Box::new(GenerateTestData))
@@ -1619,11 +1649,16 @@ fn render_row(
                 .menu("Drop…", Box::new(DropObject))
                 .menu("Refresh", Box::new(Refresh))
         }
-        MenuKind::Index => menu
-            .menu("Modify index…", Box::new(ModifyObject))
-            .menu("Maintenance…", Box::new(MaintenanceDialog))
-            .menu("Copy name", Box::new(CopyName))
-            .menu("Refresh", Box::new(Refresh)),
+        MenuKind::Index => {
+            let m = menu.menu("Modify index…", Box::new(ModifyObject));
+            let m = if maintains.index {
+                m.menu("Maintenance…", Box::new(MaintenanceDialog))
+            } else {
+                m
+            };
+            m.menu("Copy name", Box::new(CopyName))
+                .menu("Refresh", Box::new(Refresh))
+        }
         MenuKind::Object => if modifiable {
             menu.menu("Modify…", Box::new(ModifyObject))
         } else {
@@ -1637,6 +1672,7 @@ fn render_row(
         .menu("Edit comment…", Box::new(EditComment))
         .menu("Copy name", Box::new(CopyName))
         .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
+        .menu("Add to or remove from bookmarks", Box::new(ToggleBookmark))
         .menu("Drop…", Box::new(DropObject))
         .menu("Refresh", Box::new(Refresh)),
         MenuKind::Code => menu
@@ -1649,6 +1685,7 @@ fn render_row(
             .menu("Edit comment…", Box::new(EditComment))
             .menu("Copy name", Box::new(CopyName))
             .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
+            .menu("Add to or remove from bookmarks", Box::new(ToggleBookmark))
             .menu("Drop…", Box::new(DropObject))
             .menu("Refresh", Box::new(Refresh)),
         MenuKind::Column => menu
@@ -1729,7 +1766,8 @@ impl Render for SchemaSidebar {
                 this.copy(t, cx)
             }))
             .on_action(cx.listener(|this, _: &CopyQualifiedName, _, cx| {
-                let t = this.selected_target().map(|t| t.qualified());
+                let d = this.conns.read(cx).session.info().dialect();
+                let t = this.selected_target().map(|t| t.qualified(d));
                 this.copy(t, cx)
             }))
             .on_action(cx.listener(|this, _: &ExportRelation, _, cx| {
@@ -2057,6 +2095,11 @@ impl Render for SchemaSidebar {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleFavorite, _, cx| this.toggle_favorite(cx)))
+            .on_action(cx.listener(|this, _: &ToggleBookmark, _, cx| {
+                if let Some(o) = this.selected_object() {
+                    cx.emit(SidebarEvent::Bookmark(o));
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &QuickDocumentation, _, cx| this.quick_documentation(cx)),
             )
@@ -2283,8 +2326,8 @@ fn quick_panel(q: &QuickPanel, cx: &mut Context<SchemaSidebar>) -> impl IntoElem
                 .child(
                     Button::new("quick-close")
                         .small()
-                        .ghost()
                         .icon(IconName::X)
+                        .with_variant(crate::ui::destructive(cx))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.quick = None;
                             cx.notify();

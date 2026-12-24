@@ -1,0 +1,41 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "cost_info": {
+      "query_cost": "5056.25"
+    },
+    "ordering_operation": {
+      "using_temporary_table": true,
+      "using_filesort": true,
+      "grouping_operation": {
+        "using_filesort": false,
+        "table": {
+          "table_name": "orders",
+          "access_type": "index",
+          "possible_keys": [
+            "orders_customer"
+          ],
+          "key": "orders_customer",
+          "used_key_parts": [
+            "customer_id"
+          ],
+          "key_length": "5",
+          "rows_examined_per_scan": 50160,
+          "rows_produced_per_join": 50160,
+          "filtered": "100.00",
+          "cost_info": {
+            "read_cost": "40.25",
+            "eval_cost": "5016.00",
+            "prefix_cost": "5056.25",
+            "data_read_per_join": "8M"
+          },
+          "used_columns": [
+            "id",
+            "customer_id",
+            "total"
+          ]
+        }
+      }
+    }
+  }
+}

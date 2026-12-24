@@ -10,9 +10,8 @@
 
 use crate::describe::{ColumnDef, ForeignKeyDef, IndexDef, KeyDef, TableDescription};
 use crate::load::{LoadColumn, LoadTarget};
-use crate::sql::quote_ident;
 use crate::type_map::{TargetType, map_column};
-use crate::{CoreError, EngineKind};
+use crate::{CoreError, Dialect, EngineKind, dialect_for};
 
 /// What happens to the target table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,15 +170,99 @@ pub fn load_target(schema: Option<&str>, table: &str, columns: &[CopyColumn]) ->
     }
 }
 
-/// `SELECT "a", "b" FROM "s"."t"`: the source rows, in the target's column order.
-pub fn select_sql(schema: &str, table: &str, columns: &[CopyColumn]) -> Result<String, CoreError> {
-    let cols: Result<Vec<_>, _> = columns.iter().map(|c| quote_ident(&c.name)).collect();
-    let from = if schema.is_empty() {
-        quote_ident(table)?
-    } else {
-        format!("{}.{}", quote_ident(schema)?, quote_ident(table)?)
+fn mysql_family(e: EngineKind) -> bool {
+    matches!(e, EngineKind::MySql | EngineKind::MariaDb)
+}
+
+/// How a column is read so it means the same on the target, or `None` to read it as it is.
+fn converted(from: EngineKind, to: EngineKind, c: &CopyColumn, quoted: &str) -> Option<String> {
+    if from == EngineKind::Sqlite || to == EngineKind::Sqlite {
+        return None;
+    }
+    let ty = c.source_type.trim().to_ascii_lowercase();
+    let base = ty.split(['(', ' ']).next().unwrap_or("");
+    let bits = || {
+        ty.split_once('(')
+            .and_then(|(_, a)| a.split_once(')'))
+            .and_then(|(n, _)| n.trim().parse::<u32>().ok())
     };
-    Ok(format!("SELECT {} FROM {from}", cols?.join(", ")))
+    match (mysql_family(from), mysql_family(to)) {
+        // MySQL's `datetime` has no zone and MariaDB refuses one in the text.
+        (false, true)
+            if base == "timestamptz" || ty.contains("with time zone") && base == "timestamp" =>
+        {
+            Some(format!("{quoted} AT TIME ZONE 'UTC'"))
+        }
+        // PostgreSQL prints a bit string; MySQL would read `101` as one hundred and one.
+        (false, true) if base == "bit" && !ty.contains("varying") => {
+            Some(format!("CAST({quoted} AS int8)"))
+        }
+        // The session runs in UTC, but the text does not say so, and the target would read it in
+        // its own zone.
+        (true, false) if base == "timestamp" => Some(format!("CONCAT({quoted}, '+00:00')")),
+        // MySQL sends a bit column as a number; PostgreSQL wants the bits.
+        (true, false) if base == "bit" => bits()
+            .filter(|n| *n > 1)
+            .map(|n| format!("LPAD(BIN({quoted}), {n}, '0')")),
+        _ => None,
+    }
+}
+
+/// The select list, and whether any column is converted on the way.
+fn select_list(
+    from: EngineKind,
+    to: EngineKind,
+    columns: &[CopyColumn],
+) -> Result<(String, bool), CoreError> {
+    let d = dialect_for(from);
+    let mut list = Vec::with_capacity(columns.len());
+    let mut any = false;
+    for c in columns {
+        let quoted = d.quote_ident(&c.name)?;
+        list.push(match converted(from, to, c, &quoted) {
+            Some(expr) => {
+                any = true;
+                format!("{expr} AS {quoted}")
+            }
+            None => quoted,
+        });
+    }
+    Ok((list.join(", "), any))
+}
+
+/// `SELECT "a", "b" FROM "s"."t"`: the source rows, in the target's column order, written in the
+/// source's quoting.
+pub fn select_sql(
+    from: EngineKind,
+    to: EngineKind,
+    schema: &str,
+    table: &str,
+    columns: &[CopyColumn],
+) -> Result<String, CoreError> {
+    let d = dialect_for(from);
+    let source = if schema.is_empty() {
+        d.quote_ident(table)?
+    } else {
+        format!("{}.{}", d.quote_ident(schema)?, d.quote_ident(table)?)
+    };
+    let (list, _) = select_list(from, to, columns)?;
+    Ok(format!("SELECT {list} FROM {source}"))
+}
+
+/// The query to copy a result from: `sql` as it is, or wrapped when a column has to be converted.
+pub fn select_from_query(
+    from: EngineKind,
+    to: EngineKind,
+    sql: &str,
+    columns: &[CopyColumn],
+) -> Result<String, CoreError> {
+    let (list, any) = select_list(from, to, columns)?;
+    if !any {
+        return Ok(sql.to_owned());
+    }
+    // The line break ends a trailing `--` comment.
+    let inner = sql.trim_end().trim_end_matches(';');
+    Ok(format!("SELECT {list} FROM ({inner}\n) AS saveslot_t"))
 }
 
 /// The statements for copying into `target` on engine `to`.
@@ -200,7 +283,8 @@ pub fn copy_ddl(
             "a table needs at least one column".into(),
         ));
     }
-    let qualified = target.qualified()?;
+    let d = dialect_for(to);
+    let qualified = target.qualified(d)?;
     if mode == CopyMode::Replace {
         ddl.setup.push(format!("DROP TABLE IF EXISTS {qualified}"));
     }
@@ -214,18 +298,18 @@ pub fn copy_ddl(
                 c.name
             )));
         }
-        let null = if c.not_null { " NOT NULL" } else { "" };
-        lines.push(format!(
-            "  {} {}{null}",
-            quote_ident(&c.name)?,
-            c.target.name.trim()
-        ));
+        let mut ty = c.target.name.trim().to_owned();
+        if mysql_family(to) && is_key_column(&c.name, shape, extras) {
+            ty = indexable(&ty);
+        }
+        let null = null_clause(to, &ty, c.not_null);
+        lines.push(format!("  {} {ty}{null}", d.quote_ident(&c.name)?));
     }
     if !shape.primary_key.is_empty() {
         if all_copied(&shape.primary_key) {
             lines.push(format!(
                 "  PRIMARY KEY ({})",
-                ident_list(&shape.primary_key)?
+                ident_list(d, &shape.primary_key)?
             ));
         } else {
             ddl.skipped
@@ -249,7 +333,7 @@ pub fn copy_ddl(
     // table; it does not check that the referenced table exists until rows are written.
     if to == EngineKind::Sqlite {
         for fk in &fks {
-            lines.push(format!("  {}", fk_clause(fk, None)?));
+            lines.push(format!("  {}", fk_clause(d, fk, None)?));
         }
     }
     ddl.setup.push(format!(
@@ -288,16 +372,32 @@ pub fn copy_ddl(
             let on = match &target.schema {
                 // An index lives in its table's schema; only SQLite writes the schema on the name.
                 Some(s) if to == EngineKind::Sqlite => {
-                    format!("{}.{}", quote_ident(s)?, quote_ident(&name)?)
+                    format!("{}.{}", d.quote_ident(s)?, d.quote_ident(&name)?)
                 }
-                _ => quote_ident(&name)?,
+                _ => d.quote_ident(&name)?,
             };
             let table = if to == EngineKind::Sqlite {
-                quote_ident(&target.table)?
+                d.quote_ident(&target.table)?
             } else {
                 qualified.clone()
             };
-            let list: Result<Vec<_>, _> = cols.iter().map(|c| ordered_ident(c)).collect();
+            let list: Result<Vec<_>, CoreError> = cols
+                .iter()
+                .map(|c| {
+                    let ordered = ordered_ident(d, c)?;
+                    // A long column outside a key is indexed by its start.
+                    let long = mysql_family(to)
+                        && !unique
+                        && columns
+                            .iter()
+                            .any(|x| x.name == bare(strip_order(c)) && is_long(&x.target.name));
+                    Ok(match ordered.split_once(' ') {
+                        Some((n, order)) if long => format!("{n}(191) {order}"),
+                        None if long => format!("{ordered}(191)"),
+                        _ => ordered,
+                    })
+                })
+                .collect();
             ddl.finish.push(format!(
                 "CREATE {}INDEX {on} ON {table} ({})",
                 if unique { "UNIQUE " } else { "" },
@@ -307,14 +407,61 @@ pub fn copy_ddl(
     }
     if to != EngineKind::Sqlite {
         for fk in fks {
-            let name = object_name(&target.table, &fk.columns, "fkey");
+            // MySQL's constraint names are unique in the whole database, and the table being
+            // replaced still holds its own until the load ends: the server names these.
+            let name = (!mysql_family(to)).then(|| object_name(&target.table, &fk.columns, "fkey"));
             ddl.foreign_keys.push(format!(
                 "ALTER TABLE {qualified} ADD {}",
-                fk_clause(fk, Some((&name, target.schema.as_deref())))?
+                fk_clause(d, fk, Some((name.as_deref(), target.schema.as_deref())))?
             ));
         }
     }
     Ok(ddl)
+}
+
+/// Whether the column is part of the primary key or of a unique key that is recreated.
+fn is_key_column(name: &str, shape: &SourceShape, extras: CopyExtras) -> bool {
+    let has = |cols: &[String]| cols.iter().any(|c| bare(strip_order(c)) == name);
+    has(&shape.primary_key)
+        || extras.indexes
+            && (shape.unique_keys.iter().any(|k| has(k))
+                || shape.indexes.iter().any(|i| i.unique && has(&i.columns)))
+}
+
+/// A `TEXT` or `BLOB` column, which MySQL and MariaDB can only index by a prefix.
+fn is_long(ty: &str) -> bool {
+    let t = ty.trim().to_ascii_lowercase();
+    t.ends_with("text") || t.ends_with("blob")
+}
+
+/// The longest type a MySQL key can hold whole (3072 bytes), for a long key column; a value that
+/// does not fit fails its row rather than being compared by its start.
+fn indexable(ty: &str) -> String {
+    let t = ty.to_ascii_lowercase();
+    if !is_long(&t) {
+        ty.to_owned()
+    } else if t.ends_with("blob") {
+        "varbinary(3072)".into()
+    } else {
+        "varchar(768)".into()
+    }
+}
+
+/// `NOT NULL`, or for a MariaDB `TIMESTAMP` that may be null, `NULL`: without it the server adds
+/// `NOT NULL` and a default of the current time.
+pub(crate) fn null_clause(to: EngineKind, ty: &str, not_null: bool) -> &'static str {
+    if not_null {
+        " NOT NULL"
+    } else if mysql_family(to)
+        && ty
+            .trim_start()
+            .to_ascii_lowercase()
+            .starts_with("timestamp")
+    {
+        " NULL"
+    } else {
+        ""
+    }
 }
 
 /// Why an index cannot be rebuilt from its columns.
@@ -364,38 +511,43 @@ fn bare(name: &str) -> String {
 }
 
 /// The column and its order, quoted for the target.
-fn ordered_ident(c: &str) -> Result<String, CoreError> {
+fn ordered_ident(d: &dyn Dialect, c: &str) -> Result<String, CoreError> {
     let t = c.trim();
     let name = strip_order(t);
     let order = &t[name.len()..];
     Ok(format!(
         "{}{}",
-        quote_ident(&bare(name))?,
+        d.quote_ident(&bare(name))?,
         order.to_uppercase()
     ))
 }
 
-fn ident_list(cols: &[String]) -> Result<String, CoreError> {
-    let q: Result<Vec<_>, _> = cols.iter().map(|c| quote_ident(c)).collect();
+fn ident_list(d: &dyn Dialect, cols: &[String]) -> Result<String, CoreError> {
+    let q: Result<Vec<_>, _> = cols.iter().map(|c| d.quote_ident(c)).collect();
     Ok(q?.join(", "))
 }
 
-/// `FOREIGN KEY (…) REFERENCES …`, named when `named` is given. The referenced table is looked
-/// for next to the copy (in `schema`), since that is where a copy of it lands.
-fn fk_clause(fk: &ForeignKeyDef, named: Option<(&str, Option<&str>)>) -> Result<String, CoreError> {
+/// `FOREIGN KEY (…) REFERENCES …`. `added` is given for `ALTER TABLE … ADD`: the constraint's name
+/// (`None`: the server's) and the schema to look for the referenced table in, next to the copy,
+/// since that is where a copy of it lands.
+fn fk_clause(
+    d: &dyn Dialect,
+    fk: &ForeignKeyDef,
+    added: Option<(Option<&str>, Option<&str>)>,
+) -> Result<String, CoreError> {
     let mut s = String::new();
-    let schema = named.and_then(|(_, s)| s);
-    if let Some((name, _)) = named {
-        s.push_str(&format!("CONSTRAINT {} ", quote_ident(name)?));
+    let (name, schema) = added.unwrap_or((None, None));
+    if let Some(name) = name {
+        s.push_str(&format!("CONSTRAINT {} ", d.quote_ident(name)?));
     }
     let table = match schema {
-        Some(sc) => format!("{}.{}", quote_ident(sc)?, quote_ident(&fk.ref_table)?),
-        None => quote_ident(&fk.ref_table)?,
+        Some(sc) => format!("{}.{}", d.quote_ident(sc)?, d.quote_ident(&fk.ref_table)?),
+        None => d.quote_ident(&fk.ref_table)?,
     };
     s.push_str(&format!(
         "FOREIGN KEY ({}) REFERENCES {table} ({})",
-        ident_list(&fk.columns)?,
-        ident_list(&fk.ref_columns)?
+        ident_list(d, &fk.columns)?,
+        ident_list(d, &fk.ref_columns)?
     ));
     for (kw, action) in [("UPDATE", &fk.on_update), ("DELETE", &fk.on_delete)] {
         let a = action.trim().to_ascii_uppercase();
@@ -614,14 +766,120 @@ mod tests {
     #[test]
     fn the_select_lists_the_columns_in_order() {
         let (cols, _) = setup();
-        let columns = map_columns(EngineKind::Postgres, EngineKind::Sqlite, &cols, &[]);
+        let (from, to) = (EngineKind::Postgres, EngineKind::Sqlite);
+        let columns = map_columns(from, to, &cols, &[]);
         assert_eq!(
-            select_sql("public", "orders", &columns).unwrap(),
+            select_sql(from, to, "public", "orders", &columns).unwrap(),
             "SELECT \"id\", \"customer_id\", \"placed\", \"Note\" FROM \"public\".\"orders\""
         );
         assert_eq!(
-            select_sql("", "t", &columns[..1]).unwrap(),
+            select_sql(from, to, "", "t", &columns[..1]).unwrap(),
             "SELECT \"id\" FROM \"t\""
+        );
+        assert_eq!(
+            select_from_query(from, to, "SELECT * FROM t;", &columns).unwrap(),
+            "SELECT * FROM t;",
+            "nothing to convert: the query is left alone"
+        );
+    }
+
+    #[test]
+    fn values_that_would_change_meaning_on_the_other_side_are_converted_as_they_are_read() {
+        let cols = |types: &[&str]| -> Vec<CopyColumn> {
+            types
+                .iter()
+                .enumerate()
+                .map(|(i, t)| CopyColumn {
+                    name: format!("c{i}"),
+                    source_type: (*t).into(),
+                    target: TargetType {
+                        name: "x".into(),
+                        fidelity: Fidelity::Exact,
+                    },
+                    not_null: false,
+                })
+                .collect()
+        };
+        // A zoned time written into MySQL's datetime, and PostgreSQL's bit strings.
+        let pg = cols(&["timestamp with time zone", "bit(3)", "text"]);
+        assert_eq!(
+            select_sql(EngineKind::Postgres, EngineKind::MySql, "s", "t", &pg).unwrap(),
+            "SELECT \"c0\" AT TIME ZONE 'UTC' AS \"c0\", CAST(\"c1\" AS int8) AS \"c1\", \"c2\" \
+             FROM \"s\".\"t\""
+        );
+        // MySQL prints a timestamp in the session's UTC without saying so, and a bit as a number.
+        let my = cols(&["timestamp(6)", "bit(3)", "bit(1)"]);
+        assert_eq!(
+            select_sql(EngineKind::MariaDb, EngineKind::Postgres, "s", "t", &my).unwrap(),
+            "SELECT CONCAT(`c0`, '+00:00') AS `c0`, LPAD(BIN(`c1`), 3, '0') AS `c1`, `c2` \
+             FROM `s`.`t`"
+        );
+        assert_eq!(
+            select_from_query(
+                EngineKind::MySql,
+                EngineKind::Cockroach,
+                "SELECT 1; ",
+                &my[..1]
+            )
+            .unwrap(),
+            "SELECT CONCAT(`c0`, '+00:00') AS `c0` FROM (SELECT 1\n) AS saveslot_t"
+        );
+        // Between MySQL and MariaDB nothing needs converting.
+        assert_eq!(
+            select_sql(EngineKind::MySql, EngineKind::MariaDb, "", "t", &my[..1]).unwrap(),
+            "SELECT `c0` FROM `t`"
+        );
+    }
+
+    #[test]
+    fn a_table_copied_into_mysql_is_quoted_its_way_with_keys_it_can_index() {
+        let cols = vec![
+            col("id", "text", false),
+            col("body", "text", true),
+            col("seen", "timestamp", true),
+        ];
+        let shape = SourceShape {
+            primary_key: vec!["id".into()],
+            unique_keys: vec![],
+            indexes: vec![index("t_body_idx", &["body"], false)],
+            foreign_keys: vec![ForeignKeyDef {
+                columns: vec!["id".into()],
+                ..fk()
+            }],
+        };
+        let mut columns = map_columns(EngineKind::MariaDb, EngineKind::MySql, &cols, &[]);
+        columns[0].target.name = "longtext".into();
+        columns[1].target.name = "longtext".into();
+        let target = load_target(Some("shop"), "t", &columns);
+        let ddl = copy_ddl(
+            EngineKind::MySql,
+            &target,
+            &columns,
+            CopyMode::Create,
+            &shape,
+            CopyExtras {
+                indexes: true,
+                foreign_keys: true,
+            },
+        )
+        .unwrap();
+        // A TEXT key cannot be indexed whole; a nullable TIMESTAMP must say NULL on MariaDB.
+        assert_eq!(
+            ddl.setup[0],
+            "CREATE TABLE `shop`.`t` (\n  `id` varchar(768) NOT NULL,\n  `body` longtext,\n  \
+             `seen` timestamp NULL,\n  PRIMARY KEY (`id`)\n)"
+        );
+        assert_eq!(
+            ddl.finish,
+            vec!["CREATE INDEX `t_body_idx` ON `shop`.`t` (`body`(191))"]
+        );
+        // No constraint name: a replaced table's old constraints still hold theirs.
+        assert_eq!(
+            ddl.foreign_keys,
+            vec![
+                "ALTER TABLE `shop`.`t` ADD FOREIGN KEY (`id`) REFERENCES `shop`.`customers` \
+                 (`id`) ON DELETE CASCADE"
+            ]
         );
     }
 }

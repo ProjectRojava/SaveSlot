@@ -6,6 +6,7 @@
 //! the editor kit's providers. Parameters (`:id`, `${var}`) are masked with same-length filler
 //! before analysis so the script parses and every offset stays valid.
 
+use crate::i18n::t;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -43,6 +44,10 @@ pub(super) struct Shared {
     /// What inspections need to know about the connection (ADR-073).
     production: bool,
     server_version: Option<(u32, u32)>,
+    /// MySQL and MariaDB: the server's case rule for tables and the current database.
+    name_rules: Option<saveslot_core::NameRules>,
+    /// MySQL and MariaDB: the session's `sql_mode`.
+    sql_mode: Option<String>,
     /// Where `inspections.toml` is read from, on the analysis thread.
     config_dir: std::path::PathBuf,
     /// The inspection findings of the newest analysis, for the code actions.
@@ -88,15 +93,27 @@ pub(super) struct Language {
     pub(super) tab_stop_span: Range<usize>,
 }
 
+/// What the connected server told the session, for the rules that depend on it.
+pub(super) struct ServerFacts {
+    pub(super) version: Option<(u32, u32)>,
+    pub(super) name_rules: Option<saveslot_core::NameRules>,
+    pub(super) sql_mode: Option<String>,
+}
+
 impl Language {
     pub(super) fn new(
         engine: saveslot_core::EngineKind,
         dialect: SqlDialect,
         patterns: ParamPatterns,
         production: bool,
-        server_version: Option<(u32, u32)>,
+        facts: ServerFacts,
         config_dir: std::path::PathBuf,
     ) -> Self {
+        let ServerFacts {
+            version: server_version,
+            name_rules,
+            sql_mode,
+        } = facts;
         Self {
             shared: Rc::new(RefCell::new(Shared {
                 analysis: None,
@@ -108,6 +125,8 @@ impl Language {
                 search_path: Vec::new(),
                 production,
                 server_version,
+                name_rules,
+                sql_mode,
                 config_dir,
                 findings: Vec::new(),
                 profile_problems: Vec::new(),
@@ -176,12 +195,19 @@ struct Job {
     version: u64,
     production: bool,
     server_version: Option<(u32, u32)>,
+    name_rules: Option<saveslot_core::NameRules>,
+    sql_mode: Option<String>,
     config_dir: std::path::PathBuf,
+    /// The open workspace folder, whose settings lie over the user's.
+    workspace: Option<std::path::PathBuf>,
 }
 
-/// The shipped templates with the user's `templates/*.toml` over them, files in name order. A
-/// missing folder is the normal case.
-fn read_templates(config_dir: &std::path::Path) -> saveslot_lang::TemplateSet {
+/// The shipped templates with the user's `templates/*.toml` over them and the workspace's over
+/// those, files in name order. A missing folder is the normal case.
+fn read_templates(
+    config_dir: &std::path::Path,
+    workspace: Option<&std::path::Path>,
+) -> saveslot_lang::TemplateSet {
     let mut files: Vec<_> = std::fs::read_dir(config_dir.join("templates"))
         .into_iter()
         .flatten()
@@ -190,9 +216,13 @@ fn read_templates(config_dir: &std::path::Path) -> saveslot_lang::TemplateSet {
         .filter(|p| p.extension().is_some_and(|x| x == "toml"))
         .collect();
     files.sort();
+    let shared = workspace
+        .map(|root| saveslot_store::read_workspace_folder(root, "templates", "toml"))
+        .unwrap_or_default();
     let texts: Vec<String> = files
         .iter()
         .filter_map(|p| std::fs::read_to_string(p).ok())
+        .chain(shared.into_iter().map(|(_, text)| text))
         .collect();
     let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
     saveslot_lang::TemplateSet::from_layers(&refs)
@@ -225,15 +255,25 @@ impl Job {
             version: self.version,
             production: self.production,
             server_version: self.server_version,
+            name_rules: self.name_rules,
+            sql_mode: self.sql_mode,
             ..FileContext::default()
         };
         // Read here, off the main thread: a missing file is the normal case.
-        let (profile, profile_problems) =
-            match std::fs::read_to_string(self.config_dir.join("inspections.toml")) {
-                Ok(text) => saveslot_lang::InspectionProfile::read(&text),
-                Err(_) => Default::default(),
-            };
-        let templates = Arc::new(read_templates(&self.config_dir));
+        let mut profile = saveslot_lang::InspectionProfile::default();
+        let mut profile_problems = Vec::new();
+        let own = std::fs::read_to_string(self.config_dir.join("inspections.toml")).ok();
+        let shared = self
+            .workspace
+            .as_deref()
+            .and_then(|root| saveslot_store::read_workspace_file(root, "inspections.toml"));
+        for (text, from) in [(own, ""), (shared, "workspace ")] {
+            let Some(text) = text else { continue };
+            let (layer, problems) = saveslot_lang::InspectionProfile::read(&text);
+            saveslot_lang::Layer::overlay(&mut profile, layer);
+            profile_problems.extend(problems.into_iter().map(|p| format!("{from}{p}")));
+        }
+        let templates = Arc::new(read_templates(&self.config_dir, self.workspace.as_deref()));
         let analysis = Arc::new(Analysis::new(
             &self.masked,
             self.dialect,
@@ -418,6 +458,12 @@ impl CodeActionProvider for FixProvider {
             }
             return Task::ready(Ok(()));
         }
+        if chosen.kind == saveslot_lang::ActionKind::Refactor {
+            let label = t!("history-before-action", action = chosen.title.clone());
+            let _ = self
+                .tab
+                .update(cx, |t, cx| t.snapshot_before_refactoring(&label, cx));
+        }
         // Later edits first, so the positions of the earlier ones stay valid; all of them are
         // applied in this one call.
         let mut edits = chosen.edits;
@@ -497,6 +543,7 @@ pub(crate) fn lsp_kind(k: saveslot_lang::CompletionKind) -> lsp::CompletionItemK
         K::Alias => lsp::CompletionItemKind::VARIABLE,
         K::Snippet => lsp::CompletionItemKind::SNIPPET,
         K::Value => lsp::CompletionItemKind::ENUM_MEMBER,
+        K::Operator => lsp::CompletionItemKind::OPERATOR,
     }
 }
 
@@ -795,7 +842,10 @@ impl QueryTab {
             version,
             production: s.production,
             server_version: s.server_version,
+            name_rules: s.name_rules.clone(),
+            sql_mode: s.sql_mode.clone(),
             config_dir: s.config_dir.clone(),
+            workspace: crate::workspace_state::current(cx).map(|w| w.read(cx).open.root.clone()),
         })
     }
 
@@ -883,7 +933,7 @@ impl QueryTab {
     }
 
     /// Open what the name at `offset` refers to: select an alias or CTE in the script, or ask the
-    /// workspace to open a table or view of the model.
+    /// main window to open a table or view of the model.
     pub(super) fn open_declaration(
         &mut self,
         offset: usize,
@@ -934,6 +984,8 @@ impl QueryTab {
             return Err("The script is still being analysed. Try again in a moment.".into());
         };
         let edits = saveslot_lang::rename(&analysis, offset, name).map_err(|r| r.0)?;
+        let label = t!("usages-before-rename", name = name.to_owned());
+        self.snapshot_before_refactoring(&label, cx);
         self.apply_edits(edits, window, cx);
         Ok(())
     }
@@ -1016,25 +1068,30 @@ impl QueryTab {
             .update(cx, |e, cx| e.show_completions(window, cx));
     }
 
-    /// The `code-style.toml` in the config folder, or the default style when there is none or it
-    /// does not parse (the problem is reported in the messages).
+    /// `code-style.toml` from the config folder with the workspace's over it, or the default
+    /// style when there is none. A file that does not parse is left out and reported.
     fn format_style(&mut self, cx: &gpui_kit::App) -> FormatStyle {
         let path = cx
             .global::<AppState>()
             .store
             .config_dir
             .join("code-style.toml");
-        match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                let (layer, problems): (saveslot_lang::StyleLayer, _) =
-                    saveslot_lang::load_layers(&[&text]);
-                for p in problems {
-                    self.log(true, p);
-                }
-                layer.style()
-            }
-            Err(_) => FormatStyle::default(),
+        let own = std::fs::read_to_string(&path).ok();
+        let shared =
+            crate::workspace_state::current(cx).and_then(|w| w.read(cx).layer("code-style.toml"));
+        let texts: Vec<&str> = [&own, &shared]
+            .into_iter()
+            .flatten()
+            .map(|t| t.as_str())
+            .collect();
+        if texts.is_empty() {
+            return FormatStyle::default();
         }
+        let (layer, problems): (saveslot_lang::StyleLayer, _) = saveslot_lang::load_layers(&texts);
+        for p in problems {
+            self.log(true, p);
+        }
+        layer.style()
     }
 
     /// Format the selection, or the whole script when nothing is selected. One undo step.

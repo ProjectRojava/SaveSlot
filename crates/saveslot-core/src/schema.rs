@@ -123,20 +123,20 @@ pub struct RelationRef {
 }
 
 impl RelationRef {
-    /// `"schema"."name"` quoted with `quote_ident`.
-    pub fn qualified(&self) -> String {
-        let q = |s: &str| crate::sql::quote_ident(s).unwrap_or_else(|_| s.to_owned());
+    /// The schema and name, quoted as `d` quotes identifiers.
+    pub fn qualified(&self, d: &dyn crate::Dialect) -> String {
+        let q = |s: &str| d.quote_ident(s).unwrap_or_else(|_| s.to_owned());
         format!("{}.{}", q(&self.schema), q(&self.name))
     }
 
     /// `SELECT * FROM "schema"."name"`: every shown column, no limit (CockroachDB's hidden columns are not in `*`).
-    pub fn export_all_sql(&self) -> String {
-        format!("SELECT * FROM {}", self.qualified())
+    pub fn export_all_sql(&self, d: &dyn crate::Dialect) -> String {
+        format!("SELECT * FROM {}", self.qualified(d))
     }
 
     /// `SELECT * FROM "schema"."name" LIMIT n;` for the sidebar's "Select top rows".
-    pub fn select_star_sql(&self, limit: u32) -> String {
-        format!("SELECT * FROM {} LIMIT {limit};", self.qualified())
+    pub fn select_star_sql(&self, d: &dyn crate::Dialect, limit: u32) -> String {
+        format!("SELECT * FROM {} LIMIT {limit};", self.qualified(d))
     }
 }
 
@@ -1183,10 +1183,14 @@ mod tests {
             name: "t\"x".into(),
             kind: Kind::T,
         };
-        assert_eq!(r.qualified(), "\"My Schema\".\"t\"\"x\"");
+        let pg = crate::dialect_for(crate::EngineKind::Postgres);
+        assert_eq!(r.qualified(pg), "\"My Schema\".\"t\"\"x\"");
         assert_eq!(
-            r.select_star_sql(5),
+            r.select_star_sql(pg, 5),
             "SELECT * FROM \"My Schema\".\"t\"\"x\" LIMIT 5;"
         );
+        // MySQL reads a double-quoted name as a string.
+        let my = crate::dialect_for(crate::EngineKind::MySql);
+        assert_eq!(r.export_all_sql(my), "SELECT * FROM `My Schema`.`t\"x`");
     }
 }

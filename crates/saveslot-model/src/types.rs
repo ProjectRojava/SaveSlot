@@ -5,7 +5,7 @@ use saveslot_core::{EngineKind, IndexKey};
 use serde::{Deserialize, Serialize};
 
 /// Bump on every change to a serialized type; stored models of another version are discarded.
-pub const MODEL_VERSION: u32 = 4;
+pub const MODEL_VERSION: u32 = 6;
 
 /// Stable identity of an object: the catalog and OID where the engine has them (a `pg_class` and
 /// a `pg_proc` row may share an OID number, so the catalog is part of the id), else the qualified
@@ -118,6 +118,11 @@ pub enum ObjectKind {
     ForeignServer,
     Publication,
     Subscription,
+    /// MySQL and MariaDB: a scheduled statement of a database.
+    Event,
+    /// MySQL and MariaDB accounts and roles: database-level, listed when the session may read them.
+    User,
+    Role,
     /// CockroachDB.
     Region,
     Job,
@@ -150,6 +155,9 @@ impl ObjectKind {
             ObjectKind::ForeignServer => "foreign server",
             ObjectKind::Publication => "publication",
             ObjectKind::Subscription => "subscription",
+            ObjectKind::Event => "event",
+            ObjectKind::User => "user",
+            ObjectKind::Role => "role",
             ObjectKind::Region => "region",
             ObjectKind::Job => "job",
             ObjectKind::Changefeed => "changefeed",
@@ -179,6 +187,8 @@ impl ObjectKind {
                 | ObjectKind::Publication
                 | ObjectKind::Subscription
                 | ObjectKind::Region
+                | ObjectKind::User
+                | ObjectKind::Role
                 | ObjectKind::Job
                 | ObjectKind::Changefeed
         )
@@ -226,6 +236,19 @@ pub enum Body {
     /// Enum, composite and range types.
     Type(TypeBody),
     Domain(DomainBody),
+    Event(EventBody),
+}
+
+/// A MySQL or MariaDB event.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventBody {
+    /// `EVERY 1 DAY` or `AT 2030-01-01 00:00:00`, as the server states it.
+    pub schedule: String,
+    /// `ENABLED`, `DISABLED` or `SLAVESIDE_DISABLED`.
+    pub status: String,
+    pub definer: String,
+    /// At `Sources`: its `CREATE EVENT` text.
+    pub source: Option<String>,
 }
 
 /// A user-defined type.
@@ -342,6 +365,19 @@ pub struct TableBody {
     pub autoincrement: bool,
     /// SQLite, at `Sources`: the `CREATE TABLE` text as stored.
     pub create_sql: Option<String>,
+    /// MySQL and MariaDB table options.
+    pub mysql: Option<MySqlTableOptions>,
+}
+
+/// What `information_schema.tables` says about a MySQL or MariaDB table.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MySqlTableOptions {
+    pub engine: String,
+    pub row_format: String,
+    pub charset: String,
+    pub collation: String,
+    /// The next `AUTO_INCREMENT` value, when the table has such a column.
+    pub auto_increment: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -369,6 +405,16 @@ pub struct Column {
     pub identity: Option<Identity>,
     pub generated: Option<GeneratedColumn>,
     pub hidden: bool,
+    /// MySQL 8 and MariaDB `INVISIBLE`: left out of `SELECT *`, so a read of the table does not
+    /// show it unless named.
+    pub invisible: bool,
+    /// MySQL and MariaDB integer types written `UNSIGNED` (also part of `type_name`).
+    pub unsigned: bool,
+    /// MySQL and MariaDB `AUTO_INCREMENT`: the server fills the column when it is left out.
+    pub auto_increment: bool,
+    /// MySQL and MariaDB `ON UPDATE CURRENT_TIMESTAMP`: what the server stores on every update of
+    /// the row, as the expression after `ON UPDATE`.
+    pub on_update: Option<String>,
     pub collation: Option<String>,
     pub comment: Option<String>,
 }
@@ -384,6 +430,7 @@ impl Column {
                 g.expr,
                 if g.stored { "STORED" } else { "VIRTUAL" }
             )),
+            (None, None) if self.auto_increment => Some("AUTO_INCREMENT".into()),
             (None, None) => None,
         }
     }
@@ -635,6 +682,7 @@ impl Object {
             Body::Generic(g) => g.source.as_deref(),
             Body::Type(t) => t.source.as_deref(),
             Body::Domain(d) => d.source.as_deref(),
+            Body::Event(e) => e.source.as_deref(),
             Body::None | Body::Table(_) | Body::Sequence(_) => None,
         }
     }

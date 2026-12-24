@@ -96,6 +96,22 @@ impl DbError {
     pub fn is_retryable(&self) -> bool {
         self.sqlstate == "40001"
     }
+
+    /// The error for an object that was dropped after a catalog query listed it and before a
+    /// function such as `pg_get_indexdef` looked it up (ADR-095): an internal error on PostgreSQL,
+    /// "undefined function" on CockroachDB. Neither server translates these texts.
+    pub fn is_dropped_meanwhile(&self) -> bool {
+        match self.sqlstate.as_str() {
+            "XX000" => [
+                "could not open relation with OID ",
+                "cache lookup failed for ",
+            ]
+            .iter()
+            .any(|start| self.message.starts_with(start)),
+            "42883" => self.message.ends_with(" is being dropped"),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Error)]
@@ -121,5 +137,36 @@ pub enum CoreError {
 impl From<DbError> for CoreError {
     fn from(e: DbError) -> Self {
         CoreError::Db(Box::new(e))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db(sqlstate: &str, message: &str) -> DbError {
+        DbError {
+            sqlstate: sqlstate.into(),
+            severity: "ERROR".into(),
+            message: message.into(),
+            detail: None,
+            hint: None,
+            position: None,
+            context: None,
+        }
+    }
+
+    #[test]
+    fn only_an_object_that_vanished_counts_as_dropped_meanwhile() {
+        for (sqlstate, text) in [
+            ("XX000", "could not open relation with OID 112123"),
+            ("XX000", "cache lookup failed for index 16390"),
+            ("42883", "function \"f\" is being dropped"),
+        ] {
+            assert!(db(sqlstate, text).is_dropped_meanwhile(), "{text}");
+        }
+        assert!(!db("XX000", "tuple concurrently updated").is_dropped_meanwhile());
+        assert!(!db("42883", "unknown function: f()").is_dropped_meanwhile());
+        assert!(!db("42P01", "relation \"t\" does not exist").is_dropped_meanwhile());
     }
 }

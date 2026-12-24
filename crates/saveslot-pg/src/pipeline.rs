@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use saveslot_core::{CoreError, Visibility, is_system_schema};
+use saveslot_core::{CoreError, Visibility};
 use saveslot_model::{
     DatabaseModel, Level, RefreshAction, SchemaModel, choose_level, decide, wanted_level,
 };
@@ -91,7 +91,7 @@ impl SessionHandle {
             .list_schemas()
             .await?
             .into_iter()
-            .filter(|s| opts.include_system_schemas || !is_system_schema(&s.name))
+            .filter(|s| opts.include_system_schemas || !s.is_system)
             .filter(|s| opts.visibility.schemas.allows(&s.name))
             .map(|s| s.name)
             .collect();

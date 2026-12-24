@@ -1,0 +1,3 @@
+-> Filter: (orders.total > 990.00)  (cost=5056 rows=16718) (actual time=0.526..10.8 rows=497 loops=1)
+    -> Table scan on orders  (cost=5056 rows=50160) (actual time=0.17..7.6 rows=50000 loops=1)
+

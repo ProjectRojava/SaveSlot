@@ -5,7 +5,7 @@ use saveslot_core::{RelationKind, RelationRef, RowIdentity};
 
 use crate::structure::{StructureEvent, StructureTab};
 use crate::tabs::SubView;
-use crate::ui_tests::{Connected, connect_workspace, has_label, rows, wait_for};
+use crate::ui_tests::{Connected, connect_main_window, has_label, rows, wait_for};
 
 fn open_sub(
     cx: &mut TestAppContext,
@@ -50,7 +50,7 @@ fn frame(cx: &mut TestAppContext, c: &Connected) {
 #[gpui_kit::test]
 fn the_structure_view_loads_the_description_on_both_servers(cx: &mut TestAppContext) {
     for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         let st = open_sub(cx, &c, "s5_parent", RelationKind::Table, SubView::Structure);
@@ -70,7 +70,7 @@ fn the_structure_view_loads_the_description_on_both_servers(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn foreign_key_targets_open_their_table_and_reuse_an_open_tab(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let st = open_sub(cx, &c, "s5_parent", RelationKind::Table, SubView::Structure);
@@ -96,7 +96,7 @@ fn foreign_key_targets_open_their_table_and_reuse_an_open_tab(cx: &mut TestAppCo
 
 #[gpui_kit::test]
 fn ddl_view_shows_reconstructed_postgres_and_native_cockroach_ddl(cx: &mut TestAppContext) {
-    if let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") {
+    if let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") {
         let st = open_sub(cx, &c, "s5_parent", RelationKind::Table, SubView::Ddl);
         let ddl = st.read_with(cx, |s, _| s.ddl_text()).unwrap();
         assert!(
@@ -120,7 +120,7 @@ fn ddl_view_shows_reconstructed_postgres_and_native_cockroach_ddl(cx: &mut TestA
         });
         assert_eq!(q.read_with(cx, |q, cx| q.text(cx)), ddl);
     }
-    if let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_CRDB_URL") {
+    if let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_CRDB_URL") {
         let st = open_sub(cx, &c, "s5_parent", RelationKind::Table, SubView::Ddl);
         let ddl = st.read_with(cx, |s, _| s.ddl_text()).unwrap();
         assert!(ddl.starts_with("CREATE TABLE public.s5_parent"), "{ddl}");
@@ -129,7 +129,7 @@ fn ddl_view_shows_reconstructed_postgres_and_native_cockroach_ddl(cx: &mut TestA
 
 #[gpui_kit::test]
 fn views_show_their_definition(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let st = open_sub(cx, &c, "s5_view", RelationKind::View, SubView::Structure);
@@ -140,7 +140,7 @@ fn views_show_their_definition(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn tables_without_a_usable_key_get_a_lock_in_the_explorer(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     wait_for(cx, "tree", |cx| has_label(&rows(cx, &c), "s5_nopk"));

@@ -8,23 +8,23 @@ use saveslot_core::{ConnectionProfile, RelationKind, RelationRef, TxStatus};
 use saveslot_pg::SessionHandle;
 
 use crate::app_view::{AppView, Screen};
+use crate::main_window::MainWindow;
 use crate::query_tab::{QueryTab, ResultBody, RunScope};
 use crate::state::AppState;
-use crate::ui_tests::{Connected, connect_workspace, has_label, open, rows, setup, wait_for};
-use crate::workspace::Workspace;
+use crate::ui_tests::{Connected, connect_main_window, has_label, open, rows, setup, wait_for};
 
-/// A workspace backed by a fake session (no database needed).
-pub(crate) fn fake_workspace(
+/// A main window backed by a fake session (no database needed).
+pub(crate) fn fake_main_window(
     cx: &mut TestAppContext,
-) -> (AnyWindowHandle, Entity<Workspace>, Entity<QueryTab>) {
-    fake_workspace_with(cx, ConnectionProfile::new("fake"))
+) -> (AnyWindowHandle, Entity<MainWindow>, Entity<QueryTab>) {
+    fake_main_window_with(cx, ConnectionProfile::new("fake"))
 }
 
-/// Like [`fake_workspace`], for a profile of your choosing (tag, read-only).
-pub(crate) fn fake_workspace_with(
+/// Like [`fake_main_window`], for a profile of your choosing (tag, read-only).
+pub(crate) fn fake_main_window_with(
     cx: &mut TestAppContext,
     profile: ConnectionProfile,
-) -> (AnyWindowHandle, Entity<Workspace>, Entity<QueryTab>) {
+) -> (AnyWindowHandle, Entity<MainWindow>, Entity<QueryTab>) {
     setup(cx);
     // Fake and real sessions answer from the driver runtime's threads.
     cx.executor().allow_parking();
@@ -32,11 +32,11 @@ pub(crate) fn fake_workspace_with(
     let rt = cx.update(|cx| cx.global::<AppState>().runtime.clone());
     let fake = SessionHandle::fake(&rt);
     cx.update_window(window, |_, w, cx| {
-        view.update(cx, |v, cx| v.open_workspace(profile, None, fake, w, cx))
+        view.update(cx, |v, cx| v.open_main_window(profile, None, fake, w, cx))
     })
     .unwrap();
-    assert!(view.read_with(cx, |v, _| matches!(v.screen, Screen::Workspace)));
-    let ws = view.read_with(cx, |v, _| v.workspace.clone().unwrap());
+    assert!(view.read_with(cx, |v, _| matches!(v.screen, Screen::MainWindow)));
+    let ws = view.read_with(cx, |v, _| v.main_window.clone().unwrap());
     let q = new_query(cx, window, &ws, None);
     q.update(cx, |q, _| q.use_session_for_test(SessionHandle::fake(&rt)));
     (window, ws, q)
@@ -45,7 +45,7 @@ pub(crate) fn fake_workspace_with(
 pub(crate) fn new_query(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
-    ws: &Entity<Workspace>,
+    ws: &Entity<MainWindow>,
     sql: Option<&str>,
 ) -> Entity<QueryTab> {
     let db = ws.read_with(cx, |w, cx| w.conns.read(cx).primary_database());
@@ -98,7 +98,7 @@ fn titles(cx: &mut TestAppContext, q: &Entity<QueryTab>) -> Vec<String> {
 fn run_statement_runs_the_one_under_the_cursor_and_run_all_runs_everything(
     cx: &mut TestAppContext,
 ) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     let sql = "select 1;\nupdate t set a = 2;\ncreate table x (a int);";
     // Cursor inside the second statement.
     set_text(cx, window, &q, sql, sql.find("set a").unwrap());
@@ -123,7 +123,7 @@ fn run_statement_runs_the_one_under_the_cursor_and_run_all_runs_everything(
 
 #[gpui_kit::test]
 fn a_selection_runs_instead_of_the_cursor_statement(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     let sql = "select 1;\nselect 2;\nselect 3;";
     set_text(cx, window, &q, sql, 0);
     // Select the last two statements.
@@ -138,7 +138,7 @@ fn a_selection_runs_instead_of_the_cursor_statement(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn errors_stop_the_script_unless_stop_on_error_is_off(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     let sql = "select 1;\nselect error;\nselect 3;";
     set_text(cx, window, &q, sql, 0);
     run(cx, window, &q, RunScope::All);
@@ -154,7 +154,7 @@ fn errors_stop_the_script_unless_stop_on_error_is_off(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn re_running_replaces_the_previous_results(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     set_text(cx, window, &q, "select 1;\nselect 2;", 0);
     run(cx, window, &q, RunScope::All);
     finished(cx, &q);
@@ -167,7 +167,7 @@ fn re_running_replaces_the_previous_results(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn cancel_stops_the_statement_and_skips_the_rest(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     set_text(
         cx,
         window,
@@ -201,7 +201,7 @@ fn cancel_stops_the_statement_and_skips_the_rest(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_transaction_badge_state_follows_the_session_and_closing_asks_first(cx: &mut TestAppContext) {
-    let (window, ws, q) = fake_workspace(cx);
+    let (window, ws, q) = fake_main_window(cx);
     set_text(cx, window, &q, "begin;\nupdate t set a = 1;", 0);
     run(cx, window, &q, RunScope::All);
     finished(cx, &q);
@@ -260,7 +260,7 @@ fn the_transaction_badge_state_follows_the_session_and_closing_asks_first(cx: &m
 
 #[gpui_kit::test]
 fn switching_database_is_refused_inside_a_transaction(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     set_text(cx, window, &q, "begin", 0);
     run(cx, window, &q, RunScope::Statement);
     finished(cx, &q);
@@ -274,7 +274,7 @@ fn switching_database_is_refused_inside_a_transaction(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn history_is_recorded_searchable_and_persistent(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     set_text(
         cx,
         window,
@@ -305,7 +305,7 @@ fn history_is_recorded_searchable_and_persistent(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_current_statement_is_highlighted(cx: &mut TestAppContext) {
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     let sql = "select 1;\nselect\n  2;\nselect 3;";
     set_text(cx, window, &q, sql, sql.find("  2").unwrap());
     q.update(cx, |q, cx| q.update_highlight(cx));
@@ -323,7 +323,7 @@ fn the_current_statement_is_highlighted(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn select_star_from_the_sidebar_opens_a_prefilled_query_tab(cx: &mut TestAppContext) {
-    let (window, ws, _q) = fake_workspace(cx);
+    let (window, ws, _q) = fake_main_window(cx);
     let sidebar = ws.read_with(cx, |w, _| w.sidebar.clone());
     let rel = RelationRef {
         database: "fake".into(),
@@ -349,7 +349,7 @@ fn select_star_from_the_sidebar_opens_a_prefilled_query_tab(cx: &mut TestAppCont
 // ---- real servers -----------------------------------------------------------------------------
 
 fn real_query(cx: &mut TestAppContext, var: &str) -> Option<(Connected, Entity<QueryTab>)> {
-    let c = connect_workspace(cx, var)?;
+    let c = connect_main_window(cx, var)?;
     let q = new_query(cx, c.window, &c.ws, None);
     Some((c, q))
 }
@@ -533,7 +533,7 @@ fn count_cell(cx: &mut TestAppContext, q: &Entity<QueryTab>) -> String {
 fn consoles_can_share_a_session_and_the_last_one_keeps_it_when_the_owner_closes(
     cx: &mut TestAppContext,
 ) {
-    let (window, ws, q1) = fake_workspace(cx);
+    let (window, ws, q1) = fake_main_window(cx);
     let q2 = new_query(cx, window, &ws, None);
     let conns = ws.read_with(cx, |w, _| w.conns.clone());
     let rt = cx.update(|cx| cx.global::<AppState>().runtime.clone());
@@ -572,7 +572,7 @@ fn consoles_can_share_a_session_and_the_last_one_keeps_it_when_the_owner_closes(
 
 #[gpui_kit::test]
 fn closing_a_console_with_a_script_asks_first(cx: &mut TestAppContext) {
-    let (window, ws, q) = fake_workspace(cx);
+    let (window, ws, q) = fake_main_window(cx);
     let tabs = ws.read_with(cx, |w, _| w.tabs.len());
     set_text(cx, window, &q, "select 1", 0);
     cx.update_window(window, |_, w, cx| {
@@ -597,7 +597,7 @@ fn closing_a_console_with_a_script_asks_first(cx: &mut TestAppContext) {
 fn result_rows_filter_by_value_locally_with_typed_comparison(cx: &mut TestAppContext) {
     use saveslot_core::ValueOp;
     for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             continue;
         };
         let q = new_query(cx, c.window, &c.ws, None);
@@ -640,7 +640,7 @@ fn result_rows_filter_by_value_locally_with_typed_comparison(cx: &mut TestAppCon
 #[gpui_kit::test]
 fn quick_filters_on_results_run_locally_with_typed_ranges_and_contains(cx: &mut TestAppContext) {
     use crate::grid::QuickOp;
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let q = new_query(cx, c.window, &c.ws, None);
@@ -688,7 +688,7 @@ fn quick_filters_on_results_run_locally_with_typed_ranges_and_contains(cx: &mut 
 #[gpui_kit::test]
 fn the_aggregate_panel_follows_a_result_range_and_matches_the_server(cx: &mut TestAppContext) {
     use saveslot_core::aggregate::Stat;
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let q = new_query(cx, c.window, &c.ws, None);
@@ -772,7 +772,7 @@ fn the_aggregate_panel_follows_a_result_range_and_matches_the_server(cx: &mut Te
 #[gpui_kit::test]
 fn result_views_transpose_step_records_print_text_and_expand_trees(cx: &mut TestAppContext) {
     use crate::grid::GridView;
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let q = new_query(cx, c.window, &c.ws, None);
@@ -938,7 +938,7 @@ fn the_tab_key_reaches_the_template_expansion_from_the_focused_editor(cx: &mut T
 #[gpui_kit::test]
 fn running_a_script_is_one_action_with_a_step_per_statement(cx: &mut TestAppContext) {
     use saveslot_core::timing::OpKind;
-    let (window, _ws, q) = fake_workspace(cx);
+    let (window, _ws, q) = fake_main_window(cx);
     set_text(cx, window, &q, "select 1;\nselect 2;\nselect 3;", 0);
     run(cx, window, &q, RunScope::All);
     finished(cx, &q);
@@ -974,7 +974,7 @@ fn the_first_loads_after_a_connect_count_towards_it(cx: &mut TestAppContext) {
     let profile = ConnectionProfile::new("fake");
     cx.update_window(window, |_, w, cx| {
         view.update(cx, |v, cx| {
-            v.open_workspace_in(profile, None, fake, Some(tag.clone()), w, cx)
+            v.open_main_window_in(profile, None, fake, Some(tag.clone()), w, cx)
         })
     })
     .unwrap();

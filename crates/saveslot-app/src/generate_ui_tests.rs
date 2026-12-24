@@ -7,11 +7,11 @@ use saveslot_model::{DatabaseModel, SchemaModel};
 use saveslot_schema::{DataStyle, DiffOptions, Side, diff};
 
 use crate::generate_tab::GenerateTab;
+use crate::main_window::TabView;
 use crate::profile_connections::ProfileConnections;
 use crate::sidebar::SidebarEvent;
 use crate::table_dialog_ui_tests::run_sql;
-use crate::ui_tests::{Connected, connect_profile, connect_workspace, wait_for};
-use crate::workspace::TabView;
+use crate::ui_tests::{Connected, connect_main_window, connect_profile, wait_for};
 
 fn read(cx: &mut TestAppContext, c: &Connected, schema: &str) -> SchemaModel {
     let conns = c.conns.downgrade();
@@ -149,7 +149,7 @@ const SAME_ROWS: &str = "SELECT 1 / (CASE WHEN (SELECT count(*) FROM phase14_g.p
 #[gpui_kit::test]
 fn a_saved_script_recreates_the_schema_and_its_rows(cx: &mut TestAppContext) {
     for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             eprintln!("SKIP: {var} not set");
             continue;
         };

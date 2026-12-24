@@ -47,7 +47,6 @@ fn cleanup(t: &Target, prefix: &str) {
         let sql = format!("DROP TABLE IF EXISTS {prefix}{i}");
         ok(t, &exec(&s, &sql), &sql);
     }
-    let _ = exec(&s, "DROP VIEW IF EXISTS phase13i_slow");
 }
 
 fn search(t: &Target, spec: &SearchSpec) -> Vec<TableHits> {
@@ -131,8 +130,13 @@ fn a_cancel_stops_a_slow_search_and_leaves_every_session_idle() {
         setup(&t, "phase13i_c");
         let s = t.connect();
         // A "table" whose search runs until it is cancelled.
+        let text = if matches!(t.engine, EngineKind::MySql | EngineKind::MariaDb) {
+            "CHAR"
+        } else {
+            "TEXT"
+        };
         let view = format!(
-            "CREATE VIEW phase13i_slow AS SELECT CAST(({}) AS TEXT) AS t",
+            "CREATE VIEW phase13i_slow AS SELECT CAST(({}) AS {text}) AS t",
             t.endless_query()
         );
         let _ = exec(&s, "DROP VIEW IF EXISTS phase13i_slow");
@@ -165,14 +169,21 @@ fn a_cancel_stops_a_slow_search_and_leaves_every_session_idle() {
         let done = progress.done.load(std::sync::atomic::Ordering::Relaxed);
         assert!(
             done < TABLES + 1,
-            "{}: the slow table never finished ({done})",
-            t.name()
+            "{}: the slow table finished before the cancel: {:?}",
+            t.name(),
+            progress
+                .take()
+                .iter()
+                .map(|h| (&h.table, &h.error))
+                .collect::<Vec<_>>()
         );
         // The sessions still work.
         assert!(matches!(
             exec(&sessions[0], "SELECT 1").outcome,
             saveslot_core::StatementOutcome::Rows(_)
         ));
+        // Not in `cleanup`: the other test calls that too, perhaps while this one is searching.
+        let _ = exec(&s, "DROP VIEW IF EXISTS phase13i_slow");
         cleanup(&t, "phase13i_c");
     }
 }

@@ -21,10 +21,10 @@ use gpui_kit::{
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     px,
 };
-use saveslot_core::load::LoadSpec;
+use saveslot_core::load::{Creates, LoadSpec};
 use saveslot_core::table_copy::{
     CopyColumn, CopyExtras, CopyMode, SourceShape, copy_ddl, load_target, map_columns,
-    map_result_columns, select_sql,
+    map_result_columns, select_from_query, select_sql,
 };
 use saveslot_core::timing::ActionTag;
 use saveslot_core::type_map::Fidelity;
@@ -197,6 +197,9 @@ impl CopyDialog {
     fn load_targets(&mut self, cx: &mut Context<Self>) {
         let store = cx.global::<AppState>().store.clone();
         let own = self.req.profile.id;
+        let shared: Vec<ConnectionProfile> = crate::workspace_state::current(cx)
+            .map(|w| w.read(cx).sources().cloned().collect())
+            .unwrap_or_default();
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_spawn(async move { store.load_connections() })
@@ -205,6 +208,7 @@ impl CopyDialog {
                 let mut others: Vec<ConnectionProfile> = loaded
                     .profiles
                     .into_iter()
+                    .chain(shared)
                     .filter(|p| p.id != own)
                     .collect();
                 others.sort_by_key(|a| a.name.to_lowercase());
@@ -368,7 +372,10 @@ impl CopyDialog {
                 AuthSource::AskEveryTime => None,
                 AuthSource::RememberUntilRestart => st.session_secret(profile.id).map(Some),
                 AuthSource::Keychain => st.secret_for(&profile).map(Some),
-                AuthSource::PgPass | AuthSource::EnvVar { .. } | AuthSource::Command { .. } => {
+                AuthSource::PgPass
+                | AuthSource::EnvVar { .. }
+                | AuthSource::Command { .. }
+                | AuthSource::MyCnf => {
                     // Looked up by the connect below, off the UI thread.
                     Some(None)
                 }
@@ -381,10 +388,7 @@ impl CopyDialog {
         };
         let external = self.target_ix != 0
             && profile.auth == AuthMethod::Password
-            && matches!(
-                profile.auth_source,
-                AuthSource::PgPass | AuthSource::EnvVar { .. } | AuthSource::Command { .. }
-            )
+            && profile.auth_source.is_external()
             && password.is_none();
         self.probe = Probe::Connecting;
         let rt = cx.global::<AppState>().runtime.clone();
@@ -473,12 +477,14 @@ impl CopyDialog {
             let target = load_target(schema.as_deref(), &name, &columns);
             let ddl = copy_ddl(to, &target, &columns, self.mode, &item.shape, self.extras)
                 .map_err(|e| e.to_string())?;
+            let from = self.req.engine;
             let sql = match &self.req.source {
                 CopySource::Tables { schema, .. } => {
-                    select_sql(schema, &item.name, &columns).map_err(|e| e.to_string())?
+                    select_sql(from, to, schema, &item.name, &columns)
                 }
-                CopySource::Query { .. } => item.sql.clone(),
-            };
+                CopySource::Query { .. } => select_from_query(from, to, &item.sql, &columns),
+            }
+            .map_err(|e| e.to_string())?;
             plan.script.push(ddl.script());
             plan.skipped
                 .extend(ddl.skipped.iter().map(|s| format!("{name}: {s}")));
@@ -489,6 +495,11 @@ impl CopyDialog {
                 structure_only: self.structure_only,
                 spec: LoadSpec {
                     target,
+                    creates: match self.mode {
+                        CopyMode::Create => Some(Creates::NewTable),
+                        CopyMode::Replace => Some(Creates::Replacement),
+                        CopyMode::Append => None,
+                    },
                     setup_sql: ddl.setup,
                     finish_sql: ddl.finish,
                     truncate: false,

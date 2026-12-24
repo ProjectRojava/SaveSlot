@@ -89,6 +89,9 @@ fn table_pick() -> impl Strategy<Value = TablePick> {
 fn types(engine: EngineKind) -> [&'static str; 4] {
     match engine {
         EngineKind::Sqlite => ["INTEGER", "TEXT", "REAL", "BLOB"],
+        // `text` takes no literal default and `boolean` is `tinyint(1)`: these are the types whose
+        // defaults and spelling read back as written.
+        EngineKind::MySql | EngineKind::MariaDb => ["int", "varchar(40)", "bigint", "smallint"],
         // CockroachDB's `integer` means `int8`; `int4` is what it reports back as `integer`.
         EngineKind::Cockroach => ["int4", "text", "bigint", "boolean"],
         _ => ["integer", "text", "bigint", "boolean"],
@@ -97,7 +100,7 @@ fn types(engine: EngineKind) -> [&'static str; 4] {
 
 fn default_for(type_name: &str) -> &'static str {
     match type_name {
-        "text" | "TEXT" => "'x'",
+        "text" | "TEXT" | "varchar(40)" => "'x'",
         "boolean" => "false",
         "BLOB" => "x'00'",
         _ => "0",
@@ -106,6 +109,10 @@ fn default_for(type_name: &str) -> &'static str {
 
 fn column(ordinal: usize, name: String, type_name: &str) -> Column {
     Column {
+        auto_increment: false,
+        on_update: None,
+        invisible: false,
+        unsigned: false,
         ordinal: u32::try_from(ordinal).unwrap_or(u32::MAX),
         name,
         type_name: type_name.to_owned(),
@@ -295,7 +302,11 @@ fn build(
     let name = dialect_for(engine).default_schema();
     let types = types(engine);
     let mut schema = SchemaModel::new(name, Level::Sources);
-    if engine != EngineKind::Sqlite {
+    // MySQL and MariaDB: tables, keys, checks, indexes and views. Sequences are MariaDB's alone,
+    // and the user types, partitions and code of the other generators do not exist there; routines
+    // and triggers have their own conformance tests.
+    let mysql = engine.is_mysql_family();
+    if engine != EngineKind::Sqlite && !mysql {
         for i in 0..sequences {
             schema.objects.push(object(
                 name,
@@ -316,7 +327,7 @@ fn build(
             ));
         }
     }
-    let usable = if engine == EngineKind::Sqlite {
+    let usable = if engine == EngineKind::Sqlite || mysql {
         Vec::new()
     } else {
         types_of(engine, name, kinds, &mut schema)
@@ -407,7 +418,7 @@ fn build(
         schema
             .objects
             .push(object(name, &table, ObjectKind::Table, Body::Table(body)));
-        let materialized = pick.view == 2 && engine != EngineKind::Sqlite;
+        let materialized = pick.view == 2 && engine != EngineKind::Sqlite && !mysql;
         if pick.view != 0 {
             let kind = if materialized {
                 ObjectKind::MaterializedView
@@ -426,7 +437,9 @@ fn build(
             ));
         }
     }
-    code::add(engine, &mut schema, code);
+    if !mysql {
+        code::add(engine, &mut schema, code);
+    }
     DatabaseModel {
         name: "generated".into(),
         schemas: vec![schema],

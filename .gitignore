@@ -30,3 +30,4 @@ dist/
 
 # Windows adds a ":Zone.Identifier" stream to downloaded files; copied into WSL it becomes a file.
 *:Zone.Identifier
+/target-corpus/

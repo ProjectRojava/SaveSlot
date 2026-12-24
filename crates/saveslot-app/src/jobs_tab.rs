@@ -6,6 +6,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
@@ -152,7 +153,10 @@ impl Render for JobsTab {
                     .child(
                         Button::new("job-confirm")
                             .small()
-                            .primary()
+                            .map(|b| match a {
+                                JobAction::Cancel => b.danger(),
+                                _ => b.primary(),
+                            })
                             .label(format!("{} job", a.verb()))
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.run(id2.clone(), a2, cx)),
@@ -208,7 +212,10 @@ impl Render for JobsTab {
                         row = row.child(
                             Button::new(SharedString::from(format!("job-{}-{}", j.id, a.verb())))
                                 .small()
-                                .ghost()
+                                .map(|b| match a {
+                                    JobAction::Cancel => b.with_variant(crate::ui::destructive(cx)),
+                                    _ => b.ghost(),
+                                })
                                 .label(a.verb())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.pending = Some((id.clone(), a));

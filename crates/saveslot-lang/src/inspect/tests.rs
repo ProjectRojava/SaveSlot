@@ -115,16 +115,19 @@ pub(crate) fn analyse_in(
     version: Option<(u32, u32)>,
     production: bool,
 ) -> Analysis {
-    Analysis::new(
-        sql,
+    analyse_with(
         dialect,
-        model(),
+        sql,
         FileContext {
             server_version: version,
             production,
             ..FileContext::default()
         },
     )
+}
+
+pub(crate) fn analyse_with(dialect: Dialect, sql: &str, context: FileContext) -> Analysis {
+    Analysis::new(sql, dialect, model(), context)
 }
 
 /// The profile that turns every inspection on, as the tests of one inspection want.
@@ -147,6 +150,21 @@ fn ids_in(dialect: Dialect, sql: &str, version: Option<(u32, u32)>) -> Vec<&'sta
         .collect()
 }
 
+/// The findings of `inspection`'s own fixtures: its dialect, version and session facts.
+fn fixture_ids(inspection: &dyn Inspection, sql: &str) -> Vec<&'static str> {
+    let context = FileContext {
+        server_version: inspection.fixture_version(),
+        ..inspection.fixture_context()
+    };
+    inspect(
+        &analyse_with(inspection.fixture_dialect(), sql, context),
+        &everything(),
+    )
+    .iter()
+    .map(|f| f.inspection)
+    .collect()
+}
+
 #[test]
 fn every_inspection_has_five_positive_and_five_negative_fixtures_that_hold() {
     let mut wrong = Vec::new();
@@ -162,7 +180,7 @@ fn every_inspection_has_five_positive_and_five_negative_fixtures_that_hold() {
             i.id()
         );
         for sql in i.positives() {
-            let found = ids_in(i.fixture_dialect(), sql, i.fixture_version());
+            let found = fixture_ids(*i, sql);
             if !found.contains(&i.id()) {
                 wrong.push(format!(
                     "{}: expected a finding in `{sql}`, got {found:?}",
@@ -171,7 +189,7 @@ fn every_inspection_has_five_positive_and_five_negative_fixtures_that_hold() {
             }
         }
         for sql in i.negatives() {
-            if ids_in(i.fixture_dialect(), sql, i.fixture_version()).contains(&i.id()) {
+            if fixture_ids(*i, sql).contains(&i.id()) {
                 wrong.push(format!("{}: unexpected finding in `{sql}`", i.id()));
             }
         }

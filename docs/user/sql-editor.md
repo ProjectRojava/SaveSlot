@@ -61,7 +61,7 @@ The completion list shows the kind of each entry in its detail text rather than 
 
 **JSON in strings.** Where the editor can tell a string is JSON (`'…'::jsonb`, `CAST('…' AS json)`, an argument of `jsonb_*` functions, a value for a JSON column, the right side of `@>`, `<@`, `=`), it is checked and the error is underlined at its place inside the string, also when the string uses `''` or `E'\n'` escapes. Keys, strings and numbers are coloured. Strings for `jsonb_path_*`, `@?` and `@@` are checked as JSONPath on PostgreSQL.
 
-**Refactorings.** Press **Alt+Enter** on a name:
+**Refactorings.** Each one first keeps the script as it was in local history, under a label naming it. Press **Alt+Enter** on a name:
 
 - *Rename alias / WITH query / WITH column* asks for the new name and rewrites every use. If the new name would collide with another source or change what the query returns, nothing changes and the reason is shown in the Output panel.
 - *Introduce alias*, *Expand `*` to columns*, *Collapse columns to `*`*.

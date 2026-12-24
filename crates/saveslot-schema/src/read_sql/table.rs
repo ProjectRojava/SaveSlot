@@ -43,20 +43,43 @@ fn blank(name: String, kind: ConstraintKind, columns: Vec<String>) -> Constraint
 }
 
 /// Names of key columns written as an index or constraint key list.
-pub(super) fn key_columns(c: &mut Cursor<'_>, keep_case: bool) -> Parsed<Vec<String>> {
+pub(super) fn key_columns(c: &mut Cursor<'_>, engine: EngineKind) -> Parsed<Vec<String>> {
     c.list()?
         .into_iter()
-        .map(|item| Cursor::new(item, keep_case).name())
+        .map(|item| Cursor::new(item, engine).name())
         .collect()
 }
 
 /// The name the server gives a constraint that has none.
 fn default_name(
+    engine: EngineKind,
     table: &str,
     kind: ConstraintKind,
     columns: &[String],
     taken: &[Constraint],
 ) -> String {
+    if engine.is_mysql_family() {
+        let of_kind = taken.iter().filter(|c| c.kind == kind).count() + 1;
+        return match kind {
+            ConstraintKind::PrimaryKey => "PRIMARY".to_owned(),
+            ConstraintKind::ForeignKey => format!("{table}_ibfk_{of_kind}"),
+            ConstraintKind::Check if engine == EngineKind::MariaDb => {
+                format!("CONSTRAINT_{of_kind}")
+            }
+            ConstraintKind::Check => format!("{table}_chk_{of_kind}"),
+            // The server names a key after its first column.
+            _ => {
+                let first = columns.first().cloned().unwrap_or_default();
+                let mut name = first.clone();
+                let mut n = 1;
+                while taken.iter().any(|c| c.name == name) {
+                    n += 1;
+                    name = format!("{first}_{n}");
+                }
+                name
+            }
+        };
+    }
     let base = match kind {
         ConstraintKind::PrimaryKey => return format!("{table}_pkey"),
         ConstraintKind::Unique => format!("{table}_{}_key", columns.join("_")),
@@ -75,7 +98,7 @@ fn default_name(
 }
 
 impl Reader {
-    fn references(&self, c: &mut Cursor<'_>, con: &mut Constraint) -> Parsed<()> {
+    pub(super) fn references(&self, c: &mut Cursor<'_>, con: &mut Constraint) -> Parsed<()> {
         let (schema, table) = c.qualified()?;
         let columns = if c.peek() == "(" {
             c.names()?
@@ -86,8 +109,8 @@ impl Reader {
             schema: self.resolved(schema.as_deref()),
             table,
             columns,
-            on_update: "NO ACTION".into(),
-            on_delete: "NO ACTION".into(),
+            on_update: super::mysql::default_action(self.engine).into(),
+            on_delete: super::mysql::default_action(self.engine).into(),
             match_full: false,
         };
         loop {
@@ -144,7 +167,7 @@ impl Reader {
                 blank(
                     String::new(),
                     ConstraintKind::PrimaryKey,
-                    key_columns(c, self.keep_case())?,
+                    key_columns(c, self.engine)?,
                 )
             }
             "UNIQUE" => {
@@ -153,7 +176,7 @@ impl Reader {
                 blank(
                     String::new(),
                     ConstraintKind::Unique,
-                    key_columns(c, self.keep_case())?,
+                    key_columns(c, self.engine)?,
                 )
             }
             "FOREIGN" => {
@@ -188,15 +211,22 @@ impl Reader {
         Ok(())
     }
 
-    fn push_constraint(
+    pub(super) fn push_constraint(
         &self,
         table: &str,
         body: &mut TableBody,
         name: Option<String>,
         mut con: Constraint,
     ) {
-        con.name =
-            name.unwrap_or_else(|| default_name(table, con.kind, &con.columns, &body.constraints));
+        con.name = name.unwrap_or_else(|| {
+            default_name(
+                self.engine,
+                table,
+                con.kind,
+                &con.columns,
+                &body.constraints,
+            )
+        });
         if con.kind == ConstraintKind::PrimaryKey {
             for column in &mut body.columns {
                 // SQLite lets a key column hold NULL unless it says otherwise.
@@ -205,8 +235,11 @@ impl Reader {
                 }
             }
         }
-        // CockroachDB's unique constraints are unique indexes, and the diff compares them so.
-        if con.kind == ConstraintKind::Unique && self.engine == EngineKind::Cockroach {
+        // CockroachDB's and the MySQL family's unique constraints are unique indexes, and the diff
+        // compares them so.
+        if con.kind == ConstraintKind::Unique
+            && (self.engine == EngineKind::Cockroach || self.engine.is_mysql_family())
+        {
             body.indexes.push(Index {
                 name: con.name.clone(),
                 keys: con
@@ -220,7 +253,11 @@ impl Reader {
                 include: Vec::new(),
                 unique: true,
                 primary: false,
-                method: "btree".into(),
+                method: if self.engine.is_mysql_family() {
+                    "BTREE".into()
+                } else {
+                    "btree".into()
+                },
                 predicate: None,
                 nulls_not_distinct: false,
                 hash_buckets: None,
@@ -245,6 +282,10 @@ impl Reader {
             c.until(at_clause).to_owned()
         };
         let mut column = Column {
+            auto_increment: false,
+            on_update: None,
+            invisible: false,
+            unsigned: false,
             ordinal: u32::try_from(body.columns.len() + 1).unwrap_or(u32::MAX),
             name: name.clone(),
             type_name,
@@ -301,7 +342,7 @@ impl Reader {
                     c.expect("as")?;
                     if c.eat("identity") {
                         let sequence = if c.peek() == "(" {
-                            let mut options = Cursor::new(c.parens()?, false);
+                            let mut options = Cursor::new(c.parens()?, EngineKind::Postgres);
                             Some(sequence_options(&mut options, &column.type_name)?.0)
                         } else {
                             None
@@ -377,7 +418,8 @@ impl Reader {
                     ObjectKind::Sequence,
                     "",
                     Body::Sequence(SequenceBody {
-                        options: sequence_options(&mut Cursor::new("", false), int)?.0,
+                        options: sequence_options(&mut Cursor::new("", EngineKind::Postgres), int)?
+                            .0,
                         owned_by: Some((schema.to_owned(), table.to_owned(), name.clone())),
                     }),
                     false,
@@ -422,11 +464,11 @@ impl Reader {
                 ..Partition::default()
             });
         } else {
-            let keep_case = self.keep_case();
+            let engine = self.engine;
             let elements = c.list()?;
             // Columns first: a key above them makes them `NOT NULL` all the same.
             let is_constraint = |item: &str| {
-                let first = Cursor::new(item, keep_case).upper();
+                let first = Cursor::new(item, engine).upper();
                 [
                     "CONSTRAINT",
                     "PRIMARY",
@@ -438,14 +480,14 @@ impl Reader {
                 .contains(&first.as_str())
             };
             for item in elements.iter().filter(|i| !is_constraint(i)) {
-                let mut item = Cursor::new(item, keep_case);
+                let mut item = Cursor::new(item, engine);
                 if item.is("like") || item.is("index") || item.is("family") {
                     return Err(format!("{} inside a table is not read", item.upper()));
                 }
                 self.column(&mut item, &schema, &name, &mut body)?;
             }
             for item in elements.iter().filter(|i| is_constraint(i)) {
-                self.table_constraint(&mut Cursor::new(item, keep_case), &name, &mut body)?;
+                self.table_constraint(&mut Cursor::new(item, engine), &name, &mut body)?;
             }
         }
         while !c.done() {

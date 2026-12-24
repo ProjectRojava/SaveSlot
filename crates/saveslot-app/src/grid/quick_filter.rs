@@ -223,8 +223,8 @@ impl Render for QuickFilterBar {
             .child(
                 Button::new("quick-close")
                     .xsmall()
-                    .ghost()
                     .icon(IconName::Close)
+                    .with_variant(crate::ui::destructive(cx))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(QuickFilterEvent::Close))),
             );
         if let Some(e) = self.error {

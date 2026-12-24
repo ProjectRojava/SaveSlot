@@ -1,0 +1,5 @@
+-> Nested loop inner join  (cost=335 rows=945) (actual time=0.1..0.796 rows=950 loops=1)
+    -> Filter: (c.id < 20)  (cost=4.06 rows=19) (actual time=0.0118..0.017 rows=19 loops=1)
+        -> Index range scan on c using PRIMARY over (id < 20)  (cost=4.06 rows=19) (actual time=0.0102..0.0137 rows=19 loops=1)
+    -> Index lookup on o using orders_customer (customer_id=c.id)  (cost=12.7 rows=49.8) (actual time=0.0359..0.0383 rows=50 loops=19)
+

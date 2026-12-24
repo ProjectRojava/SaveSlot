@@ -13,6 +13,21 @@
 
 SaveSlot becomes a place where SQL *projects* live: folders of scripts bound to data sources, committed to Git, with local history, bookmarks, run configurations, and DDL folders treated as data sources. Users can make SaveSlot feel like home with keymaps, themes, and external tools. If time allows, PostgreSQL routines get a debugger.
 
+## Starting point
+
+What v0.8 leaves that this phase builds on:
+
+- There is no workspace yet. Consoles are drafts in `saveslot.db` (`saveslot-store::drafts`) and do not open or save `.sql` files.
+- "Workspace" already names the main window in code (`saveslot-app::workspace`, key context `Workspace`), so ADR-085 has to settle the names.
+- Settings layers exist (`saveslot-lang::layers`, ADR-073, CU-7): code style, inspection profiles, templates and extractors are read through ordered layers, tested with two; v0.8 has only the user's config folder.
+- 15h built the pure parts of find usages and rename (`saveslot-lang::usages`, all-or-none folder rewrite in `saveslot-store::script_files`), with search in the current script only. The Find panel, the rename preview tree and searching other consoles, drafts and model sources are still open.
+- DDL files to model (`saveslot-schema::read_sql`, 14n) and schema compare (14o) exist.
+- Search Everywhere (`palette.rs`) has All, Objects, Actions, Settings and Sources tabs.
+- Key bindings come from one table in `keymap.rs` with a conflict test and `[keybindings]` overrides in `settings.toml`; there are no presets.
+- Themes (`saveslot-app::theme`, 15s): pastel, pixel and classic built-ins, user theme files with a catalogue reload, and follow-OS appearance at start-up. There is no high-contrast theme or per-token editor colours.
+- SSH tunnels do not exist, so importing SSH settings from other tools can only report them.
+- Neither `notify` nor `gix` is a dependency yet.
+
 ## In scope
 
 - Workspaces (`.saveslot/`), Files tool window, scratches, file ↔ data source mapping, workspace-scoped data sources and settings
@@ -106,6 +121,31 @@ SaveSlot becomes a place where SQL *projects* live: folders of scripts bound to 
 
 - **File watching across platforms** (inotify limits, network drives): polling fallback with a warning.
 - **Scope:** this is a large phase; DBG-1 is already slippable; if needed, external tools and settings export can move to a later milestone without affecting stability promises.
+
+## Subphases
+
+This phase is too large for one change. It is implemented as the subphases below; each has its own checklist, tests and acceptance. The criteria above are met when all of them are done (criterion 7 is adjusted in 17h: SSH settings are reported, not imported, until SSH tunnels exist).
+
+| Subphase | Scope | Depends on | Size |
+|---|---|---|---|
+| [17a](phase-17a-spikes-and-adrs.md) | ADR-085 (workspaces, naming, format, secrets, scopes); spikes S24 (`gix`), S25 (`pldbgapi`) | Phase 15 | M |
+| [17b](phase-17b-workspaces-and-files.md) | Open folder, Files window, editing files, mappings, workspace data sources, secret check, scratches, workspace scope (WS-1–WS-3, CN-2) | 17a | L |
+| [17c](phase-17c-index-search-bookmarks.md) | File index and watcher, Files and Symbols in Search Everywhere, workspace-wide usages and rename, bookmarks (NAV-1, NAV-6, NAV-3) | 17b | L |
+| [17d](phase-17d-local-history.md) | Local history with labels, diff and restore (WS-4) | 17b | M |
+| [17e](phase-17e-git-status.md) | Read-only Git: status, gutter markers, diff with HEAD, branch (WS-5) | 17a, 17b | M |
+| [17f](phase-17f-ddl-data-sources.md) | DDL folder data sources (SC-11) | 17b, 17c | M |
+| [17g](phase-17g-run-configurations.md) | Run configurations (RUN-9) | 17b | M |
+| [17h](phase-17h-import-from-other-tools.md) | Import from DBeaver and DataGrip (CN-15) | — | M |
+| [17i](phase-17i-keymaps.md) | Keymap presets, `keymap.toml`, settings page, stable action names (CU-2) | — | M |
+| [17j](phase-17j-themes.md) | High-contrast themes, live reload, OS appearance while running, token colours (CU-3) | 15s | S |
+| [17k](phase-17k-external-tools-and-settings-export.md) | External tools, settings export and import (CU-5, CU-6); may slip | — | M |
+| [17l](phase-17l-plpgsql-debugger.md) | PL/pgSQL debugger (DBG-1, stretch) | 17a (S25 go) | L |
+
+Suggested order:
+
+- **Workspace track:** 17a → 17b → 17c → 17f; 17d, 17e and 17g any time after 17b.
+- **Customization track:** 17h, 17i and 17j any time; 17k last, as the parent's risks allow it to slip.
+- **Debugger:** 17l only after S25 is go, and only with time to spare before feature freeze.
 
 ## Definition of done
 

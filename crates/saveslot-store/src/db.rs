@@ -123,6 +123,32 @@ const MIGRATIONS: &[&str] = &[
         model BLOB NOT NULL
     );
     ",
+    // 8: unsaved changes of open files (ADR-085), kept until the file is saved.
+    "
+    CREATE TABLE file_recovery (
+        path TEXT PRIMARY KEY,
+        text TEXT NOT NULL,
+        base BLOB NOT NULL,
+        saved INTEGER NOT NULL
+    );
+    ",
+    // 9: local history of files and consoles (ADR-085): texts once by hash, snapshots naming them.
+    "
+    CREATE TABLE history_blob (
+        hash BLOB PRIMARY KEY,
+        content BLOB NOT NULL
+    ) WITHOUT ROWID;
+    CREATE TABLE file_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        key TEXT NOT NULL,
+        hash BLOB NOT NULL,
+        reason TEXT NOT NULL,
+        label TEXT,
+        created INTEGER NOT NULL
+    );
+    CREATE INDEX file_history_key ON file_history (key, id);
+    CREATE INDEX file_history_hash ON file_history (hash);
+    ",
 ];
 
 pub struct LocalDb {

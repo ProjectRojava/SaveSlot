@@ -1,14 +1,14 @@
 //! Key bindings: one table is the source of truth for the defaults, the shortcut overlay, the
 //! conflict test and the `[keybindings]` overrides from `settings.toml`.
 //!
-//! Key contexts: `Workspace`, `Sidebar`, `DataGrid`, `CellEdit`, `DataFilter`, `SqlEditor`,
+//! Key contexts: `MainWindow`, `Sidebar`, `DataGrid`, `CellEdit`, `DataFilter`, `SqlEditor`,
 //! `ConnectionManager`. A key with no context is global.
 
 use std::collections::BTreeMap;
 
 use gpui_kit::{App, KeyBinding, KeyBindingContextPredicate};
 
-pub const CTX_WORKSPACE: &str = "Workspace";
+pub const CTX_MAIN_WINDOW: &str = "MainWindow";
 pub const CTX_SQL_EDITOR: &str = "SqlEditor";
 pub const CTX_DATA_GRID: &str = "DataGrid";
 pub const CTX_CELL_EDIT: &str = "CellEdit";
@@ -83,6 +83,19 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
     b("f1", "ShowShortcuts", None, "Show keyboard shortcuts"),
     b(m!("/"), "ShowShortcuts", None, "Show keyboard shortcuts"),
     b(m!(","), "OpenSettings", None, "Open settings"),
+    b(m!("s"), "SaveFile", Some(CTX_SQL_EDITOR), "Save the file"),
+    b(
+        m!("alt-s"),
+        "SaveFileAs",
+        Some(CTX_SQL_EDITOR),
+        "Save as a new file",
+    ),
+    b(
+        "alt-1",
+        "ToggleFiles",
+        Some(CTX_MAIN_WINDOW),
+        "Show the Files window",
+    ),
     b(
         m!("shift-n"),
         "ShowTestNotification",
@@ -139,59 +152,100 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
         Some(CTX_CONNECTION_MANAGER),
         "Next connection",
     ),
-    // Workspace
+    // Main window
     b(
         m!("shift-w"),
         "Disconnect",
-        Some(CTX_WORKSPACE),
+        Some(CTX_MAIN_WINDOW),
         "Disconnect",
     ),
-    b(m!("r"), "Reconnect", Some(CTX_WORKSPACE), "Reconnect"),
+    b(m!("r"), "Reconnect", Some(CTX_MAIN_WINDOW), "Reconnect"),
     b(
         m!("f"),
         "FocusSidebarFilter",
-        Some(CTX_WORKSPACE),
+        Some(CTX_MAIN_WINDOW),
         "Filter the schema tree",
     ),
-    b("f5", "Refresh", Some(CTX_WORKSPACE), "Refresh"),
-    b(m!("w"), "CloseTab", Some(CTX_WORKSPACE), "Close tab"),
+    b("f5", "Refresh", Some(CTX_MAIN_WINDOW), "Refresh"),
+    b(m!("w"), "CloseTab", Some(CTX_MAIN_WINDOW), "Close tab"),
     b(
         m!("shift-pageup"),
         "MoveTabLeft",
-        Some(CTX_WORKSPACE),
+        Some(CTX_MAIN_WINDOW),
         "Move tab left",
     ),
     b(
         m!("shift-pagedown"),
         "MoveTabRight",
-        Some(CTX_WORKSPACE),
+        Some(CTX_MAIN_WINDOW),
         "Move tab right",
     ),
-    b(m!("t"), "NewQueryTab", Some(CTX_WORKSPACE), "New query tab"),
-    b(m!("n"), "GoToObject", Some(CTX_WORKSPACE), "Go to object"),
+    b(
+        m!("t"),
+        "NewQueryTab",
+        Some(CTX_MAIN_WINDOW),
+        "New query tab",
+    ),
+    b(m!("n"), "GoToObject", Some(CTX_MAIN_WINDOW), "Go to object"),
+    b(
+        "f11",
+        "ToggleBookmark",
+        Some(CTX_SQL_EDITOR),
+        "Add or remove a bookmark",
+    ),
+    b(
+        "f11",
+        "ToggleBookmark",
+        Some(CTX_SIDEBAR),
+        "Bookmark the object",
+    ),
+    b(
+        m!("f11"),
+        "ToggleMnemonicBookmark",
+        Some(CTX_SQL_EDITOR),
+        "Bookmark with a digit or letter",
+    ),
+    b(
+        "shift-f11",
+        "ShowBookmarks",
+        Some(CTX_MAIN_WINDOW),
+        "Show bookmarks",
+    ),
+    b(
+        m!("shift-n"),
+        "GoToFile",
+        Some(CTX_MAIN_WINDOW),
+        "Go to file",
+    ),
+    b(
+        m!("alt-shift-n"),
+        "GoToSymbol",
+        Some(CTX_MAIN_WINDOW),
+        "Go to symbol in the workspace's files",
+    ),
     b(
         m!("shift-a"),
         "FindAction",
-        Some(CTX_WORKSPACE),
+        Some(CTX_MAIN_WINDOW),
         "Find action",
     ),
     b(
         m!("k"),
         "SearchEverywhere",
-        Some(CTX_WORKSPACE),
+        Some(CTX_MAIN_WINDOW),
         "Search everywhere (also: press Shift twice)",
     ),
     b(
         m!("shift-f"),
         "SearchSources",
-        Some(CTX_WORKSPACE),
+        Some(CTX_MAIN_WINDOW),
         "Search in view, routine and trigger sources",
     ),
-    b(BACK_KEYS, "NavigateBack", Some(CTX_WORKSPACE), "Back"),
+    b(BACK_KEYS, "NavigateBack", Some(CTX_MAIN_WINDOW), "Back"),
     b(
         FORWARD_KEYS,
         "NavigateForward",
-        Some(CTX_WORKSPACE),
+        Some(CTX_MAIN_WINDOW),
         "Forward",
     ),
     // Search palette
@@ -580,6 +634,11 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
 pub const DATA_ACTIONS: &[&str] = &["CopyAsTemplate"];
 
 pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
+    ("DiffWithHead", "compare button of the editor toolbar"),
+    (
+        "ShowHistory",
+        "clock button of the editor toolbar and the Files window's context menu",
+    ),
     (
         "NewFolder",
         "button and folder context menu in the connection list",
@@ -700,6 +759,8 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("ResetSchemaLevel", "schema context menu"),
     ("ShowAbout", "settings dialog, Help menu"),
     ("ReportBug", "About dialog, Help menu"),
+    ("OpenFolder", "connections toolbar, File menu"),
+    ("CloseWorkspace", "connections toolbar, File menu"),
 ];
 
 /// One entry of "Find Action": every action with the keys it is bound to.
@@ -767,7 +828,7 @@ pub fn context_title(ctx: Option<&str>) -> &'static str {
     match ctx {
         None => "Everywhere",
         Some(CTX_CONNECTION_MANAGER) => "Connections",
-        Some(CTX_WORKSPACE) => "Workspace",
+        Some(CTX_MAIN_WINDOW) => "Main window",
         Some(CTX_SIDEBAR) => "Schema tree",
         Some(CTX_PALETTE) => "Search",
         Some(CTX_DATA_GRID | CTX_DATA_GRID_CELLS) => "Data grid",
@@ -987,15 +1048,19 @@ mod tests {
         let known = [
             "enter",
             "escape",
+            // Bookmark the caret's line (editor) and the selected object (explorer).
+            "f11",
             m!("shift-n"),
             "ctrl-q",
             m!("d"),
             m!("n"),
+            // Save the file (SQL editor) and apply changes (a result grid inside it, focused).
+            m!("s"),
             // Copy connection string (connection list) and Copy with headers (data grid).
             m!("shift-c"),
             // "Go to": declaration (SQL editor) and referenced row (data grid).
             m!("b"),
-            // Filter the schema tree (workspace) and find in the grid (data grid, focused).
+            // Filter the schema tree (main window) and find in the grid (data grid, focused).
             m!("f"),
             // Open the value editor (data grid) and previous match (find bar, inside the grid).
             "shift-enter",

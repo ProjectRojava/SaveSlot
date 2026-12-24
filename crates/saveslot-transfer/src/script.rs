@@ -10,6 +10,9 @@
 //!   stopped on an error or was cancelled. Continuing inside one transaction puts each statement
 //!   behind a savepoint, because a failed statement aborts the whole transaction on PostgreSQL.
 //!
+//! MySQL and MariaDB commit by themselves at DDL, so a script with such a statement is refused as
+//! a single transaction before anything runs; `DELIMITER` lines are read by the splitter.
+//!
 //! psql meta-commands are skipped and logged. `COPY … FROM stdin` carries its rows inline, which
 //! only psql can send, so it fails with a pointer to Restore.
 
@@ -20,8 +23,9 @@ use std::sync::{Arc, Mutex};
 
 use futures_channel::mpsc;
 use futures_util::{SinkExt as _, StreamExt as _};
-use saveslot_core::script::{ScriptSplitter, ScriptStatement, sql_dialect};
-use saveslot_core::{ExecOptions, StatementOutcome, TxStatus};
+use saveslot_core::guard::commits_implicitly;
+use saveslot_core::script::{ScriptSplitter, ScriptStatement};
+use saveslot_core::{Capabilities, ExecOptions, StatementOutcome, TxStatus};
 use saveslot_pg::SessionHandle;
 
 use crate::TransferError;
@@ -119,7 +123,24 @@ pub async fn run_script(
             "this connection is read-only, so a script cannot run on it".into(),
         )));
     }
-    let dialect = sql_dialect(session.info().engine);
+    let dialect = session.info().sql_dialect();
+    // Where DDL commits by itself, the whole file is read for it before anything runs.
+    if opts.single_transaction
+        && session
+            .info()
+            .capabilities
+            .contains(Capabilities::IMPLICIT_COMMIT_DDL)
+    {
+        let (path, cancel) = (path.to_path_buf(), control.cancel.clone());
+        let (done, checked) = futures_channel::oneshot::channel();
+        std::thread::Builder::new()
+            .name("saveslot-script-check".into())
+            .spawn(move || {
+                let _ = done.send(refuse_implicit_commits(&path, dialect, &cancel));
+            })
+            .map_err(TransferError::Read)?;
+        checked.await.map_err(|_| TransferError::Cancelled)??;
+    }
     let (tx, mut rx) = mpsc::channel::<Result<ScriptStatement, TransferError>>(QUEUE);
     let reader = {
         let (path, cancel) = (path.to_path_buf(), control.cancel.clone());
@@ -306,20 +327,15 @@ fn excerpt(text: &str) -> String {
     out
 }
 
-fn read_file(
-    path: PathBuf,
+/// Read the file through the splitter, giving each statement to `each` until it says to stop or
+/// the run is cancelled.
+fn each_statement(
+    path: &Path,
     dialect: saveslot_core::script::SqlDialect,
-    cancel: Arc<AtomicBool>,
-    mut tx: mpsc::Sender<Result<ScriptStatement, TransferError>>,
-) {
-    let send = |tx: &mut mpsc::Sender<_>, item| crate::import::block_on(tx.send(item));
-    let mut file = match std::fs::File::open(&path) {
-        Ok(f) => f,
-        Err(e) => {
-            let _ = send(&mut tx, Err(TransferError::Read(e)));
-            return;
-        }
-    };
+    cancel: &AtomicBool,
+    mut each: impl FnMut(ScriptStatement) -> bool,
+) -> Result<(), TransferError> {
+    let mut file = std::fs::File::open(path).map_err(TransferError::Read)?;
     let mut splitter = ScriptSplitter::new(dialect);
     let mut buf = vec![0u8; CHUNK];
     let not_utf8 = |e: saveslot_core::script::ScriptError| {
@@ -327,41 +343,65 @@ fn read_file(
     };
     loop {
         if cancel.load(Ordering::SeqCst) {
-            return;
+            return Ok(());
         }
         let n = match file.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => {
-                let _ = send(&mut tx, Err(TransferError::Read(e)));
-                return;
-            }
+            Err(e) => return Err(TransferError::Read(e)),
         };
-        let stmts = match splitter.push(&buf[..n]) {
-            Ok(s) => s,
-            Err(e) => {
-                let _ = send(&mut tx, Err(not_utf8(e)));
-                return;
-            }
-        };
-        for s in stmts {
-            if send(&mut tx, Ok(s)).is_err() {
-                return;
+        for s in splitter.push(&buf[..n]).map_err(not_utf8)? {
+            if !each(s) {
+                return Ok(());
             }
         }
     }
-    match splitter.finish() {
-        Ok(stmts) => {
-            for s in stmts {
-                if send(&mut tx, Ok(s)).is_err() {
-                    return;
-                }
-            }
+    for s in splitter.finish().map_err(not_utf8)? {
+        if !each(s) {
+            break;
         }
-        Err(e) => {
-            let _ = send(&mut tx, Err(not_utf8(e)));
+    }
+    Ok(())
+}
+
+/// Refuse a script with a statement that commits by itself: it could not be one transaction.
+fn refuse_implicit_commits(
+    path: &Path,
+    dialect: saveslot_core::script::SqlDialect,
+    cancel: &AtomicBool,
+) -> Result<(), TransferError> {
+    let mut number = 0u64;
+    let mut found = None;
+    each_statement(path, dialect, cancel, |s| {
+        number += 1;
+        if !s.is_meta && commits_implicitly(&s.text) {
+            found = Some(format!(
+                "statement {number} (line {}) commits by itself on this server, so the script \
+                 cannot run as one transaction: {}. Nothing ran; run it without a single \
+                 transaction.",
+                s.line,
+                excerpt(&s.text)
+            ));
         }
+        found.is_none()
+    })?;
+    match found {
+        Some(m) => Err(TransferError::Source(saveslot_core::CoreError::Invalid(m))),
+        None => Ok(()),
+    }
+}
+
+fn read_file(
+    path: PathBuf,
+    dialect: saveslot_core::script::SqlDialect,
+    cancel: Arc<AtomicBool>,
+    mut tx: mpsc::Sender<Result<ScriptStatement, TransferError>>,
+) {
+    let send = |tx: &mut mpsc::Sender<_>, item| crate::import::block_on(tx.send(item));
+    let read = each_statement(&path, dialect, &cancel, |s| send(&mut tx, Ok(s)).is_ok());
+    if let Err(e) = read {
+        let _ = send(&mut tx, Err(e));
     }
 }
 

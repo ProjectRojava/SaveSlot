@@ -117,7 +117,12 @@ impl DataTab {
         let in_dialog = needs_inspector
             || matches!(
                 kind,
-                EditorKind::Json | EditorKind::Xml | EditorKind::Binary | EditorKind::Enum(_)
+                EditorKind::Json
+                    | EditorKind::Xml
+                    | EditorKind::Binary
+                    | EditorKind::Enum(_)
+                    | EditorKind::Set(_)
+                    | EditorKind::Bit { .. }
             );
         if in_dialog {
             self.open_full_editor(row, col, kind, value, window, cx);
@@ -254,7 +259,7 @@ impl DataTab {
                     // and leaves focus where the click put it. GPUI also blurs when the whole
                     // window is deactivated: switching apps keeps the editor open.
                     InputEvent::Blur if window.is_window_active() => {
-                        this.finish_cell_edit(None, false, window, cx)
+                        this.finish_cell_edit(None, false, window, cx);
                     }
                     _ => {}
                 }
@@ -273,16 +278,16 @@ impl DataTab {
     }
 
     /// Store the cell editor's text. `refocus`: give the keyboard back to the grid (not when the
-    /// user clicked somewhere else).
-    fn finish_cell_edit(
+    /// user clicked somewhere else). `false` when the text was refused, which a notice explains.
+    pub(super) fn finish_cell_edit(
         &mut self,
         advance: Option<isize>,
         refocus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(table) = self.table().cloned() else {
-            return;
+            return true;
         };
         self.edit_sub = None;
         let res = table.update(cx, |t, tcx| {
@@ -293,6 +298,7 @@ impl DataTab {
         if refocus {
             window.focus(&self.focus, cx);
         }
+        let stored = res.is_ok();
         match res {
             Ok(Some((row, col))) => {
                 self.after_edit(window, cx);
@@ -322,6 +328,7 @@ impl DataTab {
             Err(msg) => notify(window, cx, Notice::new(Severity::Info, "Cannot edit", msg)),
         }
         cx.notify();
+        stored
     }
 
     pub fn cancel_cell_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -705,6 +712,7 @@ impl DataTab {
                         ),
                 )
                 .ok_text("Discard")
+                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
                     m_ok.update(cx, |t, cx| {

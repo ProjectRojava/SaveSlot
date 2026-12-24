@@ -7,7 +7,6 @@ use std::cmp::Ordering;
 use crate::EngineKind;
 use crate::dialect::Dialect;
 use crate::error::CoreError;
-use crate::sql::quote_ident;
 use crate::value::{TypeCategory, compare_cells};
 
 /// The comparison of a [`ValueFilter`].
@@ -144,7 +143,7 @@ fn condition(
     f: &ValueFilter,
     params: &mut Vec<String>,
 ) -> Result<String, CoreError> {
-    let col = format!("\"_t\".{}", quote_ident(&f.column)?);
+    let col = format!("{}.{}", d.row_alias(), d.quote_ident(&f.column)?);
     let as_text = compares_as_text(&f.type_name);
     let mut bind = |v: &str| {
         params.push(v.to_owned());
@@ -180,9 +179,10 @@ fn condition(
             // Both sides lowered rather than ILIKE, which SQLite lacks. SQLite's lower() folds
             // ASCII only, so there non-ASCII letters match case-sensitively.
             format!(
-                "lower({}) LIKE lower({}) ESCAPE '\\'",
+                "lower({}) LIKE lower({}){}",
                 d.text_expr(&col),
-                d.text_param(params.len())
+                d.text_param(params.len()),
+                d.like_escape()
             )
         }
         ValueOp::StartsWith => {
@@ -190,9 +190,10 @@ fn condition(
             params.push(pattern);
             // ESCAPE spelled out: SQLite has no default escape character.
             format!(
-                "{} LIKE {} ESCAPE '\\'",
+                "{} LIKE {}{}",
                 d.text_expr(&col),
-                d.text_param(params.len())
+                d.text_param(params.len()),
+                d.like_escape()
             )
         }
         ValueOp::In => {
@@ -220,8 +221,9 @@ pub fn search_filter(d: &dyn Dialect, columns: &[&str], term: &str) -> Result<St
         .iter()
         .map(|c| {
             Ok(format!(
-                "lower({}) LIKE lower({pattern}) ESCAPE '\\'",
-                d.text_expr(&quote_ident(c)?)
+                "lower({}) LIKE lower({pattern}){}",
+                d.text_expr(&d.quote_ident(c)?),
+                d.like_escape()
             ))
         })
         .collect::<Result<Vec<_>, CoreError>>()?;
@@ -418,5 +420,24 @@ mod tests {
         let contains = vf("s", "text", ValueOp::Contains, &["ÄB"]);
         assert!(contains.matches(e, TypeCategory::Scalar(Scalar::Text), Some("xxäbyy")));
         assert!(!contains.matches(e, TypeCategory::Scalar(Scalar::Text), Some("a b")));
+    }
+    #[test]
+    fn mysql_value_filters_use_backticks_and_default_like_escape() {
+        let (sql, params) = render(
+            EngineKind::MySql,
+            Some("id > 5"),
+            &[
+                vf("status", "varchar(10)", ValueOp::In, &["a", "b"]),
+                vf("name", "text", ValueOp::Contains, &["50%"]),
+                vf("note", "text", ValueOp::IsNull, &[]),
+            ],
+        );
+        assert_eq!(
+            sql,
+            "\nWHERE (id > 5)\n  AND `_t`.`status` IN ($2, $3)\n  \
+             AND lower(CAST(`_t`.`name` AS CHAR)) LIKE lower(CAST($4 AS CHAR))\n  \
+             AND `_t`.`note` IS NULL"
+        );
+        assert_eq!(params[3], "%50\\%%");
     }
 }

@@ -7,8 +7,8 @@ use saveslot_core::EnvTag;
 use saveslot_model::AdminView;
 
 use crate::admin_tab::AdminTab;
-use crate::ui_tests::{Connected, connect_workspace, wait_for};
-use crate::workspace::TabView;
+use crate::main_window::TabView;
+use crate::ui_tests::{Connected, connect_main_window, wait_for};
 
 fn open(cx: &mut TestAppContext, c: &Connected, view: AdminView) -> Entity<AdminTab> {
     let db = c.conns.read_with(cx, |p, _| p.primary_database());
@@ -23,10 +23,14 @@ fn open(cx: &mut TestAppContext, c: &Connected, view: AdminView) -> Entity<Admin
 }
 
 fn every_view_loads(cx: &mut TestAppContext, var: &str) {
-    let Some(c) = connect_workspace(cx, var) else {
+    let Some(c) = connect_main_window(cx, var) else {
         return;
     };
-    for view in AdminView::ALL {
+    let caps = c.conns.read_with(cx, |p, _| p.session.info().capabilities);
+    for view in AdminView::ALL
+        .into_iter()
+        .filter(|v| crate::sidebar::admin_offered(caps, *v))
+    {
         let tab = open(cx, &c, view);
         wait_for(cx, "view loaded", |cx| {
             tab.read_with(cx, |t, _| {
@@ -48,8 +52,42 @@ fn cockroach_administration_views_load(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn mysql_administration_views_load(cx: &mut TestAppContext) {
+    every_view_loads(cx, "SAVESLOT_TEST_MYSQL_URL");
+}
+
+#[gpui_kit::test]
+fn mariadb_administration_views_load(cx: &mut TestAppContext) {
+    every_view_loads(cx, "SAVESLOT_TEST_MARIADB_URL");
+}
+
+/// A statement digest has `?` where its values were, so there is nothing to explain.
+#[gpui_kit::test]
+fn a_statement_digest_is_not_explained_and_says_why(cx: &mut TestAppContext) {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_MYSQL_URL") else {
+        return;
+    };
+    let tab = open(cx, &c, AdminView::Statements);
+    let tabs = c.ws.read_with(cx, |w, _| w.tabs.len());
+    tab.update(cx, |t, cx| {
+        t.explain_for_test("SELECT * FROM `t` WHERE `id` = ?", true, cx)
+    });
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, _| {
+        t.message_for_test().is_some_and(|m| m.contains("digest"))
+    }));
+    assert_eq!(c.ws.read_with(cx, |w, _| w.tabs.len()), tabs);
+}
+
+#[gpui_kit::test]
 fn read_only_profiles_refuse_terminate_and_production_ones_say_so(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_MYSQL_URL"] {
+        refuses_and_confirms(cx, var);
+    }
+}
+
+fn refuses_and_confirms(cx: &mut TestAppContext, var: &str) {
+    let Some(c) = connect_main_window(cx, var) else {
         return;
     };
     let tab = open(cx, &c, AdminView::Activity);
@@ -76,7 +114,7 @@ fn read_only_profiles_refuse_terminate_and_production_ones_say_so(cx: &mut TestA
 
 #[gpui_kit::test]
 fn auto_refresh_is_off_until_asked_and_pauses(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let tab = open(cx, &c, AdminView::Locks);
@@ -89,7 +127,7 @@ fn auto_refresh_is_off_until_asked_and_pauses(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn an_auto_refresh_is_logged_as_background_work(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_PG_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
     let tab = open(cx, &c, AdminView::Activity);

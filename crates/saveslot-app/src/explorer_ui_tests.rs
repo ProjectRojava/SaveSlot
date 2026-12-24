@@ -5,10 +5,10 @@ use gpui_kit::{AppContext as _, TestAppContext};
 use saveslot_core::{RelationKind, RelationRef};
 use saveslot_model::{JobAction, Level, NodeKind, ObjectKind};
 
+use crate::main_window::TabView;
 use crate::sidebar::{ObjectRef, SidebarEvent};
 use crate::tabs::SubView;
-use crate::ui_tests::{Connected, connect_workspace, has_label, rows, wait_for};
-use crate::workspace::TabView;
+use crate::ui_tests::{Connected, connect_main_window, has_label, rows, wait_for};
 
 fn object(cx: &mut TestAppContext, c: &Connected, label: &str, kind: ObjectKind) -> ObjectRef {
     let db = c.conns.read_with(cx, |p, _| p.primary_database());
@@ -26,7 +26,7 @@ fn object(cx: &mut TestAppContext, c: &Connected, label: &str, kind: ObjectKind)
 }
 
 fn connect_with_tables(cx: &mut TestAppContext) -> Option<Connected> {
-    let c = connect_workspace(cx, "SAVESLOT_TEST_PG_URL")?;
+    let c = connect_main_window(cx, "SAVESLOT_TEST_PG_URL")?;
     wait_for(cx, "tables listed", |cx| {
         has_label(&rows(cx, &c), "types_demo")
     });
@@ -252,7 +252,7 @@ fn a_schema_level_override_is_shown_saved_and_can_be_reset(cx: &mut TestAppConte
 
 #[gpui_kit::test]
 fn cockroach_jobs_open_in_a_tab_and_actions_need_confirmation(cx: &mut TestAppContext) {
-    let Some(c) = connect_workspace(cx, "SAVESLOT_TEST_CRDB_URL") else {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_CRDB_URL") else {
         return;
     };
     wait_for(cx, "tables listed", |cx| {
@@ -560,7 +560,7 @@ fn the_palette_keys_move_the_selection_and_switch_tabs(cx: &mut TestAppContext) 
     dispatch(cx, Box::new(PaletteNextTab));
     assert_eq!(
         p.read_with(cx, |p, _| p.state_for_test()).0,
-        PaletteTab::Actions
+        PaletteTab::Files
     );
 }
 
@@ -571,7 +571,13 @@ fn the_search_shortcuts_open_the_palette_from_the_keyboard(cx: &mut TestAppConte
     };
     use gpui_kit::test::TestWindowExt as _;
     cx.update(crate::keymap::bind_keys);
-    for keys in ["ctrl-n", "ctrl-k", "ctrl-shift-a", "ctrl-shift-f"] {
+    // `secondary` is Cmd on macOS and Ctrl elsewhere, like the keymap's defaults.
+    for keys in [
+        "secondary-n",
+        "secondary-k",
+        "secondary-shift-a",
+        "secondary-shift-f",
+    ] {
         // Keys are resolved against the last drawn frame.
         cx.update_window(c.window, |_, w, cx| w.render_frame(cx))
             .unwrap();
@@ -660,4 +666,54 @@ fn a_type_of_a_schema_read_without_sources_still_shows_its_source(cx: &mut TestA
         &["drop type if exists public.test_objsrc_ui_mood"],
         "type dropped",
     );
+}
+
+#[gpui_kit::test]
+fn the_info_tab_reads_sizes_from_mysql_and_mariadb(cx: &mut TestAppContext) {
+    for (var, table) in [
+        ("SAVESLOT_TEST_MYSQL_URL", "phase16k_info_my"),
+        ("SAVESLOT_TEST_MARIADB_URL", "phase16k_info_maria"),
+    ] {
+        let Some((profile, pw)) = crate::ui_tests::profile_from(var) else {
+            continue;
+        };
+        let c = crate::ui_tests::connect_profile(cx, profile, pw, |_| {});
+        let session = c.conns.read_with(cx, |p, _| p.session.clone());
+        for sql in [
+            format!("DROP TABLE IF EXISTS {table}"),
+            format!("CREATE TABLE {table} (id INT PRIMARY KEY)"),
+        ] {
+            assert!(crate::table_dialog_ui_tests::run_sql(cx, &session, &sql));
+        }
+        let target = RelationRef {
+            database: c.conns.read_with(cx, |p, _| p.primary_database()),
+            schema: c.conns.read_with(cx, |p, _| p.profile.database.clone()),
+            name: table.into(),
+            kind: RelationKind::Table,
+        };
+        cx.update_window(c.window, |_, w, cx| {
+            c.ws.update(cx, |ws, cx| ws.open_relation(target, SubView::Info, w, cx))
+        })
+        .unwrap();
+        let info = c.ws.read_with(cx, |w, cx| {
+            w.tabs
+                .last()
+                .unwrap()
+                .table_view()
+                .unwrap()
+                .read(cx)
+                .info
+                .clone()
+        });
+        wait_for(cx, "sizes", |cx| {
+            info.read_with(cx, |i, cx| {
+                i.lines_for_test(cx).iter().any(|(k, _)| k == "Total size")
+            })
+        });
+        assert!(crate::table_dialog_ui_tests::run_sql(
+            cx,
+            &session,
+            &format!("DROP TABLE {table}")
+        ));
+    }
 }

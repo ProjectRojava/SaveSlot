@@ -7,10 +7,10 @@ use saveslot_core::{
 };
 
 use crate::diagram_tab::{DiagramTab, Format};
+use crate::main_window::TabView;
 use crate::sidebar::SidebarEvent;
 use crate::table_dialog_ui_tests::run_sql;
-use crate::ui_tests::{Connected, connect_profile, connect_workspace, wait_for};
-use crate::workspace::TabView;
+use crate::ui_tests::{Connected, connect_main_window, connect_profile, wait_for};
 
 fn open(
     cx: &mut TestAppContext,
@@ -207,7 +207,7 @@ fn check(cx: &mut TestAppContext, c: &Connected, schema: &str, name: &str) {
 #[gpui_kit::test]
 fn a_diagram_is_opened_arranged_and_exported_on_both_servers(cx: &mut TestAppContext) {
     for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
-        let Some(c) = connect_workspace(cx, var) else {
+        let Some(c) = connect_main_window(cx, var) else {
             eprintln!("SKIP: {var} not set");
             continue;
         };

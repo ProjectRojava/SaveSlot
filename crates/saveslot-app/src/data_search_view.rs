@@ -3,7 +3,7 @@
 //! `saveslot_pg::search` on sessions of its own, as many as the connection's session limit
 //! allows, and the results fill in table by table. Cancel stops it at once.
 //!
-//! The workspace keeps the view, so closing the dialog to look at a row and opening "Search
+//! The main window keeps the view, so closing the dialog to look at a row and opening "Search
 //! data…" again shows the same results.
 
 use crate::i18n::t;
@@ -595,6 +595,7 @@ impl Render for DataSearchView {
                     Button::new("search-stop")
                         .small()
                         .label("Cancel search")
+                        .with_variant(crate::ui::destructive(cx))
                         .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
                 } else {
                     Button::new("search-go")
@@ -618,6 +619,7 @@ impl Render for DataSearchView {
                 Button::new("search-close")
                     .small()
                     .label("Close")
+                    .with_variant(crate::ui::destructive(cx))
                     .on_click(|_, window, cx| window.close_dialog(cx)),
             ),
         )

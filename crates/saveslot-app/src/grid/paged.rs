@@ -32,10 +32,11 @@ use saveslot_pg::{DriverRuntime, SessionHandle};
 
 mod computed;
 mod editing;
+mod links;
 
 use super::cell::{
-    GridCell, RowNumber, build_cells, render_cell, render_placeholder, render_row_number,
-    render_row_number_head, row_number_width,
+    GridCell, RowNumber, build_cells, render_cell, render_link_cell, render_placeholder,
+    render_row_number, render_row_number_head, row_number_width,
 };
 use crate::actions::*;
 use crate::i18n::t;
@@ -192,6 +193,8 @@ pub struct PagedTableDelegate {
     offset_fetches: usize,
     /// Pending edits (design §10).
     pub edit: EditBuffer,
+    /// The columns that are foreign keys to another table.
+    links: links::Links,
     /// The user action this grid's fetches belong to, and when its last fetch started or landed
     /// (ADR-080).
     action: Option<(ActionTag, Instant)>,
@@ -260,6 +263,7 @@ impl PagedTableDelegate {
             #[cfg(test)]
             offset_fetches: 0,
             edit: EditBuffer::default(),
+            links: links::Links::default(),
             action: None,
             action_pinned: false,
         };
@@ -828,9 +832,8 @@ impl PagedTableDelegate {
             Err(e) => {
                 if staged_match {
                     self.staged = None;
-                } else {
-                    self.loading.remove(&page);
                 }
+                self.loading.remove(&page);
                 self.error = Some(error_text(&e).into());
                 cx.notify();
             }
@@ -915,13 +918,8 @@ impl PagedTableDelegate {
         self.generation += 1;
         self.staged = None;
         self.loading.clear();
-        let (session, rt) = (self.session.clone(), self.runtime.clone());
-        cx.spawn(async move |_, _| {
-            let _ = session
-                .cancel_until_idle(&rt, std::time::Duration::from_secs(15))
-                .await;
-        })
-        .detach();
+        self.session
+            .cancel_in_background(&self.runtime, std::time::Duration::from_secs(15));
         cx.notify();
     }
 
@@ -1276,6 +1274,7 @@ impl TableDelegate for PagedTableDelegate {
                         "Sorting reloads the table and discards {pending} pending change(s)."
                     ))
                     .ok_text("Discard and sort")
+                    .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                     .show_cancel(true)
                     .on_ok(move |_, _, cx| {
                         me.update(cx, |t, tcx| {
@@ -1408,7 +1407,10 @@ impl TableDelegate for PagedTableDelegate {
             .map(|e| e.input.clone());
         let inner = match (editing, self.cell_view(row_ix, col_ix)) {
             (Some(input), _) => render_editor(&input, cx),
-            (None, Some(v)) => render_cell(&v.cell, &v.state, in_range, cx),
+            (None, Some(v)) => match self.render_link(row_ix, col_ix, &v.cell, cx) {
+                Some(link) => render_link_cell(&v.cell, &v.state, in_range, link, cx),
+                None => render_cell(&v.cell, &v.state, in_range, cx),
+            },
             (None, None) => render_placeholder(row_ix, cx),
         };
         let mut outer = gpui_kit::div().size_full();

@@ -124,7 +124,7 @@ impl ProfileConnections {
         session: SessionHandle,
         cx: &mut Context<Self>,
     ) -> Self {
-        let primary = session.info().current_database.clone();
+        let primary = session.tree_database();
         let mut sessions = HashMap::new();
         sessions.insert(
             primary,
@@ -133,8 +133,10 @@ impl ProfileConnections {
                 last_used: 0,
             },
         );
-        let (virtual_schema, virtual_notice) =
-            cx.global::<AppState>().store.load_virtual(profile.id);
+        // A workspace data source keeps its virtual keys with the workspace.
+        let (virtual_schema, virtual_notice) = crate::workspace_state::current(cx)
+            .and_then(|w| w.read(cx).load_virtual(profile.id))
+            .unwrap_or_else(|| cx.global::<AppState>().store.load_virtual(profile.id));
         let mut this = Self {
             virtual_schema: Arc::new(virtual_schema),
             virtual_notice,
@@ -181,7 +183,7 @@ impl ProfileConnections {
     }
 
     pub fn primary_database(&self) -> String {
-        self.session.info().current_database.clone()
+        self.session.tree_database()
     }
 
     /// Number of open metadata sessions (shown in the status bar).
@@ -213,7 +215,7 @@ impl ProfileConnections {
     /// Profile (pointing at `db`) and password for opening an extra session.
     pub fn connection_params(&self, db: &str) -> (ConnectionProfile, Option<Secret>) {
         let mut p = self.profile.clone();
-        p.database = db.to_owned();
+        p.database = self.session.node_database(db, &self.profile.database);
         (p, self.password.clone())
     }
 
@@ -381,7 +383,7 @@ impl ProfileConnections {
                         }
                         this.sessions.clear();
                         this.sessions.insert(
-                            s.info().current_database.clone(),
+                            s.tree_database(),
                             PooledSession {
                                 handle: s.clone(),
                                 last_used: 0,
@@ -470,10 +472,17 @@ impl ProfileConnections {
         schema: VirtualSchema,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        cx.global::<AppState>()
-            .store
-            .save_virtual(self.profile.id, &schema)
-            .map_err(|e| format!("Cannot save virtual.toml: {e}"))?;
+        match crate::workspace_state::current(cx)
+            .and_then(|w| w.read(cx).save_virtual(self.profile.id, &schema))
+        {
+            Some(saved) => saved,
+            None => cx
+                .global::<AppState>()
+                .store
+                .save_virtual(self.profile.id, &schema)
+                .map_err(|e| e.to_string()),
+        }
+        .map_err(|e| format!("Cannot save virtual.toml: {e}"))?;
         self.virtual_schema = Arc::new(schema);
         cx.notify();
         Ok(())
@@ -507,7 +516,7 @@ impl ProfileConnections {
             match t.make_room(db) {
                 Ok(()) => {
                     let mut p = t.profile.clone();
-                    p.database = db.to_owned();
+                    p.database = t.session.node_database(db, &t.profile.database);
                     let rt = cx.global::<AppState>().runtime.clone();
                     Ok(Err((p, t.password.clone(), rt)))
                 }

@@ -1,6 +1,7 @@
 //! DB-agnostic model, errors and driver traits. Must not depend on any UI or driver crate.
 
 pub mod aggregate;
+pub mod bookmarks;
 pub mod bulk;
 pub mod chart;
 pub mod column_format;
@@ -29,6 +30,11 @@ pub mod layout;
 pub mod load;
 pub mod maintenance;
 pub mod model;
+pub mod my_cnf;
+pub mod mysql;
+pub mod mysql_catalog;
+pub mod mysql_error;
+pub mod mysql_tools;
 pub mod order_text;
 pub mod page;
 pub mod paging;
@@ -59,6 +65,7 @@ pub mod value_edit;
 pub mod views;
 pub mod virtual_schema;
 pub mod visibility;
+pub mod workspace;
 
 pub use column_format::{BinaryDisplay, BoolDisplay, ColumnFormat, ZoneDisplay};
 pub use copy::*;
@@ -73,11 +80,22 @@ pub use exec::*;
 pub use export::*;
 pub use filter::{ValueFilter, ValueOp};
 pub use folders::FolderMeta;
-pub use guard::{GuardAction, GuardClass, GuardRules};
+pub use guard::{GuardAction, GuardClass, GuardRules, commits_implicitly, commits_open_work};
 pub use history::{HISTORY_LIMIT, History};
 pub use keyset::*;
 pub use layout::ColumnLayout;
 pub use model::*;
+pub use my_cnf::{MyCnf, parse_my_cnf};
+pub use mysql::{
+    MySqlFlavor, MySqlServerInfo, NameRules, capabilities_for_version, dialect_for_server,
+    enum_labels, flavor_from_version, is_socket_path, positionalize, transaction_after,
+    version_number,
+};
+pub use mysql_catalog::{
+    CatalogShape, default_text, event_schedule, json_valid_column, normalize_column_type,
+    strip_outer_parens,
+};
+pub use mysql_error::error_position;
 pub use order_text::{OrderTextError, format_order, parse_order};
 pub use page::*;
 pub use paging::*;
@@ -86,7 +104,8 @@ pub use profile::*;
 pub use report::{ISSUES_URL, bug_report_url};
 pub use schema::*;
 pub use schema_change::{
-    Placement, SchemaError, SchemaOutcome, SchemaStatement, runs_in_one_transaction,
+    Placement, SchemaError, SchemaOutcome, SchemaStatement, partial_failure_notice,
+    runs_in_one_transaction,
 };
 pub use secret::Secret;
 pub use session_options::{SessionOptions, SetOption, format_extra_sets, parse_extra_sets};

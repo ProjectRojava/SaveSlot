@@ -1,0 +1,6 @@
+-> Limit: 5 row(s)  (actual time=38.2..38.2 rows=5 loops=1)
+    -> Sort: s DESC, limit input to 5 row(s) per chunk  (actual time=38.2..38.2 rows=5 loops=1)
+        -> Stream results  (cost=10072 rows=1008) (actual time=3.43..38 rows=1000 loops=1)
+            -> Group aggregate: sum(orders.total)  (cost=10072 rows=1008) (actual time=3.43..37.8 rows=1000 loops=1)
+                -> Index scan on orders using orders_customer  (cost=5056 rows=50160) (actual time=3.14..34.4 rows=50000 loops=1)
+

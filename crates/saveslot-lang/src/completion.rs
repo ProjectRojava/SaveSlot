@@ -16,7 +16,9 @@ use saveslot_sql::{Dialect, TokenKind, is_name};
 
 use crate::analysis::{Analysis, VisibleSource};
 use crate::cursor::{Clause, Cursor, Tok, chain_from};
-use crate::data::{BUILTINS, aggregate_names, clause_keywords, statement_keywords};
+use crate::data::{
+    BUILTINS, aggregate_names, clause_keywords, mysql_table_options, statement_keywords,
+};
 use crate::names::{Folding, Name};
 use crate::routines::{Returns, parse_arguments, parse_returns, split_top_level};
 use crate::scope::{Source, SourceKind};
@@ -38,6 +40,8 @@ pub enum CompletionKind {
     Snippet,
     /// A value the column can hold (an enum label).
     Value,
+    /// A comparison that suits the column before the caret (the filter bar).
+    Operator,
 }
 
 impl CompletionKind {
@@ -53,6 +57,7 @@ impl CompletionKind {
             CompletionKind::Alias => "alias",
             CompletionKind::Snippet => "snippet",
             CompletionKind::Value => "value",
+            CompletionKind::Operator => "operator",
         }
     }
 }
@@ -151,7 +156,7 @@ pub fn value_hints(analysis: &Analysis, range: Range<usize>) -> Vec<ValueHint> {
             continue;
         }
         let path = search_path(analysis, &stmt.search_path);
-        let folding = Folding::new(analysis.dialect());
+        let folding = analysis.folding();
         let Some(into) = toks.iter().position(|t| t.is_word("into")) else {
             continue;
         };
@@ -246,11 +251,12 @@ fn build_cursor(analysis: &Analysis, offset: usize) -> Option<Cursor> {
 
 fn search_path(analysis: &Analysis, written: &[String]) -> Vec<String> {
     let snap = analysis.snapshot();
-    let folding = Folding::new(analysis.dialect());
-    let default: &[&str] = if analysis.dialect() == Dialect::Sqlite {
-        &["temp", "main"]
-    } else {
-        &["public"]
+    let folding = analysis.folding();
+    let default: &[&str] = match analysis.dialect() {
+        Dialect::Sqlite => &["temp", "main"],
+        // A MySQL session's current database is in the path the analysis records.
+        Dialect::MySql(_) => &[],
+        _ => &["public"],
     };
     let names: Vec<&str> = if written.is_empty() {
         default.to_vec()
@@ -393,7 +399,7 @@ impl<'a> Engine<'a> {
         let lower_case = !cur.prefix.is_empty() && !cur.prefix.chars().any(char::is_uppercase);
         let mut engine = Engine {
             a,
-            folding: Folding::new(a.dialect()),
+            folding: a.folding(),
             dialect: a.dialect(),
             path: search_path(a, &written),
             sources,
@@ -472,19 +478,7 @@ impl<'a> Engine<'a> {
     }
 
     fn ident(&self, name: &str) -> String {
-        let sqlite = self.dialect == Dialect::Sqlite;
-        let simple = !name.is_empty()
-            && name.chars().enumerate().all(|(i, c)| {
-                c == '_'
-                    || c.is_ascii_lowercase()
-                    || (sqlite && c.is_ascii_uppercase())
-                    || (i > 0 && (c.is_ascii_digit() || c == '$'))
-            });
-        if simple && is_name(name) && !self.cur.quoted {
-            name.to_owned()
-        } else {
-            format!("\"{}\"", name.replace('"', "\"\""))
-        }
+        written_name(self.dialect, name, self.cur.quoted)
     }
 
     fn qualified_ident(&self, schema: &str, name: &str) -> String {
@@ -553,6 +547,10 @@ impl<'a> Engine<'a> {
 
     fn unqualified(&mut self) {
         let clause = self.cur.clause;
+        if matches!(self.dialect, Dialect::MySql(_)) && self.cur.json_arrow() {
+            self.json_paths();
+            return;
+        }
         if self.cur.call.is_some() {
             self.expression();
             self.keywords();
@@ -562,6 +560,7 @@ impl<'a> Engine<'a> {
             Clause::Start | Clause::SetOp => {}
             Clause::InsertColumns => self.insert_columns(),
             Clause::Conflict => self.conflict_columns(),
+            Clause::IndexHint => self.index_names(),
             Clause::Values => self.values_slot(),
             Clause::Set if self.expects_assigned_column() => self.set_columns(),
             Clause::Join => {
@@ -598,8 +597,112 @@ impl<'a> Engine<'a> {
             self.keyword_list(words, 200);
             return;
         }
+        if let Dialect::MySql(syntax) = self.dialect {
+            if self.cur.create_table_tail() {
+                self.keyword_list(mysql_table_options(syntax.mariadb), 200);
+                return;
+            }
+            self.index_hint_keywords();
+        }
         let words = clause_keywords(self.cur.clause, self.cur.after_operand, self.dialect);
         self.keyword_list(&words, 200);
+    }
+
+    /// `USE INDEX ()`, `IGNORE INDEX ()`, `FORCE INDEX ()` after the table of a `FROM` or `JOIN`,
+    /// with the caret between the parentheses.
+    fn index_hint_keywords(&mut self) {
+        let after_table = self.cur.after_operand
+            && matches!(self.cur.clause, Clause::From | Clause::Join)
+            && self.cur.toks.last().is_some_and(|t| {
+                (t.kind == TokenKind::QuotedIdent || t.kind == TokenKind::Word)
+                    && !matches!(
+                        t.lower.as_str(),
+                        "from"
+                            | "join"
+                            | "left"
+                            | "right"
+                            | "inner"
+                            | "outer"
+                            | "cross"
+                            | "natural"
+                            | "full"
+                            | "straight_join"
+                            | "on"
+                            | "using"
+                    )
+            });
+        if !after_table {
+            return;
+        }
+        for (n, w) in ["USE INDEX", "IGNORE INDEX", "FORCE INDEX"]
+            .into_iter()
+            .enumerate()
+        {
+            let text = if self.lower_case {
+                w.to_ascii_lowercase()
+            } else {
+                w.to_owned()
+            };
+            let insert = format!("{text} ()");
+            let caret = text.len() + 2;
+            if let Some(item) = self.add(CompletionKind::Keyword, w, text, insert, 190 + n as u16) {
+                item.caret = Some(caret);
+                item.detail = Some("index hint".into());
+            }
+        }
+    }
+
+    /// Inside `USE INDEX (`: the indexes of the table the hint is for.
+    fn index_names(&mut self) {
+        let Some(object) = self.cur.hint_table().and_then(|t| self.lookup(&t)) else {
+            return;
+        };
+        let Body::Table(table) = &object.body else {
+            return;
+        };
+        for index in &table.indexes {
+            let insert = self.ident(&index.name);
+            if let Some(item) = self.add(
+                CompletionKind::Value,
+                &index.name,
+                index.name.clone(),
+                insert,
+                10,
+            ) {
+                item.detail = Some(
+                    if index.primary {
+                        "primary key"
+                    } else {
+                        "index"
+                    }
+                    .into(),
+                );
+            }
+        }
+    }
+
+    /// After `->` or `->>`: where in the document to look. The model does not know what a JSON
+    /// column holds, so these are the shapes of a path, completed by typing.
+    fn json_paths(&mut self) {
+        for (n, (text, caret, detail)) in [
+            ("'$.'", Some(3), "a member of the document"),
+            ("'$[0]'", Some(3), "an array element"),
+            ("'$.*'", None, "every member"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if let Some(item) = self.add(
+                CompletionKind::Snippet,
+                text,
+                text.to_owned(),
+                text.to_owned(),
+                n as u16,
+            ) {
+                item.caret = caret;
+                item.detail = Some(detail.into());
+            }
+        }
     }
 
     // ---- columns and expressions ----
@@ -1529,10 +1632,11 @@ impl<'a> Engine<'a> {
     }
 
     fn expects_assigned_column(&self) -> bool {
-        self.cur
-            .toks
-            .last()
-            .is_some_and(|t| t.is_word("set") || t.is(","))
+        let toks = &self.cur.toks;
+        let after_key_update = toks.len() >= 2
+            && toks[toks.len() - 1].is_word("update")
+            && toks[toks.len() - 2].is_word("key");
+        after_key_update || toks.last().is_some_and(|t| t.is_word("set") || t.is(","))
     }
 
     fn set_columns(&mut self) {
@@ -1771,6 +1875,28 @@ fn build_signature(name: &str, arguments: &str, returns: Option<&str>) -> (Signa
         label.push_str(r);
     }
     (Signature { label, parameters }, variadic)
+}
+
+/// `name` as it is written in `dialect`: bare where that means the same name, else (or when
+/// `quoted`) in quotes.
+pub(crate) fn written_name(dialect: Dialect, name: &str, quoted: bool) -> String {
+    let mysql = matches!(dialect, Dialect::MySql(_));
+    let keeps_case = dialect == Dialect::Sqlite || mysql;
+    let simple = !name.is_empty()
+        && name.chars().enumerate().all(|(i, c)| {
+            c == '_'
+                || c.is_ascii_lowercase()
+                || (keeps_case && c.is_ascii_uppercase())
+                || (i > 0 && (c.is_ascii_digit() || c == '$'))
+        });
+    if simple && is_name(name) && !quoted {
+        name.to_owned()
+    } else if mysql {
+        // A double quote is a string to MySQL unless `ANSI_QUOTES` is on; backticks always work.
+        format!("`{}`", name.replace('`', "``"))
+    } else {
+        format!("\"{}\"", name.replace('"', "\"\""))
+    }
 }
 
 fn relation_kind(kind: ObjectKind) -> CompletionKind {
