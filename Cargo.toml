@@ -30,6 +30,8 @@ async-trait = "0.1"
 # feature is MariaDB's ed25519 login; it pulls curve25519-dalek (advisory ignored in deny.toml).
 bytes = "1"
 mysql_async = { version = "=0.37.1", default-features = false, features = ["default-rustls-ring", "client_ed25519"] }
+# The protocol crate under `mysql_async`, patched below (ADR-094); named here for the test of the patch.
+mysql_common = { version = "=0.37.3", default-features = false }
 # Pinned: the 0.18 line is alpha (ADR-022).
 rowan = "=0.16.1"
 percent-encoding = "2"
@@ -103,3 +105,6 @@ opt-level = 2
 # upstream makes the margin configurable.
 [patch.crates-io]
 gpui-component = { path = "vendor/gpui-component" }
+# mysql_common 0.37.3 with the ed25519 login fix of 0.38.2 (ADR-094). Drop this once a released
+# `mysql_async` uses 0.38.2 or later.
+mysql_common = { path = "vendor/mysql_common" }

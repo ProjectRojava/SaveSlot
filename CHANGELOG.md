@@ -50,6 +50,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - CockroachDB: removed a "Maintenance…" option that did nothing.
 - MySQL and MariaDB: the object tree now opens and shows your databases.
 - MySQL and MariaDB: **Info and sizes** works again.
+- MariaDB: accounts that sign in with `ed25519` are no longer refused now and then despite the right password.
 - MySQL and MariaDB: "Select top rows", export and copy no longer produce SQL with the wrong quotes.
 
 ### Internal
@@ -58,6 +59,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - ADR-091: the packaging script signs the macOS app bundle ad hoc and verifies it.
 - ADR-092: a session holds new statements back until a cancel has finished.
 - ADR-093: foreign-key values are links followed with a modified click, not a button in each cell ([#16](https://github.com/ProjectRojava/SaveSlot/issues/16)).
+- ADR-094: `mysql_common` 0.37.3 is vendored with the `ed25519` login fix of 0.38.2, until a released `mysql_async` has it.
 - Four tests that assumed Linux or a slower computer now pass on macOS too: search shortcuts (Cmd instead of Ctrl), certificate name checks (PostgreSQL, and the MySQL and MariaDB one like it), the MySQL socket file and the SQLite timing test.
 - The MySQL and MariaDB lock test no longer fails now and then (it polled faster than MariaDB refreshes its lock tables).
 - The PostGIS test server starts on Apple Silicon and other arm64 machines (its image exists for amd64 only, so it runs emulated).

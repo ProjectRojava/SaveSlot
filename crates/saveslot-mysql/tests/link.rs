@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use mysql_common::packets::AuthSwitchRequest;
 use saveslot_core::{
     ConnectErrorKind, ConnectionProfile, MySqlFlavor, OPT_MYSQL_ALLOW_RSA_EXCHANGE, Secret,
     TlsConfig, TlsMode, TlsState, Transport,
@@ -317,6 +318,21 @@ async fn ed25519_connects_to_mariadb() {
             "{}: {err}",
             t.var
         );
+    }
+}
+
+/// MariaDB signs in with 32 random bytes; the library dropped the last one when it was zero, so
+/// one correct password in 256 was refused (ADR-094).
+#[test]
+fn an_ed25519_challenge_keeps_a_zero_at_its_end() {
+    let mut challenge = [7_u8; 32];
+    challenge[31] = 0;
+    let request = AuthSwitchRequest::new(&b"client_ed25519"[..], &challenge[..]);
+    assert_eq!(request.plugin_data(), challenge);
+    // The older plugins end their 20 bytes with a zero that is not part of the challenge.
+    for plugin in ["mysql_native_password", "caching_sha2_password"] {
+        let request = AuthSwitchRequest::new(plugin.as_bytes(), &challenge[..]);
+        assert_eq!(request.plugin_data(), &challenge[..31], "{plugin}");
     }
 }
 
