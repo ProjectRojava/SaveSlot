@@ -61,7 +61,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Four tests that assumed Linux or a slower computer now pass on macOS too: search shortcuts (Cmd instead of Ctrl), certificate name checks (PostgreSQL, and the MySQL and MariaDB one like it), the MySQL socket file and the SQLite timing test.
 - The MySQL and MariaDB lock test no longer fails now and then (it polled faster than MariaDB refreshes its lock tables).
 - The PostGIS test server starts on Apple Silicon and other arm64 machines (its image exists for amd64 only, so it runs emulated).
-- CI fixes: the MySQL grammar fixtures keep LF line ends on Windows, the MySQL test servers allow stored functions, and the read-only Git test no longer trips over git's own background maintenance. CI now runs every test binary even after one fails.
+- CI fixes: the MySQL grammar fixtures keep LF line ends on Windows, the MySQL test servers allow stored functions, the read-only Git test no longer trips over git's own background maintenance, and the submodule test gives git a Windows path it understands. CI now runs every test binary even after one fails.
 - The application window's code is now `main_window` (it was `workspace`); the name belongs to the new feature. New dependencies: `trash` 5.4.2 (files go to the system trash; it brings `urlencoding` on Linux) and `sha2`.
 - The version is now 0.9.0.
 - Design, implementation plan and tests (`filter_bar_ui_tests`) for the guided filter bar: operator suggestions, an example, clearer errors and a clear button ([#17](https://github.com/ProjectRojava/SaveSlot/issues/17)).

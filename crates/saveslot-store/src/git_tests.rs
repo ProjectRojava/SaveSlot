@@ -10,8 +10,16 @@ use std::time::SystemTime;
 
 use crate::git::{GitState, GitStatus, Head, git_status, head_text};
 
+/// `path` as the `git` program reads it: `fs::canonicalize` gives `\\?\C:\…` on Windows, which git
+/// takes for the server `\\?\C` of an SSH address.
+fn for_git(path: &Path) -> PathBuf {
+    path.to_str()
+        .and_then(|p| p.strip_prefix(r"\\?\"))
+        .map_or_else(|| path.to_path_buf(), PathBuf::from)
+}
+
 fn git(dir: &Path, args: &[&str]) -> bool {
-    Command::new("git")
+    let done = Command::new("git")
         .args([
             "-c",
             "user.name=t",
@@ -29,9 +37,19 @@ fn git(dir: &Path, args: &[&str]) -> bool {
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .current_dir(dir)
-        .output()
-        .is_ok_and(|o| o.status.success())
+        .current_dir(for_git(dir))
+        .output();
+    match done {
+        Ok(o) if o.status.success() => true,
+        Ok(o) => {
+            eprintln!("git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+            false
+        }
+        Err(e) => {
+            eprintln!("git {args:?}: {e}");
+            false
+        }
+    }
 }
 
 fn write(root: &Path, name: &str, text: &str) {
@@ -186,7 +204,7 @@ fn a_submodule_does_not_break_status() {
     let (Some((_a, inner)), Some((_b, root))) = (repo(), repo()) else {
         return;
     };
-    let url = inner.display().to_string();
+    let url = for_git(&inner).display().to_string();
     assert!(git(&root, &["submodule", "add", "-q", &url, "lib"]));
     assert!(git(&root, &["commit", "-qm", "sub"]));
     write(&root, "a.sql", "SELECT 10;\n");
@@ -199,6 +217,15 @@ fn a_submodule_does_not_break_status() {
     let s = status(&root);
     assert_eq!(s.files.get(&root.join("a.sql")), Some(&GitState::Modified));
     assert!(!marker.exists(), "the submodule's filter ran");
+}
+
+#[test]
+fn git_gets_a_windows_path_it_does_not_take_for_a_server() {
+    assert_eq!(
+        for_git(Path::new(r"\\?\C:\Temp\repo")),
+        Path::new(r"C:\Temp\repo")
+    );
+    assert_eq!(for_git(Path::new("/tmp/repo")), Path::new("/tmp/repo"));
 }
 
 #[test]
