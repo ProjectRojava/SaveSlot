@@ -177,6 +177,22 @@ fn reports(watcher: &Watcher, wanted: &Path) -> bool {
     false
 }
 
+/// macOS can report one write twice, more than 100 ms apart when the disk is busy.
+fn wait_until_quiet(watcher: &Watcher) {
+    let started = Instant::now();
+    let mut last_report = started;
+    while last_report.elapsed() < Duration::from_millis(500) {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the watcher keeps reporting changes"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        if !watcher.drain().is_empty() {
+            last_report = Instant::now();
+        }
+    }
+}
+
 #[test]
 fn the_watcher_reports_a_new_file() {
     let (_dir, root) = project();
@@ -186,8 +202,7 @@ fn the_watcher_reports_a_new_file() {
     put(&root, "sub/new.sql", "x");
     assert!(reports(&watcher, &root.join("sub/new.sql")));
     // Reading is not a change: an index that reads what changed must not go round for ever.
-    std::thread::sleep(Duration::from_millis(100));
-    watcher.drain();
+    wait_until_quiet(&watcher);
     fs::read_to_string(root.join("sub/new.sql")).unwrap();
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(watcher.drain(), Vec::<PathBuf>::new());
