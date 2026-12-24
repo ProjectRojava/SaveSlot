@@ -348,6 +348,12 @@ impl DataTab {
         filter_editor::install(&self.filter, &filter_provider, cx);
         filter_editor::install(&self.order_input, &order_provider, cx);
         self.filter_provider = Some(filter_provider);
+        let dialect = saveslot_lang::sql_dialect(session.info().engine);
+        if let Some(example) = saveslot_lang::filter_example(dialect, &cols) {
+            let placeholder = t!("data-filter-placeholder", example = example);
+            self.filter
+                .update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
+        }
         self.order_provider = Some(order_provider);
         self.bar_changed(true, cx);
         self.bar_changed(false, cx);
@@ -460,10 +466,29 @@ impl DataTab {
         cx.notify();
     }
 
-    /// Empty the filter and show every row again.
+    /// Empty the filter bar and, when a typed filter was applied, show the rows without it, after
+    /// the pending-changes guard. The sort and the value filters stay.
     fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.filter.update(cx, |s, cx| s.set_value("", window, cx));
-        self.set_filter(String::new(), cx);
+        if self.applied_filter.is_empty() {
+            self.empty_filter_bar(window, cx);
+            self.bar_changed(true, cx);
+            return;
+        }
+        self.guard_pending(
+            window,
+            cx,
+            std::rc::Rc::new(|t, window, cx| {
+                t.empty_filter_bar(window, cx);
+                t.set_filter(String::new(), cx);
+            }),
+        );
+    }
+
+    fn empty_filter_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+            s.focus(window, cx);
+        });
     }
 
     /// Export the table with the grid's current columns, filter and sort (not the page window).
@@ -640,9 +665,8 @@ impl DataTab {
                     cx,
                 );
             });
-            // The edit above reports itself as a change, which analyses the flat text.
-            return;
         }
+        // Also after the edit above: setting the text does not report a change.
         self.bar_changed(filter, cx);
     }
 
@@ -661,7 +685,10 @@ impl DataTab {
             let s = state.read(cx);
             (s.value().to_string(), s.cursor())
         };
-        let problems = provider.problems(&text, caret.min(text.len()), cx);
+        // A word that ends at the caret is still being typed, unless the filter was applied as is.
+        let applied = filter && !text.trim().is_empty() && text.trim() == self.applied_filter;
+        let typing_at = (!applied).then_some(caret);
+        let problems = provider.problems(&text, typing_at, cx);
         let first = problems.first().map(|p| (text.clone(), p.message.clone()));
         filter_editor::show_problems(&state.clone(), &problems, cx);
         if filter {
@@ -736,6 +763,7 @@ impl DataTab {
             let order = t.delegate().order.clone();
             t.delegate_mut().reload(filter, order, cx);
         });
+        self.bar_changed(true, cx);
         cx.notify();
     }
 
@@ -952,6 +980,20 @@ impl DataTab {
     #[cfg(test)]
     pub fn filter_text_for_test(&self, cx: &gpui_kit::App) -> String {
         self.filter.read(cx).value().to_string()
+    }
+
+    #[cfg(test)]
+    pub fn clear_filter_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_filter(window, cx);
+    }
+
+    #[cfg(test)]
+    pub fn filter_placeholder_for_test(&self, cx: &gpui_kit::App) -> String {
+        self.filter
+            .read(cx)
+            .presentation()
+            .placeholder()
+            .to_string()
     }
 
     #[cfg(test)]
@@ -1556,6 +1598,7 @@ impl Render for DataTab {
         };
 
         let warning = cx.theme().warning;
+        let clearable = !self.applied_filter.is_empty() || !self.filter.read(cx).value().is_empty();
         // Row 1: what is shown (filter) and what can be done with it (refresh, export).
         let mut bar = v_flex()
             .flex_shrink_0()
@@ -1572,12 +1615,32 @@ impl Render for DataTab {
                             .on_action(cx.listener(|this, _: &RevertFilter, w, cx| {
                                 this.revert_filter(w, cx)
                             }))
-                            .child(filter_editor::render_bar(
-                                &self.filter,
-                                IconName::Funnel,
-                                window,
-                                cx,
-                            )),
+                            .child(
+                                filter_editor::render_bar(
+                                    &self.filter,
+                                    IconName::Funnel,
+                                    window,
+                                    cx,
+                                )
+                                .children(clearable.then(|| {
+                                    div()
+                                        .flex_shrink_0()
+                                        .debug_selector(|| "clear-filter".into())
+                                        .child(
+                                            ui::icon_button(
+                                                "clear-filter",
+                                                IconName::Close,
+                                                t!("data-clear-filter"),
+                                            )
+                                            .xsmall()
+                                            .on_click(
+                                                cx.listener(|this, _, w, cx| {
+                                                    this.clear_filter(w, cx)
+                                                }),
+                                            ),
+                                        )
+                                })),
+                            ),
                     )
                     .child(
                         div()

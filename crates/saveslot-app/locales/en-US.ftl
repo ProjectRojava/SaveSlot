@@ -476,6 +476,7 @@ table-info = Info
 
 data-recent-filters = Recent filters
 data-apply-filter = Apply
+data-filter-placeholder = Example: { $example }  (Enter to apply, Esc to revert)
 data-refresh = Reload rows
 data-export = Export…
 data-read-only = Read-only: { $reason }

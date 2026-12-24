@@ -87,7 +87,7 @@ fn scroll_to(cx: &mut TestAppContext, c: &Connected, table: &Table, row: usize) 
         .unwrap();
 }
 
-fn frame(cx: &mut TestAppContext, c: &Connected) {
+pub(crate) fn frame(cx: &mut TestAppContext, c: &Connected) {
     use gpui_kit::test::TestWindowExt as _;
     cx.update_window(c.window, |_, w, cx| w.render_frame(cx))
         .unwrap();
@@ -990,7 +990,11 @@ fn foreign_key_columns_are_links_to_their_table(cx: &mut TestAppContext) {
 }
 
 /// Where the element with this debug selector was last drawn, if it was.
-fn drawn(cx: &mut TestAppContext, c: &Connected, selector: &'static str) -> Option<Bounds<Pixels>> {
+pub(crate) fn drawn(
+    cx: &mut TestAppContext,
+    c: &Connected,
+    selector: &'static str,
+) -> Option<Bounds<Pixels>> {
     VisualTestContext::from_window(c.window, cx).debug_bounds(selector)
 }
 

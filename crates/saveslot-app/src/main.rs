@@ -68,6 +68,8 @@ mod extractors;
 mod files_panel;
 #[cfg(test)]
 mod files_ui_tests;
+#[cfg(test)]
+mod filter_bar_ui_tests;
 mod form_model;
 mod generate_tab;
 #[cfg(test)]

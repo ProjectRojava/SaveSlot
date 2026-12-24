@@ -543,6 +543,7 @@ pub(crate) fn lsp_kind(k: saveslot_lang::CompletionKind) -> lsp::CompletionItemK
         K::Alias => lsp::CompletionItemKind::VARIABLE,
         K::Snippet => lsp::CompletionItemKind::SNIPPET,
         K::Value => lsp::CompletionItemKind::ENUM_MEMBER,
+        K::Operator => lsp::CompletionItemKind::OPERATOR,
     }
 }
 

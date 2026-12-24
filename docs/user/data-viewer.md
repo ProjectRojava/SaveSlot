@@ -6,8 +6,12 @@ Rows are numbered down the left edge and shaded in alternate bands. A row you ad
 
 - **Sort:** click a column header. Sorting happens on the server (`ORDER BY`).
 - **Filter:** type a `WHERE` expression in the filter bar and press Enter; Esc reverts to the last applied filter. Invalid filters show the server's error and keep the previous rows.
+  - The empty bar shows an example that works on your table, such as `id = 101`.
   - As you type, a list offers the table's columns, functions and keywords; press Down to pick one and Enter to insert it.
+  - After a column and a space, the list offers the comparisons that suit it, each with what it means: `=`, `>`, `IN`, `BETWEEN`, `IS NULL` and so on, and `LIKE` for text (also `ILIKE` on PostgreSQL and CockroachDB). Keep typing to narrow the list. After a yes/no (boolean) column, type the first letter: the column is already a complete filter, so Enter applies it.
   - An unknown column or a syntax error is pointed out under the bar once you move past it. It is a hint from the schema SaveSlot has loaded: you can still apply the filter, and the server has the last word.
+  - Two common mistakes say how to fix them. Text without quotes: *There is no column bob. For text, use single quotes: 'bob'.* A column whose name has capitals, on PostgreSQL and CockroachDB: *Write this column in double quotes: "userId".*
+  - The **×** button (**Clear filter**) empties the bar and shows the rows without the typed filter. The sort and the value-filter chips stay. If you have pending changes, it asks first.
   - The clock button shows the table's **recent filters** (the last 20, kept between sessions); click one to apply it again.
 - Sorting and filtering a table always run on the server, so they cover every row, not just the rows loaded so far.
 - **Quick filter:** right-click a cell and choose **Quick filter on this column…**. A bar opens above the grid with *contains* (ignoring case), *equals*, *from … to* (inclusive; leave either end empty), *is NULL* and *is not NULL*. Type a value and press Enter or **Filter**. The condition is added to the chips and runs on the server, with values sent as parameters, like filter by value. On SQLite, *contains* ignores case for English letters only.

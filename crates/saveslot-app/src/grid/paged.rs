@@ -832,9 +832,8 @@ impl PagedTableDelegate {
             Err(e) => {
                 if staged_match {
                     self.staged = None;
-                } else {
-                    self.loading.remove(&page);
                 }
+                self.loading.remove(&page);
                 self.error = Some(error_text(&e).into());
                 cx.notify();
             }

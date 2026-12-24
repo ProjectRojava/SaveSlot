@@ -53,7 +53,7 @@ pub use editing::{
     fold_ranges, inner_query_at, join_lines, move_statement, outline, plpgsql_folds,
     toggle_block_comment, toggle_line_comment,
 };
-pub use filter::{Clause, FilterContext};
+pub use filter::{Clause, FilterContext, filter_example};
 pub use format::{
     Case, CommaPosition, FormatStyle, OperatorPosition, StyleError, StyleLayer, TextEdit, Wrap,
     format_range, format_text,

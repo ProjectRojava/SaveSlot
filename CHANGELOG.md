@@ -6,6 +6,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Added
 
+- **Guided filter bar**: after a column, it suggests the comparisons that suit it (`=`, `LIKE`, `IS NULL`, …). It also shows an example from your table and has a **Clear filter** button. ([#17](https://github.com/ProjectRojava/SaveSlot/issues/17))
 - **Clickable foreign keys**: they look like links. Ctrl+click (Cmd+click on macOS) opens the linked row. A normal click still just selects the cell. ([#16](https://github.com/ProjectRojava/SaveSlot/issues/16))
 - **Workspaces**: open a folder as a SQL project and share its settings with your team. Passwords stay on your own computer. See `docs/user/workspaces.md`.
 - **Files window** (Alt+1): create, rename, move and delete your project's files. Deleted files go to the trash.
@@ -30,6 +31,9 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 ### Changed
 
 - Buttons that delete, discard, disconnect or stop something are now red.
+- The filter bar says how to fix text without quotes and column names that need them. ([#17](https://github.com/ProjectRojava/SaveSlot/issues/17))
+- The filter bar no longer suggests words that cannot work in a filter, such as `GROUP BY`.
+- **Clear filter** asks before it discards pending changes.
 
 ### Fixed
 
@@ -39,6 +43,10 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - PostgreSQL and CockroachDB: a lost connection is now always shown as lost.
 - Pasting a connection string without a password no longer makes you enter one when you connect.
 - An empty result no longer shows an icon over its message.
+- The hint under the filter bar no longer disappears when you press Enter.
+- The footer no longer keeps saying "Fetching" after a filter or sort fails.
+- Enter now applies a finished filter such as `name IS NULL` or `active = true`; before, it only closed the list of suggestions.
+- MySQL and MariaDB: the filter and ORDER BY bars suggest your table's columns and point out unknown ones.
 - CockroachDB: removed a "Maintenance…" option that did nothing.
 - MySQL and MariaDB: the object tree now opens and shows your databases.
 - MySQL and MariaDB: **Info and sizes** works again.
@@ -55,6 +63,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - The PostGIS test server starts on Apple Silicon and other arm64 machines (its image exists for amd64 only, so it runs emulated).
 - CI fixes: the MySQL grammar fixtures keep LF line ends on Windows, the MySQL test servers allow stored functions, and the read-only Git test no longer trips over git's own background maintenance. CI now runs every test binary even after one fails.
 - The application window's code is now `main_window` (it was `workspace`); the name belongs to the new feature. New dependencies: `trash` 5.4.2 (files go to the system trash; it brings `urlencoding` on Linux) and `sha2`.
+- Design, implementation plan and tests (`filter_bar_ui_tests`) for the guided filter bar: operator suggestions, an example, clearer errors and a clear button ([#17](https://github.com/ProjectRojava/SaveSlot/issues/17)).
 - Implementation plan for Phase 17 subphases 17b to 17e (workspaces and files, local history, file index and bookmarks, read-only Git).
 - Read-only Git uses `gix` 0.90.0 (a new dependency tree) and never reads configuration from the repository itself; ADR-089 records how phases 17b to 17e were built. The file index uses `notify` 9.0.0.
 - A seeded MySQL 8.4 image for trying SaveSlot by hand (`dev/seed-mysql`, Compose service `mysql-seeded`).

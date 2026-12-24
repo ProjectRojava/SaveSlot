@@ -40,6 +40,8 @@ pub enum CompletionKind {
     Snippet,
     /// A value the column can hold (an enum label).
     Value,
+    /// A comparison that suits the column before the caret (the filter bar).
+    Operator,
 }
 
 impl CompletionKind {
@@ -55,6 +57,7 @@ impl CompletionKind {
             CompletionKind::Alias => "alias",
             CompletionKind::Snippet => "snippet",
             CompletionKind::Value => "value",
+            CompletionKind::Operator => "operator",
         }
     }
 }
@@ -475,23 +478,7 @@ impl<'a> Engine<'a> {
     }
 
     fn ident(&self, name: &str) -> String {
-        let mysql = matches!(self.dialect, Dialect::MySql(_));
-        let keeps_case = self.dialect == Dialect::Sqlite || mysql;
-        let simple = !name.is_empty()
-            && name.chars().enumerate().all(|(i, c)| {
-                c == '_'
-                    || c.is_ascii_lowercase()
-                    || (keeps_case && c.is_ascii_uppercase())
-                    || (i > 0 && (c.is_ascii_digit() || c == '$'))
-            });
-        if simple && is_name(name) && !self.cur.quoted {
-            name.to_owned()
-        } else if mysql {
-            // A double quote is a string to MySQL unless `ANSI_QUOTES` is on; backticks always work.
-            format!("`{}`", name.replace('`', "``"))
-        } else {
-            format!("\"{}\"", name.replace('"', "\"\""))
-        }
+        written_name(self.dialect, name, self.cur.quoted)
     }
 
     fn qualified_ident(&self, schema: &str, name: &str) -> String {
@@ -1888,6 +1875,28 @@ fn build_signature(name: &str, arguments: &str, returns: Option<&str>) -> (Signa
         label.push_str(r);
     }
     (Signature { label, parameters }, variadic)
+}
+
+/// `name` as it is written in `dialect`: bare where that means the same name, else (or when
+/// `quoted`) in quotes.
+pub(crate) fn written_name(dialect: Dialect, name: &str, quoted: bool) -> String {
+    let mysql = matches!(dialect, Dialect::MySql(_));
+    let keeps_case = dialect == Dialect::Sqlite || mysql;
+    let simple = !name.is_empty()
+        && name.chars().enumerate().all(|(i, c)| {
+            c == '_'
+                || c.is_ascii_lowercase()
+                || (keeps_case && c.is_ascii_uppercase())
+                || (i > 0 && (c.is_ascii_digit() || c == '$'))
+        });
+    if simple && is_name(name) && !quoted {
+        name.to_owned()
+    } else if mysql {
+        // A double quote is a string to MySQL unless `ANSI_QUOTES` is on; backticks always work.
+        format!("`{}`", name.replace('`', "``"))
+    } else {
+        format!("\"{}\"", name.replace('"', "\"\""))
+    }
 }
 
 fn relation_kind(kind: ObjectKind) -> CompletionKind {
