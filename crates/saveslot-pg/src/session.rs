@@ -21,6 +21,7 @@ use crate::classify::{classify_sqlstate, connect_error};
 use crate::exec::{NoticeQueue, exec_statement};
 use crate::tls::{RustlsConnector, client_config};
 
+pub(crate) mod ddl;
 mod mysql;
 mod sqlite;
 pub use sqlite::BackupProgress;
@@ -238,6 +239,8 @@ pub(crate) enum Canceller {
         Arc<saveslot_mysql::KillHandle>,
         watch::Receiver<SessionState>,
     ),
+    /// A DDL folder: there is never a statement to stop.
+    NothingRuns,
 }
 
 impl Canceller {
@@ -277,6 +280,7 @@ impl Canceller {
                 Ok(())
             }
             Canceller::MySql(kill, state) => Self::fire_mysql(kill, state).await,
+            Canceller::NothingRuns => Ok(()),
         }
     }
 }
@@ -432,11 +436,14 @@ pub struct SessionHandle {
     cancels: CancelGate,
     /// Where and as what this clone reports its operations (ADR-079).
     timing: crate::timing::Timing,
+    /// Set for a folder of DDL files, which has no server (see `ddl.rs`).
+    folder: Option<ddl::Folder>,
 }
 
 impl SessionHandle {
     /// Connect, run session init and detect the engine. Dropping the returned future aborts the
-    /// connection attempt. SQLite profiles open their file on a thread of their own (no runtime).
+    /// connection attempt. SQLite profiles open their file on a thread of their own (no runtime);
+    /// DDL folders open no connection at all.
     pub async fn connect(
         rt: &DriverRuntime,
         profile: &ConnectionProfile,
@@ -482,6 +489,10 @@ impl SessionHandle {
         profile: &ConnectionProfile,
         password: Option<Secret>,
     ) -> Result<Self, CoreError> {
+        // First: such a profile has an engine and a host too, which must not be connected to.
+        if profile.ddl.is_some() {
+            return Self::connect_ddl(rt, profile).await;
+        }
         if profile.engine == EngineKind::Sqlite {
             return Self::connect_sqlite(profile).await;
         }
@@ -703,6 +714,7 @@ impl SessionHandle {
             tx_status,
             cancels: CancelGate::default(),
             timing: Default::default(),
+            folder: None,
         })
     }
 
@@ -871,6 +883,7 @@ impl SessionHandle {
                 connection: Arc::from("fake"),
                 ..Default::default()
             },
+            folder: None,
         }
     }
 
@@ -1126,6 +1139,9 @@ impl SessionHandle {
             None,
             Result::is_ok,
             move |mark| async move {
+                if let Some(why) = self.why_nothing_runs() {
+                    return Err(saveslot_core::ApplyError::Session(why));
+                }
                 if self.info().read_only {
                     return Err(saveslot_core::ApplyError::ReadOnly);
                 }
@@ -1157,6 +1173,9 @@ impl SessionHandle {
             Result::is_ok,
             move |mark| async move {
                 use saveslot_core::SchemaError;
+                if let Some(why) = self.why_nothing_runs() {
+                    return Err(SchemaError::Session(why));
+                }
                 if self.info().read_only {
                     return Err(SchemaError::ReadOnly);
                 }
@@ -1193,6 +1212,7 @@ impl SessionHandle {
         &self,
         spec: saveslot_core::load::LoadSpec,
     ) -> Result<crate::Loader, CoreError> {
+        self.check_runs_statements()?;
         if self.info().read_only {
             return Err(CoreError::Invalid(
                 "this connection is read-only, so nothing can be loaded".into(),

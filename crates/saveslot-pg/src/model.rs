@@ -29,6 +29,7 @@ enum Scope {
     Relations(String),
 }
 use crate::session::SessionHandle;
+use crate::session::ddl::schema_named;
 
 /// A `pg_class` row: the catalog number, the same for every engine of this family.
 const CLASS_RELATION: u32 = 1259;
@@ -83,6 +84,8 @@ fn object_id(key: Key) -> ObjectId {
 
 impl SessionHandle {
     /// The change detector of `schema` (ADR-019): equal values mean nothing in the schema changed.
+    /// A DDL folder has none and refuses, so the pipeline takes its structure anew every time: it
+    /// is in memory already.
     pub async fn schema_fingerprint(&self, schema: &str) -> Result<String, CoreError> {
         if self.is_sqlite() {
             let schema = schema.to_owned();
@@ -129,7 +132,8 @@ impl SessionHandle {
     /// Add what only CockroachDB's `SHOW CREATE` says to a schema read at `Structure` or above:
     /// column families, and each sequence's real type and cache (the catalogs report `int8` and
     /// 1). One statement per table and sequence (about 20 ms each), so it is not part of
-    /// introspection: DDL generation and compare call it. Does nothing on other engines.
+    /// introspection: DDL generation and compare call it. Does nothing on other engines, nor for a
+    /// DDL folder, whose files already say it.
     pub async fn read_create_details(&self, schema: &mut SchemaModel) -> Result<(), CoreError> {
         self.create_details(schema, None).await
     }
@@ -140,14 +144,14 @@ impl SessionHandle {
     /// details for the table and its sequences. Nothing for a new table. Each catalog query is
     /// matched by oid: over a remote connection to CockroachDB, a schema-wide read builds the
     /// catalog of the whole database on every query, which takes minutes. SQLite, a local file,
-    /// reads the whole schema, as does MySQL and MariaDB.
+    /// reads the whole schema, as does MySQL and MariaDB, and a DDL folder.
     pub async fn read_table_form_schema(
         &self,
         schema: &str,
         table: Option<&str>,
         now: u64,
     ) -> Result<SchemaModel, CoreError> {
-        if self.is_sqlite() {
+        if self.is_sqlite() || self.is_ddl_folder() {
             return self.introspect_schema(schema, Level::Sources, now).await;
         }
         let Some(table) = table else {
@@ -185,7 +189,7 @@ impl SessionHandle {
         schema: &mut SchemaModel,
         only: Option<&str>,
     ) -> Result<(), CoreError> {
-        if self.info().engine != EngineKind::Cockroach {
+        if self.is_ddl_folder() || self.info().engine != EngineKind::Cockroach {
             return Ok(());
         }
         let dialect = dialect_for(EngineKind::Cockroach);
@@ -225,6 +229,10 @@ impl SessionHandle {
         now: u64,
         known_fingerprint: Option<String>,
     ) -> Result<SchemaModel, CoreError> {
+        // As it was handed over: all of it whatever the level, without a time or a fingerprint.
+        if let Some(structure) = self.structure() {
+            return schema_named(&structure, schema).cloned();
+        }
         if self.is_sqlite() {
             let schema = schema.to_owned();
             return self
@@ -402,6 +410,9 @@ impl SessionHandle {
     }
 
     async fn introspect_shared_unlabelled(&self, now: u64) -> Result<Vec<Object>, CoreError> {
+        if let Some(structure) = self.structure() {
+            return Ok(structure.shared.clone());
+        }
         if self.is_sqlite() {
             return Ok(Vec::new());
         }
@@ -583,6 +594,13 @@ impl SessionHandle {
         schema: &str,
         id: &ObjectId,
     ) -> Result<Option<String>, CoreError> {
+        if let Some(structure) = self.structure() {
+            return Ok(schema_named(&structure, schema)?
+                .objects
+                .iter()
+                .find(|o| &o.meta.id == id)
+                .and_then(|o| o.source().map(str::to_owned)));
+        }
         if self.is_sqlite() {
             let (schema, id) = (schema.to_owned(), id.clone());
             return self
