@@ -249,6 +249,11 @@ pub(crate) fn test_folder(
     Ok(found(&read))
 }
 
+/// The reports of what the model lacks, as opposed to what was skipped on purpose.
+fn not_read(reports: &[Report]) -> impl Iterator<Item = &Report> {
+    reports.iter().filter(|r| r.kind == ReportKind::Unsupported)
+}
+
 /// "2 objects in 1 schema, 1 statement not read".
 fn found(read: &ReadModel) -> String {
     let schemas = &read.model.schemas;
@@ -259,15 +264,20 @@ fn found(read: &ReadModel) -> String {
         objects = t!("ddl-folder-objects", count = objects),
         schemas = t!("ddl-folder-schemas", count = used)
     );
-    // A report without a file is about the model as a whole: nothing was left unread for it.
-    let (files, statements): (Vec<&Report>, Vec<&Report>) = read
-        .reports
-        .iter()
-        .filter(|r| r.kind == ReportKind::Unsupported && !r.file.is_empty())
-        .partition(|r| r.statement.is_empty());
+    // Said by what each is about, so that the parts add up to the count of the open folder.
+    let (mut statements, mut files, mut references) = (0, 0, 0);
+    for r in not_read(&read.reports) {
+        // Without a file it is about the model as a whole, without a statement about a whole file.
+        match (r.file.is_empty(), r.statement.is_empty()) {
+            (true, _) => references += 1,
+            (false, true) => files += 1,
+            (false, false) => statements += 1,
+        }
+    }
     for (key, count) in [
-        ("ddl-folder-statements-unread", statements.len()),
-        ("ddl-folder-files-unread", files.len()),
+        ("ddl-folder-statements-unread", statements),
+        ("ddl-folder-files-unread", files),
+        ("ddl-folder-references-missing", references),
     ] {
         if count > 0 {
             said = format!("{said}, {}", t!(key, count = count));
@@ -382,12 +392,9 @@ impl ProfileConnections {
 
     /// How many statements and files of the folder are missing from the model.
     pub fn unread_count(&self) -> usize {
-        self.ddl.as_ref().map_or(0, |ddl| {
-            ddl.reports
-                .iter()
-                .filter(|r| r.kind == ReportKind::Unsupported)
-                .count()
-        })
+        self.ddl
+            .as_ref()
+            .map_or(0, |ddl| not_read(&ddl.reports).count())
     }
 
     /// The file and line (from 1) that create an object of a DDL folder, or its index `part`.

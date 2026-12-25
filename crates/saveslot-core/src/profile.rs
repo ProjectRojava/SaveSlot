@@ -683,6 +683,13 @@ impl ConnectionProfile {
         if settings.path.as_os_str().is_empty() {
             return bad("choose a folder".into());
         }
+        // A relative path would mean a different folder for each place SaveSlot is started from.
+        if !settings.path.is_absolute() {
+            return bad(format!(
+                "type the full path of the folder; {} is not one",
+                settings.path.display()
+            ));
+        }
         if !settings.path.is_dir() {
             return bad(format!("folder not found: {}", settings.path.display()));
         }
@@ -1380,6 +1387,11 @@ mod tests {
                 .unwrap_err()
                 .contains("choose a folder")
         );
+        // Where SaveSlot was started must not say which folder is read.
+        for relative in [".", "db", "~/db"] {
+            let why = make(pg, std::path::Path::new(relative), None, &[]).unwrap_err();
+            assert!(why.contains("full path"), "{relative}: {why}");
+        }
         assert!(
             make(pg, &dir.0.join("no"), None, &[])
                 .unwrap_err()

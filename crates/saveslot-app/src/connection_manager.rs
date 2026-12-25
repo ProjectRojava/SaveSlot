@@ -419,11 +419,13 @@ impl ConnectionManager {
             } => {
                 // Two entries for one database only invite connecting to the wrong one.
                 if let Some(other) = self.duplicate_of(profile, *in_workspace) {
-                    let msg = t!(
-                        "connections-form-duplicate",
-                        name = other.name.clone(),
-                        target = other.summary()
-                    );
+                    // A folder has no host, user or file to change.
+                    let key = if profile.ddl.is_some() {
+                        "connections-form-duplicate-folder"
+                    } else {
+                        "connections-form-duplicate"
+                    };
+                    let msg = t!(key, name = other.name.clone(), target = other.summary());
                     if let Some(form) = &self.form {
                         form.update(cx, |f, cx| {
                             f.error = Some(msg.into());

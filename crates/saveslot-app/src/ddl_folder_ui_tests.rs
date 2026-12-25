@@ -784,6 +784,8 @@ fn the_form_adds_a_ddl_folder(cx: &mut TestAppContext) {
         assert!(f.layout_for_test().ddl_fields);
     });
     assert_eq!(folder_of(cx, &form).schema, "public");
+    // Nothing about passwords: a folder has none.
+    assert_eq!(form.read_with(cx, |f, _| f.subtitle_for_test()), None);
 
     // Choose… asks for a folder, not a file.
     cx.update_window(a.window, |_, w, cx| {
@@ -976,6 +978,102 @@ fn a_copy_of_a_ddl_folder_gets_its_own_database_name(cx: &mut TestAppContext) {
     assert_eq!(copy.database, format!("{NAME} (copy)"));
 }
 
+#[gpui_kit::test]
+fn a_second_folder_for_the_same_files_is_refused_in_a_folders_words(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let a = app(cx, vec![folder_profile(dir.path(), EngineKind::Postgres)]);
+    cx.update_window(a.window, |_, w, cx| {
+        a.manager.update(cx, |m, cx| m.duplicate_selected(w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let form = a.manager.read_with(cx, |m, _| m.form()).expect("a form");
+    form.update(cx, |f, cx| f.save(cx));
+    cx.run_until_parked();
+    let why = form.read_with(cx, |f, _| f.error.clone()).expect("refused");
+    assert_eq!(
+        why.as_ref(),
+        format!(
+            "“{NAME}” already reads {}. Edit it, or choose another folder or dialect.",
+            dir.path().display()
+        )
+    );
+}
+
+#[gpui_kit::test]
+fn the_test_counts_what_the_open_folder_counts(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "a.sql",
+        "CREATE AGGREGATE s (int) (sfunc = int4pl, stype = int);",
+    );
+    write(dir.path(), "latin1.sql", b"-- caf\xe9");
+    write(
+        dir.path(),
+        "t.sql",
+        "CREATE TABLE t (id int REFERENCES nowhere (id));",
+    );
+    let a = app(cx, vec![folder_profile(dir.path(), EngineKind::Postgres)]);
+    let form = a.form(cx, true);
+    assert_eq!(
+        a.test_result(cx, &form),
+        Ok(
+            "1 object in 1 schema, 1 statement not read, 1 file not read, \
+             1 reference to a table no file defines"
+                .to_owned()
+        )
+    );
+    form.update(cx, |_, cx| cx.emit(FormEvent::Cancel));
+    let conns = a.connect_selected(cx);
+    settled(cx, &conns);
+    assert_eq!(conns.read_with(cx, |c, _| c.unread_count()), 3);
+}
+
+#[gpui_kit::test]
+fn a_server_connection_made_a_folder_forgets_its_password(cx: &mut TestAppContext) {
+    use saveslot_core::Secret;
+    let dir = tempfile::tempdir().unwrap();
+    let server = ConnectionProfile::new("server");
+    let a = app(cx, vec![server.clone()]);
+    let kept = |cx: &mut TestAppContext| {
+        cx.read(|cx| cx.global::<AppState>().secret_for(&server).is_some())
+    };
+    cx.update(|cx| {
+        cx.global::<AppState>()
+            .store_secret(server.id, &Secret::new("stored"), true)
+    });
+    assert!(kept(cx));
+    let form = a.form(cx, true);
+    a.choose_ddl_folder(cx, &form);
+    a.fill(cx, &form, |v| {
+        v.ddl.as_mut().unwrap().path = dir.path().display().to_string()
+    });
+    a.save(cx, &form);
+    assert!(saved(cx)[0].ddl.is_some());
+    assert!(!kept(cx));
+}
+
+#[gpui_kit::test]
+fn a_folder_made_a_server_connection_is_no_folder_any_more(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let a = app(cx, vec![folder_profile(dir.path(), EngineKind::Postgres)]);
+    let form = a.form(cx, true);
+    cx.update_window(a.window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            f.set_engine_for_test(EngineKind::Postgres, w, cx)
+        })
+    })
+    .unwrap();
+    a.save(cx, &form);
+    let [p] = <[ConnectionProfile; 1]>::try_from(saved(cx)).expect("one connection");
+    assert!(p.ddl.is_none() && p.is_networked() && !p.read_only);
+    assert_eq!(
+        (p.host.as_str(), p.database.as_str()),
+        ("localhost", "postgres")
+    );
+}
+
 // ---- workspaces ----------------------------------------------------------------------------
 
 /// The app with a workspace at `root` whose file names the DDL folder `path`.
@@ -1064,4 +1162,24 @@ fn testing_a_workspace_folder_that_leads_out_reads_nothing(cx: &mut TestAppConte
     // Still a folder, so the form's own check passes.
     let why = a.test_result(cx, &form).unwrap_err();
     assert!(why.contains("outside the workspace"), "{why}");
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn saving_a_workspace_folder_writes_its_path_relative_again(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "db/t.sql", T);
+    let a = workspace_app(cx, dir.path(), "db");
+    let form = a.form(cx, true);
+    // Loaded as a full path, which the form shows and checks.
+    let shown = folder_of(cx, &form).path;
+    assert!(
+        Path::new(&shown).is_absolute() && shown.ends_with("db"),
+        "{shown}"
+    );
+    a.fill(cx, &form, |v| v.name = "Shop".into());
+    a.save(cx, &form);
+    let file = fs::read_to_string(dir.path().join(".saveslot/workspace.toml")).unwrap();
+    assert!(file.contains("name = \"Shop\""), "{file}");
+    assert!(file.contains("path = \"db\""), "{file}");
 }

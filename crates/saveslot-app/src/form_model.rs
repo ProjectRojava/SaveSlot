@@ -1,6 +1,6 @@
 //! Plain-data model of the connection form (no GPUI): conversion to/from profiles and URL paste.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use saveslot_core::{
     AuthMethod, AuthSource, Capabilities, ConnectionProfile, CoreError, DEFAULT_CRDB_PORT,
@@ -239,6 +239,17 @@ pub fn schema_after_dialect_change(from: EngineKind, to: EngineKind, schema: &st
         dialect_for(to).default_schema().to_owned()
     } else {
         schema.to_owned()
+    }
+}
+
+/// `path` with a leading `~` as the home folder. `~name` is left alone: whose home that is, only
+/// a shell knows.
+fn expand_home(path: &str) -> PathBuf {
+    let typed = Path::new(path);
+    match (typed.strip_prefix("~"), std::env::home_dir()) {
+        (Ok(rest), Some(home)) if rest.as_os_str().is_empty() => home,
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => typed.to_owned(),
     }
 }
 
@@ -564,12 +575,14 @@ impl FormValues {
         ddl: &DdlForm,
         base: &ConnectionProfile,
     ) -> Result<ConnectionProfile, CoreError> {
-        let path = PathBuf::from(ddl.path.trim());
+        let path = expand_home(ddl.path.trim());
         let name = match self.name.trim() {
+            // `.` and `/` have no last part, and the refusal must be about the path.
             "" => path
                 .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
             n => n.to_owned(),
         };
         // The dialect's own schema is left out, unless the profile already spelled it out.
@@ -1271,6 +1284,40 @@ mod tests {
         let mut copy = p.clone();
         copy.database.clear();
         assert_eq!(f.to_profile(&copy).unwrap().database, "Shop");
+    }
+
+    /// A new DDL folder typed as `path`.
+    fn typed_folder(path: &str) -> Result<ConnectionProfile, String> {
+        let base = ConnectionProfile::new("");
+        let mut f = FormValues::from_profile(&base);
+        f.ddl = Some(DdlForm {
+            path: path.into(),
+            dialect: EngineKind::Postgres,
+            schema: String::new(),
+            read_first: String::new(),
+        });
+        f.to_profile(&base).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn a_leading_tilde_in_a_ddl_folder_is_the_home_folder() {
+        let home = std::env::home_dir().expect("a home folder");
+        for typed in ["~", " ~/ "] {
+            let p = typed_folder(typed).unwrap();
+            assert_eq!(p.ddl.unwrap().path, home, "{typed}");
+        }
+        // Not there, and the refusal shows where it was looked for.
+        let why = typed_folder("~/saveslot-no-such-folder").unwrap_err();
+        let there = home.join("saveslot-no-such-folder");
+        assert!(why.contains(&there.display().to_string()), "{why}");
+    }
+
+    #[test]
+    fn a_ddl_folder_needs_a_full_path() {
+        for typed in [".", "db", "src", "~someone/db"] {
+            let why = typed_folder(typed).unwrap_err();
+            assert!(why.contains("full path"), "{typed}: {why}");
+        }
     }
 
     #[test]

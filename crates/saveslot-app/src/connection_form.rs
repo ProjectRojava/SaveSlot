@@ -1879,6 +1879,20 @@ impl ConnectionForm {
         col
     }
 
+    /// The line under the dialog's title.
+    fn subtitle(&self) -> Option<String> {
+        if !self.is_new {
+            return Some(t!("connections-form-edit-subtitle"));
+        }
+        // It is about passwords, which a DDL folder has none of.
+        (!self.ddl_chosen).then(|| t!("connections-form-new-subtitle"))
+    }
+
+    #[cfg(test)]
+    pub fn subtitle_for_test(&self) -> Option<String> {
+        self.subtitle()
+    }
+
     /// Error, test result and the Test / Cancel / Save buttons. The owner puts them in the dialog's
     /// footer, which stays in view while the rest scrolls (in a short window, or with a pasted URL
     /// shown), whichever tab is open.
@@ -2004,14 +2018,7 @@ impl Render for ConnectionForm {
             .id("connection-form")
             .w_full()
             .gap(ui::space::MD)
-            .child(ui::caption(
-                if self.is_new {
-                    t!("connections-form-new-subtitle")
-                } else {
-                    t!("connections-form-edit-subtitle")
-                },
-                cx,
-            ))
+            .children(self.subtitle().map(|text| ui::caption(text, cx)))
             .child(types)
             .children(url)
             .child(self.tab_strip(cx))
