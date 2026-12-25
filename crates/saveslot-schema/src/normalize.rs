@@ -66,7 +66,7 @@ fn without_operand_parentheses(tokens: &mut Vec<String>) {
 /// Comments, spacing, the case of unquoted words, casts on literals and redundant parentheses
 /// removed; `!=` written as `<>`.
 pub fn normalize_expression(expression: &str) -> String {
-    normalize(expression, &[])
+    normalize(words(expression))
 }
 
 /// The query of a view's definition, without the `CREATE VIEW … AS` some sources put before it
@@ -96,12 +96,90 @@ pub(crate) fn view_query(definition: &str) -> &str {
 }
 
 /// [`normalize_expression`] for a view's text, without the names of its own database and schema
-/// in front of what it reads: servers differ in whether they write them.
+/// in front of what it reads, and without its only table's name in front of the columns: servers
+/// differ in whether they write them.
 pub(crate) fn normalize_view(definition: &str, database: &str, schema: &str) -> String {
-    normalize(view_query(definition), &[database, schema])
+    let mut tokens = words(view_query(definition));
+    without_qualifiers(&mut tokens, &[database, schema]);
+    without_only_table(&mut tokens);
+    normalize(tokens)
 }
 
-fn normalize(expression: &str, qualifiers: &[&str]) -> String {
+/// Removes the name of the only table a query reads from in front of its columns. PostgreSQL
+/// before 16 writes a view of one table as `SELECT t.id FROM t`, later versions as `SELECT id`.
+/// With a second table or a subquery the name can carry meaning, so nothing is removed.
+fn without_only_table(tokens: &mut Vec<String>) {
+    let word = |i: usize| tokens.get(i).map(String::as_str);
+    let ends = |t: Option<&str>| {
+        t.is_none_or(|t| {
+            matches!(
+                t,
+                "where"
+                    | "group"
+                    | "order"
+                    | "having"
+                    | "limit"
+                    | "offset"
+                    | "fetch"
+                    | "window"
+                    | "for"
+                    | ";"
+            )
+        })
+    };
+    if tokens.iter().filter(|t| *t == "select").count() != 1 {
+        return;
+    }
+    let mut depth = 0usize;
+    let mut clauses = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        match t.as_str() {
+            "(" => depth += 1,
+            ")" => depth = depth.saturating_sub(1),
+            // `IS DISTINCT FROM` is a comparison.
+            "from" if depth == 0 && (i == 0 || tokens[i - 1] != "distinct") => clauses.push(i),
+            _ => {}
+        }
+    }
+    let [from] = clauses[..] else { return };
+    let mut name = from + 1;
+    if word(name) == Some("only") {
+        name += 1;
+    }
+    while word(name + 1) == Some(".") {
+        name += 2;
+    }
+    // An alias replaces the table's name. A word that is no alias (`JOIN`, `TABLESAMPLE`) or a
+    // `,` or `(` is not followed by the end of the clause, and stops this below.
+    let mut next = name + 1;
+    if word(next) == Some("as") {
+        next += 1;
+    }
+    if !ends(word(next)) {
+        name = next;
+        next += 1;
+    }
+    let Some(name) = tokens.get(name).cloned() else {
+        return;
+    };
+    if !ends(word(next)) {
+        return;
+    }
+    let mut i = 0;
+    while i + 2 < tokens.len() {
+        let column = tokens[i] == name
+            && tokens[i + 1] == "."
+            && (i == 0 || tokens[i - 1] != ".")
+            && tokens.get(i + 3).is_none_or(|t| t != "(");
+        if column {
+            tokens.drain(i..i + 2);
+        }
+        i += 1;
+    }
+}
+
+/// The tokens of `expression`: no comments or spacing, unquoted words in lower case.
+fn words(expression: &str) -> Vec<String> {
     let mut tokens: Vec<String> = Vec::new();
     for t in tokenize(expression) {
         let text = &expression[t.range];
@@ -118,6 +196,11 @@ fn normalize(expression: &str, qualifiers: &[&str]) -> String {
             tokens.push(text.to_ascii_lowercase());
         }
     }
+    tokens
+}
+
+/// Removes `name .` for each of `qualifiers`.
+fn without_qualifiers(tokens: &mut Vec<String>, qualifiers: &[&str]) {
     let own = |t: &str| {
         qualifiers.iter().any(|q| {
             t.strip_prefix('"')
@@ -133,6 +216,9 @@ fn normalize(expression: &str, qualifiers: &[&str]) -> String {
             i += 1;
         }
     }
+}
+
+fn normalize(tokens: Vec<String>) -> String {
     // `'x'::text`, CockroachDB's `'x':::STRING`.
     let mut out: Vec<String> = Vec::with_capacity(tokens.len());
     let mut i = 0;
@@ -228,6 +314,42 @@ mod tests {
             normalize_view("SELECT a FROM elsewhere.t", "db", "s"),
             normalize_view("SELECT a FROM t", "db", "s")
         );
+    }
+
+    #[test]
+    fn a_view_of_one_table_is_equal_with_and_without_its_name_on_columns() {
+        let n = |sql: &str| normalize_view(sql, "db", "s");
+        for (a, b) in [
+            ("SELECT t2.id FROM t2", "SELECT id FROM t2"),
+            ("SELECT t2.id FROM s.t2;", "SELECT id FROM t2"),
+            (
+                "SELECT x.id FROM t2 x WHERE x.id > 0",
+                "SELECT id FROM t2 x WHERE id > 0",
+            ),
+            ("SELECT \"T\".id FROM \"T\"", "SELECT id FROM \"T\""),
+            (
+                "SELECT t.a FROM t WHERE t.a IS DISTINCT FROM t.b",
+                "SELECT a FROM t WHERE a IS DISTINCT FROM b",
+            ),
+        ] {
+            assert_eq!(n(a), n(b), "{a} vs {b}");
+        }
+        for (a, b) in [
+            (
+                "SELECT a.id FROM a JOIN b ON a.id = b.id",
+                "SELECT id FROM a JOIN b ON a.id = b.id",
+            ),
+            ("SELECT t.id FROM t, u", "SELECT id FROM t, u"),
+            (
+                "SELECT t.id FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.id = t.id)",
+                "SELECT t.id FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.id = id)",
+            ),
+            ("SELECT t.f(id) FROM t", "SELECT f(id) FROM t"),
+            ("SELECT id FROM t", "SELECT id FROM u"),
+            ("SELECT t.id FROM t", "SELECT t.qty FROM t"),
+        ] {
+            assert_ne!(n(a), n(b), "{a} vs {b}");
+        }
     }
 
     #[test]

@@ -11,11 +11,13 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - PostgreSQL and CockroachDB: a schema change that replaces a view in place now also takes away the privileges, grant options and comment the new view should not have. Before, they stayed.
 - SQLite: formatting no longer breaks a name in backticks right after an operator, such as ``a=`b` ``.
 - Formatting a `WITH` query you have not finished no longer adds an empty line each time.
+- PostgreSQL 15 and older: comparing schemas with a newer server no longer reports a view of one table as different when it is the same.
 
 ### Internal
 
 - Design for the first piece of v0.10: an older SaveSlot stops with an explanation when its files were saved by a newer one, and the slow tests pass on every server version (`docs/superpowers/specs/2026-12-24-newer-files-and-weekly-tests-design.md`), with its build plan in `docs/superpowers/plans/`.
 - The slow CI checks (10M-row export, 1,000 random schema pairs, every MySQL and MariaDB version, fuzzing) run weekly, on Mondays, instead of nightly. The workflow is now `weekly.yml` and can still be started by hand.
+- Every pull request compares 8 random schema pairs per engine on PostgreSQL 15 to 18 and CockroachDB; 1,000 pairs stay weekly.
 - v0.10 plan: the part of Phase 17 that v0.9 did not start (17f–17l: DDL folder data sources, run configurations, imports from other tools, keymaps, themes, external tools and settings export, the debugger) moved to `docs/phases/v0.10/`, ahead of the feature freeze. The roadmap and the phase index follow.
 - ADR-095: a catalog read is repeated when an object was dropped while it ran.
 - The two tests that run a fake `pg_dump` and `psql` no longer fail now and then on Linux ("Text file busy"): a program started by one test could briefly hold the other's script open for writing.
