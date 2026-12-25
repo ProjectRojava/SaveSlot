@@ -1,5 +1,7 @@
 use saveslot_core::EngineKind;
-use saveslot_model::{ConstraintKind, Level, MySqlTableOptions, SchemaModel};
+use saveslot_model::{
+    ConstraintKind, Level, MySqlTableOptions, SchemaModel, TriggerBody, ViewBody,
+};
 
 use super::*;
 
@@ -151,6 +153,123 @@ fn what_changed_on_the_server_is_kept_when_the_edits_move_over() {
     // Only my change: their column is not dropped and their default not undone.
     assert_eq!(statements.len(), 1, "{statements:?}");
     assert!(statements[0].contains("SET NOT NULL"), "{statements:?}");
+}
+
+fn object(schema: &SchemaModel, name: &str, kind: ObjectKind, body: Body) -> Object {
+    let id = ObjectId::path([schema.name.as_str(), name]);
+    let mut object = Object::named(id, name, kind, Level::Sources);
+    object.body = body;
+    object
+}
+
+fn view(definition: &str) -> Body {
+    Body::View(ViewBody {
+        definition: Some(definition.into()),
+        ..ViewBody::default()
+    })
+}
+
+fn trigger(table: &str) -> Body {
+    Body::Trigger(TriggerBody {
+        table: ("s".into(), table.into()),
+        definition: Some("SELECT 1".into()),
+        ..TriggerBody::default()
+    })
+}
+
+/// Like `with_table`, with a second table `other`, which has a foreign key to `t` if `linked`.
+fn with_other(engine: EngineKind, linked: bool) -> SchemaModel {
+    let mut schema = with_table(engine);
+    let mut other = schema.objects[0].clone();
+    other.meta.id = ObjectId::path([schema.name.as_str(), "other"]);
+    other.meta.name = "other".into();
+    let Body::Table(t) = &mut other.body else {
+        panic!("a table");
+    };
+    t.indexes.clear();
+    t.constraints.clear();
+    if linked {
+        let mut key = new_constraint(ConstraintKind::ForeignKey);
+        key.name = "other_t".into();
+        key.columns = vec!["id".into()];
+        key.foreign = Some(ForeignRef {
+            schema: schema.name.clone(),
+            table: "t".into(),
+            columns: vec!["id".into()],
+            on_update: "NO ACTION".into(),
+            on_delete: "NO ACTION".into(),
+            match_full: false,
+        });
+        t.constraints.push(key);
+    }
+    schema.objects.push(other);
+    schema
+}
+
+fn widen_other(schema: &mut SchemaModel) {
+    let Body::Table(t) = &mut schema.objects[1].body else {
+        panic!("a table");
+    };
+    t.columns[1].type_name = "text".into();
+}
+
+/// These engines are read as a whole schema, so the form sees every table of it.
+const WHOLE_SCHEMA: [EngineKind; 3] = [EngineKind::Sqlite, EngineKind::MySql, EngineKind::MariaDb];
+
+#[test]
+fn a_change_to_something_the_table_has_nothing_to_do_with_is_not_a_change_of_the_table() {
+    for engine in WHOLE_SCHEMA {
+        let base = with_other(engine, false);
+        let form = TableDraft::modify(engine, "db", base.clone(), "t").expect("a table");
+        let mut fresh = base.clone();
+        widen_other(&mut fresh);
+        let more = [
+            object(
+                &base,
+                "v_other",
+                ObjectKind::View,
+                view("SELECT id FROM other"),
+            ),
+            object(&base, "tr_other", ObjectKind::Trigger, trigger("other")),
+        ];
+        fresh.objects.extend(more);
+        let changes = form.changed_on_server(&fresh).expect("compared");
+        assert_eq!(changes, Vec::<String>::new(), "{engine:?}");
+        // The other table dropped altogether.
+        let changes = form
+            .changed_on_server(&with_table(engine))
+            .expect("compared");
+        assert_eq!(changes, Vec::<String>::new(), "{engine:?}");
+    }
+}
+
+#[test]
+fn a_change_to_what_depends_on_the_table_is_still_a_change() {
+    for engine in WHOLE_SCHEMA {
+        let mut base = with_other(engine, true);
+        let views = [
+            object(&base, "v1", ObjectKind::View, view("SELECT id FROM t")),
+            object(&base, "v2", ObjectKind::View, view("SELECT id FROM v1")),
+        ];
+        base.objects.extend(views);
+        let form = TableDraft::modify(engine, "db", base.clone(), "t").expect("a table");
+        let changed = |edit: &dyn Fn(&mut SchemaModel)| {
+            let mut fresh = base.clone();
+            edit(&mut fresh);
+            !form.changed_on_server(&fresh).expect("compared").is_empty()
+        };
+        assert!(!changed(&|_| {}), "{engine:?}: nothing changed");
+        assert!(changed(&widen_other), "{engine:?}: its foreign key");
+        let over = |s: &mut SchemaModel| s.objects[3].body = view("SELECT id + 1 AS id FROM v1");
+        assert!(changed(&over), "{engine:?}: a view over a view of it");
+        let fires = |s: &mut SchemaModel| {
+            let new = object(s, "tr", ObjectKind::Trigger, trigger("t"));
+            s.objects.push(new);
+        };
+        assert!(changed(&fires), "{engine:?}: a trigger on it");
+        let unlinked = |s: &mut SchemaModel| *s = with_other(engine, false);
+        assert!(changed(&unlinked), "{engine:?}: the foreign key is gone");
+    }
 }
 
 #[test]
