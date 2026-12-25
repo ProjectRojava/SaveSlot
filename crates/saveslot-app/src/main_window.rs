@@ -3494,7 +3494,9 @@ fn hash_text(s: &str) -> u64 {
     h.finish()
 }
 
-/// Ask before unapplied edits in query results are lost; `discard_and_continue` runs on OK.
+/// Ask before unapplied edits in query results are lost; `discard_and_continue` runs on OK, once
+/// this dialog is closed. The dialog closes the topmost one after its button, so a question asked
+/// by `discard_and_continue` must not be open before that.
 pub fn guard_result_changes(
     window: &mut Window,
     cx: &mut gpui_kit::App,
@@ -3511,7 +3513,8 @@ pub fn guard_result_changes(
             .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
             .show_cancel(true)
             .on_ok(move |_, window, cx| {
-                proceed(window, cx);
+                let proceed = proceed.clone();
+                window.defer(cx, move |window, cx| proceed(window, cx));
                 true
             })
     });
