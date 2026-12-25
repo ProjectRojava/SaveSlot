@@ -95,11 +95,28 @@ impl SessionHandle {
     /// Does nothing on a session with a server.
     pub fn set_structure(&self, model: Arc<DatabaseModel>) {
         if let Some(folder) = &self.folder {
-            *folder
-                .structure
-                .write()
-                .unwrap_or_else(PoisonError::into_inner) = model;
+            // The old model may be large: it is dropped after the lock is released.
+            let old = std::mem::replace(
+                &mut *folder
+                    .structure
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner),
+                model,
+            );
+            drop(old);
         }
+    }
+
+    /// This handle over the structure as it is now: a later
+    /// [`set_structure`](Self::set_structure) does not reach it. The same handle for a session
+    /// with a server.
+    pub(crate) fn with_structure_as_it_is(mut self) -> Self {
+        if let Some(now) = self.structure()
+            && let Some(folder) = &mut self.folder
+        {
+            folder.structure = Arc::new(RwLock::new(now));
+        }
+        self
     }
 
     /// Whether this session is a folder of DDL files, with no server behind it.
@@ -525,6 +542,37 @@ mod tests {
                 assert_eq!(second.database, changed, "{dialect:?}");
             });
         }
+    }
+
+    /// The files can change while the app reads a database's model schema by schema.
+    #[test]
+    fn a_database_read_is_of_one_structure() {
+        let rt = runtime();
+        let s = open(&rt, EngineKind::Postgres);
+        let before = shop();
+        // The same schemas, so that a mixed read would not fail but be wrong.
+        let mut after = (*before).clone();
+        after.schemas[0].objects.pop();
+        after.schemas[1].objects.push(table("b", "new", None));
+        after.shared.clear();
+        s.set_structure(before.clone());
+        let other = s.clone();
+        let mut change = |p: crate::Progress| {
+            if p.index == 1 {
+                other.set_structure(Arc::new(after.clone()));
+            }
+        };
+        let (options, never) = (PipelineOptions::default(), Default::default());
+        let read = rt
+            .handle()
+            .block_on(s.introspect_database("shop", None, &options, 1, &never, &mut change))
+            .unwrap();
+        assert_eq!(read.database, *before);
+        assert_eq!(
+            s.structure().as_deref(),
+            Some(&after),
+            "the next read sees it"
+        );
     }
 
     /// Every public call that would reach a server.

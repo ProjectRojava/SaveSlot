@@ -540,7 +540,7 @@ impl ConnectionManager {
     }
 
     pub fn copy_connection_string(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.selected_profile().filter(|p| p.engine.is_networked()) else {
+        let Some(p) = self.selected_profile().filter(|p| p.is_networked()) else {
             return;
         };
         let url = p.to_url_with_password_placeholder();
@@ -863,7 +863,8 @@ impl ConnectionManager {
         let Some(profile) = self.selected_profile().cloned() else {
             return;
         };
-        if profile.auth != saveslot_core::AuthMethod::Password {
+        // Without a server there is no password, whatever a hand-edited file asks for.
+        if !profile.is_networked() || profile.auth != saveslot_core::AuthMethod::Password {
             self.connect_with(profile, None, cx);
             return;
         }
@@ -1002,7 +1003,10 @@ impl ConnectionManager {
                             format!("{} {}", info.engine.display_name(), info.server_version);
                         let st = cx.global_mut::<AppState>();
                         st.touch_last_used(profile.id);
-                        st.remember_server(profile.id, server);
+                        // A DDL folder reached no server.
+                        if profile.ddl.is_none() {
+                            st.remember_server(profile.id, server);
+                        }
                         st.flush();
                         cx.emit(ManagerEvent::Opened {
                             profile,
@@ -1039,7 +1043,7 @@ impl ConnectionManager {
         });
     }
 
-    fn run_test(
+    pub(crate) fn run_test(
         &mut self,
         mut profile: ConnectionProfile,
         password: Option<Secret>,
@@ -1058,7 +1062,7 @@ impl ConnectionManager {
         let rt = cx.global::<AppState>().runtime.clone();
         self.test_task = Some(cx.spawn(async move |_this, cx| {
             // Passwords that live elsewhere are looked up for the test too.
-            let password = if profile.auth_source.is_external() {
+            let password = if profile.is_networked() && profile.auth_source.is_external() {
                 let looked_up = profile.clone();
                 match cx
                     .background_spawn(async move { saveslot_store::resolve_external(&looked_up) })

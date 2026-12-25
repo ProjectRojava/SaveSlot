@@ -338,10 +338,10 @@ impl AppView {
                         "The database connection was closed. Use Reconnect.",
                     ),
                 ),
-                ProfileEvent::Notice(m) => notify(
+                ProfileEvent::Notice { title, text } => notify(
                     window,
                     cx,
-                    Notice::new(Severity::Warning, "Session limit", m.to_string()),
+                    Notice::new(Severity::Warning, title.to_string(), text.to_string()),
                 ),
                 ProfileEvent::Reconnected => notify(
                     window,

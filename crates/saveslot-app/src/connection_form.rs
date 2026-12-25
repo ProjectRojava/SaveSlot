@@ -837,6 +837,11 @@ impl ConnectionForm {
         }
     }
 
+    #[cfg(all(test, unix))]
+    pub fn test_result_for_test(&self) -> Option<bool> {
+        self.test_result.as_ref().map(Result::is_ok)
+    }
+
     pub fn set_test_result(
         &mut self,
         r: Result<SharedString, (SharedString, SharedString)>,

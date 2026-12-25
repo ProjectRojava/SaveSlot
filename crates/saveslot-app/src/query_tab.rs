@@ -54,7 +54,7 @@ use crate::i18n::t;
 use crate::inspector::Inspector;
 use crate::keymap::{CTX_DATA_GRID, CTX_SQL_EDITOR};
 use crate::notify::{Notice as UiNotice, Severity, notify};
-use crate::profile_connections::ProfileConnections;
+use crate::profile_connections::{DatabaseChoice, ProfileConnections};
 use crate::state::AppState;
 use crate::ui;
 use saveslot_core::timing::ActionTag;
@@ -342,7 +342,7 @@ pub struct QueryTab {
     /// `None` shows every outcome; otherwise `ok`, `error` or `cancelled`.
     history_outcome: Option<&'static str>,
     history_scroll: UniformListScrollHandle,
-    db_select: Entity<SelectState<Vec<String>>>,
+    db_select: Entity<SelectState<Vec<DatabaseChoice>>>,
     split_state: Entity<ResizableState>,
     selected_cell: Option<(usize, usize, usize)>,
     /// The open quick filter bar: result tab, bar and its subscription. Its conditions are
@@ -391,20 +391,20 @@ impl QueryTab {
         let history_query = cx.new(|cx| InputState::new(window, cx).placeholder("Search history"));
         let db_names = {
             let c = conns.read(cx);
-            let mut names: Vec<String> = c
+            let mut names: Vec<DatabaseChoice> = c
                 .cache
                 .databases
                 .data()
-                .map(|d| d.iter().map(|d| d.name.clone()).collect())
+                .map(|d| d.iter().map(|d| c.database_choice(&d.name)).collect())
                 .unwrap_or_default();
-            if !names.contains(&database) {
-                names.insert(0, database.clone());
+            if !names.iter().any(|n| n.name == database) {
+                names.insert(0, c.database_choice(&database));
             }
             names
         };
         let ix = db_names
             .iter()
-            .position(|n| *n == database)
+            .position(|n| n.name == database)
             .map(IndexPath::new);
         let db_select = cx.new(|cx| SelectState::new(db_names, ix, window, cx));
         let schema_select = cx.new(|cx| SelectState::new(Vec::new(), None, window, cx));
@@ -427,7 +427,7 @@ impl QueryTab {
             cx.subscribe_in(
                 &db_select,
                 window,
-                |this, _, ev: &SelectEvent<Vec<String>>, window, cx| {
+                |this, _, ev: &SelectEvent<Vec<DatabaseChoice>>, window, cx| {
                     if let SelectEvent::Confirm(Some(db)) = ev {
                         this.rebind(db.clone(), window, cx);
                     }

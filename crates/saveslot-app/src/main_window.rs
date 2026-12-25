@@ -46,7 +46,7 @@ use crate::object_dialog::ObjectTarget;
 use crate::palette::{
     PaletteEvent, PaletteTab, SearchPalette, Target, close_palette, open_palette,
 };
-use crate::profile_connections::{Gone, ProfileConnections, ProfileEvent};
+use crate::profile_connections::{DatabaseChoice, Gone, ProfileConnections, ProfileEvent};
 use crate::query_tab::FileState;
 use crate::query_tab::RunScope;
 use crate::query_tab::{QueryEvent, QueryTab};
@@ -174,8 +174,8 @@ pub struct MainWindow {
     virtual_dialog: Option<Entity<VirtualDialog>>,
     query_counter: usize,
     /// Database switcher: expands + scrolls to the database in the tree.
-    db_select: Entity<SelectState<Vec<String>>>,
-    db_names: Vec<String>,
+    db_select: Entity<SelectState<Vec<DatabaseChoice>>>,
+    db_names: Vec<DatabaseChoice>,
     panel_state: Entity<ResizableState>,
     focus: FocusHandle,
     drafts: DraftStore,
@@ -208,8 +208,9 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let primary = conns.read(cx).primary_database();
+        let choice = conns.read(cx).database_choice(&primary);
         let db_select = cx
-            .new(|cx| SelectState::new(vec![primary.clone()], Some(IndexPath::new(0)), window, cx));
+            .new(|cx| SelectState::new(vec![choice.clone()], Some(IndexPath::new(0)), window, cx));
         let sidebar = cx.new(|cx| SchemaSidebar::new(conns.clone(), window, cx));
         let files = cx.new(FilesPanel::new);
         let panel_state = cx.new(|_| ResizableState::default());
@@ -557,7 +558,7 @@ impl MainWindow {
         subs.push(cx.subscribe_in(
             &db_select,
             window,
-            |this, _, ev: &SelectEvent<Vec<String>>, _, cx| {
+            |this, _, ev: &SelectEvent<Vec<DatabaseChoice>>, _, cx| {
                 let SelectEvent::Confirm(Some(db)) = ev else {
                     return;
                 };
@@ -589,7 +590,7 @@ impl MainWindow {
             data_search: None,
             query_counter: 0,
             db_select,
-            db_names: vec![primary],
+            db_names: vec![choice],
             panel_state,
             focus,
             drafts: DraftStore::new(cx.global::<AppState>().db.clone()),
@@ -1617,24 +1618,36 @@ impl MainWindow {
 
     /// Keep the switcher's items in step with the loaded database list.
     fn sync_database_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let names: Vec<String> = self
-            .conns
-            .read(cx)
+        let conns = self.conns.read(cx);
+        let names: Vec<DatabaseChoice> = conns
             .cache
             .databases
             .data()
-            .map(|d| d.iter().map(|d| d.name.clone()).collect())
+            .map(|d| d.iter().map(|d| conns.database_choice(&d.name)).collect())
             .unwrap_or_default();
         if names.is_empty() || names == self.db_names {
             return;
         }
         let primary = self.conns.read(cx).primary_database();
-        let ix = names.iter().position(|n| *n == primary).map(IndexPath::new);
+        let ix = names
+            .iter()
+            .position(|n| n.name == primary)
+            .map(IndexPath::new);
         self.db_names = names.clone();
         self.db_select.update(cx, |s, cx| {
             s.set_items(names, window, cx);
             s.set_selected_index(ix, window, cx);
         });
+    }
+
+    /// What the database switcher shows, and the name it stands for.
+    #[cfg(test)]
+    pub fn database_choice_for_test(&self, cx: &App) -> (String, String) {
+        use gpui_kit::component::select::SelectItem as _;
+        let name = self.db_select.read(cx).selected_value().cloned();
+        let name = name.expect("a chosen database");
+        let choice = self.db_names.iter().find(|c| c.name == name);
+        (choice.expect("one of the choices").title().into(), name)
     }
 
     // ---- tabs ------------------------------------------------------------------------------
@@ -3397,7 +3410,7 @@ impl Render for MainWindow {
                 .and_then(|i| self.tabs.get(i))
                 .map_or("No tab open", |t| t.title.as_str()),
             profile.name,
-            info.current_database
+            self.conns.read(cx).database_label(&info.current_database)
         );
         if self.last_title != title {
             window.set_window_title(&title);

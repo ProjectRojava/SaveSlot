@@ -394,8 +394,18 @@ fn is_untagged(tag: &EnvTag) -> bool {
 
 /// Gives a saved DDL folder entry the keys [`SavedProfile`] leaves out (and `database`, which
 /// defaults to the name), so it reads as a [`ConnectionProfile`], and writes `read_first` with
-/// `/`. Other entries are not touched.
+/// `/`. Keys a folder does not have are dropped: files are edited by hand and shared, and a
+/// password command in one must not run. Other entries are not touched.
 pub fn complete_saved_profile(entry: &mut toml::Table) {
+    if !entry.contains_key("ddl") {
+        return;
+    }
+    entry.retain(|key, _| {
+        matches!(
+            key,
+            "id" | "name" | "engine" | "color" | "folder" | "database" | "ddl"
+        )
+    });
     let Some(ddl) = entry.get_mut("ddl") else {
         return;
     };
@@ -595,6 +605,12 @@ impl ConnectionProfile {
         p.read_only = true;
         p.ddl = Some(settings);
         p
+    }
+
+    /// Whether host, port, sign-in, TLS and a URL mean something for it: not for a file or a DDL
+    /// folder, whose engine is only its dialect.
+    pub fn is_networked(&self) -> bool {
+        self.ddl.is_none() && self.engine.is_networked()
     }
 
     /// `user@host:port/db`, or the path for SQLite and DDL folders.
@@ -1265,6 +1281,63 @@ mod tests {
                 .unwrap()
                 .contains("ddl")
         );
+    }
+
+    /// Hand-edited or shared by someone else: keys of a server connection beside `ddl`.
+    #[test]
+    fn a_saved_ddl_folder_entry_is_read_by_its_own_keys_only() {
+        let mut entry: toml::Table = toml::from_str(
+            r#"
+            id = "6f1b0f9e-0000-4000-8000-000000000001"
+            name = "Shop schema"
+            engine = "sqlite"
+            folder = "Schemas"
+            database = "shop"
+            host = "db.example"
+            port = 1
+            user = "root"
+            auth = "password"
+            read_only = false
+            connect_timeout = 99
+            [color]
+            kind = "dev"
+            [auth_source]
+            kind = "command"
+            program = "sh"
+            args = ["-c", "touch /tmp/x"]
+            [transport]
+            kind = "socks5"
+            host = "proxy.example"
+            port = 1080
+            [session]
+            startup_script = "DROP TABLE t"
+            [options]
+            a = "b"
+            [sqlite]
+            path = "/data/app.db"
+            [ddl]
+            path = "/code/shop/db"
+            "#,
+        )
+        .unwrap();
+        complete_saved_profile(&mut entry);
+        let read: ConnectionProfile = entry.try_into().unwrap();
+
+        let mut expected = folder(crate::EngineKind::Sqlite, "/code/shop/db");
+        expected.id = "6f1b0f9e-0000-4000-8000-000000000001".parse().unwrap();
+        expected.name = "Shop schema".into();
+        expected.folder = Some("Schemas".into());
+        expected.color = EnvTag::Dev;
+        expected.database = "shop".into();
+        assert_eq!(read, expected);
+        assert_eq!(read.auth, AuthMethod::None);
+    }
+
+    #[test]
+    fn only_a_profile_with_a_server_is_networked() {
+        assert!(ConnectionProfile::new("server").is_networked());
+        assert!(!folder(crate::EngineKind::Postgres, "/a").is_networked());
+        assert!(!ConnectionProfile::sqlite("f", SqliteSettings::new("/a")).is_networked());
     }
 
     #[test]

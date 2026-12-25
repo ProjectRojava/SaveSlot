@@ -311,6 +311,14 @@ impl SchemaSidebar {
         {
             let c = self.conns.read(cx);
             for r in rows.iter_mut().filter(|r| r.kind == NodeKind::Database) {
+                if let Some(database) = &r.database {
+                    let label = c.database_label(database);
+                    if label != r.label {
+                        // The matched ranges are of the stored name.
+                        r.highlight.clear();
+                        r.label = label;
+                    }
+                }
                 if let Some(p) = r
                     .database
                     .as_ref()
@@ -342,8 +350,44 @@ impl SchemaSidebar {
                 }
             }
         }
+        rows.extend(self.no_objects_in_files(&filter, cx));
         self.rows = Rc::new(rows);
         cx.notify();
+    }
+
+    /// Says under a DDL folder's database that its files define nothing, and how much of them
+    /// could not be read.
+    fn no_objects_in_files(&self, filter: &str, cx: &App) -> Option<ExplorerRow> {
+        let c = self.conns.read(cx);
+        let database = c.primary_database();
+        let id = database_id(&database);
+        let state = c.models.get(&database)?;
+        let model = state.model.as_deref()?;
+        let empty = model.shared.is_empty() && model.schemas.iter().all(|s| s.objects.is_empty());
+        if c.ddl.is_none()
+            || !empty
+            || state.phase != ModelPhase::Ready
+            || !filter.trim().is_empty()
+            || !self.expanded.contains(&id)
+        {
+            return None;
+        }
+        let unread = c.unread_count();
+        Some(ExplorerRow {
+            id: format!("{id}/no-objects"),
+            depth: 1,
+            kind: NodeKind::Hint,
+            label: t!("ddl-folder-empty"),
+            detail: (unread > 0).then(|| t!("ddl-folder-unread", count = unread)),
+            badges: Vec::new(),
+            expanded: None,
+            highlight: Vec::new(),
+            object: None,
+            database: Some(database),
+            schema: None,
+            favorite: false,
+            lock: false,
+        })
     }
 
     /// The first time an expanded database has its model, open its default schema and that

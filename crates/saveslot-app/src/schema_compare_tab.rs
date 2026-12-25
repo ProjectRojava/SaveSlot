@@ -179,27 +179,7 @@ fn ddl_files(folder: &Path) -> Result<(Vec<DdlFile>, Vec<Report>), String> {
             .collect();
         return Err(why.join(" "));
     }
-    let files = read
-        .files
-        .into_iter()
-        .map(|f| DdlFile {
-            name: f.name,
-            text: f.text,
-        })
-        .collect();
-    let unread = read
-        .unread
-        .into_iter()
-        .map(|u| Report {
-            kind: ReportKind::Unsupported,
-            file: u.name,
-            line: 1,
-            message: u.why,
-            // The whole file, not a statement of it.
-            statement: String::new(),
-        })
-        .collect();
-    Ok((files, unread))
+    Ok(crate::profile_connections::ddl_files(read))
 }
 
 /// One line for a report: of a statement, of a whole file, or of the files as a whole.

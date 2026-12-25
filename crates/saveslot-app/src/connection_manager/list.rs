@@ -330,8 +330,14 @@ impl ConnectionManager {
         let st = cx.global::<AppState>();
         let used = details::age(now, st.last_used(p.id));
         // Which server it reached last time, so similar names are told apart at a glance.
-        let server = st.last_server(p.id).map(str::to_owned);
-        let engine = p.engine_reached(server.as_deref());
+        let is_folder = p.ddl.is_some();
+        let server = if is_folder {
+            Some(t!("ddl-folder"))
+        } else {
+            st.last_server(p.id).map(str::to_owned)
+        };
+        let engine = p.engine_reached(st.last_server(p.id));
+        let networked = p.is_networked();
         // Name, environment and read-only together on the first line, the address under it; both
         // cut with an ellipsis rather than pushing the time away.
         let title = h_flex()
@@ -347,7 +353,7 @@ impl ConnectionManager {
                     cx,
                 )
             }))
-            .children(p.read_only.then(|| {
+            .children((p.read_only && !is_folder).then(|| {
                 Icon::new(IconName::Lock)
                     .size_3()
                     .flex_shrink_0()
@@ -431,14 +437,16 @@ impl ConnectionManager {
             .on_drop(cx.listener(move |this, what: &Dragged, window, cx| {
                 this.drop_into(what, folder.as_deref(), window, cx)
             }))
-            .context_menu(|menu, _, _| {
+            .context_menu(move |menu, _, _| {
                 menu.menu(t!("connections-connect"), Box::new(Connect))
                     .menu(t!("connections-edit"), Box::new(EditConnection))
                     .menu(t!("connections-duplicate"), Box::new(DuplicateConnection))
-                    .menu(
-                        t!("connections-copy-string"),
-                        Box::new(CopyConnectionString),
-                    )
+                    .when(networked, |menu| {
+                        menu.menu(
+                            t!("connections-copy-string"),
+                            Box::new(CopyConnectionString),
+                        )
+                    })
                     .menu(t!("connections-move"), Box::new(MoveToFolder))
                     .separator()
                     .menu(t!("connections-delete"), Box::new(DeleteConnection))

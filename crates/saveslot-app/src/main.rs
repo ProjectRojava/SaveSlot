@@ -42,6 +42,8 @@ mod data_search_view;
 mod data_tab;
 #[cfg(test)]
 mod data_ui_tests;
+#[cfg(test)]
+mod ddl_folder_ui_tests;
 mod deps_tab;
 mod diagram_tab;
 #[cfg(test)]

@@ -125,6 +125,11 @@ impl WorkspaceState {
         self.sources().find(|p| p.id == id)
     }
 
+    /// The workspace folder, for one of its data sources.
+    pub fn root_of(&self, id: Uuid) -> Option<&Path> {
+        self.source(id).map(|_| self.open.root.as_path())
+    }
+
     fn entry(&self, id: Uuid) -> Option<&Entry> {
         self.entries.iter().find(|e| e.profile.id == id)
     }
