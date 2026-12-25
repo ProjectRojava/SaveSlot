@@ -361,7 +361,7 @@ impl Serialize for SavedProfile<'_> {
             #[serde(skip_serializing_if = "Option::is_none")]
             folder: Option<&'a str>,
             database: &'a str,
-            ddl: &'a DdlSettings,
+            ddl: DdlSettings,
         }
         let p = self.0;
         match &p.ddl {
@@ -373,11 +373,19 @@ impl Serialize for SavedProfile<'_> {
                 color: p.color,
                 folder: p.folder.as_deref(),
                 database: &p.database,
-                ddl,
+                ddl: DdlSettings {
+                    read_first: ddl.read_first.iter().map(|e| with_slashes(e)).collect(),
+                    ..ddl.clone()
+                },
             }
             .serialize(serializer),
         }
     }
+}
+
+/// The files hold paths inside a folder with `/`, whatever system they were typed on.
+fn with_slashes(path: &str) -> String {
+    path.replace('\\', "/")
 }
 
 fn is_untagged(tag: &EnvTag) -> bool {
@@ -385,10 +393,19 @@ fn is_untagged(tag: &EnvTag) -> bool {
 }
 
 /// Gives a saved DDL folder entry the keys [`SavedProfile`] leaves out (and `database`, which
-/// defaults to the name), so it reads as a [`ConnectionProfile`]. Other entries are not touched.
+/// defaults to the name), so it reads as a [`ConnectionProfile`], and writes `read_first` with
+/// `/`. Other entries are not touched.
 pub fn complete_saved_profile(entry: &mut toml::Table) {
-    if !entry.contains_key("ddl") {
+    let Some(ddl) = entry.get_mut("ddl") else {
         return;
+    };
+    let first = ddl
+        .get_mut("read_first")
+        .and_then(toml::Value::as_array_mut);
+    for item in first.into_iter().flatten() {
+        if let toml::Value::String(path) = item {
+            *path = with_slashes(path);
+        }
     }
     let name = entry.get("name").and_then(toml::Value::as_str);
     let folder = DdlSettings {

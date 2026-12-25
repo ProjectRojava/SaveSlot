@@ -478,3 +478,24 @@ fn adding_a_data_source_leaves_a_hand_written_one_as_it_was() {
     assert!(written.starts_with(&text), "{written}");
     assert_eq!(read_back(&doc), sources, "{written}");
 }
+
+#[test]
+fn read_first_is_written_with_forward_slashes() {
+    let mut p = ddl_source("db");
+    p.ddl.as_mut().unwrap().read_first = vec!["types\\a.sql".into(), "tables\\".into()];
+    let mut doc = WorkspaceDoc::new(Uuid::nil());
+    doc.set_source(&p);
+    let written = doc.to_text();
+    assert!(
+        written.contains("read_first = [\"types/a.sql\", \"tables/\"]"),
+        "{written}"
+    );
+    // Typed into the file by hand.
+    let edited = written.replace("\"types/a.sql\"", "'types\\a.sql'");
+    let (sources, warnings) = WorkspaceDoc::parse(&edited).unwrap().sources();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(
+        sources[0].ddl.as_ref().unwrap().read_first,
+        ["types/a.sql", "tables/"]
+    );
+}

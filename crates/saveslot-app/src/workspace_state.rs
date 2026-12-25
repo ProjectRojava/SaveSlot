@@ -217,10 +217,15 @@ impl WorkspaceState {
     }
 
     /// `folder` as a DDL data source names it in the file: relative, with `/` separators, and `.`
-    /// for the workspace folder. `None` when it is not in the workspace, links followed.
+    /// for the workspace folder. `None` when the folder it really is, links followed, is not in
+    /// the workspace.
     fn inside(&self, folder: &Path) -> Option<PathBuf> {
-        let rel = self.relative(folder)?;
-        if leads_out(folder, &self.open.root) {
+        // The workspace root is canonical, so the folder has to be for the two to compare: it may
+        // be reached through a link, and Windows canonical paths are spelled `\\?\C:\…`.
+        let real = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+        let rel = self.relative(&real)?;
+        // For a folder that is not there, so could not be resolved above.
+        if leads_out(&real, &self.open.root) {
             return None;
         }
         Some(match rel.as_str() {

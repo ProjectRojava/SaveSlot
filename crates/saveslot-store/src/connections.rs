@@ -273,6 +273,26 @@ mod tests {
     }
 
     #[test]
+    fn read_first_is_written_and_read_with_forward_slashes() {
+        let (_d, s) = store();
+        let mut p = folder_profile();
+        p.ddl.as_mut().unwrap().read_first = vec!["types\\a.sql".into(), "tables\\".into()];
+        s.save_connections(std::slice::from_ref(&p), &[]).unwrap();
+        let text = written(&s);
+        assert!(
+            text.contains("\"types/a.sql\"") && text.contains("\"tables/\""),
+            "{text}"
+        );
+        assert!(!text.contains('\\'), "{text}");
+
+        // Typed into the file by hand.
+        let edited = text.replace("\"types/a.sql\"", "'types\\a.sql'");
+        fs::write(s.config_dir.join("connections.toml"), edited).unwrap();
+        let loaded = s.load_connections().profiles.remove(0);
+        assert_eq!(loaded.ddl.unwrap().read_first, ["types/a.sql", "tables/"]);
+    }
+
+    #[test]
     fn a_ddl_folder_with_only_the_keys_of_the_design_loads() {
         let (_d, s) = store();
         fs::create_dir_all(&s.config_dir).unwrap();

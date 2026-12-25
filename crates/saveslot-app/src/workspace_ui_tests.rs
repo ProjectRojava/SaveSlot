@@ -382,3 +382,19 @@ fn the_form_offers_to_save_in_the_workspace_when_one_is_open(cx: &mut TestAppCon
     cx.run_until_parked();
     assert_eq!(a.names(cx), [("Shop".into(), true)]);
 }
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_ddl_folder_reached_through_a_link_to_the_workspace_can_be_shared(cx: &mut TestAppContext) {
+    let dir = folder(&[]);
+    fs::create_dir(dir.path().join("db")).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let link = elsewhere.path().join("project");
+    std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+    let a = app(cx, &[]);
+    a.open_folder(cx, &link);
+    a.save(cx, folder_source(&link.join("db")), None, true)
+        .unwrap();
+    let text = file_text(dir.path());
+    assert!(text.contains("path = \"db\""), "{text}");
+}
