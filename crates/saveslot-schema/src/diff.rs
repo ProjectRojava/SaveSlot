@@ -17,6 +17,7 @@ use crate::normalize::{normalize_expression as norm, normalize_view};
 use mysql::mysql_aware;
 
 mod code;
+mod halves;
 mod mysql;
 mod needs;
 mod types;
@@ -144,6 +145,9 @@ pub struct Change {
     pub destructive: Option<String>,
     /// Indexes (all smaller) of the changes that must run before this one.
     pub depends_on: Vec<usize>,
+    /// The other half of what is replaced by a drop and a create: made with this change or not
+    /// at all, so that nothing that exists on both sides is lost.
+    pub together: Vec<usize>,
 }
 
 /// A drop and a create (or add) that look like one rename. Never applied by itself.
@@ -211,13 +215,21 @@ impl Plan {
                 object,
                 destructive,
                 depends_on: Vec::new(),
+                together: Vec::new(),
             },
         });
     }
 
     /// Topological order, taking the earliest phase among what is ready. `edges` are
     /// `(before, after)`. A cycle (views that read each other cannot exist) falls back to phase.
-    fn ordered(self, edges: &BTreeSet<(usize, usize)>) -> Vec<Change> {
+    /// `halves` are `(drop, create)` of one thing. What is in `unchanged` is made again as it was,
+    /// so its create half comes after the others but does not need them.
+    fn ordered(
+        self,
+        edges: &BTreeSet<(usize, usize)>,
+        halves: &BTreeSet<(usize, usize)>,
+        unchanged: &HashSet<ObjectKey>,
+    ) -> Vec<Change> {
         let n = self.changes.len();
         let mut waiting = vec![0usize; n];
         let mut next: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -261,12 +273,23 @@ impl Plan {
             .filter_map(|&old| {
                 let mut c = changes[old].take()?;
                 let new = position[old];
+                let as_it_was = c.kind == ChangeKind::Create
+                    && matches!(&c.object, Subject::Object(k) if unchanged.contains(k));
                 c.depends_on = edges
                     .iter()
                     .filter(|&&(a, b)| b == old && position[a] < new)
+                    .filter(|edge| !as_it_was || halves.contains(edge))
                     .map(|&(a, _)| position[a])
                     .collect();
                 c.depends_on.sort_unstable();
+                c.together = halves
+                    .iter()
+                    .filter_map(|&(a, b)| match old {
+                        _ if a == old => Some(position[b]),
+                        _ if b == old => Some(position[a]),
+                        _ => None,
+                    })
+                    .collect();
                 Some(c)
             })
             .collect()
@@ -522,6 +545,8 @@ struct Compare<'a> {
     plan: Plan,
     /// Relations whose columns change type or disappear: views over them are recreated.
     reshaped: HashSet<(String, String)>,
+    /// What is the same on both sides and only dropped and created because of something else.
+    unchanged: HashSet<ObjectKey>,
 }
 
 impl<'a> Compare<'a> {
@@ -1094,6 +1119,7 @@ pub fn diff(
         options,
         plan: Plan::default(),
         reshaped: HashSet::new(),
+        unchanged: HashSet::new(),
     };
     let mut recreated_routines: HashSet<(String, String)> = HashSet::new();
     // Views present on both sides are decided last, once it is known which tables change shape.
@@ -1245,6 +1271,11 @@ pub fn diff(
     }
     for (i, (key, a, b)) in views.iter().enumerate() {
         if recreate[i] {
+            if let (Body::View(x), Body::View(y)) = (&a.body, &b.body)
+                && !c.view_changed(&key.schema, x, y)
+            {
+                c.unchanged.insert(key.clone());
+            }
             for (phase, kind) in [
                 (Phase::DropView, ChangeKind::Drop),
                 (Phase::CreateView, ChangeKind::Create),
@@ -1269,7 +1300,8 @@ pub fn diff(
         (right, &right_index),
         &mut edges,
     );
-    Ok(c.plan.ordered(&edges))
+    let halves = halves::halves(&c.plan, left, right);
+    Ok(c.plan.ordered(&edges, &halves, &c.unchanged))
 }
 
 /// What must come before what, beyond the phases.

@@ -1,10 +1,13 @@
-//! A migration with only some of its changes ticked, on real SQLite files: for two random tables
-//! (with an index, triggers, views and a table that points at them) and random ticks, the script
-//! makes the ticked changes and no other, and keeps the rows.
+//! A migration with only some of its changes ticked, on real SQLite files and on PostgreSQL: for
+//! two random tables (with an index, triggers, views and a table that points at them) and random
+//! ticks, the script makes the ticked changes and no other, keeps the rows, and leaves everything
+//! there that exists on both sides.
 //!
-//! `SAVESLOT_DDL_PAIRS` sets the number of pairs, 25 times over (default 8, so 200 pairs).
+//! `SAVESLOT_DDL_PAIRS` sets the number of pairs (default 8): 25 times over on SQLite, 4 times on
+//! PostgreSQL, where each is a schema of its own (`phase17_ticked_…`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
@@ -18,7 +21,15 @@ use saveslot_schema::{
     describe_change, diff,
 };
 
-const TYPES: [&str; 4] = ["INTEGER", "INT", "TEXT", "BIGINT"];
+/// Which changes are ticked before the random ones.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Start {
+    /// All, then some are unticked and ticked. Each must be possible with rows there.
+    Everything,
+    /// As the comparison opens, then some are unticked: a new column may be `NOT NULL` without a
+    /// default, which starts unticked.
+    Defaults,
+}
 
 /// Picks for one side; [`Pick::sql`] makes something valid of them.
 #[derive(Debug, Clone)]
@@ -91,15 +102,21 @@ fn pick() -> impl Strategy<Value = Pick> {
 }
 
 impl Pick {
-    fn sql(&self) -> Vec<String> {
+    fn sql(&self, engine: EngineKind, start: Start) -> Vec<String> {
+        let sqlite = engine == EngineKind::Sqlite;
+        let types = if sqlite {
+            ["INTEGER", "INT", "TEXT", "BIGINT"]
+        } else {
+            ["integer", "bigint", "text", "smallint"]
+        };
         let there: Vec<(&str, &str, bool, bool)> = ["a", "b", "c", "d", "e"]
             .into_iter()
             .zip(&self.columns)
             .filter(|(n, c)| c.0 || matches!(*n, "a" | "b"))
-            .map(|(n, c)| (n, TYPES[usize::from(c.1) % TYPES.len()], c.2, c.3))
+            .map(|(n, c)| (n, types[usize::from(c.1) % types.len()], c.2, c.3))
             .collect();
         let named = |i: u8| there[usize::from(i) % there.len()].0;
-        let strict = self.strict && there.iter().all(|c| c.1 != "BIGINT");
+        let strict = sqlite && self.strict && there.iter().all(|c| c.1 != "BIGINT");
         // Only of columns both sides have and whose values differ.
         let key: Vec<&str> = match self.key {
             None => Vec::new(),
@@ -108,11 +125,15 @@ impl Pick {
             Some(_) => vec!["a", "tag"],
         };
         let (_, on_column, descending, counted) = self.key.unwrap_or_default();
-        let without_rowid = self.without_rowid && !key.is_empty();
+        let without_rowid = sqlite && self.without_rowid && !key.is_empty();
         let integer = there.iter().any(|c| [c.0] == key[..] && c.1 == "INTEGER");
-        let counted = counted && integer && !without_rowid;
+        let counted = sqlite && counted && integer && !without_rowid;
         let on_column = key.len() == 1 && (on_column || counted);
-        let direction = if descending && !counted { " DESC" } else { "" };
+        let direction = if sqlite && descending && !counted {
+            " DESC"
+        } else {
+            ""
+        };
 
         let mut lines: Vec<String> = vec![format!("tag TEXT{}", {
             if on_column && key == ["tag"] {
@@ -131,8 +152,8 @@ impl Pick {
                 line += " NOT NULL";
             }
             // A new column that is NOT NULL needs one, as there are rows.
-            if *not_null || *default {
-                line += if *type_name == "TEXT" {
+            if *default || (*not_null && start == Start::Everything) {
+                line += if type_name.eq_ignore_ascii_case("text") {
                     " DEFAULT 'y'"
                 } else {
                     " DEFAULT 7"
@@ -142,10 +163,13 @@ impl Pick {
         }
         if let Some((of, stored)) = self.generated {
             let kind = if stored { "STORED" } else { "VIRTUAL" };
-            lines.push(format!(
-                "g TEXT GENERATED ALWAYS AS ({} || 'x') {kind}",
-                named(of)
-            ));
+            lines.push(if sqlite {
+                format!("g TEXT GENERATED ALWAYS AS ({} || 'x') {kind}", named(of))
+            } else {
+                // The server refuses another type for a column that is read here, or compared
+                // with a value of its old type in a check that stays.
+                "g boolean GENERATED ALWAYS AS (tag IS NULL) STORED".to_owned()
+            });
         }
         let turn = usize::from(self.rotate) % lines.len();
         lines.rotate_left(turn);
@@ -158,11 +182,18 @@ impl Pick {
         }
         if let Some(on) = self.check {
             let on = named(on);
+            let other = if sqlite {
+                format!("{on} <> 99")
+            } else {
+                "tag <> 'x'".to_owned()
+            };
             lines.push(format!(
-                "CONSTRAINT phase17_k CHECK ({on} IS NULL OR {on} <> 99)"
+                "CONSTRAINT phase17_k CHECK ({on} IS NULL OR {other})"
             ));
         }
-        if self.foreign {
+        // PostgreSQL compares the types of the two columns.
+        let numbers = |name: &str| sqlite || there.iter().any(|c| c.0 == name && c.1 != "text");
+        if self.foreign && numbers("b") {
             lines.push("CONSTRAINT phase17_f FOREIGN KEY (b) REFERENCES phase17_p (id)".to_owned());
         }
         let options = match (strict, without_rowid) {
@@ -176,6 +207,13 @@ impl Pick {
             "CREATE TABLE phase17_log (what TEXT)".to_owned(),
             format!("CREATE TABLE phase17_t ({}){options}", lines.join(", ")),
         ];
+        if !sqlite {
+            out.push(
+                "CREATE FUNCTION phase17_fn() RETURNS trigger LANGUAGE plpgsql AS \
+                 $$ BEGIN RETURN new; END $$"
+                    .to_owned(),
+            );
+        }
         for (n, (on, descending, partial)) in self.indexes.iter().enumerate() {
             let on = named(*on);
             let direction = if *descending { " DESC" } else { "" };
@@ -195,40 +233,123 @@ impl Pick {
             ));
             out.push("CREATE VIEW phase17_w AS SELECT tag FROM phase17_v".to_owned());
             if self.on_view {
-                out.push(
-                    "CREATE TRIGGER phase17_s INSTEAD OF INSERT ON phase17_v BEGIN \
-                     INSERT INTO phase17_log VALUES (new.tag); END"
-                        .to_owned(),
-                );
+                let body = if sqlite {
+                    "BEGIN INSERT INTO phase17_log VALUES (new.tag); END"
+                } else {
+                    "FOR EACH ROW EXECUTE FUNCTION phase17_fn()"
+                };
+                out.push(format!(
+                    "CREATE TRIGGER phase17_s INSTEAD OF INSERT ON phase17_v {body}"
+                ));
             }
         }
         if let Some(on) = self.trigger {
+            let on = named(on);
+            let body = if sqlite {
+                format!("BEGIN INSERT INTO phase17_log VALUES (new.{on}); END")
+            } else {
+                format!("FOR EACH ROW WHEN (new.{on} IS NOT NULL) EXECUTE FUNCTION phase17_fn()")
+            };
             out.push(format!(
-                "CREATE TRIGGER phase17_r AFTER INSERT ON phase17_t BEGIN \
-                 INSERT INTO phase17_log VALUES (new.{}); END",
-                named(on)
+                "CREATE TRIGGER phase17_r AFTER INSERT ON phase17_t {body}"
             ));
         }
         if self.child && (key == ["a"] || self.unique) {
             let to = if key == ["a"] { "a" } else { "b" };
-            out.push(format!(
-                "CREATE TABLE phase17_c (x INTEGER, CONSTRAINT phase17_cf FOREIGN KEY (x) \
-                 REFERENCES phase17_t ({to}))"
-            ));
+            if numbers(to) {
+                out.push(format!(
+                    "CREATE TABLE phase17_c (x INTEGER, CONSTRAINT phase17_cf FOREIGN KEY (x) \
+                     REFERENCES phase17_t ({to}))"
+                ));
+            }
         }
         out
     }
 }
 
-fn sqlite() -> Target {
-    targets()
-        .into_iter()
-        .find(|t| t.engine == EngineKind::Sqlite)
-        .expect("SQLite always runs")
+/// The old side with a session on it, and both sides as the server reports them.
+struct Pair {
+    session: SessionHandle,
+    /// PostgreSQL: the schema to drop.
+    schema: Option<String>,
+    live: DatabaseModel,
+    wanted: DatabaseModel,
+    /// Keeps the files.
+    targets: Vec<Target>,
 }
 
-fn read(t: &Target, s: &SessionHandle) -> DatabaseModel {
-    let schema = block_on(s.introspect_schema("main", Level::Sources, 1)).expect("introspect");
+impl Drop for Pair {
+    fn drop(&mut self) {
+        if let Some(schema) = &self.schema {
+            let _ = exec(
+                &self.session,
+                &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"),
+            );
+        }
+    }
+}
+
+fn target(engine: EngineKind) -> Option<Target> {
+    targets().into_iter().find(|t| t.engine == engine)
+}
+
+impl Pair {
+    /// `None` when there is no server for `engine`.
+    fn open(engine: EngineKind, from: &[String], to: &[String]) -> Option<Self> {
+        let t = target(engine)?;
+        let s = t.connect();
+        let create = |t: &Target, s: &SessionHandle, side: &[String]| {
+            for sql in side {
+                ok(t, &exec(s, sql), sql);
+            }
+        };
+        if engine == EngineKind::Sqlite {
+            let u = target(engine)?;
+            let other = u.connect();
+            create(&t, &s, from);
+            create(&u, &other, to);
+            return Some(Self {
+                live: read(&t, &s, "main"),
+                wanted: read(&u, &other, "main"),
+                session: s,
+                schema: None,
+                targets: vec![t, u],
+            });
+        }
+        // Both sides have one name, so they are made one after the other.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let schema = format!("phase17_ticked_{}_{n}", std::process::id());
+        let made = |side: &[String]| {
+            let sql = [
+                format!("DROP SCHEMA IF EXISTS {schema} CASCADE"),
+                format!("CREATE SCHEMA {schema}"),
+                format!("SET search_path TO {schema}"),
+            ];
+            create(&t, &s, &sql);
+            create(&t, &s, side);
+            read(&t, &s, &schema)
+        };
+        let wanted = made(to);
+        let live = made(from);
+        Some(Self {
+            live,
+            wanted,
+            session: s,
+            schema: Some(schema),
+            targets: vec![t],
+        })
+    }
+
+    fn read(&self) -> DatabaseModel {
+        let schema = self.schema.as_deref().unwrap_or("main");
+        read(&self.targets[0], &self.session, schema)
+    }
+}
+
+fn read(t: &Target, s: &SessionHandle, schema: &str) -> DatabaseModel {
+    let mut schema = block_on(s.introspect_schema(schema, Level::Sources, 1)).expect("introspect");
+    block_on(s.read_create_details(&mut schema)).expect("details");
     DatabaseModel {
         name: t.database().to_owned(),
         schemas: vec![schema],
@@ -236,11 +357,20 @@ fn read(t: &Target, s: &SessionHandle) -> DatabaseModel {
     }
 }
 
-fn side(model: &DatabaseModel) -> Side<'_> {
-    Side {
-        model,
-        engine: EngineKind::Sqlite,
+/// Every object, and every index and constraint somebody named.
+fn there(model: &DatabaseModel) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for o in &model.schemas[0].objects {
+        out.insert(format!("{} {}", o.meta.kind.label(), o.meta.name));
+        let Body::Table(t) = &o.body else { continue };
+        let indexes = t.indexes.iter().map(|i| &i.name);
+        for name in t.constraints.iter().map(|c| &c.name).chain(indexes) {
+            if name.starts_with("phase17_") {
+                out.insert(format!("{name} on {}", o.meta.name));
+            }
+        }
     }
+    out
 }
 
 fn table(model: &DatabaseModel) -> &TableBody {
@@ -340,24 +470,37 @@ fn rows(s: &SessionHandle, columns: &[String]) -> BTreeMap<String, Vec<Option<St
     }
 }
 
-/// Runs the ticked changes of one pair. `false` when the script was refused because two changes
-/// need each other.
-fn check(from: &Pick, to: &Pick, ticks: &[(u8, bool)], order: bool) -> bool {
-    let (t, u) = (sqlite(), sqlite());
-    let (s, other) = (t.connect(), u.connect());
-    for sql in from.sql() {
-        ok(&t, &exec(&s, &sql), &sql);
-    }
-    for sql in to.sql() {
-        ok(&u, &exec(&other, &sql), &sql);
-    }
-    let (live, wanted) = (read(&t, &s), read(&u, &other));
-    let (old, new) = (table(&live), table(&wanted));
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    Made,
+    /// Two changes need each other, or (PostgreSQL) the server refused the script.
+    Refused,
+    NoServer,
+}
+
+/// Runs the ticked changes of one pair.
+fn check(
+    engine: EngineKind,
+    (from, to): (&Pick, &Pick),
+    start: Start,
+    ticks: &[(u8, bool)],
+    order: bool,
+) -> Outcome {
+    // The order of columns can only be changed by building the table again.
+    let order = order && engine == EngineKind::Sqlite;
+    let (from, to) = (from.sql(engine, start), to.sql(engine, start));
+    let Some(pair) = Pair::open(engine, &from, &to) else {
+        return Outcome::NoServer;
+    };
+    let (t, s) = (&pair.targets[0], &pair.session);
+    let (live, wanted) = (&pair.live, &pair.wanted);
+    let side = |model| Side { model, engine };
+    let (old, new) = (table(live), table(wanted));
 
     // Three rows; the last holds NULL wherever both sides take one.
     ok(
-        &t,
-        &exec(&s, "INSERT INTO phase17_p VALUES (1), (2), (3)"),
+        t,
+        &exec(s, "INSERT INTO phase17_p VALUES (1), (2), (3)"),
         "parents",
     );
     let plain: Vec<String> = old
@@ -384,23 +527,26 @@ fn check(from: &Pick, to: &Pick, ticks: &[(u8, bool)], order: bool) -> bool {
             plain.join(", "),
             values.join(", ")
         );
-        ok(&t, &exec(&s, &sql), &sql);
+        ok(t, &exec(s, &sql), &sql);
     }
-    if from.sql().iter().any(|sql| sql.contains("phase17_c ")) {
-        ok(&t, &exec(&s, "INSERT INTO phase17_c VALUES (1)"), "child");
+    if from.iter().any(|sql| sql.contains("phase17_c ")) {
+        ok(t, &exec(s, "INSERT INTO phase17_c VALUES (1)"), "child");
     }
 
     let options = DiffOptions {
         compare_column_order: order,
         ..DiffOptions::default()
     };
-    let compare = |from| diff(side(from), side(&wanted), &options).expect("comparable");
-    let mut m = Migration::new(compare(&live));
-    for i in 0..m.changes().len() {
-        m.set(i, true);
+    let compare = |from| diff(side(from), side(wanted), &options).expect("comparable");
+    let mut m = Migration::new(compare(live));
+    if start == Start::Everything {
+        for i in 0..m.changes().len() {
+            m.set(i, true);
+        }
     }
     for (at, on) in ticks {
-        if !m.changes().is_empty() {
+        // What starts unticked can fail with rows there.
+        if !m.changes().is_empty() && (start == Start::Everything || !on) {
             m.set(usize::from(*at) % m.changes().len(), *on);
         }
     }
@@ -412,17 +558,17 @@ fn check(from: &Pick, to: &Pick, ticks: &[(u8, bool)], order: bool) -> bool {
     let context = || {
         format!(
             "from\n{};\nto\n{};\nticked {:#?}\nnot ticked {:#?}",
-            from.sql().join(";\n"),
-            to.sql().join(";\n"),
+            from.join(";\n"),
+            to.join(";\n"),
             words(&ticked),
             words(&rest)
         )
     };
-    let script = match m.script(side(&live), side(&wanted), &DdlOptions::default()) {
+    let script = match m.script(side(live), side(wanted), &DdlOptions::default()) {
         Ok(script) => script,
         Err(DdlError::Unsupported { reason, .. }) if reason.contains("Also tick") => {
             assert!(!rest.is_empty(), "{reason}\n{}", context());
-            return false;
+            return Outcome::Refused;
         }
         Err(e) => panic!("{e}\n{}", context()),
     };
@@ -440,30 +586,46 @@ fn check(from: &Pick, to: &Pick, ticks: &[(u8, bool)], order: bool) -> bool {
         .filter(|c| !op(&|op| matches!(op, AlterOp::DropColumn(n) if n == *c)))
         .cloned()
         .collect();
-    let before = rows(&s, &kept);
+    let before = rows(s, &kept);
     assert_eq!(before.len(), 3);
-    block_on(s.run_schema(script)).unwrap_or_else(|e| panic!("{e}\n{}", context()));
-    assert_eq!(rows(&s, &kept), before, "{}", context());
+    let ran = block_on(s.run_schema(script));
+    let after = pair.read();
+    let still = there(&after);
+    let (before_it, after_it) = (there(live), there(wanted));
+    let lost: Vec<&String> = before_it
+        .intersection(&after_it)
+        .filter(|name| !still.contains(*name))
+        .collect();
+    assert!(lost.is_empty(), "lost {lost:?}\n{}", context());
+    match ran {
+        Ok(_) => {}
+        // It runs in a transaction, so nothing of it is left.
+        Err(e) if engine == EngineKind::Postgres => {
+            eprintln!("refused: {e}\n{}", context());
+            return Outcome::Refused;
+        }
+        Err(e) => panic!("{e}\n{}", context()),
+    }
+    assert_eq!(rows(s, &kept), before, "{}", context());
 
     // A new column goes last when the table is not rebuilt, which can be another order.
     let order = order && !op(&|op| matches!(op, AlterOp::AddColumn(_)));
-    let after = read(&t, &s);
     assert_eq!(
-        listed(&compare(&after), &after, &wanted, order),
-        listed(&rest, &live, &wanted, order),
+        listed(&compare(&after), &after, wanted, order),
+        listed(&rest, live, wanted, order),
         "{}",
         context()
     );
-    true
+    Outcome::Made
 }
 
-#[test]
-fn a_script_makes_the_ticked_changes_and_no_other() {
+/// `each` pairs for one of `SAVESLOT_DDL_PAIRS`.
+fn check_all(engine: EngineKind, start: Start, each: usize) {
     let pairs = std::env::var("SAVESLOT_DDL_PAIRS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(8usize)
-        * 25;
+        * each;
     let strategy = (
         pick(),
         pick(),
@@ -474,11 +636,96 @@ fn a_script_makes_the_ticked_changes_and_no_other() {
     let mut refused = 0;
     for _ in 0..pairs {
         let case = strategy.new_tree(&mut runner).expect("a pair").current();
-        if !check(&case.0, &case.1, &case.2, case.3) {
-            refused += 1;
+        match check(engine, (&case.0, &case.1), start, &case.2, case.3) {
+            Outcome::Made => {}
+            Outcome::Refused => refused += 1,
+            Outcome::NoServer => return,
         }
     }
-    eprintln!("{pairs} pairs, {refused} refused");
+    eprintln!("{engine:?}, {start:?}: {pairs} pairs, {refused} refused");
     // Refusing is for the few changes that need each other, not a way out.
     assert!(refused * 10 < pairs, "{refused} of {pairs} refused");
+}
+
+#[test]
+fn a_script_makes_the_ticked_changes_and_no_other() {
+    check_all(EngineKind::Sqlite, Start::Everything, 25);
+}
+
+#[test]
+fn a_script_of_the_default_ticks_loses_nothing_that_both_sides_have() {
+    check_all(EngineKind::Sqlite, Start::Defaults, 25);
+}
+
+#[test]
+fn postgres_makes_the_ticked_changes_and_loses_nothing() {
+    check_all(EngineKind::Postgres, Start::Everything, 4);
+    check_all(EngineKind::Postgres, Start::Defaults, 4);
+}
+
+/// A table with a view, a trigger and an index that read its last column.
+fn read_by_all(engine: EngineKind, columns: &str, column: &str) -> Vec<String> {
+    let trigger = if engine == EngineKind::Sqlite {
+        format!("BEGIN INSERT INTO phase17_log VALUES (new.{column}); END")
+    } else {
+        format!("FOR EACH ROW WHEN (new.{column} IS NOT NULL) EXECUTE FUNCTION phase17_fn()")
+    };
+    let mut out = vec![
+        "CREATE TABLE phase17_log (what TEXT)".to_owned(),
+        format!("CREATE TABLE phase17_t ({columns})"),
+        format!("CREATE INDEX phase17_i ON phase17_t ({column})"),
+        format!("CREATE VIEW phase17_v AS SELECT a, {column} AS z FROM phase17_t"),
+    ];
+    if engine != EngineKind::Sqlite {
+        out.push(
+            "CREATE FUNCTION phase17_fn() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RETURN new; END $$"
+                .to_owned(),
+        );
+    }
+    out.push(format!(
+        "CREATE TRIGGER phase17_r AFTER INSERT ON phase17_t {trigger}"
+    ));
+    out
+}
+
+#[test]
+fn a_view_a_trigger_and_an_index_stay_while_the_column_they_would_read_is_not_ticked() {
+    for engine in [EngineKind::Sqlite, EngineKind::Postgres] {
+        // A required column starts unticked; one that takes NULL is unticked here.
+        for (new, off) in [("d TEXT NOT NULL", None), ("d TEXT", Some("add column d"))] {
+            let from = read_by_all(engine, "a INTEGER, b TEXT, c TEXT", "c");
+            let to = read_by_all(
+                engine,
+                &format!("a INTEGER, b TEXT DEFAULT 'x', c TEXT, {new}"),
+                "d",
+            );
+            let Some(pair) = Pair::open(engine, &from, &to) else {
+                continue;
+            };
+            let side = |model| Side { model, engine };
+            let compare = |live| {
+                diff(side(live), side(&pair.wanted), &DiffOptions::default()).expect("comparable")
+            };
+            let mut m = Migration::new(compare(&pair.live));
+            if let Some(off) = off {
+                let at = m
+                    .changes()
+                    .iter()
+                    .position(|c| describe_change(c).contains(off));
+                m.set(at.expect("a new column"), false);
+            }
+            let ticked: Vec<String> = m.ticked_changes().iter().map(describe_change).collect();
+            assert_eq!(ticked, ["Change table phase17_t: column b (default)"]);
+            let script = m
+                .script(side(&pair.live), side(&pair.wanted), &DdlOptions::default())
+                .expect("writable");
+            block_on(pair.session.run_schema(script)).expect("it runs");
+            let after = pair.read();
+            assert_eq!(there(&after), there(&pair.live), "{engine:?}");
+            for name in ["phase17_v", "phase17_r"] {
+                assert_eq!(definition(&after, name), definition(&pair.live, name));
+            }
+        }
+    }
 }

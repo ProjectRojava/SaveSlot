@@ -4,9 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use saveslot_core::EngineKind;
+use saveslot_core::sql::tokenize;
 use saveslot_model::{
     Body, Column, Constraint, ConstraintKind, DatabaseModel, Index, ModelIndex, ObjectKey,
-    ObjectKind, TableBody, mentioned, mentions,
+    ObjectKind, TableBody, bare_word, mentioned, mentions,
 };
 
 use crate::applied::strict_type;
@@ -38,6 +39,7 @@ struct Reader<'a> {
     key: &'a ObjectKey,
     /// The names in its text, see [`mentioned`].
     names: HashSet<String>,
+    columns: Columns,
     /// The relation it is on.
     on: Option<&'a str>,
 }
@@ -46,7 +48,73 @@ impl Reader<'_> {
     fn reads(&self, relation: &Name, column: &str) -> bool {
         let names = |name: &str| self.names.contains(&name.to_ascii_lowercase());
         let near = self.key.schema == relation.0 || names(&relation.0);
-        near && (self.on == Some(&relation.1) || names(&relation.1)) && names(column)
+        near && (self.on == Some(&relation.1) || names(&relation.1))
+            && self.columns.may_be_of(&relation.1, column, self.on)
+    }
+}
+
+/// Where a text takes its columns from, as far as it says so. All in ASCII lower case.
+#[derive(Default)]
+struct Columns {
+    /// Every name in the text, with what stands before its dot.
+    named: HashMap<String, Vec<Option<String>>>,
+    /// The relations a name or alias stands for.
+    stands_for: HashMap<String, HashSet<String>>,
+    /// Names of subqueries, whose columns can be anyone's.
+    subqueries: HashSet<String>,
+    /// Nothing it says about its columns can be relied on.
+    unclear: bool,
+}
+
+impl Columns {
+    /// `relations` are the names of all there are, on either side.
+    fn of(text: &str, relations: &HashSet<String>) -> Self {
+        let tokens: Vec<String> = tokenize(text)
+            .iter()
+            .filter(|t| !t.kind.is_trivia())
+            .map(|t| bare_word(&text[t.range.clone()]).unwrap_or("''"))
+            .map(str::to_ascii_lowercase)
+            .collect();
+        let mut out = Self::default();
+        let at = |i: usize| tokens.get(i).map_or("", String::as_str);
+        // The name after `[AS]`.
+        let alias = |i: usize| at(if at(i) == "as" { i + 1 } else { i }).to_owned();
+        for (i, token) in tokens.iter().enumerate() {
+            let owner = (i > 1 && at(i - 1) == ".").then(|| at(i - 2).to_owned());
+            out.named.entry(token.clone()).or_default().push(owner);
+            if relations.contains(token) {
+                for name in [token.clone(), alias(i + 1)] {
+                    let relations = out.stands_for.entry(name).or_default();
+                    relations.insert(token.clone());
+                }
+            }
+            if token == ")" {
+                out.subqueries.insert(alias(i + 1));
+            }
+            // A common table expression can have the name of a relation.
+            out.unclear |= token == "with";
+        }
+        out
+    }
+
+    /// Whether the text can read `column` of `relation`: when it does not say whose column it
+    /// is, it can. `on` is the table of a trigger.
+    fn may_be_of(&self, relation: &str, column: &str, on: Option<&str>) -> bool {
+        let relation = relation.to_ascii_lowercase();
+        let named = self.named.get(&column.to_ascii_lowercase());
+        named.into_iter().flatten().any(|owner| {
+            let Some(owner) = owner else { return true };
+            if self.unclear || self.subqueries.contains(owner) {
+                return true;
+            }
+            match (self.stands_for.get(owner), on) {
+                (Some(relations), _) => relations.contains(&relation),
+                (None, Some(on)) if owner == "new" || owner == "old" => {
+                    on.eq_ignore_ascii_case(&relation)
+                }
+                (None, _) => true,
+            }
+        })
     }
 }
 
@@ -155,6 +223,12 @@ pub(super) fn table_edges(
     (right, right_index): (Side<'_>, &ModelIndex),
     out: &mut Edges,
 ) {
+    let schemas_of = left.model.schemas.iter().chain(&right.model.schemas);
+    let names_of_relations: HashSet<String> = schemas_of
+        .flat_map(|s| &s.objects)
+        .filter(|o| o.meta.kind.is_relation())
+        .map(|o| o.meta.name.to_ascii_lowercase())
+        .collect();
     let mut tables: BTreeMap<Name, Ops<'_>> = BTreeMap::new();
     let mut dropped: Vec<Reader<'_>> = Vec::new();
     let mut created: Vec<Reader<'_>> = Vec::new();
@@ -207,6 +281,7 @@ pub(super) fn table_edges(
                 at: i,
                 key,
                 names: mentioned(text),
+                columns: Columns::of(text, &names_of_relations),
                 on: code::attached_to(o),
             });
         }
@@ -301,6 +376,8 @@ pub(super) fn table_edges(
         }
         if left.engine == EngineKind::Sqlite {
             ops.sqlite(a, b, out);
+        } else {
+            ops.not_null_keys(a, b, out);
         }
     }
 }
@@ -359,9 +436,20 @@ fn foreign_keys(
             let Some(f) = foreign(right, name, constraint) else {
                 continue;
             };
+            // The columns it points at are there, and both ends have the type they will have.
             if let Some(target) = tables.get(&(f.schema.clone(), f.table.clone())) {
                 let added = f.columns.iter();
                 out.extend(added.filter_map(|c| Some((*target.add_column.get(c.as_str())?, new))));
+                out.extend(
+                    f.columns
+                        .iter()
+                        .filter_map(|c| Some((target.retyped(c)?, new))),
+                );
+            }
+            let own = table(right, &name.0, &name.1)
+                .and_then(|t| t.constraints.iter().find(|c| c.name == *constraint));
+            for c in own.into_iter().flat_map(|c| &c.columns) {
+                out.extend(ops.retyped(c).map(|alter| (alter, new)));
             }
         }
     }
@@ -394,6 +482,12 @@ impl<'a> Ops<'a> {
             AlterOp::TableOptions => self.options = Some(at),
             _ => {}
         }
+    }
+
+    /// The change of the type of `column`.
+    fn retyped(&self, column: &str) -> Option<usize> {
+        let (at, changes) = self.alter_column.get(column)?;
+        changes.contains(&ColumnChange::Type).then_some(*at)
     }
 
     /// The changes that give `column` its type and default, or take them: the one in `whole`,
@@ -490,6 +584,25 @@ impl<'a> Ops<'a> {
     fn added_key(&self, b: &TableBody) -> Option<usize> {
         let key = primary_key(b)?;
         self.add_constraint.get(key.name.as_str()).copied()
+    }
+
+    /// The servers make the columns of a primary key NOT NULL, and refuse to take that off while
+    /// the key is there.
+    fn not_null_keys(&self, a: &TableBody, b: &TableBody, out: &mut Edges) {
+        let in_key = |t: &TableBody, name: &str| {
+            primary_key(t).is_some_and(|k| k.columns.iter().any(|c| c == name))
+        };
+        let (dropped, added) = (self.dropped_key(a), self.added_key(b));
+        for (name, &(alter, changes)) in &self.alter_column {
+            if !changes.contains(&ColumnChange::Nullability) {
+                continue;
+            }
+            if in_key(b, name) {
+                out.extend(added.map(|key| (alter, key)));
+            } else if in_key(a, name) {
+                out.extend(dropped.map(|key| (key, alter)));
+            }
+        }
     }
 
     /// In SQLite the key, the options and the types decide together which columns hold NULL and

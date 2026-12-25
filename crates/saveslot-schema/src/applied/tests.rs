@@ -216,7 +216,7 @@ fn ticking_a_change_ticks_the_columns_it_reads_and_what_reads_a_column_that_goes
             "Change table t: add index i"
         ]
     );
-    // The view is dropped only for the column, so it is made again, with the column it reads.
+    // The index and the view are only replaced, so they are made again, with the column they read.
     assert_eq!(
         words("drop column c"),
         [
@@ -226,6 +226,7 @@ fn ticking_a_change_ticks_the_columns_it_reads_and_what_reads_a_column_that_goes
             "Change table t: drop index i",
             "Change table t: drop column c",
             "Change table t: add column d",
+            "Change table t: add index i",
             "Create view v",
         ]
     );
@@ -311,13 +312,20 @@ fn a_mysql_column_made_again_gets_its_old_index_back_when_that_is_not_ticked() {
 }
 
 #[test]
-fn a_mysql_foreign_key_may_be_called_like_the_index_that_stays() {
+fn a_mysql_foreign_key_replaces_the_index_it_is_called_like() {
     let from = "CREATE TABLE p (id int PRIMARY KEY); CREATE TABLE t (x int, KEY f (x));";
     let to = "CREATE TABLE p (id int PRIMARY KEY); CREATE TABLE t (x int,
               CONSTRAINT f FOREIGN KEY (x) REFERENCES p (id));";
     for engine in [EngineKind::MySql, EngineKind::MariaDb] {
         let (words, _) = ticked(engine, from, to, &["add constraint f"]).expect("writable");
-        assert_eq!(words, ["Change table t: add constraint f"]);
+        // The key brings an index of its name, so that one goes with it or stays with it.
+        assert_eq!(
+            words,
+            [
+                "Change table t: drop index f",
+                "Change table t: add constraint f"
+            ]
+        );
     }
 }
 
@@ -436,4 +444,200 @@ fn a_script_of_changes_without_what_they_need_is_an_error_and_not_a_guess() {
         error.to_string(),
         "main.t: constraint k uses column d. Also tick \"add column d\"."
     );
+}
+
+// ---- replacing -----------------------------------------------------------------------------------
+
+/// The changes ticked by default after unticking those whose words are in `off`, and the script.
+fn by_default(engine: EngineKind, from: &str, to: &str, off: &[&str]) -> (Vec<String>, String) {
+    let (left, right) = (model(engine, from), model(engine, to));
+    let side = |model| Side { model, engine };
+    let changes = diff(side(&left), side(&right), &DiffOptions::default()).expect("comparable");
+    let mut m = Migration::new(changes);
+    for off in off {
+        let at = m.changes().iter().position(|c| describe_change(c) == *off);
+        m.set(at.unwrap_or_else(|| panic!("no {off}")), false);
+    }
+    let script = m
+        .script(side(&left), side(&right), &DdlOptions::default())
+        .expect("writable");
+    let sql: Vec<&str> = script.iter().map(|s| s.sql.as_str()).collect();
+    (
+        m.ticked_changes().iter().map(describe_change).collect(),
+        sql.join(";\n"),
+    )
+}
+
+/// `t` with a view and a trigger that read `column`, and an index on it.
+fn read_by_all(engine: EngineKind, columns: &str, column: &str) -> String {
+    let trigger = if engine == EngineKind::Sqlite {
+        format!(
+            "CREATE TRIGGER tr AFTER INSERT ON t WHEN new.{column} IS NOT NULL
+             BEGIN DELETE FROM t WHERE a = 0; END;"
+        )
+    } else {
+        format!(
+            "CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+             CREATE TRIGGER tr AFTER INSERT ON t FOR EACH ROW WHEN (new.{column} IS NOT NULL)
+             EXECUTE FUNCTION f();"
+        )
+    };
+    format!(
+        "CREATE TABLE t ({columns}); CREATE INDEX i ON t ({column});
+         CREATE VIEW v AS SELECT a, {column} AS z FROM t; {trigger}"
+    )
+}
+
+#[test]
+fn a_column_of_a_servers_key_is_not_null_as_long_as_the_key_is_there() {
+    let from = "CREATE TABLE t (a int NOT NULL, b int, CONSTRAINT p PRIMARY KEY (a));";
+    let to = "CREATE TABLE t (a int, b int NOT NULL, CONSTRAINT p PRIMARY KEY (b));";
+    for engine in [
+        EngineKind::Postgres,
+        EngineKind::Cockroach,
+        EngineKind::MySql,
+        EngineKind::MariaDb,
+    ] {
+        let (words, script) = by_default(engine, from, to, &[]);
+        assert_eq!(words, [""; 0], "{engine:?}: {script}");
+        let key = "add constraint";
+        let (words, _) = ticked(engine, from, to, &[key]).expect("writable");
+        assert_eq!(words.len(), 3, "{engine:?}: {words:?}");
+        assert!(words[1].contains("column b (nullability)"), "{words:?}");
+    }
+}
+
+#[test]
+fn a_foreign_key_ticks_the_types_of_the_columns_it_joins() {
+    let from = "CREATE TABLE p (id text, CONSTRAINT k UNIQUE (id)); CREATE TABLE t (x text);";
+    let to = "CREATE TABLE p (id bigint, CONSTRAINT k UNIQUE (id));
+              CREATE TABLE t (x bigint, CONSTRAINT f FOREIGN KEY (x) REFERENCES p (id));";
+    let (words, _) =
+        ticked(EngineKind::Postgres, from, to, &["add constraint f"]).expect("writable");
+    assert_eq!(
+        words,
+        [
+            "Change table p: column id (type)",
+            "Change table t: column x (type)",
+            "Change table t: add constraint f"
+        ]
+    );
+}
+
+const REPLACING: [EngineKind; 3] = [
+    EngineKind::Sqlite,
+    EngineKind::Postgres,
+    EngineKind::Cockroach,
+];
+
+#[test]
+fn what_would_read_a_column_that_starts_unticked_stays_as_it_is() {
+    for engine in REPLACING {
+        let from = read_by_all(engine, "a INTEGER, b TEXT, c TEXT", "c");
+        let to = read_by_all(engine, "a INTEGER, b TEXT, c TEXT, d TEXT NOT NULL", "d");
+        let (words, script) = by_default(engine, &from, &to, &[]);
+        assert_eq!(words, [""; 0], "{engine:?}: {script}");
+        assert_eq!(script, "");
+    }
+}
+
+#[test]
+fn unticking_a_column_leaves_what_would_read_it_as_it_is() {
+    for engine in REPLACING {
+        let from = read_by_all(engine, "a INTEGER, b TEXT, c TEXT", "c");
+        let to = read_by_all(engine, "a INTEGER, b TEXT, c TEXT, d TEXT", "d");
+        let (words, _) = by_default(engine, &from, &to, &[]);
+        assert_eq!(words.len(), 7, "{engine:?}: {words:?}");
+        let (words, script) = by_default(engine, &from, &to, &["Change table t: add column d"]);
+        assert_eq!(words, [""; 0], "{engine:?}: {script}");
+        // Either half of a replaced view takes the other along.
+        for half in ["Drop view v", "Create view v"] {
+            let (words, _) = by_default(engine, &from, &to, &[half]);
+            assert!(!words.iter().any(|w| w.ends_with("view v")), "{words:?}");
+            assert_eq!(words.len(), 5, "{engine:?}: {words:?}");
+        }
+    }
+}
+
+#[test]
+fn a_changed_constraint_or_unique_index_stays_until_its_new_version_is_ticked() {
+    let from = "CREATE TABLE t (a int, b int, c int, CONSTRAINT k CHECK (a > 0),
+                CONSTRAINT p PRIMARY KEY (a)); CREATE UNIQUE INDEX i ON t (b);";
+    let to = "CREATE TABLE t (a int, b int, c int, CONSTRAINT k CHECK (a > 1),
+              CONSTRAINT p2 PRIMARY KEY (b)); CREATE UNIQUE INDEX i ON t (c);";
+    for engine in [
+        EngineKind::Sqlite,
+        EngineKind::Postgres,
+        EngineKind::Cockroach,
+        EngineKind::MySql,
+        EngineKind::MariaDb,
+    ] {
+        let (words, script) = by_default(engine, from, to, &[]);
+        let dropped = words.iter().any(|w| w.contains(": drop "));
+        assert!(!dropped, "{engine:?}: {words:?}\n{script}");
+        let (words, _) = ticked(engine, from, to, &["drop index i"]).expect("writable");
+        assert_eq!(
+            words,
+            [
+                "Change table t: drop index i",
+                "Change table t: add index i"
+            ],
+            "{engine:?}"
+        );
+    }
+}
+
+#[test]
+fn a_view_that_is_the_same_on_both_sides_is_made_again_whatever_else_is_unticked() {
+    // `v` reads `d` of `u`; the new `d` of `t` is another column.
+    let views = "CREATE VIEW v AS SELECT x.a, y.d FROM t x JOIN u AS y ON x.a = y.a;";
+    let from = format!("CREATE TABLE t (a int, c int4); CREATE TABLE u (a int, d int); {views}");
+    let to = format!(
+        "CREATE TABLE t (a int, c bigint, d int NOT NULL); CREATE TABLE u (a int, d int); {views}"
+    );
+    for engine in [EngineKind::Postgres, EngineKind::Cockroach] {
+        let (words, _) = by_default(engine, &from, &to, &[]);
+        assert_eq!(
+            words,
+            [
+                "Drop view v",
+                "Change table t: column c (type)",
+                "Create view v"
+            ],
+            "{engine:?}"
+        );
+    }
+}
+
+#[test]
+fn a_changed_view_goes_by_the_table_a_column_is_read_from() {
+    let side = |t: &str, query: &str| {
+        format!(
+            "CREATE TABLE t (a int{t}); CREATE TABLE u (a int, d int);
+             CREATE VIEW v AS SELECT {query};"
+        )
+    };
+    let from = side("", "x.a FROM t x JOIN u y ON x.a = y.a");
+    for (query, reads) in [
+        ("x.a, y.d FROM t x JOIN u AS y ON x.a = y.a", false),
+        ("t.a, u.d FROM t JOIN u ON t.a = u.a", false),
+        ("t.a, u.d FROM t, u", false),
+        ("x.a, x.d FROM t x JOIN u y ON x.a = y.a", true),
+        ("t.a, t.d FROM t JOIN u ON t.a = u.a", true),
+        // Nothing says whose column it is, so it may be the new one.
+        ("t.a, d FROM t JOIN u ON t.a = u.a", true),
+        (
+            "z.a, z.d FROM (SELECT * FROM t) z JOIN u ON z.a = u.a",
+            true,
+        ),
+    ] {
+        let to = side(", d int NOT NULL", query);
+        let (words, _) = by_default(EngineKind::Postgres, &from, &to, &[]);
+        let expected: &[&str] = if reads {
+            &[]
+        } else {
+            &["Drop view v", "Create view v"]
+        };
+        assert_eq!(words, expected, "{query}");
+    }
 }

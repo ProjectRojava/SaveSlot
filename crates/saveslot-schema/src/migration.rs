@@ -40,8 +40,9 @@ impl Migration {
     }
 
     /// Ticking also ticks what the change depends on, destructive or not; unticking also
-    /// unticks what depends on it. The script never runs a change without what it needs. A view
-    /// or trigger that is dropped only because another change needs it is created again too.
+    /// unticks what depends on it. The script never runs a change without what it needs. Both take
+    /// along the other half of something that is replaced: what exists on both sides is never
+    /// dropped without being made again.
     pub fn set(&mut self, i: usize, on: bool) {
         let mut todo = vec![i];
         while let Some(i) = todo.pop() {
@@ -49,28 +50,15 @@ impl Migration {
                 continue;
             }
             self.ticked[i] = on;
+            todo.extend(&self.changes[i].together);
             if on {
-                for &needed in &self.changes[i].depends_on {
-                    todo.push(needed);
-                    todo.extend(self.created_again(needed));
-                }
+                todo.extend(&self.changes[i].depends_on);
             } else {
                 todo.extend(
                     (0..self.changes.len()).filter(|&k| self.changes[k].depends_on.contains(&i)),
                 );
             }
         }
-    }
-
-    /// The change that creates what change `i` drops.
-    fn created_again(&self, i: usize) -> Option<usize> {
-        let dropped = self
-            .changes
-            .get(i)
-            .filter(|c| c.kind == ChangeKind::Drop && !self.is_ticked(i))?;
-        self.changes
-            .iter()
-            .position(|c| c.kind == ChangeKind::Create && c.object == dropped.object)
     }
 
     /// The ticked changes, in order, with their dependencies renumbered.
@@ -81,11 +69,12 @@ impl Migration {
         kept.iter()
             .filter_map(|&i| self.changes.get(i).cloned())
             .map(|mut change| {
-                change.depends_on = change
-                    .depends_on
-                    .iter()
-                    .filter_map(|d| kept.iter().position(|k| k == d))
-                    .collect();
+                for list in [&mut change.depends_on, &mut change.together] {
+                    *list = list
+                        .iter()
+                        .filter_map(|d| kept.iter().position(|k| k == d))
+                        .collect();
+                }
                 change
             })
             .collect()
@@ -190,6 +179,9 @@ fn describe_op(op: &AlterOp) -> String {
 }
 
 #[cfg(test)]
+mod property;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -199,6 +191,7 @@ mod tests {
             object: Subject::Schema("s".into()),
             destructive: destructive.then(|| "data is lost".into()),
             depends_on: depends_on.to_vec(),
+            together: Vec::new(),
         }
     }
 
@@ -232,18 +225,30 @@ mod tests {
     }
 
     #[test]
-    fn what_is_dropped_only_for_a_ticked_change_is_created_again() {
-        let mut changes = vec![change(false, &[]), change(true, &[0]), change(false, &[0])];
-        changes[0].kind = ChangeKind::Drop;
-        changes[1].object = Subject::Schema("t".into());
-        let mut m = Migration::new(changes);
-        assert_eq!(ticks(&m), [true, false, true]);
-        // Its drop alone stays possible.
-        m.set(2, false);
-        assert_eq!(ticks(&m), [true, false, false]);
-        m.set(0, false);
+    fn the_two_halves_of_a_replacement_are_ticked_together() {
+        // 0 and 3 replace something: 1 needs the drop, and the create needs 2, which is risky.
+        let changes = || {
+            let mut changes = vec![
+                change(false, &[]),
+                change(false, &[0]),
+                change(true, &[]),
+                change(false, &[0, 2]),
+                change(false, &[]),
+            ];
+            changes[0].together = vec![3];
+            changes[3].together = vec![0];
+            changes
+        };
+        let mut m = Migration::new(changes());
+        assert_eq!(ticks(&m), [false, false, false, false, true]);
         m.set(1, true);
-        assert_eq!(ticks(&m), [true, true, true]);
+        assert_eq!(ticks(&m), [true; 5]);
+        m.set(3, false);
+        assert_eq!(ticks(&m), [false, false, true, false, true]);
+        m.set(0, true);
+        assert_eq!(ticks(&m), [true, false, true, true, true]);
+        m.set(2, false);
+        assert_eq!(ticks(&m), [false, false, false, false, true]);
     }
 
     #[test]

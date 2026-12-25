@@ -235,6 +235,7 @@ impl Compare<'_> {
         }
         for key in again {
             self.recreate_code(&key);
+            self.unchanged.insert(key);
         }
     }
 }

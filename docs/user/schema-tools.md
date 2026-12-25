@@ -196,8 +196,10 @@ the server stores its own rewrite of the query.
 
 Tick the changes to make. Ticking one also ticks what it needs. Changes that lose data start unticked and say
 why. The script makes the ticked changes and no others: where SQLite needs the whole table to be built again,
-columns, indexes, triggers and views you did not tick stay as they are. If two changes can only be made together,
-such as replacing the key of a `WITHOUT ROWID` table, SaveSlot says what else to tick. **Left becomes right** and **Right becomes left** choose which side the script changes.
+columns, indexes, triggers and views you did not tick stay as they are. A view, trigger, index or constraint
+that changed is dropped and made again, and the two changes are always ticked together. If two other changes can
+only be made together, SaveSlot says what else to tick. **Left becomes right** and **Right becomes left** choose
+which side the script changes.
 
 The script is never run for you: **Copy SQL**, **Open in console** (when the changed side is a database) or
 **Save to file…**. Read it first, and run it against the database you meant. A rename is only suggested: the

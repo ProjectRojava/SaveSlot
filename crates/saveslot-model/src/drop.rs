@@ -146,7 +146,7 @@ pub fn mentioned(definition: &str) -> HashSet<String> {
 }
 
 /// A token without the quotes of a name; `None` for a string.
-fn bare_word(token: &str) -> Option<&str> {
+pub fn bare_word(token: &str) -> Option<&str> {
     let bare = token
         .strip_prefix(['"', '`', '['])
         .and_then(|s| s.strip_suffix(['"', '`', ']']))
