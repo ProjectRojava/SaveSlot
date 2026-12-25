@@ -242,6 +242,8 @@ pub struct ExplorerOptions<'a> {
     pub favorites: &'a HashSet<ObjectId>,
     /// List every database of the server, not only the one the session is in (EX-11).
     pub all_databases: bool,
+    /// A database shown under another name than its own, `(name, shown as)`.
+    pub renamed: Option<(&'a str, &'a str)>,
     /// The engine has background jobs worth a node of their own (CockroachDB).
     pub jobs: bool,
     /// Administration views the engine offers; the capability flags that gate each are checked
@@ -274,6 +276,16 @@ pub fn object_node_id(db: &str, id: &ObjectId) -> String {
 
 fn section_id(parent: &str, s: Section) -> String {
     format!("{parent}/{}", s.slug())
+}
+
+impl ExplorerOptions<'_> {
+    /// What the database `name` is shown as, and so what the filter matches.
+    fn shown_as<'n>(&'n self, name: &'n str) -> &'n str {
+        match self.renamed {
+            Some((renamed, shown)) if renamed == name => shown,
+            _ => name,
+        }
+    }
 }
 
 /// The filter split into its kind word and the name text.
@@ -431,7 +443,7 @@ fn database_rows(
             db_id,
             0,
             NodeKind::Database,
-            &db.name,
+            opts.shown_as(&db.name),
             None,
             Some(expanded),
         ));
@@ -962,7 +974,8 @@ pub fn build_data_source(
                 out.extend(database_rows(model, index, dialect, opts, &filter, base));
             }
             other => {
-                if !filter.text.is_empty() && match_range(&d.name, &filter.text).is_none() {
+                let shown = opts.shown_as(&d.name);
+                if !filter.text.is_empty() && match_range(shown, &filter.text).is_none() {
                     return;
                 }
                 if filter.kind_word.is_some() {
@@ -974,11 +987,11 @@ pub fn build_data_source(
                     id.clone(),
                     base,
                     NodeKind::Database,
-                    &d.name,
+                    shown,
                     None,
                     Some(expanded),
                 );
-                r.highlight = match_range(&d.name, &filter.text).into_iter().collect();
+                r.highlight = match_range(shown, &filter.text).into_iter().collect();
                 r.database = Some(d.name.clone());
                 out.push(r);
                 if expanded {

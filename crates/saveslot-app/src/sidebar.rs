@@ -270,6 +270,7 @@ impl SchemaSidebar {
         let mut rows = {
             let c = self.conns.read(cx);
             let pinned = c.primary_database();
+            let shown = c.database_label(&pinned);
             let dialect = dialect_for(c.session.info().engine);
             let mut states: HashMap<String, DbState<'_>> = HashMap::new();
             for (name, m) in &c.models {
@@ -295,6 +296,7 @@ impl SchemaSidebar {
                     sort: self.sort,
                     favorites: &self.favorites,
                     all_databases: self.all_databases,
+                    renamed: Some((&pinned, &shown)),
                     jobs: c.session.info().capabilities.contains(Capabilities::JOBS),
                     admin: {
                         let caps = c.session.info().capabilities;
@@ -311,14 +313,6 @@ impl SchemaSidebar {
         {
             let c = self.conns.read(cx);
             for r in rows.iter_mut().filter(|r| r.kind == NodeKind::Database) {
-                if let Some(database) = &r.database {
-                    let label = c.database_label(database);
-                    if label != r.label {
-                        // The matched ranges are of the stored name.
-                        r.highlight.clear();
-                        r.label = label;
-                    }
-                }
                 if let Some(p) = r
                     .database
                     .as_ref()
@@ -364,7 +358,10 @@ impl SchemaSidebar {
         let state = c.models.get(&database)?;
         let model = state.model.as_deref()?;
         let empty = model.shared.is_empty() && model.schemas.iter().all(|s| s.objects.is_empty());
-        if c.ddl.is_none()
+        if c.session
+            .info()
+            .capabilities
+            .contains(Capabilities::RUNS_STATEMENTS)
             || !empty
             || state.phase != ModelPhase::Ready
             || !filter.trim().is_empty()

@@ -502,6 +502,7 @@ mod explorer {
             sort: SortBy::Name,
             favorites: &fav,
             all_databases: true,
+            renamed: None,
             jobs: false,
             admin: Vec::new(),
         };
@@ -729,6 +730,7 @@ mod explorer {
                 sort: SortBy::Name,
                 favorites: &fav,
                 all_databases: true,
+                renamed: None,
                 jobs: false,
                 admin: Vec::new(),
             },
@@ -767,6 +769,7 @@ mod explorer {
             sort: SortBy::Name,
             favorites: &fav,
             all_databases: true,
+            renamed: None,
             jobs: false,
             admin: Vec::new(),
         };
@@ -1267,6 +1270,7 @@ fn system_schemas_are_grouped_for_mysql() {
             sort: SortBy::Name,
             favorites: &favorites,
             all_databases: true,
+            renamed: None,
             jobs: false,
             admin: Vec::new(),
         };

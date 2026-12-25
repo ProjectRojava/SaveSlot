@@ -38,7 +38,7 @@ pub struct DdlFolder {
 pub enum DdlFolderError {
     #[error("{} does not exist.", .0.display())]
     Missing(PathBuf),
-    #[error("Cannot read {}: {}", .0.display(), .1)]
+    #[error("Cannot read {}: {}.", .0.display(), .1)]
     Unreadable(PathBuf, io::Error),
     #[error("The .sql files of {} are larger than {} MB.", .0.display(), MAX_DDL_BYTES / 1024 / 1024)]
     TooLarge(PathBuf),
@@ -450,6 +450,9 @@ mod tests {
             matches!(file, Err(DdlFolderError::Unreadable(..))),
             "{file:?}"
         );
+        // Shown with another sentence after it.
+        let why = file.expect_err("a file is not a folder").to_string();
+        assert!(why.ends_with('.') && !why.ends_with(".."), "{why}");
     }
 
     #[test]

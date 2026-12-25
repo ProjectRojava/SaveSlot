@@ -369,7 +369,6 @@ fn a_folder_that_goes_away_keeps_its_last_structure(cx: &mut TestAppContext) {
     quiet(cx, &c.conns);
     let said = notices(cx, &c.conns);
     fs::remove_dir_all(dir.path()).unwrap();
-    refresh(cx, &c);
     follow(cx, "a notice", |_| !said.borrow().is_empty());
     quiet(cx, &c.conns);
     let texts = said.borrow().clone();
@@ -394,7 +393,69 @@ fn a_folder_that_goes_away_keeps_its_last_structure(cx: &mut TestAppContext) {
     // It is watched again, also where the system watched the folder that was deleted.
     write(dir.path(), "w.sql", "CREATE TABLE w (id int);");
     follow(cx, "a later change", |cx| has_label(&rows(cx, &c), "w"));
+    quiet(cx, &c.conns);
     assert_eq!(said.borrow().len(), 2);
+
+    // Lost a second time, it is said a second time.
+    fs::remove_dir_all(dir.path()).unwrap();
+    follow(cx, "a third notice", |_| said.borrow().len() == 3);
+    assert!(has_label(&rows(cx, &c), "w"));
+}
+
+#[gpui_kit::test]
+fn changes_during_a_read_are_followed_by_exactly_one_more(cx: &mut TestAppContext) {
+    let (c, _dir) = open_folder(cx, &[("t.sql", T)], EngineKind::Postgres);
+    quiet(cx, &c.conns);
+    let count = reads(cx, &c.conns);
+    let ask = |cx: &mut TestAppContext| c.conns.update(cx, |p, cx| p.load_model(NAME, true, cx));
+    ask(cx);
+    // One step at a time, so that the read is running and not yet done.
+    while reads(cx, &c.conns) == count {
+        assert!(cx.executor().tick(), "the read did not start");
+    }
+    ask(cx);
+    ask(cx);
+    cx.run_until_parked();
+    wait_for(cx, "the reading to end", |cx| {
+        c.conns
+            .read_with(cx, |p, _| p.ddl.as_ref().unwrap().cancel_for_test())
+            .is_none()
+    });
+    assert_eq!(reads(cx, &c.conns), count + 2);
+}
+
+/// Also while there is no model, when the row is made from the list of databases.
+#[gpui_kit::test]
+fn the_explorer_filter_finds_a_renamed_folder_by_its_name(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = folder_profile(dir.path(), EngineKind::Postgres);
+    p.name = "Shop".into();
+    let c = connect_profile(cx, p, None, |_| {});
+    settled(cx, &c.conns);
+    quiet(cx, &c.conns);
+    c.conns.update(cx, |p, cx| {
+        let state = p.models.get_mut(NAME).unwrap();
+        state.phase = ModelPhase::Failed("gone".into());
+        state.model = None;
+        cx.notify();
+    });
+    let mut filtered = |text: &str| {
+        cx.update_window(c.window, |_, w, cx| {
+            c.sidebar.update(cx, |s, cx| s.set_filter(text, w, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        rows(cx, &c)
+            .into_iter()
+            .find(|r| r.kind == NodeKind::Database)
+            .map(|r| (r.label, r.highlight))
+    };
+    assert_eq!(
+        filtered("sho"),
+        Some(("Shop".to_owned(), Vec::from_iter([0..3])))
+    );
+    // "schema" is only in the name it is stored under, which is not shown.
+    assert_eq!(filtered("schema"), None);
 }
 
 /// The folder is there and stays watched: it needs no Refresh.
