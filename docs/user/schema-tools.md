@@ -217,7 +217,7 @@ write it into your files.
 
 On MySQL and MariaDB the database is the schema, so a DDL source written for the schema `shop` defines nothing in the
 database `shop_dev`. Choose **DDL files** and the same folder instead: names written without a schema are then read as
-`shop_dev`.
+`shop_dev`. The files are read in name order, so the source's **Read first** does not apply.
 
 Schemas are compared by name. Press **Compare**. The list shows what is only on the left, only on the right and
 different; click a line to see the object's definition on both sides. **Show equal objects** lists the rest.
