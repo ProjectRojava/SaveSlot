@@ -11,6 +11,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Fixed
 
+- Workspaces: saving a second data source no longer damages the workspace file.
 - PostgreSQL: loading a schema no longer fails when someone drops a table at that moment.
 - CockroachDB: loading a schema no longer fails when someone drops a function at that moment.
 - PostgreSQL and CockroachDB: when a schema change replaces a view, privileges and comments the new view should not have are now removed.

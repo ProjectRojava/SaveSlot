@@ -229,7 +229,32 @@ fn read_source(t: &Table) -> Result<ConnectionProfile, String> {
 
 fn source_table(p: &ConnectionProfile) -> Option<Table> {
     let text = toml::to_string(&SavedProfile(p)).ok()?;
-    Some(text.parse::<DocumentMut>().ok()?.as_table().clone())
+    let mut table = text.parse::<DocumentMut>().ok()?.as_table().clone();
+    set_positions(&mut table, None);
+    Some(table)
+}
+
+/// Says where in the text `table` and the tables inside it are written. A table parsed on its own
+/// keeps the places it had there, and `to_text` would sort it by them in among the others.
+fn set_positions(table: &mut Table, at: Option<isize>) {
+    table.set_position(at);
+    for (_, item) in table.iter_mut() {
+        match item {
+            Item::Table(inner) => set_positions(inner, at),
+            Item::ArrayOfTables(all) => all.iter_mut().for_each(|t| set_positions(t, at)),
+            _ => {}
+        }
+    }
+}
+
+/// The furthest place in the text of `table` or a table inside it.
+fn last_position(table: &Table) -> Option<isize> {
+    let inside = table.iter().filter_map(|(_, item)| match item {
+        Item::Table(inner) => last_position(inner),
+        Item::ArrayOfTables(all) => all.iter().filter_map(last_position).max(),
+        _ => None,
+    });
+    inside.chain(table.position()).max()
 }
 
 /// Writes `new` over `entry`. `old` is what SaveSlot would write for the entry as it was: a key
@@ -353,7 +378,9 @@ impl WorkspaceDoc {
     }
 
     pub fn set_source(&mut self, p: &ConnectionProfile) {
-        let Some(new) = source_table(p) else { return };
+        let Some(mut new) = source_table(p) else {
+            return;
+        };
         let position = self.source_position(p.id);
         let all = self
             .doc
@@ -370,7 +397,12 @@ impl WorkspaceDoc {
                     .unwrap_or_default();
                 merge(entry, &old, &new);
             }
-            None => all.push(new),
+            None => {
+                // After every table of the entries before, in whatever order theirs were written.
+                let end = all.iter().filter_map(last_position).max();
+                set_positions(&mut new, end);
+                all.push(new);
+            }
         }
         let format = self.doc.get("format").and_then(Item::as_integer);
         if p.ddl.is_some() && format.is_none_or(|f| f < WORKSPACE_FORMAT) {

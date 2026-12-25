@@ -1,5 +1,5 @@
 use super::*;
-use crate::profile::{DdlSettings, TlsMode};
+use crate::profile::{DdlSettings, EnvTag, TlsMode};
 
 const ID: &str = "6f2c1a10-0000-4000-8000-000000000001";
 
@@ -378,4 +378,103 @@ fn a_committed_ddl_folder_stays_inside_the_workspace() {
         assert!(warnings.is_empty(), "{path}: {warnings:?}");
         assert_eq!(kept[0].ddl.as_ref().unwrap().path.to_str(), Some(read_as));
     }
+}
+
+fn numbered(n: u128, mut p: ConnectionProfile) -> ConnectionProfile {
+    p.id = Uuid::from_u128(n);
+    p.name = format!("Source {n}");
+    p
+}
+
+fn server(n: u128) -> ConnectionProfile {
+    numbered(n, fixed_source(crate::EngineKind::Postgres))
+}
+
+fn coloured(mut p: ConnectionProfile, color: EnvTag) -> ConnectionProfile {
+    p.color = color;
+    p
+}
+
+fn read_back(doc: &WorkspaceDoc) -> Vec<ConnectionProfile> {
+    let text = doc.to_text();
+    let back = WorkspaceDoc::parse(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    let (sources, warnings) = back.sources();
+    assert!(warnings.is_empty(), "{warnings:?}\n{text}");
+    sources
+}
+
+/// Saves them one after another, both into the document being edited and into one opened again
+/// before each.
+fn assert_saves(sources: &[ConnectionProfile]) {
+    for reopen in [false, true] {
+        let mut doc = WorkspaceDoc::new(Uuid::nil());
+        for p in sources {
+            if reopen {
+                doc = WorkspaceDoc::parse(&doc.to_text()).unwrap();
+            }
+            doc.set_source(p);
+        }
+        assert_eq!(
+            read_back(&doc),
+            sources,
+            "reopen {reopen}:\n{}",
+            doc.to_text()
+        );
+    }
+}
+
+#[test]
+fn a_second_server_data_source_keeps_both() {
+    assert_saves(&[server(1), server(2)]);
+}
+
+#[test]
+fn a_folder_added_after_a_server_keeps_both() {
+    assert_saves(&[server(1), numbered(2, ddl_source("db"))]);
+}
+
+#[test]
+fn a_coloured_folder_added_after_a_coloured_server_keeps_both() {
+    assert_saves(&[
+        coloured(server(1), EnvTag::Dev),
+        coloured(numbered(2, ddl_source("db")), EnvTag::Prod),
+    ]);
+}
+
+#[test]
+fn a_coloured_folder_does_not_give_its_colour_to_the_folder_before() {
+    assert_saves(&[
+        numbered(1, ddl_source("a")),
+        coloured(numbered(2, ddl_source("b")), EnvTag::Prod),
+    ]);
+}
+
+#[test]
+fn turning_the_middle_data_source_into_a_folder_leaves_the_others() {
+    let mut doc = WorkspaceDoc::new(Uuid::nil());
+    let mut sources = vec![server(1), server(2), server(3)];
+    for p in &sources {
+        doc.set_source(p);
+    }
+    sources[1] = numbered(2, ddl_source("db"));
+    doc.set_source(&sources[1]);
+    assert_eq!(read_back(&doc), sources, "{}", doc.to_text());
+}
+
+#[test]
+fn adding_a_data_source_leaves_a_hand_written_one_as_it_was() {
+    // Its own order, with a sub-table of the first key written after another table.
+    let text = format!(
+        "format = 1\nid = \"{ID}\"\n\n# Ours.\n[[data_source]]\nname = \"Shop\" # the shop\n\
+         id = \"{ID}\"\nhost = \"db\"\nport = 5432\nuser = \"app\"\ndatabase = \"app\"\n\n\
+         [data_source.later]\nx = 1\n\n[data_source.tls]\nmode = \"require\"\n\n\
+         [data_source.later.more]\ny = 2\n"
+    );
+    let mut doc = WorkspaceDoc::parse(&text).unwrap();
+    let (mut sources, _) = doc.sources();
+    sources.push(coloured(server(2), EnvTag::Prod));
+    doc.set_source(&sources[1]);
+    let written = doc.to_text();
+    assert!(written.starts_with(&text), "{written}");
+    assert_eq!(read_back(&doc), sources, "{written}");
 }
