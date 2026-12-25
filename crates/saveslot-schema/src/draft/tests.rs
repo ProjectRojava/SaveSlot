@@ -562,3 +562,79 @@ fn a_sqlite_key_that_stops_being_the_rowid_is_given_not_null() {
     let changed = form.edited().expect("valid");
     assert!(changed.columns.iter().all(|c| !changed.takes_null(c)));
 }
+
+#[test]
+fn renaming_a_descending_integer_key_only_renames_it() {
+    let text = "CREATE TABLE t (a INTEGER PRIMARY KEY DESC, b TEXT);";
+    let mut form = sqlite_form(text);
+    form.rename_column(0, "z");
+    assert_eq!(
+        sql(&form),
+        ["ALTER TABLE \"main\".\"t\" RENAME COLUMN \"a\" TO \"z\""]
+    );
+    // With another change the rebuild still writes the key as it is.
+    form.columns[1].column.default = Some("'x'".into());
+    let statements = sql(&form).join(";\n");
+    assert!(
+        statements.contains("\"z\" INTEGER PRIMARY KEY DESC"),
+        "{statements}"
+    );
+}
+
+#[test]
+fn renaming_a_key_column_keeps_the_index_behind_the_key() {
+    let shape = |i: &mut Index| {
+        i.keys[0].descending = true;
+        i.include = vec!["id".into()];
+        i.hash_buckets = Some(4);
+    };
+    for engine in [
+        EngineKind::Postgres,
+        EngineKind::Cockroach,
+        EngineKind::MySql,
+        EngineKind::MariaDb,
+    ] {
+        let mut schema = if engine.is_mysql_family() {
+            mysql_schema(engine)
+        } else {
+            with_table(engine)
+        };
+        for o in &mut schema.objects {
+            if let Body::Table(t) = &mut o.body {
+                let mut unique = new_constraint(ConstraintKind::Unique);
+                unique.name = "t_qty_key".into();
+                unique.columns = vec!["qty".into()];
+                t.constraints.push(unique);
+                let mut index = new_index();
+                index.name = "t_qty_key".into();
+                index.unique = true;
+                index.keys = vec![IndexKey {
+                    expr: "qty".into(),
+                    ..IndexKey::default()
+                }];
+                t.indexes.push(index);
+                t.indexes.iter_mut().filter(|i| i.unique).for_each(shape);
+            }
+        }
+        let mut form = TableDraft::modify(engine, "db", schema, "t").expect("a table");
+        form.rename_column(0, "key");
+        form.rename_column(1, "amount");
+        let body = form.edited().expect("valid");
+        for (name, column) in [("t_qty_key", "amount"), ("", "key")] {
+            let index = body
+                .indexes
+                .iter()
+                .find(|i| i.unique && (i.name == name || name.is_empty() && i.primary))
+                .expect("the index of the key");
+            assert_eq!(index.keys[0].expr, column, "{engine:?}");
+            assert!(index.keys[0].descending, "{engine:?}");
+            assert_eq!(index.include, ["key"], "{engine:?}");
+            assert_eq!(index.hash_buckets, Some(4), "{engine:?}");
+        }
+        let statements = sql(&form);
+        assert!(
+            statements.iter().all(|s| s.contains(" RENAME COLUMN ")) && statements.len() == 2,
+            "{engine:?}: {statements:?}"
+        );
+    }
+}

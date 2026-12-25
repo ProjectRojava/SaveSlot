@@ -639,13 +639,20 @@ impl TableDraft {
                 i.name = Self::free_name(&mut taken, wanted);
             }
         }
+        // As read, but with the names the columns have now: the constraints have those too.
+        let mut behind = self.rest.indexes.clone();
+        for c in &self.columns {
+            if let Some(old) = c.origin.as_ref().filter(|old| **old != c.column.name) {
+                rename_in_table(&mut [], &mut behind, old, &c.column.name, self.engine);
+            }
+        }
         for c in &constraints {
             let primary = c.kind == ConstraintKind::PrimaryKey;
             if !primary && c.kind != ConstraintKind::Unique {
                 continue;
             }
             // The index the server already has keeps its direction, `INCLUDE` and hashing.
-            let existing = self.rest.indexes.iter().find(|i| {
+            let existing = behind.iter().find(|i| {
                 (i.name == c.name || (primary && i.primary))
                     && i.keys.iter().map(|k| &k.expr).eq(c.columns.iter())
             });

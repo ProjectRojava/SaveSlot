@@ -7,8 +7,8 @@ use saveslot_model::{
 };
 use saveslot_pg::SessionHandle;
 use saveslot_schema::{
-    Change, DdlFile, DdlOptions, DiffOptions, Migration, Side, describe_change, diff, migration,
-    read_ddl,
+    Change, DdlFile, DdlOptions, DiffOptions, Migration, Side, TableDraft, describe_change, diff,
+    migration, read_ddl,
 };
 
 fn sqlite() -> Target {
@@ -385,4 +385,28 @@ fn a_rebuild_keeps_a_descending_integer_key_that_is_not_the_rowid() {
         "1"
     );
     assert_eq!(described(&read(&t, &s), &wanted), Vec::<String>::new());
+}
+
+#[test]
+fn a_null_in_a_descending_integer_key_survives_a_rename_of_the_column() {
+    for reference in ["", " REFERENCES phase17_p (id)"] {
+        let t = sqlite();
+        let s = t.connect();
+        for sql in [
+            "CREATE TABLE phase17_p (id INTEGER PRIMARY KEY)".to_owned(),
+            format!("CREATE TABLE phase17_t (a INTEGER PRIMARY KEY DESC{reference}, b TEXT)"),
+            "INSERT INTO phase17_t VALUES (NULL, 'x')".to_owned(),
+        ] {
+            ok(&t, &exec(&s, &sql), &sql);
+        }
+        let schema = read(&t, &s).schemas.remove(0);
+        let mut form = TableDraft::modify(EngineKind::Sqlite, t.database(), schema, "phase17_t")
+            .expect("a table");
+        form.rename_column(0, "z");
+        let script = form.statements().expect("writable");
+        assert_eq!(script.len(), 1, "{script:?}");
+        block_on(s.run_schema(script)).expect("renames");
+        let kept = "SELECT count(*) FROM phase17_t WHERE z IS NULL AND b = 'x'";
+        assert_eq!(scalar(&s, kept), "1");
+    }
 }

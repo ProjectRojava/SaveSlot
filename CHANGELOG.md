@@ -30,6 +30,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - SQLite connections no longer show "Copy connection string", which did nothing there.
 - SQLite: schema compare, DDL and the table dialog now show whether a key column can hold NULL, which SQLite allows for most keys without `NOT NULL`. A snapshot from an older version can show this as a difference.
 - SQLite: changing a table with an `INTEGER PRIMARY KEY DESC` column no longer replaces the NULLs in it with numbers.
+- CockroachDB, MySQL and MariaDB: renaming a column of a unique key in the table dialog no longer replaces the key's index with a plain ascending one.
 - Schema compare: choosing the other direction while a comparison runs now changes the script too.
 - CockroachDB: comparing a schema with DDL files now reads `INT` and `INTEGER`, and arrays of them, as 8 bytes, as the server does.
 
