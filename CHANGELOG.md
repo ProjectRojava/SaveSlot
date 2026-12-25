@@ -25,7 +25,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 ### Internal
 
 - `CLAUDE.md`: changelog entries are short, written for the end user, and link the related GitHub issue.
-- Design for DDL folders as data sources (`docs/superpowers/specs/2026-12-25-ddl-folder-data-sources-design.md`).
+- Design for DDL folders as data sources (`docs/superpowers/specs/2026-12-25-ddl-folder-data-sources-design.md`). Its build plan is in `docs/superpowers/plans/`.
 - Design and build plan for newer files and weekly tests (`docs/superpowers/specs/2026-12-24-newer-files-and-weekly-tests-design.md`).
 - The slow CI checks run weekly (`weekly.yml`) instead of nightly, and test each PostgreSQL and CockroachDB version once.
 - Tests open real files from every release since 0.3 and check that nothing is lost.
