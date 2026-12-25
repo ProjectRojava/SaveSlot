@@ -8,13 +8,21 @@ use saveslot_core::{ConnectionProfile, FolderMeta};
 use serde::{Deserialize, Serialize};
 
 use crate::fsutil::atomic_write;
+use crate::newer::Format;
 use crate::{Store, StoreError};
 
 pub const CONNECTIONS_VERSION: u32 = 1;
+pub(crate) const FORMAT: Format = Format {
+    file: "connections.toml",
+    version: CONNECTIONS_VERSION,
+    needs: "0.1.0",
+};
 
 #[derive(Serialize, Deserialize)]
 struct ConnectionsFile {
     version: u32,
+    #[serde(skip_deserializing)]
+    needs: &'static str,
     #[serde(default)]
     connections: Vec<ConnectionProfile>,
     /// Folders with a colour or no profiles; others exist through their profiles' `folder`.
@@ -35,9 +43,15 @@ impl Store {
         self.config_dir.join("connections.toml")
     }
 
-    /// Load profiles. A missing file is an empty list; a corrupt or too-new file is renamed to
-    /// `.corrupt-<ts>` and reported through `notice`. Never fails.
+    /// Load profiles. A missing file is an empty list; a corrupt file is renamed to
+    /// `.corrupt-<ts>`, a newer one left alone, and both reported through `notice`. Never fails.
     pub fn load_connections(&self) -> LoadedConnections {
+        if let Some(newer) = self.newer_config_file(&FORMAT) {
+            return LoadedConnections {
+                notice: Some(newer.to_string()),
+                ..LoadedConnections::default()
+            };
+        }
         let path = self.connections_path();
         let text = match fs::read_to_string(&path) {
             Ok(t) => t,
@@ -53,19 +67,13 @@ impl Store {
             }
         };
         match toml::from_str::<ConnectionsFile>(&text) {
-            Ok(f) if f.version <= CONNECTIONS_VERSION => LoadedConnections {
+            Ok(f) => LoadedConnections {
                 profiles: f.connections,
                 folders: f.folders,
                 notice: None,
             },
-            other => {
-                let why = match other {
-                    Ok(f) => format!(
-                        "it was written by a newer SaveSlot (format version {})",
-                        f.version
-                    ),
-                    Err(e) => format!("it is corrupt ({})", e.message()),
-                };
+            Err(e) => {
+                let why = e.message();
                 let ts = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs());
@@ -78,7 +86,7 @@ impl Store {
                     profiles: vec![],
                     folders: vec![],
                     notice: Some(format!(
-                        "connections.toml was ignored because {why}. It was kept as {}.",
+                        "connections.toml was ignored because it is corrupt ({why}). It was kept as {}.",
                         moved
                             .file_name()
                             .and_then(|n| n.to_str())
@@ -94,8 +102,12 @@ impl Store {
         profiles: &[ConnectionProfile],
         folders: &[FolderMeta],
     ) -> Result<(), StoreError> {
+        if let Some(newer) = self.newer_config_file(&FORMAT) {
+            return Err(StoreError::Newer(newer));
+        }
         let file = ConnectionsFile {
-            version: CONNECTIONS_VERSION,
+            version: FORMAT.version,
+            needs: FORMAT.needs,
             connections: profiles.to_vec(),
             folders: folders.to_vec(),
         };
@@ -220,14 +232,5 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
             .count();
         assert_eq!(n, 1);
-    }
-
-    #[test]
-    fn newer_version_is_not_overwritten_silently() {
-        let (_d, s) = store();
-        fs::create_dir_all(&s.config_dir).unwrap();
-        fs::write(s.config_dir.join("connections.toml"), "version = 99\n").unwrap();
-        let l = s.load_connections();
-        assert!(l.notice.unwrap().contains("newer"));
     }
 }

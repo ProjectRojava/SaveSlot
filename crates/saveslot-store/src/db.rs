@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 use crate::StoreError;
+use crate::newer::{newer_connection, newer_database};
 
 /// Schema migrations, applied in order; `PRAGMA user_version` is the number applied. Append only:
 /// never edit a migration that has shipped.
@@ -151,6 +152,18 @@ const MIGRATIONS: &[&str] = &[
     ",
 ];
 
+/// Its name in the data folder.
+pub(crate) const FILE: &str = "saveslot.db";
+
+/// The first release that reads the format the last migration gives. A new migration changes it to
+/// the release it ships in (see [`crate::newer::Format`]).
+const NEEDS: &str = "0.9.0";
+
+/// The format this version reads and writes.
+pub(crate) fn format_version() -> i64 {
+    MIGRATIONS.len() as i64
+}
+
 pub struct LocalDb {
     conn: Mutex<Connection>,
 }
@@ -167,7 +180,26 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         let tx = conn.unchecked_transaction()?;
         tx.execute_batch(sql)?;
         tx.execute_batch(&format!("PRAGMA user_version = {}", i + 1))?;
+        if i + 1 == MIGRATIONS.len() {
+            tx.execute(
+                "INSERT OR REPLACE INTO kv(key, value) VALUES ('needs', ?1)",
+                [NEEDS],
+            )?;
+        }
         tx.commit()?;
+    }
+    // 0.9 has this format too, and does not write the row.
+    if have == MIGRATIONS.len()
+        && !conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM kv WHERE key = 'needs')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        conn.execute(
+            "INSERT OR IGNORE INTO kv(key, value) VALUES ('needs', ?1)",
+            [NEEDS],
+        )?;
     }
     Ok(())
 }
@@ -192,7 +224,16 @@ fn open_file(path: &Path) -> rusqlite::Result<Connection> {
 impl LocalDb {
     /// Open (creating and migrating) the database at `path`. Never fails: the second value is a
     /// message for the user when the file had to be replaced or could not be used at all.
+    /// A newer file is left as it is, and a database in memory takes its place.
     pub fn open(path: &Path) -> (Self, Option<String>) {
+        if let Some(newer) = newer_database(path) {
+            return (
+                Self::open_in_memory(),
+                Some(format!(
+                    "{newer} History and drafts are kept in memory only for this session."
+                )),
+            );
+        }
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -260,6 +301,10 @@ impl LocalDb {
         f: impl FnOnce(&Connection) -> rusqlite::Result<R>,
     ) -> Result<R, StoreError> {
         let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        // A newer SaveSlot may have migrated the file while this one has it open.
+        if let Some(newer) = newer_connection(&c, c.path().map_or(Path::new(""), Path::new)) {
+            return Err(StoreError::Newer(newer));
+        }
         Ok(f(&c)?)
     }
 

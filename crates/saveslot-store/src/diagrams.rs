@@ -6,11 +6,15 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::newer::Format;
 use crate::profile_file::ProfileFile;
 use crate::{Store, StoreError};
 
-const FILE: &str = "diagrams.toml";
-const VERSION: u32 = 1;
+pub(crate) const FORMAT: Format = Format {
+    file: "diagrams.toml",
+    version: 1,
+    needs: "0.7.0",
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiagramTable {
@@ -48,7 +52,7 @@ type Diagrams = BTreeMap<String, DiagramState>;
 impl Store {
     /// The saved arrangement of diagram `key`, and a notice when the file could not be used.
     pub fn load_diagram(&self, profile: Uuid, key: &str) -> (DiagramState, Option<String>) {
-        match self.read_profile_file::<Diagrams>(FILE, VERSION) {
+        match self.read_profile_file::<Diagrams>(&FORMAT) {
             Ok((mut file, notice)) => (
                 file.profiles
                     .remove(&profile.to_string())
@@ -58,7 +62,7 @@ impl Store {
             ),
             Err(e) => (
                 DiagramState::default(),
-                Some(format!("Could not read {FILE}: {e}")),
+                Some(format!("Could not read {}: {e}", FORMAT.file)),
             ),
         }
     }
@@ -70,8 +74,7 @@ impl Store {
         state: &DiagramState,
     ) -> Result<(), StoreError> {
         // A file that cannot be read is not overwritten.
-        let (mut file, _): (ProfileFile<Diagrams>, _) = self.read_profile_file(FILE, VERSION)?;
-        file.version = VERSION;
+        let (mut file, _): (ProfileFile<Diagrams>, _) = self.read_profile_file(&FORMAT)?;
         let diagrams = file.profiles.entry(profile.to_string()).or_default();
         if *state == DiagramState::default() {
             diagrams.remove(key);
@@ -79,7 +82,7 @@ impl Store {
             diagrams.insert(key.to_owned(), state.clone());
         }
         file.profiles.retain(|_, d| !d.is_empty());
-        self.write_profile_file(FILE, &file)
+        self.write_profile_file(&FORMAT, file)
     }
 }
 
@@ -112,7 +115,7 @@ mod tests {
             DiagramState::default()
         );
 
-        std::fs::write(dir.path().join(FILE), "version = [").expect("broken");
+        std::fs::write(dir.path().join(FORMAT.file), "version = [").expect("broken");
         let (empty, notice) = store.load_diagram(profile, "db/public");
         assert_eq!(empty, DiagramState::default());
         assert!(notice.expect("told").contains("was kept as"));

@@ -167,3 +167,17 @@ fn a_linked_workspace_file_is_not_followed() {
     std::os::unix::fs::symlink(&real, dir.path().join(".saveslot/workspace.toml")).unwrap();
     assert!(open_workspace(dir.path()).unwrap().problem.is_some());
 }
+
+/// Files of a workspace are shared, and only `version` guards them (ADR-085).
+#[test]
+fn a_shared_file_does_not_say_which_release_it_needs() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = open_workspace(dir.path()).unwrap();
+    w.save_virtual(Uuid::nil(), &VirtualSchema::default())
+        .unwrap();
+    let text = read(dir.path(), "virtual.toml").unwrap();
+    assert!(
+        text.contains("version = 1") && !text.contains("needs"),
+        "{text}"
+    );
+}

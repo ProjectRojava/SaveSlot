@@ -69,7 +69,7 @@ pub struct HistoryStore {
 impl Store {
     /// Open `saveslot.db` in the data directory. The message is set when the file had to be replaced.
     pub fn open_db(&self) -> (Arc<LocalDb>, Option<String>) {
-        let (db, note) = LocalDb::open(&self.data_dir.join("saveslot.db"));
+        let (db, note) = LocalDb::open(&self.database_path());
         (Arc::new(db), note)
     }
 

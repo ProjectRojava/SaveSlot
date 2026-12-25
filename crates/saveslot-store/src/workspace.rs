@@ -12,14 +12,18 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::fsutil::atomic_write;
+use crate::newer::Format;
 use crate::profile_file::ProfileFile;
 use crate::{Store, StoreError};
 
 /// The folder inside a workspace that SaveSlot writes to.
 pub const WORKSPACE_DIR: &str = ".saveslot";
 const WORKSPACE_FILE: &str = "workspace.toml";
-const USER_FILE: &str = "workspaces.toml";
-const USER_VERSION: u32 = 1;
+pub(crate) const USER_FORMAT: Format = Format {
+    file: "workspaces.toml",
+    version: 1,
+    needs: "0.9.0",
+};
 const MAX_WORKSPACE_FILE: u64 = 1024 * 1024;
 
 const VIRTUAL_FILE: &str = "virtual.toml";
@@ -140,6 +144,7 @@ impl OpenWorkspace {
         let mut file = match self.read(VIRTUAL_FILE) {
             None => ProfileFile {
                 version: VIRTUAL_VERSION,
+                needs: "",
                 profiles: BTreeMap::new(),
             },
             Some(text) => toml::from_str::<ProfileFile<VirtualSchema>>(&text)
@@ -340,7 +345,7 @@ pub struct WorkspaceUser {
 
 impl Store {
     pub fn load_workspace_user(&self, id: Uuid) -> WorkspaceUser {
-        match self.read_profile_file::<WorkspaceUser>(USER_FILE, USER_VERSION) {
+        match self.read_profile_file::<WorkspaceUser>(&USER_FORMAT) {
             Ok((mut file, _)) => file.profiles.remove(&id.to_string()).unwrap_or_default(),
             Err(e) => {
                 tracing::warn!(error = %e, "could not read workspaces.toml");
@@ -350,9 +355,9 @@ impl Store {
     }
 
     pub fn save_workspace_user(&self, id: Uuid, user: &WorkspaceUser) -> Result<(), StoreError> {
-        let (mut file, _) = self.read_profile_file::<WorkspaceUser>(USER_FILE, USER_VERSION)?;
+        let (mut file, _) = self.read_profile_file::<WorkspaceUser>(&USER_FORMAT)?;
         file.profiles.insert(id.to_string(), user.clone());
-        self.write_profile_file(USER_FILE, &file)
+        self.write_profile_file(&USER_FORMAT, file)
     }
 }
 

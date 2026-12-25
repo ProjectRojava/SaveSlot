@@ -22,6 +22,7 @@ mod index;
 mod index_tests;
 mod layouts;
 mod model_store;
+mod newer;
 mod params;
 mod profile_file;
 mod routines;
@@ -55,6 +56,7 @@ pub use history::{DEFAULT_MAX_ENTRIES, HistoryEntry, HistoryQuery, HistoryStore,
 pub use index::{FileIndex, IndexEntry};
 pub use layouts::ColumnLayouts;
 pub use model_store::ModelStore;
+pub use newer::NewerFile;
 pub use params::{MAX_REMEMBERED, ParamStore};
 pub use routines::{MAX_VERSIONS, RoutineVersion, RoutineVersions};
 pub use script_files::{ScriptFile, ScriptFileError, read_folder, write_all_or_none};
@@ -94,6 +96,8 @@ pub enum StoreError {
     Db(#[from] rusqlite::Error),
     #[error("{0}")]
     Invalid(String),
+    #[error("{0}")]
+    Newer(NewerFile),
 }
 
 /// Window geometry remembered between launches.
@@ -209,6 +213,10 @@ impl Store {
             d.config_dir().to_path_buf(),
             d.data_dir().to_path_buf(),
         ))
+    }
+
+    pub(crate) fn database_path(&self) -> PathBuf {
+        self.data_dir.join(db::FILE)
     }
 
     pub fn log_dir(&self) -> PathBuf {

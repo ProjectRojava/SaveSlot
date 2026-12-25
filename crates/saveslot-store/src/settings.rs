@@ -9,10 +9,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::newer::Format;
 use crate::{Store, StoreError, atomic_write};
 
 /// Version 2: the default theme moved from SaveSlot Pastel to SaveSlot Pixel (see `migrate`).
 pub const SETTINGS_VERSION: u32 = 2;
+pub(crate) const FORMAT: Format = Format {
+    file: "settings.toml",
+    version: SETTINGS_VERSION,
+    needs: "0.8.0",
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -470,7 +476,10 @@ impl Store {
     fn first_settings(&self) -> LoadedSettings {
         let moved_to_pixel = self.config_dir.join("connections.toml").exists()
             || self.data_dir.join("saveslot.db").exists();
-        let marker = format!("version = {SETTINGS_VERSION}\n");
+        let marker = format!(
+            "version = {SETTINGS_VERSION}\nneeds = \"{}\"\n",
+            FORMAT.needs
+        );
         if let Err(e) = atomic_write(&self.settings_path(), marker.as_bytes(), false) {
             // The next start decides again, which is safe.
             tracing::warn!("could not write settings.toml: {e}");
@@ -483,6 +492,13 @@ impl Store {
     }
 
     pub fn load_settings(&self) -> LoadedSettings {
+        if let Some(newer) = self.newer_config_file(&FORMAT) {
+            return LoadedSettings {
+                settings: UserSettings::default(),
+                notice: Some(newer.to_string()),
+                moved_to_pixel: false,
+            };
+        }
         let path = self.settings_path();
         let text = match fs::read_to_string(&path) {
             Ok(t) => t,
@@ -496,7 +512,7 @@ impl Store {
             }
         };
         match toml::from_str::<UserSettings>(&text) {
-            Ok(s) if s.version <= SETTINGS_VERSION => {
+            Ok(s) => {
                 // `sanitized` stamps the current version, so read where the file came from first.
                 let raw = toml::from_str::<RawFile>(&text).unwrap_or(RawFile {
                     version: Some(SETTINGS_VERSION),
@@ -514,14 +530,8 @@ impl Store {
                     moved_to_pixel,
                 }
             }
-            other => {
-                let why = match other {
-                    Ok(s) => format!(
-                        "it was written by a newer SaveSlot (format version {})",
-                        s.version
-                    ),
-                    Err(e) => format!("it is corrupt ({})", e.message()),
-                };
+            Err(e) => {
+                let why = e.message();
                 let ts = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs());
@@ -532,7 +542,7 @@ impl Store {
                 LoadedSettings {
                     settings: UserSettings::default(),
                     notice: Some(format!(
-                        "settings.toml was ignored because {why}. It was kept as {}.",
+                        "settings.toml was ignored because it is corrupt ({why}). It was kept as {}.",
                         moved
                             .file_name()
                             .and_then(|n| n.to_str())
@@ -547,18 +557,23 @@ impl Store {
     /// Write `settings`, keeping the comments, key order and formatting of the existing file:
     /// only values that changed are touched. Without a usable existing file a fresh one is written.
     pub fn save_settings(&self, settings: &UserSettings) -> Result<(), StoreError> {
+        if let Some(newer) = self.newer_config_file(&FORMAT) {
+            return Err(StoreError::Newer(newer));
+        }
         let settings = settings.clone().sanitized();
-        let fresh = || -> Result<String, StoreError> {
-            toml::to_string_pretty(&settings).map_err(|e| StoreError::Serialize(e.to_string()))
-        };
         let existing = fs::read_to_string(self.settings_path()).unwrap_or_default();
-        let text = match existing.parse::<toml_edit::DocumentMut>() {
+        let mut doc = match existing.parse::<toml_edit::DocumentMut>() {
             Ok(mut doc) if !existing.trim().is_empty() => {
                 merge_into(&mut doc, &settings);
-                doc.to_string()
+                doc
             }
-            _ => fresh()?,
+            _ => toml::to_string_pretty(&settings)
+                .map_err(|e| StoreError::Serialize(e.to_string()))?
+                .parse()
+                .map_err(|e: toml_edit::TomlError| StoreError::Serialize(e.to_string()))?,
         };
+        doc["needs"] = toml_edit::value(FORMAT.needs);
+        let text = doc.to_string();
         atomic_write(&self.settings_path(), text.as_bytes(), true)?;
         Ok(())
     }
@@ -868,7 +883,7 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_or_newer_files_are_moved_aside_with_a_notice() {
+    fn a_corrupt_file_is_moved_aside_with_a_notice() {
         let (_d, s) = store();
         fs::create_dir_all(&s.config_dir).unwrap();
         fs::write(s.config_dir.join("settings.toml"), "= nope").unwrap();
@@ -876,8 +891,6 @@ mod tests {
         assert_eq!(l.settings, UserSettings::default());
         assert!(l.notice.unwrap().contains("corrupt"));
         assert!(!s.config_dir.join("settings.toml").exists());
-        fs::write(s.config_dir.join("settings.toml"), "version = 99\n").unwrap();
-        assert!(s.load_settings().notice.unwrap().contains("newer"));
     }
 
     #[test]
