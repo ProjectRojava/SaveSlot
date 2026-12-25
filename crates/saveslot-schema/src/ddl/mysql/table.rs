@@ -269,7 +269,7 @@ impl Generator<'_> {
                 lines.push(self.constraint_clause(t, c, &name)?);
             }
         }
-        for i in plain_indexes(t, false) {
+        for i in plain_indexes(t, false, self.left.engine) {
             lines.push(self.index_clause(t, i)?);
         }
         let guard = self.if_not_exists();

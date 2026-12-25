@@ -3,18 +3,22 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use saveslot_core::EngineKind;
 use saveslot_model::{Constraint, ConstraintKind, Index, ObjectKey, ObjectKind, TableBody};
 
 use super::{
-    AlterOp, ChangeKind, Plan, Side, Subject, constraint_shape, generated_name, index_shape, table,
+    AlterOp, ChangeKind, Plan, Side, Subject, constraint_shape, generated_name, index_shape,
+    table_or_view,
 };
+use crate::names::{folded, same_part};
 
 /// `(drop, create)` of everything the plan replaces. One change can be in several: a key can give
 /// its name to an index and its place to another key.
 pub(super) fn halves(plan: &Plan, left: Side<'_>, right: Side<'_>) -> BTreeSet<(usize, usize)> {
     let mut out = BTreeSet::new();
-    let mut dropped: BTreeMap<Place<'_>, Vec<usize>> = BTreeMap::new();
-    let mut created: BTreeMap<Place<'_>, Vec<usize>> = BTreeMap::new();
+    let mut dropped: BTreeMap<Place, Vec<usize>> = BTreeMap::new();
+    let mut created: BTreeMap<Place, Vec<usize>> = BTreeMap::new();
+    let engine = left.engine;
     // By name: a table that is dropped and made again as another kind has its foreign keys in
     // both changes.
     let mut tables: BTreeMap<(&str, &str), Ops<'_>> = BTreeMap::new();
@@ -23,8 +27,8 @@ pub(super) fn halves(plan: &Plan, left: Side<'_>, right: Side<'_>) -> BTreeSet<(
             continue;
         };
         match &p.change.kind {
-            ChangeKind::Drop => dropped.entry(Place::of(key)).or_default().push(i),
-            ChangeKind::Create => created.entry(Place::of(key)).or_default().push(i),
+            ChangeKind::Drop => dropped.entry(Place::of(engine, key)).or_default().push(i),
+            ChangeKind::Create => created.entry(Place::of(engine, key)).or_default().push(i),
             ChangeKind::Alter(ops) => {
                 let entry = tables.entry((&key.schema, &key.name)).or_default();
                 ops.iter().for_each(|op| entry.add(i, op));
@@ -36,16 +40,48 @@ pub(super) fn halves(plan: &Plan, left: Side<'_>, right: Side<'_>) -> BTreeSet<(
             out.extend(created.get(place).into_iter().flatten().map(|&c| (drop, c)));
         }
     }
-    let mysql = left.engine.is_mysql_family();
+    let mysql = engine.is_mysql_family();
     for ((schema, name), ops) in &tables {
         if let (Some(a), Some(b)) = (
-            table(left.model, schema, name),
-            table(right.model, schema, name),
+            table_or_view(left.model, schema, name),
+            table_or_view(right.model, schema, name),
         ) {
+            let (a, b) = (a.as_ref(), b.as_ref());
             out.append(&mut ops.halves(a, b, mysql));
+            out.extend(ops.other_spelling(engine));
+            // A partition is given what its parent has, or gets by a change of its own: by the
+            // attach, or by that change where it stays.
+            let to = b.partition.as_ref().and_then(|p| p.parent.as_ref());
+            if let Some((schema, table)) = to {
+                let of_parent = tables.get(&(schema.as_str(), table.as_str()));
+                let parent = table_or_view(right.model, schema, table);
+                let new = of_parent
+                    .zip(parent.as_deref())
+                    .map(|(ops, t)| contents(t, &ops.add_constraint, &ops.add_index, mysql))
+                    .unwrap_or_default();
+                for (drop, content) in ops.given_by_parent(a, b, mysql) {
+                    out.extend(ops.attach.map(|attach| (drop, attach)));
+                    let same = new.iter().filter(|(_, c)| *c == content);
+                    out.extend(same.map(|(add, _)| (drop, *add)));
+                }
+            }
+            // What the parent of a partition loses, and the partition has by itself then.
+            let from = a.partition.as_ref().and_then(|p| p.parent.as_ref());
+            if let Some((schema, table)) = from.filter(|_| from == to) {
+                let of_parent = tables.get(&(schema.as_str(), table.as_str()));
+                let parent = table_or_view(left.model, schema, table);
+                let gone = of_parent
+                    .zip(parent.as_deref())
+                    .map(|(ops, t)| contents(t, &ops.drop_constraint, &ops.drop_index, mysql));
+                let new = contents(b, &ops.add_constraint, &ops.add_index, mysql);
+                for (drop, content) in gone.unwrap_or_default() {
+                    let same = new.iter().filter(|(_, c)| *c == content);
+                    out.extend(same.map(|(add, _)| (drop, *add)));
+                }
+            }
             // The foreign keys of a table that is made again go when it does, not before, and one
             // that has a name from before comes back with it.
-            let place = Place::Relation(schema, name);
+            let place = Place::Relation(folded(engine, schema), folded(engine, name));
             if let (Some(gone), Some(new)) = (dropped.get(&place), created.get(&place)) {
                 let drops = ops.drop_constraint.values();
                 out.extend(drops.flat_map(|&drop| new.iter().map(move |&new| (drop, new))));
@@ -62,18 +98,24 @@ pub(super) fn halves(plan: &Plan, left: Side<'_>, right: Side<'_>) -> BTreeSet<(
 
 /// Where only one object can be: a table can be replaced by a view, and a type by a domain.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum Place<'a> {
-    Relation(&'a str, &'a str),
-    Type(&'a str, &'a str),
-    Other(&'a ObjectKey),
+enum Place {
+    Relation(String, String),
+    Type(String, String),
+    Other(ObjectKey),
 }
 
-impl<'a> Place<'a> {
-    fn of(key: &'a ObjectKey) -> Self {
+impl Place {
+    fn of(engine: EngineKind, key: &ObjectKey) -> Self {
+        let (schema, name) = (folded(engine, &key.schema), folded(engine, &key.name));
         match key.kind {
-            kind if kind.is_relation() => Self::Relation(&key.schema, &key.name),
-            ObjectKind::Type | ObjectKind::Domain => Self::Type(&key.schema, &key.name),
-            _ => Self::Other(key),
+            kind if kind.is_relation() => Self::Relation(schema, name),
+            ObjectKind::Type | ObjectKind::Domain => Self::Type(schema, name),
+            kind => Self::Other(ObjectKey {
+                kind,
+                schema,
+                name,
+                qualifier: folded(engine, &key.qualifier),
+            }),
         }
     }
 }
@@ -156,14 +198,6 @@ impl<'a> Ops<'a> {
 
     fn halves(&self, a: &TableBody, b: &TableBody, mysql: bool) -> BTreeSet<(usize, usize)> {
         let mut out = BTreeSet::new();
-        // Attaching a partition gives it what its new parent has.
-        if let Some(attach) = self.attach {
-            for (name, &drop) in self.drop_constraint.iter().chain(&self.drop_index) {
-                if b.inherited.iter().any(|n| n == name) {
-                    out.insert((drop, attach));
-                }
-            }
-        }
         for (name, &drop) in &self.drop_index {
             // Also a foreign key's: MySQL makes an index for it, with its name.
             for list in [&self.add_index, &self.add_constraint] {
@@ -228,6 +262,33 @@ impl<'a> Ops<'a> {
         out
     }
 
+    /// What goes here and comes back from the parent, under any name.
+    fn given_by_parent(&self, a: &TableBody, b: &TableBody, mysql: bool) -> Vec<(usize, Content)> {
+        let inherited = |name: &&String| b.inherited.contains(name);
+        let constraints = b.constraints.iter().filter(|c| inherited(&&c.name));
+        let constraints = constraints.map(|c| Content::of_constraint(c, mysql));
+        let indexes = b.indexes.iter().filter(|i| inherited(&&i.name));
+        let indexes = indexes.map(|i| Content::of_index(b, i, mysql));
+        let given: Vec<Content> = constraints.chain(indexes).collect();
+        let named = self.drop_constraint.iter().chain(&self.drop_index);
+        let named = named.filter(|(name, _)| b.inherited.iter().any(|n| n == *name));
+        let named: BTreeSet<usize> = named.map(|(_, &drop)| drop).collect();
+        let mut gone = contents(a, &self.drop_constraint, &self.drop_index, mysql);
+        gone.retain(|(drop, content)| named.contains(drop) || given.contains(content));
+        gone
+    }
+
+    /// A name that only its case tells from the old one is the same name to some engines.
+    fn other_spelling(&self, engine: EngineKind) -> BTreeSet<(usize, usize)> {
+        let gone = self.drop_constraint.iter().chain(&self.drop_index);
+        let new = || self.add_constraint.iter().chain(&self.add_index);
+        gone.flat_map(|(old, &drop)| {
+            let same = new().filter(move |(new, _)| *new != old && same_part(engine, old, new));
+            same.map(move |(_, &add)| (drop, add))
+        })
+        .collect()
+    }
+
     /// Those that have another name now. Rather one that nothing turned into yet, but two that did
     /// the same can both have become one.
     fn same_content(
@@ -237,19 +298,8 @@ impl<'a> Ops<'a> {
         mysql: bool,
         out: &mut BTreeSet<(usize, usize)>,
     ) {
-        type List<'a> = BTreeMap<&'a str, usize>;
-        let contents = |t: &TableBody, constraints: &List<'_>, indexes: &List<'_>| {
-            let constraints = constraints.iter().filter_map(|(name, &at)| {
-                Some((at, Content::of_constraint(find(t, name)?, mysql)))
-            });
-            let indexes = indexes.iter().filter_map(|(name, &at)| {
-                let i = t.indexes.iter().find(|i| i.name == *name)?;
-                Some((at, Content::of_index(t, i, mysql)))
-            });
-            constraints.chain(indexes).collect::<Vec<_>>()
-        };
-        let new = contents(b, &self.add_constraint, &self.add_index);
-        for (drop, content) in contents(a, &self.drop_constraint, &self.drop_index) {
+        let new = contents(b, &self.add_constraint, &self.add_index, mysql);
+        for (drop, content) in contents(a, &self.drop_constraint, &self.drop_index, mysql) {
             if out.iter().any(|(found, _)| *found == drop) {
                 continue;
             }
@@ -263,6 +313,51 @@ impl<'a> Ops<'a> {
             }
         }
     }
+}
+
+/// The changes in `constraints` and `indexes`, with what each is about in `t`.
+fn contents(
+    t: &TableBody,
+    constraints: &BTreeMap<&str, usize>,
+    indexes: &BTreeMap<&str, usize>,
+    mysql: bool,
+) -> Vec<(usize, Content)> {
+    let constraints = constraints
+        .iter()
+        .filter_map(|(name, &at)| Some((at, Content::of_constraint(find(t, name)?, mysql))));
+    let indexes = indexes.iter().filter_map(|(name, &at)| {
+        let i = t.indexes.iter().find(|i| i.name == *name)?;
+        Some((at, Content::of_index(t, i, mysql)))
+    });
+    constraints.chain(indexes).collect()
+}
+
+/// The names of what the partition `x` has from `parent` and loses when `op` is made to that.
+pub(crate) fn lost_with_parent(x: &TableBody, parent: &TableBody, op: &AlterOp) -> Vec<String> {
+    let gone = match op {
+        AlterOp::DropConstraint(name) => {
+            find(parent, name).map(|c| Content::of_constraint(c, false))
+        }
+        AlterOp::DropIndex(name) => {
+            let index = parent.indexes.iter().find(|i| i.name == *name);
+            index.map(|i| Content::of_index(parent, i, false))
+        }
+        _ => None,
+    };
+    let Some(gone) = gone else {
+        return Vec::new();
+    };
+    let inherited = |name: &&String| x.inherited.contains(name);
+    let constraints = x
+        .constraints
+        .iter()
+        .filter(|c| Content::of_constraint(c, false) == gone);
+    let indexes = x
+        .indexes
+        .iter()
+        .filter(|i| Content::of_index(x, i, false) == gone);
+    let names = constraints.map(|c| &c.name).chain(indexes.map(|i| &i.name));
+    names.filter(inherited).cloned().collect()
 }
 
 fn find<'a>(t: &'a TableBody, name: &str) -> Option<&'a Constraint> {

@@ -638,3 +638,24 @@ fn renaming_a_key_column_keeps_the_index_behind_the_key() {
         );
     }
 }
+
+#[test]
+fn a_sqlite_table_built_again_keeps_a_trigger_that_writes_its_name_in_another_case() {
+    let engine = EngineKind::Sqlite;
+    let mut base = with_table(engine);
+    let mut body = trigger("T");
+    if let Body::Trigger(t) = &mut body {
+        t.table.0 = base.name.clone();
+        t.definition = Some("CREATE TRIGGER tr AFTER INSERT ON T BEGIN SELECT 1; END".into());
+    }
+    let new = object(&base, "tr", ObjectKind::Trigger, body);
+    base.objects.push(new);
+    let mut form = TableDraft::modify(engine, "db", base, "t").expect("a table");
+    assert_eq!(sql(&form), Vec::<String>::new());
+    form.columns[1].column.nullable = false;
+    let script = sql(&form);
+    assert!(
+        script.iter().any(|s| s.starts_with("CREATE TRIGGER tr")),
+        "{script:#?}"
+    );
+}

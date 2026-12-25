@@ -7,12 +7,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use saveslot_core::EngineKind;
 use saveslot_core::type_map::canonical_type;
 use saveslot_model::{
-    Body, Column, Constraint, ConstraintKind, DatabaseModel, Index, Object, ObjectKey, SchemaModel,
-    TableBody, TypeShape, mentions,
+    Body, Column, Constraint, ConstraintKind, DatabaseModel, Index, Object, ObjectKey, ObjectKind,
+    SchemaModel, TableBody, TypeShape, ViewBody, mentions,
 };
 
 use crate::DdlError;
-use crate::diff::{AlterOp, Change, ChangeKind, ColumnChange, Side, Subject, attached_to};
+use crate::diff::{
+    AlterOp, Change, ChangeKind, ColumnChange, Side, Subject, attached_to, lost_with_parent,
+};
 use crate::normalize::normalize_expression as norm;
 
 fn unsupported(object: &str, reason: String) -> DdlError {
@@ -71,7 +73,11 @@ pub(crate) fn applied(
             let key = ObjectKey::of(&name, o);
             let stays = !dropped.contains(&key);
             if !stays {
-                had.insert(key, o.meta.clone());
+                let indexes = match &o.body {
+                    Body::View(v) => Some((v.columns.clone(), v.indexes.clone())),
+                    _ => None,
+                };
+                had.insert(key, (o.meta.clone(), indexes));
             }
             stays
         });
@@ -97,7 +103,14 @@ pub(crate) fn applied(
         }
         // What is dropped and made again keeps what was said about it and who may use it: a
         // difference there is a change of its own.
-        if let Some(had) = had.remove(key) {
+        if let Some((had, indexes)) = had.remove(key) {
+            // So does a materialized view its indexes. A file does not say which columns it has.
+            if let (Some((columns, indexes)), Body::View(v)) = (indexes, &mut new.body) {
+                v.indexes = indexes;
+                if v.columns.is_empty() {
+                    v.columns = columns;
+                }
+            }
             new.meta.comment = had.comment;
             new.meta.owner = had.owner;
             new.meta.grants = had.grants;
@@ -119,6 +132,16 @@ pub(crate) fn applied(
         there.insert(key.clone(), (at, out.schemas[at].objects.len()));
         out.schemas[at].objects.push(new);
         created.insert(key);
+    }
+    let parents = altered.keys().copied();
+    for key in parents.filter(|key| key.kind == ObjectKind::PartitionedTable) {
+        let ops = altered.get(key).into_iter().flatten();
+        let gone: Vec<&AlterOp> = ops.copied().collect();
+        let moved = |x: &ObjectKey| {
+            let ops = altered.get(x).into_iter().flatten();
+            { ops }.any(|op| **op == AlterOp::DetachPartition)
+        };
+        take_from_partitions(&mut out, left.model, key, &gone, &moved);
     }
     for (key, ops) in altered {
         if dropped.contains(key) && !created.contains(key) {
@@ -201,6 +224,52 @@ fn without_their_relation(schema: &mut SchemaModel) {
         .retain(|o| attached_to(o).is_none_or(|on| relations.contains(on)));
 }
 
+/// What the partitions of `key` have from it goes from them with the drops in `ops`.
+fn take_from_partitions(
+    out: &mut DatabaseModel,
+    left: &DatabaseModel,
+    key: &ObjectKey,
+    ops: &[&AlterOp],
+    moved: &dyn Fn(&ObjectKey) -> bool,
+) {
+    let objects = left
+        .schema(&key.schema)
+        .into_iter()
+        .flat_map(|s| &s.objects);
+    let parent = { objects }.find_map(|o| match &o.body {
+        Body::Table(t) if o.meta.name == key.name => Some(t),
+        _ => None,
+    });
+    let Some(parent) = parent else { return };
+    let name = (key.schema.clone(), key.name.clone());
+    let mut below = Vec::new();
+    for schema in &mut out.schemas {
+        for o in &mut schema.objects {
+            let x = ObjectKey::of(&schema.name, o);
+            let Body::Table(t) = &mut o.body else {
+                continue;
+            };
+            let of = t.partition.as_ref().and_then(|p| p.parent.as_ref());
+            // One that is detached keeps it.
+            if of != Some(&name) || moved(&x) {
+                continue;
+            }
+            for op in ops {
+                for name in lost_with_parent(t, parent, op) {
+                    t.constraints.retain(|c| c.name != name);
+                    t.indexes.retain(|i| i.name != name);
+                    t.inherited.retain(|n| *n != name);
+                    below.push((x.clone(), AlterOp::DropConstraint(name.clone())));
+                    below.push((x.clone(), AlterOp::DropIndex(name)));
+                }
+            }
+        }
+    }
+    for (x, op) in below {
+        take_from_partitions(out, left, &x, &[&op], moved);
+    }
+}
+
 fn change_object(
     o: &mut Object,
     new: Option<&Object>,
@@ -215,6 +284,13 @@ fn change_object(
             _ => old,
         };
         o.body = Body::Table(table_with(name, engine, old, wanted, ops)?);
+    }
+    if let Body::View(v) = &mut o.body {
+        let wanted = match new.map(|n| &n.body) {
+            Some(Body::View(w)) => w.indexes.as_slice(),
+            _ => &[],
+        };
+        view_indexes(name, v, wanted, ops)?;
     }
     for op in ops {
         let from = || new.ok_or_else(|| missing(name.to_owned()));
@@ -248,6 +324,38 @@ fn change_object(
             _ => {}
         }
     }
+    Ok(())
+}
+
+/// Makes the changes in `ops` to the indexes of the materialized view `object`.
+fn view_indexes(
+    object: &str,
+    v: &mut ViewBody,
+    wanted: &[Index],
+    ops: &[&AlterOp],
+) -> Result<(), DdlError> {
+    for op in ops {
+        if let AlterOp::DropIndex(name) = op {
+            v.indexes.retain(|i| i.name != *name);
+        }
+    }
+    for op in ops {
+        let AlterOp::AddIndex(name) = op else {
+            continue;
+        };
+        if v.indexes.iter().any(|i| i.name == *name) {
+            let reason = format!("the old {name} is still there. Also tick \"drop index {name}\".");
+            return Err(unsupported(object, reason));
+        }
+        let new = wanted.iter().find(|i| i.name == *name);
+        let new = new.ok_or_else(|| missing(format!("{object}.{name}")))?;
+        v.indexes.push(new.clone());
+    }
+    // As the new side lists them, so that a view with every change made reads like it.
+    v.indexes.sort_by_key(|i| {
+        let at = wanted.iter().position(|j| j.name == i.name);
+        at.unwrap_or(usize::MAX)
+    });
     Ok(())
 }
 

@@ -206,6 +206,10 @@ A PostgreSQL table that becomes partitioned, or stops being so, is dropped with 
 starts unticked. If you tick it, its foreign keys, triggers, policies and views are made again too, but not the
 privileges you gave on it.
 
+PostgreSQL deletes the triggers a partition has from its parent when the partition is detached. They are listed and
+ticked with the detach, and made again if the other side has them. If the other side does not have one, both start
+unticked.
+
 **Left becomes right** and **Right becomes left** choose which side the script changes.
 
 The script is never run for you: **Copy SQL**, **Open in console** (when the changed side is a database) or

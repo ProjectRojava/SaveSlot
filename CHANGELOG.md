@@ -35,6 +35,9 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Schema compare: a changed constraint, key or unique index is no longer dropped without its new version, also when that has another name. By default, the script dropped the old one and left out the new one.
 - Schema compare: ticking a change now also ticks the columns, types, sequences and functions it uses, or what still uses the one it drops.
 - Schema compare: a script no longer deletes something you did not tick along with something you did, such as a partition and its rows with its old parent table. If it still would, SaveSlot writes no script and says what to tick.
+- PostgreSQL: in schema compare, a partition that is taken out of its table no longer loses its triggers unnoticed.
+- PostgreSQL and CockroachDB: in schema compare, a materialized view that is dropped and made again no longer loses an index without saying so. Each index is now a change of its own.
+- SQLite: schema compare and the table dialog no longer drop a trigger that writes the name of its table or view in other capitals.
 - PostgreSQL and CockroachDB: in schema compare, a view or function that is only dropped and made again keeps its privileges and comment.
 - Schema compare: choosing the other direction while a comparison runs now changes the script too.
 - CockroachDB: comparing a schema with DDL files now reads `INT` and `INTEGER`, and arrays of them, as 8 bytes, as the server does.
@@ -72,6 +75,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - The explain and search cancel tests no longer fail now and then.
 - Property tests run scripts of randomly ticked changes on SQLite files and PostgreSQL and check that no other change is made, no value is lost, and nothing both sides have is dropped.
 - ADR-068: every migration script is checked for what it would delete without a tick, apart from the dependencies between changes. Property tests assert that the default ticks give a script, unless the engine cannot make the change at all.
+- ADR-068: the check of a migration script covers the triggers of a detached partition, the indexes of materialized views and SQLite's own statements, and compares names as the database does.
 
 ## [0.9.0] - 2026-12-24
 

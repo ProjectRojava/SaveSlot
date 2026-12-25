@@ -507,7 +507,7 @@ impl<'a> Generator<'a> {
         destructive: &Option<String>,
     ) -> Result<(), DdlError> {
         let name = dotted(&name_of(key));
-        for i in plain_indexes(t, false) {
+        for i in plain_indexes(t, false, EngineKind::Sqlite) {
             if only.is_some_and(|n| n != i.name) {
                 continue;
             }

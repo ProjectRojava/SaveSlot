@@ -15,6 +15,7 @@ mod draft;
 mod grants_editor;
 mod losses;
 mod migration;
+mod names;
 mod normalize;
 mod object_draft;
 mod read_sql;

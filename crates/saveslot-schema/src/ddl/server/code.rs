@@ -115,6 +115,9 @@ impl Generator<'_> {
         key: &ObjectKey,
         destructive: &Option<String>,
     ) -> Result<(), DdlError> {
+        if self.dropped_along.contains(key) {
+            return Ok(());
+        }
         let name = format!("{}.{}", key.schema, key.name);
         let target = self.target(key, find(self.left, key)?)?;
         let noun = noun(key.kind);

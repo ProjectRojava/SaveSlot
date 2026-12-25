@@ -220,7 +220,7 @@ fn ticking_a_change_ticks_the_columns_it_reads_and_what_reads_a_column_that_goes
     assert_eq!(
         words("drop column c"),
         [
-            "Drop trigger r",
+            "Drop trigger r on t",
             "Drop view v",
             "Change table t: drop constraint k",
             "Change table t: drop index i",
@@ -387,8 +387,8 @@ fn a_new_table_ticks_the_type_of_its_columns_and_a_trigger_its_function() {
         ["Create type e", "Create table u"]
     );
     assert_eq!(
-        words(from, to, "Create trigger g"),
-        ["Create function f", "Create trigger g"]
+        words(from, to, "Create trigger g on t"),
+        ["Create function f", "Create trigger g on t"]
     );
     assert_eq!(
         words(to, from, "Drop type e"),
@@ -396,7 +396,7 @@ fn a_new_table_ticks_the_type_of_its_columns_and_a_trigger_its_function() {
     );
     assert_eq!(
         words(to, from, "Drop function f"),
-        ["Drop trigger g", "Drop function f"]
+        ["Drop trigger g on t", "Drop function f"]
     );
 }
 
@@ -839,4 +839,92 @@ fn a_replaced_generated_column_keeps_an_index_that_only_mentions_it() {
         &["column g"],
     );
     assert!(script.contains("CREATE INDEX \"i\""), "{script}");
+}
+
+#[test]
+fn a_detach_is_ticked_with_the_triggers_it_takes() {
+    let trigger = "CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN new; \
+                   END $$;";
+    let on = |table: &str| {
+        format!("CREATE TRIGGER r AFTER INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION f();")
+    };
+    let parent = "CREATE TABLE p (a int) PARTITION BY LIST (a);";
+    let part = "CREATE TABLE x PARTITION OF p FOR VALUES IN (1);";
+    let from = format!("{trigger} {parent} {part} {} {}", on("p"), on("x"));
+    let plain = format!("{trigger} CREATE TABLE x (a int);");
+    let postgres = EngineKind::Postgres;
+    let detach = "Change table x: detach from its parent";
+    for tick in ["detach", "Drop trigger r on x"] {
+        let (words, sql) = ticked(postgres, &from, &plain, &[tick]).expect("writable");
+        assert_eq!(words, [detach, "Drop trigger r on x"]);
+        // The server refuses to drop it while the table is attached, and has no such trigger after.
+        assert_eq!(sql.len(), 1, "{sql:#?}");
+    }
+    let to = format!("{plain} {}", on("x"));
+    let (words, sql) = ticked(postgres, &from, &to, &["detach"]).expect("writable");
+    assert_eq!(
+        words,
+        [detach, "Drop trigger r on x", "Create trigger r on x"]
+    );
+    assert_eq!(sql.len(), 2, "{sql:#?}");
+}
+
+#[test]
+fn a_detach_says_so_when_the_trigger_it_takes_is_not_listed_on_the_partition() {
+    let from =
+        "CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN new; END $$;
+                CREATE TABLE p (a int) PARTITION BY LIST (a);
+                CREATE TABLE x PARTITION OF p FOR VALUES IN (1);
+                CREATE TRIGGER r AFTER INSERT ON p FOR EACH ROW EXECUTE FUNCTION f();";
+    let to = "CREATE TABLE x (a int);";
+    let engine = EngineKind::Postgres;
+    let (left, right) = (model(engine, from), model(engine, to));
+    let side = |model| Side { model, engine };
+    let changes = diff(side(&left), side(&right), &DiffOptions::default()).expect("comparable");
+    let detach = changes
+        .iter()
+        .find(|c| describe_change(c).contains("detach"));
+    let why = detach.and_then(|c| c.destructive.as_deref());
+    assert_eq!(why, Some("x no longer has trigger r of its parent"));
+}
+
+#[test]
+fn an_index_called_like_a_check_or_foreign_key_is_built_again_with_the_table() {
+    let from = "CREATE TABLE p (id INTEGER PRIMARY KEY);
+                CREATE TABLE t (a INT, b INT, CONSTRAINT f FOREIGN KEY (a) REFERENCES p (id),
+                                CONSTRAINT k CHECK (a > 0));
+                CREATE INDEX f ON t (a); CREATE INDEX k ON t (b);";
+    let to = &from.replace("a > 0", "a > 1");
+    let sql = text(EngineKind::Sqlite, from, to, &["add constraint k"]);
+    for index in ["\"f\" ON \"t\" (\"a\")", "\"k\" ON \"t\" (\"b\")"] {
+        assert!(sql.contains(index), "{sql}");
+    }
+}
+
+#[test]
+fn a_column_named_in_another_case_is_the_same_column() {
+    for (engine, in_lower) in [
+        (EngineKind::Sqlite, true),
+        (EngineKind::MySql, true),
+        (EngineKind::MariaDb, true),
+        (EngineKind::Postgres, false),
+    ] {
+        let sql =
+            "CREATE TABLE t (a int, b int, CONSTRAINT k CHECK (b > 0)); CREATE INDEX i ON t (a);";
+        let left = model(engine, sql);
+        let mut right = left.clone();
+        for o in &mut right.schemas[0].objects {
+            if let Body::Table(t) = &mut o.body {
+                t.columns[0].name = "A".into();
+                t.indexes[0].keys[0].expr = "A".into();
+            }
+        }
+        let side = |model| Side { model, engine };
+        let changes = diff(side(&left), side(&right), &DiffOptions::default());
+        assert_eq!(
+            changes.expect("comparable").is_empty(),
+            in_lower,
+            "{engine:?}"
+        );
+    }
 }

@@ -4,6 +4,7 @@
 //! changes, after both tables exist, which also breaks cycles. A dropped table loses its foreign
 //! keys first for the same reason.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use saveslot_core::type_map::{canonical_type, widens};
@@ -14,6 +15,7 @@ use saveslot_model::{
     mentions,
 };
 
+use crate::names::{aligned, folded};
 use crate::normalize::{normalize_expression as norm, normalize_view};
 use mysql::mysql_aware;
 
@@ -21,10 +23,13 @@ mod code;
 mod halves;
 mod mysql;
 mod needs;
+mod partitions;
 mod types;
 
 pub(crate) use code::{attached_to, grant_set, is_routine};
+pub(crate) use halves::lost_with_parent;
 pub(crate) use needs::index_reads;
+pub(crate) use partitions::dropped_along;
 pub(crate) use types::{columns_using, made_of, uses_type};
 
 /// One of the two databases being compared.
@@ -505,15 +510,21 @@ pub(crate) fn constraints(t: &TableBody, fold_unique: bool) -> Vec<&Constraint> 
 }
 
 /// Indexes that exist without a constraint of the same name.
-pub(crate) fn plain_indexes(t: &TableBody, fold_unique: bool) -> Vec<&Index> {
+pub(crate) fn plain_indexes(t: &TableBody, fold_unique: bool, engine: EngineKind) -> Vec<&Index> {
     let declared = constraints(t, fold_unique);
+    // A foreign key or check has none, though one can be called like it. Only MySQL and MariaDB
+    // make one for a foreign key, with its name. In SQLite a key's can be another one's name too.
+    let has_index = |c: &Constraint, i: &Index| match c.kind {
+        ConstraintKind::ForeignKey | ConstraintKind::Check => engine.is_mysql_family(),
+        _ => engine != EngineKind::Sqlite || i.keys.iter().map(|k| &k.expr).eq(&c.columns),
+    };
     t.indexes
         .iter()
         .filter(|i| {
             // SQLite's automatic indexes belong to a constraint but never share its name.
             !i.primary
                 && !i.name.starts_with("sqlite_autoindex_")
-                && !declared.iter().any(|c| c.name == i.name)
+                && !declared.iter().any(|c| c.name == i.name && has_index(c, i))
         })
         .collect()
 }
@@ -853,13 +864,18 @@ impl<'a> Compare<'a> {
         let own = |t: &TableBody, name: &str, filter: bool| {
             !filter || !t.inherited.iter().any(|n| n == name)
         };
+        // A check is the exception: a table is only attached if it has those of its parent.
+        let joins = from != to && to.is_some();
         let own_constraints = |t: &'b TableBody, filter: bool| {
             let mut list = constraints(t, fold);
-            list.retain(|c| own(t, &c.name, filter));
+            list.retain(|c| {
+                own(t, &c.name, filter) || joins && !stays && c.kind == ConstraintKind::Check
+            });
             list
         };
+        let engine = self.left.engine;
         let own_indexes = |t: &'b TableBody, filter: bool| {
-            let mut list = plain_indexes(t, fold);
+            let mut list = plain_indexes(t, fold, engine);
             list.retain(|i| own(t, &i.name, filter));
             list
         };
@@ -1073,17 +1089,34 @@ impl<'a> Compare<'a> {
         }
     }
 
+    /// The indexes of a materialized view, which are made and dropped by themselves.
+    fn view_indexes(&mut self, key: &ObjectKey, a: &ViewBody, b: &ViewBody) {
+        let (old, new): (Vec<&Index>, Vec<&Index>) =
+            (a.indexes.iter().collect(), b.indexes.iter().collect());
+        let (gone, new) = unmatched(
+            &old,
+            &new,
+            |i: &Index| &i.name,
+            |i: &Index| index_shape(i, false),
+        );
+        for i in gone {
+            let op = AlterOp::DropIndex(i.name.clone());
+            self.alter(Phase::DropConstraint, key, op, None);
+        }
+        for i in new {
+            let risk = i
+                .unique
+                .then(|| format!("unique index {} fails if values repeat", i.name));
+            let op = AlterOp::AddIndex(i.name.clone());
+            self.alter(Phase::AlterOther, key, op, risk);
+        }
+    }
+
     fn view_changed(&self, schema: &str, a: &ViewBody, b: &ViewBody) -> bool {
         let text = |v: &ViewBody, side: &Side<'_>| {
             v.definition
                 .as_deref()
                 .map(|d| normalize_view(d, &side.model.name, schema))
-        };
-        let indexes = |v: &ViewBody| {
-            v.indexes
-                .iter()
-                .map(|i| index_shape(i, false))
-                .collect::<Vec<_>>()
         };
         // The query is compared without its `CREATE VIEW` head, so the column names it may
         // have declared are compared as columns.
@@ -1100,7 +1133,6 @@ impl<'a> Compare<'a> {
             || a.security_barrier != b.security_barrier
             || a.storage != b.storage
             || a.tablespace != b.tablespace
-            || indexes(a) != indexes(b)
     }
 }
 
@@ -1113,6 +1145,25 @@ fn table<'a>(model: &'a DatabaseModel, schema: &str, name: &str) -> Option<&'a T
             Body::Table(t) if o.meta.name == name => Some(t),
             _ => None,
         })
+}
+
+/// The columns, constraints and indexes of a table, or the columns and indexes of a materialized
+/// view.
+fn table_or_view<'a>(
+    model: &'a DatabaseModel,
+    schema: &str,
+    name: &str,
+) -> Option<Cow<'a, TableBody>> {
+    let objects = &model.schema(schema)?.objects;
+    objects.iter().find_map(|o| match &o.body {
+        Body::Table(t) if o.meta.name == name => Some(Cow::Borrowed(t)),
+        Body::View(v) if o.meta.name == name => Some(Cow::Owned(TableBody {
+            columns: v.columns.clone(),
+            indexes: v.indexes.clone(),
+            ..TableBody::default()
+        })),
+        _ => None,
+    })
 }
 
 fn table_columns<'a>(model: &'a DatabaseModel, schema: &str, name: &str) -> &'a [Column] {
@@ -1210,6 +1261,17 @@ pub fn diff(
     options: &DiffOptions,
 ) -> Result<Vec<Change>, DiffError> {
     comparable(left.engine, right.engine)?;
+    let (old, new) = aligned(left, right);
+    let (left, right) = (
+        Side {
+            model: &old,
+            ..left
+        },
+        Side {
+            model: &new,
+            ..right
+        },
+    );
     let names: BTreeSet<&str> = left
         .model
         .schemas
@@ -1404,12 +1466,17 @@ pub fn diff(
                 c.plan.push(phase, Subject::Object(key.clone()), kind, None);
             }
         }
+        if let (Body::View(x), Body::View(y)) = (&a.body, &b.body) {
+            c.view_indexes(key, x, y);
+        }
         c.meta_changes(key, a, b);
     }
 
     c.carry_along(&shaky, &recreated_routines);
+    c.partition_triggers();
 
     let mut edges = edges(
+        left.engine,
         &c.plan,
         (left.model, &left_index),
         (right.model, &right_index),
@@ -1420,12 +1487,15 @@ pub fn diff(
         (right, &right_index),
         &mut edges,
     );
-    let halves = halves::halves(&c.plan, left, right);
+    let mut halves = halves::halves(&c.plan, left, right);
+    partitions::ties(&c.plan, left, right, &mut edges, &mut halves);
+    view_index_edges(&c.plan, left.model, right.model, &mut edges);
     Ok(c.plan.ordered(&edges, &halves, &c.unchanged))
 }
 
 /// What must come before what, beyond the phases.
 fn edges(
+    engine: EngineKind,
     plan: &Plan,
     left: (&DatabaseModel, &ModelIndex),
     right: (&DatabaseModel, &ModelIndex),
@@ -1456,10 +1526,10 @@ fn edges(
     }
     let mut out = BTreeSet::new();
     // A name is free before something else takes it.
+    let place = |(schema, name): &(String, String)| (folded(engine, schema), folded(engine, name));
+    let new: BTreeMap<_, usize> = creates.iter().map(|(name, &c)| (place(name), c)).collect();
     for (name, &d) in &drops {
-        if let Some(&c) = creates.get(name) {
-            out.insert((d, c));
-        }
+        out.extend(new.get(&place(name)).map(|&c| (d, c)));
     }
     let object =
         |side: (&DatabaseModel, &ModelIndex), key: &ObjectKey| side.1.by_key(side.0, key).cloned();
@@ -1501,6 +1571,33 @@ fn edges(
             }
         }
     }
+    // What a partitioned table loses, its partitions lose with it: one that is no partition of it on
+    // the right leaves it first.
+    let leaves_first = |i: usize, from: &(String, String), out: &mut BTreeSet<(usize, usize)>| {
+        let triggers = partitions::row_triggers(left.0, from);
+        let takes = |c: &Change| {
+            let Subject::Object(k) = &c.object else {
+                return false;
+            };
+            if k.kind == ObjectKind::Trigger {
+                let of_parent = k.schema == from.0 && k.qualifier == from.1;
+                return of_parent && c.kind == ChangeKind::Drop && triggers.contains(&k.name);
+            }
+            let of_parent = is_table_kind(k.kind) && k.schema == from.0 && k.name == from.1;
+            of_parent
+                && match &c.kind {
+                    ChangeKind::Drop => true,
+                    ChangeKind::Alter(ops) => ops.iter().any(reaches_partitions),
+                    ChangeKind::Create => false,
+                }
+        };
+        let others = plan.changes.iter().map(|p| &p.change).enumerate();
+        out.extend(
+            others
+                .filter(|(_, c)| takes(c))
+                .map(|(other, _)| (i, other)),
+        );
+    };
     for (i, p) in plan.changes.iter().enumerate() {
         let Subject::Object(k) = &p.change.object else {
             continue;
@@ -1517,8 +1614,15 @@ fn edges(
                 }
             }
             (ChangeKind::Drop, Phase::DropTable) => {
-                if let Some(&d) = parent(left).and_then(|p| drops.get(&p)) {
+                let from = parent(left);
+                if let Some(&d) = from.as_ref().and_then(|p| drops.get(p)) {
                     out.insert((i, d));
+                }
+                // Made again as another kind of table.
+                if let (Some(from), Some(new)) = (from, table(right.0, &k.schema, &k.name))
+                    && new.partition.as_ref().and_then(|p| p.parent.as_ref()) != Some(&from)
+                {
+                    leaves_first(i, &from, &mut out);
                 }
             }
             // A view goes before what it reads is dropped, and comes after what it reads exists.
@@ -1549,24 +1653,10 @@ fn edges(
                     out.insert((c, i));
                 }
             }
-            // What the old parent loses, its partitions lose with it.
             (ChangeKind::Alter(ops), _) if ops.contains(&AlterOp::DetachPartition) => {
-                let Some(from) = parent(left) else { continue };
-                let takes = |c: &Change| match &c.kind {
-                    ChangeKind::Drop => true,
-                    ChangeKind::Alter(ops) => ops.iter().any(reaches_partitions),
-                    ChangeKind::Create => false,
-                };
-                let of_parent = |c: &Change| {
-                    matches!(&c.object, Subject::Object(k)
-                        if is_table_kind(k.kind) && k.schema == from.0 && k.name == from.1)
-                };
-                let others = plan.changes.iter().map(|p| &p.change).enumerate();
-                out.extend(
-                    others
-                        .filter(|(_, c)| of_parent(c) && takes(c))
-                        .map(|(other, _)| (i, other)),
-                );
+                if let Some(from) = parent(left) {
+                    leaves_first(i, &from, &mut out);
+                }
             }
             (ChangeKind::Alter(ops), Phase::AddForeignKey) => {
                 let Some(Object {
@@ -1603,6 +1693,63 @@ fn edges(
         }
     }
     out
+}
+
+/// A materialized view that is made again gets the indexes it had. One that reads a column which
+/// the new view does not have goes first, and one on a new column needs the new view.
+fn view_index_edges(
+    plan: &Plan,
+    left: &DatabaseModel,
+    right: &DatabaseModel,
+    out: &mut BTreeSet<(usize, usize)>,
+) {
+    let of_views = |p: &Pending| matches!(&p.change.object, Subject::Object(k) if k.kind == ObjectKind::MaterializedView);
+    let views: Vec<usize> = (0..plan.changes.len())
+        .filter(|&i| of_views(&plan.changes[i]))
+        .collect();
+    for &i in &views {
+        let change = &plan.changes[i].change;
+        let (Subject::Object(k), ChangeKind::Alter(ops)) = (&change.object, &change.kind) else {
+            continue;
+        };
+        let (Some(a), Some(b)) = (
+            table_or_view(left, &k.schema, &k.name),
+            table_or_view(right, &k.schema, &k.name),
+        ) else {
+            continue;
+        };
+        let of_same = |kind: &ChangeKind| {
+            let same = |j: &&usize| {
+                let other = &plan.changes[**j].change;
+                other.object == change.object && other.kind == *kind
+            };
+            views.iter().find(same).copied()
+        };
+        let made = of_same(&ChangeKind::Create);
+        // Files do not say which columns a view has.
+        let reads_one_of = |i: Option<&Index>, t: &TableBody, other: &TableBody| {
+            let mut only = t.columns.iter().filter(|c| {
+                !other.columns.is_empty() && !other.columns.iter().any(|d| d.name == c.name)
+            });
+            i.is_some_and(|i| only.any(|c| index_reads(i, &c.name)))
+        };
+        let find = |t: &TableBody, name: &str| t.indexes.iter().find(|i| i.name == *name).cloned();
+        for op in ops {
+            match op {
+                AlterOp::DropIndex(n) => {
+                    if reads_one_of(find(&a, n).as_ref(), &a, &b) {
+                        out.extend(made.map(|made| (i, made)));
+                    }
+                    let again = ChangeKind::Alter(vec![AlterOp::AddIndex(n.clone())]);
+                    out.extend(of_same(&again).map(|add| (i, add)));
+                }
+                AlterOp::AddIndex(n) if reads_one_of(find(&b, n).as_ref(), &b, &a) => {
+                    out.extend(made.map(|made| (made, i)));
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Whether a partitioned table hands the loss of something, or a conversion, on to its partitions.

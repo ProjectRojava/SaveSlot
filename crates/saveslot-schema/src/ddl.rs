@@ -14,6 +14,7 @@ use saveslot_model::{
 
 use crate::applied::applied;
 use crate::diff::{Change, DiffError, DiffOptions, Side, diff};
+use crate::names::aligned;
 
 mod mysql;
 mod server;
@@ -131,6 +132,8 @@ pub struct Loss {
     pub by: String,
     /// The change to tick as well, if there is one.
     pub tick: Option<String>,
+    /// `by` is there to delete it, but the other side has it too.
+    pub itself: bool,
 }
 
 impl std::fmt::Display for DdlError {
@@ -147,8 +150,17 @@ impl std::fmt::Display for DdlError {
                 lost,
                 by,
                 tick,
+                itself,
             }) => {
-                write!(f, "{object}: \"{by}\" would also delete {lost}. ")?;
+                if *itself {
+                    write!(
+                        f,
+                        "{object}: \"{by}\" deletes {lost}, which the other side has too, and no \
+                         ticked change makes it again. "
+                    )?;
+                } else {
+                    write!(f, "{object}: \"{by}\" would also delete {lost}. ")?;
+                }
                 match tick {
                     Some(tick) => write!(f, "Also tick \"{tick}\", or untick \"{by}\"."),
                     None => write!(f, "Untick \"{by}\"."),
@@ -181,16 +193,44 @@ pub fn script(
     right: Side<'_>,
     options: &DdlOptions,
 ) -> Result<Vec<SchemaStatement>, DdlError> {
+    let (old, new) = aligned(left, right);
+    let (left, right) = (
+        Side {
+            model: &old,
+            ..left
+        },
+        Side {
+            model: &new,
+            ..right
+        },
+    );
+    Ok(written(changes, left, right, options)?.statements)
+}
+
+/// A script, and the model its statements were written towards.
+pub(crate) struct Written {
+    pub(crate) statements: Vec<SchemaStatement>,
+    pub(crate) target: DatabaseModel,
+}
+
+/// [`script`] for sides whose names are [`aligned`].
+pub(crate) fn written(
+    changes: &[Change],
+    left: Side<'_>,
+    right: Side<'_>,
+    options: &DdlOptions,
+) -> Result<Written, DdlError> {
     let target = applied(changes, left, right)?;
     let right = Side {
         model: &target,
         engine: right.engine,
     };
-    match left.engine {
+    let statements = match left.engine {
         EngineKind::Sqlite => sqlite::script(changes, left, right, options),
         EngineKind::MySql | EngineKind::MariaDb => mysql::script(changes, left, right, options),
         _ => server::script(changes, left, right, options),
-    }
+    }?;
+    Ok(Written { statements, target })
 }
 
 /// Compares and writes the statements in one step.

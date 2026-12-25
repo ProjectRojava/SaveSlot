@@ -15,7 +15,8 @@ use super::{
     reference_tail, table_of,
 };
 use crate::diff::{
-    AlterOp, Change, ChangeKind, ColumnChange, Side, Subject, index_reads, plain_indexes, uses_type,
+    AlterOp, Change, ChangeKind, ColumnChange, Side, Subject, dropped_along, index_reads,
+    plain_indexes, uses_type,
 };
 use crate::normalize::view_query;
 
@@ -42,6 +43,7 @@ pub(super) fn script(
         replaced_types: Vec::new(),
         made_again: made_again(changes),
         released: released_sequences(changes),
+        dropped_along: dropped_along(changes, left.model),
     };
     if g.cockroach {
         g.rekeyed = replaced_primary_keys(changes, left, right);
@@ -186,6 +188,14 @@ fn replaceable_views(changes: &[Change], left: Side<'_>, right: Side<'_>) -> Has
         .collect()
 }
 
+/// The columns and indexes of a table or materialized view.
+fn indexed<'a>(side: Side<'a>, key: &ObjectKey) -> Result<(&'a [Column], &'a [Index]), DdlError> {
+    match &find(side, key)?.body {
+        Body::View(v) => Ok((&v.columns, &v.indexes)),
+        _ => table_of(side, key).map(|t| (t.columns.as_slice(), t.indexes.as_slice())),
+    }
+}
+
 struct Generator<'a> {
     w: Writer,
     left: Side<'a>,
@@ -205,6 +215,8 @@ struct Generator<'a> {
     /// What is dropped and created: its comment, owner and privileges are written with it.
     made_again: HashSet<ObjectKey>,
     released: HashSet<ObjectKey>,
+    /// Triggers of partitions that go with a statement about something else.
+    dropped_along: HashSet<ObjectKey>,
 }
 
 impl Generator<'_> {
@@ -713,9 +725,9 @@ impl Generator<'_> {
                 .push(format!("ALTER TABLE {qualified} ADD {clause}"), &name);
         }
         // Unique constraints are declared above, so nothing is folded here.
-        for i in plain_indexes(t, false) {
+        for i in plain_indexes(t, false, self.left.engine) {
             if parent.is_none() || !t.inherited.contains(&i.name) {
-                self.create_index(key, t, i, false, &None)?;
+                self.create_index(key, &t.columns, i, false, &None)?;
             }
         }
         if t.row_security {
@@ -762,7 +774,7 @@ impl Generator<'_> {
     fn create_index(
         &mut self,
         key: &ObjectKey,
-        t: &TableBody,
+        columns: &[Column],
         i: &Index,
         existing: bool,
         destructive: &Option<String>,
@@ -792,7 +804,7 @@ impl Generator<'_> {
         let keys = i
             .keys
             .iter()
-            .map(|k| self.index_key(&t.columns, k))
+            .map(|k| self.index_key(columns, k))
             .collect::<Result<Vec<_>, _>>()?;
         sql.push_str(&format!(" ({})", keys.join(", ")));
         if let Some(buckets) = i.hash_buckets {
@@ -867,12 +879,8 @@ impl Generator<'_> {
         }
         self.w.push(sql, &name);
         if materialized {
-            let columns = TableBody {
-                columns: v.columns.clone(),
-                ..TableBody::default()
-            };
             for i in &v.indexes {
-                self.create_index(key, &columns, i, false, &None)?;
+                self.create_index(key, &v.columns, i, false, &None)?;
             }
         }
         Ok(())
@@ -929,14 +937,19 @@ impl Generator<'_> {
             AlterOp::DropConstraint(constraint) => {
                 self.drop_constraint(key, constraint, &table, risk)?;
             }
+            // A materialized view that is made again is written with its indexes.
+            AlterOp::AddIndex(_) | AlterOp::DropIndex(_)
+                if key.kind == ObjectKind::MaterializedView && self.made_again.contains(key) => {}
             AlterOp::AddIndex(index) => {
-                let t = table_of(self.right, key)?;
-                let i = t.indexes.iter().find(|i| i.name == *index).ok_or_else(|| {
-                    DdlError::Missing {
-                        object: format!("{name}.{index}"),
-                    }
-                })?;
-                self.create_index(key, t, i, true, risk)?;
+                let (columns, indexes) = indexed(self.right, key)?;
+                let i =
+                    indexes
+                        .iter()
+                        .find(|i| i.name == *index)
+                        .ok_or_else(|| DdlError::Missing {
+                            object: format!("{name}.{index}"),
+                        })?;
+                self.create_index(key, columns, i, true, risk)?;
             }
             AlterOp::DropIndex(index) => {
                 let guard = if self.options.if_exists {
@@ -945,8 +958,8 @@ impl Generator<'_> {
                     ""
                 };
                 if self.cockroach {
-                    let unique = table_of(self.left, key)?
-                        .indexes
+                    let unique = indexed(self.left, key)?
+                        .1
                         .iter()
                         .any(|i| i.name == *index && i.unique);
                     // A unique index also backs a constraint, which only `CASCADE` removes.
@@ -1159,10 +1172,10 @@ impl Generator<'_> {
                     self.w.push(format!("{table} ADD {clause}"), &name);
                 }
             }
-            for i in plain_indexes(t, false) {
+            for i in plain_indexes(t, false, self.left.engine) {
                 let unchanged = old_table.indexes.iter().any(|o| o.name == i.name);
                 if unchanged && index_reads(i, column) {
-                    self.create_index(key, t, i, false, &None)?;
+                    self.create_index(key, &t.columns, i, false, &None)?;
                 }
             }
         } else {

@@ -35,7 +35,7 @@ fn says_of(
     }
     let mut ticked = rows.clone();
     ticked.retain(|c| ticks.contains(&describe(c).as_str()));
-    match check(&rows, &ticked, side(left), side(right), options) {
+    match check(&rows, &ticked, side(left), side(right), options, None) {
         Ok(()) => String::new(),
         Err(e) => e.to_string(),
     }
@@ -192,16 +192,17 @@ fn what_was_on_a_table_that_is_made_again_comes_back() {
     let (from, to) = (side(""), side("PARTITION BY LIST (a)"));
     let drop = "Drop table t";
     let made = [drop, "Create partitioned table t"];
-    let trigger = ["Drop trigger r", "Create trigger r"];
+    let trigger = ["Drop trigger r on t", "Create trigger r on t"];
     let key = "Change partitioned table t: add constraint k";
     assert_eq!(
         says(POSTGRES, &from, &to, &[drop, trigger[0], trigger[1]]),
-        "public.t: \"Drop table t\" would also delete table t and all its rows. Also tick \"Create \
-         partitioned table t\", or untick \"Drop table t\"."
+        "public.t: \"Drop table t\" deletes table t and all its rows, which the other side has too, \
+         and no ticked change makes it again. Also tick \"Create partitioned table t\", or untick \
+         \"Drop table t\"."
     );
     assert_eq!(
         says(POSTGRES, &from, &to, &[made[0], made[1], key]),
-        "public.r: \"Drop table t\" would also delete trigger r. Also tick \"Create trigger r\", or \
+        "public.r: \"Drop table t\" would also delete trigger r on t. Also tick \"Create trigger r on t\", or \
          untick \"Drop table t\"."
     );
     assert_eq!(
@@ -341,4 +342,154 @@ fn cascade_takes_what_reads_or_points_at_what_is_dropped() {
     // Without it the server refuses.
     assert_eq!(says(&["Drop table p"], false), "");
     assert_eq!(says(&["Drop type k"], false), "");
+}
+
+const TRIGGER: &str = "CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS \
+                       $$ BEGIN RETURN new; END $$;";
+
+fn on(table: &str) -> String {
+    format!("CREATE TRIGGER r AFTER INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION f();")
+}
+
+#[test]
+fn a_detach_takes_the_triggers_that_the_parent_gave() {
+    // A server lists the trigger on the partition too.
+    let from = format!("{TRIGGER} {} {} {}", MOVED[0], on("p1"), on("x"));
+    let plain = format!("{TRIGGER} CREATE TABLE x (a int);");
+    let both = format!("{plain} {}", on("x"));
+    let detach = "Change table x: detach from its parent";
+    let drop = "Drop trigger r on x";
+    assert_eq!(
+        says(POSTGRES, &from, &plain, &[detach]),
+        format!(
+            "public.r: \"{detach}\" would also delete trigger r on x. Also tick \"{drop}\", or \
+             untick \"{detach}\"."
+        )
+    );
+    assert_eq!(says(POSTGRES, &from, &plain, &[detach, drop]), "");
+    let create = "Create trigger r on x";
+    assert_eq!(
+        says(POSTGRES, &from, &both, &[detach]),
+        format!(
+            "public.r: \"{detach}\" would also delete trigger r on x. Also tick \"{create}\", or \
+             untick \"{detach}\"."
+        )
+    );
+    assert_eq!(says(POSTGRES, &from, &both, &[detach, drop, create]), "");
+    // One of its own stays, and so does what fires once for a statement.
+    let own = format!("{TRIGGER} {} {}", MOVED[0], on("x"));
+    assert_eq!(says(POSTGRES, &own, &both, &[detach]), "");
+}
+
+#[test]
+fn a_table_that_moves_has_the_trigger_of_its_new_parent_once_that_has_it() {
+    let from = format!("{TRIGGER} {} {} {}", MOVED[0], on("p1"), on("x"));
+    let to = format!("{TRIGGER} {} {} {}", MOVED[1], on("p2"), on("x"));
+    let [detach, attach, parent] = [
+        "Change table x: detach from its parent",
+        "Change table x: attach as a partition",
+        "Create partitioned table p2",
+    ];
+    let trigger = "Create trigger r on p2";
+    let lost = says(POSTGRES, &from, &to, &[parent, detach, attach]);
+    assert!(
+        lost.contains("would also delete trigger r on x"),
+        "{lost:?}"
+    );
+    let all = [parent, trigger, detach, attach];
+    assert_eq!(says(POSTGRES, &from, &to, &all), "");
+}
+
+#[test]
+fn what_a_change_is_there_to_delete_is_said_to_be_on_the_other_side_too() {
+    let from = "CREATE TABLE t (a int, CONSTRAINT k1 CHECK (a > 0));";
+    let to = "CREATE TABLE t (a int, CONSTRAINT k2 CHECK (a > 0));";
+    assert_eq!(
+        says(POSTGRES, from, to, &["Change table t: drop constraint k1"]),
+        "public.t: \"Change table t: drop constraint k1\" deletes constraint k1, which the other \
+         side has too, and no ticked change makes it again. Also tick \"Change table t: add \
+         constraint k2\", or untick \"Change table t: drop constraint k1\"."
+    );
+}
+
+#[test]
+fn an_index_of_a_materialized_view_is_not_lost_with_it() {
+    let view = "CREATE TABLE t (a int, b int); CREATE MATERIALIZED VIEW m AS SELECT a";
+    let from = format!("{view} FROM t; CREATE UNIQUE INDEX mi ON m (a);");
+    let to = format!("{view}, b FROM t;");
+    let again = ["Drop materialized view m", "Create materialized view m"];
+    let text = "public.m: \"Drop materialized view m\" would also delete index mi. Also tick \
+                \"Change materialized view m: drop index mi\", or untick \"Drop materialized view \
+                m\".";
+    assert_eq!(says(POSTGRES, &from, &to, &again), text);
+    let index = "Change materialized view m: drop index mi";
+    assert_eq!(says(POSTGRES, &from, &to, &[again[0], again[1], index]), "");
+}
+
+/// What the net says of everything ticked when the statements `left_out` picks are not run.
+fn says_without(from: &str, to: &str, left_out: fn(&str) -> bool) -> String {
+    let engine = EngineKind::Sqlite;
+    let (left, right) = (model(engine, from), model(engine, to));
+    let side = |model| Side { model, engine };
+    let (left, right) = (side(&left), side(&right));
+    let rows = diff(left, right, &DiffOptions::default()).expect("comparable");
+    let options = DdlOptions::default();
+    let mut script = crate::ddl::written(&rows, left, right, &options).expect("writable");
+    assert!(check(&rows, &rows, left, right, &options, Some(&script)).is_ok());
+    let all = script.statements.len();
+    script.statements.retain(|s| !left_out(&s.sql));
+    assert!(script.statements.len() < all);
+    match check(&rows, &rows, left, right, &options, Some(&script)) {
+        Ok(()) => String::new(),
+        Err(e) => e.to_string(),
+    }
+}
+
+#[test]
+fn a_sqlite_rebuild_that_leaves_something_out_is_refused() {
+    let rest = "CREATE INDEX i ON t (a);
+                CREATE TRIGGER r AFTER INSERT ON t BEGIN SELECT 1; END;
+                CREATE VIEW v AS SELECT a FROM t;";
+    let from = format!("CREATE TABLE t (a INT); {rest}");
+    let to = format!("CREATE TABLE t (a INT, CHECK (a > 0)); {rest}");
+    let change = "Change table t: add constraint t_check";
+    for (what, lost) in [
+        (
+            (|sql: &str| sql.starts_with("CREATE TRIGGER")) as fn(&str) -> bool,
+            "main.r: \"@\" would also delete trigger r on t.",
+        ),
+        (
+            |sql| sql.contains("INDEX"),
+            "main.t: \"@\" would also delete index i.",
+        ),
+    ] {
+        let says = says_without(&from, &to, what);
+        assert!(says.starts_with(&lost.replace('@', change)), "{says:?}");
+    }
+}
+
+#[test]
+fn sqlite_names_that_only_differ_in_case_are_one_to_the_net() {
+    let engine = EngineKind::Sqlite;
+    let table = "CREATE TABLE t (a INT);";
+    let mut left = model(
+        engine,
+        &format!("{table} CREATE TRIGGER r AFTER INSERT ON t BEGIN SELECT 1; END;"),
+    );
+    for o in &mut left.schemas[0].objects {
+        if let Body::Trigger(t) = &mut o.body {
+            t.table.1 = "T".into();
+        }
+    }
+    let right = model(engine, table);
+    let without = model(engine, "");
+    let options = DdlOptions::default();
+    assert_eq!(
+        says_of(engine, (&left, &right), &["Drop trigger r on t"], &options),
+        ""
+    );
+    assert_eq!(
+        says_of(engine, (&left, &without), &["Drop table t"], &options),
+        ""
+    );
 }

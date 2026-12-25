@@ -902,3 +902,228 @@ fn an_index_that_mentions_a_replaced_generated_column_is_there_again() {
         assert_eq!(count(&pair.session, new), 1);
     }
 }
+
+const TRIGGER_FUNCTION: &str = "CREATE FUNCTION phase17_fn() RETURNS trigger LANGUAGE plpgsql AS \
+                                $$ BEGIN RETURN new; END $$";
+
+/// The tables a trigger of this name is on, on PostgreSQL.
+fn triggers(s: &SessionHandle, name: &str) -> usize {
+    let sql = format!(
+        "SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \
+         WHERE t.tgname = '{name}' AND c.relnamespace = current_schema()::regnamespace \
+         AND c.relname LIKE 'phase17_x%'"
+    );
+    count(s, &sql)
+}
+
+#[test]
+fn a_detached_partition_has_the_trigger_of_its_old_parent_if_both_sides_have_it() {
+    let trigger = |on: &str| {
+        format!(
+            "CREATE TRIGGER phase17_r AFTER INSERT ON {on} FOR EACH ROW \
+             EXECUTE FUNCTION phase17_fn()"
+        )
+    };
+    let (of_parent, own) = (trigger("phase17_p1"), trigger("phase17_x"));
+    let from = [
+        TRIGGER_FUNCTION,
+        "CREATE TABLE phase17_p1 (a int, b text) PARTITION BY LIST (a)",
+        &of_parent,
+        "CREATE TABLE phase17_x PARTITION OF phase17_p1 FOR VALUES IN (1) PARTITION BY LIST (a)",
+        "CREATE TABLE phase17_xs PARTITION OF phase17_x FOR VALUES IN (1)",
+    ];
+    let plain = [
+        TRIGGER_FUNCTION,
+        "CREATE TABLE phase17_x (a int, b text) PARTITION BY LIST (a)",
+        "CREATE TABLE phase17_xs PARTITION OF phase17_x FOR VALUES IN (1)",
+        &own,
+    ];
+    let rows = ["INSERT INTO phase17_p1 VALUES (1, 'one')"];
+    let postgres = EngineKind::Postgres;
+    for tick in [None, Some("Drop partitioned table phase17_p1")] {
+        let Some((pair, after)) = run_ticked(postgres, (&from, &plain), &rows, tick) else {
+            return;
+        };
+        let s = &pair.session;
+        assert_eq!(triggers(s, "phase17_r"), 2, "on it and its partition");
+        assert_eq!(count(s, "SELECT * FROM phase17_x"), 1);
+        let parent = there(&after).iter().any(|o| o.contains("phase17_p1"));
+        assert_eq!(parent, tick.is_none());
+    }
+
+    // With the trigger on the left only, it is lost when that is ticked and not before.
+    let without = &plain[..3];
+    let (pair, _) = run_ticked(postgres, (&from, without), &rows, None).expect("a server");
+    assert_eq!(triggers(&pair.session, "phase17_r"), 2);
+    drop(pair);
+    let tick = Some("Drop trigger phase17_r on phase17_x");
+    let (pair, _) = run_ticked(postgres, (&from, without), &rows, tick).expect("a server");
+    assert_eq!(triggers(&pair.session, "phase17_r"), 0);
+}
+
+#[test]
+fn a_partition_that_stays_keeps_what_only_its_parent_loses() {
+    let parent = "CREATE TABLE phase17_p1 (a int) PARTITION BY LIST (a)";
+    let x = "CREATE TABLE phase17_x PARTITION OF phase17_p1 FOR VALUES IN (1)";
+    let trigger = |on: &str| {
+        format!(
+            "CREATE TRIGGER phase17_r AFTER INSERT ON {on} FOR EACH ROW \
+             EXECUTE FUNCTION phase17_fn()"
+        )
+    };
+    let (of_parent, own) = (trigger("phase17_p1"), trigger("phase17_x"));
+    let check = "ADD CONSTRAINT phase17_k CHECK (a > 0)";
+    let checks = ["phase17_p1", "phase17_x"].map(|on| format!("ALTER TABLE {on} {check}"));
+    let from = [TRIGGER_FUNCTION, parent, x, &of_parent, &checks[0]];
+    let to = [TRIGGER_FUNCTION, parent, x, &own, &checks[1]];
+    let rows = ["INSERT INTO phase17_p1 VALUES (1)"];
+    let has_check = "SELECT 1 FROM pg_constraint WHERE conname = 'phase17_k' \
+                     AND conrelid = 'phase17_x'::regclass";
+    for tick in [
+        None,
+        Some("Drop trigger phase17_r on phase17_p1"),
+        Some("Change partitioned table phase17_p1: drop constraint phase17_k"),
+    ] {
+        let postgres = EngineKind::Postgres;
+        let Some((pair, _)) = run_ticked(postgres, (&from, &to), &rows, tick) else {
+            return;
+        };
+        assert_eq!(triggers(&pair.session, "phase17_r"), 1, "{tick:?}");
+        assert_eq!(count(&pair.session, has_check), 1, "{tick:?}");
+    }
+}
+
+#[test]
+fn a_partition_moves_to_a_parent_with_the_same_check_and_index_by_other_names() {
+    let parent = |n: u8| {
+        [
+            format!(
+                "CREATE TABLE phase17_p{n} (a int, CONSTRAINT phase17_k{n} CHECK (a > 0), \
+                 CONSTRAINT phase17_u{n} UNIQUE (a)) PARTITION BY LIST (a)"
+            ),
+            format!("CREATE INDEX phase17_i{n} ON phase17_p{n} (a DESC)"),
+        ]
+    };
+    let x = |n: u8| format!("CREATE TABLE phase17_x PARTITION OF phase17_p{n} FOR VALUES IN (1)");
+    let [p1, i1] = parent(1);
+    let [p2, i2] = parent(2);
+    let (x1, x2) = (x(1), x(2));
+    let own = "CREATE INDEX phase17_xi ON phase17_x (a DESC)";
+    let to = [p1.as_str(), &p2, &i1, &i2, &x2];
+    let moves = [p1.as_str(), &p2, &i1, &i2, &x1];
+    let joins = [
+        p1.as_str(),
+        &p2,
+        &i1,
+        &i2,
+        "CREATE TABLE phase17_x (a int)",
+        own,
+    ];
+    // The new parent gets its index and its check by changes of their own.
+    let bare = "CREATE TABLE phase17_p2 (a int) PARTITION BY LIST (a)";
+    let gets = [p1.as_str(), bare, &i1, &x1];
+    let rows = ["INSERT INTO phase17_x VALUES (1)"];
+    for from in [&moves[..], &joins, &gets] {
+        for tick in [None, Some("Change table phase17_x: attach as a partition")] {
+            let postgres = EngineKind::Postgres;
+            let Some((pair, _)) = run_ticked(postgres, (from, &to), &rows, tick) else {
+                return;
+            };
+            let s = &pair.session;
+            assert_eq!(count(s, "SELECT * FROM phase17_x"), 1);
+            let of_p2 = "SELECT 1 FROM pg_inherits WHERE inhparent = 'phase17_p2'::regclass";
+            assert_eq!(count(s, of_p2), usize::from(tick.is_some()));
+            let index = "SELECT 1 FROM pg_index WHERE indrelid = 'phase17_x'::regclass \
+                         AND NOT indisunique";
+            assert_eq!(count(s, index), 1, "{from:?} {tick:?}");
+        }
+    }
+}
+
+#[test]
+fn an_index_of_a_materialized_view_is_there_again_unless_its_drop_is_ticked() {
+    let side = |kind: &str, index: bool| {
+        let mut out = vec![
+            format!("CREATE TABLE phase17_t (a {kind})"),
+            "CREATE MATERIALIZED VIEW phase17_m AS SELECT a FROM phase17_t".to_owned(),
+        ];
+        out.extend(index.then(|| "CREATE UNIQUE INDEX phase17_mi ON phase17_m (a)".to_owned()));
+        out
+    };
+    let rows = ["INSERT INTO phase17_t VALUES (1), (2)"];
+    let has_index = "SELECT 1 FROM pg_indexes WHERE indexname = 'phase17_mi' \
+                     AND schemaname = current_schema()";
+    let retyped = "Change table phase17_t: column a (type)";
+    let dropped = "Change materialized view phase17_m: drop index phase17_mi";
+    for (to, tick, there) in [
+        (side("bigint", true), None, 1),
+        (side("bigint", false), Some(retyped), 1),
+        (side("bigint", false), None, 0),
+        (side("bigint", false), Some(dropped), 0),
+        (side("int", false), Some(dropped), 0),
+    ] {
+        let from = side("int", true);
+        let from: Vec<&str> = from.iter().map(String::as_str).collect();
+        let to: Vec<&str> = to.iter().map(String::as_str).collect();
+        let Some((pair, _)) = run_ticked(EngineKind::Postgres, (&from, &to), &rows, tick) else {
+            return;
+        };
+        assert_eq!(count(&pair.session, has_index), there, "{to:?} {tick:?}");
+    }
+    // One that only the other side has is added without making the view again.
+    let (from, to) = (side("int", false), side("int", true));
+    let from: Vec<&str> = from.iter().map(String::as_str).collect();
+    let to: Vec<&str> = to.iter().map(String::as_str).collect();
+    let tick = Some("Change materialized view phase17_m: add index phase17_mi");
+    let (pair, _) = run_ticked(EngineKind::Postgres, (&from, &to), &[], tick).expect("a server");
+    assert_eq!(count(&pair.session, has_index), 1);
+}
+
+#[test]
+fn a_sqlite_trigger_that_writes_its_table_in_another_case_is_there_again() {
+    let side = |check: &str, column: &str| {
+        [
+            "CREATE TABLE phase17_p (id INTEGER PRIMARY KEY)".to_owned(),
+            "CREATE TABLE phase17_log (what TEXT)".to_owned(),
+            format!(
+                "CREATE TABLE phase17_t (a INT, b INT, CONSTRAINT phase17_f FOREIGN KEY (B) \
+                 REFERENCES PHASE17_P (ID){check})"
+            ),
+            "CREATE INDEX phase17_i ON PHASE17_T (B)".to_owned(),
+            format!("CREATE VIEW phase17_v AS SELECT a{column} FROM PHASE17_T"),
+            "CREATE TRIGGER phase17_r AFTER INSERT ON Phase17_T \
+             BEGIN INSERT INTO phase17_log VALUES ('table'); END"
+                .to_owned(),
+            "CREATE TRIGGER phase17_s INSTEAD OF INSERT ON PHASE17_V \
+             BEGIN INSERT INTO phase17_log VALUES ('view'); END"
+                .to_owned(),
+        ]
+    };
+    let check = ", CONSTRAINT phase17_k CHECK (a > 0)";
+    for (from, to, tick) in [
+        // The view changes, then the table is built again.
+        (side("", ""), side("", ", b"), None),
+        (side(check, ""), side("", ", b"), None),
+        (
+            side("", ""),
+            side(check, ""),
+            Some("Change table phase17_t: add constraint phase17_k"),
+        ),
+    ] {
+        let from: Vec<&str> = from.iter().map(String::as_str).collect();
+        let to: Vec<&str> = to.iter().map(String::as_str).collect();
+        let (pair, after) =
+            run_ticked(EngineKind::Sqlite, (&from, &to), &[], tick).expect("a file");
+        assert_eq!(there(&after), there(&pair.wanted), "{tick:?}");
+        let s = &pair.session;
+        for sql in [
+            "INSERT INTO phase17_t (a) VALUES (1)",
+            "INSERT INTO phase17_v (a) VALUES (1)",
+        ] {
+            ok(&pair.targets[0], &exec(s, sql), sql);
+        }
+        assert_eq!(count(s, "SELECT * FROM phase17_log"), 2, "{tick:?}");
+        let of_table = "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'phase17_i'";
+        assert_eq!(count(s, of_table), 1);
+    }
+}

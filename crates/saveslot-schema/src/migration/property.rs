@@ -8,12 +8,14 @@ use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
 use saveslot_core::EngineKind;
 use saveslot_model::{
-    Body, Constraint, ConstraintKind, DatabaseModel, Object, ObjectKind, SchemaModel, TableBody,
+    Body, Constraint, ConstraintKind, DatabaseModel, Index, Object, ObjectId, ObjectKind,
+    SchemaModel, TableBody, ViewBody,
 };
 
 use super::*;
 use crate::applied::applied;
-use crate::diff::{DiffOptions, diff, generated_name};
+use crate::ddl::Written;
+use crate::diff::{DiffOptions, attached_to, diff, generated_name};
 use crate::losses::left_by;
 use crate::{DdlFile, read_ddl};
 
@@ -59,28 +61,75 @@ struct More {
     back: bool,
     /// The sequence `o`, and the column of `t` or `u` that owns it.
     sequence: Option<Option<(bool, u8)>>,
-    /// Whether `p1` and `p2` are there, with a column `b`, a check and a unique constraint.
-    parents: [Option<(bool, bool, bool)>; 2],
-    /// `x` is a table by itself or a partition of one of them, with a check of its own.
-    child: Option<(u8, bool)>,
+    /// Whether `p1` and `p2` are there.
+    parents: [Option<Parent>; 2],
+    /// `x` is a table by itself or a partition of one of them, which are first.
+    child: Option<(u8, Own)>,
+    /// The materialized view has an index, on its first or second column.
+    view_index: Option<bool>,
+    /// See [`in_upper_case`].
+    upper: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Parent {
+    /// It has a column `b`.
+    wide: bool,
+    /// The number in the name of its check: the same check can have another name.
+    check: Option<bool>,
+    unique: bool,
+    index: bool,
+    trigger: bool,
+}
+
+/// What `x` has by itself.
+#[derive(Debug, Clone, Copy)]
+struct Own {
+    check: bool,
+    /// The check of a parent, under one of its names.
+    like_parent: Option<bool>,
+    index: bool,
+    trigger: bool,
 }
 
 fn more() -> impl Strategy<Value = More> {
-    let parent = || prop::option::weighted(0.7, any::<(bool, bool, bool)>());
+    let parent = || {
+        let pick = any::<(bool, Option<bool>, bool, bool, bool)>();
+        let parent = pick.prop_map(|(wide, check, unique, index, trigger)| Parent {
+            wide,
+            check,
+            unique,
+            index,
+            trigger,
+        });
+        prop::option::weighted(0.7, parent)
+    };
+    let own = any::<(bool, Option<bool>, bool, bool)>();
+    let own = own.prop_map(|(check, like_parent, index, trigger)| Own {
+        check,
+        like_parent,
+        index,
+        trigger,
+    });
     (
         prop::bool::weighted(0.4),
         any::<bool>(),
         prop::option::weighted(0.7, prop::option::weighted(0.7, any::<(bool, u8)>())),
         (parent(), parent()),
-        prop::option::weighted(0.9, any::<(u8, bool)>()),
+        prop::option::weighted(0.9, (any::<u8>(), own)),
+        any::<(Option<bool>, bool)>(),
     )
-        .prop_map(|(partitioned, back, sequence, (p1, p2), child)| More {
-            partitioned,
-            back,
-            sequence,
-            parents: [p1, p2],
-            child,
-        })
+        .prop_map(
+            |(partitioned, back, sequence, (p1, p2), child, (view_index, upper))| More {
+                partitioned,
+                back,
+                sequence,
+                parents: [p1, p2],
+                child,
+                view_index,
+                upper,
+            },
+        )
 }
 
 fn pick() -> impl Strategy<Value = Pick> {
@@ -232,27 +281,56 @@ impl Pick {
             .zip(self.more.parents)
             .filter_map(|(name, pick)| Some((name, pick?)))
             .collect();
-        for (name, (wide, check, unique)) in &parents {
-            let mut lines = vec!["a integer"];
-            lines.extend(wide.then_some("b integer"));
-            lines.extend(check.then_some("CONSTRAINT p_check CHECK (a > 0)"));
-            lines.extend(unique.then_some("CONSTRAINT p_unique UNIQUE (a)"));
+        let check = |second: bool| {
+            let name = if second { "p_other" } else { "p_check" };
+            format!("CONSTRAINT {name} CHECK (a > 0)")
+        };
+        let trigger = |name: &str, on: &str| {
+            format!("CREATE TRIGGER {name} AFTER INSERT ON {on} FOR EACH ROW EXECUTE FUNCTION f()")
+        };
+        for (name, p) in &parents {
+            let mut lines = vec!["a integer".to_owned()];
+            lines.extend(p.wide.then(|| "b integer".to_owned()));
+            lines.extend(p.check.map(check));
+            let unique = p
+                .unique
+                .then(|| format!("CONSTRAINT {name}_unique UNIQUE (a)"));
+            lines.extend(unique);
             let lines = lines.join(", ");
             out.push(format!(
                 "CREATE TABLE {name} ({lines}) PARTITION BY LIST (a)"
             ));
+            if p.index {
+                out.push(format!("CREATE INDEX {name}_i ON {name} (a DESC)"));
+            }
+            if p.trigger {
+                out.push(trigger("r_p", name));
+            }
         }
         let Some((of, own)) = self.more.child else {
             return;
         };
-        match parents.get(usize::from(of) % 3) {
+        let parent = parents.get(usize::from(of) % 3);
+        match parent {
             Some((name, _)) => out.push(format!(
                 "CREATE TABLE x PARTITION OF {name} FOR VALUES IN (1)"
             )),
             None => out.push("CREATE TABLE x (a integer, b integer)".to_owned()),
         }
-        if own {
+        if own.check {
             out.push("ALTER TABLE x ADD CONSTRAINT x_own CHECK (a < 9)".to_owned());
+        }
+        if let Some(second) = own.like_parent
+            && parent.is_none_or(|(_, p)| p.check.is_none())
+        {
+            out.push(format!("ALTER TABLE x ADD {}", check(second)));
+        }
+        if own.index {
+            out.push("CREATE INDEX x_i ON x (a DESC)".to_owned());
+        }
+        // The server refuses a second trigger of the name its parent's has.
+        if own.trigger && parent.is_none_or(|(_, p)| !p.trigger) {
+            out.push(trigger("r_p", "x"));
         }
     }
 
@@ -302,6 +380,17 @@ impl Pick {
             };
             out.push(format!("CREATE {kind} v AS {query}"));
             out.push("CREATE VIEW w AS SELECT v.a FROM v".to_owned());
+            if materialized
+                && server
+                && let Some(second) = self.more.view_index
+            {
+                let on = if second { "z" } else { "a" };
+                out.push(format!("CREATE INDEX v_i ON v ({on})"));
+            }
+            if engine == EngineKind::Sqlite {
+                let on = "CREATE TRIGGER r_v INSTEAD OF INSERT ON v BEGIN SELECT 1; END";
+                out.push(on.to_owned());
+            }
         }
         if let Some((on, on_u)) = self.trigger {
             let table = usize::from(on_u);
@@ -337,18 +426,50 @@ fn model(engine: EngineKind, pick: &Pick) -> DatabaseModel {
     assert_eq!(read.reports, [], "{engine:?}: {}", pick.sql(engine));
     let mut model = read.model;
     model.schemas.iter_mut().for_each(as_a_server_lists_it);
+    if pick.more.upper {
+        model
+            .schemas
+            .iter_mut()
+            .flat_map(|s| &mut s.objects)
+            .for_each(|o| in_upper_case(engine, o));
+    }
     model
+}
+
+/// What refers to a table or a column, written in another case than that: SQLite finds both, and
+/// MySQL and MariaDB the columns.
+fn in_upper_case(engine: EngineKind, o: &mut Object) {
+    let sqlite = engine == EngineKind::Sqlite;
+    if !sqlite && !engine.is_mysql_family() {
+        return;
+    }
+    match &mut o.body {
+        Body::Trigger(t) if sqlite => t.table.1.make_ascii_uppercase(),
+        Body::Table(t) => {
+            for c in &mut t.constraints {
+                c.columns.iter_mut().for_each(|n| n.make_ascii_uppercase());
+                if let Some(f) = &mut c.foreign {
+                    f.columns.iter_mut().for_each(|n| n.make_ascii_uppercase());
+                    if sqlite {
+                        f.table.make_ascii_uppercase();
+                    }
+                }
+            }
+            for key in t.indexes.iter_mut().flat_map(|i| &mut i.keys) {
+                key.expr.make_ascii_uppercase();
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Files say only of what a table is a partition. A server also lists what it has from there.
 fn as_a_server_lists_it(schema: &mut SchemaModel) {
-    let parents: Vec<Object> = schema
-        .objects
-        .iter()
-        .filter(|o| is_relation(o))
-        .cloned()
-        .collect();
+    let all = schema.objects.clone();
+    let parents: Vec<Object> = all.iter().filter(|o| is_relation(o)).cloned().collect();
+    let mut triggers = Vec::new();
     for o in &mut schema.objects {
+        let name = o.meta.name.clone();
         let Body::Table(t) = &mut o.body else {
             continue;
         };
@@ -372,7 +493,34 @@ fn as_a_server_lists_it(schema: &mut SchemaModel) {
             t.inherited.push(c.name.clone());
             t.constraints.push(c);
         }
+        let plain = |i: &&Index| !parent.constraints.iter().any(|c| c.name == i.name);
+        for i in parent.indexes.iter().filter(plain) {
+            // One it has already is used for it.
+            let own = t.indexes.iter().find(|j| j.keys == i.keys);
+            let name = own.map_or_else(|| "x_a_idx".to_owned(), |j| j.name.clone());
+            if own.is_none() {
+                let name = name.clone();
+                t.indexes.push(Index { name, ..i.clone() });
+            }
+            t.inherited.push(name);
+        }
+        let of = of.cloned();
+        let on_parent = |o: &&Object| match &o.body {
+            Body::Trigger(t) => of.as_ref().is_some_and(|(_, parent)| t.table.1 == *parent),
+            _ => false,
+        };
+        for mut o in all.iter().filter(on_parent).cloned() {
+            o.meta.id = ObjectId::path([schema.name.as_str(), &name, &o.meta.name]);
+            if let Body::Trigger(t) = &mut o.body {
+                let on = format!(" ON {} ", t.table.1);
+                let text = t.definition.as_ref();
+                t.definition = text.map(|d| d.replace(&on, &format!(" ON {name} ")));
+                t.table.1.clone_from(&name);
+            }
+            triggers.push(o);
+        }
     }
+    schema.objects.extend(triggers);
 }
 
 fn is_relation(o: &Object) -> bool {
@@ -395,7 +543,8 @@ fn lost(left: &DatabaseModel, right: &DatabaseModel, result: &DatabaseModel) -> 
         let kind = a.meta.kind == b.meta.kind
             || (is_relation(a) && is_relation(b))
             || (types(a.meta.kind) && types(b.meta.kind));
-        s == t && kind && a.meta.name == b.meta.name
+        let on = |o| attached_to(o).map(str::to_lowercase);
+        s == t && kind && a.meta.name == b.meta.name && on(a) == on(b)
     };
     let mut out = Vec::new();
     for o in &old {
@@ -409,6 +558,11 @@ fn lost(left: &DatabaseModel, right: &DatabaseModel, result: &DatabaseModel) -> 
         if let (Body::Table(o), Body::Table(n), Body::Table(r)) = (&o.1.body, &n.1.body, &r.1.body)
         {
             lost_in_table(o, n, r, &mut out);
+        }
+        if let (Body::View(o), Body::View(n), Body::View(r)) = (&o.1.body, &n.1.body, &r.1.body) {
+            let has = |v: &ViewBody, i: &Index| v.indexes.iter().any(|j| j.name == i.name);
+            let gone = o.indexes.iter().filter(|i| has(n, i) && !has(r, i));
+            out.extend(gone.map(|i| format!("index {}", i.name)));
         }
     }
     out
@@ -472,11 +626,35 @@ fn holds(
             engine,
         },
     );
+    let (old, new) = aligned(left, right);
+    let (left, right) = (
+        Side {
+            model: &old,
+            ..left
+        },
+        Side {
+            model: &new,
+            ..right
+        },
+    );
     let ticked = m.ticked_changes();
     match applied(&ticked, left, right) {
-        Ok(_) => {
-            let says = losses::check(m.changes(), &ticked, left, right, &DdlOptions::default());
-            let lost = lost(left.model, right.model, &left_by(&ticked, left, right));
+        Ok(target) => {
+            // A random model can hold what cannot be written. Only SQLite's statements are read.
+            let options = DdlOptions::default();
+            let script = written(&ticked, left, right, &options).ok();
+            let unwritten = (engine != EngineKind::Sqlite).then_some(Written {
+                statements: Vec::new(),
+                target,
+            });
+            let script = script.or(unwritten);
+            let script = script.as_ref();
+            let says = losses::check(m.changes(), &ticked, left, right, &options, script);
+            let lost = lost(
+                left.model,
+                right.model,
+                &left_by(&ticked, left, right, script),
+            );
             assert!(
                 lost.is_empty() && says.is_ok(),
                 "{lost:?} lost, {says:?}, by {:#?}\n{}",

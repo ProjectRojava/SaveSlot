@@ -2,9 +2,12 @@
 //! what ticking one pulls in, and the script of what is ticked. Pure: no I/O.
 
 use saveslot_core::{EngineKind, SchemaStatement};
+use saveslot_model::{ObjectKey, ObjectKind};
 
+use crate::ddl::written;
 use crate::diff::{AlterOp, Change, ChangeKind, ColumnChange, Side, Subject};
-use crate::{DdlError, DdlOptions, losses, script};
+use crate::names::aligned;
+use crate::{DdlError, DdlOptions, losses};
 
 #[derive(Debug, Clone, Default)]
 pub struct Migration {
@@ -89,9 +92,20 @@ impl Migration {
         options: &DdlOptions,
     ) -> Result<Vec<SchemaStatement>, DdlError> {
         let ticked = self.ticked_changes();
-        let statements = script(&ticked, from, to, options)?;
-        losses::check(&self.changes, &ticked, from, to, options)?;
-        Ok(statements)
+        let (left, right) = aligned(from, to);
+        let (from, to) = (
+            Side {
+                model: &left,
+                ..from
+            },
+            Side {
+                model: &right,
+                ..to
+            },
+        );
+        let script = written(&ticked, from, to, options)?;
+        losses::check(&self.changes, &ticked, from, to, options, Some(&script))?;
+        Ok(script.statements)
     }
 }
 
@@ -124,11 +138,22 @@ pub fn migration_text(
     out
 }
 
+/// An object in words. Triggers, rules and policies have a name only together with their table.
+pub(crate) fn object_words(key: &ObjectKey) -> String {
+    let on = match key.kind {
+        ObjectKind::Trigger | ObjectKind::Rule | ObjectKind::Policy => {
+            format!(" on {}", key.qualifier)
+        }
+        _ => String::new(),
+    };
+    format!("{} {}{on}", key.kind.label(), key.name)
+}
+
 /// What one change does, in words.
 pub fn describe(change: &Change) -> String {
     let what = match &change.object {
         Subject::Schema(name) => format!("schema {name}"),
-        Subject::Object(k) => format!("{} {}", k.kind.label(), k.name),
+        Subject::Object(k) => object_words(k),
     };
     match &change.kind {
         ChangeKind::Create => format!("Create {what}"),
