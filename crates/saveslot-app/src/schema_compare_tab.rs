@@ -6,6 +6,7 @@ use crate::i18n::t;
 use saveslot_core::timing::ActionTag;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -30,15 +31,12 @@ use saveslot_schema::{
     Selection, Side, Subject, describe_change, diff, generate_script, migration_text, read_ddl,
     renames,
 };
-use saveslot_store::{ModelSnapshots, SnapshotInfo};
+use saveslot_store::{ModelSnapshots, SnapshotInfo, read_ddl_folder};
 
 use crate::diff_view::DiffView;
 use crate::profile_connections::ProfileConnections;
 use crate::state::AppState;
 use crate::ui;
-
-/// DDL folders larger than this are refused: the files are held in memory.
-const MAX_FOLDER_BYTES: u64 = 32 * 1024 * 1024;
 
 pub enum SchemaCompareEvent {
     OpenQuery { database: String, sql: String },
@@ -167,55 +165,45 @@ fn snapshot_label(s: &SnapshotInfo) -> String {
     )
 }
 
-/// Every `.sql` file below `folder`, named by its path inside it.
-fn read_folder(folder: &Path) -> Result<Vec<DdlFile>, String> {
-    let mut files = Vec::new();
-    let mut total = 0u64;
-    let mut folders = vec![folder.to_path_buf()];
-    while let Some(dir) = folders.pop() {
-        let entries =
-            std::fs::read_dir(&dir).map_err(|e| format!("Cannot read {}: {e}", dir.display()))?;
-        for entry in entries {
-            let entry = entry.map_err(|e| format!("Cannot read {}: {e}", dir.display()))?;
-            let path = entry.path();
-            // Links are not followed: a loop of them would not end.
-            let kind = entry
-                .file_type()
-                .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
-            if kind.is_dir() {
-                folders.push(path);
-            } else if kind.is_file()
-                && path
-                    .extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("sql"))
-            {
-                total += entry.metadata().map(|m| m.len()).unwrap_or(0);
-                if total > MAX_FOLDER_BYTES {
-                    return Err(format!(
-                        "The .sql files of {} are larger than {} MB.",
-                        folder.display(),
-                        MAX_FOLDER_BYTES / 1024 / 1024
-                    ));
-                }
-                let text = std::fs::read_to_string(&path)
-                    .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
-                files.push(DdlFile {
-                    name: path
-                        .strip_prefix(folder)
-                        .unwrap_or(&path)
-                        .to_string_lossy()
-                        .into_owned(),
-                    text,
-                });
-            }
-        }
+/// The DDL files of `folder`, and a report for each thing in it that could not be read.
+fn ddl_files(folder: &Path) -> Result<(Vec<DdlFile>, Vec<Report>), String> {
+    let read = read_ddl_folder(folder, &[], &AtomicBool::new(false)).map_err(|e| e.to_string())?;
+    if read.files.is_empty() {
+        return Err(match read.unread.first() {
+            Some(u) => format!("Cannot read {}: {}", u.name, u.why),
+            None => format!("{} holds no .sql files.", folder.display()),
+        });
     }
-    if files.is_empty() {
-        return Err(format!("{} holds no .sql files.", folder.display()));
+    let files = read
+        .files
+        .into_iter()
+        .map(|f| DdlFile {
+            name: f.name,
+            text: f.text,
+        })
+        .collect();
+    let unread = read
+        .unread
+        .into_iter()
+        .map(|u| Report {
+            kind: ReportKind::Unsupported,
+            file: u.name,
+            line: 1,
+            message: u.why,
+            // The whole file, not a statement of it.
+            statement: String::new(),
+        })
+        .collect();
+    Ok((files, unread))
+}
+
+/// One line for a report: of a statement, or of a whole file.
+fn report_text(r: &Report) -> String {
+    if r.statement.is_empty() {
+        format!("{}: {}", r.file, r.message)
+    } else {
+        format!("{}:{}: {} — {}", r.file, r.line, r.message, r.statement)
     }
-    // The reader applies them as given, and a folder lists in no particular order.
-    files.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(files)
 }
 
 /// The DDL of one object, for the side-by-side view; empty when the side does not have it.
@@ -496,10 +484,12 @@ impl SchemaCompareTab {
                         other.and_then(|o| o.model.schemas.first().map(|s| s.name.clone()));
                     let path = folder.clone();
                     let wanted_schema = schema.clone();
-                    let read = cx
+                    let (read, unread) = cx
                         .background_spawn(async move {
-                            read_folder(&path).map(|files| {
-                                read_ddl(engine, &database, wanted_schema.as_deref(), &files)
+                            ddl_files(&path).map(|(files, unread)| {
+                                let read =
+                                    read_ddl(engine, &database, wanted_schema.as_deref(), &files);
+                                (read, unread)
                             })
                         })
                         .await?;
@@ -507,13 +497,19 @@ impl SchemaCompareTab {
                     if let Some(schema) = schema {
                         model.schemas.retain(|s| s.name == schema);
                         if model.schemas.iter().all(|s| s.objects.is_empty()) {
-                            return Err(format!(
+                            let mut why = format!(
                                 "The files of {} define nothing in the schema {schema}. The two \
                                  sides are compared by schema name.",
                                 folder.display()
-                            ));
+                            );
+                            // What was not read may be what defines it.
+                            for r in &unread {
+                                why.push_str(&format!(" {}.", report_text(r)));
+                            }
+                            return Err(why);
                         }
                     }
+                    reports.extend(unread);
                     reports.extend(read.reports);
                     sides[i] = Some(Loaded {
                         model,
@@ -1038,14 +1034,12 @@ impl Render for SchemaCompareTab {
             .collect();
         if !unread.is_empty() {
             let mut list = v_flex().child(format!(
-                "{} statement(s) of the files were not read, so differences below may be wrong:",
+                "{} statement(s) or file(s) of the folders were not read, so differences below may \
+                 be wrong:",
                 unread.len()
             ));
             for r in unread {
-                list = list.child(format!(
-                    "{}:{}: {} — {}",
-                    r.file, r.line, r.message, r.statement
-                ));
+                list = list.child(report_text(r));
             }
             root = root.child(
                 div()
@@ -1171,6 +1165,16 @@ mod testing {
                 .enumerate()
                 .map(|(i, c)| (describe_change(c), m.is_ticked(i)))
                 .collect()))
+        }
+
+        /// What of the folders is not in the comparison.
+        pub fn reports_for_test(&self) -> Vec<String> {
+            self.compared
+                .iter()
+                .flat_map(|c| &c.reports)
+                .filter(|r| r.kind == ReportKind::Unsupported)
+                .map(report_text)
+                .collect()
         }
 
         pub fn tick_all_for_test(&mut self, cx: &mut Context<Self>) {

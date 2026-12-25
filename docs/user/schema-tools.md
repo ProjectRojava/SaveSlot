@@ -174,7 +174,9 @@ Right-click a schema and choose **Compare schema…**. Each side is one of:
 - **Database**: a schema of this connection.
 - **Snapshot**: a schema as it was when you chose **Save model snapshot** on it. To compare two connections,
   save a snapshot in one and pick it in the other.
-- **DDL files**: a folder of `.sql` files, read in name order, subfolders included.
+- **DDL files**: a folder of `.sql` files, read in name order, subfolders included. Links and the `.git` folder are
+  left out. More than 32 MB of files is refused. A file that cannot be read is listed above the result, and the others
+  are compared.
 
 Schemas are compared by name. Press **Compare**. The list shows what is only on the left, only on the right and
 different; click a line to see the object's definition on both sides. **Show equal objects** lists the rest.

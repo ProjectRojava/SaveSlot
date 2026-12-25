@@ -209,3 +209,85 @@ fn a_snapshot_shows_what_changed_since_and_bad_folders_are_refused(cx: &mut Test
     let refused = compare(cx, &tab).expect_err("nothing defined");
     assert!(refused.contains("define nothing"), "{refused}");
 }
+
+#[gpui_kit::test]
+fn a_folder_is_applied_by_name_and_a_file_that_cannot_be_read_is_reported(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut settings = SqliteSettings::new(dir.path().join("phase14_ddl.sqlite"));
+    settings.open_mode = SqliteOpenMode::Create;
+    let c = connect_profile(
+        cx,
+        ConnectionProfile::sqlite("phase14_ddl", settings),
+        None,
+        |_| {},
+    );
+    let session = c.conns.read_with(cx, |p, _| p.session.clone());
+    assert!(run_sql(
+        cx,
+        &session,
+        "CREATE TABLE phase14_t (n INTEGER, m INTEGER)"
+    ));
+    let files = tempfile::tempdir().expect("tempdir");
+    let write = |name: &str, text: &[u8]| {
+        std::fs::write(files.path().join(name), text).expect("written");
+    };
+    // The second by name alters the table of the first.
+    write("b.sql", b"ALTER TABLE phase14_t ADD COLUMN m INTEGER;");
+    write("a.sql", b"CREATE TABLE phase14_t (n INTEGER);");
+    let tab = open(cx, &c, "main");
+    tab.update(cx, |t, cx| t.set_folder_for_test(1, files.path(), cx));
+    assert_eq!(compare(cx, &tab), Ok(Vec::new()));
+    let reports = |cx: &mut TestAppContext| tab.read_with(cx, |t, _| t.reports_for_test());
+    assert_eq!(reports(cx), Vec::<String>::new());
+
+    write("c.sql", &[0xff, 0xfe]);
+    assert_eq!(compare(cx, &tab), Ok(Vec::new()));
+    assert_eq!(reports(cx), ["c.sql: is not UTF-8 text"]);
+
+    // With nothing left to compare, the reason is what there is to say.
+    std::fs::remove_file(files.path().join("a.sql")).expect("removed");
+    std::fs::remove_file(files.path().join("b.sql")).expect("removed");
+    let refused = compare(cx, &tab).expect_err("nothing read");
+    assert!(refused.contains("c.sql: is not UTF-8 text"), "{refused}");
+    write("d.sql", b"-- nothing here\n");
+    let refused = compare(cx, &tab).expect_err("nothing defined");
+    assert!(refused.contains("define nothing"), "{refused}");
+    assert!(refused.contains("c.sql: is not UTF-8 text"), "{refused}");
+}
+
+#[test]
+fn a_file_of_a_windows_editor_is_read_from_its_first_line() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("a.sql"),
+        "\u{feff}CREATE TABLE t (id int);\r\nCREATE TABLE u (id int);",
+    )
+    .expect("written");
+    let folder =
+        saveslot_store::read_ddl_folder(dir.path(), &[], &Default::default()).expect("a folder");
+    let files: Vec<saveslot_schema::DdlFile> = folder
+        .files
+        .into_iter()
+        .map(|f| saveslot_schema::DdlFile {
+            name: f.name,
+            text: f.text,
+        })
+        .collect();
+    let read = saveslot_schema::read_ddl(saveslot_core::EngineKind::Postgres, "db", None, &files);
+    assert_eq!(read.reports, []);
+    let line = |name: &str| {
+        let object = read
+            .model
+            .schemas
+            .iter()
+            .flat_map(|s| &s.objects)
+            .find(|o| o.meta.name == name)
+            .expect("the table");
+        read.places
+            .get(&object.meta.id, None)
+            .expect("a place")
+            .line
+    };
+    assert_eq!((line("t"), line("u")), (1, 2));
+}

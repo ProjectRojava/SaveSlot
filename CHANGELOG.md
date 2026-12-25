@@ -29,6 +29,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - `CLAUDE.md`: changelog entries are short, written for the end user, and link the related GitHub issue.
 - Added the saved-connection data for folders of DDL files and a capability that says whether statements run.
 - The DDL reader says which file and line define each object, and reads files in the order it is given.
+- DDL folders are read in one place. Schema compare now reports a file it cannot read and compares the rest, and leaves out `.git`.
 - Folders of DDL files are now saved in `connections.toml` (now version 2) and in workspaces (format 2 only when they hold one). Their paths use `/`, and a folder reached through a link can be shared.
 - Design for DDL folders as data sources (`docs/superpowers/specs/2026-12-25-ddl-folder-data-sources-design.md`). Its build plan is in `docs/superpowers/plans/`.
 - Design and build plan for newer files and weekly tests (`docs/superpowers/specs/2026-12-24-newer-files-and-weekly-tests-design.md`).
