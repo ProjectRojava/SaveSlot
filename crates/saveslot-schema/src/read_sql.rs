@@ -1,10 +1,11 @@
 //! DDL files to a model (Phase 14n, ADR-067): `CREATE`, `ALTER`, `DROP`, `COMMENT` and `GRANT`
-//! statements applied in order, so that the diff engine can compare files with a database. Pure:
-//! the caller reads the files.
+//! statements applied in order, so that the diff engine can compare files with a database and a
+//! DDL folder can be browsed (ADR-097). Pure: the caller reads the files.
 //!
 //! It reads what SaveSlot's own generator writes and the common hand-written forms. Anything else
 //! is reported with its file and line; nothing is dropped silently. The model holds text as
-//! written and leaves spelling to the diff engine's normalisation (ADR-058).
+//! written and leaves spelling to the diff engine's normalisation (ADR-058), except CockroachDB's
+//! `INT`, which is read as the 8 bytes the server makes of it.
 
 use std::collections::HashMap;
 

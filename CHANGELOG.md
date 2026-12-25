@@ -6,11 +6,13 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Added
 
+- DDL folders: open a folder of `.sql` files as a data source to browse it, write SQL against it and compare it with a database. Nothing in it runs.
 - When a newer version of SaveSlot saved your files, SaveSlot now stops and tells you which version you need. It changes nothing.
 - SaveSlot warns you when it cannot keep the text of your consoles and unsaved files for the next start. It asks before you quit or disconnect, so you can save the text first.
 
 ### Changed
 
+- SaveSlot 0.9 can no longer read connections saved by this version: it renames the file and starts with an empty list.
 - Schema compare: a file of a DDL folder that cannot be read is now listed, and the rest are compared. Links are listed too, and `.git` is left out.
 
 ### Fixed
@@ -31,39 +33,18 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - SQLite: schema compare, DDL and the table dialog now show whether a key column can hold NULL, which SQLite allows for most keys without `NOT NULL`. A snapshot from an older version can show this as a difference.
 - SQLite: changing a table with an `INTEGER PRIMARY KEY DESC` column no longer replaces the NULLs in it with numbers.
 - CockroachDB, MySQL and MariaDB: renaming a column of a unique key in the table dialog no longer replaces the key's index with a plain ascending one.
-- Schema compare: the script makes only the changes you tick. In SQLite it could drop a column you had not ticked, with its data, when another change rebuilt the table.
-- Schema compare: a changed constraint, key or unique index is no longer dropped without its new version, also when that has another name. By default, the script dropped the old one and left out the new one.
-- Schema compare: ticking a change now also ticks the columns, types, sequences and functions it uses, or what still uses the one it drops.
-- Schema compare: a script no longer deletes something you did not tick along with something you did, such as a partition and its rows with its old parent table. If it still would, SaveSlot writes no script and says what to tick.
-- PostgreSQL: in schema compare, a partition that is taken out of its table no longer loses its triggers unnoticed.
-- PostgreSQL and CockroachDB: in schema compare, a materialized view that is dropped and made again no longer loses an index without saying so. Each index is now a change of its own.
-- SQLite: schema compare and the table dialog no longer drop a trigger that writes the name of its table or view in other capitals.
-- SQLite: comparing with DDL files now finds a table that an index, trigger or `ALTER TABLE` writes in other capitals.
+- Schema compare: a script could delete what you had not ticked, such as a column or partition with its data, or, even with the default ticks, a constraint or key. It now makes only the changes you tick or says what else to tick, so check scripts made with 0.9.0 before you run them.
+- Schema compare: a script no longer loses triggers of a detached partition (PostgreSQL) or indexes of a rebuilt materialized view (PostgreSQL, CockroachDB). Neither it nor the table dialog drops a SQLite trigger that writes its table's name in other capitals.
 - PostgreSQL and CockroachDB: in schema compare, a view or function that is only dropped and made again keeps its privileges and comment.
-- Schema compare: choosing the other direction while a comparison runs now changes the script too.
-- CockroachDB: comparing a schema with DDL files now reads `INT` and `INTEGER`, and arrays of them, as 8 bytes, as the server does.
+- Schema compare: ticking a change now also ticks what it uses, or what still uses the object it drops. Choosing the other direction during a comparison now changes the script too.
+- Schema compare with DDL files: SQLite table names in other capitals are now found, and CockroachDB `INT` and `INTEGER` are read as 8 bytes.
 
 ### Internal
 
-- DDL folders, SQLite: a foreign key or a second `CREATE TABLE` that writes a table's name in other capitals now finds that table.
+- DDL folders (ADR-097): a session without a server that refuses to run anything, one `RUNS_STATEMENTS` capability, and one folder reader shared with schema compare that says where each object is defined.
+- DDL folders are saved in `connections.toml` (now version 2) and `workspace.toml` (format 2 only when it holds one). Design and plan are in `docs/superpowers/`.
 - Release notes on GitHub leave out the changelog's Internal section.
 - `CLAUDE.md`: changelog entries are short, written for the end user, and link the related GitHub issue.
-- Added the saved-connection data for folders of DDL files and a capability that says whether statements run.
-- The DDL reader says which file and line define each object, and reads files in the order it is given.
-- DDL folders are read in one place, ready for DDL folder data sources.
-- Folders of DDL files are now saved in `connections.toml` (now version 2) and in workspaces (format 2 only when they hold one). Their paths use `/`, and a folder reached through a link can be shared.
-- Added a session for folders of DDL files. It answers questions about structure and refuses to run anything.
-- Folders of DDL files: clearer notices when one cannot be read, and the explorer filter matches the shown name.
-- DDL folders can be added, edited and tested in the connection form. Their path is a full path; a leading `~` is your home folder.
-- A saved folder of DDL files opens in the main window: its objects are in the explorer and follow the files as they change.
-- Opening an object of a DDL folder opens its file at the statement that created it, and Copy DDL works without a server.
-- A file of a DDL folder reached through a link opens in one tab, whichever way it is opened.
-- What needs a server is hidden for a DDL folder: menus, Find Action, Run and the server items of the status bar. Asked for another way, it is refused in plain words.
-- DDL folders: Find usages, the banner of a file mapped to one and the production tag no longer speak of running or changing a database.
-- A Problems tab lists what was not read from a DDL folder, with skipped statements on request. It opens from the "not read" count in the status bar or with Show problems.
-- The Problems tab of a large DDL folder sorts and counts its list only after a read that changed it.
-- Schema compare can use a saved DDL folder as either side, and works in a DDL folder's own window. Two folders are compared in the default schema of the first saved one. "Open in console" is shown only when the script is for the connected database.
-- Design for DDL folders as data sources (`docs/superpowers/specs/2026-12-25-ddl-folder-data-sources-design.md`). Its build plan is in `docs/superpowers/plans/`.
 - Design and build plan for newer files and weekly tests (`docs/superpowers/specs/2026-12-24-newer-files-and-weekly-tests-design.md`).
 - The slow CI checks run weekly (`weekly.yml`) instead of nightly, and test each PostgreSQL and CockroachDB version once.
 - Tests open real files from every release since 0.3 and check that nothing is lost.
@@ -75,9 +56,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - The code passes the stricter lints of Rust 1.101, which CI now uses.
 - The fuzz job runs again; it was built with stable Rust, which cannot fuzz.
 - The explain and search cancel tests no longer fail now and then.
-- Property tests run scripts of randomly ticked changes on SQLite files and PostgreSQL and check that no other change is made, no value is lost, and nothing both sides have is dropped.
-- ADR-068: every migration script is checked for what it would delete without a tick, apart from the dependencies between changes. Property tests assert that the default ticks give a script, unless the engine cannot make the change at all.
-- ADR-068: the check of a migration script covers the triggers of a detached partition, the indexes of materialized views and SQLite's own statements, and compares names as the database does.
+- ADR-068: every migration script is checked for what it would delete without a tick, and property tests run randomly ticked scripts on SQLite and PostgreSQL.
 
 ## [0.9.0] - 2026-12-24
 

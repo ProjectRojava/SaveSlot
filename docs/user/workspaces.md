@@ -60,6 +60,15 @@ workspace**. A workspace data source is shared with everyone who opens the folde
   connection on your computer.
 - It may mark itself read-only or production. It cannot remove a tag you set.
 
+## Sharing a DDL folder
+
+A [DDL folder](connections.md#ddl-folders) inside the workspace can be a workspace data source. Say the workspace is `shop` and its files are in `shop/db`. Add a **DDL folder** data source for `shop/db` and choose **This workspace** under **Save in**. The shared file stores it as `db`, so it works on every computer.
+
+- The folder must be inside the workspace folder. A link that leads outside is not read.
+- Map files or folders to it with **Data source…**, as for any data source. They complete and check names against the folder.
+- They never run. When you are connected elsewhere, the banner above the file offers to switch.
+- SaveSlot 0.9 does not know DDL folders. Once the workspace holds one, 0.9 cannot change the workspace's shared settings.
+
 ## Local history
 
 SaveSlot keeps earlier versions of every file and console, apart from Git: when you save, when you

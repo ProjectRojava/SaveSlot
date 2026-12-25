@@ -6,6 +6,7 @@ One word per concept, the same in code, UI text and docs. Decisions are in `docs
 
 - **Profile**: a saved connection. The explorer and some UI text call it a **data source**.
 - **Session**: a live connection, served by one actor.
+- **DDL folder**: a data source that is a folder of `.sql` files. It has structure and no server, so nothing runs on it.
 - **Capability**: something an engine or server can do. The UI asks for capabilities, never for the engine.
 
 ## Data

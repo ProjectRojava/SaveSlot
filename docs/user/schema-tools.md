@@ -167,6 +167,33 @@ Things to know:
 - A selection does not pull in what it needs: a table that uses a type or refers to a table you left out fails to
   load into an empty database.
 
+## DDL folders
+
+A [DDL folder](connections.md#ddl-folders) opens in the normal window. The explorer shows one database, named after the data source, with the schemas and objects the files define. Search, **Find usages**, bookmarks, dependencies, diagrams, **Generate SQL**, **Copy DDL**, **Save model snapshot** and schema compare work. Whatever needs a server is not shown, such as running a query, opening a table's data, importing and changing tables. The status bar shows "DDL folder" and the dialect.
+
+Query tabs and files complete names and check your SQL against the folder. There is no **Run**.
+
+Press Enter or double-click on an object to open its file, with the cursor on the statement that created it. A column, index or constraint without a statement of its own opens its table's. An object that is changed later with `ALTER TABLE` still opens at its `CREATE`.
+
+SaveSlot follows the files. A saved change shows up within about a second; text you have not saved does not count. **Refresh** reads the folder again. If the folder goes away, the last structure stays and you are told.
+
+### What is not read
+
+Click **not read** in the status bar, or choose **Show problems**, to open the **Problems** tab. Each row has the file, the line, the reason and the start of the statement. Click a row to open it.
+
+- **Not read** means the structure shown lacks something a file says. These are counted. Examples: a kind of statement SaveSlot does not know, a file that is not UTF-8, a link, or a reference to a table that no file defines. [Comparing schemas](#comparing-schemas) lists more.
+- **Skipped** covers data, settings and transaction statements. Turn on **Show skipped** to see them.
+
+Do not trust a result until you have looked at what was not read.
+
+### Limits
+
+- If you have added lines above a statement and not saved them, the cursor lands that many lines too high.
+- On CockroachDB, `int` in the arguments of a function can show as a difference in compare.
+- On CockroachDB, so can columns made with `serial` or `int`, if you changed the server settings for serial numbers or for the size of `int`.
+- More than 32 MB of `.sql` files is refused. Links inside the folder are not followed, and the `.git` folder is left out.
+- SaveSlot never writes to the folder for you. You can edit the files yourself and save them.
+
 ## Comparing schemas
 
 Right-click a schema and choose **Compare schema…**. Each side is one of:
@@ -177,6 +204,14 @@ Right-click a schema and choose **Compare schema…**. Each side is one of:
 - **DDL files**: a folder of `.sql` files, read in name order, subfolders included. The `.git` folder is left out.
   More than 32 MB of files is refused. Links are not followed. A file or link that is not read is listed above the
   result, and the others are compared.
+- **DDL source**: a [DDL folder](connections.md#ddl-folders) you have saved, on this computer or in the open
+  workspace. It is read with its own dialect, schema and **Read first** order. Its dialect must fit the other side:
+  PostgreSQL and CockroachDB fit each other; SQLite, MySQL and MariaDB only themselves.
+
+One schema is compared. If both sides are folders, it is the default schema of the first saved folder. In a DDL
+folder's own window, **Database** means that folder's schemas. To compare a folder with a live database, connect to
+the database and choose **DDL source**. If the script changes the folder, you can copy or save it; SaveSlot does not
+write it into your files.
 
 Schemas are compared by name. Press **Compare**. The list shows what is only on the left, only on the right and
 different; click a line to see the object's definition on both sides. **Show equal objects** lists the rest.

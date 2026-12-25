@@ -1,11 +1,11 @@
 # Connections
 
 SaveSlot connects to **PostgreSQL** and **CockroachDB** (stub: expanded before the beta release), to **MySQL** and **MariaDB** (see [MySQL and MariaDB](#mysql-and-mariadb)), and opens
-**SQLite** files: see [SQLite files](sqlite.md).
+**SQLite** files: see [SQLite files](sqlite.md). It also opens a folder of `.sql` files that describe a database: see [DDL folders](#ddl-folders).
 
 ## Creating a connection
 
-1. **New connection** (Ctrl+N, or ⌘N on macOS) opens the form in a dialog. Pick what you connect to: **Server** (PostgreSQL or CockroachDB; which one is detected when you connect), **MySQL** (MySQL or MariaDB, detected the same way) or **SQLite file** (see [SQLite files](sqlite.md)).
+1. **New connection** (Ctrl+N, or ⌘N on macOS) opens the form in a dialog. Pick what you connect to: **Server** (PostgreSQL or CockroachDB; which one is detected when you connect), **MySQL** (MySQL or MariaDB, detected the same way), **SQLite file** (see [SQLite files](sqlite.md)) or **DDL folder** (see [DDL folders](#ddl-folders)).
 2. For a server, paste a `postgresql://` URL into the box under the *Server* / *SQLite file* switch and every field fills at once (a URL you type is applied when you press Enter);
    the password moves to the password field and is never kept in the URL or the config file. A URL with no password makes a connection that signs in without one: connecting does not ask. If the server does want a password, type it in the password field, or choose **Ask every time** under **Password from**. The URL then takes the box's place, coloured by part (user, password, host, port, database, TLS settings), with the password shown as dots; each field it filled has a dot in the same colour beside its label until you change that field, and the *Security* tab's dot takes the TLS colour when the URL set TLS. The **×** beside it gives you an empty box to paste another URL. A URL for this machine (`localhost`, `*.localhost`, `127.0.0.1` or `::1`) sets the environment to *Dev* if you have not picked one; change it under *Organise* if that is wrong. Or fill in the fields yourself:
    the **Connection** tab has the host and port, database and user, where the password comes from, and how the connection is organised (folder, environment, read-only).
@@ -54,6 +54,33 @@ SaveSlot uses rustls, which is stricter than libpq: certificates that only have 
 A read-only profile sets `default_transaction_read_only = on` for the session; if the server refuses, the connection fails.
 This stops accidental writes, **but it is not a security boundary**: a user can still run `SET default_transaction_read_only = off`
 or `BEGIN READ WRITE`. Use a database role without write privileges when that matters.
+
+## DDL folders
+
+A DDL folder is a data source made of `.sql` files, such as the `CREATE TABLE` statements your team keeps in Git. There is no server. You can browse it, write SQL against it and compare it with a database, but nothing runs. For example:
+
+```
+shop/db/
+  types.sql
+  tables/
+    customers.sql
+    orders.sql
+  views/
+    open_orders.sql
+```
+
+To add it, choose **New connection**, then **DDL folder**:
+
+- **Folder**: the folder with the files. Type a full path, or use **Choose…**. A leading `~` is your home folder. A path such as `db` or `./db` is refused.
+- **Dialect**: the database the files are written for: PostgreSQL, CockroachDB, SQLite, MySQL or MariaDB.
+- **Schema**: where names written without a schema belong. It starts as `public` (PostgreSQL, CockroachDB) or `main` (SQLite). MySQL and MariaDB have no such default, so you must fill it in.
+- **Read first** (optional): files or subfolders inside the folder, one per line, read in that order. The rest are read in name order. In the example, write `types.sql` and `tables/`, because the tables use the types and the views use the tables. An entry that does not exist is listed as a problem.
+
+If you leave **Name** empty, it is the folder's name. **Test connection** reads the folder and says what it found, for example "42 objects in 2 schemas, 3 statements not read". Then choose **Save connection**. In a workspace you can share it with your team: see [Workspaces](workspaces.md#sharing-a-ddl-folder).
+
+What you can do once it is open is in [Schema tools](schema-tools.md#ddl-folders).
+
+SaveSlot 0.10 writes `connections.toml` in a new form. If you go back to 0.9, it renames that file and starts with an empty list; the file is kept.
 
 ## Where things are stored
 
