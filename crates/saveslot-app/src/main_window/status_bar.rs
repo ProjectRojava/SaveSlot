@@ -183,6 +183,17 @@ impl MainWindow {
         ui::data_font(item, cx)
     }
 
+    /// What the environment block says when pointed at.
+    pub(crate) fn env_tip(&self, cx: &App) -> String {
+        let c = self.conns.read(cx);
+        // Nothing is applied to a data source without a server, so nothing is confirmed.
+        if c.profile.color == EnvTag::Prod && c.runs_statements() {
+            t!("status-env-prod-tip")
+        } else {
+            t!("status-env-tip", name = c.profile.name.clone())
+        }
+    }
+
     pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
         let (fg, border) = (theme.foreground, theme.border);
@@ -216,11 +227,7 @@ impl MainWindow {
                 EnvTag::Staging => IconName::FlaskConical,
                 _ => IconName::Tag,
             };
-            let tooltip = if profile.color == EnvTag::Prod {
-                t!("status-env-prod-tip")
-            } else {
-                t!("status-env-tip", name = profile.name.clone())
-            };
+            let tooltip = self.env_tip(cx);
             left.push(
                 h_flex()
                     .id("status-env")

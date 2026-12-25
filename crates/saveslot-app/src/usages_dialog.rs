@@ -281,6 +281,24 @@ impl UsagesDialog {
         this
     }
 
+    /// Said of the objects' sources, which are listed and never rewritten.
+    pub fn object_note(&self) -> String {
+        if self.runs {
+            t!("usages-in-database")
+        } else {
+            t!("usages-from-ddl")
+        }
+    }
+
+    /// What is searched when a workspace is open.
+    pub fn scope_note(&self) -> String {
+        if self.runs {
+            t!("usages-scope")
+        } else {
+            t!("usages-scope-ddl")
+        }
+    }
+
     /// The workspace's files that belong to this data source and database, and how many are
     /// mapped elsewhere. `Err` while the workspace is still being read.
     fn workspace_files(&self, cx: &gpui_kit::App) -> Result<(Vec<Todo>, usize), ()> {
@@ -906,9 +924,9 @@ impl Render for UsagesDialog {
                             ),
                     )
                     .child(Label::new(g.label.clone()).font_semibold())
-                    .children(in_database.then(|| {
-                        Label::new("in the database, not changed here").text_color(muted)
-                    })),
+                    .children(
+                        in_database.then(|| Label::new(self.object_note()).text_color(muted)),
+                    ),
             );
             for (ii, o) in g.items.iter().enumerate() {
                 let kind = match (o.access, o.possible) {
@@ -944,10 +962,9 @@ impl Render for UsagesDialog {
         }
         let statement = self.statement(cx);
         let scope = if self.in_workspace {
-            div().flex_1().child(
-                Label::new("Open tabs, every file of the workspace and the database")
-                    .text_color(muted),
-            )
+            div()
+                .flex_1()
+                .child(Label::new(self.scope_note()).text_color(muted))
         } else {
             div().flex_1().child(Input::new(&self.folder))
         };

@@ -16,7 +16,10 @@ use gpui_kit::{
 };
 use saveslot_core::timing::ActionTag;
 use saveslot_core::workspace::Mapping;
-use saveslot_core::{ConnectionProfile, DdlSettings, EngineKind, SqliteOpenMode, SqliteSettings};
+use saveslot_core::{
+    ConnectionProfile, DdlSettings, EngineKind, EnvTag, SqliteOpenMode, SqliteSettings,
+};
+use saveslot_lang::UsageTarget;
 use saveslot_model::{
     ConstraintKind, DatabaseModel, Group, NodeKind, ObjectId, ObjectKind, group_node_id,
 };
@@ -37,6 +40,7 @@ use crate::routine_tab::RoutineTarget;
 use crate::sidebar::{MenuKind, SidebarEvent, ddl_menu_items};
 use crate::state::AppState;
 use crate::ui_tests::{Connected, connect_profile, has_label, open, rows, setup, wait_for};
+use crate::usages_dialog::{UsagesTarget, open_usages_dialog};
 
 const NAME: &str = "Shop schema";
 const T: &str = "CREATE TABLE t (id int PRIMARY KEY);\n";
@@ -1220,10 +1224,6 @@ fn an_action_that_needs_a_server_does_nothing(cx: &mut TestAppContext) {
     let count = sessions(cx, &c);
     for id in &ids {
         for action in actions() {
-            // Opening is what Enter does as well, and that opens the file.
-            if matches!(*action, "OpenData" | "OpenStructure" | "OpenInfo") {
-                continue;
-            }
             cx.update_window(c.window, |_, w, cx| {
                 c.sidebar.update(cx, |s, cx| {
                     s.select(id, cx);
@@ -1454,6 +1454,11 @@ fn a_mapped_script_completes_and_does_not_run(cx: &mut TestAppContext) {
         Some(NAME),
         "the banner names the folder"
     );
+    assert_eq!(
+        q.read_with(cx, |q, cx| q.elsewhere_text(cx)).as_deref(),
+        Some("This file is for Shop schema, a folder of DDL files."),
+        "there is nothing to run it on"
+    );
     click(cx, c.window, "switch-source", MouseButton::Left);
     assert!(has_dialog(cx, &c), "disconnecting is asked first");
     cx.simulate_keystrokes(c.window, "enter");
@@ -1617,6 +1622,45 @@ fn find_usages_has_no_rename_in_the_database(cx: &mut TestAppContext) {
     dispatch(cx, &c, "FindUsages");
     assert!(has_dialog(cx, &c));
     assert_eq!(drawn(cx, c.window, &buttons), ["usages-copy"]);
+
+    let target = UsagesTarget {
+        database: NAME.into(),
+        schema: "public".into(),
+        target: UsageTarget::Object {
+            id: table_id("public", "t"),
+            name: "t".into(),
+        },
+        label: "public.t".into(),
+    };
+    let conns = c.conns.clone();
+    let d = cx
+        .update_window(c.window, |_, w, cx| {
+            open_usages_dialog(conns, target, Vec::new(), w, cx)
+        })
+        .unwrap();
+    d.read_with(cx, |d, _| {
+        assert_eq!(
+            d.object_note(),
+            "as read from the DDL files, not changed here"
+        );
+        assert_eq!(
+            d.scope_note(),
+            "Open tabs, every file of the workspace and the objects read from the DDL files"
+        );
+    });
+}
+
+/// Nothing is applied to a folder, so a production colour warns of no confirmation.
+#[gpui_kit::test]
+fn a_production_folder_does_not_speak_of_confirming_changes(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = folder_profile(dir.path(), EngineKind::Postgres);
+    p.color = EnvTag::Prod;
+    let c = connect_profile(cx, p, None, |_| {});
+    assert_eq!(
+        c.ws.read_with(cx, |w, cx| w.env_tip(cx)),
+        "Environment of Shop schema"
+    );
 }
 
 /// A copy goes to a server or a file, never into a folder.

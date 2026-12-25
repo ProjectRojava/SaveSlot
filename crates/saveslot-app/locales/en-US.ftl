@@ -848,6 +848,7 @@ mapping-save = Save
 mapping-not-saved = The mapping was not saved
 mapping-schema-set = Schema { $schema }, as the file is mapped.
 file-elsewhere-banner = This file is for { $name }. Connect to it to run the file.
+file-elsewhere-banner-ddl = This file is for { $name }, a folder of DDL files.
 file-switch-source = Switch to { $name }
 file-not-run-elsewhere = This file is mapped to { $name }, not to the data source you are connected to.
 
@@ -908,6 +909,10 @@ session-limit = Session limit
 objects-not-refreshed = Objects not refreshed
 workspace-polling = The folder cannot be watched, so changes are checked every few seconds
 usages-before-rename = before renaming to { $name }
+usages-in-database = in the database, not changed here
+usages-from-ddl = as read from the DDL files, not changed here
+usages-scope = Open tabs, every file of the workspace and the database
+usages-scope-ddl = Open tabs, every file of the workspace and the objects read from the DDL files
 
 bookmarks-title = Bookmarks
 bookmarks-empty = No bookmarks yet. Press F11 on a line, or on an object in the explorer.

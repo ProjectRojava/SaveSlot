@@ -12,8 +12,8 @@ use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex};
 use gpui_kit::{
     AppContext as _, Context, InteractiveElement as _, ParentElement as _, Styled as _, Window,
 };
-use saveslot_core::ExecOptions;
 use saveslot_core::workspace::Mapping;
+use saveslot_core::{Capabilities, ExecOptions};
 use saveslot_pg::SessionHandle;
 use saveslot_store::{FileError, FileStamp, SnapshotReason, TextFile};
 
@@ -504,6 +504,26 @@ impl QueryTab {
         })
     }
 
+    /// What the banner says of a file that is mapped elsewhere.
+    pub fn elsewhere_text(&self, cx: &gpui_kit::App) -> Option<String> {
+        let name = self.mapped_elsewhere(cx)?;
+        let target = self.mapping(cx).and_then(|m| m.source).and_then(|id| {
+            let workspace = workspace_state::current(cx)?;
+            workspace
+                .read(cx)
+                .source_in_file(id)
+                .map(|p| p.capabilities())
+        });
+        // Connecting to a folder of DDL files does not let the file run.
+        Some(
+            if target.is_some_and(|c| !c.contains(Capabilities::RUNS_STATEMENTS)) {
+                t!("file-elsewhere-banner-ddl", name = name)
+            } else {
+                t!("file-elsewhere-banner", name = name)
+            },
+        )
+    }
+
     /// Ask the file's own folder again. Reads the disk: on changes and runs, never in `render`.
     fn check_claim(&mut self, cx: &gpui_kit::App) {
         let Some(file) = &mut self.file else { return };
@@ -703,19 +723,16 @@ impl QueryTab {
             }
             Some(Block::Elsewhere(_)) | None => {}
         }
-        if let Some(name) = self.mapped_elsewhere(cx) {
+        if let Some((name, text)) = self.mapped_elsewhere(cx).zip(self.elsewhere_text(cx)) {
             return Some(
-                banner(cx)
-                    .child(t!("file-elsewhere-banner", name = name.clone()))
-                    .child(ui::spacer())
-                    .child(
-                        Button::new("switch-source")
-                            .debug_selector(|| "switch-source".into())
-                            .small()
-                            .outline()
-                            .label(t!("file-switch-source", name = name))
-                            .on_click(cx.listener(|q, _, window, cx| q.switch_source(window, cx))),
-                    ),
+                banner(cx).child(text).child(ui::spacer()).child(
+                    Button::new("switch-source")
+                        .debug_selector(|| "switch-source".into())
+                        .small()
+                        .outline()
+                        .label(t!("file-switch-source", name = name))
+                        .on_click(cx.listener(|q, _, window, cx| q.switch_source(window, cx))),
+                ),
             );
         }
         let file = self.file.as_ref()?;
