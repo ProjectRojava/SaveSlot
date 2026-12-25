@@ -190,7 +190,7 @@ impl Compare<'_> {
     }
 
     /// Triggers, rules and policies that did not change but cannot stay where they are: their
-    /// view is recreated, their table changes a column's type, or what they call is recreated.
+    /// relation is made again, it changes a column's type, or what they call is recreated.
     pub(super) fn carry_along(
         &mut self,
         shaky: &HashSet<(String, String)>,
@@ -200,7 +200,7 @@ impl Compare<'_> {
             .plan
             .changes
             .iter()
-            .filter(|p| p.change.kind != ChangeKind::Alter(Vec::new()))
+            .filter(|p| !matches!(p.change.kind, ChangeKind::Alter(_)))
             .filter_map(|p| match &p.change.object {
                 Subject::Object(k) if is_attached(k.kind) => Some(k.clone()),
                 _ => None,
@@ -223,19 +223,21 @@ impl Compare<'_> {
                 if done.contains(&key) || !kept {
                     continue;
                 }
-                let on = attached_to(o)
-                    .is_some_and(|t| shaky.contains(&(schema.name.clone(), t.to_owned())));
+                let relation = attached_to(o).map(|t| (schema.name.clone(), t.to_owned()));
+                let is_in = |set: &HashSet<_>| relation.as_ref().is_some_and(|r| set.contains(r));
                 let calls = o
                     .source()
                     .is_some_and(|text| routines.iter().any(|(_, name)| mentions(text, name)));
-                if on || calls {
-                    again.push(key);
+                if is_in(shaky) || calls {
+                    again.push((key, is_in(&self.replaced)));
                 }
             }
         }
-        for key in again {
+        for (key, waits) in again {
             self.recreate_code(&key);
-            self.unchanged.insert(key);
+            if !waits {
+                self.unchanged.insert(key);
+            }
         }
     }
 }

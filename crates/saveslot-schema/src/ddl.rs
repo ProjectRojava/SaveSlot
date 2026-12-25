@@ -115,6 +115,22 @@ pub enum DdlError {
     },
     /// A name that cannot be written as SQL.
     Name(String),
+    /// The ticked changes would delete something that no ticked change is about.
+    Loss(Loss),
+}
+
+/// What a script would delete although nobody ticked that. The changes are named by their rows
+/// in the comparison, see [`crate::describe_change`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loss {
+    /// The object it is, or is part of, with its schema.
+    pub object: String,
+    /// `table x and all its rows`, `index i`, …
+    pub lost: String,
+    /// The ticked change that deletes it.
+    pub by: String,
+    /// The change to tick as well, if there is one.
+    pub tick: Option<String>,
 }
 
 impl std::fmt::Display for DdlError {
@@ -126,6 +142,18 @@ impl std::fmt::Display for DdlError {
                 write!(f, "{object} is not in the schema that was read")
             }
             DdlError::Name(e) => f.write_str(e),
+            DdlError::Loss(Loss {
+                object,
+                lost,
+                by,
+                tick,
+            }) => {
+                write!(f, "{object}: \"{by}\" would also delete {lost}. ")?;
+                match tick {
+                    Some(tick) => write!(f, "Also tick \"{tick}\", or untick \"{by}\"."),
+                    None => write!(f, "Untick \"{by}\"."),
+                }
+            }
         }
     }
 }

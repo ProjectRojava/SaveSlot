@@ -186,7 +186,9 @@ impl Generator<'_> {
         o: &Object,
         had: &[Grant],
     ) -> Result<(), DdlError> {
-        if !self.options.grants {
+        // Made again, it has only what is granted now: also who could use it before.
+        let again = self.made_again.contains(key);
+        if !self.options.grants && !again {
             return Ok(());
         }
         let Some(noun) = self.grant_noun(key.kind) else {

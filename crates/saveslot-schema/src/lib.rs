@@ -13,6 +13,7 @@ mod default_privileges;
 mod diff;
 mod draft;
 mod grants_editor;
+mod losses;
 mod migration;
 mod normalize;
 mod object_draft;
@@ -28,8 +29,8 @@ pub use cockroach_jobs::{
     Scope as JobScope, backup, export, import_into, mask_uri, restore, scrub, show_backups,
 };
 pub use ddl::{
-    DdlError, DdlOptions, OnlineAlgorithm, OnlineLock, ddl_text, migration, object_statements,
-    script,
+    DdlError, DdlOptions, Loss, OnlineAlgorithm, OnlineLock, ddl_text, migration,
+    object_statements, script,
 };
 pub use default_privileges::{
     default_privilege_statements, default_privileges_text, parse_default_privileges,

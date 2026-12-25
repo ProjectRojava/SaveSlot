@@ -64,11 +64,17 @@ pub(crate) fn applied(
             (Subject::Object(_), ChangeKind::Create) => {}
         }
     }
+    let mut had = HashMap::new();
     for schema in &mut out.schemas {
         let name = schema.name.clone();
-        schema
-            .objects
-            .retain(|o| !dropped.contains(&ObjectKey::of(&name, o)));
+        schema.objects.retain(|o| {
+            let key = ObjectKey::of(&name, o);
+            let stays = !dropped.contains(&key);
+            if !stays {
+                had.insert(key, o.meta.clone());
+            }
+            stays
+        });
     }
     let wanted = places(right.model);
     let wanted = |key: &ObjectKey| {
@@ -88,6 +94,13 @@ pub(crate) fn applied(
             t.constraints
                 .retain(|c| c.kind != ConstraintKind::ForeignKey || inherited.contains(&c.name));
             t.inherited = inherited;
+        }
+        // What is dropped and made again keeps what was said about it and who may use it: a
+        // difference there is a change of its own.
+        if let Some(had) = had.remove(key) {
+            new.meta.comment = had.comment;
+            new.meta.owner = had.owner;
+            new.meta.grants = had.grants;
         }
         if there.contains_key(key) {
             return Err(unsupported(
@@ -219,6 +232,11 @@ fn change_object(
                         .and_then(|b| labels.iter().position(|l| l == b))
                         .unwrap_or(labels.len());
                     labels.insert(at, label.clone());
+                }
+            }
+            AlterOp::ReleaseSequence => {
+                if let Body::Sequence(q) = &mut o.body {
+                    q.owned_by = None;
                 }
             }
             AlterOp::SequenceOptions

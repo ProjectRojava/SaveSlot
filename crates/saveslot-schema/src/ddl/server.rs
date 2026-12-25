@@ -15,7 +15,7 @@ use super::{
     reference_tail, table_of,
 };
 use crate::diff::{
-    AlterOp, Change, ChangeKind, ColumnChange, Side, Subject, plain_indexes, uses_type,
+    AlterOp, Change, ChangeKind, ColumnChange, Side, Subject, index_reads, plain_indexes, uses_type,
 };
 use crate::normalize::view_query;
 
@@ -40,6 +40,8 @@ pub(super) fn script(
         dropped: dropped_indexes(changes),
         added: Vec::new(),
         replaced_types: Vec::new(),
+        made_again: made_again(changes),
+        released: released_sequences(changes),
     };
     if g.cockroach {
         g.rekeyed = replaced_primary_keys(changes, left, right);
@@ -52,6 +54,30 @@ pub(super) fn script(
     let owned = std::mem::take(&mut g.owned);
     g.w.out.extend(owned);
     Ok(g.w.out)
+}
+
+fn made_again(changes: &[Change]) -> HashSet<ObjectKey> {
+    let of_kind = |kind: ChangeKind| -> HashSet<ObjectKey> {
+        let changes = changes.iter().filter(|c| c.kind == kind);
+        changes
+            .filter_map(|c| match &c.object {
+                Subject::Object(key) => Some(key.clone()),
+                Subject::Schema(_) => None,
+            })
+            .collect()
+    };
+    &of_kind(ChangeKind::Drop) & &of_kind(ChangeKind::Create)
+}
+
+fn released_sequences(changes: &[Change]) -> HashSet<ObjectKey> {
+    let changes = changes.iter().filter_map(|c| match (&c.object, &c.kind) {
+        (Subject::Object(key), ChangeKind::Alter(ops)) => Some((key, ops)),
+        _ => None,
+    });
+    changes
+        .filter(|(_, ops)| ops.contains(&AlterOp::ReleaseSequence))
+        .map(|(key, _)| key.clone())
+        .collect()
 }
 
 fn dropped_indexes(changes: &[Change]) -> HashSet<(ObjectKey, String)> {
@@ -176,6 +202,9 @@ struct Generator<'a> {
     added: Vec<(usize, String)>,
     /// Range types replaced by dropping them first: there is nothing left to drop after.
     replaced_types: Vec<ObjectKey>,
+    /// What is dropped and created: its comment, owner and privileges are written with it.
+    made_again: HashSet<ObjectKey>,
+    released: HashSet<ObjectKey>,
 }
 
 impl Generator<'_> {
@@ -948,6 +977,11 @@ impl Generator<'_> {
             AlterOp::AttachPartition => self.move_partition(key, true, risk)?,
             AlterOp::DetachPartition => self.move_partition(key, false, risk)?,
             AlterOp::SequenceOptions => self.alter_sequence(key)?,
+            AlterOp::ReleaseSequence => self
+                .w
+                .push(format!("ALTER SEQUENCE {qualified} OWNED BY NONE"), &name),
+            AlterOp::Comment | AlterOp::Owner | AlterOp::Grants
+                if self.made_again.contains(key) => {}
             AlterOp::Replace => self.replace_routine(key)?,
             AlterOp::Comment => {
                 let (noun, target) = self.named(key)?;
@@ -1127,7 +1161,7 @@ impl Generator<'_> {
             }
             for i in plain_indexes(t, false) {
                 let unchanged = old_table.indexes.iter().any(|o| o.name == i.name);
-                if unchanged && i.keys.iter().any(|k| mentions(&k.expr, column)) {
+                if unchanged && index_reads(i, column) {
                     self.create_index(key, t, i, false, &None)?;
                 }
             }
@@ -1315,7 +1349,10 @@ impl Generator<'_> {
                 object: name.clone(),
             }),
         };
-        let (old, new) = (body(self.left)?, body(self.right)?);
+        let (mut old, new) = (body(self.left)?, body(self.right)?);
+        if self.released.contains(key) {
+            old.owned_by = None;
+        }
         if old.options != new.options {
             self.check_sequence(&new.options, &name)?;
             let mut sql = format!("ALTER SEQUENCE {qualified}");

@@ -127,7 +127,7 @@ fn constraint_reads(c: &Constraint, column: &str) -> bool {
     c.columns.iter().any(|n| n == column) || text.is_some_and(|t| mentions(t, column))
 }
 
-fn index_reads(i: &Index, column: &str) -> bool {
+pub(crate) fn index_reads(i: &Index, column: &str) -> bool {
     i.keys
         .iter()
         .any(|k| k.expr == column || mentions(&k.expr, column))
@@ -317,7 +317,15 @@ pub(super) fn table_edges(
         }
     }
 
-    foreign_keys(&tables, &dropped_relations, left.model, right.model, out);
+    foreign_keys(&tables, &dropped_relations, left, right.model, out);
+    owned_sequences(
+        plan,
+        &tables,
+        (&dropped_relations, &created_relations),
+        (left.model, left_index),
+        (right.model, right_index),
+        out,
+    );
     let created_things = Things::of(plan, &ChangeKind::Create);
     let dropped_things = Things::of(plan, &ChangeKind::Drop);
     for r in &created {
@@ -386,10 +394,12 @@ pub(super) fn table_edges(
 fn foreign_keys(
     tables: &BTreeMap<Name, Ops<'_>>,
     dropped: &BTreeMap<Name, usize>,
-    left: &DatabaseModel,
+    left: Side<'_>,
     right: &DatabaseModel,
     out: &mut Edges,
 ) {
+    let typed = left.engine != EngineKind::Sqlite;
+    let left = left.model;
     let foreign = |model, name: &Name, constraint: &str| {
         let t: &TableBody = table(model, &name.0, &name.1)?;
         let c = t.constraints.iter().find(|c| c.name == *constraint)?;
@@ -436,21 +446,72 @@ fn foreign_keys(
             let Some(f) = foreign(right, name, constraint) else {
                 continue;
             };
-            // The columns it points at are there, and both ends have the type they will have.
+            // The columns it points at are there, and both ends have the type they will have,
+            // which SQLite does not ask for.
             if let Some(target) = tables.get(&(f.schema.clone(), f.table.clone())) {
                 let added = f.columns.iter();
                 out.extend(added.filter_map(|c| Some((*target.add_column.get(c.as_str())?, new))));
-                out.extend(
-                    f.columns
-                        .iter()
-                        .filter_map(|c| Some((target.retyped(c)?, new))),
-                );
+                let retyped = f.columns.iter().filter(|_| typed);
+                out.extend(retyped.filter_map(|c| Some((target.retyped(c)?, new))));
             }
             let own = table(right, &name.0, &name.1)
                 .and_then(|t| t.constraints.iter().find(|c| c.name == *constraint));
-            for c in own.into_iter().flat_map(|c| &c.columns) {
+            for c in own.into_iter().flat_map(|c| &c.columns).filter(|_| typed) {
                 out.extend(ops.retyped(c).map(|alter| (alter, new)));
             }
+        }
+    }
+}
+
+/// A sequence is released before the column that owns it goes, and gets its new owner once that is
+/// there.
+fn owned_sequences(
+    plan: &Plan,
+    tables: &BTreeMap<Name, Ops<'_>>,
+    (dropped, created): (&BTreeMap<Name, usize>, &BTreeMap<Name, usize>),
+    left: (&DatabaseModel, &ModelIndex),
+    right: (&DatabaseModel, &ModelIndex),
+    out: &mut Edges,
+) {
+    let mut released: BTreeMap<&ObjectKey, usize> = BTreeMap::new();
+    let mut owned: BTreeMap<&ObjectKey, usize> = BTreeMap::new();
+    for (i, p) in plan.changes.iter().enumerate() {
+        let (Subject::Object(key), ChangeKind::Alter(ops)) = (&p.change.object, &p.change.kind)
+        else {
+            continue;
+        };
+        for op in ops {
+            match op {
+                AlterOp::ReleaseSequence => released.insert(key, i),
+                AlterOp::SequenceOptions => owned.insert(key, i),
+                _ => None,
+            };
+        }
+    }
+    let owner = |(model, index): (&DatabaseModel, &ModelIndex), key: &ObjectKey| match &index
+        .by_key(model, key)?
+        .body
+    {
+        Body::Sequence(q) => q.owned_by.clone(),
+        _ => None,
+    };
+    for (key, &release) in &released {
+        if let Some((schema, table, column)) = owner(left, key) {
+            let table = (schema, table);
+            let of_column = tables.get(&table);
+            let of_column = of_column.and_then(|ops| ops.drop_column.get(column.as_str()));
+            let gone = dropped.get(&table).into_iter().chain(of_column);
+            out.extend(gone.map(|&gone| (release, gone)));
+        }
+        out.extend(owned.get(key).map(|&options| (release, options)));
+    }
+    for (key, &options) in &owned {
+        if let Some((schema, table, column)) = owner(right, key) {
+            let table = (schema, table);
+            let of_column = tables.get(&table);
+            let of_column = of_column.and_then(|ops| ops.add_column.get(column.as_str()));
+            let new = created.get(&table).into_iter().chain(of_column);
+            out.extend(new.map(|&new| (new, options)));
         }
     }
 }

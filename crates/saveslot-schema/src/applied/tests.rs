@@ -641,3 +641,202 @@ fn a_changed_view_goes_by_the_table_a_column_is_read_from() {
         assert_eq!(words, expected, "{query}");
     }
 }
+
+// ---- what goes along with something else ---------------------------------------------------------
+
+const ENGINES: [EngineKind; 5] = [
+    EngineKind::Sqlite,
+    EngineKind::Postgres,
+    EngineKind::Cockroach,
+    EngineKind::MySql,
+    EngineKind::MariaDb,
+];
+
+#[test]
+fn dropping_the_old_parent_detaches_a_partition_that_stays() {
+    let parent = |name: &str| format!("CREATE TABLE {name} (a int) PARTITION BY LIST (a);");
+    let child = |of: &str| format!("CREATE TABLE x PARTITION OF {of} FOR VALUES IN (1);");
+    let from = parent("p1") + &child("p1");
+    let plain = "CREATE TABLE x (a int);".to_owned();
+    for to in [parent("p2") + &child("p2"), plain] {
+        let script = text(
+            EngineKind::Postgres,
+            &from,
+            &to,
+            &["Drop partitioned table p1"],
+        );
+        let at = |sql: &str| {
+            script
+                .find(sql)
+                .unwrap_or_else(|| panic!("{sql} in {script}"))
+        };
+        assert!(at("DETACH PARTITION \"public\".\"x\"") < at("DROP TABLE \"public\".\"p1\""));
+    }
+}
+
+#[test]
+fn a_table_that_is_made_again_gets_back_what_was_on_it() {
+    let side = |scheme: &str| {
+        format!(
+            "CREATE FUNCTION fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN new; END $$;
+             CREATE TABLE p (id int PRIMARY KEY);
+             CREATE TABLE t (a int PRIMARY KEY, x int,
+                             CONSTRAINT f FOREIGN KEY (x) REFERENCES p (id)) {scheme};
+             CREATE TABLE c (y int, CONSTRAINT g FOREIGN KEY (y) REFERENCES t (a));
+             CREATE SEQUENCE q OWNED BY t.a;
+             CREATE TRIGGER r AFTER INSERT ON t FOR EACH ROW EXECUTE FUNCTION fn();
+             CREATE POLICY o ON t USING (a > 0);
+             CREATE VIEW v AS SELECT a FROM t;"
+        )
+    };
+    let (from, to) = (side(""), side("PARTITION BY LIST (a)"));
+    let (words, script) = by_default(EngineKind::Postgres, &from, &to, &[]);
+    assert_eq!(words, [""; 0], "{script}");
+    let script = text(EngineKind::Postgres, &from, &to, &["Drop table t"]);
+    let (before, after) = script.split_once("CREATE TABLE").expect(&script);
+    for gone in ["\"r\"", "\"o\"", "\"v\"", "\"f\"", "\"g\"", "OWNED BY NONE"] {
+        assert!(before.contains(gone), "{gone} before the table: {script}");
+    }
+    for back in [
+        "TRIGGER r",
+        "POLICY o",
+        "VIEW",
+        "\"f\"",
+        "\"g\"",
+        "OWNED BY \"public\".\"t\".\"a\"",
+    ] {
+        assert!(after.contains(back), "{back} after the table: {script}");
+    }
+}
+
+#[test]
+fn a_constraint_or_unique_index_under_another_name_stays_until_the_new_one_is_ticked() {
+    let from = "CREATE TABLE p (id int PRIMARY KEY);
+                CREATE TABLE t (a int, b int, c int, d int, CONSTRAINT u_old UNIQUE (a),
+                    CONSTRAINT c_old CHECK (b > 0),
+                    CONSTRAINT f_old FOREIGN KEY (c) REFERENCES p (id));
+                CREATE UNIQUE INDEX i_old ON t (d);";
+    let named = from.replace("_old", "_new");
+    let unnamed = "CREATE TABLE p (id int PRIMARY KEY);
+                   CREATE TABLE t (a int, b int, c int, d int, UNIQUE (a), CHECK (b > 0),
+                       FOREIGN KEY (c) REFERENCES p (id));
+                   CREATE UNIQUE INDEX i_new ON t (d);";
+    for engine in ENGINES {
+        for to in [named.as_str(), unnamed] {
+            let (words, script) = by_default(engine, from, to, &[]);
+            assert_eq!(words, [""; 0], "{engine:?}: {script}");
+            // One that the other side does not name is the same, except where a unique constraint is
+            // an index, which always has a name.
+            let olds: &[&str] = match to == unnamed {
+                false => &["u_old", "c_old", "f_old", "i_old"],
+                true if engine.is_mysql_family() || engine == EngineKind::Cockroach => {
+                    &["u_old", "i_old"]
+                }
+                true => &["i_old"],
+            };
+            for old in olds {
+                let (words, _) = ticked(engine, from, to, &[old]).expect("writable");
+                let adds = words.iter().filter(|w| w.contains(": add ")).count();
+                assert_eq!((words.len(), adds), (2, 1), "{engine:?}: {words:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_new_sqlite_table_has_its_foreign_key_whatever_the_types_are() {
+    let from = "CREATE TABLE p (id TEXT PRIMARY KEY);";
+    let to = "CREATE TABLE p (id INT PRIMARY KEY);
+              CREATE TABLE t (x INT, CONSTRAINT f FOREIGN KEY (x) REFERENCES p (id));";
+    let (words, script) = by_default(EngineKind::Sqlite, from, to, &[]);
+    assert_eq!(
+        words,
+        ["Create table t", "Change table t: add constraint f"]
+    );
+    assert!(script.contains("REFERENCES"), "{script}");
+}
+
+#[test]
+fn what_is_only_made_again_keeps_its_privileges_and_comment() {
+    let side = |kind: &str| {
+        format!("CREATE TABLE t (a int, c {kind}); CREATE VIEW v AS SELECT a, c FROM t;")
+    };
+    for engine in [EngineKind::Postgres, EngineKind::Cockroach] {
+        let mut left = model(engine, &side("int4"));
+        let mut right = model(engine, &side("bigint"));
+        let view = |m: &mut DatabaseModel, comment: &str, grantee: &str| {
+            let mut objects = m.schemas[0].objects.iter_mut();
+            let v = objects.find(|o| o.meta.name == "v").expect("the view");
+            v.meta.comment = Some(comment.into());
+            v.meta.grants = vec![saveslot_model::Grant {
+                grantee: grantee.into(),
+                privilege: "SELECT".into(),
+                grantable: false,
+                column: None,
+            }];
+        };
+        view(&mut left, "old", "reader");
+        view(&mut right, "new", "writer");
+        let side = |model| Side { model, engine };
+        let script = |ignore_grants: bool, untick: &[&str]| {
+            let options = DiffOptions {
+                ignore_grants,
+                ..DiffOptions::default()
+            };
+            let changes = diff(side(&left), side(&right), &options).expect("comparable");
+            let mut m = Migration::new(changes);
+            for word in untick {
+                let at = m.changes().iter().position(|c| describe_change(c) == *word);
+                m.set(at.expect("a row"), false);
+            }
+            let script = m.script(side(&left), side(&right), &DdlOptions::default());
+            let sql: Vec<String> = script
+                .expect("writable")
+                .into_iter()
+                .map(|s| s.sql)
+                .collect();
+            sql.join(";\n")
+        };
+        // Privileges are not compared, so nobody is told that they would go.
+        let kept = script(true, &["Change view v: comment"]);
+        assert!(kept.contains("DROP VIEW"), "{kept}");
+        assert!(
+            kept.contains("GRANT SELECT ON TABLE \"public\".\"v\" TO \"reader\""),
+            "{kept}"
+        );
+        assert!(
+            kept.contains("IS 'old'") && !kept.contains("writer"),
+            "{kept}"
+        );
+        let both = "Change view v: comment, privileges";
+        let kept = script(false, &[both]);
+        assert!(
+            kept.contains("\"reader\"") && !kept.contains("\"writer\""),
+            "{kept}"
+        );
+        let changed = script(false, &[]);
+        assert!(
+            changed.contains("\"writer\"") && !changed.contains("\"reader\""),
+            "{changed}"
+        );
+        assert_eq!(changed.matches("IS 'new'").count(), 1, "{changed}");
+        assert_eq!(changed.matches("GRANT").count(), 1, "{changed}");
+    }
+}
+
+#[test]
+fn a_replaced_generated_column_keeps_an_index_that_only_mentions_it() {
+    let side = |expr: &str| {
+        format!(
+            "CREATE TABLE t (a int, b int, g int GENERATED ALWAYS AS ({expr}) STORED);
+             CREATE INDEX i ON t (a) WHERE g > 0;"
+        )
+    };
+    let script = text(
+        EngineKind::Postgres,
+        &side("b + 1"),
+        &side("b + 2"),
+        &["column g"],
+    );
+    assert!(script.contains("CREATE INDEX \"i\""), "{script}");
+}

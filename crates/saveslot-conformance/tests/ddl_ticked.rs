@@ -729,3 +729,176 @@ fn a_view_a_trigger_and_an_index_stay_while_the_column_they_would_read_is_not_ti
         }
     }
 }
+
+fn count(s: &SessionHandle, sql: &str) -> usize {
+    let done = block_on(s.execute(sql, ExecOptions::default())).expect("open");
+    match done.outcome {
+        StatementOutcome::Rows(r) => r.rows.len(),
+        other => panic!("{sql}: {other:?}"),
+    }
+}
+
+/// Runs the script of `tick` and what it takes along (or of the default ticks), with `rows`
+/// inserted first. `None` when there is no server for `engine`.
+fn run_ticked(
+    engine: EngineKind,
+    (from, to): (&[&str], &[&str]),
+    rows: &[&str],
+    tick: Option<&str>,
+) -> Option<(Pair, DatabaseModel)> {
+    let owned = |side: &[&str]| -> Vec<String> { side.iter().map(|&s| s.to_owned()).collect() };
+    let pair = Pair::open(engine, &owned(from), &owned(to))?;
+    for sql in rows {
+        ok(&pair.targets[0], &exec(&pair.session, sql), sql);
+    }
+    let side = |model| Side { model, engine };
+    let changes = diff(
+        side(&pair.live),
+        side(&pair.wanted),
+        &DiffOptions::default(),
+    );
+    let mut m = Migration::new(changes.expect("comparable"));
+    if let Some(tick) = tick {
+        (0..m.changes().len()).for_each(|i| m.set(i, false));
+        let at = m.changes().iter().position(|c| describe_change(c) == tick);
+        m.set(at.unwrap_or_else(|| panic!("no row {tick}")), true);
+    }
+    let script = m
+        .script(side(&pair.live), side(&pair.wanted), &DdlOptions::default())
+        .expect("writable");
+    let text: Vec<String> = script.iter().map(|s| s.sql.clone()).collect();
+    if let Err(e) = block_on(pair.session.run_schema(script)) {
+        panic!("{engine:?}: {e}\n{}", text.join(";\n"));
+    }
+    let after = pair.read();
+    Some((pair, after))
+}
+
+#[test]
+fn a_partition_keeps_its_rows_when_only_its_old_parent_is_ticked() {
+    let from = [
+        "CREATE TABLE phase17_p1 (a int, b text) PARTITION BY LIST (a)",
+        "CREATE TABLE phase17_x PARTITION OF phase17_p1 FOR VALUES IN (1)",
+    ];
+    let moved = [
+        "CREATE TABLE phase17_p2 (a int, b text) PARTITION BY LIST (a)",
+        "CREATE TABLE phase17_x PARTITION OF phase17_p2 FOR VALUES IN (1)",
+    ];
+    let plain = ["CREATE TABLE phase17_x (a int, b text)"];
+    let rows = ["INSERT INTO phase17_p1 VALUES (1, 'one'), (1, 'two')"];
+    for to in [&moved[..], &plain[..]] {
+        let tick = Some("Drop partitioned table phase17_p1");
+        let Some((pair, after)) = run_ticked(EngineKind::Postgres, (&from, to), &rows, tick) else {
+            return;
+        };
+        let there = there(&after);
+        assert!(there.contains("table phase17_x"), "{there:?}");
+        assert!(!there.iter().any(|o| o.contains("phase17_p1")), "{there:?}");
+        assert_eq!(count(&pair.session, "SELECT * FROM phase17_x"), 2);
+    }
+}
+
+#[test]
+fn a_table_that_becomes_partitioned_has_all_that_was_on_it_again() {
+    let side = |scheme: &str| {
+        [
+            "CREATE FUNCTION phase17_fn() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RETURN new; END $$"
+                .to_owned(),
+            "CREATE TABLE phase17_p (id int PRIMARY KEY)".to_owned(),
+            format!(
+                "CREATE TABLE phase17_t (a int PRIMARY KEY, x int, CONSTRAINT phase17_f \
+                 FOREIGN KEY (x) REFERENCES phase17_p (id)) {scheme}"
+            ),
+            "CREATE TABLE phase17_c (y int, CONSTRAINT phase17_g FOREIGN KEY (y) \
+             REFERENCES phase17_t (a))"
+                .to_owned(),
+            "CREATE SEQUENCE phase17_q OWNED BY phase17_t.a".to_owned(),
+            "CREATE TRIGGER phase17_r AFTER INSERT ON phase17_t FOR EACH ROW \
+             EXECUTE FUNCTION phase17_fn()"
+                .to_owned(),
+            "CREATE POLICY phase17_o ON phase17_t USING (a > 0)".to_owned(),
+            "CREATE VIEW phase17_v AS SELECT a FROM phase17_t".to_owned(),
+        ]
+    };
+    let (from, to) = (side(""), side("PARTITION BY LIST (a)"));
+    let (from, to) = (
+        from.each_ref().map(String::as_str),
+        to.each_ref().map(String::as_str),
+    );
+    let rows = [
+        "INSERT INTO phase17_p VALUES (1), (2)",
+        "INSERT INTO phase17_t VALUES (1, 1), (2, 2)",
+        "SELECT setval('phase17_q', 40)",
+    ];
+    // Nothing is ticked by itself, so the table keeps its rows and its foreign key.
+    let Some((pair, after)) = run_ticked(EngineKind::Postgres, (&from, &to), &rows, None) else {
+        return;
+    };
+    assert_eq!(there(&after), there(&pair.live));
+    assert_eq!(count(&pair.session, "SELECT * FROM phase17_t"), 2);
+    drop(pair);
+
+    let tick = Some("Drop table phase17_t");
+    let (pair, after) =
+        run_ticked(EngineKind::Postgres, (&from, &to), &rows, tick).expect("a server");
+    assert_eq!(there(&after), there(&pair.wanted));
+    assert_eq!(foreign(&after, "phase17_f"), Some(vec!["id".to_owned()]));
+    assert_eq!(foreign(&after, "phase17_g"), Some(vec!["a".to_owned()]));
+    let s = &pair.session;
+    assert_eq!(count(s, "SELECT * FROM phase17_p"), 2);
+    assert_eq!(
+        count(s, "SELECT 1 FROM phase17_q WHERE last_value = 40"),
+        1,
+        "the sequence keeps its value"
+    );
+}
+
+#[test]
+fn a_constraint_under_another_name_is_never_only_dropped() {
+    let from = [
+        "CREATE TABLE phase17_t (a int, b int, CONSTRAINT phase17_u_old UNIQUE (a), \
+         CONSTRAINT phase17_c_old CHECK (b > 0))",
+    ];
+    let to = [
+        "CREATE TABLE phase17_t (a int, b int, CONSTRAINT phase17_u_new UNIQUE (a), \
+         CONSTRAINT phase17_c_new CHECK (b > 0))",
+    ];
+    let rows = ["INSERT INTO phase17_t VALUES (1, 1), (2, 2)"];
+    for engine in [
+        EngineKind::Sqlite,
+        EngineKind::Postgres,
+        EngineKind::Cockroach,
+    ] {
+        let Some((pair, after)) = run_ticked(engine, (&from, &to), &rows, None) else {
+            continue;
+        };
+        assert_eq!(there(&after), there(&pair.live), "{engine:?}");
+        assert_eq!(count(&pair.session, "SELECT * FROM phase17_t"), 2);
+    }
+}
+
+#[test]
+fn an_index_that_mentions_a_replaced_generated_column_is_there_again() {
+    let side = |expr: &str| {
+        [
+            format!(
+                "CREATE TABLE phase17_t (a int, b int, g int GENERATED ALWAYS AS ({expr}) STORED)"
+            ),
+            "CREATE INDEX phase17_i ON phase17_t (a) WHERE g > 0".to_owned(),
+            "CREATE INDEX phase17_j ON phase17_t (a) INCLUDE (g)".to_owned(),
+        ]
+    };
+    let (from, to) = (side("b + 1"), side("b + 2"));
+    let (from, to) = (
+        from.each_ref().map(String::as_str),
+        to.each_ref().map(String::as_str),
+    );
+    let rows = ["INSERT INTO phase17_t (a, b) VALUES (1, 1)"];
+    let tick = Some("Change table phase17_t: column g (generation)");
+    if let Some((pair, after)) = run_ticked(EngineKind::Postgres, (&from, &to), &rows, tick) {
+        assert_eq!(there(&after), there(&pair.live));
+        let new = "SELECT 1 FROM phase17_t WHERE g = 3";
+        assert_eq!(count(&pair.session, new), 1);
+    }
+}

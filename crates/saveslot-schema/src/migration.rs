@@ -4,7 +4,7 @@
 use saveslot_core::{EngineKind, SchemaStatement};
 
 use crate::diff::{AlterOp, Change, ChangeKind, ColumnChange, Side, Subject};
-use crate::{DdlError, DdlOptions, script};
+use crate::{DdlError, DdlOptions, losses, script};
 
 #[derive(Debug, Clone, Default)]
 pub struct Migration {
@@ -81,13 +81,17 @@ impl Migration {
     }
 
     /// The statements that make the ticked changes to `from`, reading what is new from `to`.
+    /// Refused when they would delete something that is not ticked, whatever the dependencies say.
     pub fn script(
         &self,
         from: Side<'_>,
         to: Side<'_>,
         options: &DdlOptions,
     ) -> Result<Vec<SchemaStatement>, DdlError> {
-        script(&self.ticked_changes(), from, to, options)
+        let ticked = self.ticked_changes();
+        let statements = script(&ticked, from, to, options)?;
+        losses::check(&self.changes, &ticked, from, to, options)?;
+        Ok(statements)
     }
 }
 
@@ -163,6 +167,7 @@ fn describe_op(op: &AlterOp) -> String {
         AlterOp::DropIndex(n) => format!("drop index {n}"),
         AlterOp::TableOptions => "table options".into(),
         AlterOp::SequenceOptions => "sequence options".into(),
+        AlterOp::ReleaseSequence => "release from its column".into(),
         AlterOp::AddValue { label, .. } => format!("add value {label}"),
         AlterOp::Attributes => "attributes".into(),
         AlterOp::Domain => "default and checks".into(),

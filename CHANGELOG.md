@@ -32,8 +32,10 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - SQLite: changing a table with an `INTEGER PRIMARY KEY DESC` column no longer replaces the NULLs in it with numbers.
 - CockroachDB, MySQL and MariaDB: renaming a column of a unique key in the table dialog no longer replaces the key's index with a plain ascending one.
 - Schema compare: the script makes only the changes you tick. In SQLite it could drop a column you had not ticked, with its data, when another change rebuilt the table.
-- Schema compare: a changed constraint, key or unique index is no longer dropped without its new version. By default, the script dropped the old one and left out the new one.
+- Schema compare: a changed constraint, key or unique index is no longer dropped without its new version, also when that has another name. By default, the script dropped the old one and left out the new one.
 - Schema compare: ticking a change now also ticks the columns, types, sequences and functions it uses, or what still uses the one it drops.
+- Schema compare: a script no longer deletes something you did not tick along with something you did, such as a partition and its rows with its old parent table. If it still would, SaveSlot writes no script and says what to tick.
+- PostgreSQL and CockroachDB: in schema compare, a view or function that is only dropped and made again keeps its privileges and comment.
 - Schema compare: choosing the other direction while a comparison runs now changes the script too.
 - CockroachDB: comparing a schema with DDL files now reads `INT` and `INTEGER`, and arrays of them, as 8 bytes, as the server does.
 
@@ -69,6 +71,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - The fuzz job runs again; it was built with stable Rust, which cannot fuzz.
 - The explain and search cancel tests no longer fail now and then.
 - Property tests run scripts of randomly ticked changes on SQLite files and PostgreSQL and check that no other change is made, no value is lost, and nothing both sides have is dropped.
+- ADR-068: every migration script is checked for what it would delete without a tick, apart from the dependencies between changes. Property tests assert that the default ticks give a script, unless the engine cannot make the change at all.
 
 ## [0.9.0] - 2026-12-24
 

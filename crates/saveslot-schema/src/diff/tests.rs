@@ -1,6 +1,6 @@
 use proptest::prelude::*;
 use saveslot_core::IndexKey;
-use saveslot_model::{ForeignRef, ObjectId};
+use saveslot_model::ForeignRef;
 
 use super::*;
 use crate::generate::database;

@@ -413,7 +413,8 @@ impl<'a> Generator<'a> {
                 | AlterOp::AddConstraint(_)
                 | AlterOp::DropConstraint(_)
                 | AlterOp::TableOptions
-                | AlterOp::SequenceOptions => false,
+                | AlterOp::SequenceOptions
+                | AlterOp::ReleaseSequence => false,
                 // SQLite has no types, extensions or partitions to differ in.
                 AlterOp::AddValue { .. }
                 | AlterOp::Attributes

@@ -197,9 +197,16 @@ the server stores its own rewrite of the query.
 Tick the changes to make. Ticking one also ticks what it needs. Changes that lose data start unticked and say
 why. The script makes the ticked changes and no others: where SQLite needs the whole table to be built again,
 columns, indexes, triggers and views you did not tick stay as they are. A view, trigger, index or constraint
-that changed is dropped and made again, and the two changes are always ticked together. If two other changes can
-only be made together, SaveSlot says what else to tick. **Left becomes right** and **Right becomes left** choose
-which side the script changes.
+that changed is dropped and made again, and the two changes are always ticked together; this is also so for a
+constraint or unique index that only has another name on the other side. If two other changes can only be made
+together, SaveSlot says what else to tick. If a script would also delete something you did not tick, such as a
+partition with its rows, SaveSlot writes no script and names what would be lost and what to tick or untick.
+
+A PostgreSQL table that becomes partitioned, or stops being so, is dropped with all its rows and made again. This
+starts unticked. If you tick it, its foreign keys, triggers, policies and views are made again too, but not the
+privileges you gave on it.
+
+**Left becomes right** and **Right becomes left** choose which side the script changes.
 
 The script is never run for you: **Copy SQL**, **Open in console** (when the changed side is a database) or
 **Save to file…**. Read it first, and run it against the database you meant. A rename is only suggested: the
