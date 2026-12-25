@@ -4,12 +4,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use saveslot_core::sql::tokenize;
-use saveslot_model::{Body, DatabaseModel, ObjectKey, TableBody, bare_word};
+use saveslot_core::EngineKind;
+use saveslot_model::{Body, DatabaseModel, ObjectKey, TableBody};
 
 use super::{Held, Name, Part, World, parts_in, table_in};
 use crate::ddl::Written;
 use crate::diff::{Change, Subject, generated_name};
+use crate::read_sql::cursor::Cursor;
 
 /// What goes with its table or view when that is dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -25,45 +26,11 @@ struct Database {
     on: BTreeMap<(Hosted, Name), String>,
 }
 
-/// The word `at` of a statement, and whether it is that keyword and not a quoted name.
-struct Words<'s> {
-    list: Vec<&'s str>,
-    at: usize,
-}
-
-impl<'s> Words<'s> {
-    fn of(sql: &'s str) -> Self {
-        let words = tokenize(sql).into_iter().map(|t| &sql[t.range]);
-        let words =
-            words.filter(|w| !(w.trim().is_empty() || w.starts_with("--") || w.starts_with("/*")));
-        Self {
-            list: words.collect(),
-            at: 0,
-        }
-    }
-
-    fn eat(&mut self, word: &str) -> bool {
-        let is = self
-            .list
-            .get(self.at)
-            .is_some_and(|w| w.eq_ignore_ascii_case(word));
-        self.at += usize::from(is);
-        is
-    }
-
-    fn word(&mut self) -> Option<String> {
-        let word = bare_word(self.list.get(self.at)?)?.to_ascii_lowercase();
-        self.at += 1;
-        Some(word)
-    }
-
-    fn name(&mut self) -> Option<Name> {
-        let first = self.word()?;
-        if self.eat(".") {
-            return Some((first, self.word()?));
-        }
-        Some(("main".to_owned(), first))
-    }
+/// The name of a table, view, trigger or index: in `main` if it does not say.
+fn name(c: &mut Cursor<'_>) -> Option<Name> {
+    let (schema, name) = c.qualified().ok()?;
+    let schema = schema.unwrap_or_else(|| "main".to_owned());
+    Some((schema.to_ascii_lowercase(), name.to_ascii_lowercase()))
 }
 
 impl Database {
@@ -97,12 +64,11 @@ impl Database {
     }
 
     fn run(&mut self, sql: &str) -> Option<()> {
-        let mut words = Words::of(sql);
-        if words.eat("alter") {
-            words.eat("table");
-            let old = words.name()?;
-            if words.eat("rename") && words.eat("to") {
-                let new = (old.0.clone(), words.word()?);
+        let mut c = Cursor::new(sql, EngineKind::Sqlite);
+        if c.eat("alter table") {
+            let old = name(&mut c)?;
+            if c.eat("rename to") {
+                let new = (old.0.clone(), name(&mut c)?.1);
                 for ((_, of), on) in &mut self.on {
                     if of.0 == old.0 && *on == old.1 {
                         on.clone_from(&new.1);
@@ -113,38 +79,40 @@ impl Database {
             }
             return Some(());
         }
-        let create = words.eat("create");
-        if !create && !words.eat("drop") {
+        let create = c.eat("create");
+        if !create && !c.eat("drop") {
             return Some(());
         }
-        words.eat("unique");
-        let kind = match words.word()?.as_str() {
-            "table" | "view" => None,
-            "trigger" => Some(Hosted::Trigger),
-            "index" => Some(Hosted::Index),
+        c.eat("unique");
+        let kind = match c.upper().as_str() {
+            "TABLE" | "VIEW" => None,
+            "TRIGGER" => Some(Hosted::Trigger),
+            "INDEX" => Some(Hosted::Index),
             _ => return None,
         };
-        let _ = words.eat("if") && (words.eat("not") || create) && words.eat("exists");
-        words.eat("exists");
-        let name = words.name()?;
+        c.advance();
+        let _ = c.eat("if not exists") || c.eat("if exists");
+        let object = name(&mut c)?;
         match (kind, create) {
             (None, true) => {
-                self.relations.insert(name);
+                self.relations.insert(object);
             }
             (None, false) => {
                 self.on
-                    .retain(|(_, of), on| of.0 != name.0 || *on != name.1);
-                self.relations.remove(&name);
+                    .retain(|(_, of), on| of.0 != object.0 || *on != object.1);
+                self.relations.remove(&object);
             }
             (Some(kind), true) => {
-                while !words.eat("on") {
-                    words.word();
-                    words.list.get(words.at)?;
+                while !c.eat("on") {
+                    if c.done() {
+                        return None;
+                    }
+                    c.advance();
                 }
-                self.on.insert((kind, name), words.word()?);
+                self.on.insert((kind, object), name(&mut c)?.1);
             }
             (Some(kind), false) => {
-                self.on.remove(&(kind, name));
+                self.on.remove(&(kind, object));
             }
         }
         Some(())

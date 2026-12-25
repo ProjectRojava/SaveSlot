@@ -636,3 +636,71 @@ fn windows_line_ends_and_multi_byte_text_do_not_shift_lines() {
     assert_eq!(place(&read, "é"), ("a.sql", 2));
     assert_eq!(place(&read, "v"), ("a.sql", 6));
 }
+
+#[test]
+fn a_sqlite_table_is_found_in_any_case_and_keeps_the_spelling_of_its_create() {
+    let read = |engine: EngineKind, text: &str| read_ddl(engine, "db", None, &[file(text)]);
+    let sqlite = EngineKind::Sqlite;
+    let made = "CREATE TABLE Orders (a INT);
+                CREATE VIEW Big AS SELECT a FROM Orders;
+                CREATE INDEX i ON ORDERS (a);
+                ALTER TABLE orders ADD COLUMN b INT CHECK (b > 0);
+                CREATE TRIGGER r AFTER INSERT ON oRDERS BEGIN SELECT 1; END;
+                CREATE TRIGGER s INSTEAD OF INSERT ON [BIG] BEGIN SELECT 1; END;
+                COMMENT ON TABLE ORDERS IS 'one';
+                COMMENT ON COLUMN orders.a IS 'two';
+                COMMENT ON TRIGGER R ON orders IS 'three';";
+    let of = read(sqlite, made);
+    assert_eq!(of.reports, []);
+    let names: Vec<&str> = of.model.schemas[0]
+        .objects
+        .iter()
+        .map(|o| o.meta.name.as_str())
+        .collect();
+    assert_eq!(names, ["Orders", "Big", "r", "s"]);
+    let table = object(&of, "Orders");
+    assert_eq!(table.meta.comment.as_deref(), Some("one"));
+    let Body::Table(t) = &table.body else {
+        panic!("a table");
+    };
+    assert_eq!(t.indexes[0].name, "i");
+    assert_eq!(t.columns.len(), 2);
+    assert_eq!(t.columns[0].comment.as_deref(), Some("two"));
+    assert_eq!(object(&of, "r").meta.comment.as_deref(), Some("three"));
+    for (trigger, on) in [("r", "Orders"), ("s", "Big")] {
+        let Body::Trigger(t) = &object(&of, trigger).body else {
+            panic!("a trigger");
+        };
+        assert_eq!(t.table.1, on);
+    }
+
+    let gone = read(
+        sqlite,
+        &format!("{made} DROP VIEW big; DROP TABLE IF EXISTS ORDERS;"),
+    );
+    assert_eq!(gone.reports, []);
+    let relations = gone.model.schemas[0].objects.iter();
+    assert_eq!(relations.filter(|o| o.meta.kind.is_relation()).count(), 0);
+
+    // MySQL and MariaDB may tell tables apart by case.
+    for engine in [EngineKind::MySql, EngineKind::MariaDb] {
+        let of = read(
+            engine,
+            "CREATE TABLE t (a INT); CREATE INDEX i ON T (a); ALTER TABLE T ADD COLUMN b INT;
+             DROP TABLE T;",
+        );
+        assert_eq!(of.reports.len(), 3, "{engine:?}: {:#?}", of.reports);
+    }
+}
+
+#[test]
+fn a_name_in_brackets_is_read_as_it_is() {
+    let text = "CREATE TABLE [a\"\"b] ([c``d] INT); CREATE INDEX [i\"\"] ON [a\"\"b] ([c``d]);";
+    let of = read_ddl(EngineKind::Sqlite, "db", None, &[file(text)]);
+    assert_eq!(of.reports, []);
+    let Body::Table(t) = &object(&of, "a\"\"b").body else {
+        panic!("a table");
+    };
+    assert_eq!(t.columns[0].name, "c``d");
+    assert_eq!(t.indexes[0].name, "i\"\"");
+}

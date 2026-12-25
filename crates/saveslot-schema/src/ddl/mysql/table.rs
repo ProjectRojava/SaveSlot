@@ -8,6 +8,7 @@ use saveslot_model::{
 use super::{DdlError, Generator};
 use crate::ddl::{backing, check_expression, column_of, table_of};
 use crate::diff::{AlterOp, Change, ColumnChange, constraints, plain_indexes};
+use crate::names::{prefixed, unquoted};
 
 /// The clauses of every change to one table, and where in the script its statement goes.
 pub(super) struct PendingAlter {
@@ -657,31 +658,4 @@ fn find_constraint<'a>(
         .ok_or_else(|| DdlError::Missing {
             object: format!("{object}.{name}"),
         })
-}
-
-/// `name` of `` `name` `` or `"name"`: an identifier written with its quotes, as the catalog
-/// reports an index key.
-fn unquoted(text: &str) -> Option<String> {
-    for q in ['`', '"'] {
-        if let Some(inner) = text.strip_prefix(q).and_then(|t| t.strip_suffix(q)) {
-            let doubled = format!("{q}{q}");
-            // A quote inside that is not doubled means this is more than one identifier.
-            if inner.replace(&doubled, "").contains(q) {
-                return None;
-            }
-            return Some(inner.replace(&doubled, &q.to_string()));
-        }
-    }
-    None
-}
-
-/// `` `note`(20) `` or `note(20)`: a column and the length of the key prefix.
-fn prefixed(expr: &str) -> Option<(String, &str)> {
-    let rest = expr.strip_suffix(')')?;
-    let (head, length) = rest.rsplit_once('(')?;
-    if length.is_empty() || !length.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let name = unquoted(head).unwrap_or_else(|| head.to_owned());
-    (!name.is_empty()).then_some((name, length))
 }

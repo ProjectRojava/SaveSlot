@@ -374,12 +374,9 @@ fn index_uses(i: &Index, column: &str) -> bool {
 }
 
 /// The plain columns an index is on, sorted; `None` if it is on anything else or on some rows.
-fn index_columns<'t>(columns: &[Column], i: &'t Index) -> Option<Vec<&'t str>> {
-    let is_column = |n: &str| columns.iter().any(|c| c.name == n);
-    let keys = i.keys.iter().map(|k| k.expr.as_str());
-    let mut columns = keys
-        .map(|n| is_column(n).then_some(n))
-        .collect::<Option<Vec<_>>>()?;
+fn index_columns<'t>(columns: &'t [Column], i: &Index) -> Option<Vec<&'t str>> {
+    let keys = i.keys.iter().map(|k| names::key_column(columns, &k.expr));
+    let mut columns = keys.collect::<Option<Vec<_>>>()?;
     columns.sort_unstable();
     i.predicate.is_none().then_some(columns)
 }

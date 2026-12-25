@@ -493,3 +493,49 @@ fn sqlite_names_that_only_differ_in_case_are_one_to_the_net() {
         ""
     );
 }
+
+#[test]
+fn sqlite_names_are_read_in_every_quoting() {
+    let quotings: [fn(&str) -> String; 4] = [
+        |name| format!("[{name}]"),
+        |name| format!("`{}`", name.replace('`', "``")),
+        |name| format!("'{}'", name.replace('\'', "''")),
+        |name| format!("\"{}\"", name.replace('"', "\"\"")),
+    ];
+    let engine = EngineKind::Sqlite;
+    let script = |from: &str, to: &str| {
+        let (left, right) = (model(engine, from), model(engine, to));
+        let side = |model| Side { model, engine };
+        let changes = diff(side(&left), side(&right), &DiffOptions::default()).expect("comparable");
+        let m = crate::Migration::new(changes);
+        let script = m.script(side(&left), side(&right), &DdlOptions::default());
+        script.map(|s| s.len()).map_err(|e| e.to_string())
+    };
+    for quote in quotings {
+        for end in ["", "\"", "\"\"", "`", "``", "'", ".x", " on x"] {
+            let name = |name: &str| quote(&format!("{name}{end}"));
+            let [t, i, r, v, s] = ["t", "i", "r", "v", "s"].map(name);
+            let on = quote("on");
+            let side = |check: &str, event: &str| {
+                format!(
+                    "CREATE TABLE {t} (a int, {on} int{check});
+                     CREATE INDEX {i} ON {t} (a);
+                     CREATE TRIGGER {r} AFTER {event} ON {t} BEGIN SELECT 1; END;
+                     CREATE VIEW {v} AS SELECT a FROM {t};
+                     CREATE TRIGGER {s} INSTEAD OF {event} ON {v} BEGIN SELECT 1; END;"
+                )
+            };
+            let update = format!("UPDATE OF a, {on}");
+            let (checked, plain) = (side(", CHECK (a > 0)", &update), side("", &update));
+            for (from, to) in [
+                (checked.as_str(), plain.as_str()),
+                (&plain, &side("", "DELETE")),
+                (&checked, &side("", "DELETE")),
+                ("", &plain),
+            ] {
+                let script = script(from, to);
+                assert!(script.as_ref().is_ok_and(|n| *n > 0), "{script:?} {to}");
+            }
+        }
+    }
+}

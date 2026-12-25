@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets};
 use saveslot_core::{EngineKind, ExecOptions, StatementOutcome};
 use saveslot_model::{Body, DatabaseModel, Level, TableBody};
 use saveslot_pg::SessionHandle;
@@ -270,7 +270,7 @@ impl Pick {
 /// The old side with a session on it, and both sides as the server reports them.
 struct Pair {
     session: SessionHandle,
-    /// PostgreSQL: the schema to drop.
+    /// The servers: the schema, or for MySQL and MariaDB the database, to drop.
     schema: Option<String>,
     live: DatabaseModel,
     wanted: DatabaseModel,
@@ -280,7 +280,11 @@ struct Pair {
 
 impl Drop for Pair {
     fn drop(&mut self) {
+        let target = &self.targets[0];
         if let Some(schema) = &self.schema {
+            if MYSQL_FAMILY.contains(&target.engine) {
+                return target.drop_private_database(schema);
+            }
             let _ = exec(
                 &self.session,
                 &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"),
@@ -320,6 +324,23 @@ impl Pair {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let schema = format!("phase17_ticked_{}_{n}", std::process::id());
+        if MYSQL_FAMILY.contains(&engine) {
+            let made = |side: &[String]| {
+                let s = t.create_private_database(&schema);
+                create(&t, &s, side);
+                let model = read(&t, &s, &schema);
+                (s, model)
+            };
+            let (_, wanted) = made(to);
+            let (session, live) = made(from);
+            return Some(Self {
+                session,
+                live,
+                wanted,
+                schema: Some(schema),
+                targets: vec![t],
+            });
+        }
         let made = |side: &[String]| {
             let sql = [
                 format!("DROP SCHEMA IF EXISTS {schema} CASCADE"),
@@ -738,6 +759,9 @@ fn count(s: &SessionHandle, sql: &str) -> usize {
     }
 }
 
+/// Ticks every change.
+const EVERYTHING: &str = "*";
+
 /// Runs the script of `tick` and what it takes along (or of the default ticks), with `rows`
 /// inserted first. `None` when there is no server for `engine`.
 fn run_ticked(
@@ -758,7 +782,9 @@ fn run_ticked(
         &DiffOptions::default(),
     );
     let mut m = Migration::new(changes.expect("comparable"));
-    if let Some(tick) = tick {
+    if tick == Some(EVERYTHING) {
+        (0..m.changes().len()).for_each(|i| m.set(i, true));
+    } else if let Some(tick) = tick {
         (0..m.changes().len()).for_each(|i| m.set(i, false));
         let at = m.changes().iter().position(|c| describe_change(c) == tick);
         m.set(at.unwrap_or_else(|| panic!("no row {tick}")), true);
@@ -1125,5 +1151,110 @@ fn a_sqlite_trigger_that_writes_its_table_in_another_case_is_there_again() {
         assert_eq!(count(s, "SELECT * FROM phase17_log"), 2, "{tick:?}");
         let of_table = "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'phase17_i'";
         assert_eq!(count(s, of_table), 1);
+    }
+}
+
+/// What still differs from the new side.
+fn left_to_do(pair: &Pair, after: &DatabaseModel) -> Vec<String> {
+    let engine = pair.targets[0].engine;
+    let side = |model| Side { model, engine };
+    let changes = diff(side(after), side(&pair.wanted), &DiffOptions::default());
+    let changes = changes.expect("comparable");
+    changes.iter().map(describe_change).collect()
+}
+
+#[test]
+fn a_sqlite_name_in_any_quotes_is_there_again() {
+    let quotings: [fn(&str) -> String; 4] = [
+        |name| format!("[{name}]"),
+        |name| format!("`{}`", name.replace('`', "``")),
+        |name| format!("'{}'", name.replace('\'', "''")),
+        |name| format!("\"{}\"", name.replace('"', "\"\"")),
+    ];
+    for quote in quotings {
+        for end in ["", "\"", "\"\"", "`", "'", " on x"] {
+            let name = |name: &str| quote(&format!("phase17_{name}{end}"));
+            let side = |check: &str, new: bool| {
+                let (t, v) = (quote("phase17_t"), quote("phase17_v"));
+                let mut out = vec![
+                    format!("CREATE TABLE {t} (a INT, {} INT{check})", quote("on")),
+                    format!("CREATE INDEX {} ON {t} (a)", name("i")),
+                    format!("CREATE VIEW {v} AS SELECT a FROM phase17_t"),
+                    format!(
+                        "CREATE TRIGGER {} AFTER UPDATE OF {} ON {t} BEGIN SELECT {}; END",
+                        name("r"),
+                        quote("on"),
+                        if new { 1 } else { 2 }
+                    ),
+                    format!(
+                        "CREATE TRIGGER {} INSTEAD OF INSERT ON {v} BEGIN SELECT 1; END",
+                        name("s")
+                    ),
+                ];
+                out.extend(
+                    new.then(|| format!("CREATE VIEW {} AS SELECT a FROM phase17_t", name("w"))),
+                );
+                out
+            };
+            let check = ", CHECK (a > 0)";
+            for (from, to) in [
+                (side(check, false), side("", false)),
+                (side("", false), side("", true)),
+                (side(check, false), side("", true)),
+            ] {
+                let from: Vec<&str> = from.iter().map(String::as_str).collect();
+                let to: Vec<&str> = to.iter().map(String::as_str).collect();
+                let (pair, after) =
+                    run_ticked(EngineKind::Sqlite, (&from, &to), &[], None).expect("a file");
+                assert_eq!(there(&after), there(&pair.wanted), "{to:#?}");
+                assert_eq!(left_to_do(&pair, &after), Vec::<String>::new(), "{to:#?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_mysql_key_of_a_column_in_another_case_is_written_as_a_column() {
+    let from = [
+        "CREATE TABLE phase17_p (id INT PRIMARY KEY, other INT NOT NULL UNIQUE)",
+        "CREATE TABLE phase17_t (Id INT NOT NULL, Name VARCHAR(40) NOT NULL, `Q``ty` INT NOT NULL, \
+         PRIMARY KEY (Id), KEY phase17_g (Name), KEY phase17_h (`Q``ty`), \
+         CONSTRAINT phase17_f FOREIGN KEY (`Q``ty`) REFERENCES phase17_p (id))",
+    ];
+    let columns = "id INT NOT NULL, name VARCHAR(40) NOT NULL, `q``ty` INT NOT NULL";
+    let key = "PRIMARY KEY (id)";
+    let old = "KEY phase17_g (name), KEY phase17_h (`q``ty`)";
+    let refers = "CONSTRAINT phase17_f FOREIGN KEY (`q``ty`) REFERENCES phase17_p";
+    let rows = [
+        "INSERT INTO phase17_p VALUES (1, 1)",
+        "INSERT INTO phase17_t VALUES (1, 'x', 1)",
+    ];
+    for engine in MYSQL_FAMILY {
+        for keys in [
+            format!("{key}, {old}, KEY phase17_i (name), {refers} (id)"),
+            format!("{key}, {old}, KEY phase17_i (name(10), `q``ty` DESC), {refers} (other)"),
+            format!("{key}, {old}, UNIQUE KEY phase17_i (name(10)), {refers} (id)"),
+            format!("{key}, {old}, UNIQUE KEY phase17_i (name, `q``ty`), {refers} (id)"),
+            format!(
+                "{key}, KEY phase17_g (name, id), KEY phase17_h (`q``ty`, name(5)), {refers} (id)"
+            ),
+            format!("PRIMARY KEY (id, name), {old}, {refers} (id)"),
+            format!("PRIMARY KEY (id, name(10)), {old}, {refers} (other)"),
+        ] {
+            let to = [
+                from[0],
+                &format!("CREATE TABLE phase17_t ({columns}, {keys})"),
+            ];
+            let ticks = Some(EVERYTHING);
+            let Some((pair, after)) = run_ticked(engine, (&from, &to), &rows, ticks) else {
+                break;
+            };
+            assert_eq!(
+                left_to_do(&pair, &after),
+                Vec::<String>::new(),
+                "{engine:?} {keys}"
+            );
+            assert_eq!(count(&pair.session, "SELECT * FROM phase17_t"), 1);
+        }
     }
 }

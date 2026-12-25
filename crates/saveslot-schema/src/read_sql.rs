@@ -15,13 +15,14 @@ use saveslot_model::{
     ObjectId, ObjectKind, SchemaModel,
 };
 
-mod cursor;
+pub(crate) mod cursor;
 mod mysql;
 mod statements;
 mod table;
 #[cfg(test)]
 mod tests;
 
+use crate::names::same;
 use cursor::{Cursor, Parsed};
 
 /// One file of a folder of DDL.
@@ -194,10 +195,11 @@ impl Reader {
 
     /// The relation (table or view) of this name.
     fn relation(&mut self, schema: Option<&str>, name: &str) -> Parsed<&mut Object> {
+        let engine = self.engine;
         self.schema(schema)
             .objects
             .iter_mut()
-            .find(|o| o.meta.kind.is_relation() && o.meta.name == name)
+            .find(|o| o.meta.kind.is_relation() && same(engine, &o.meta.name, name))
             .ok_or_else(|| format!("no table or view named {name} is defined before this"))
     }
 

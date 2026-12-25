@@ -10,7 +10,7 @@ use super::{
     AlterOp, ChangeKind, Plan, Side, Subject, constraint_shape, generated_name, index_shape,
     table_or_view,
 };
-use crate::names::{folded, same_part};
+use crate::names::{folded, key_column, same_part};
 
 /// `(drop, create)` of everything the plan replaces. One change can be in several: a key can give
 /// its name to an index and its place to another key.
@@ -146,9 +146,13 @@ impl Content {
 
     fn of_index(t: &TableBody, i: &Index, mysql: bool) -> Self {
         let (keys, _, unique, _, predicate, ..) = index_shape(i, mysql);
-        let is_column = |expr: &String| t.columns.iter().any(|c| c.name == *expr);
-        if unique && predicate.is_none() && i.keys.iter().all(|k| is_column(&k.expr)) {
-            return Self::Unique(i.keys.iter().map(|k| k.expr.clone()).collect());
+        let columns = i.keys.iter().map(|k| key_column(&t.columns, &k.expr));
+        let columns = columns.map(|c| c.map(str::to_owned)).collect();
+        if let Some(columns) = columns
+            && unique
+            && predicate.is_none()
+        {
+            return Self::Unique(columns);
         }
         Self::Index(keys.into_iter().map(|k| k.0).collect(), predicate, unique)
     }

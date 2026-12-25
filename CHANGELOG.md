@@ -38,6 +38,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - PostgreSQL: in schema compare, a partition that is taken out of its table no longer loses its triggers unnoticed.
 - PostgreSQL and CockroachDB: in schema compare, a materialized view that is dropped and made again no longer loses an index without saying so. Each index is now a change of its own.
 - SQLite: schema compare and the table dialog no longer drop a trigger that writes the name of its table or view in other capitals.
+- SQLite: comparing with DDL files now finds a table that an index, trigger or `ALTER TABLE` writes in other capitals.
 - PostgreSQL and CockroachDB: in schema compare, a view or function that is only dropped and made again keeps its privileges and comment.
 - Schema compare: choosing the other direction while a comparison runs now changes the script too.
 - CockroachDB: comparing a schema with DDL files now reads `INT` and `INTEGER`, and arrays of them, as 8 bytes, as the server does.

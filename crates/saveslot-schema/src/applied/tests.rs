@@ -928,3 +928,85 @@ fn a_column_named_in_another_case_is_the_same_column() {
         );
     }
 }
+
+/// The keys of every index as the driver for MySQL and MariaDB stores them.
+fn as_the_driver_stores_them(model: &mut DatabaseModel) {
+    for o in model.schemas.iter_mut().flat_map(|s| &mut s.objects) {
+        let Body::Table(t) = &mut o.body else {
+            continue;
+        };
+        for key in t.indexes.iter_mut().flat_map(|i| &mut i.keys) {
+            key.expr = match key.expr.split_once('(') {
+                Some((name, length)) => format!("`{name}`({length}"),
+                None => format!("`{}`", key.expr),
+            };
+        }
+    }
+}
+
+#[test]
+fn a_mysql_key_keeps_its_column_whatever_its_case() {
+    let from =
+        "CREATE TABLE t (Id int NOT NULL, Name varchar(40), PRIMARY KEY (Id), KEY g (Name));";
+    let to = |keys: &str| format!("CREATE TABLE t (id int NOT NULL, name varchar(40), {keys});");
+    for engine in [EngineKind::MySql, EngineKind::MariaDb] {
+        for (keys, wanted) in [
+            ("PRIMARY KEY (id), KEY g (name)", None),
+            (
+                "PRIMARY KEY (id), KEY g (name), KEY i (name)",
+                Some("ADD KEY `i` (`Name`)"),
+            ),
+            (
+                "PRIMARY KEY (id), KEY g (name), UNIQUE KEY i (name(10) DESC, id)",
+                Some("ADD UNIQUE KEY `i` (`Name`(10) DESC, `Id`)"),
+            ),
+            (
+                "PRIMARY KEY (id), KEY g (name, id)",
+                Some("ADD KEY `g` (`Name`, `Id`)"),
+            ),
+            (
+                "PRIMARY KEY (id, name), KEY g (name)",
+                Some("ADD PRIMARY KEY (`Id`, `Name`)"),
+            ),
+        ] {
+            let (mut left, mut right) = (model(engine, from), model(engine, &to(keys)));
+            as_the_driver_stores_them(&mut left);
+            as_the_driver_stores_them(&mut right);
+            let side = |model| Side { model, engine };
+            let (left, right) = (side(&left), side(&right));
+            let rows = diff(left, right, &DiffOptions::default()).expect("comparable");
+            let script = script(&rows, left, right, &DdlOptions::default()).expect("writable");
+            let sql: Vec<&str> = script.iter().map(|s| s.sql.as_str()).collect();
+            match wanted {
+                Some(wanted) => assert!(sql.concat().contains(wanted), "{wanted}: {sql:#?}"),
+                None => assert_eq!(sql, [""; 0]),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_mysql_unique_key_under_another_name_is_replaced_whichever_side_quotes_its_column() {
+    let side = |key: &str| format!("CREATE TABLE t (a varchar(40), UNIQUE KEY {key});");
+    let engine = EngineKind::MySql;
+    for (from, to) in [("n (a)", "m (a)"), ("n (a)", "m (a(10))")] {
+        for quoted in [[true, false], [false, true], [true, true]] {
+            let mut models = [model(engine, &side(from)), model(engine, &side(to))];
+            for (model, quoted) in models.iter_mut().zip(quoted) {
+                if quoted {
+                    as_the_driver_stores_them(model);
+                }
+            }
+            let [left, right] = models.each_ref().map(|model| Side { model, engine });
+            let rows = diff(left, right, &DiffOptions::default()).expect("comparable");
+            let mut m = Migration::new(rows);
+            for on in [false, true] {
+                m.set(0, on);
+                let ticked = m.ticked_changes().len();
+                assert_eq!(ticked, if on { 2 } else { 0 }, "{quoted:?} {to}");
+                let script = m.script(left, right, &DdlOptions::default());
+                assert!(script.is_ok(), "{quoted:?} {to}: {script:?}");
+            }
+        }
+    }
+}

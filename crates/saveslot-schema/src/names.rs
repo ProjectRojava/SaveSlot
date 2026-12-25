@@ -174,6 +174,67 @@ fn relations(
     }
 }
 
+/// `name` of `` `name` `` or `"name"`: an identifier written with its quotes, as the catalog
+/// reports an index key.
+pub(crate) fn unquoted(text: &str) -> Option<String> {
+    for q in ['`', '"'] {
+        if let Some(inner) = text.strip_prefix(q).and_then(|t| t.strip_suffix(q)) {
+            let doubled = format!("{q}{q}");
+            // A quote inside that is not doubled means this is more than one identifier.
+            if inner.replace(&doubled, "").contains(q) {
+                return None;
+            }
+            return Some(inner.replace(&doubled, &q.to_string()));
+        }
+    }
+    None
+}
+
+/// `` `note`(20) `` or `note(20)`: a column and the length of the key prefix.
+pub(crate) fn prefixed(expr: &str) -> Option<(String, &str)> {
+    let rest = expr.strip_suffix(')')?;
+    let (head, length) = rest.rsplit_once('(')?;
+    if length.is_empty() || !length.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let name = unquoted(head).unwrap_or_else(|| head.to_owned());
+    (!name.is_empty()).then_some((name, length))
+}
+
+/// The column that a key of an index is, also with quotes or only its first characters; `None` for
+/// an expression.
+pub(crate) fn key_column<'c>(columns: &'c [Column], expr: &str) -> Option<&'c str> {
+    let named = |name: &str| columns.iter().find(|c| c.name == name);
+    let bare = || unquoted(expr).or_else(|| prefixed(expr).map(|(name, _)| name));
+    let column = named(expr).or_else(|| named(&bare()?));
+    column.map(|c| c.name.as_str())
+}
+
+/// The key of an index with its column spelled as in `columns`, when it is spelled otherwise. The
+/// quotes the server reports it in and the length of the prefix stay.
+fn key_as_declared(engine: EngineKind, columns: &[Column], expr: &str) -> Option<String> {
+    let spelled = |written: &str| {
+        let names = columns.iter().map(|c| &c.name);
+        other_spelling(names, |a, b| same_part(engine, a, b), written)
+    };
+    if !engine.is_mysql_family() || columns.iter().any(|c| c.name == expr) {
+        return spelled(expr);
+    }
+    let (name, length) = match prefixed(expr) {
+        Some((name, length)) => (name, format!("({length})")),
+        None => (
+            unquoted(expr).unwrap_or_else(|| expr.to_owned()),
+            String::new(),
+        ),
+    };
+    let declared = spelled(&name)?;
+    let quote = expr.chars().next().filter(|q| matches!(q, '`' | '"'));
+    Some(match quote.map(String::from) {
+        Some(q) => format!("{q}{}{q}{length}", declared.replace(&q, &q.repeat(2))),
+        None => declared + &length,
+    })
+}
+
 /// The columns that a constraint or index of a table names, here and in the table a foreign key
 /// points at.
 fn column_names(engine: EngineKind, tables: &Tables<'_>, o: &Object) -> Option<Body> {
@@ -203,7 +264,7 @@ fn column_names(engine: EngineKind, tables: &Tables<'_>, o: &Object) -> Option<B
     }
     for (at, i) in t.indexes.iter().enumerate() {
         for (n, key) in i.keys.iter().enumerate() {
-            if let Some(declared) = spelled(&t.columns, &key.expr) {
+            if let Some(declared) = key_as_declared(engine, &t.columns, &key.expr) {
                 new.get_or_insert_with(|| t.clone()).indexes[at].keys[n].expr = declared;
             }
         }

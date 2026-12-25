@@ -8,7 +8,7 @@ use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
 use saveslot_core::EngineKind;
 use saveslot_model::{
-    Body, Constraint, ConstraintKind, DatabaseModel, Index, Object, ObjectId, ObjectKind,
+    Body, Column, Constraint, ConstraintKind, DatabaseModel, Index, Object, ObjectId, ObjectKind,
     SchemaModel, TableBody, ViewBody,
 };
 
@@ -69,6 +69,8 @@ struct More {
     view_index: Option<bool>,
     /// See [`in_upper_case`].
     upper: bool,
+    /// SQLite: how names are quoted in the text. MySQL and MariaDB: see [`as_the_driver_does`].
+    quoting: u8,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -117,10 +119,10 @@ fn more() -> impl Strategy<Value = More> {
         prop::option::weighted(0.7, prop::option::weighted(0.7, any::<(bool, u8)>())),
         (parent(), parent()),
         prop::option::weighted(0.9, (any::<u8>(), own)),
-        any::<(Option<bool>, bool)>(),
+        any::<(Option<bool>, bool, u8)>(),
     )
         .prop_map(
-            |(partitioned, back, sequence, (p1, p2), child, (view_index, upper))| More {
+            |(partitioned, back, sequence, (p1, p2), child, (view_index, upper, quoting))| More {
                 partitioned,
                 back,
                 sequence,
@@ -128,6 +130,7 @@ fn more() -> impl Strategy<Value = More> {
                 child,
                 view_index,
                 upper,
+                quoting,
             },
         )
 }
@@ -177,7 +180,22 @@ impl Pick {
         there[usize::from(i) % there.len()].0
     }
 
+    /// `name` as the text of this side writes it. All of these are one name to SQLite.
+    fn quoted(&self, engine: EngineKind, name: &str) -> String {
+        if engine != EngineKind::Sqlite {
+            return name.to_owned();
+        }
+        match self.more.quoting % 5 {
+            0 if !name.contains('"') => name.to_owned(),
+            1 => format!("[{name}]"),
+            2 => format!("`{name}`"),
+            3 => format!("'{name}'"),
+            _ => format!("\"{}\"", name.replace('"', "\"\"")),
+        }
+    }
+
     fn sql(&self, engine: EngineKind) -> String {
+        let quoted = |name: &str| self.quoted(engine, name);
         let server = matches!(engine, EngineKind::Postgres | EngineKind::Cockroach);
         let mysql = engine.is_mysql_family();
         let types = if mysql {
@@ -243,7 +261,8 @@ impl Pick {
                 ""
             };
             out.push(format!(
-                "CREATE TABLE {table} ({}){scheme}",
+                "CREATE TABLE {} ({}){scheme}",
+                quoted(table),
                 lines.join(", ")
             ));
         }
@@ -258,15 +277,18 @@ impl Pick {
             out.push(format!("CREATE SEQUENCE o{}", owner.unwrap_or_default()));
         }
         for (i, &(name, on, unique, descending)) in self.indexes.iter().enumerate() {
+            // Also the name a constraint may have, on the other side.
+            let name = match name % 4 {
+                0 if !self.has_constraint(i) => "n",
+                1 => "j",
+                2 if engine == EngineKind::Sqlite => "i\"",
+                _ => "i",
+            };
             out.push(format!(
-                "CREATE {}INDEX {}{i} ON t ({}{})",
+                "CREATE {}INDEX {} ON {} ({}{})",
                 if unique { "UNIQUE " } else { "" },
-                // Also the name a constraint may have, on the other side.
-                match name % 4 {
-                    0 if !self.has_constraint(i) => "n",
-                    1 => "j",
-                    _ => "i",
-                },
+                quoted(&format!("{name}{i}")),
+                quoted("t"),
                 self.named(0, on),
                 if descending { " DESC" } else { "" }
             ));
@@ -364,22 +386,29 @@ impl Pick {
 
     fn code(&self, engine: EngineKind, out: &mut Vec<String>) {
         let server = matches!(engine, EngineKind::Postgres | EngineKind::Cockroach);
+        let quoted = |name: &str| self.quoted(engine, name);
+        let [t, u, v] = ["t", "u", "v"].map(quoted);
         if let Some((how, on, materialized)) = self.view {
             let (of_t, of_u) = (self.named(0, on), self.named(1, on));
             let query = match how % 5 {
-                0 => format!("SELECT t.a, t.{of_t} AS z FROM t"),
-                1 => format!("SELECT t.a, u.{of_u} AS z FROM t JOIN u ON t.a = u.a"),
-                2 => format!("SELECT x.a, y.{of_u} AS z FROM t x JOIN u AS y ON x.a = y.a"),
-                3 => format!("SELECT a, {of_t} AS z FROM t WHERE t.a IS NOT NULL"),
-                _ => format!("SELECT a, {of_u} AS z FROM u"),
+                0 => format!("SELECT t.a, t.{of_t} AS z FROM {t}"),
+                1 => format!("SELECT t.a, u.{of_u} AS z FROM {t} JOIN {u} ON t.a = u.a"),
+                2 => format!("SELECT x.a, y.{of_u} AS z FROM {t} x JOIN {u} AS y ON x.a = y.a"),
+                3 => format!("SELECT a, {of_t} AS z FROM {t} WHERE t.a IS NOT NULL"),
+                _ => format!("SELECT a, {of_u} AS z FROM {u}"),
             };
             let kind = if materialized && server {
                 "MATERIALIZED VIEW"
             } else {
                 "VIEW"
             };
-            out.push(format!("CREATE {kind} v AS {query}"));
-            out.push("CREATE VIEW w AS SELECT v.a FROM v".to_owned());
+            out.push(format!("CREATE {kind} {v} AS {query}"));
+            let w = if engine == EngineKind::Sqlite {
+                "w\""
+            } else {
+                "w"
+            };
+            out.push(format!("CREATE VIEW {} AS SELECT v.a FROM {v}", quoted(w)));
             if materialized
                 && server
                 && let Some(second) = self.more.view_index
@@ -388,8 +417,11 @@ impl Pick {
                 out.push(format!("CREATE INDEX v_i ON v ({on})"));
             }
             if engine == EngineKind::Sqlite {
-                let on = "CREATE TRIGGER r_v INSTEAD OF INSERT ON v BEGIN SELECT 1; END";
-                out.push(on.to_owned());
+                out.push(format!(
+                    "CREATE TRIGGER {} INSTEAD OF UPDATE OF {} ON {v} BEGIN SELECT 1; END",
+                    quoted("r\"v"),
+                    quoted("a")
+                ));
             }
         }
         if let Some((on, on_u)) = self.trigger {
@@ -398,8 +430,10 @@ impl Pick {
             let name = ["t", "u"][table];
             match engine {
                 EngineKind::Sqlite => out.push(format!(
-                    "CREATE TRIGGER r_{name} AFTER INSERT ON {name} WHEN new.{on} IS NOT NULL \
-                     BEGIN DELETE FROM u WHERE u.a = 0; END"
+                    "CREATE TRIGGER {} AFTER INSERT ON {} WHEN new.{on} IS NOT NULL \
+                     BEGIN DELETE FROM {u} WHERE a = 0; END",
+                    quoted(&format!("r\"{name}")),
+                    quoted(name)
                 )),
                 EngineKind::Postgres | EngineKind::Cockroach => {
                     out.push(format!(
@@ -433,7 +467,24 @@ fn model(engine: EngineKind, pick: &Pick) -> DatabaseModel {
             .flat_map(|s| &mut s.objects)
             .for_each(|o| in_upper_case(engine, o));
     }
+    if engine.is_mysql_family() && !pick.more.quoting.is_multiple_of(3) {
+        let objects = model.schemas.iter_mut().flat_map(|s| &mut s.objects);
+        objects.for_each(as_the_driver_does);
+    }
     model
+}
+
+/// The driver for MySQL and MariaDB quotes the columns of an index and adds the length of a prefix.
+/// A file has them as they are written.
+fn as_the_driver_does(o: &mut Object) {
+    let Body::Table(t) = &mut o.body else { return };
+    for key in t.indexes.iter_mut().flat_map(|i| &mut i.keys) {
+        let column = |c: &&Column| c.name.eq_ignore_ascii_case(&key.expr);
+        let text = { t.columns.iter() }
+            .find(column)
+            .is_some_and(|c| c.type_name.starts_with("varchar"));
+        key.expr = format!("`{}`{}", key.expr, if text { "(10)" } else { "" });
+    }
 }
 
 /// What refers to a table or a column, written in another case than that: SQLite finds both, and
