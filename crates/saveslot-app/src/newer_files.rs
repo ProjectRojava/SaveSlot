@@ -6,7 +6,8 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Root, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{Root, Sizable as _, StyledExt as _, TitleBar, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, InteractiveElement as _, IntoElement, Menu, MenuItem,
     ParentElement as _, Render, SharedString, Styled as _, TitlebarOptions, Window, WindowBounds,
@@ -15,6 +16,7 @@ use gpui_kit::{
 use saveslot_store::{APP_NAME, NewerFile};
 
 use crate::actions::Quit;
+use crate::anim::{self, Art};
 use crate::i18n::t;
 use crate::{assets, keymap, theme, ui};
 
@@ -32,6 +34,8 @@ pub(crate) fn run(files: Vec<NewerFile>) {
         gpui_kit::init(cx);
         theme::install_icon_resolver(cx);
         ui::load_fonts(cx);
+        // Whether the user wants less motion is in a file that may be one of these.
+        cx.set_reduce_motion(true);
         keymap::bind_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus(vec![Menu {
@@ -39,9 +43,9 @@ pub(crate) fn run(files: Vec<NewerFile>) {
             items: vec![MenuItem::action(t!("newer-files-quit"), Quit)],
             disabled: false,
         }]);
-        let height = 250. + 24. * files.len() as f32;
+        let height = 290. + 24. * files.len() as f32;
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, size(px(560.), px(height)), cx)),
+            window_bounds: Some(WindowBounds::centered(None, size(px(680.), px(height)), cx)),
             titlebar: Some(TitlebarOptions {
                 title: Some(APP_NAME.into()),
                 ..TitleBar::title_bar_options()
@@ -53,6 +57,7 @@ pub(crate) fn run(files: Vec<NewerFile>) {
         gpui_kit::open_window(options, cx, move |window, cx| {
             // The user's theme is in a file that may be one of these: follow the system.
             theme::init_theme(window, None, cx);
+            theme::apply_ui_scale(cx, 100);
             let view = cx.new(|cx| NewerFilesView::new(files, window, cx));
             cx.new(|cx| Root::new(view, window, cx))
         })
@@ -125,53 +130,90 @@ impl NewerFilesView {
 impl Render for NewerFilesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let mut list = v_flex().gap_1();
+        let background = cx.theme().background;
+        let mut list = v_flex()
+            .w_full()
+            .gap(ui::space::XS)
+            .p(ui::space::MD)
+            .border(ui::border_width(cx))
+            .border_color(cx.theme().border)
+            .rounded(ui::radius(cx));
         for (name, needs) in lines(&self.files) {
             list = list.child(
                 h_flex()
                     // A label is told apart by its line of code, so in a loop a screen reader
                     // would get only the first row.
                     .id(SharedString::from(name.clone()))
-                    .gap_4()
+                    .gap(ui::space::LG)
+                    .text_size(ui::text::MD)
                     .child(div().w(px(150.)).child(Label::new(name)))
                     .child(Label::new(needs).text_color(muted)),
             );
         }
+        let list = ui::notch_bordered(list, div().w_full(), background, cx);
+        let headline = ui::heading_font(
+            Label::new(title())
+                .text_size(ui::text::XL)
+                .text_color(cx.theme().foreground),
+            cx,
+        );
+        let open_folder = Button::new("newer-files-open-folder")
+            .small()
+            .map(|b| ui::label_font(b, cx))
+            .label(t!("newer-files-open-folder"))
+            .on_click(cx.listener(|v, _, _, cx| {
+                if let Some(file) = v.files.first() {
+                    cx.reveal_path(&file.path);
+                }
+            }));
+        let quit = Button::new("newer-files-quit")
+            .primary()
+            .small()
+            .map(|b| ui::label_font(b, cx))
+            .label(t!("newer-files-quit"))
+            .on_click(cx.listener(|v, _, _, cx| v.quit(cx)));
         v_flex()
             .size_full()
-            .bg(cx.theme().background)
+            .bg(background)
             .text_color(cx.theme().foreground)
-            .child(TitleBar::new())
+            .child(
+                TitleBar::new().child(Label::new(APP_NAME).text_size(ui::text::MD).font_semibold()),
+            )
             .child(
                 v_flex()
                     .flex_1()
-                    .gap_4()
+                    .gap(ui::space::LG)
                     .p(ui::space::XL)
-                    .child(ui::heading_font(div(), cx).text_lg().child(title()))
-                    .child(Label::new(t!("newer-files-body")))
-                    .child(list)
-                    .child(Label::new(what_to_do(&self.files)))
-                    .child(div().flex_1())
                     .child(
                         h_flex()
-                            .gap_2()
+                            .gap(ui::space::LG)
+                            .items_center()
+                            .child(anim::art("newer-files-art", Art::Error, 2))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(ui::space::XS)
+                                    .child(headline)
+                                    .child(
+                                        Label::new(t!("newer-files-body"))
+                                            .text_size(ui::text::MD)
+                                            .text_color(muted),
+                                    ),
+                            ),
+                    )
+                    .child(list)
+                    .child(Label::new(what_to_do(&self.files)).text_size(ui::text::MD))
+                    .child(ui::spacer())
+                    .child(
+                        h_flex()
+                            .gap(ui::space::SM)
                             .justify_end()
+                            .child(open_folder)
                             .child(
-                                Button::new("newer-files-open-folder")
-                                    .label(t!("newer-files-open-folder"))
-                                    .on_click(cx.listener(|v, _, _, cx| {
-                                        if let Some(file) = v.files.first() {
-                                            cx.reveal_path(&file.path);
-                                        }
-                                    })),
-                            )
-                            .child(
-                                div().debug_selector(|| "newer-files-quit".into()).child(
-                                    Button::new("newer-files-quit")
-                                        .primary()
-                                        .label(t!("newer-files-quit"))
-                                        .on_click(cx.listener(|v, _, _, cx| v.quit(cx))),
-                                ),
+                                div()
+                                    .debug_selector(|| "newer-files-quit".into())
+                                    .child(quit),
                             ),
                     ),
             )
@@ -246,6 +288,22 @@ mod tests {
         cx.run_until_parked();
         let visual = VisualTestContext::from_window(window.into(), cx);
         (view.expect("the window was built"), visual)
+    }
+
+    /// The user's settings are not read here, so the look is the default one.
+    #[gpui_kit::test]
+    fn it_has_the_pixel_look_without_any_settings(cx: &mut TestAppContext) {
+        let (_, mut cx) = open(cx);
+        for dark in [false, true] {
+            cx.update(|window, cx| {
+                theme::init_theme(window, Some(dark), cx);
+                assert!(!cx.has_global::<crate::state::AppState>());
+                assert!(
+                    theme::is_pixel(cx) && theme::pixel_labels(cx),
+                    "dark: {dark}"
+                );
+            });
+        }
     }
 
     #[gpui_kit::test]

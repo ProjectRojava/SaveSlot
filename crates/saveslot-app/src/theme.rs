@@ -236,12 +236,12 @@ pub fn install_icon_resolver(cx: &mut App) {
 }
 
 /// Whether SaveSlot's own labels use the pixel font: a pixel theme, unless the user asked for the
-/// regular font. False without `AppState`.
+/// regular font. Without `AppState` it is the setting's default, as in [`set_dark`].
 pub fn pixel_labels(cx: &App) -> bool {
     is_pixel(cx)
         && cx
             .try_global::<crate::state::AppState>()
-            .is_some_and(|s| !s.settings.user.general.regular_label_font)
+            .is_none_or(|s| !s.settings.user.general.regular_label_font)
 }
 
 pub fn is_dark(cx: &App) -> bool {
