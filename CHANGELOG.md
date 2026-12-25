@@ -45,6 +45,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Internal
 
+- DDL folders, SQLite: a foreign key or a second `CREATE TABLE` that writes a table's name in other capitals now finds that table.
 - Release notes on GitHub leave out the changelog's Internal section.
 - `CLAUDE.md`: changelog entries are short, written for the end user, and link the related GitHub issue.
 - Added the saved-connection data for folders of DDL files and a capability that says whether statements run.

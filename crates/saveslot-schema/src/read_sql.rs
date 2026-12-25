@@ -133,7 +133,7 @@ impl Reader {
     }
 
     fn schema(&mut self, name: Option<&str>) -> &mut SchemaModel {
-        let name = name.unwrap_or(&self.default_schema).to_owned();
+        let name = self.resolved(name);
         let at = self
             .schemas
             .iter()
@@ -146,8 +146,14 @@ impl Reader {
         &mut self.schemas[at]
     }
 
+    /// The schema a name is in, spelled as the schema was first met.
     fn resolved(&self, schema: Option<&str>) -> String {
-        schema.unwrap_or(&self.default_schema).to_owned()
+        let written = schema.unwrap_or(&self.default_schema);
+        self.schemas
+            .iter()
+            .find(|s| same(self.engine, &s.name, written))
+            .map_or(written, |s| &s.name)
+            .to_owned()
     }
 
     /// Adds an object; `parts` tell overloads and per-table names apart.
@@ -163,9 +169,11 @@ impl Reader {
         let schema_name = self.resolved(schema);
         let id = ObjectId::path([schema_name.as_str(), kind.label(), name, extra]);
         let relation = kind.is_relation();
+        let engine = self.engine;
         let target = self.schema(Some(&schema_name));
         let taken = target.objects.iter().any(|o| {
-            o.meta.id == id || (relation && o.meta.kind.is_relation() && o.meta.name == name)
+            o.meta.id == id
+                || relation && o.meta.kind.is_relation() && same(engine, &o.meta.name, name)
         });
         if taken {
             return if if_not_exists {
@@ -237,32 +245,55 @@ impl Reader {
         Ok(None)
     }
 
-    /// What can only be decided once every file is read.
-    fn finish(mut self, database: &str, mut reports: Vec<Report>) -> ReadModel {
-        self.places.keep_only(&self.schemas);
-        let server = self.server();
+    /// Spells the table of every foreign key as it was created, which SQLite finds in any case.
+    /// Returns what to say of those that no file defines.
+    fn spell_referenced_tables(&mut self) -> Vec<String> {
+        let tables: Vec<(String, String)> = self
+            .schemas
+            .iter()
+            .flat_map(|s| {
+                s.objects
+                    .iter()
+                    .map(|o| (s.name.clone(), o.meta.name.clone()))
+            })
+            .collect();
+        let engine = self.engine;
         let mut missing = Vec::new();
-        for schema in &self.schemas {
-            for o in &schema.objects {
-                let Body::Table(t) = &o.body else { continue };
+        for schema in &mut self.schemas {
+            for o in &mut schema.objects {
+                let Body::Table(t) = &mut o.body else {
+                    continue;
+                };
                 for f in t
                     .constraints
-                    .iter()
+                    .iter_mut()
                     .filter(|c| c.kind == ConstraintKind::ForeignKey)
-                    .filter_map(|c| c.foreign.as_ref())
+                    .filter_map(|c| c.foreign.as_mut())
                 {
-                    let found = self.schemas.iter().any(|s| {
-                        s.name == f.schema && s.objects.iter().any(|o| o.meta.name == f.table)
+                    let found = tables.iter().find(|(s, table)| {
+                        same(engine, s, &f.schema) && same(engine, table, &f.table)
                     });
-                    if !found {
-                        missing.push(format!(
+                    match found {
+                        Some((s, table)) => {
+                            f.schema.clone_from(s);
+                            f.table.clone_from(table);
+                        }
+                        None => missing.push(format!(
                             "{}.{} refers to {}.{}, which no file defines",
                             schema.name, o.meta.name, f.schema, f.table
-                        ));
+                        )),
                     }
                 }
             }
         }
+        missing
+    }
+
+    /// What can only be decided once every file is read.
+    fn finish(mut self, database: &str, mut reports: Vec<Report>) -> ReadModel {
+        self.places.keep_only(&self.schemas);
+        let server = self.server();
+        let missing = self.spell_referenced_tables();
         for message in missing {
             reports.push(Report {
                 kind: ReportKind::Unsupported,

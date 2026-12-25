@@ -694,6 +694,55 @@ fn a_sqlite_table_is_found_in_any_case_and_keeps_the_spelling_of_its_create() {
 }
 
 #[test]
+fn a_sqlite_foreign_key_and_a_second_table_are_found_in_any_case() {
+    let read = |engine: EngineKind, text: &str| read_ddl(engine, "db", None, &[file(text)]);
+    let text = "CREATE TABLE t (id INT PRIMARY KEY);
+                CREATE TABLE MAIN.c (a INT REFERENCES T);
+                CREATE TABLE T (b INT);";
+    let of = read(EngineKind::Sqlite, text);
+    let said: Vec<&str> = of.reports.iter().map(|r| r.message.as_str()).collect();
+    assert_eq!(said, ["main.T is defined twice"]);
+    assert_eq!(
+        of.model.schemas.len(),
+        1,
+        "one schema however it is written"
+    );
+    let Body::Table(c) = &object(&of, "c").body else {
+        panic!("a table");
+    };
+    let f = c.constraints.iter().find_map(|c| c.foreign.as_ref());
+    let f = f.expect("a foreign key");
+    assert_eq!((f.schema.as_str(), f.table.as_str()), ("main", "t"));
+    assert_eq!(f.columns, ["id"]);
+
+    // Elsewhere the two are different tables.
+    for (engine, q) in [
+        (EngineKind::Postgres, '"'),
+        (EngineKind::Cockroach, '"'),
+        (EngineKind::MySql, '`'),
+        (EngineKind::MariaDb, '`'),
+    ] {
+        let of = read(
+            engine,
+            &format!(
+                "CREATE TABLE t (id INT PRIMARY KEY);
+                 CREATE TABLE c (a INT, FOREIGN KEY (a) REFERENCES {q}T{q} (id));"
+            ),
+        );
+        let missing = of
+            .reports
+            .iter()
+            .filter(|r| r.message.contains("no file defines"));
+        assert_eq!(missing.count(), 1, "{engine:?}: {:#?}", of.reports);
+        let of = read(
+            engine,
+            &format!("CREATE TABLE t (a INT); CREATE TABLE {q}T{q} (b INT);"),
+        );
+        assert_eq!(of.reports, [], "{engine:?}");
+    }
+}
+
+#[test]
 fn a_name_in_brackets_is_read_as_it_is() {
     let text = "CREATE TABLE [a\"\"b] ([c``d] INT); CREATE INDEX [i\"\"] ON [a\"\"b] ([c``d]);";
     let of = read_ddl(EngineKind::Sqlite, "db", None, &[file(text)]);
