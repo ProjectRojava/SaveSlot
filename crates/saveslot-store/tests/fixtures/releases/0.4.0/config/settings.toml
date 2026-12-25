@@ -1,0 +1,39 @@
+version = 1
+
+[general]
+theme = "dark"
+light_theme = "SaveSlot Pastel Light"
+dark_theme = "SaveSlot Pastel Dark"
+pastel_hue = 250
+ui_font_percent = 100
+
+[editor]
+font_family = ""
+font_size = 13
+line_height_percent = 150
+ligatures = false
+
+[data]
+page_size = 250
+max_result_rows = 1000
+null_text = "(none)"
+timezone = "Europe/Berlin"
+
+[connections]
+max_sessions = 8
+statement_timeout_secs = 0
+idle_transaction_warning_minutes = 5
+schema_refresh_minutes = 0
+
+[history]
+max_entries = 10000
+max_age_days = 0
+
+[advanced]
+log_level = "info"
+
+[guard]
+
+[parameters]
+
+[keybindings]

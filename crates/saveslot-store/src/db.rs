@@ -314,26 +314,31 @@ mod tests {
 
     #[test]
     fn migrations_run_from_every_earlier_version() {
-        let d = dir();
-        let p = d.path().join("saveslot.db");
-        // A database at version 0 (just created) and one that already has version 1 both end up current.
-        {
-            let c = Connection::open(&p).unwrap();
+        for have in 0..=MIGRATIONS.len() {
+            let d = dir();
+            let p = d.path().join("saveslot.db");
+            {
+                let c = Connection::open(&p).unwrap();
+                for sql in &MIGRATIONS[..have] {
+                    c.execute_batch(sql).unwrap();
+                }
+                c.execute_batch(&format!("PRAGMA user_version = {have}"))
+                    .unwrap();
+                // `kv` is part of migration 1.
+                if have > 0 {
+                    c.execute("INSERT INTO kv(key, value) VALUES ('layout', 'a')", [])
+                        .unwrap();
+                }
+            }
+            let (db, note) = LocalDb::open(&p);
+            assert_eq!(note, None, "from version {have}");
+            assert_eq!(db.schema_version(), MIGRATIONS.len(), "from version {have}");
             assert_eq!(
-                c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
-                    .unwrap(),
-                0
+                db.kv_get("layout").as_deref(),
+                (have > 0).then_some("a"),
+                "from version {have}"
             );
         }
-        let (db, _) = LocalDb::open(&p);
-        assert_eq!(db.schema_version(), MIGRATIONS.len());
-        drop(db);
-        let (db, _) = LocalDb::open(&p);
-        assert_eq!(
-            db.schema_version(),
-            MIGRATIONS.len(),
-            "opening again changes nothing"
-        );
     }
 
     #[test]
