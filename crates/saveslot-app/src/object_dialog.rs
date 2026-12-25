@@ -269,6 +269,7 @@ async fn load(
     let context = DraftContext {
         extensions,
         concurrent_index: caps.contains(Capabilities::CONCURRENT_INDEX),
+        fixed_indexed_types: !caps.contains(Capabilities::RETYPE_INDEXED_COLUMN),
     };
     let draft = match name {
         Some(name) => ObjectDraft::modify(engine, database, read, kind, name, context)

@@ -351,6 +351,23 @@ fn a_server_without_rename_column_renames_with_change() {
 }
 
 #[test]
+fn the_form_says_when_the_server_cannot_change_an_indexed_column() {
+    let engine = EngineKind::Cockroach;
+    let mut draft = modify(engine);
+    draft
+        .constraints
+        .retain(|c| c.kind != ConstraintKind::Check);
+    draft.columns[1].column.type_name = "text".into();
+    assert!(draft.statements().is_ok(), "a newer server");
+    let older = engine
+        .capabilities()
+        .without(Capabilities::RETYPE_INDEXED_COLUMN);
+    draft.set_capabilities(older);
+    let error = draft.statements().expect_err("an older one").to_string();
+    assert!(error.contains("qty"), "{error}");
+}
+
+#[test]
 fn a_new_mysql_table_is_created_with_its_options() {
     for engine in MYSQL_FAMILY {
         let mut draft = TableDraft::create(engine, "db", SchemaModel::new("db", Level::Sources));

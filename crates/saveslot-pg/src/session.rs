@@ -1500,9 +1500,13 @@ async fn detect_info(
             .and_then(|v| v.split_whitespace().next().map(str::to_owned))
             .unwrap_or_else(|| parse_pg_version(&version_string)),
     };
+    let capabilities = match engine {
+        EngineKind::Cockroach => EngineKind::cockroach_capabilities(&server_version),
+        _ => engine.capabilities(),
+    };
     Ok(ServerInfo {
         engine,
-        capabilities: engine.capabilities(),
+        capabilities,
         version_string,
         server_version,
         current_user: get(1),

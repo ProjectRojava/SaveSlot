@@ -16,6 +16,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - PostgreSQL and CockroachDB: a schema change that replaces a view in place now also takes away the privileges, grant options and comment the new view should not have. Before, they stayed.
 - SQLite: formatting no longer breaks a name in backticks right after an operator, such as ``a=`b` ``.
 - Formatting a `WITH` query you have not finished no longer adds an empty line each time.
+- CockroachDB: SaveSlot tells you before running anything when the server cannot change a column's type, instead of failing part-way. That is the case for primary key columns, and before CockroachDB 26.4 for columns in any index. The message names the index and says what to do.
 - Editing a table on MySQL, MariaDB or SQLite: SaveSlot no longer says the table changed, and asks you to confirm again, when only an unrelated table, view or trigger changed on the server.
 - Disconnecting, or closing a file's tab, with edits in a query result that are not applied: after you discard the edits, SaveSlot goes on to its next question. Before, it kept asking about the discarded edits.
 - MySQL: SaveSlot can load schemas from the newest MySQL 9 releases again. They no longer have the `MD5` function it used to notice changes.

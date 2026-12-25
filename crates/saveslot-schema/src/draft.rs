@@ -903,6 +903,7 @@ impl TableDraft {
             grants: true,
             algorithm: self.algorithm,
             lock: self.lock,
+            fixed_indexed_types: !self.caps.contains(Capabilities::RETYPE_INDEXED_COLUMN),
             ..DdlOptions::default()
         };
         let rest = script(&changes, side(&left), side(&right), &keep)?;

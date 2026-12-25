@@ -21,8 +21,8 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Task, Window, div, prelude::FluentBuilder as _, px,
 };
-use saveslot_core::EngineKind;
 use saveslot_core::text_diff::diff_text;
+use saveslot_core::{Capabilities, EngineKind};
 use saveslot_model::{DatabaseModel, ObjectKind, SchemaModel};
 use saveslot_pg::SessionHandle;
 use saveslot_schema::{
@@ -66,6 +66,8 @@ struct SideInput {
 struct Loaded {
     model: DatabaseModel,
     engine: EngineKind,
+    /// The connected server's; the engine's own for a snapshot or a folder.
+    capabilities: Capabilities,
     /// Profile and schema names, or the folder: what the script's header says.
     label: String,
     /// Where a script for this side can be opened.
@@ -113,9 +115,15 @@ impl Compared {
 
     fn write_script(&mut self) {
         let (from, to) = self.ends();
+        let options = DdlOptions {
+            fixed_indexed_types: !from
+                .capabilities
+                .contains(Capabilities::RETYPE_INDEXED_COLUMN),
+            ..DdlOptions::default()
+        };
         self.script = self
             .migration
-            .script(from.side(), to.side(), &DdlOptions::default())
+            .script(from.side(), to.side(), &options)
             .map(|statements| {
                 migration_text(from.engine, &from.label, &to.label, &self.time, &statements)
             })
@@ -448,6 +456,7 @@ impl SchemaCompareTab {
                             Some(Loaded {
                                 model: one_schema(db, read),
                                 engine: session.info().engine,
+                                capabilities: session.info().capabilities,
                                 label: format!("{profile}: {db}.{schema}"),
                                 database: Some(db.clone()),
                             })
@@ -465,6 +474,7 @@ impl SchemaCompareTab {
                             Some(Loaded {
                                 model: one_schema(&database, schema),
                                 engine,
+                                capabilities: engine.capabilities(),
                                 label: format!("snapshot {label}"),
                                 database: None,
                             })
@@ -506,6 +516,7 @@ impl SchemaCompareTab {
                     sides[i] = Some(Loaded {
                         model,
                         engine,
+                        capabilities: engine.capabilities(),
                         label: format!("folder {}", folder.display()),
                         database: None,
                     });

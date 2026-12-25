@@ -75,6 +75,7 @@ impl EngineKind {
             | C::LOCKS
             | C::SERVER_SETTINGS
             | C::STATEMENT_STATS
+            | C::RETYPE_INDEXED_COLUMN
             | C::MAINTENANCE;
         let mysql_family = C::NETWORK
             | C::LOCAL_SOCKET
@@ -102,6 +103,7 @@ impl EngineKind {
             | C::SERVER_SETTINGS
             | C::STATEMENT_STATS
             | C::ACCOUNTS_WITH_HOSTS
+            | C::RETYPE_INDEXED_COLUMN
             | C::MAINTENANCE;
         match self {
             EngineKind::Postgres => {
@@ -153,12 +155,31 @@ impl EngineKind {
                     | C::TRANSACTIONAL_DDL
                     | C::TABLE_REBUILD
                     | C::TRIGGERS
+                    | C::RETYPE_INDEXED_COLUMN
                     | C::MAINTENANCE
             }
             // A server's databases appear as schemas under one database node (ADR-083). Flags are
             // added by the subphase that builds the feature, so nothing is offered that is missing.
             EngineKind::MySql => mysql_family,
             EngineKind::MariaDb => mysql_family | C::RETURNING,
+        }
+    }
+}
+
+impl EngineKind {
+    /// What a CockroachDB server of `version` (`v26.4.0`) supports. An unreadable version counts as
+    /// a current one: the server itself has the last word.
+    pub fn cockroach_capabilities(version: &str) -> Capabilities {
+        let caps = EngineKind::Cockroach.capabilities();
+        let mut parts = version
+            .trim_start_matches('v')
+            .split('.')
+            .map(|p| p.parse::<u32>().ok());
+        match (parts.next().flatten(), parts.next().flatten()) {
+            (Some(major), Some(minor)) if (major, minor) < (26, 4) => {
+                caps.without(Capabilities::RETYPE_INDEXED_COLUMN)
+            }
+            _ => caps,
         }
     }
 }
@@ -292,6 +313,9 @@ impl Capabilities {
     pub const LOCAL_INFILE: Self = Self(1 << 59);
     /// Accounts and roles are `user@host`, granted the MySQL way.
     pub const ACCOUNTS_WITH_HOSTS: Self = Self(1 << 60);
+    /// The type of a column that is in an index can be changed (CockroachDB 26.4; every version of
+    /// the others).
+    pub const RETYPE_INDEXED_COLUMN: Self = Self(1 << 61);
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -313,6 +337,31 @@ impl std::ops::BitOr for Capabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cockroachdb_changes_the_type_of_an_indexed_column_from_26_4_on() {
+        let can = |version| {
+            EngineKind::cockroach_capabilities(version)
+                .contains(Capabilities::RETYPE_INDEXED_COLUMN)
+        };
+        for version in [
+            "v26.4.0",
+            "v26.4.3",
+            "v26.10.0",
+            "v27.1.0-beta.1",
+            "unknown",
+            "",
+        ] {
+            assert!(can(version), "{version}");
+        }
+        for version in ["v26.3.9", "v25.4.0", "v23.1.11", "v26.3.0-rc.2"] {
+            assert!(!can(version), "{version}");
+        }
+        assert_eq!(
+            EngineKind::cockroach_capabilities("v26.4.0"),
+            EngineKind::Cockroach.capabilities()
+        );
+    }
 
     #[test]
     fn connection_features_follow_the_engine_family() {

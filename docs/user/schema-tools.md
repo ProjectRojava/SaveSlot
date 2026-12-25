@@ -57,7 +57,10 @@ the statements that would run, updated as you type. Anything that would delete d
 - On **SQLite**, changes that `ALTER TABLE` cannot make are done by rebuilding the table: a new table is created,
   the rows are copied, and the old one is replaced. Views and triggers that use it are created again. A rename
   cannot be combined with a rebuild when views or triggers use the table: rename first, then make the other change.
-- On **CockroachDB**, a table used by a view or trigger cannot be renamed.
+- On **CockroachDB**, a table used by a view or trigger cannot be renamed, and the type of a primary key column cannot
+  be changed. Before CockroachDB 26.4 the type of a column in any index cannot be changed either: drop the index,
+  change the type, then create the index again. The form says so and runs nothing. Schema compare says the same in
+  place of the script.
 - Where a view has to be dropped and created again, its owner, privileges and triggers are put back.
 
 The form reads only the table and what a change to it can touch: views over it, its sequences and partitions, and

@@ -37,6 +37,7 @@ pub(super) fn script(
         owned: Vec::new(),
         replaced: replaceable_views(changes, left, right),
         rekeyed: HashSet::new(),
+        dropped: dropped_indexes(changes),
         added: Vec::new(),
         replaced_types: Vec::new(),
     };
@@ -51,6 +52,21 @@ pub(super) fn script(
     let owned = std::mem::take(&mut g.owned);
     g.w.out.extend(owned);
     Ok(g.w.out)
+}
+
+fn dropped_indexes(changes: &[Change]) -> HashSet<(ObjectKey, String)> {
+    let mut dropped = HashSet::new();
+    for change in changes {
+        if let (Subject::Object(key), ChangeKind::Alter(ops)) = (&change.object, &change.kind) {
+            dropped.extend(ops.iter().filter_map(|op| match op {
+                AlterOp::DropIndex(name) | AlterOp::DropConstraint(name) => {
+                    Some((key.clone(), name.clone()))
+                }
+                _ => None,
+            }));
+        }
+    }
+    dropped
 }
 
 /// Tables whose primary key is dropped and another added: CockroachDB takes both at once.
@@ -154,6 +170,8 @@ struct Generator<'a> {
     owned: Vec<SchemaStatement>,
     replaced: HashSet<ObjectKey>,
     rekeyed: HashSet<ObjectKey>,
+    /// Tables with the indexes and unique constraints that go before any column is altered.
+    dropped: HashSet<(ObjectKey, String)>,
     /// Where each new enum value is added, and its literal.
     added: Vec<(usize, String)>,
     /// Range types replaced by dropping them first: there is nothing left to drop after.
@@ -1020,6 +1038,59 @@ impl Generator<'_> {
         Ok(())
     }
 
+    /// CockroachDB refuses `ALTER COLUMN … TYPE … USING` (0A000) on a primary key column, and
+    /// before 26.4 on a column of any index. Said here, before anything runs: it commits each
+    /// statement by itself, so the ones before the refused one would stay applied.
+    fn check_retype(&self, key: &ObjectKey, column: &str) -> Result<(), DdlError> {
+        if !self.cockroach {
+            return Ok(());
+        }
+        let name = format!("{}.{}", key.schema, key.name);
+        let (old, new) = (table_of(self.left, key)?, table_of(self.right, key)?);
+        let keyed = |t: &TableBody| {
+            t.constraints.iter().any(|c| {
+                c.kind == ConstraintKind::PrimaryKey && c.columns.iter().any(|n| n == column)
+            })
+        };
+        if keyed(old) && keyed(new) {
+            return Err(Self::unsupported(
+                &name,
+                format!(
+                    "CockroachDB cannot change the type of {column}, which is in the primary key. \
+                     Create a new table with the type you want and copy the rows into it."
+                ),
+            ));
+        }
+        if !self.options.fixed_indexed_types {
+            return Ok(());
+        }
+        let unique = old
+            .constraints
+            .iter()
+            .filter(|c| c.kind == ConstraintKind::Unique && c.columns.iter().any(|n| n == column));
+        let indexed = old.indexes.iter().filter(|i| {
+            !i.primary
+                && i.keys
+                    .iter()
+                    .any(|k| k.expr == column || self.w.quote(column).is_ok_and(|q| k.expr == q))
+        });
+        let stays = unique
+            .map(|c| &c.name)
+            .chain(indexed.map(|i| &i.name))
+            .find(|n| !self.dropped.contains(&(key.clone(), (*n).clone())));
+        match stays {
+            Some(index) => Err(Self::unsupported(
+                &name,
+                format!(
+                    "this CockroachDB version cannot change the type of {column} while the index \
+                     {index} uses it. Drop the index, change the type, then create the index \
+                     again. CockroachDB 26.4 and newer can do it in one step."
+                ),
+            )),
+            None => Ok(()),
+        }
+    }
+
     fn alter_column(
         &mut self,
         key: &ObjectKey,
@@ -1081,6 +1152,7 @@ impl Generator<'_> {
                     None => String::new(),
                 };
                 let using = if has(ColumnChange::Type) && new.generated.is_none() {
+                    self.check_retype(key, column)?;
                     let user = |side: Side<'_>, column: &str| {
                         side.model.schemas.iter().any(|s| {
                             s.objects.iter().any(|o| {

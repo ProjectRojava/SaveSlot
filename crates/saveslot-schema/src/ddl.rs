@@ -37,6 +37,9 @@ pub struct DdlOptions {
     pub grants: bool,
     /// Create materialized views `WITH NO DATA`: they stay empty until refreshed.
     pub no_data: bool,
+    /// The server refuses to change the type of a column that is in an index (CockroachDB before
+    /// 26.4).
+    pub fixed_indexed_types: bool,
     /// MySQL and MariaDB: `ALGORITHM=…` on an `ALTER TABLE`. `None` leaves it to the server.
     pub algorithm: Option<OnlineAlgorithm>,
     /// MySQL and MariaDB: `LOCK=…` on an `ALTER TABLE`. `None` leaves it to the server.

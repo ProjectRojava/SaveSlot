@@ -54,6 +54,7 @@ fn context() -> DraftContext {
     DraftContext {
         extensions: vec![("citext".into(), vec!["1.5".into(), "1.6".into()])],
         concurrent_index: true,
+        fixed_indexed_types: false,
     }
 }
 
@@ -184,6 +185,47 @@ fn changing_an_index_drops_and_creates_it_and_leaving_it_does_nothing() {
     let sql = sql_of(&draft);
     assert!(sql.starts_with("DROP INDEX"), "{sql}");
     assert!(sql.contains("CREATE UNIQUE INDEX \"t_a\""), "{sql}");
+}
+
+#[test]
+fn removing_a_value_says_when_the_server_cannot_convert_an_indexed_column() {
+    let mut schema = schema();
+    let mut mood = Object::named(
+        ObjectId::path(["s", "mood"]),
+        "mood",
+        ObjectKind::Type,
+        Level::Sources,
+    );
+    mood.body = Body::Type(TypeBody {
+        shape: TypeShape::Enum(vec!["sad".into(), "ok".into()]),
+        source: None,
+    });
+    schema.objects.push(mood);
+    let Body::Table(t) = &mut schema.objects[0].body else {
+        panic!("a table");
+    };
+    t.columns[0].type_name = "s.mood".into();
+    let sql = |fixed_indexed_types| {
+        let context = DraftContext {
+            fixed_indexed_types,
+            ..context()
+        };
+        let engine = EngineKind::Cockroach;
+        let mut draft = ObjectDraft::modify(
+            engine,
+            "db",
+            schema.clone(),
+            DraftKind::Enum,
+            "mood",
+            context,
+        )
+        .expect("an enum");
+        set(&mut draft, LABELS, "sad");
+        draft.statements()
+    };
+    assert!(!sql(false).expect("a newer server").is_empty());
+    let error = sql(true).expect_err("an older one").to_string();
+    assert!(error.contains("t_a"), "{error}");
 }
 
 #[test]
