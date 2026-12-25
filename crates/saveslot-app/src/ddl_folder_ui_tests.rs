@@ -9,7 +9,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use saveslot_core::timing::ActionTag;
 use saveslot_core::{ConnectionProfile, DdlSettings, EngineKind};
@@ -189,7 +188,7 @@ fn a_folder_opens_and_its_tables_are_in_the_explorer(cx: &mut TestAppContext) {
         c.conns.read_with(cx, |p, _| {
             assert_eq!(
                 p.place_of(&table_id(&schema, "t"), None),
-                Some((dir.path().join("tables/t.sql"), 1))
+                Some((dir.path().canonicalize().unwrap().join("tables/t.sql"), 1))
             );
             assert_eq!(p.unread_count(), 0);
         });
@@ -724,6 +723,10 @@ fn parts_of_a_table_go_to_the_table(cx: &mut TestAppContext) {
     assert_eq!(tab_count(cx, &c), 1);
 }
 
+fn last_said(cx: &mut TestAppContext) -> Option<String> {
+    cx.update(crate::notify::said_for_test).pop()
+}
+
 #[gpui_kit::test]
 fn an_object_no_file_defines_says_so(cx: &mut TestAppContext) {
     let (c, _dir) = open_folder(cx, &[("t.sql", T)], EngineKind::Postgres);
@@ -739,12 +742,124 @@ fn an_object_no_file_defines_says_so(cx: &mut TestAppContext) {
         })
     })
     .unwrap();
+    assert_eq!(
+        last_said(cx).as_deref(),
+        Some("No file defines gone."),
+        "a relation"
+    );
+    let routine = crate::sidebar::ObjectRef {
+        database: NAME.into(),
+        schema: "public".into(),
+        name: "lost".into(),
+        kind: ObjectKind::Function,
+        id: ObjectId::path(["public", "function", "lost", "int"]),
+    };
+    c.sidebar
+        .update(cx, |_, cx| cx.emit(SidebarEvent::EditRoutine(routine)));
     cx.run_until_parked();
+    assert_eq!(
+        last_said(cx).as_deref(),
+        Some("No file defines lost."),
+        "a routine"
+    );
     assert_eq!(tab_count(cx, &c), 0);
-    let said = cx
-        .update_window(c.window, |_, w, cx| w.notifications(cx).len())
-        .unwrap();
-    assert_eq!(said, 1);
+}
+
+/// The Files panel and a workspace know a file by its real path.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_file_of_a_folder_behind_a_link_opens_in_one_tab(cx: &mut TestAppContext) {
+    let (real, links) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write(real.path(), "t.sql", SHOP);
+    let link = links.path().join("db");
+    std::os::unix::fs::symlink(real.path(), &link).unwrap();
+    let c = connect_profile(
+        cx,
+        folder_profile(&link, EngineKind::Postgres),
+        None,
+        |_| {},
+    );
+    settled(cx, &c.conns);
+    let file = fs::canonicalize(real.path()).unwrap().join("t.sql");
+    cx.update_window(c.window, |_, w, cx| {
+        c.ws.update(cx, |ws, cx| ws.open_file(file, w, cx))
+    })
+    .unwrap();
+    expect_place(cx, &c, "t.sql", 1);
+    let t = row_id(cx, &c, NodeKind::Object(ObjectKind::Table), "t");
+    enter(cx, &c, &t);
+    expect_place(cx, &c, "t.sql", 5);
+    assert_eq!(tab_count(cx, &c), 1);
+}
+
+#[gpui_kit::test]
+fn an_open_file_keeps_its_unsaved_text(cx: &mut TestAppContext) {
+    let (c, _dir) = open_folder(cx, &[("t.sql", SHOP)], EngineKind::Postgres);
+    let t = row_id(cx, &c, NodeKind::Object(ObjectKind::Table), "t");
+    enter(cx, &c, &t);
+    expect_place(cx, &c, "t.sql", 5);
+    let q = front(cx, &c);
+    let typed = SHOP.replace("name text", "name text, note text");
+    cx.update_window(c.window, |_, w, cx| {
+        q.update(cx, |q, cx| {
+            q.editor
+                .update(cx, |e, cx| e.set_value(typed.clone(), w, cx));
+            q.set_caret(0, w, cx);
+        })
+    })
+    .unwrap();
+    expect_place(cx, &c, "t.sql", 1);
+    enter(cx, &c, &t);
+    expect_place(cx, &c, "t.sql", 5);
+    assert_eq!(q.read_with(cx, |q, cx| q.draft_text(cx).0), typed);
+    assert_eq!(tab_count(cx, &c), 1);
+}
+
+#[gpui_kit::test]
+fn a_file_deleted_since_it_was_read_is_said_to_be_missing(cx: &mut TestAppContext) {
+    let (c, dir) = open_folder(cx, &[("t.sql", T)], EngineKind::Postgres);
+    let t = row_id(cx, &c, NodeKind::Object(ObjectKind::Table), "t");
+    fs::remove_file(dir.path().join("t.sql")).unwrap();
+    enter(cx, &c, &t);
+    wait_for(cx, "the message", |cx| last_said(cx).is_some());
+    let why = last_said(cx).unwrap();
+    assert!(why.contains("t.sql: "), "{why}");
+    assert_eq!(tab_count(cx, &c), 0);
+}
+
+#[gpui_kit::test]
+fn a_trigger_and_a_partition_go_to_their_statements(cx: &mut TestAppContext) {
+    let sql = "CREATE TABLE log (id int) PARTITION BY LIST (id);\n\
+               CREATE TABLE log_1 PARTITION OF log FOR VALUES IN (1);\n\
+               CREATE TABLE log_2 PARTITION OF log (CHECK (id > 0)) FOR VALUES IN (2);\n\
+               CREATE TRIGGER noted AFTER INSERT ON log FOR EACH ROW EXECUTE FUNCTION f();\n";
+    let (c, _dir) = open_folder(cx, &[("log.sql", sql)], EngineKind::Postgres);
+    let log = row_id(
+        cx,
+        &c,
+        NodeKind::Object(ObjectKind::PartitionedTable),
+        "log",
+    );
+    c.sidebar.update(cx, |s, cx| s.toggle(&log, cx));
+    let sections: Vec<String> = rows(cx, &c)
+        .into_iter()
+        .filter(|r| matches!(r.kind, NodeKind::Section(_)))
+        .map(|r| r.id)
+        .collect();
+    for id in &sections {
+        c.sidebar.update(cx, |s, cx| s.toggle(id, cx));
+    }
+    let trigger = row_id(cx, &c, NodeKind::Trigger, "noted");
+    double_click(cx, &c, &trigger);
+    expect_place(cx, &c, "log.sql", 4);
+    let read = row_id(cx, &c, NodeKind::Partition, "log_1");
+    double_click(cx, &c, &read);
+    expect_place(cx, &c, "log.sql", 2);
+    // Its statement was not read, so it is no object: the table it belongs to is shown.
+    let unread = row_id(cx, &c, NodeKind::Partition, "log_2");
+    double_click(cx, &c, &unread);
+    expect_place(cx, &c, "log.sql", 1);
+    assert_eq!(tab_count(cx, &c), 1);
 }
 
 #[gpui_kit::test]
@@ -791,19 +906,24 @@ fn search_and_go_to_definition_go_to_the_file_too(cx: &mut TestAppContext) {
     }
 }
 
+/// The console or file in front.
+fn front(cx: &mut TestAppContext, c: &Connected) -> Entity<QueryTab> {
+    c.ws.read_with(cx, |w, _| {
+        w.active
+            .and_then(|a| w.tabs.get(a))
+            .and_then(|t| t.query_view())
+            .expect("a console or a file")
+            .clone()
+    })
+}
+
 /// A console in front holding `text`, once it has been analysed against the folder.
 fn console(cx: &mut TestAppContext, c: &Connected, text: &str) -> Entity<QueryTab> {
     cx.update_window(c.window, |_, w, cx| {
         c.ws.update(cx, |ws, cx| ws.new_default_query_tab(w, cx))
     })
     .unwrap();
-    let q = c.ws.read_with(cx, |w, _| {
-        w.active
-            .and_then(|a| w.tabs.get(a))
-            .and_then(|t| t.query_view())
-            .expect("a console")
-            .clone()
-    });
+    let q = front(cx, c);
     cx.update_window(c.window, |_, w, cx| {
         q.update(cx, |q, cx| {
             q.editor
@@ -826,13 +946,7 @@ fn the_ddl_files_complete_against_the_folder(cx: &mut TestAppContext) {
     let t = row_id(cx, &c, NodeKind::Object(ObjectKind::Table), "t");
     enter(cx, &c, &t);
     expect_place(cx, &c, "t.sql", 1);
-    let q = c.ws.read_with(cx, |w, _| {
-        w.active
-            .and_then(|a| w.tabs.get(a))
-            .and_then(|t| t.query_view())
-            .expect("the file")
-            .clone()
-    });
+    let q = front(cx, &c);
     let sql = "SELECT * FROM ";
     wait_for(cx, "the other file's table", |cx| {
         cx.executor().advance_clock(Duration::from_millis(150));

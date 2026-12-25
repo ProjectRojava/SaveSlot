@@ -42,6 +42,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - DDL folders can be added, edited and tested in the connection form. Their path is a full path; a leading `~` is your home folder.
 - A saved folder of DDL files opens in the main window: its objects are in the explorer and follow the files as they change.
 - Opening an object of a DDL folder opens its file at the statement that created it, and Copy DDL works without a server.
+- A file of a DDL folder reached through a link opens in one tab, whichever way it is opened.
 - Design for DDL folders as data sources (`docs/superpowers/specs/2026-12-25-ddl-folder-data-sources-design.md`). Its build plan is in `docs/superpowers/plans/`.
 - Design and build plan for newer files and weekly tests (`docs/superpowers/specs/2026-12-24-newer-files-and-weekly-tests-design.md`).
 - The slow CI checks run weekly (`weekly.yml`) instead of nightly, and test each PostgreSQL and CockroachDB version once.

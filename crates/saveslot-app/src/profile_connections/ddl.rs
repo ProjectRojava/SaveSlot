@@ -24,7 +24,9 @@ const EVERY: Duration = Duration::from_millis(500);
 
 /// What a DDL folder has beside the model of its one database.
 pub struct DdlState {
-    pub root: PathBuf,
+    /// The folder of the last good read without links, as the files of a workspace are known: one
+    /// file is one tab whichever way it is opened.
+    root: Option<PathBuf>,
     /// What the last good read left out: statements and files not read, and statements skipped on
     /// purpose.
     pub reports: Vec<Report>,
@@ -95,13 +97,15 @@ struct Read {
     changed: Option<(Arc<DatabaseModel>, Arc<ModelIndex>)>,
     reports: Vec<Report>,
     places: Places,
+    /// The folder without links.
+    root: Option<PathBuf>,
 }
 
 impl DdlState {
     /// `None` for a profile that is not a DDL folder.
     pub(super) fn new(profile: &ConnectionProfile, workspace: Option<PathBuf>) -> Option<Self> {
-        Some(Self {
-            root: profile.ddl.as_ref()?.path.clone(),
+        profile.ddl.is_some().then(|| Self {
+            root: None,
             reports: Vec::new(),
             places: Places::default(),
             workspace,
@@ -334,6 +338,7 @@ impl Job {
             reports,
             places,
         } = read_source(profile, &self.cancel)?;
+        let folder = profile.ddl.as_ref().map(|ddl| real_folder(&ddl.path));
         // Compared as if read at the same time: when it was read is not in the files.
         let same = self.shown.as_ref().is_some_and(|shown| {
             let then = shown.schemas.first().map_or(0, |s| s.introspected_at);
@@ -349,6 +354,7 @@ impl Job {
             changed,
             reports,
             places,
+            root: folder.transpose()?,
         })
     }
 }
@@ -401,7 +407,7 @@ impl ProfileConnections {
     pub fn place_of(&self, id: &ObjectId, part: Option<&str>) -> Option<(PathBuf, u64)> {
         let ddl = self.ddl.as_ref()?;
         let place = ddl.places.get(id, part)?;
-        Some((ddl.root.join(&place.file), place.line))
+        Some((ddl.root.as_ref()?.join(&place.file), place.line))
     }
 
     /// Gives `session` the structure that was read last, which a new session does not have. Does
@@ -529,6 +535,7 @@ impl ProfileConnections {
                 tell |= ddl.reports != read.reports || ddl.places != read.places;
                 ddl.reports = read.reports;
                 ddl.places = read.places;
+                ddl.root = read.root;
                 if let Some((model, index)) = read.changed {
                     // Before the window shows it, so that what it then asks is answered from it.
                     self.session.set_structure(model.clone());

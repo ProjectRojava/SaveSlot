@@ -1742,7 +1742,12 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let id = self.relation_id(&target, cx);
+        // Looked up for a folder only: it goes through the whole schema.
+        let id = if self.conns.read(cx).runs_statements() {
+            None
+        } else {
+            self.relation_id(&target, cx)
+        };
         if self.open_place(id.as_ref(), &target.name, None, window, cx) {
             return;
         }
