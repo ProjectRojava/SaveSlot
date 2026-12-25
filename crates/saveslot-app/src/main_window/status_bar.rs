@@ -194,6 +194,12 @@ impl MainWindow {
         }
     }
 
+    /// "2 not read", for a DDL folder with something missing.
+    pub(crate) fn problems_label(&self, cx: &App) -> Option<String> {
+        let count = self.conns.read(cx).unread_count();
+        (count > 0).then(|| t!("ddl-folder-unread", count = count))
+    }
+
     pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
         let (fg, border) = (theme.foreground, theme.border);
@@ -338,6 +344,16 @@ impl MainWindow {
 
         // Server, then who and where, then how the connection is protected.
         left.push(self.server_item(cx).into_any_element());
+        if let Some(text) = self.problems_label(cx) {
+            left.push(
+                clickable(item("status-problems", IconName::TriangleAlert, text), cx)
+                    .debug_selector(|| "status-problems".into())
+                    .text_color(yellow)
+                    .tooltip(tip(t!("status-problems-tip")))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_problems(window, cx)))
+                    .into_any_element(),
+            );
+        }
         if network {
             left.push(
                 item(

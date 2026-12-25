@@ -26,6 +26,8 @@ pub struct UnreadFile {
     pub name: String,
     /// A clause about `it`, to follow the name and a colon.
     pub why: String,
+    /// `name` is a `read_first` entry that names nothing to read, not something in the folder.
+    pub entry: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -127,6 +129,7 @@ fn read_within(
         folder.unread.push(UnreadFile {
             name: name.clone(),
             why,
+            entry: false,
         });
     }
     Ok(folder)
@@ -174,6 +177,7 @@ fn walk(root: &Path, cancel: &AtomicBool) -> Result<Walk, DdlFolderError> {
                 walk.unread.push(UnreadFile {
                     name: folder,
                     why: cannot_open(e),
+                    entry: false,
                 });
                 continue;
             }
@@ -192,6 +196,7 @@ fn walk(root: &Path, cancel: &AtomicBool) -> Result<Walk, DdlFolderError> {
                 walk.unread.push(UnreadFile {
                     name: name.clone(),
                     why,
+                    entry: false,
                 });
             };
             // The entry's own type: a link is neither a folder nor a file.
@@ -246,6 +251,7 @@ fn order(walk: &mut Walk, read_first: &[String]) -> Vec<usize> {
             walk.unread.push(UnreadFile {
                 name: entry.clone(),
                 why: "it is outside the folder".to_owned(),
+                entry: true,
             });
             continue;
         };
@@ -272,6 +278,7 @@ fn order(walk: &mut Walk, read_first: &[String]) -> Vec<usize> {
             walk.unread.push(UnreadFile {
                 name: entry.clone(),
                 why: why.to_owned(),
+                entry: true,
             });
         }
     }

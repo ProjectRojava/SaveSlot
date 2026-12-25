@@ -44,6 +44,7 @@ mod data_tab;
 mod data_ui_tests;
 #[cfg(test)]
 mod ddl_folder_ui_tests;
+mod ddl_problems_tab;
 mod deps_tab;
 mod diagram_tab;
 #[cfg(test)]

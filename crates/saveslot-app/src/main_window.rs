@@ -31,6 +31,7 @@ use saveslot_store::DraftStore;
 use crate::actions::*;
 use crate::admin_tab::{AdminEvent, AdminTab};
 use crate::bookmarks_panel::{self, BookmarksEvent, BookmarksView};
+use crate::ddl_problems_tab::{DdlProblemsTab, ProblemsEvent};
 use crate::deps_tab::DepsTab;
 use crate::diagram_tab::{DiagramEvent, DiagramTab};
 use crate::export::{ExportEvent, ExportStatus, ExportTasks, human_bytes};
@@ -46,7 +47,9 @@ use crate::object_dialog::ObjectTarget;
 use crate::palette::{
     PaletteEvent, PaletteTab, SearchPalette, Target, close_palette, open_palette,
 };
-use crate::profile_connections::{DatabaseChoice, Gone, ProfileConnections, ProfileEvent};
+use crate::profile_connections::{
+    DatabaseChoice, Gone, ProfileConnections, ProfileEvent, report_file,
+};
 use crate::query_tab::FileState;
 use crate::query_tab::RunScope;
 use crate::query_tab::{QueryEvent, QueryTab};
@@ -90,6 +93,7 @@ pub enum TabView {
     Generate(Entity<GenerateTab>),
     Compare(Entity<SchemaCompareTab>),
     Diagram(Entity<DiagramTab>),
+    Problems(Entity<DdlProblemsTab>),
 }
 
 /// A tab as the Services window sees it.
@@ -123,7 +127,8 @@ impl MainTab {
             | TabView::Routine(_)
             | TabView::Generate(_)
             | TabView::Compare(_)
-            | TabView::Diagram(_) => None,
+            | TabView::Diagram(_)
+            | TabView::Problems(_) => None,
         }
     }
 
@@ -139,7 +144,8 @@ impl MainTab {
             | TabView::Routine(_)
             | TabView::Generate(_)
             | TabView::Compare(_)
-            | TabView::Diagram(_) => None,
+            | TabView::Diagram(_)
+            | TabView::Problems(_) => None,
         }
     }
 
@@ -155,7 +161,8 @@ impl MainTab {
             | TabView::Routine(_)
             | TabView::Generate(_)
             | TabView::Compare(_)
-            | TabView::Diagram(_) => None,
+            | TabView::Diagram(_)
+            | TabView::Problems(_) => None,
         }
     }
 }
@@ -2226,6 +2233,75 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// Open (or focus) what could not be read from a DDL folder. A data source with a server has
+    /// no such thing.
+    pub fn open_problems(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.conns.read(cx).runs_statements() {
+            return;
+        }
+        let existing = self
+            .tabs
+            .iter()
+            .enumerate()
+            .find_map(|(ix, t)| match &t.view {
+                TabView::Problems(v) => Some((ix, v.clone())),
+                _ => None,
+            });
+        let view = match existing {
+            Some((ix, view)) => {
+                self.set_active(ix);
+                view
+            }
+            None => {
+                let conns = self.conns.clone();
+                let view = cx.new(|cx| DdlProblemsTab::new(conns, cx));
+                self._subs.push(cx.subscribe_in(
+                    &view,
+                    window,
+                    |this, _, ProblemsEvent::Open { path, line }, window, cx| {
+                        this.open_report(path.clone(), *line, window, cx);
+                    },
+                ));
+                self.push_tab(
+                    t!("ddl-problems-title"),
+                    TabView::Problems(view.clone()),
+                    cx,
+                );
+                view
+            }
+        };
+        window.focus(&view.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Show the line a report of a DDL folder is about.
+    fn open_report(
+        &mut self,
+        path: PathBuf,
+        line: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.conns.read(cx).folder_root().map(PathBuf::from) else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let file = cx
+                .background_spawn(async move { report_file(&root, path) })
+                .await;
+            this.update_in(cx, |this, window, cx| match file {
+                Ok(path) => this.open_file_line(path, line, window, cx),
+                Err(why) => notify(
+                    window,
+                    cx,
+                    Notice::new(Severity::Error, t!("file-not-opened"), why),
+                ),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Open (or focus) the dependencies view of a model object.
     fn open_dependencies(&mut self, object: ObjectRef, cx: &mut Context<Self>) {
         let existing = self
@@ -2410,7 +2486,8 @@ impl MainWindow {
             | TabView::Routine(_)
             | TabView::Generate(_)
             | TabView::Compare(_)
-            | TabView::Diagram(_) => None,
+            | TabView::Diagram(_)
+            | TabView::Problems(_) => None,
         }
     }
 
@@ -2739,7 +2816,8 @@ impl MainWindow {
                 | TabView::Template(_)
                 | TabView::Generate(_)
                 | TabView::Compare(_)
-                | TabView::Diagram(_) => false,
+                | TabView::Diagram(_)
+                | TabView::Problems(_) => false,
             })
             .map(|t| t.id)
             .collect();
@@ -3229,6 +3307,7 @@ impl MainWindow {
             TabView::Generate(_) => IconName::FileCode,
             TabView::Compare(_) => IconName::GitCompare,
             TabView::Diagram(_) => IconName::Network,
+            TabView::Problems(_) => IconName::TriangleAlert,
         }
     }
 
@@ -3517,6 +3596,7 @@ impl Render for MainWindow {
                 TabView::Generate(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Compare(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Diagram(v) => AnyView::from(v.clone()).into_any_element(),
+                TabView::Problems(v) => AnyView::from(v.clone()).into_any_element(),
             },
             None => self.render_no_tab(window, cx),
         };
@@ -3558,6 +3638,9 @@ impl Render for MainWindow {
             }))
             .on_action(
                 cx.listener(|this, _: &EditTemplates, window, cx| this.open_templates(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowProblems, window, cx| this.open_problems(window, cx)),
             )
             .on_action(cx.listener(|this, _: &NewQueryTab, window, cx| {
                 this.new_default_query_tab(window, cx)

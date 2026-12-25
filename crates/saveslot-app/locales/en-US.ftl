@@ -905,6 +905,18 @@ ddl-folder-kept = { $why } The last structure stays. If it does not update once 
 ddl-folder-nothing-to-open = Nothing to open
 needs-server = This needs a server
 ddl-folder-no-place = No file defines { $name }.
+ddl-problems-title = Problems
+ddl-problems-show-skipped = Show skipped
+ddl-problems-not-read = Not read
+ddl-problems-skipped = Skipped
+ddl-problems-none = Everything in this folder was read.
+ddl-problems-only-skipped = { $count ->
+    [one] Nothing is missing. 1 statement was skipped on purpose; turn on Show skipped to see it.
+   *[other] Nothing is missing. { $count } statements were skipped on purpose; turn on Show skipped to see them.
+}
+ddl-problems-outside = { $file } leads outside the folder, so it is not opened.
+ddl-problems-not-a-file = { $file } is not a file, so it is not opened.
+status-problems-tip = Show what could not be read
 session-limit = Session limit
 objects-not-refreshed = Objects not refreshed
 workspace-polling = The folder cannot be watched, so changes are checked every few seconds

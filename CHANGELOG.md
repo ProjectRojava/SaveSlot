@@ -45,6 +45,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - A file of a DDL folder reached through a link opens in one tab, whichever way it is opened.
 - What needs a server is hidden for a DDL folder: menus, Find Action, Run and the server items of the status bar. Asked for another way, it is refused in plain words.
 - DDL folders: Find usages, the banner of a file mapped to one and the production tag no longer speak of running or changing a database.
+- A Problems tab lists what was not read from a DDL folder, with skipped statements on request. It opens from the "not read" count in the status bar or with Show problems.
 - Design for DDL folders as data sources (`docs/superpowers/specs/2026-12-25-ddl-folder-data-sources-design.md`). Its build plan is in `docs/superpowers/plans/`.
 - Design and build plan for newer files and weekly tests (`docs/superpowers/specs/2026-12-24-newer-files-and-weekly-tests-design.md`).
 - The slow CI checks run weekly (`weekly.yml`) instead of nightly, and test each PostgreSQL and CockroachDB version once.

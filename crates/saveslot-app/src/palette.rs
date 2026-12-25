@@ -22,7 +22,7 @@ use saveslot_lang::SymbolKind;
 use saveslot_model::{Boosts, ObjectId, SearchIndex, fuzzy_match};
 
 use crate::actions::*;
-use crate::keymap::{ActionEntry, CTX_PALETTE, action_entries, needs_server};
+use crate::keymap::{ActionEntry, CTX_PALETTE, ONLY_WITHOUT_SERVER, action_entries, needs_server};
 use crate::profile_connections::ProfileConnections;
 use crate::settings_view::{SETTINGS, Setting};
 use crate::sidebar::ObjectRef;
@@ -171,7 +171,14 @@ impl SearchPalette {
         let overrides = cx.global::<AppState>().settings.user.keybindings.clone();
         let actions: Vec<ActionEntry> = action_entries(&overrides)
             .into_iter()
-            .filter(|a| offered(a) && (runs || !needs_server(a.action)))
+            .filter(offered)
+            .filter(|a| {
+                if runs {
+                    !ONLY_WITHOUT_SERVER.contains(&a.action)
+                } else {
+                    !needs_server(a.action)
+                }
+            })
             .collect();
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(tab.placeholder()));
         let s1 = cx.subscribe(&input, |this: &mut Self, _, ev: &InputEvent, cx| match ev {

@@ -180,14 +180,38 @@ pub(crate) fn ddl_files(folder: DdlFolder) -> (Vec<DdlFile>, Vec<Report>) {
         .into_iter()
         .map(|u| Report {
             kind: ReportKind::Unsupported,
+            // A `read_first` entry that names nothing is at no line of a file.
+            line: u64::from(!u.entry),
             file: u.name,
-            line: 1,
             message: u.why,
             // The whole file, not a statement of it.
             statement: String::new(),
         })
         .collect();
     (files, unread)
+}
+
+/// The file to open for a report that names `path`, inside the folder `root`. A report may name a
+/// link, which may lead anywhere, or a pipe, which would never end: neither is read. For a
+/// background thread.
+pub(crate) fn report_file(root: &Path, path: PathBuf) -> Result<PathBuf, String> {
+    // What cannot be looked at is left to opening, which says why.
+    let Ok(real) = std::fs::canonicalize(&path) else {
+        return Ok(path);
+    };
+    if !real.starts_with(root) {
+        return Err(t!(
+            "ddl-problems-outside",
+            file = path.display().to_string()
+        ));
+    }
+    if !real.is_file() {
+        return Err(t!(
+            "ddl-problems-not-a-file",
+            file = path.display().to_string()
+        ));
+    }
+    Ok(real)
 }
 
 /// The profile to read for `p`, whose folder must be inside `workspace` when it belongs to one. A
@@ -394,6 +418,11 @@ impl ProfileConnections {
             Some(_) => self.profile.name.clone(),
             None => database.to_owned(),
         }
+    }
+
+    /// The folder of the last good read, without links: the files of reports and places are in it.
+    pub fn folder_root(&self) -> Option<&Path> {
+        self.ddl.as_ref()?.root.as_deref()
     }
 
     /// How many statements and files of the folder are missing from the model.

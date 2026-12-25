@@ -30,6 +30,7 @@ use crate::app_view::{AppView, Screen};
 use crate::connection_form::{ConnectionForm, FormEvent, FormTab};
 use crate::connection_manager::ConnectionManager;
 use crate::copy_dialog::CopySource;
+use crate::ddl_problems_tab::DdlProblemsTab;
 use crate::form_model::{DdlForm, FormValues};
 use crate::keymap::{DATA_ACTIONS, NEEDS_SERVER, needs_server};
 use crate::main_window::TabView;
@@ -2377,4 +2378,211 @@ fn saving_a_workspace_folder_writes_its_path_relative_again(cx: &mut TestAppCont
     let file = fs::read_to_string(dir.path().join(".saveslot/workspace.toml")).unwrap();
     assert!(file.contains("name = \"Shop\""), "{file}");
     assert!(file.contains("path = \"db\""), "{file}");
+}
+
+const AGGREGATE: &str = "CREATE TABLE t (id int);\n\nCREATE AGGREGATE agg (int) (sfunc = int4pl, stype = int);\nINSERT INTO t VALUES (1);\n";
+
+fn problems(cx: &mut TestAppContext, c: &Connected) -> Entity<DdlProblemsTab> {
+    c.ws.read_with(cx, |w, _| {
+        w.tabs
+            .iter()
+            .find_map(|t| match &t.view {
+                TabView::Problems(p) => Some(p.clone()),
+                _ => None,
+            })
+            .expect("a Problems tab")
+    })
+}
+
+fn listed(cx: &mut TestAppContext, c: &Connected) -> Vec<String> {
+    problems(cx, c).read_with(cx, |p, _| p.rows_for_test())
+}
+
+/// Opens the tab by its action, as Find Action does.
+fn show_problems(cx: &mut TestAppContext, c: &Connected) {
+    cx.update_window(c.window, |_, w, cx| {
+        c.ws.update(cx, |ws, cx| ws.open_problems(w, cx))
+    })
+    .unwrap();
+    // Keys go to what is on the screen.
+    drawn(cx, c.window, &[]);
+}
+
+fn count_in_status_bar(cx: &mut TestAppContext, c: &Connected) -> Option<String> {
+    let text = c.ws.read_with(cx, |w, cx| w.problems_label(cx));
+    let shown = !drawn(cx, c.window, &["status-problems"]).is_empty();
+    assert_eq!(shown, text.is_some());
+    text
+}
+
+#[gpui_kit::test]
+fn what_was_not_read_is_listed_with_its_place(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "a.sql", AGGREGATE);
+    write(dir.path(), "b.sql", b"CREATE TABLE caf\xe9 (id int);");
+    let c = connect_profile(
+        cx,
+        folder_profile(dir.path(), EngineKind::Postgres),
+        None,
+        |_| {},
+    );
+    settled(cx, &c.conns);
+    assert_eq!(count_in_status_bar(cx, &c).as_deref(), Some("2 not read"));
+
+    click(cx, c.window, "status-problems", MouseButton::Left);
+    let rows = listed(cx, &c);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(
+        rows[0].starts_with("Not read a.sql:3 ") && rows[0].contains("CREATE AGGREGATE agg"),
+        "{rows:?}"
+    );
+    assert!(
+        rows[1].starts_with("Not read b.sql ") && rows[1].contains("UTF-8"),
+        "{rows:?}"
+    );
+
+    click(cx, c.window, "show-skipped", MouseButton::Left);
+    let rows = listed(cx, &c);
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert!(
+        rows[1].starts_with("Skipped a.sql:4 ") && rows[1].contains("INSERT INTO t"),
+        "{rows:?}"
+    );
+    assert_eq!(count_in_status_bar(cx, &c).as_deref(), Some("2 not read"));
+
+    click(cx, c.window, "problem-row-0", MouseButton::Left);
+    wait_for(cx, "the file", |cx| shown_file(cx, &c).is_some());
+    expect_place(cx, &c, "a.sql", 3);
+    // One tab, which keeps its switch.
+    click(cx, c.window, "status-problems", MouseButton::Left);
+    assert_eq!(tab_count(cx, &c), 2);
+    assert_eq!(listed(cx, &c).len(), 3);
+}
+
+#[gpui_kit::test]
+fn problems_follow_the_files(cx: &mut TestAppContext) {
+    let (c, dir) = open_folder(cx, &[("a.sql", AGGREGATE)], EngineKind::Postgres);
+    show_problems(cx, &c);
+    assert_eq!(listed(cx, &c).len(), 1);
+    click(cx, c.window, "show-skipped", MouseButton::Left);
+    click(cx, c.window, "show-skipped", MouseButton::Left);
+    let message = |cx: &mut TestAppContext| problems(cx, &c).read_with(cx, |p, cx| p.message(cx));
+
+    write(
+        dir.path(),
+        "a.sql",
+        "CREATE TABLE t (id int);\nINSERT INTO t VALUES (1);\n",
+    );
+    follow(cx, "the row to go", |cx| listed(cx, &c).is_empty());
+    assert_eq!(count_in_status_bar(cx, &c), None);
+    assert_eq!(
+        message(cx).as_deref(),
+        Some(
+            "Nothing is missing. 1 statement was skipped on purpose; turn on Show skipped to see it."
+        )
+    );
+
+    write(dir.path(), "a.sql", "CREATE TABLE t (id int);\n");
+    follow(cx, "nothing skipped", |cx| {
+        message(cx).as_deref() == Some("Everything in this folder was read.")
+    });
+}
+
+#[gpui_kit::test]
+fn the_problems_list_works_by_keyboard_and_keeps_its_row(cx: &mut TestAppContext) {
+    let text = "CREATE TABLE t (id int);\nCREATE AGGREGATE one (int) (sfunc = f, stype = int);\nCREATE AGGREGATE two (int) (sfunc = f, stype = int);\n";
+    let (c, dir) = open_folder(cx, &[("a.sql", text)], EngineKind::Postgres);
+    quiet(cx, &c.conns);
+    cx.update(crate::keymap::bind_keys);
+    show_problems(cx, &c);
+    let selected =
+        |cx: &mut TestAppContext| problems(cx, &c).read_with(cx, |p, _| p.selected_for_test());
+    assert_eq!(selected(cx), None);
+    cx.simulate_keystrokes(c.window, "down down down up down");
+    assert_eq!(selected(cx), Some(1));
+
+    // The row moves down the file, and is the same report.
+    write(dir.path(), "a.sql", format!("-- a\n\n{text}"));
+    follow(cx, "the new lines", |cx| {
+        listed(cx, &c)[0].contains("a.sql:4")
+    });
+    assert_eq!(selected(cx), Some(1));
+    cx.simulate_keystrokes(c.window, "enter");
+    wait_for(cx, "the file", |cx| shown_file(cx, &c).is_some());
+    expect_place(cx, &c, "a.sql", 5);
+}
+
+#[gpui_kit::test]
+fn a_problem_without_a_place_does_not_open_anything(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "a.sql",
+        "CREATE TABLE t (id int REFERENCES gone (id));\n",
+    );
+    let mut p = folder_profile(dir.path(), EngineKind::Postgres);
+    p.ddl.as_mut().unwrap().read_first = vec!["types".into()];
+    let c = connect_profile(cx, p, None, |_| {});
+    settled(cx, &c.conns);
+    show_problems(cx, &c);
+    let rows = listed(cx, &c);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows[0].starts_with("Not read types "), "{rows:?}");
+    assert!(
+        rows[1].contains("public.t refers to public.gone, which no file defines"),
+        "{rows:?}"
+    );
+    let said = cx.update(crate::notify::said_for_test).len();
+    for row in ["problem-row-0", "problem-row-1"] {
+        click(cx, c.window, row, MouseButton::Left);
+    }
+    cx.simulate_keystrokes(c.window, "enter");
+    cx.run_until_parked();
+    assert_eq!(tab_count(cx, &c), 1);
+    assert_eq!(cx.update(crate::notify::said_for_test).len(), said);
+}
+
+#[gpui_kit::test]
+fn with_nothing_wrong_the_status_bar_shows_no_count(cx: &mut TestAppContext) {
+    let (c, _dir) = open_folder(cx, &[("t.sql", T)], EngineKind::Postgres);
+    assert_eq!(count_in_status_bar(cx, &c), None);
+    // Skipped statements can be reached all the same.
+    assert!(offered_actions(cx, &c).contains(&"ShowProblems"));
+    cx.simulate_keystrokes(c.window, "escape");
+    show_problems(cx, &c);
+    show_problems(cx, &c);
+    assert_eq!(tab_count(cx, &c), 1);
+    let message = problems(cx, &c).read_with(cx, |p, cx| p.message(cx));
+    assert_eq!(
+        message.as_deref(),
+        Some("Everything in this folder was read.")
+    );
+
+    let (sqlite, _dir) = open_sqlite(cx);
+    assert!(!offered_actions(cx, &sqlite).contains(&"ShowProblems"));
+    show_problems(cx, &sqlite);
+    assert_eq!(tab_count(cx, &sqlite), 0);
+}
+
+/// A report may name a link, and a link may lead anywhere.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_problem_that_leads_out_of_the_folder_is_not_opened(cx: &mut TestAppContext) {
+    let (dir, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write(outside.path(), "secret.sql", T);
+    std::os::unix::fs::symlink(outside.path().join("secret.sql"), dir.path().join("l.sql"))
+        .unwrap();
+    let c = connect_profile(
+        cx,
+        folder_profile(dir.path(), EngineKind::Postgres),
+        None,
+        |_| {},
+    );
+    settled(cx, &c.conns);
+    show_problems(cx, &c);
+    click(cx, c.window, "problem-row-0", MouseButton::Left);
+    wait_for(cx, "the refusal", |cx| {
+        last_said(cx).is_some_and(|m| m.contains("leads outside the folder"))
+    });
+    assert_eq!(tab_count(cx, &c), 1);
 }

@@ -21,6 +21,7 @@ pub const CTX_CONNECTION_MANAGER: &str = "ConnectionManager";
 pub const CTX_PALETTE: &str = "SearchPalette";
 pub const CTX_FIND_BAR: &str = "FindBar";
 pub const CTX_DIFF_VIEW: &str = "DiffView";
+pub const CTX_PROBLEMS: &str = "Problems";
 
 /// Back / forward: Ctrl+Alt+arrows, Cmd+[ and Cmd+] on macOS.
 #[cfg(target_os = "macos")]
@@ -285,6 +286,20 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
         "FindUsages",
         Some(CTX_SIDEBAR),
         "Find usages and rename",
+    ),
+    // The Problems tab of a DDL folder
+    b(
+        "up",
+        "PreviousProblem",
+        Some(CTX_PROBLEMS),
+        "Previous problem",
+    ),
+    b("down", "NextProblem", Some(CTX_PROBLEMS), "Next problem"),
+    b(
+        "enter",
+        "OpenProblem",
+        Some(CTX_PROBLEMS),
+        "Open the file of the problem",
     ),
     // Data grid
     b(
@@ -634,6 +649,7 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
 pub const DATA_ACTIONS: &[&str] = &["CopyAsTemplate"];
 
 pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
+    ("ShowProblems", "status bar of a DDL folder"),
     ("DiffWithHead", "compare button of the editor toolbar"),
     (
         "ShowHistory",
@@ -963,6 +979,10 @@ pub const WORKS_WITHOUT_SERVER: &[&str] = &[
     "PaletteNextTab",
     "PalettePreviousTab",
     "ShowDependencies",
+    "ShowProblems",
+    "PreviousProblem",
+    "NextProblem",
+    "OpenProblem",
     "GenerateSql",
     "CompareSchema",
     "ShowDiagram",
@@ -987,6 +1007,15 @@ pub const WORKS_WITHOUT_SERVER: &[&str] = &[
     "SidebarLeft",
     "SidebarRight",
     "SidebarActivate",
+];
+
+/// Actions of what only a data source without a server has: one with a server does not list them.
+/// They are among [`WORKS_WITHOUT_SERVER`] as well.
+pub const ONLY_WITHOUT_SERVER: &[&str] = &[
+    "ShowProblems",
+    "PreviousProblem",
+    "NextProblem",
+    "OpenProblem",
 ];
 
 /// Whether `action` (its name without `saveslot::`) is one of [`NEEDS_SERVER`].
@@ -1067,6 +1096,7 @@ pub fn context_title(ctx: Option<&str>) -> &'static str {
         Some(CTX_DATA_FILTER) => "Filter bar",
         Some(CTX_SQL_EDITOR) => "SQL editor",
         Some(CTX_DIFF_VIEW) => "Comparison",
+        Some(CTX_PROBLEMS) => "Problems of a DDL folder",
         Some(_) => "Other",
     }
 }
