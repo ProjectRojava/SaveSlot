@@ -70,7 +70,7 @@ A decision that is not obvious from the code (protocols, SQL strategy, safety tr
 
 ## Releases
 
-1. Update `version` in the root `Cargo.toml` and add a `## [x.y.z]` section to `CHANGELOG.md`.
+1. Update `version` in the root `Cargo.toml` and add a `## [x.y.z]` section to `CHANGELOG.md`. It becomes the release notes, without its `### Internal` part.
 2. Regenerate notices if dependencies changed: `python3 scripts/gen-notices.py`.
 3. Tag `vX.Y.Z[-pre]` and push the tag. The `Release` workflow builds every platform and creates a **draft** GitHub release with `SHA256SUMS`; read it, then publish. To rehearse, run the workflow manually (dry run builds artifacts only).
 4. `scripts/package.sh` builds the archive for the current platform by hand.

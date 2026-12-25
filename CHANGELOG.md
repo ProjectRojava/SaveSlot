@@ -24,6 +24,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Internal
 
+- Release notes on GitHub leave out the changelog's Internal section.
 - `CLAUDE.md`: changelog entries are short, written for the end user, and link the related GitHub issue.
 - Added the saved-connection data for folders of DDL files and a capability that says whether statements run.
 - Folders of DDL files are now saved in `connections.toml` (now version 2) and in workspaces (format 2 only when they hold one).
