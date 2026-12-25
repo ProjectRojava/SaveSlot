@@ -410,3 +410,24 @@ fn a_null_in_a_descending_integer_key_survives_a_rename_of_the_column() {
         assert_eq!(scalar(&s, kept), "1");
     }
 }
+
+#[test]
+fn a_default_that_is_ticked_does_not_drop_a_column_that_is_not() {
+    let t = sqlite();
+    let s = t.connect();
+    for sql in [
+        "CREATE TABLE phase17_t (a TEXT, b TEXT, c TEXT)",
+        "INSERT INTO phase17_t VALUES ('1', '2', 'kept')",
+    ] {
+        ok(&t, &exec(&s, sql), sql);
+    }
+    let live = read(&t, &s);
+    let wanted = file(&t, "CREATE TABLE phase17_t (a TEXT, b TEXT DEFAULT 'x')");
+    // Dropping `c` loses data, so it starts unticked.
+    migrate(&s, &live, &wanted);
+    assert_eq!(scalar(&s, "SELECT c FROM phase17_t"), "kept");
+    assert_eq!(
+        described(&read(&t, &s), &wanted),
+        ["Change table phase17_t: drop column c"]
+    );
+}

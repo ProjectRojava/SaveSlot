@@ -18,6 +18,7 @@ use mysql::mysql_aware;
 
 mod code;
 mod mysql;
+mod needs;
 mod types;
 
 pub(crate) use code::{attached_to, grant_set, is_routine};
@@ -344,7 +345,7 @@ fn visible(columns: &[Column]) -> impl Iterator<Item = &Column> {
 }
 
 /// Names SaveSlot or SQLite made up, which say nothing about which constraint is which.
-fn generated_name(name: &str) -> bool {
+pub(crate) fn generated_name(name: &str) -> bool {
     let numbered = |mark: &str| {
         name.rsplit_once(mark)
             .is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
@@ -1257,10 +1258,16 @@ pub fn diff(
 
     c.carry_along(&shaky, &recreated_routines);
 
-    let edges = edges(
+    let mut edges = edges(
         &c.plan,
         (left.model, &left_index),
         (right.model, &right_index),
+    );
+    needs::table_edges(
+        &c.plan,
+        (left, &left_index),
+        (right, &right_index),
+        &mut edges,
     );
     Ok(c.plan.ordered(&edges))
 }
@@ -1305,6 +1312,20 @@ fn edges(
     let object =
         |side: (&DatabaseModel, &ModelIndex), key: &ObjectKey| side.1.by_key(side.0, key).cloned();
     code_edges(plan, right.0, &mut out);
+    // The old type is only there to drop once the new one has taken its place.
+    let mut replaced: BTreeMap<&Subject, usize> = BTreeMap::new();
+    for (i, p) in plan.changes.iter().enumerate() {
+        let ChangeKind::Alter(ops) = &p.change.kind else {
+            continue;
+        };
+        if ops.contains(&AlterOp::ReplaceType) {
+            replaced.insert(&p.change.object, i);
+        } else if ops.contains(&AlterOp::DropReplaced)
+            && let Some(&r) = replaced.get(&p.change.object)
+        {
+            out.insert((r, i));
+        }
+    }
     // A type exists before what is made of it, and outlives it.
     for (i, p) in plan.changes.iter().enumerate() {
         let (side, names) = match (&p.change.kind, p.phase) {

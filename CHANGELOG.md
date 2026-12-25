@@ -31,6 +31,8 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - SQLite: schema compare, DDL and the table dialog now show whether a key column can hold NULL, which SQLite allows for most keys without `NOT NULL`. A snapshot from an older version can show this as a difference.
 - SQLite: changing a table with an `INTEGER PRIMARY KEY DESC` column no longer replaces the NULLs in it with numbers.
 - CockroachDB, MySQL and MariaDB: renaming a column of a unique key in the table dialog no longer replaces the key's index with a plain ascending one.
+- Schema compare: the script makes only the changes you tick. In SQLite it could drop a column you had not ticked, with its data, when another change rebuilt the table.
+- Schema compare: ticking a change now also ticks the columns, types, sequences and functions it uses, or what still uses the one it drops.
 - Schema compare: choosing the other direction while a comparison runs now changes the script too.
 - CockroachDB: comparing a schema with DDL files now reads `INT` and `INTEGER`, and arrays of them, as 8 bytes, as the server does.
 
@@ -65,6 +67,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - The code passes the stricter lints of Rust 1.101, which CI now uses.
 - The fuzz job runs again; it was built with stable Rust, which cannot fuzz.
 - The explain and search cancel tests no longer fail now and then.
+- A property test runs scripts of randomly ticked changes on SQLite files and checks that no other change is made and no value is lost.
 
 ## [0.9.0] - 2026-12-24
 

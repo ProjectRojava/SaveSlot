@@ -129,14 +129,29 @@ pub fn drop_statement(
 
 /// Whether `definition` names `name` as an identifier (not inside a string or comment).
 pub fn mentions(definition: &str, name: &str) -> bool {
-    saveslot_core::sql::tokenize(definition).iter().any(|t| {
-        let text = &definition[t.range.clone()];
-        let bare = text
-            .strip_prefix(['"', '`', '['])
-            .and_then(|s| s.strip_suffix(['"', '`', ']']))
-            .unwrap_or(text);
-        !text.starts_with('\'') && bare.eq_ignore_ascii_case(name)
-    })
+    saveslot_core::sql::tokenize(definition)
+        .iter()
+        .filter_map(|t| bare_word(&definition[t.range.clone()]))
+        .any(|word| word.eq_ignore_ascii_case(name))
+}
+
+/// Every name [`mentions`] finds in `definition`, in ASCII lower case: for many names, or many
+/// definitions.
+pub fn mentioned(definition: &str) -> HashSet<String> {
+    saveslot_core::sql::tokenize(definition)
+        .iter()
+        .filter_map(|t| bare_word(&definition[t.range.clone()]))
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+/// A token without the quotes of a name; `None` for a string.
+fn bare_word(token: &str) -> Option<&str> {
+    let bare = token
+        .strip_prefix(['"', '`', '['])
+        .and_then(|s| s.strip_suffix(['"', '`', ']']))
+        .unwrap_or(token);
+    (!token.starts_with('\'')).then_some(bare)
 }
 
 /// Whether a column of a table uses the sequence or type `target` by name. CockroachDB records

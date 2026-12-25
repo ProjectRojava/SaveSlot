@@ -727,7 +727,7 @@ impl<'a> Generator<'a> {
         let shadowed = new
             .columns
             .iter()
-            .any(|c| c.name.eq_ignore_ascii_case("rowid"));
+            .any(|c| !c.hidden && c.name.eq_ignore_ascii_case("rowid"));
         if !old.without_rowid && !new.without_rowid && !aliased && !shadowed {
             columns.insert(0, "rowid".to_owned());
         }

@@ -6,6 +6,7 @@
 //! rules, policies, owners and grants. [`TableDraft`] is the table dialog's edits (14g) and
 //! [`routine`] what the routine editor runs (14j). Pure: no I/O, no UI.
 
+mod applied;
 mod cockroach_jobs;
 mod ddl;
 mod default_privileges;

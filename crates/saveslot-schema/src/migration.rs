@@ -40,7 +40,8 @@ impl Migration {
     }
 
     /// Ticking also ticks what the change depends on, destructive or not; unticking also
-    /// unticks what depends on it. The script never runs a change without what it needs.
+    /// unticks what depends on it. The script never runs a change without what it needs. A view
+    /// or trigger that is dropped only because another change needs it is created again too.
     pub fn set(&mut self, i: usize, on: bool) {
         let mut todo = vec![i];
         while let Some(i) = todo.pop() {
@@ -49,13 +50,27 @@ impl Migration {
             }
             self.ticked[i] = on;
             if on {
-                todo.extend(self.changes[i].depends_on.iter().copied());
+                for &needed in &self.changes[i].depends_on {
+                    todo.push(needed);
+                    todo.extend(self.created_again(needed));
+                }
             } else {
                 todo.extend(
                     (0..self.changes.len()).filter(|&k| self.changes[k].depends_on.contains(&i)),
                 );
             }
         }
+    }
+
+    /// The change that creates what change `i` drops.
+    fn created_again(&self, i: usize) -> Option<usize> {
+        let dropped = self
+            .changes
+            .get(i)
+            .filter(|c| c.kind == ChangeKind::Drop && !self.is_ticked(i))?;
+        self.changes
+            .iter()
+            .position(|c| c.kind == ChangeKind::Create && c.object == dropped.object)
     }
 
     /// The ticked changes, in order, with their dependencies renumbered.
@@ -214,6 +229,21 @@ mod tests {
         assert_eq!(ticks(&m), [true, true, true, true]);
         m.set(0, false);
         assert_eq!(ticks(&m), [false, false, false, true]);
+    }
+
+    #[test]
+    fn what_is_dropped_only_for_a_ticked_change_is_created_again() {
+        let mut changes = vec![change(false, &[]), change(true, &[0]), change(false, &[0])];
+        changes[0].kind = ChangeKind::Drop;
+        changes[1].object = Subject::Schema("t".into());
+        let mut m = Migration::new(changes);
+        assert_eq!(ticks(&m), [true, false, true]);
+        // Its drop alone stays possible.
+        m.set(2, false);
+        assert_eq!(ticks(&m), [true, false, false]);
+        m.set(0, false);
+        m.set(1, true);
+        assert_eq!(ticks(&m), [true, true, true]);
     }
 
     #[test]

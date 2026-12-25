@@ -12,6 +12,7 @@ use saveslot_model::{
     TableBody,
 };
 
+use crate::applied::applied;
 use crate::diff::{Change, DiffError, DiffOptions, Side, diff};
 
 mod mysql;
@@ -143,13 +144,20 @@ impl From<CoreError> for DdlError {
     }
 }
 
-/// The statements for `changes`, which [`diff`] computed from the same `left` and `right`.
+/// The statements for `changes`, which [`diff`] computed from the same `left` and `right`, or some
+/// of them. The generators see the left side with those changes made as their right side, so
+/// nothing they restate can hold a change that was left out.
 pub fn script(
     changes: &[Change],
     left: Side<'_>,
     right: Side<'_>,
     options: &DdlOptions,
 ) -> Result<Vec<SchemaStatement>, DdlError> {
+    let target = applied(changes, left, right)?;
+    let right = Side {
+        model: &target,
+        engine: right.engine,
+    };
     match left.engine {
         EngineKind::Sqlite => sqlite::script(changes, left, right, options),
         EngineKind::MySql | EngineKind::MariaDb => mysql::script(changes, left, right, options),
