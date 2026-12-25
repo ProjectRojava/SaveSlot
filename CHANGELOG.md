@@ -16,6 +16,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - PostgreSQL and CockroachDB: a schema change that replaces a view in place now also takes away the privileges, grant options and comment the new view should not have. Before, they stayed.
 - SQLite: formatting no longer breaks a name in backticks right after an operator, such as ``a=`b` ``.
 - Formatting a `WITH` query you have not finished no longer adds an empty line each time.
+- MySQL: SaveSlot can load schemas from the newest MySQL 9 releases again. They no longer have the `MD5` function it used to notice changes.
 - PostgreSQL 15 and older: comparing schemas with a newer server no longer reports a view of one table as different when it is the same.
 
 ### Internal
