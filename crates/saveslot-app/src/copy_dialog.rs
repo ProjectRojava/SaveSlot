@@ -29,8 +29,8 @@ use saveslot_core::table_copy::{
 use saveslot_core::timing::ActionTag;
 use saveslot_core::type_map::Fidelity;
 use saveslot_core::{
-    AuthMethod, AuthSource, ColumnDef, ConnectionProfile, EngineKind, EnvTag, RelationRef, Secret,
-    dialect_for,
+    AuthMethod, AuthSource, Capabilities, ColumnDef, ConnectionProfile, EngineKind, EnvTag,
+    RelationRef, Secret, dialect_for,
 };
 use saveslot_transfer::ErrorPolicy;
 
@@ -193,7 +193,7 @@ impl CopyDialog {
         d
     }
 
-    /// The saved connections (read off the UI thread).
+    /// The saved connections (read off the UI thread) that rows can be written to.
     fn load_targets(&mut self, cx: &mut Context<Self>) {
         let store = cx.global::<AppState>().store.clone();
         let own = self.req.profile.id;
@@ -210,6 +210,7 @@ impl CopyDialog {
                     .into_iter()
                     .chain(shared)
                     .filter(|p| p.id != own)
+                    .filter(|p| p.capabilities().contains(Capabilities::RUNS_STATEMENTS))
                     .collect();
                 others.sort_by_key(|a| a.name.to_lowercase());
                 this.targets.truncate(1);
@@ -1024,7 +1025,7 @@ impl CopyDialog {
         self.plan(cx).map(|p| p.script.join("\n\n"))
     }
 
-    pub fn targets_for_test(&self) -> usize {
-        self.targets.len()
+    pub fn target_names_for_test(&self) -> Vec<String> {
+        self.targets.iter().map(|p| p.name.clone()).collect()
     }
 }

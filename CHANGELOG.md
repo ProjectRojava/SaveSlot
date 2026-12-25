@@ -43,6 +43,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - A saved folder of DDL files opens in the main window: its objects are in the explorer and follow the files as they change.
 - Opening an object of a DDL folder opens its file at the statement that created it, and Copy DDL works without a server.
 - A file of a DDL folder reached through a link opens in one tab, whichever way it is opened.
+- What needs a server is hidden for a DDL folder: menus, Find Action, Run and the server items of the status bar. Asked for another way, it is refused in plain words.
 - Design for DDL folders as data sources (`docs/superpowers/specs/2026-12-25-ddl-folder-data-sources-design.md`). Its build plan is in `docs/superpowers/plans/`.
 - Design and build plan for newer files and weekly tests (`docs/superpowers/specs/2026-12-24-newer-files-and-weekly-tests-design.md`).
 - The slow CI checks run weekly (`weekly.yml`) instead of nightly, and test each PostgreSQL and CockroachDB version once.

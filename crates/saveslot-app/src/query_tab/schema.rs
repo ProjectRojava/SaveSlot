@@ -46,6 +46,10 @@ impl QueryTab {
         self.schema = Some(schema.clone());
         self.language.set_search_path(vec![schema]);
         self.schedule_analysis(cx);
+        // Without a server the names' meaning is all there is to change.
+        if !self.conns.read(cx).runs_statements() {
+            return;
+        }
         self.run_statements(
             vec![(format!("SET search_path TO {quoted}"), 0)],
             window,

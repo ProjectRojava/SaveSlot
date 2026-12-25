@@ -138,7 +138,7 @@ impl SessionHandle {
 
     /// The refusal of a DDL folder, for calls that would otherwise fail for another reason (or do
     /// something) before their command reaches the actor.
-    pub(crate) fn check_runs_statements(&self) -> Result<(), CoreError> {
+    pub fn check_runs_statements(&self) -> Result<(), CoreError> {
         match &self.folder {
             Some(folder) => Err(refusal(&folder.name).into()),
             None => Ok(()),

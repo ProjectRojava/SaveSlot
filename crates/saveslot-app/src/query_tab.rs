@@ -582,7 +582,11 @@ impl QueryTab {
                 this.refresh_schema_items(window, cx);
             }));
         this.refresh_schema_items(window, cx);
-        this.log(false, "Ready. Ctrl+Enter runs the statement under the cursor, Ctrl+Shift+Enter runs everything.");
+        let ready = this.conns.read(cx).refusal().unwrap_or_else(|| {
+            "Ready. Ctrl+Enter runs the statement under the cursor, Ctrl+Shift+Enter runs everything."
+                .to_owned()
+        });
+        this.log(false, ready);
         this
     }
 
@@ -740,7 +744,7 @@ impl QueryTab {
     }
 
     pub fn run(&mut self, scope: RunScope, window: &mut Window, cx: &mut Context<Self>) {
-        if self.run.is_some() {
+        if self.run.is_some() || self.refuse_without_server(window, cx) {
             return;
         }
         let statements = self.statements_for(scope, cx);
@@ -768,7 +772,7 @@ impl QueryTab {
 
     /// Run inside a transaction that is rolled back, and report what each statement did.
     pub fn dry_run(&mut self, scope: RunScope, window: &mut Window, cx: &mut Context<Self>) {
-        if self.run.is_some() {
+        if self.run.is_some() || self.refuse_without_server(window, cx) {
             return;
         }
         let statements = self.statements_for(scope, cx);
@@ -2443,47 +2447,61 @@ impl Render for QueryTab {
         let me = cx.entity().downgrade();
         let caps = self.conns.read(cx).session.info().capabilities;
         let tx_open = self.tx_open();
-        let mut toolbar = ui::toolbar(cx)
-            .child(
-                Button::new("run")
-                    .primary()
-                    .small()
-                    .icon(IconName::Play)
-                    .map(|b| ui::label_font(b, cx))
-                    .label(t!("query-run"))
-                    .tooltip_with_action(t!("query-run-tip"), &RunStatement, None)
-                    .disabled(running.is_some())
-                    .on_click(cx.listener(|this, _, w, cx| this.run(RunScope::Statement, w, cx))),
-            )
-            .child(
-                ui::action_button("run-all", IconName::ListVideo, t!("query-run-all"), &RunAll)
-                    .disabled(running.is_some())
-                    .on_click(cx.listener(|this, _, w, cx| this.run(RunScope::All, w, cx))),
-            )
-            .child(
-                ui::action_button(
-                    "cancel",
-                    IconName::CircleStop,
-                    t!("query-cancel"),
-                    &CancelQuery,
+        // Without a server nothing runs, so what is about running is not there.
+        let runs = self.conns.read(cx).runs_statements();
+        let mut toolbar = ui::toolbar(cx);
+        if runs {
+            toolbar = toolbar
+                .child(
+                    Button::new("run")
+                        .primary()
+                        .small()
+                        .icon(IconName::Play)
+                        .map(|b| ui::label_font(b, cx))
+                        .label(t!("query-run"))
+                        .debug_selector(|| "query-run".into())
+                        .tooltip_with_action(t!("query-run-tip"), &RunStatement, None)
+                        .disabled(running.is_some())
+                        .on_click(
+                            cx.listener(|this, _, w, cx| this.run(RunScope::Statement, w, cx)),
+                        ),
                 )
-                .disabled(running.is_none())
-                .with_variant(crate::ui::destructive(cx))
-                .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
-            )
-            .child(ui::separator(cx))
-            .child(
-                div()
-                    .w(px(170.))
-                    .child(Select::new(&self.db_select).small()),
-            );
+                .child(
+                    ui::action_button("run-all", IconName::ListVideo, t!("query-run-all"), &RunAll)
+                        .debug_selector(|| "query-run-all".into())
+                        .disabled(running.is_some())
+                        .on_click(cx.listener(|this, _, w, cx| this.run(RunScope::All, w, cx))),
+                )
+                .child(
+                    ui::action_button(
+                        "cancel",
+                        IconName::CircleStop,
+                        t!("query-cancel"),
+                        &CancelQuery,
+                    )
+                    .debug_selector(|| "query-cancel".into())
+                    .disabled(running.is_none())
+                    .with_variant(crate::ui::destructive(cx))
+                    .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
+                )
+                .child(ui::separator(cx))
+                .child(
+                    div()
+                        .w(px(170.))
+                        .debug_selector(|| "query-database".into())
+                        .child(Select::new(&self.db_select).small()),
+                );
+        }
         if self.has_schemas(cx) {
             toolbar = toolbar.child(
-                div().w(px(150.)).child(
-                    Select::new(&self.schema_select)
-                        .small()
-                        .placeholder(t!("query-schema")),
-                ),
+                div()
+                    .w(px(150.))
+                    .debug_selector(|| "query-schema".into())
+                    .child(
+                        Select::new(&self.schema_select)
+                            .small()
+                            .placeholder(t!("query-schema")),
+                    ),
             );
         }
         if let Some(mapping) = self.mapping_button(cx) {
@@ -2510,45 +2528,48 @@ impl Render for QueryTab {
         // Transaction mode and isolation share one menu: both decide how the next BEGIN looks.
         let (mode, isolation) = (self.tx_mode, self.isolation);
         let levels = Isolation::available(caps);
-        toolbar = toolbar.child(ui::separator(cx)).child(
-            Button::new("tx-mode")
-                .ghost()
-                .small()
-                .icon(IconName::ArrowRightLeft)
-                .map(|b| ui::label_font(b, cx))
-                .label(mode.label())
-                .dropdown_caret(true)
-                .tooltip(t!("query-transaction-tip"))
-                .dropdown_menu({
-                    let me = me.clone();
-                    move |menu, _, _| {
-                        let mut menu = menu.label(t!("query-transaction-mode"));
-                        for m in TxMode::ALL {
-                            let me = me.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(m.label()).checked(m == mode).on_click(
-                                    move |_, _, cx| {
-                                        me.update(cx, |q, cx| q.set_tx_mode(m, cx)).ok();
-                                    },
-                                ),
-                            );
+        if runs {
+            toolbar = toolbar.child(ui::separator(cx)).child(
+                Button::new("tx-mode")
+                    .debug_selector(|| "query-tx-mode".into())
+                    .ghost()
+                    .small()
+                    .icon(IconName::ArrowRightLeft)
+                    .map(|b| ui::label_font(b, cx))
+                    .label(mode.label())
+                    .dropdown_caret(true)
+                    .tooltip(t!("query-transaction-tip"))
+                    .dropdown_menu({
+                        let me = me.clone();
+                        move |menu, _, _| {
+                            let mut menu = menu.label(t!("query-transaction-mode"));
+                            for m in TxMode::ALL {
+                                let me = me.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(m.label()).checked(m == mode).on_click(
+                                        move |_, _, cx| {
+                                            me.update(cx, |q, cx| q.set_tx_mode(m, cx)).ok();
+                                        },
+                                    ),
+                                );
+                            }
+                            menu = menu.separator().label(t!("query-isolation"));
+                            for l in levels.iter().copied() {
+                                let me = me.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(l.label())
+                                        .checked(l == isolation)
+                                        .disabled(tx_open)
+                                        .on_click(move |_, _, cx| {
+                                            me.update(cx, |q, cx| q.set_isolation(l, cx)).ok();
+                                        }),
+                                );
+                            }
+                            menu
                         }
-                        menu = menu.separator().label(t!("query-isolation"));
-                        for l in levels.iter().copied() {
-                            let me = me.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(l.label())
-                                    .checked(l == isolation)
-                                    .disabled(tx_open)
-                                    .on_click(move |_, _, cx| {
-                                        me.update(cx, |q, cx| q.set_isolation(l, cx)).ok();
-                                    }),
-                            );
-                        }
-                        menu
-                    }
-                }),
-        );
+                    }),
+            );
+        }
         if tx_open && running.is_none() {
             // Only while a transaction is open: what can end it, and the savepoints inside it.
             let names: Vec<String> = self.savepoints.names().to_vec();
@@ -2652,11 +2673,24 @@ impl Render for QueryTab {
                 ui::icon_button(
                     "run-options",
                     IconName::SlidersHorizontal,
-                    t!("query-options"),
+                    if runs {
+                        t!("query-options")
+                    } else {
+                        t!("query-editor-options")
+                    },
                 )
                 .dropdown_menu({
                     let me = me.clone();
                     move |menu, _, _| {
+                        let me2 = me.clone();
+                        let hints = PopupMenuItem::new(t!("query-hints"))
+                            .checked(hints)
+                            .on_click(move |_, _, cx| {
+                                me2.update(cx, |q, cx| q.toggle_hints(cx)).ok();
+                            });
+                        if !runs {
+                            return menu.item(hints);
+                        }
                         let mut menu = menu.label(t!("query-max-rows"));
                         for n in MAX_ROWS_CHOICES {
                             let me = me.clone();
@@ -2672,7 +2706,7 @@ impl Render for QueryTab {
                                     }),
                             );
                         }
-                        let (me1, me2) = (me.clone(), me.clone());
+                        let me1 = me.clone();
                         menu.separator()
                             .item(
                                 PopupMenuItem::new(t!("query-stop-on-error"))
@@ -2685,13 +2719,7 @@ impl Render for QueryTab {
                                         .ok();
                                     }),
                             )
-                            .item(
-                                PopupMenuItem::new(t!("query-hints"))
-                                    .checked(hints)
-                                    .on_click(move |_, _, cx| {
-                                        me2.update(cx, |q, cx| q.toggle_hints(cx)).ok();
-                                    }),
-                            )
+                            .item(hints)
                     }
                 }),
             )
@@ -2702,6 +2730,7 @@ impl Render for QueryTab {
                     t!("query-format"),
                     &FormatSql,
                 )
+                .debug_selector(|| "query-format".into())
                 .on_click(cx.listener(|this, _, w, cx| this.format_sql(w, cx))),
             )
             .child(
@@ -2793,15 +2822,20 @@ impl Render for QueryTab {
                 0,
                 editing::Panel::Structure,
                 cx,
-            ))
-            .child(panel_tab(
-                "plan-tab",
-                IconName::ListTree,
-                "Plan".to_string(),
-                0,
-                editing::Panel::Plan,
-                cx,
             ));
+        if runs {
+            tabs = tabs.child(
+                panel_tab(
+                    "plan-tab",
+                    IconName::ListTree,
+                    "Plan".to_string(),
+                    0,
+                    editing::Panel::Plan,
+                    cx,
+                )
+                .debug_selector(|| "query-plan".into()),
+            );
+        }
         let mut strip = h_flex()
             .flex_shrink_0()
             .h(ui::TAB_HEIGHT)

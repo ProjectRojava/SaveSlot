@@ -246,6 +246,7 @@ impl MainWindow {
             &sidebar,
             window,
             |this, _, ev: &SidebarEvent, window, cx| match ev {
+                ev if ev.needs_server() && this.refuse_without_server(cx) => {}
                 SidebarEvent::OpenPlace { object, part } => {
                     this.open_place(Some(&object.id), &object.name, part.as_deref(), window, cx);
                 }
@@ -2452,6 +2453,16 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A kept draft can name a database of the server its profile was for before. A folder is
+        // one database, and offers no other choice.
+        let database = {
+            let c = self.conns.read(cx);
+            if c.runs_statements() {
+                database
+            } else {
+                c.primary_database()
+            }
+        };
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         // Only consoles are numbered; a file tab is named after its file.
@@ -2482,7 +2493,9 @@ impl MainWindow {
                     }
                     QueryEvent::OpenObject(o) => this.go_to_object(o, None, window, cx),
                     QueryEvent::OpenTableDialog(target) => {
-                        this.table_dialog(target.clone(), window, cx)
+                        if !this.refuse_without_server(cx) {
+                            this.table_dialog(target.clone(), window, cx)
+                        }
                     }
                     QueryEvent::OpenInNewTab { database, sql } => {
                         this.new_query_tab(database.clone(), Some(sql.clone()), window, cx)
@@ -2502,6 +2515,11 @@ impl MainWindow {
         });
         self.set_active(self.tabs.len() - 1);
         cx.notify();
+    }
+
+    /// See [`ProfileConnections::refuse_without_server`].
+    fn refuse_without_server(&self, cx: &mut Context<Self>) -> bool {
+        self.conns.update(cx, |c, cx| c.refuse_without_server(cx))
     }
 
     /// New query tab on the primary database (toolbar button / `Ctrl+T`).
@@ -3116,6 +3134,8 @@ impl MainWindow {
         let title_bar = cx.theme().title_bar;
         let c = self.conns.read(cx);
         let (profile, info) = (c.profile.clone(), c.session.info().clone());
+        // Without a server there is nothing that could be written to.
+        let runs = c.runs_statements();
         let dark = is_dark(cx);
         let env = env_color(profile.color, dark);
         h_flex()
@@ -3136,13 +3156,14 @@ impl MainWindow {
                             .font_semibold(),
                     )
                     .children(env.map(|c| ui::badge_on(env_label(profile.color), c, title_bar, cx)))
-                    .children(info.read_only.then(|| {
+                    .children((info.read_only && runs).then(|| {
                         ui::badge_on(
                             t!("main-window-read-only"),
                             cx.theme().warning,
                             title_bar,
                             cx,
                         )
+                        .debug_selector(|| "title-read-only".into())
                     })),
             )
             .child(Icon::new(IconName::ChevronRight).size_3().text_color(muted))
@@ -3528,7 +3549,9 @@ impl Render for MainWindow {
                 cx.listener(|this, _: &BackToConnections, window, cx| this.disconnect(window, cx)),
             )
             .on_action(cx.listener(|this, _: &Reconnect, _, cx| {
-                this.conns.update(cx, |c, cx| c.reconnect(cx));
+                if !this.refuse_without_server(cx) {
+                    this.conns.update(cx, |c, cx| c.reconnect(cx));
+                }
             }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.request_close_active_tab(window, cx)

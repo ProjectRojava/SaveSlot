@@ -613,6 +613,15 @@ impl ConnectionProfile {
         self.ddl.is_none() && self.engine.is_networked()
     }
 
+    /// What it offers before it is connected: for a DDL folder that is not what its engine, which
+    /// is only its dialect, offers.
+    pub fn capabilities(&self) -> crate::Capabilities {
+        match self.ddl {
+            Some(_) => crate::Capabilities::ddl_folder(self.engine),
+            None => self.engine.capabilities(),
+        }
+    }
+
     /// `user@host:port/db`, or the path for SQLite and DDL folders.
     pub fn summary(&self) -> String {
         if let Some(d) = &self.ddl {

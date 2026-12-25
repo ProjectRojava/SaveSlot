@@ -118,6 +118,9 @@ pub async fn run_script(
     opts: ScriptOptions,
     control: &ScriptControl,
 ) -> Result<ScriptSummary, TransferError> {
+    session
+        .check_runs_statements()
+        .map_err(TransferError::Source)?;
     if session.info().read_only {
         return Err(TransferError::Source(saveslot_core::CoreError::Invalid(
             "this connection is read-only, so a script cannot run on it".into(),

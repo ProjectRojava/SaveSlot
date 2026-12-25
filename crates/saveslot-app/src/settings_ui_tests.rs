@@ -53,6 +53,42 @@ fn every_default_binding_is_a_real_action_and_every_action_is_bound_or_explained
 }
 
 #[gpui_kit::test]
+fn every_action_says_whether_it_needs_a_server(cx: &mut TestAppContext) {
+    use crate::keymap::{NEEDS_SERVER, WORKS_WITHOUT_SERVER};
+    setup(cx);
+    let mine: std::collections::BTreeSet<&str> = cx.update(|cx| {
+        cx.all_action_names()
+            .iter()
+            .filter_map(|n| n.strip_prefix("saveslot::"))
+            .collect()
+    });
+    let undecided: Vec<&str> = mine
+        .iter()
+        .copied()
+        .filter(|a| NEEDS_SERVER.contains(a) == WORKS_WITHOUT_SERVER.contains(a))
+        .collect();
+    assert!(
+        undecided.is_empty(),
+        "each action has to be in exactly one list of keymap.rs, and these are in none or in both: \
+         {undecided:?}. Add an action to NEEDS_SERVER when it reads or changes rows, runs something \
+         or changes a database: a DDL folder then hides it, and what it does has to be refused there \
+         too. Add it to WORKS_WITHOUT_SERVER when files, the structure SaveSlot has read or the app \
+         itself are enough."
+    );
+    for (list, names) in [
+        ("NEEDS_SERVER", NEEDS_SERVER),
+        ("WORKS_WITHOUT_SERVER", WORKS_WITHOUT_SERVER),
+    ] {
+        for (i, name) in names.iter().enumerate() {
+            assert!(
+                mine.contains(name) && !names[..i].contains(name),
+                "{list} names {name} twice, or there is no such action: remove it"
+            );
+        }
+    }
+}
+
+#[gpui_kit::test]
 fn keybinding_overrides_apply_and_bad_ones_are_reported(cx: &mut TestAppContext) {
     setup(cx);
     cx.update(|cx| {

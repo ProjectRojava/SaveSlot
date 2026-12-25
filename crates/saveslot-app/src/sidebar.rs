@@ -184,6 +184,49 @@ pub enum SidebarEvent {
     },
 }
 
+impl SidebarEvent {
+    /// Whether the main window needs a server to act on it. There is no `_` arm, so an event added
+    /// later has to be decided here.
+    pub fn needs_server(&self) -> bool {
+        match self {
+            // These open a file or work on the structure SaveSlot has read.
+            Self::OpenPlace { .. }
+            | Self::CompareSchema { .. }
+            | Self::ShowDiagram { .. }
+            | Self::VirtualKeys(_)
+            | Self::SaveSnapshot { .. }
+            | Self::GenerateSql { .. }
+            | Self::Open { .. }
+            | Self::Bookmark(_)
+            | Self::FindUsages { .. }
+            | Self::ShowSource(_)
+            | Self::CopyDdl(_)
+            | Self::ShowDependencies(_) => false,
+            Self::Dialog(_)
+            | Self::EditRoutine(_)
+            | Self::NewRoutine { .. }
+            | Self::SelectStar(_)
+            | Self::Export(_)
+            | Self::ExportTables { .. }
+            | Self::Copy { .. }
+            | Self::RunScript { .. }
+            | Self::GenerateTestData(_)
+            | Self::Maintenance(_)
+            | Self::EditGrants { .. }
+            | Self::ClusterJob(_)
+            | Self::SearchData { .. }
+            | Self::Dump { .. }
+            | Self::Import { .. }
+            | Self::Table(_)
+            | Self::ModifyTable(_)
+            | Self::EditComment { .. }
+            | Self::Drop(_)
+            | Self::OpenAdmin { .. }
+            | Self::OpenJobs { .. } => true,
+        }
+    }
+}
+
 impl EventEmitter<SidebarEvent> for SchemaSidebar {}
 
 pub struct SchemaSidebar {
@@ -713,7 +756,12 @@ impl SchemaSidebar {
         self.selected_row().and_then(|r| self.relation_of(&r))
     }
 
+    /// "Open data", "Open structure" and "Info and sizes" name what only a server has. Enter and a
+    /// double click go another way, and open the file of a DDL folder.
     fn open_selected(&mut self, sub: SubView, cx: &mut Context<Self>) {
+        if self.refuse_without_server(cx) {
+            return;
+        }
         if let Some(target) = self.selected_target() {
             cx.emit(SidebarEvent::Open { target, sub });
         }
@@ -743,7 +791,9 @@ impl SchemaSidebar {
                 .and_then(|(model, index)| saveslot_model::quick_doc(model, index, &o.id))
         };
         let Some(doc) = doc else { return };
-        let task = relation_kind_of(o.kind).map(|_| {
+        // Row counts and sizes come from a server.
+        let sizes = relation_kind_of(o.kind).filter(|_| self.conns.read(cx).runs_statements());
+        let task = sizes.map(|_| {
             let weak = self.conns.downgrade();
             cx.spawn(async move |this, cx| {
                 let tag = ActionTag::new(t!(
@@ -885,6 +935,9 @@ impl SchemaSidebar {
             None => self.object_ref(&row),
         };
         let Some(object) = object else { return };
+        if self.refuse_without_server(cx) {
+            return;
+        }
         let (current, can) = {
             let c = self.conns.read(cx);
             let found = c
@@ -928,12 +981,20 @@ impl SchemaSidebar {
         })
     }
 
+    /// See [`ProfileConnections::refuse_without_server`].
+    fn refuse_without_server(&self, cx: &mut Context<Self>) -> bool {
+        self.conns.update(cx, |c, cx| c.refuse_without_server(cx))
+    }
+
     /// Read the selected schema at `level` (`None`: by object count again).
     fn set_schema_level(&mut self, level: Option<Level>, cx: &mut Context<Self>) {
         let Some(row) = self.selected_row() else {
             return;
         };
         if !matches!(row.kind, NodeKind::Schema { .. }) {
+            return;
+        }
+        if self.refuse_without_server(cx) {
             return;
         }
         if let Some(db) = row.database {
@@ -1270,8 +1331,9 @@ fn copy_event(t: RelationRef, target: Option<(String, String)>) -> SidebarEvent 
     }
 }
 
-#[derive(Clone, Copy)]
-enum MenuKind {
+/// Which context menu a row has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MenuKind {
     Database,
     Schema,
     Relation,
@@ -1281,6 +1343,63 @@ enum MenuKind {
     Index,
     Column,
     Other,
+}
+
+#[cfg(test)]
+impl MenuKind {
+    pub(crate) const ALL: [Self; 8] = [
+        Self::Database,
+        Self::Schema,
+        Self::Relation,
+        Self::Object,
+        Self::Code,
+        Self::Index,
+        Self::Column,
+        Self::Other,
+    ];
+}
+
+/// The context menu of a row of a DDL folder: the labels and the actions, which all work without a
+/// server.
+pub(crate) fn ddl_menu_items(kind: MenuKind) -> &'static [(&'static str, &'static str)] {
+    match kind {
+        MenuKind::Database | MenuKind::Other => &[("Refresh", "Refresh")],
+        MenuKind::Schema => &[
+            ("Show diagram", "ShowDiagram"),
+            ("Compare schema…", "CompareSchema"),
+            ("Save model snapshot", "SaveSnapshot"),
+            ("Generate SQL…", "GenerateSql"),
+            ("Refresh", "Refresh"),
+        ],
+        MenuKind::Relation => &[
+            ("Find usages / rename…", "FindUsages"),
+            ("Show diagram", "ShowDiagram"),
+            ("View source", "ShowSource"),
+            ("Generate SQL…", "GenerateSql"),
+            ("Copy DDL", "CopyDdl"),
+            ("Dependencies", "ShowDependencies"),
+            ("Virtual keys and columns…", "VirtualKeys"),
+            ("Quick documentation", "QuickDocumentation"),
+            ("Copy name", "CopyName"),
+            ("Copy qualified name", "CopyQualifiedName"),
+            ("Add to or remove from favorites", "ToggleFavorite"),
+            ("Add to or remove from bookmarks", "ToggleBookmark"),
+            ("Refresh", "Refresh"),
+        ],
+        MenuKind::Object | MenuKind::Code => &[
+            ("View source", "ShowSource"),
+            ("Generate SQL…", "GenerateSql"),
+            ("Copy DDL", "CopyDdl"),
+            ("Dependencies", "ShowDependencies"),
+            ("Quick documentation", "QuickDocumentation"),
+            ("Copy name", "CopyName"),
+            ("Add to or remove from favorites", "ToggleFavorite"),
+            ("Add to or remove from bookmarks", "ToggleBookmark"),
+            ("Refresh", "Refresh"),
+        ],
+        MenuKind::Index => &[("Copy name", "CopyName"), ("Refresh", "Refresh")],
+        MenuKind::Column => &[("Find usages / rename…", "FindUsages")],
+    }
 }
 
 /// Whether an object dialog can change an object of this kind here.
@@ -1345,6 +1464,7 @@ fn render_row(
     let dark = crate::theme::is_dark(cx);
     let mut el = h_flex()
         .id(gpui_kit::SharedString::from(row.id.clone()))
+        .debug_selector(|| format!("row-{}", row.id))
         .relative()
         .h(px(ROW_HEIGHT))
         .w_full()
@@ -1568,7 +1688,9 @@ fn render_row(
         .relation_of(row)
         .is_some_and(|rel| is_copyable(&rel));
     let materialized = row.kind == NodeKind::Object(ObjectKind::MaterializedView);
-    if matches!(menu_kind, MenuKind::Relation)
+    let runs = view.read(cx).conns.read(cx).runs_statements();
+    if runs
+        && matches!(menu_kind, MenuKind::Relation)
         && let Some(rel) = view.read(cx).relation_of(row)
         && is_copyable(&rel)
     {
@@ -1577,7 +1699,8 @@ fn render_row(
             cx.new(|_| DragLabel(label.into()))
         });
     }
-    if matches!(row.kind, NodeKind::Schema { .. })
+    if runs
+        && matches!(row.kind, NodeKind::Schema { .. })
         && let Some(db) = row.database.clone()
     {
         let (schema, v3, hover) = (row.label.clone(), view.clone(), theme.drop_target);
@@ -1603,7 +1726,19 @@ fn render_row(
             window.focus(&this.focus, cx);
         });
     })
-    .context_menu(move |menu, _, _| match menu_kind {
+    .context_menu(move |menu, _, cx| match menu_kind {
+        _ if !runs => ddl_menu_items(menu_kind)
+            .iter()
+            // A diagram starts from a table, not from a view.
+            .filter(|(_, action)| {
+                menu_kind != MenuKind::Relation || is_table || *action != "ShowDiagram"
+            })
+            .fold(menu, |menu, (label, action)| {
+                match cx.build_action(&format!("saveslot::{action}"), None) {
+                    Ok(action) => menu.menu(*label, action),
+                    Err(_) => menu,
+                }
+            }),
         MenuKind::Database if dumpable => database_menu(menu, caps, maintains.database)
             .menu("Search data…", Box::new(SearchData))
             .menu("Run SQL script…", Box::new(RunSqlScript))
@@ -1923,6 +2058,9 @@ impl Render for SchemaSidebar {
                 let Some(t) = this.selected_target() else {
                     return;
                 };
+                if this.refuse_without_server(cx) {
+                    return;
+                }
                 if matches!(
                     t.kind,
                     saveslot_core::RelationKind::Table | saveslot_core::RelationKind::PartitionedTable
@@ -1944,6 +2082,9 @@ impl Render for SchemaSidebar {
                 let Some(t) = this.selected_target() else {
                     return;
                 };
+                if this.refuse_without_server(cx) {
+                    return;
+                }
                 if matches!(
                     t.kind,
                     saveslot_core::RelationKind::Table | saveslot_core::RelationKind::PartitionedTable

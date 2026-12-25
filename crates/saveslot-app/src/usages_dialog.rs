@@ -142,6 +142,8 @@ pub struct UsagesDialog {
     folder: Entity<InputState>,
     env: EnvTag,
     read_only: bool,
+    /// Whether there is a database to rename the object in.
+    runs: bool,
     confirmed: bool,
     busy: bool,
     message: Option<String>,
@@ -230,7 +232,7 @@ impl UsagesDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (env, read_only, engine, snapshot) = {
+        let (env, read_only, runs, engine, snapshot) = {
             let c = conns.read(cx);
             let engine = c.session.info().engine;
             let snapshot = c
@@ -238,7 +240,8 @@ impl UsagesDialog {
                 .get(&target.database)
                 .and_then(|m| m.model.clone())
                 .map(|m| Arc::new(ModelSnapshot::new(engine, m)));
-            (c.profile.color, c.profile.read_only, engine, snapshot)
+            let runs = c.runs_statements();
+            (c.profile.color, c.profile.read_only, runs, engine, snapshot)
         };
         let new_name = cx.new(|cx| InputState::new(window, cx).placeholder("New name"));
         let folder = cx.new(|cx| {
@@ -262,6 +265,7 @@ impl UsagesDialog {
             folder,
             env,
             read_only,
+            runs,
             confirmed: false,
             busy: false,
             message: None,
@@ -659,9 +663,13 @@ impl UsagesDialog {
                         if !consoles.is_empty() {
                             cx.emit(UsagesEvent::ApplyToConsoles(consoles));
                         }
-                        d.message = Some(format!(
-                            "Changed {n_files} file(s) and {n_consoles} console(s). The database has not been renamed yet."
-                        ));
+                        let changed =
+                            format!("Changed {n_files} file(s) and {n_consoles} console(s).");
+                        d.message = Some(if d.runs {
+                            format!("{changed} The database has not been renamed yet.")
+                        } else {
+                            changed
+                        });
                         d.groups.clear();
                         d.found.clear();
                         d.previewing = false;
@@ -708,6 +716,7 @@ impl UsagesDialog {
         self.statement(cx).is_ok()
             && !self.busy
             && !self.read_only
+            && self.runs
             && g != GuardAction::Block
             && (g == GuardAction::Allow || self.confirmed)
     }
@@ -984,7 +993,9 @@ impl Render for UsagesDialog {
         );
         let script = match &statement {
             Ok(s) => {
-                col = col.child(Label::new("The database will run:").text_color(muted));
+                if self.runs {
+                    col = col.child(Label::new("The database will run:").text_color(muted));
+                }
                 col = col.child(Label::new(s.sql.clone()));
                 format!("{};\n", s.sql)
             }
@@ -995,7 +1006,7 @@ impl Render for UsagesDialog {
                 String::new()
             }
         };
-        if self.read_only {
+        if self.read_only && self.runs {
             col = col.child(
                 Label::new("This connection is read-only, so the database cannot be renamed.")
                     .text_color(danger),
@@ -1005,7 +1016,7 @@ impl Render for UsagesDialog {
         let (copy, console, database) =
             (script.clone(), script.clone(), self.target.database.clone());
         let mut footer = h_flex().gap_2().items_center();
-        if guard == GuardAction::Confirm {
+        if guard == GuardAction::Confirm && self.runs {
             footer = footer.child(
                 Checkbox::new("usages-confirm")
                     .label("I'm changing PROD")
@@ -1020,6 +1031,7 @@ impl Render for UsagesDialog {
             .child(div().flex_1())
             .child(
                 Button::new("usages-copy")
+                    .debug_selector(|| "usages-copy".into())
                     .small()
                     .label("Copy SQL")
                     .disabled(script.is_empty())
@@ -1040,14 +1052,15 @@ impl Render for UsagesDialog {
                         window.close_dialog(cx);
                     })),
             )
-            .child(
+            .children(self.runs.then(|| {
                 Button::new("usages-rename")
+                    .debug_selector(|| "usages-rename".into())
                     .small()
                     .primary()
                     .label("Rename in database")
                     .disabled(!self.can_rename(cx))
-                    .on_click(cx.listener(|d, _, window, cx| d.rename_database(window, cx))),
-            );
+                    .on_click(cx.listener(|d, _, window, cx| d.rename_database(window, cx)))
+            }));
         col.child(footer)
     }
 }

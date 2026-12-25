@@ -8,7 +8,8 @@ use gpui_kit::{AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
 use saveslot_core::VirtualSchema;
 use saveslot_core::timing::ActionTag;
 use saveslot_core::{
-    Capabilities, ConnectionProfile, CoreError, Load, PoolEntry, SchemaCache, Secret, pick_eviction,
+    Capabilities, ConnectionProfile, CoreError, Load, PoolEntry, SchemaCache, Secret,
+    nothing_runs_here, pick_eviction,
 };
 use saveslot_model::{ObjectId, ObjectKind};
 use saveslot_pg::{SessionHandle, SessionState};
@@ -202,6 +203,23 @@ impl ProfileConnections {
             .info()
             .capabilities
             .contains(Capabilities::RUNS_STATEMENTS)
+    }
+
+    /// Why nothing runs here; `None` with a server.
+    pub fn refusal(&self) -> Option<String> {
+        (!self.runs_statements()).then(|| nothing_runs_here(&self.profile.name))
+    }
+
+    /// Refuse, with a notice, what needs a server. `false` with one: go on.
+    pub fn refuse_without_server(&self, cx: &mut Context<Self>) -> bool {
+        let Some(why) = self.refusal() else {
+            return false;
+        };
+        cx.emit(ProfileEvent::Notice {
+            title: t!("needs-server").into(),
+            text: why.into(),
+        });
+        true
     }
 
     pub fn primary_database(&self) -> String {

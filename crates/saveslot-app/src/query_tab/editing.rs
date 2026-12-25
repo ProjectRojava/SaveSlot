@@ -196,7 +196,7 @@ impl QueryTab {
     /// Run only the subquery or `WITH` body under the caret (the nested-statement choice that
     /// Ctrl+Enter does not offer).
     pub fn run_inner_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_running() {
+        if self.is_running() || self.refuse_without_server(window, cx) {
             return;
         }
         let (text, sel) = self.selection_and_text(cx);

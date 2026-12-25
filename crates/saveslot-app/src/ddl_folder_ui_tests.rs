@@ -9,23 +9,32 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Context, Entity, Focusable as _, Modifiers, MouseButton,
+    TestAppContext, VisualTestContext, Window,
+};
 use saveslot_core::timing::ActionTag;
-use saveslot_core::{ConnectionProfile, DdlSettings, EngineKind};
+use saveslot_core::workspace::Mapping;
+use saveslot_core::{ConnectionProfile, DdlSettings, EngineKind, SqliteOpenMode, SqliteSettings};
 use saveslot_model::{
     ConstraintKind, DatabaseModel, Group, NodeKind, ObjectId, ObjectKind, group_node_id,
 };
-use saveslot_store::ModelStore;
+use saveslot_store::{Draft, DraftStore, ModelStore};
 use tempfile::TempDir;
 
 use crate::app_view::{AppView, Screen};
 use crate::connection_form::{ConnectionForm, FormEvent, FormTab};
 use crate::connection_manager::ConnectionManager;
+use crate::copy_dialog::CopySource;
 use crate::form_model::{DdlForm, FormValues};
+use crate::keymap::{DATA_ACTIONS, NEEDS_SERVER, needs_server};
+use crate::main_window::TabView;
 use crate::palette::{PaletteTab, Target};
 use crate::profile_connections::{ModelPhase, ProfileConnections, ProfileEvent};
-use crate::query_tab::QueryTab;
-use crate::sidebar::SidebarEvent;
+use crate::query_tab::{QueryTab, RunScope};
+use crate::routine_tab::RoutineTarget;
+use crate::sidebar::{MenuKind, SidebarEvent, ddl_menu_items};
 use crate::state::AppState;
 use crate::ui_tests::{Connected, connect_profile, has_label, open, rows, setup, wait_for};
 
@@ -754,8 +763,12 @@ fn an_object_no_file_defines_says_so(cx: &mut TestAppContext) {
         kind: ObjectKind::Function,
         id: ObjectId::path(["public", "function", "lost", "int"]),
     };
-    c.sidebar
-        .update(cx, |_, cx| cx.emit(SidebarEvent::EditRoutine(routine)));
+    cx.update_window(c.window, |_, w, cx| {
+        c.ws.update(cx, |ws, cx| {
+            ws.open_routine(RoutineTarget::Existing(routine), w, cx)
+        })
+    })
+    .unwrap();
     cx.run_until_parked();
     assert_eq!(
         last_said(cx).as_deref(),
@@ -987,6 +1000,733 @@ fn a_file_edited_since_it_was_read_still_opens(cx: &mut TestAppContext) {
     enter(cx, &c, &t);
     expect_place(cx, &c, "t.sql", 1);
     assert_eq!(shown_file(cx, &c).unwrap().2, "-- gone".len());
+}
+
+// ---- what needs a server ---------------------------------------------------------------------
+
+const REFUSAL: &str = "Shop schema is a folder of DDL files, so nothing runs here.";
+
+/// Every kind of row the explorer shows for a folder.
+const EVERYTHING: &str = "CREATE TABLE t (id int PRIMARY KEY, n int);\n\
+    CREATE INDEX t_n ON t (n);\n\
+    CREATE VIEW v AS SELECT id FROM t;\n\
+    CREATE SEQUENCE s;\n\
+    CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1';\n";
+
+/// A window on a new SQLite file, where everything is offered.
+fn open_sqlite(cx: &mut TestAppContext) -> (Connected, TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = connect_profile(cx, sqlite_profile(dir.path()), None, |_| {});
+    (c, dir)
+}
+
+fn sqlite_profile(dir: &Path) -> ConnectionProfile {
+    let mut settings = SqliteSettings::new(dir.join("shop.sqlite"));
+    settings.open_mode = SqliteOpenMode::Create;
+    ConnectionProfile::sqlite("shop.sqlite", settings)
+}
+
+/// Which of the elements marked `names` the window draws.
+fn drawn(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    names: &[&'static str],
+) -> Vec<&'static str> {
+    let mut cx = VisualTestContext::from_window(window, cx);
+    cx.update(|w, _| w.refresh());
+    cx.run_until_parked();
+    names
+        .iter()
+        .copied()
+        .filter(|n| cx.debug_bounds(n).is_some())
+        .collect()
+}
+
+/// Clicks the middle of the element marked `name`.
+fn click(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    name: &'static str,
+    button: MouseButton,
+) {
+    let mut cx = VisualTestContext::from_window(window, cx);
+    cx.update(|w, _| w.refresh());
+    cx.run_until_parked();
+    let at = cx
+        .debug_bounds(name)
+        .unwrap_or_else(|| panic!("{name} is not drawn"))
+        .center();
+    cx.simulate_mouse_down(at, button, Modifiers::default());
+    cx.simulate_mouse_up(at, button, Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn has_dialog(cx: &mut TestAppContext, c: &Connected) -> bool {
+    cx.update_window(c.window, |_, w, cx| w.has_active_dialog(cx))
+        .unwrap()
+}
+
+fn dispatch(cx: &mut TestAppContext, c: &Connected, action: &str) {
+    cx.update_window(c.window, |_, w, cx| {
+        let action = cx
+            .build_action(&format!("saveslot::{action}"), None)
+            .unwrap_or_else(|e| panic!("{action}: {e}"));
+        w.dispatch_action(action, cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// The rows an action may be about: one of each kind.
+fn one_row_of_each_kind(cx: &mut TestAppContext, c: &Connected) -> Vec<String> {
+    for kind in [ObjectKind::View, ObjectKind::Sequence, ObjectKind::Function] {
+        open_group(cx, c, kind);
+    }
+    let t = row_id(cx, c, NodeKind::Object(ObjectKind::Table), "t");
+    c.sidebar.update(cx, |s, cx| s.toggle(&t, cx));
+    // The groups under a table, whatever is shown of them.
+    let folded: Vec<String> = rows(cx, c)
+        .into_iter()
+        .filter(|r| r.id.starts_with(&t) && r.expanded == Some(false))
+        .map(|r| r.id)
+        .collect();
+    for id in folded {
+        c.sidebar.update(cx, |s, cx| s.toggle(&id, cx));
+    }
+    let mut kinds: Vec<NodeKind> = Vec::new();
+    let mut ids = Vec::new();
+    for r in rows(cx, c) {
+        if !kinds.contains(&r.kind) {
+            kinds.push(r.kind);
+            ids.push(r.id);
+        }
+    }
+    for kind in [
+        NodeKind::Database,
+        NodeKind::Schema { system: false },
+        NodeKind::Object(ObjectKind::Table),
+        NodeKind::Object(ObjectKind::View),
+        NodeKind::Object(ObjectKind::Function),
+        NodeKind::Index,
+        NodeKind::Column,
+    ] {
+        assert!(kinds.contains(&kind), "no {kind:?}: {kinds:?}");
+    }
+    ids
+}
+
+fn sessions(cx: &mut TestAppContext, c: &Connected) -> usize {
+    c.conns.read_with(cx, |p, _| p.session_count())
+}
+
+#[gpui_kit::test]
+fn no_menu_offers_what_needs_a_server(cx: &mut TestAppContext) {
+    for kind in MenuKind::ALL {
+        for (label, action) in ddl_menu_items(kind) {
+            assert!(!needs_server(action), "{kind:?}: {label}");
+        }
+    }
+    let schema: Vec<&str> = ddl_menu_items(MenuKind::Schema)
+        .iter()
+        .map(|(_, a)| *a)
+        .collect();
+    for action in [
+        "CompareSchema",
+        "ShowDiagram",
+        "GenerateSql",
+        "SaveSnapshot",
+        "Refresh",
+    ] {
+        assert!(schema.contains(&action), "{action}");
+    }
+
+    // The menu a right click opens is that one: its first entry draws the diagram, where a
+    // server's searches the data.
+    let (c, _dir) = open_folder(cx, &[("t.sql", EVERYTHING)], EngineKind::Postgres);
+    for (menu, action) in MenuKind::ALL.iter().flat_map(|k| ddl_menu_items(*k)) {
+        cx.update(|cx| {
+            cx.build_action(&format!("saveslot::{action}"), None)
+                .unwrap_or_else(|e| panic!("{menu}: {e}"))
+        });
+    }
+    let id = row_id(cx, &c, NodeKind::Schema { system: false }, "public");
+    let marker: &'static str = format!("row-{id}").leak();
+    click(cx, c.window, marker, MouseButton::Right);
+    cx.simulate_keystrokes(c.window, "down enter");
+    cx.run_until_parked();
+    c.ws.read_with(cx, |w, _| {
+        assert!(
+            matches!(w.tabs.first().map(|t| &t.view), Some(TabView::Diagram(_))),
+            "no diagram"
+        )
+    });
+}
+
+/// The native menu bar has no Reconnect while a folder is open.
+#[test]
+fn the_menu_bar_lists_only_what_works() {
+    let actions = |runs: bool| -> Vec<String> {
+        crate::menus(runs)
+            .into_iter()
+            .flat_map(|m| m.items)
+            .filter_map(|item| match item {
+                gpui_kit::MenuItem::Action { action, .. } => Some(action.name().to_owned()),
+                _ => None,
+            })
+            .collect()
+    };
+    let gone: Vec<String> = actions(true)
+        .into_iter()
+        .filter(|a| !actions(false).contains(a))
+        .collect();
+    assert_eq!(gone, ["saveslot::Reconnect"]);
+    for action in actions(false) {
+        assert!(
+            !needs_server(action.trim_start_matches("saveslot::")),
+            "{action}"
+        );
+    }
+}
+
+fn offered_actions(cx: &mut TestAppContext, c: &Connected) -> Vec<&'static str> {
+    let palette = cx
+        .update_window(c.window, |_, w, cx| {
+            c.ws.update(cx, |ws, cx| ws.open_search(PaletteTab::Actions, w, cx))
+        })
+        .unwrap();
+    palette.read_with(cx, |p, _| p.actions_for_test())
+}
+
+#[gpui_kit::test]
+fn find_action_lists_only_what_works(cx: &mut TestAppContext) {
+    let (folder, _dir) = open_folder(cx, &[("t.sql", T)], EngineKind::Postgres);
+    let offered = offered_actions(cx, &folder);
+    let wrong: Vec<_> = offered.iter().filter(|a| needs_server(a)).collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert!(offered.contains(&"GenerateSql") && offered.contains(&"FormatSql"));
+
+    let (sqlite, _dir) = open_sqlite(cx);
+    let offered = offered_actions(cx, &sqlite);
+    for action in NEEDS_SERVER.iter().filter(|a| !DATA_ACTIONS.contains(a)) {
+        assert!(offered.contains(action), "{action}");
+    }
+}
+
+#[gpui_kit::test]
+fn an_action_that_needs_a_server_does_nothing(cx: &mut TestAppContext) {
+    let (c, _dir) = open_folder(cx, &[("t.sql", EVERYTHING)], EngineKind::Postgres);
+    let ids = one_row_of_each_kind(cx, &c);
+    let actions = || NEEDS_SERVER.iter().filter(|a| !DATA_ACTIONS.contains(a));
+    let count = sessions(cx, &c);
+    for id in &ids {
+        for action in actions() {
+            // Opening is what Enter does as well, and that opens the file.
+            if matches!(*action, "OpenData" | "OpenStructure" | "OpenInfo") {
+                continue;
+            }
+            cx.update_window(c.window, |_, w, cx| {
+                c.sidebar.update(cx, |s, cx| {
+                    s.select(id, cx);
+                    let focus = s.focus_handle(cx);
+                    w.focus(&focus, cx);
+                })
+            })
+            .unwrap();
+            dispatch(cx, &c, action);
+            assert!(!has_dialog(cx, &c), "{action} on {id} opened a dialog");
+            assert_eq!(tab_count(cx, &c), 0, "{action} on {id} opened a tab");
+        }
+    }
+
+    // What acts on the chosen row says why it does not.
+    let t = row_id(cx, &c, NodeKind::Object(ObjectKind::Table), "t");
+    let v = row_id(cx, &c, NodeKind::Object(ObjectKind::View), "v");
+    let schema = row_id(cx, &c, NodeKind::Schema { system: false }, "public");
+    for (id, action) in [
+        (&t, "OpenData"),
+        (&t, "OpenStructure"),
+        (&t, "OpenInfo"),
+        (&t, "DropObject"),
+        (&t, "ModifyTable"),
+        (&t, "EditComment"),
+        (&t, "SelectStarQuery"),
+        (&t, "ExportRelation"),
+        (&v, "ImportIntoTable"),
+        (&v, "GenerateTestData"),
+        (&schema, "NewTable"),
+        (&schema, "SearchData"),
+        (&schema, "ReadSchemaNames"),
+        (&schema, "Reconnect"),
+    ] {
+        let before = cx.update(crate::notify::said_for_test).len();
+        c.sidebar.update(cx, |s, cx| s.select(id, cx));
+        dispatch(cx, &c, action);
+        let said = cx.update(crate::notify::said_for_test);
+        assert_eq!(said[before..], [REFUSAL], "{action} on {id}");
+        assert_eq!(tab_count(cx, &c), 0, "{action} on {id}");
+    }
+
+    let q = console(cx, &c, "SELECT * FROM (SELECT 1) x");
+    for action in actions() {
+        cx.update_window(c.window, |_, w, cx| {
+            q.update(cx, |q, cx| {
+                q.set_caret("SELECT * FROM (SEL".len(), w, cx);
+                let focus = q.focus_handle(cx);
+                w.focus(&focus, cx);
+            })
+        })
+        .unwrap();
+        let before = cx.update(crate::notify::said_for_test).len();
+        dispatch(cx, &c, action);
+        assert!(!has_dialog(cx, &c), "{action} opened a dialog");
+        assert_eq!(tab_count(cx, &c), 1, "{action} opened or closed a tab");
+        let said = cx.update(crate::notify::said_for_test);
+        assert!(
+            said[before..].iter().all(|s| s == REFUSAL),
+            "{action}: {said:?}"
+        );
+        // Escape has other uses in the editor, so stopping nothing says nothing.
+        assert!(*action != "CancelQuery" || said.len() == before);
+        assert!(q.read_with(cx, |q, _| !q.is_running() && !q.is_explaining_for_test()));
+    }
+    assert_eq!(sessions(cx, &c), count, "no session is opened");
+}
+
+/// What a console shows only where statements can run.
+const RUNS: [&str; 6] = [
+    "query-run",
+    "query-run-all",
+    "query-cancel",
+    "query-database",
+    "query-tx-mode",
+    "query-plan",
+];
+
+#[gpui_kit::test]
+fn a_console_has_no_run_and_says_why_when_asked(cx: &mut TestAppContext) {
+    let (sqlite, _file) = open_sqlite(cx);
+    console(cx, &sqlite, "SELECT 1");
+    assert_eq!(drawn(cx, sqlite.window, &RUNS), RUNS);
+
+    let (c, _dir) = open_folder(cx, &[("t.sql", T)], EngineKind::Postgres);
+    let count = sessions(cx, &c);
+    let q = console(cx, &c, "SELECT * FROM (SELECT 1) x");
+    assert_eq!(drawn(cx, c.window, &RUNS), [""; 0]);
+    let stays = ["query-format", "query-schema"];
+    assert_eq!(drawn(cx, c.window, &stays), stays);
+    let promised = q.read_with(cx, |q, _| q.messages_for_test().join("\n"));
+    assert!(!promised.contains("Ctrl+Enter"), "{promised}");
+
+    type Ask = fn(&mut QueryTab, &mut Window, &mut Context<QueryTab>);
+    let asks: [(&str, Ask); 8] = [
+        ("run", |q, w, cx| q.run(RunScope::All, w, cx)),
+        ("run one", |q, w, cx| q.run(RunScope::Statement, w, cx)),
+        ("dry run", |q, w, cx| q.dry_run(RunScope::All, w, cx)),
+        ("inner", |q, w, cx| q.run_inner_query(w, cx)),
+        ("explain", |q, w, cx| q.explain(false, w, cx)),
+        ("analyze", |q, w, cx| q.explain(true, w, cx)),
+        ("commit", |q, w, cx| q.commit(w, cx)),
+        ("rollback", |q, w, cx| q.rollback(w, cx)),
+    ];
+    // Also with nothing to run: that there is no server comes first.
+    for text in ["SELECT 1", ""] {
+        cx.update_window(c.window, |_, w, cx| {
+            q.update(cx, |q, cx| {
+                q.editor.update(cx, |e, cx| e.set_value(text, w, cx))
+            })
+        })
+        .unwrap();
+        for (name, ask) in asks {
+            let before = cx.update(crate::notify::said_for_test).len();
+            cx.update_window(c.window, |_, w, cx| q.update(cx, |q, cx| ask(q, w, cx)))
+                .unwrap();
+            cx.run_until_parked();
+            let said = cx.update(crate::notify::said_for_test);
+            assert_eq!(said[before..], [REFUSAL], "{name} of {text:?}");
+        }
+    }
+    q.read_with(cx, |q, _| {
+        assert!(!q.is_running() && !q.is_explaining_for_test())
+    });
+    assert_eq!(sessions(cx, &c), count);
+}
+
+/// Choosing a schema changes what names mean, not a session.
+#[gpui_kit::test]
+fn choosing_a_schema_sends_nothing(cx: &mut TestAppContext) {
+    let files = [("t.sql", "CREATE SCHEMA a;\nCREATE TABLE a.in_a (id int);\n")];
+    let (c, _dir) = open_folder(cx, &files, EngineKind::Postgres);
+    let sql = "SELECT * FROM ";
+    let q = console(cx, &c, sql);
+    let said = cx.update(crate::notify::said_for_test).len();
+    cx.update_window(c.window, |_, w, cx| {
+        q.update(cx, |q, cx| q.set_schema("a".into(), w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    q.read_with(cx, |q, _| {
+        assert_eq!(q.schema.as_deref(), Some("a"));
+        assert_eq!(q.search_path_for_test(), ["a"]);
+    });
+    assert_eq!(cx.update(crate::notify::said_for_test).len(), said);
+    wait_for(cx, "the schema's table", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(150));
+        q.read_with(cx, |q, _| q.completions_for_test(sql, sql.len()))
+            .iter()
+            .any(|l| l == "in_a")
+    });
+}
+
+/// "Create table …" opens the table dialog, which is for a server.
+#[gpui_kit::test]
+fn an_unknown_table_is_not_offered_to_be_created(cx: &mut TestAppContext) {
+    let sql = "SELECT * FROM nope";
+    let titles = |cx: &mut TestAppContext, c: &Connected| {
+        let q = console(cx, c, sql);
+        cx.read(|cx| QueryTab::code_actions_for_test(&q, sql.len() - 1, cx))
+    };
+    let (sqlite, _file) = open_sqlite(cx);
+    wait_for(cx, "the structure", |cx| {
+        matches!(phase(cx, &sqlite.conns), ModelPhase::Ready)
+    });
+    let there = titles(cx, &sqlite);
+    assert!(there.iter().any(|t| t.contains("Create")), "{there:?}");
+    let (c, _dir) = open_folder(cx, &[("t.sql", T)], EngineKind::Postgres);
+    let here = titles(cx, &c);
+    assert!(!here.iter().any(|t| t.contains("Create")), "{here:?}");
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_mapped_script_completes_and_does_not_run(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    write(&root, "ddl/t.sql", T);
+    write(&root, "q.sql", "SELECT * FROM nope;");
+    let a = workspace_app(cx, &root, "ddl");
+    let script = root.join("q.sql");
+    cx.update(|cx| {
+        crate::workspace_state::current(cx)
+            .unwrap()
+            .update(cx, |w, _| {
+                let mapping = Mapping {
+                    source: Some(w.open.doc.sources().0[0].id),
+                    schema: Some("public".into()),
+                    // As the server's is called: the folder is one database all the same.
+                    database: Some("shop_production".into()),
+                };
+                w.set_mapping(&script, Some(mapping)).unwrap();
+            })
+    });
+
+    // While another data source is connected.
+    let db = tempfile::tempdir().unwrap();
+    a.manager.update(cx, |m, cx| {
+        m.connect_with(sqlite_profile(db.path()), None, cx)
+    });
+    let connected = |cx: &mut TestAppContext, name: &str| {
+        wait_for(cx, name, |cx| {
+            a.view.read_with(cx, |v, cx| {
+                v.main_window
+                    .as_ref()
+                    .is_some_and(|w| w.read(cx).conns.read(cx).profile.name == name)
+            })
+        });
+        let ws = a.view.read_with(cx, |v, _| v.main_window.clone().unwrap());
+        let (sidebar, conns) = ws.read_with(cx, |w, _| (w.sidebar.clone(), w.conns.clone()));
+        Connected {
+            window: a.window,
+            view: a.view.clone(),
+            ws,
+            sidebar,
+            conns,
+        }
+    };
+    let c = connected(cx, "shop.sqlite");
+    cx.update_window(c.window, |_, w, cx| {
+        c.ws.update(cx, |m, cx| m.open_file(script.clone(), w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let q = front(cx, &c);
+    assert_eq!(
+        q.read_with(cx, |q, cx| q.mapped_elsewhere(cx)).as_deref(),
+        Some(NAME),
+        "the banner names the folder"
+    );
+    click(cx, c.window, "switch-source", MouseButton::Left);
+    assert!(has_dialog(cx, &c), "disconnecting is asked first");
+    cx.simulate_keystrokes(c.window, "enter");
+
+    // The folder opens with the file.
+    let c = connected(cx, NAME);
+    settled(cx, &c.conns);
+    wait_for(cx, "the file", |cx| {
+        shown_file(cx, &c).is_some_and(|(name, ..)| name == "q.sql")
+    });
+    assert!(drawn(cx, c.window, &["switch-source"]).is_empty());
+    let count = sessions(cx, &c);
+    let q = front(cx, &c);
+    assert_eq!(
+        q.read_with(cx, |q, _| q.schema.clone()).as_deref(),
+        Some("public")
+    );
+    let sql = "SELECT * FROM ";
+    wait_for(cx, "completion and the unknown table", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(150));
+        q.read_with(cx, |q, _| {
+            q.completions_for_test(sql, sql.len())
+                .iter()
+                .any(|l| l == "t")
+                && q.problems().iter().any(|p| {
+                    p.severity == saveslot_lang::Severity::Error && p.message.contains("nope")
+                })
+        })
+    });
+    cx.update_window(c.window, |_, w, cx| {
+        q.update(cx, |q, cx| q.run(RunScope::All, w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(last_said(cx).as_deref(), Some(REFUSAL));
+    let log = q.read_with(cx, |q, _| q.messages_for_test().join("\n"));
+    assert!(!log.contains("Schema public"), "{log}");
+    assert_eq!(sessions(cx, &c), count);
+}
+
+#[gpui_kit::test]
+fn the_status_bar_names_the_folder_and_its_dialect(cx: &mut TestAppContext) {
+    let items = [
+        "status-health",
+        "status-file",
+        "status-read-only",
+        "services",
+        "title-read-only",
+    ];
+    for dialect in EngineKind::ALL {
+        let (c, _dir) = open_folder(cx, &[("t.sql", T)], dialect);
+        assert_eq!(
+            c.ws.read_with(cx, |w, cx| w.server_label(cx)),
+            format!("DDL folder · {}", dialect.display_name())
+        );
+        assert_eq!(drawn(cx, c.window, &["status-server"]), ["status-server"]);
+        assert_eq!(drawn(cx, c.window, &items), [""; 0], "{dialect:?}");
+        assert_eq!(c.conns.read_with(cx, |p, _| p.latency), None);
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut read_only = sqlite_profile(dir.path());
+    drop(connect_profile(cx, read_only.clone(), None, |_| {}));
+    read_only.read_only = true;
+    read_only.sqlite.as_mut().unwrap().open_mode = SqliteOpenMode::ReadOnly;
+    let c = connect_profile(cx, read_only, None, |_| {});
+    assert_eq!(drawn(cx, c.window, &items), items);
+    let label = c.ws.read_with(cx, |w, cx| w.server_label(cx));
+    assert!(label.starts_with("SQLite 3"), "{label}");
+}
+
+#[gpui_kit::test]
+fn diagram_generator_and_dependencies_open(cx: &mut TestAppContext) {
+    let (c, dir) = open_folder(cx, &[("t.sql", EVERYTHING)], EngineKind::Postgres);
+    let (database, schema) = (NAME.to_owned(), "public".to_owned());
+    let t = crate::sidebar::ObjectRef {
+        database: database.clone(),
+        schema: schema.clone(),
+        name: "t".into(),
+        kind: ObjectKind::Table,
+        id: table_id("public", "t"),
+    };
+    let said = cx.update(crate::notify::said_for_test).len();
+    let send = |cx: &mut TestAppContext, ev: SidebarEvent| {
+        c.sidebar.update(cx, |_, cx| cx.emit(ev));
+        cx.run_until_parked();
+    };
+    send(cx, SidebarEvent::ShowDependencies(t));
+    let deps = c.ws.read_with(cx, |w, _| match &w.tabs[0].view {
+        TabView::Deps(d) => d.clone(),
+        _ => panic!("no dependencies"),
+    });
+    let (_, used_by) = deps.read_with(cx, |d, _| d.labels_for_test());
+    assert!(used_by.iter().any(|l| l.contains('v')), "{used_by:?}");
+
+    send(
+        cx,
+        SidebarEvent::ShowDiagram {
+            database: database.clone(),
+            schema: schema.clone(),
+            table: None,
+        },
+    );
+    // Rows need a server; the structure is the file.
+    let buttons = ["diagram-data", "diagram-structure"];
+    assert_eq!(drawn(cx, c.window, &buttons), ["diagram-structure"]);
+
+    send(
+        cx,
+        SidebarEvent::GenerateSql {
+            database,
+            schema,
+            only: None,
+        },
+    );
+    assert_eq!(tab_count(cx, &c), 3);
+    assert_eq!(cx.update(crate::notify::said_for_test).len(), said);
+    let tab = c.ws.read_with(cx, |w, _| match &w.tabs[2].view {
+        TabView::Generate(g) => g.clone(),
+        _ => panic!("no generator"),
+    });
+    wait_for(cx, "the script", |cx| {
+        tab.read_with(cx, |g, _| {
+            g.text_for_test()
+                .is_some_and(|t| t.contains("CREATE TABLE") && t.contains("CREATE VIEW"))
+        })
+    });
+    let choices = [
+        "generate-owners",
+        "generate-comments",
+        "generate-data-None",
+        "generate-data-INSERT",
+    ];
+    assert_eq!(drawn(cx, c.window, &choices), choices[..2]);
+
+    // Saving writes the file without a session of its own, and leaves the shared one open.
+    let count = sessions(cx, &c);
+    let out = dir.path().join("out.txt");
+    tab.update(cx, |g, cx| g.save_for_test(&out, cx));
+    wait_for(cx, "the saved script", |cx| {
+        tab.read_with(cx, |g, _| g.outcome_for_test().is_some())
+    });
+    let outcome = tab.read_with(cx, |g, _| g.outcome_for_test());
+    assert!(matches!(outcome, Some(Ok(_))), "{outcome:?}");
+    assert!(fs::read_to_string(&out).unwrap().contains("CREATE TABLE"));
+    assert_eq!(sessions(cx, &c), count);
+    assert_eq!(session_tables(cx, &c.conns, NAME), ["t", "v"]);
+}
+
+#[gpui_kit::test]
+fn find_usages_has_no_rename_in_the_database(cx: &mut TestAppContext) {
+    let buttons = ["usages-rename", "usages-copy"];
+    let (c, _dir) = open_folder(cx, &[("t.sql", EVERYTHING)], EngineKind::Postgres);
+    let t = row_id(cx, &c, NodeKind::Object(ObjectKind::Table), "t");
+    c.sidebar.update(cx, |s, cx| s.select(&t, cx));
+    cx.update_window(c.window, |_, w, cx| {
+        let focus = c.sidebar.read(cx).focus_handle(cx);
+        w.focus(&focus, cx)
+    })
+    .unwrap();
+    dispatch(cx, &c, "FindUsages");
+    assert!(has_dialog(cx, &c));
+    assert_eq!(drawn(cx, c.window, &buttons), ["usages-copy"]);
+}
+
+/// A copy goes to a server or a file, never into a folder.
+#[gpui_kit::test]
+fn a_folder_is_not_offered_to_copy_to(cx: &mut TestAppContext) {
+    let (c, dir) = open_sqlite(cx);
+    let mut other = sqlite_profile(dir.path());
+    other.name = "other".into();
+    let folder = folder_profile(dir.path(), EngineKind::Postgres);
+    cx.update(|cx| {
+        cx.global::<AppState>()
+            .store
+            .save_connections(&[folder, other], &[])
+            .unwrap()
+    });
+    let tables = vec![saveslot_core::RelationRef {
+        database: "main".into(),
+        schema: "main".into(),
+        name: "t".into(),
+        kind: saveslot_core::RelationKind::Table,
+    }];
+    let source = CopySource::Tables {
+        schema: "main".into(),
+        tables,
+    };
+    let req = cx.read(|cx| crate::copy_dialog::request_for(&c.conns, "main", source, None, cx));
+    let d = cx
+        .update_window(c.window, |_, w, cx| {
+            crate::copy_dialog::open_copy_dialog(req, w, cx)
+        })
+        .unwrap();
+    wait_for(cx, "the saved connections", |cx| {
+        d.read_with(cx, |d, _| d.target_names_for_test().len() > 1)
+    });
+    assert_eq!(
+        d.read_with(cx, |d, _| d.target_names_for_test()),
+        ["shop.sqlite", "other"]
+    );
+}
+
+/// The consoles of a profile are kept: they come back, and nothing runs.
+#[gpui_kit::test]
+fn a_console_of_an_earlier_session_comes_back(cx: &mut TestAppContext) {
+    setup(cx);
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "t.sql", T);
+    let profile = folder_profile(dir.path(), EngineKind::Postgres);
+    let (window, view) = open(cx);
+    let manager = view.read_with(cx, |v, _| v.connections.clone());
+    let connect = |cx: &mut TestAppContext| {
+        manager.update(cx, |m, cx| m.connect_with(profile.clone(), None, cx));
+        wait_for(cx, "main window", |cx| {
+            view.read_with(cx, |v, _| v.main_window.is_some())
+        });
+        let ws = view.read_with(cx, |v, _| v.main_window.clone().unwrap());
+        let (sidebar, conns) = ws.read_with(cx, |w, _| (w.sidebar.clone(), w.conns.clone()));
+        settled(cx, &conns);
+        Connected {
+            window,
+            view: view.clone(),
+            ws,
+            sidebar,
+            conns,
+        }
+    };
+    let c = connect(cx);
+    console(cx, &c, "SELECT id FROM t");
+    cx.update_window(window, |_, w, cx| {
+        c.ws.update(cx, |ws, cx| ws.save_drafts(cx));
+        view.update(cx, |v, cx| v.close_main_window(w, cx))
+    })
+    .unwrap();
+
+    // One more from when the profile was a server connection with a database of another name.
+    cx.update(|cx| {
+        DraftStore::new(cx.global::<AppState>().db.clone())
+            .save(&Draft {
+                profile_id: profile.id.to_string(),
+                slot: 99,
+                database: "on_a_server".into(),
+                title: "older".into(),
+                text: "SELECT * FROM ".into(),
+                caret: 0,
+            })
+            .unwrap()
+    });
+
+    let before = cx.update(crate::notify::said_for_test).len();
+    let c = connect(cx);
+    assert_eq!(c.ws.read_with(cx, |w, _| w.restored_consoles), 2);
+    let q = front(cx, &c);
+    q.read_with(cx, |q, cx| {
+        assert_eq!(q.draft_text(cx).0, "SELECT id FROM t");
+        assert!(!q.is_running());
+    });
+    let said = cx.update(crate::notify::said_for_test);
+    assert_eq!(said.len(), before + 1);
+    assert!(said[before].contains("2 consoles"), "{said:?}");
+    assert_eq!(sessions(cx, &c), 1);
+
+    let older =
+        c.ws.read_with(cx, |w, _| w.tabs[1].query_view().unwrap().clone());
+    let sql = "SELECT * FROM ";
+    wait_for(cx, "the folder's table in the older console", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(150));
+        older
+            .read_with(cx, |q, _| q.completions_for_test(sql, sql.len()))
+            .iter()
+            .any(|l| l == "t")
+    });
 }
 
 // ---- the connection list -------------------------------------------------------------------

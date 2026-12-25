@@ -307,6 +307,7 @@ impl AppView {
         if let Some(tag) = action {
             conns.update(cx, |c, _| c.adopt_action(tag));
         }
+        cx.set_menus(crate::menus(conns.read(cx).runs_statements()));
         let ws = cx.new(|cx| MainWindow::new(conns.clone(), window, cx));
         let s1 = cx.subscribe_in(
             &ws,
@@ -501,6 +502,7 @@ impl AppView {
     pub fn close_main_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.main_window = None;
         self.main_subs.clear();
+        cx.set_menus(crate::menus(true));
         self.screen = Screen::Connections;
         window.set_window_title("SaveSlot");
         let f = self.connections.read(cx).focus_handle(cx);

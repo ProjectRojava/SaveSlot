@@ -165,10 +165,16 @@ fn parts(
 }
 
 /// Where the rows are read from.
-struct Source {
-    runtime: Arc<DriverRuntime>,
-    profile: ConnectionProfile,
-    password: Option<Secret>,
+enum Source {
+    /// A session of its own.
+    Connect {
+        runtime: Arc<DriverRuntime>,
+        profile: Box<ConnectionProfile>,
+        password: Option<Secret>,
+    },
+    /// The one session of a data source without a server. It has no rows, so nothing is asked of
+    /// it, and it stays open.
+    Shared(SessionHandle),
 }
 
 /// Connect and write the file; a partial file is removed. SQLite reads every table in one
@@ -183,14 +189,23 @@ async fn save(
 ) -> Result<(), String> {
     let sink = ExportSink::create(&path, Arc::new(AtomicU64::new(0)))
         .map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
-    let session = crate::op_log::connect_in(
-        &source.runtime,
-        &source.profile,
-        source.password,
-        &ActionTag::new(t!("action-generate")),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
+    let session = match source {
+        Source::Shared(session) => {
+            return write_sql_script(&session, parts, sink, &control, ExportSink::commit)
+                .await
+                .map_err(|e| e.to_string());
+        }
+        Source::Connect {
+            runtime,
+            profile,
+            password,
+        } => {
+            let tag = ActionTag::new(t!("action-generate"));
+            crate::op_log::connect_in(&runtime, &profile, password, &tag)
+                .await
+                .map_err(|e| e.to_string())?
+        }
+    };
     if let Ok(mut slot) = session_slot.lock() {
         *slot = Some(session.clone());
     }
@@ -351,12 +366,17 @@ impl GenerateTab {
                 return;
             }
         };
-        let (profile, password) = self.conns.read(cx).connection_params(&self.database);
         let runtime = cx.global::<AppState>().runtime.clone();
-        let source = Source {
-            runtime: runtime.clone(),
-            profile,
-            password,
+        let c = self.conns.read(cx);
+        let source = if c.runs_statements() {
+            let (profile, password) = c.connection_params(&self.database);
+            Source::Connect {
+                runtime: runtime.clone(),
+                profile: Box::new(profile),
+                password,
+            }
+        } else {
+            Source::Shared(c.session.clone())
         };
         let control = Control::default();
         let session = Arc::new(Mutex::new(None::<SessionHandle>));
@@ -483,19 +503,35 @@ impl GenerateTab {
                 cx,
             ))
             .when(caps.contains(Capabilities::ROLES), |row| {
-                row.child(self.toggle("owners", "Owners", o.owners, |o, v| o.owners = v, cx))
-                    .child(self.toggle("grants", "Grants", o.grants, |o, v| o.grants = v, cx))
-            })
-            .when(caps.contains(Capabilities::COMMENTS), |row| {
-                row.child(self.toggle(
-                    "comments",
-                    "Comments",
-                    o.comments,
-                    |o, v| o.comments = v,
+                row.child(
+                    self.toggle("owners", "Owners", o.owners, |o, v| o.owners = v, cx)
+                        .debug_selector(|| "generate-owners".into()),
+                )
+                .child(self.toggle(
+                    "grants",
+                    "Grants",
+                    o.grants,
+                    |o, v| o.grants = v,
                     cx,
                 ))
             })
-            .child(Label::new("Data:"));
+            .when(caps.contains(Capabilities::COMMENTS), |row| {
+                row.child(
+                    self.toggle(
+                        "comments",
+                        "Comments",
+                        o.comments,
+                        |o, v| o.comments = v,
+                        cx,
+                    )
+                    .debug_selector(|| "generate-comments".into()),
+                )
+            });
+        // Files hold no rows.
+        if !self.conns.read(cx).runs_statements() {
+            return row;
+        }
+        row = row.child(Label::new("Data:"));
         let mut styles = vec![(DataStyle::None, "None"), (DataStyle::Insert, "INSERT")];
         if caps.contains(Capabilities::COPY_FROM_STDIN) {
             styles.push((DataStyle::Copy, "COPY (for psql)"));
@@ -506,6 +542,7 @@ impl GenerateTab {
                     .small()
                     .ghost()
                     .selected(o.data == style)
+                    .debug_selector(|| format!("generate-data-{label}"))
                     .label(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.options.data = style;

@@ -9,7 +9,9 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex};
-use gpui_kit::{AppContext as _, Context, ParentElement as _, Styled as _, Window};
+use gpui_kit::{
+    AppContext as _, Context, InteractiveElement as _, ParentElement as _, Styled as _, Window,
+};
 use saveslot_core::ExecOptions;
 use saveslot_core::workspace::Mapping;
 use saveslot_pg::SessionHandle;
@@ -537,8 +539,10 @@ impl QueryTab {
             }
             _ => return,
         }
+        // A DDL folder is one database, whatever a server's are called.
         if let Some(database) = mapping.database
             && database != self.database
+            && self.conns.read(cx).runs_statements()
         {
             self.db_select
                 .update(cx, |s, cx| s.set_selected_value(&database, window, cx));
@@ -556,8 +560,25 @@ impl QueryTab {
         }
     }
 
-    /// Why nothing runs here: the file is for another data source.
+    /// Nothing runs on a data source without a server.
+    pub(super) fn refuse_without_server(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(why) = self.conns.read(cx).refusal() else {
+            return false;
+        };
+        self.refuse(why, window, cx);
+        true
+    }
+
+    /// Why nothing runs here: there is no server, or the file is for another data source. Every
+    /// path that runs something or opens a session comes through here first.
     pub(super) fn refuse_elsewhere(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.refuse_without_server(window, cx) {
+            return true;
+        }
         self.check_claim(cx);
         let Some(block) = self.blocked(cx) else {
             return false;
@@ -689,6 +710,7 @@ impl QueryTab {
                     .child(ui::spacer())
                     .child(
                         Button::new("switch-source")
+                            .debug_selector(|| "switch-source".into())
                             .small()
                             .outline()
                             .label(t!("file-switch-source", name = name))

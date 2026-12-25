@@ -277,7 +277,7 @@ fn main() {
         });
         op_log::install(&runtime, cx);
         keymap::bind_keys(cx);
-        cx.set_menus(menus());
+        cx.set_menus(menus(true));
         for problem in keymap::apply_overrides(cx, &user_settings.keybindings) {
             tracing::warn!("settings.toml [keybindings]: {problem}");
         }
@@ -373,10 +373,22 @@ fn main() {
 }
 
 /// The application menu. macOS shows it in the menu bar; elsewhere the same actions are on the
-/// toolbar buttons and the shortcut list (F1).
-fn menus() -> Vec<gpui_kit::Menu> {
+/// toolbar buttons and the shortcut list (F1). `runs` is false while the open data source has no
+/// server.
+pub(crate) fn menus(runs: bool) -> Vec<gpui_kit::Menu> {
     use crate::actions::*;
     use gpui_kit::{Menu, MenuItem};
+    let mut connection = vec![
+        MenuItem::action("Open folder…", OpenFolder),
+        MenuItem::action("Close workspace", CloseWorkspace),
+        MenuItem::separator(),
+        MenuItem::action("New query tab", NewQueryTab),
+        MenuItem::action("Refresh", Refresh),
+    ];
+    if runs {
+        connection.push(MenuItem::action("Reconnect", Reconnect));
+    }
+    connection.push(MenuItem::action("Disconnect", Disconnect));
     vec![
         Menu {
             name: APP_NAME.into(),
@@ -390,15 +402,7 @@ fn menus() -> Vec<gpui_kit::Menu> {
         },
         Menu {
             name: "Connection".into(),
-            items: vec![
-                MenuItem::action("Open folder…", OpenFolder),
-                MenuItem::action("Close workspace", CloseWorkspace),
-                MenuItem::separator(),
-                MenuItem::action("New query tab", NewQueryTab),
-                MenuItem::action("Refresh", Refresh),
-                MenuItem::action("Reconnect", Reconnect),
-                MenuItem::action("Disconnect", Disconnect),
-            ],
+            items: connection,
             disabled: false,
         },
         Menu {
