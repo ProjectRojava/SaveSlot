@@ -63,7 +63,7 @@ jobs:
           SAVESLOT_TEST_CRDB_TLS_URL: postgresql://root@localhost:26259/defaultdb
         run: cargo test --locked -p saveslot-pg -- --nocapture
       - name: Schema comparison, 8 random pairs
-        # The first pairs of the sequence the weekly run takes 1,000 of.
+        # The first pairs of the sequence the weekly run takes more of.
         env:
           SAVESLOT_TEST_PG_URL: postgresql://saveslot:saveslot@localhost:54320/saveslot
           SAVESLOT_TEST_CRDB_URL: postgresql://root@localhost:26258/defaultdb?sslmode=disable

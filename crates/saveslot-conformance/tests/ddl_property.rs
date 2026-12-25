@@ -3,7 +3,8 @@
 //! compare. An empty comparison is the proof. PostgreSQL and CockroachDB use a schema of their
 //! own per pair (`phase14_prop_…`), SQLite a file of its own.
 //!
-//! `SAVESLOT_DDL_PAIRS` sets the number of pairs per engine (default 8; the weekly CI run uses 1,000).
+//! `SAVESLOT_DDL_PAIRS` sets the number of pairs per engine (default 8; the weekly CI run
+//! uses 1,000 on PostgreSQL and 100 on CockroachDB, where a pair takes many seconds).
 
 use proptest::strategy::{Strategy, ValueTree};
 use proptest::test_runner::TestRunner;
