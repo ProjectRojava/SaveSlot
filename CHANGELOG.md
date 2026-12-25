@@ -7,6 +7,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 ### Added
 
 - SaveSlot stops with an explanation when a newer version saved its files, instead of setting them aside and starting empty. It changes nothing and names the version you need, in a window that has the pixel look and follows your system's light or dark mode. This works from 0.10 on.
+- SaveSlot tells you when it cannot keep the text of your consoles and unsaved files for the next start, for example because a newer version upgraded the local database meanwhile. It also asks before you quit or disconnect, so you can save the text first.
 
 ### Fixed
 

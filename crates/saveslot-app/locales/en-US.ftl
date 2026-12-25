@@ -814,6 +814,12 @@ file-quit-body = { $count ->
 }
 file-quit-ok = Quit
 
+unkept-title = Your unsaved text is not being kept
+unkept-body = { $why } Text you type in consoles and unsaved files will be lost when SaveSlot closes. Save it to a file or copy it.
+unkept-quit-title = Quit and lose unsaved text?
+unkept-quit-body = { $why } Text in your consoles or unsaved files could not be kept, so quitting loses it. To keep it, cancel and save it to a file or copy it.
+unkept-disconnect = { $why } Text in your consoles or unsaved files could not be kept, so disconnecting loses it. To keep it, cancel and save it to a file or copy it.
+
 mapping-title = Data source for { $name }
 mapping-menu = Data source…
 mapping-button = Data source

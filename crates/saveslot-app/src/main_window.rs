@@ -183,6 +183,8 @@ pub struct MainWindow {
     saved_drafts: HashMap<i64, u64>,
     /// Hash of the unsaved text last kept for each open file.
     saved_recovery: HashMap<PathBuf, u64>,
+    /// Why the last [`Self::save_drafts`] could not keep some text.
+    unkept: Option<String>,
     next_draft_slot: i64,
     draft_task: Option<Task<()>>,
     /// How many consoles the last start restored (shown once).
@@ -593,6 +595,7 @@ impl MainWindow {
             drafts: DraftStore::new(cx.global::<AppState>().db.clone()),
             saved_drafts: HashMap::new(),
             saved_recovery: HashMap::new(),
+            unkept: None,
             next_draft_slot: 1,
             draft_task: None,
             restored_consoles: 0,
@@ -605,7 +608,7 @@ impl MainWindow {
         this.sync_database_list(window, cx);
         this.restore_consoles(window, cx);
         this.restore_files(window, cx);
-        this.start_draft_saver(cx);
+        this.start_draft_saver(window, cx);
         this.prune_history(cx);
         this.say_watch_fallback(window, cx);
         // Git run elsewhere (a commit, a checkout) shows when the window is used again.
@@ -1286,7 +1289,9 @@ impl MainWindow {
     }
 
     /// Keep the unsaved text of open files, so a crash or a quit does not lose it.
-    fn save_recoveries(&mut self, cx: &App) {
+    /// The error, if one could not be kept.
+    fn save_recoveries(&mut self, cx: &App) -> Option<String> {
+        let mut unkept = None;
         for (_, q, path) in self.file_tabs(cx) {
             match q.read(cx).unsaved_file(cx) {
                 Some(kept) => {
@@ -1297,7 +1302,8 @@ impl MainWindow {
                                 self.saved_recovery.insert(path, hash);
                             }
                             Err(e) => {
-                                tracing::warn!(error = %e, "could not keep a file's unsaved text")
+                                self.warn_unkept(&e);
+                                unkept = Some(e.to_string());
                             }
                         }
                     }
@@ -1305,6 +1311,14 @@ impl MainWindow {
                 None if self.saved_recovery.contains_key(&path) => self.drop_recovery(&path),
                 None => {}
             }
+        }
+        unkept
+    }
+
+    /// Log it once, not every two seconds.
+    fn warn_unkept(&self, e: &saveslot_store::StoreError) {
+        if self.unkept.is_none() {
+            tracing::warn!(error = %e, "could not keep typed text for the next start");
         }
     }
 
@@ -1497,10 +1511,15 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// Why typed text could not be kept for the next start, if any could not: leaving now loses it.
+    pub fn unkept(&self) -> Option<&str> {
+        self.unkept.as_deref()
+    }
+
     /// Write the text of every console that changed (every 2 s, and when SaveSlot quits). An empty
     /// console has nothing to restore, so its draft is removed.
     pub fn save_drafts(&mut self, cx: &mut Context<Self>) {
-        self.save_recoveries(cx);
+        let mut unkept = self.save_recoveries(cx);
         let minutes = cx
             .global::<AppState>()
             .settings
@@ -1529,7 +1548,8 @@ impl MainWindow {
             if self.saved_drafts.get(&slot) == Some(&h) {
                 continue;
             }
-            let result = if text.trim().is_empty() {
+            let empty = text.trim().is_empty();
+            let result = if empty {
                 self.drafts.delete(&profile, slot)
             } else {
                 self.drafts.save(&saveslot_store::Draft {
@@ -1545,9 +1565,15 @@ impl MainWindow {
                 Ok(()) => {
                     self.saved_drafts.insert(slot, h);
                 }
-                Err(e) => tracing::warn!(error = %e, "could not save a console draft"),
+                // An emptied console has no text to lose.
+                Err(e) if empty => tracing::debug!(error = %e, "could not remove a console draft"),
+                Err(e) => {
+                    self.warn_unkept(&e);
+                    unkept = Some(e.to_string());
+                }
             }
         }
+        self.unkept = unkept;
     }
 
     /// Apply the history's age and size limits, off the UI thread.
@@ -1563,11 +1589,20 @@ impl MainWindow {
         .detach();
     }
 
-    fn start_draft_saver(&mut self, cx: &mut Context<Self>) {
-        self.draft_task = Some(cx.spawn(async move |this, cx| {
+    fn start_draft_saver(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.draft_task = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
-                if this.update(cx, |w, cx| w.save_drafts(cx)).is_err() {
+                let saved = this.update_in(cx, |w, window, cx| {
+                    let told = w.unkept.is_some();
+                    w.save_drafts(cx);
+                    if let Some(why) = w.unkept.as_ref().filter(|_| !told) {
+                        let body = t!("unkept-body", why = why.as_str());
+                        let notice = Notice::new(Severity::Warning, t!("unkept-title"), body);
+                        notify(window, cx, notice);
+                    }
+                });
+                if saved.is_err() {
                     break;
                 }
             }
@@ -2863,23 +2898,28 @@ impl MainWindow {
             .iter()
             .any(|t| t.query_view().is_some_and(|q| q.read(cx).tx_open()));
         // Always asked: the button sits next to harmless view buttons and closes every tab.
+        self.save_drafts(cx);
         let conns = self.conns.read(cx);
         let title = format!("Disconnect from {}?", conns.profile.name);
-        let description = if self.uncompiled(cx) > 0 {
-            "Changes in a routine editor are not compiled. Disconnecting discards them."
+        let description = if let Some(why) = self.unkept() {
+            t!("unkept-disconnect", why = why)
+        } else if self.uncompiled(cx) > 0 {
+            "Changes in a routine editor are not compiled. Disconnecting discards them.".to_owned()
         } else if self.table_edits(cx) > 0 {
-            "Changes to a table have not been run. Disconnecting discards them."
+            "Changes to a table have not been run. Disconnecting discards them.".to_owned()
         } else if conns.busy() || tx_open {
             "A query is running or a transaction is open. Disconnecting will stop and roll it back."
+                .to_owned()
         } else {
             "All tabs of this connection close. Query consoles are saved and reopen when you connect again."
+                .to_owned()
         };
         let me = cx.entity();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (me, next) = (me.clone(), next.clone());
             alert
                 .title(title.clone())
-                .description(description)
+                .description(description.clone())
                 .ok_text("Disconnect")
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)

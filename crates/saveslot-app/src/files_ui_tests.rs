@@ -516,6 +516,20 @@ fn quitting_with_modified_files_asks(cx: &mut TestAppContext) {
     assert!(f.dialog(cx));
 }
 
+/// "They come back when you next connect" would be untrue here.
+#[gpui_kit::test]
+fn a_file_whose_unsaved_text_cannot_be_kept_is_reported(cx: &mut TestAppContext) {
+    let dir = project();
+    let f = files_app(cx, Some(dir.path()));
+    let q = f.open_file(cx, &root(&dir).join("a.sql"));
+    let db = cx.read(|cx| cx.global::<crate::state::AppState>().db.clone());
+    db.with(|c| c.execute_batch("PRAGMA user_version = 99"))
+        .unwrap();
+    f.type_text(cx, &q, "select 'mine';");
+    f.main.update(cx, |m, cx| m.save_drafts(cx));
+    assert!(f.main.read_with(cx, |m, _| m.unkept().is_some()));
+}
+
 #[gpui_kit::test]
 fn deleting_a_file_with_unsaved_changes_says_so(cx: &mut TestAppContext) {
     let dir = project();

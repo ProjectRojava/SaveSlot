@@ -188,18 +188,20 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         }
         tx.commit()?;
     }
-    // 0.9 has this format too, and does not write the row.
+    // 0.9 has this format too, and does not write the row. A file that cannot take it is still
+    // good, and the next start tries again.
     if have == MIGRATIONS.len()
         && !conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM kv WHERE key = 'needs')",
             [],
             |r| r.get::<_, bool>(0),
         )?
-    {
-        conn.execute(
+        && let Err(e) = conn.execute(
             "INSERT OR IGNORE INTO kv(key, value) VALUES ('needs', ?1)",
             [NEEDS],
-        )?;
+        )
+    {
+        tracing::warn!(error = %e, "could not note the release the local database needs");
     }
     Ok(())
 }
@@ -384,6 +386,31 @@ mod tests {
                 "from version {have}"
             );
         }
+    }
+
+    /// The release a file needs is only a label: a full disk or a file that cannot be written must
+    /// not cost the user their history.
+    #[test]
+    fn a_healthy_file_that_refuses_the_release_it_needs_is_not_set_aside() {
+        let d = dir();
+        let p = d.path().join("saveslot.db");
+        {
+            let (db, _) = LocalDb::open(&p);
+            db.kv_set("layout", "a").unwrap();
+            // As 0.9 leaves it, with every attempt to add the row failing.
+            db.with(|c| {
+                c.execute_batch(
+                    "DELETE FROM kv WHERE key = 'needs';
+                     CREATE TRIGGER full BEFORE INSERT ON kv WHEN NEW.key = 'needs'
+                     BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+                )
+            })
+            .unwrap();
+        }
+        let (db, note) = LocalDb::open(&p);
+        assert_eq!(note, None);
+        assert_eq!(db.kv_get("layout").as_deref(), Some("a"));
+        assert_eq!(db.kv_get("needs"), None);
     }
 
     #[test]

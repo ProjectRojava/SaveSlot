@@ -96,18 +96,49 @@ impl AppView {
         };
         // Whatever the user answers below, the consoles' text is kept for the next start.
         ws.update(cx, |w, cx| w.save_drafts(cx));
+        if let Some(why) = ws.read(cx).unkept().map(str::to_owned) {
+            let me = cx.entity();
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let me = me.clone();
+                alert
+                    .title(t!("unkept-quit-title"))
+                    .description(t!("unkept-quit-body", why = why.as_str()))
+                    .ok_text(t!("file-quit-ok"))
+                    .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                    .show_cancel(true)
+                    .on_ok(move |_, window, cx| {
+                        me.update(cx, |a, cx| a.quit_unless_guarded(window, cx));
+                        true
+                    })
+            });
+            return false;
+        }
+        self.guard_other_work(window, cx)
+    }
+
+    /// Called from a dialog's button. The dialog closes the topmost one after it, so the next
+    /// question must not be open yet.
+    fn quit_unless_guarded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.defer_in(window, |a, window, cx| {
+            if a.guard_other_work(window, cx) {
+                cx.global::<AppState>().flush();
+                cx.quit();
+            }
+        });
+    }
+
+    /// The rest of [`Self::guard_quit`], once the text of consoles and files is kept or given up.
+    fn guard_other_work(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(ws) = self.main_window.clone() else {
+            return true;
+        };
         // Unapplied edits in query results (Phase 12j): discard them first, then ask again.
         let n = ws.read(cx).pending_result_changes(cx);
         if n > 0 {
             let (me, ws) = (cx.entity(), ws.clone());
             crate::main_window::guard_result_changes(window, cx, n, move |window, cx| {
                 ws.update(cx, |w, cx| w.discard_all_result_changes(cx));
-                me.update(cx, |a, cx| {
-                    if a.guard_quit(window, cx) {
-                        cx.global::<AppState>().flush();
-                        cx.quit();
-                    }
-                });
+                me.update(cx, |a, cx| a.quit_unless_guarded(window, cx));
             });
             return false;
         }
@@ -173,8 +204,9 @@ impl AppView {
             });
             return false;
         }
+        // Files whose text could not be kept were asked about already.
         let unsaved = ws.read(cx).unsaved_files(cx);
-        if unsaved > 0 {
+        if unsaved > 0 && ws.read(cx).unkept().is_none() {
             window.open_alert_dialog(cx, move |alert, _, _| {
                 alert
                     .title(t!("file-quit-title"))

@@ -175,3 +175,97 @@ fn quitting_saves_without_waiting_for_the_timer(cx: &mut TestAppContext) {
     assert!(can_quit);
     assert_eq!(saved(cx, &profile)[0].text, "select 'typed just now'");
 }
+
+/// A newer SaveSlot changes the database's format while this one has it open.
+fn upgrade_the_database(cx: &mut TestAppContext) {
+    let db = cx.read(|cx| cx.global::<AppState>().db.clone());
+    db.with(|c| c.execute_batch("PRAGMA user_version = 99"))
+        .unwrap();
+}
+
+fn notices(cx: &mut TestAppContext, window: AnyWindowHandle) -> usize {
+    cx.update_window(window, |_, w, cx| w.notifications(cx).len())
+        .unwrap()
+}
+
+#[gpui_kit::test]
+fn text_that_cannot_be_kept_is_said_once_and_asked_about_before_quitting(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.executor().allow_parking();
+    let (window, view) = open(cx);
+    let profile = ConnectionProfile::new("upgraded");
+    let ws = open_main_window(cx, window, &view, &profile);
+    let quit = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, w, cx| {
+            view.update(cx, |v, cx| v.guard_quit(w, cx))
+        })
+        .unwrap()
+    };
+    let q = new_query(cx, window, &ws, None);
+    set_text(cx, window, &q, "select 'kept'", 0);
+    ws.update(cx, |w, cx| w.save_drafts(cx));
+    upgrade_the_database(cx);
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    let before = notices(cx, window);
+    assert!(ws.read_with(cx, |w, _| w.unkept().is_none()));
+    assert!(quit(cx));
+
+    set_text(cx, window, &q, "select 'typed later'", 0);
+    for _ in 0..3 {
+        cx.executor().advance_clock(Duration::from_secs(3));
+        cx.run_until_parked();
+    }
+    assert_eq!(notices(cx, window), before + 1, "one lasting notice");
+    let why = ws
+        .read_with(cx, |w, _| w.unkept().map(str::to_owned))
+        .unwrap();
+    assert!(why.contains("newer SaveSlot"), "{why}");
+
+    assert!(!quit(cx), "the text would be lost");
+    let asks = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, w, cx| w.has_active_dialog(cx))
+            .unwrap()
+    };
+    assert!(asks(cx));
+    cx.update_window(window, |_, w, cx| w.close_dialog(cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    // With the text gone there is nothing left to lose.
+    set_text(cx, window, &q, "", 0);
+    assert!(quit(cx));
+}
+
+#[gpui_kit::test]
+fn quitting_anyway_still_asks_about_other_work(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.executor().allow_parking();
+    let (window, view) = open(cx);
+    let ws = open_main_window(cx, window, &view, &ConnectionProfile::new("busy"));
+    let q = new_query(cx, window, &ws, None);
+    set_text(cx, window, &q, "select 'typed later'", 0);
+    upgrade_the_database(cx);
+    let manager = cx.update(crate::task_manager::TaskManager::global);
+    let export = crate::task_manager::NewTask {
+        kind: saveslot_core::tasks::TaskKind::Export,
+        title: "Export".into(),
+        detail: String::new(),
+        unit: "rows",
+        result: None,
+    };
+    let task = manager.update(cx, |m, cx| m.register(export, |_| {}, cx));
+    let quit = cx.update_window(window, |_, w, cx| {
+        view.update(cx, |v, cx| v.guard_quit(w, cx))
+    });
+    assert!(!quit.unwrap());
+    let mut confirm = || {
+        cx.dispatch_action(window, Confirm { secondary: false });
+        cx.run_until_parked();
+        cx.update_window(window, |_, w, cx| w.has_active_dialog(cx))
+            .unwrap()
+    };
+    assert!(confirm(), "the running export is asked about next");
+    assert!(!confirm(), "and nothing after that");
+    manager.update(cx, |m, cx| m.cancel(task, cx));
+}
