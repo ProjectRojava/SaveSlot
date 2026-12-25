@@ -593,6 +593,7 @@ impl Reader {
             }
         }
         let relation = self.relation(schema.as_deref(), &table)?;
+        let id = relation.meta.id.clone();
         let Body::Table(t) = &mut relation.body else {
             return Err(format!("{table} cannot have an index"));
         };
@@ -603,7 +604,9 @@ impl Reader {
                 Err(format!("index {} is defined twice", index.name))
             };
         }
+        let name = index.name.clone();
         t.indexes.push(index);
+        self.index_added(id, &name);
         Ok(())
     }
 

@@ -61,6 +61,13 @@ impl<'a> Cursor<'a> {
         self.toks.get(i).map_or("", |t| self.slice(&t.range))
     }
 
+    /// Where the next token starts in the text: past the comments before it.
+    pub fn start(&self) -> usize {
+        self.toks
+            .get(self.at)
+            .map_or(self.text.len(), |t| t.range.start)
+    }
+
     pub fn done(&self) -> bool {
         self.at >= self.toks.len()
     }

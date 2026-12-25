@@ -45,7 +45,7 @@ pub use object_draft::{
     DraftContext, DraftKind, FieldValue, FormField, MYSQL_PASSWORD_MASK, ObjectDraft,
     PASSWORD_MASK, Role, RoleDraft, columns_probe, role_statements,
 };
-pub use read_sql::{DdlFile, ReadModel, Report, ReportKind, read_ddl};
+pub use read_sql::{DdlFile, Place, Places, ReadModel, Report, ReportKind, read_ddl};
 pub use script_gen::{
     DataStyle, DataTable, GenerateOptions, GeneratedScript, Selection, generate as generate_script,
 };

@@ -236,6 +236,7 @@ impl Reader {
             }
         }
         let relation = self.relation(schema.as_deref(), &table)?;
+        let id = relation.meta.id.clone();
         let indexes = match &mut relation.body {
             Body::Table(t) => &mut t.indexes,
             Body::View(v) => &mut v.indexes,
@@ -248,7 +249,9 @@ impl Reader {
                 Err(format!("index {} is defined twice", index.name))
             };
         }
+        let name = index.name.clone();
         indexes.push(index);
+        self.index_added(id, &name);
         Ok(())
     }
 
@@ -571,11 +574,16 @@ impl Reader {
                 return Err(format!("{name} is not a table"));
             };
             let mut body = std::mem::take(table);
+            let id = relation.meta.id.clone();
+            let had: Vec<String> = body.indexes.iter().map(|i| i.name.clone()).collect();
             let done = if self.engine.is_mysql_family() {
                 self.mysql_action(&mut a, name, &mut body)
             } else {
                 self.table_action(&mut a, &schema_name, name, &mut body)
             };
+            for index in body.indexes.iter().filter(|i| !had.contains(&i.name)) {
+                self.index_added(id.clone(), &index.name);
+            }
             // Put back whatever happened.
             if let Body::Table(t) = &mut self.relation(schema, name)?.body {
                 *t = body;

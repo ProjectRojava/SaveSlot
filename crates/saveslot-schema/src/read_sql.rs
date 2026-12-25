@@ -6,11 +6,13 @@
 //! is reported with its file and line; nothing is dropped silently. The model holds text as
 //! written and leaves spelling to the diff engine's normalisation (ADR-058).
 
+use std::collections::HashMap;
+
 use saveslot_core::script::{ScriptSplitter, ScriptStatement, sql_dialect};
 use saveslot_core::{Capabilities, EngineKind, dialect_for};
 use saveslot_model::{
-    Body, ConstraintKind, DatabaseModel, Dependency, DependencyKind, Level, Object, ObjectId,
-    ObjectKind, SchemaModel,
+    Body, ConstraintKind, DatabaseModel, Dependency, DependencyKind, Index, Level, Object,
+    ObjectId, ObjectKind, SchemaModel,
 };
 
 mod cursor;
@@ -52,6 +54,55 @@ pub struct Report {
 pub struct ReadModel {
     pub model: DatabaseModel,
     pub reports: Vec<Report>,
+    pub places: Places,
+}
+
+/// Where a statement is in the files.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Place {
+    pub file: String,
+    /// 1-based, the first line that is not a comment.
+    pub line: u64,
+}
+
+/// Where the files create each object of a model.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Places {
+    objects: HashMap<ObjectId, Place>,
+    /// Indexes by table and name: they live in the table's body and have no id of their own.
+    parts: HashMap<ObjectId, HashMap<String, Place>>,
+}
+
+impl Places {
+    /// The place of an object, or of its index `part`. An index written inside its table's
+    /// `CREATE` has no statement of its own: it has the table's place.
+    pub fn get(&self, id: &ObjectId, part: Option<&str>) -> Option<&Place> {
+        part.and_then(|name| self.parts.get(id)?.get(name))
+            .or_else(|| self.objects.get(id))
+    }
+
+    /// Forgets what was dropped again.
+    fn keep_only(&mut self, schemas: &[SchemaModel]) {
+        let objects: HashMap<&ObjectId, &Object> = schemas
+            .iter()
+            .flat_map(|s| &s.objects)
+            .map(|o| (&o.meta.id, o))
+            .collect();
+        self.objects.retain(|id, _| objects.contains_key(id));
+        self.parts.retain(|id, parts| {
+            let indexes = objects.get(id).map_or(&[][..], |o| indexes(o));
+            parts.retain(|name, _| indexes.iter().any(|i| i.name == *name));
+            !parts.is_empty()
+        });
+    }
+}
+
+fn indexes(object: &Object) -> &[Index] {
+    match &object.body {
+        Body::Table(t) => &t.indexes,
+        Body::View(v) => &v.indexes,
+        _ => &[],
+    }
 }
 
 const QUOTED: usize = 100;
@@ -70,6 +121,9 @@ struct Reader {
     engine: EngineKind,
     default_schema: String,
     schemas: Vec<SchemaModel>,
+    /// The place of the statement being read.
+    at: Place,
+    places: Places,
 }
 
 impl Reader {
@@ -122,7 +176,20 @@ impl Reader {
         let mut object = Object::named(id.clone(), name, kind, Level::Sources);
         object.body = body;
         target.objects.push(object);
+        // What a dropped object of the same id had says nothing about this one.
+        self.places.parts.remove(&id);
+        self.places.objects.insert(id.clone(), self.at.clone());
         Ok(id)
+    }
+
+    /// Records that the statement being read created the index `name` of `table`.
+    fn index_added(&mut self, table: ObjectId, name: &str) {
+        let at = self.at.clone();
+        self.places
+            .parts
+            .entry(table)
+            .or_default()
+            .insert(name.to_owned(), at);
     }
 
     /// The relation (table or view) of this name.
@@ -137,6 +204,13 @@ impl Reader {
     fn statement(&mut self, statement: &ScriptStatement) -> Parsed<Option<&'static str>> {
         let text = statement.text.trim().trim_end_matches(';').trim_end();
         let mut c = Cursor::new(text, self.engine);
+        // The statement's line, past the comments above it.
+        let trimmed = statement.text.len() - statement.text.trim_start().len();
+        let before = statement
+            .text
+            .get(..trimmed + c.start())
+            .unwrap_or_default();
+        self.at.line = statement.line + before.matches('\n').count() as u64;
         if statement.is_meta {
             return Ok(Some("a psql command"));
         }
@@ -162,7 +236,8 @@ impl Reader {
     }
 
     /// What can only be decided once every file is read.
-    fn finish(mut self, database: &str, reports: &mut Vec<Report>) -> DatabaseModel {
+    fn finish(mut self, database: &str, mut reports: Vec<Report>) -> ReadModel {
+        self.places.keep_only(&self.schemas);
         let server = self.server();
         let mut missing = Vec::new();
         for schema in &self.schemas {
@@ -232,10 +307,15 @@ impl Reader {
                 schema.grants.clear();
             }
         }
-        DatabaseModel {
+        let model = DatabaseModel {
             name: database.to_owned(),
             schemas: self.schemas,
             shared: Vec::new(),
+        };
+        ReadModel {
+            model,
+            reports,
+            places: self.places,
         }
     }
 }
@@ -296,7 +376,7 @@ fn without_copy_data(text: &str) -> String {
     out
 }
 
-/// The model the files describe, read in name order. `database` names it; names without a schema
+/// The model the files describe, read in the order given. `database` names it; names without a schema
 /// go to `default_schema`, else to the engine's.
 pub fn read_ddl(
     engine: EngineKind,
@@ -310,12 +390,13 @@ pub fn read_ddl(
             .unwrap_or_else(|| dialect_for(engine).default_schema())
             .to_owned(),
         schemas: Vec::new(),
+        at: Place::default(),
+        places: Places::default(),
     };
     reader.schema(None);
-    let mut ordered: Vec<&DdlFile> = files.iter().collect();
-    ordered.sort_by(|a, b| a.name.cmp(&b.name));
     let mut reports = Vec::new();
-    for file in ordered {
+    for file in files {
+        reader.at.file.clone_from(&file.name);
         let text = without_copy_data(&file.text);
         let mut splitter = ScriptSplitter::new(sql_dialect(engine));
         let statements = splitter.push(text.as_bytes()).and_then(|mut first| {
@@ -345,12 +426,11 @@ pub fn read_ddl(
             reports.push(Report {
                 kind,
                 file: file.name.clone(),
-                line: statement.line,
+                line: reader.at.line,
                 message,
                 statement: excerpt(&statement.text),
             });
         }
     }
-    let model = reader.finish(database, &mut reports);
-    ReadModel { model, reports }
+    reader.finish(database, reports)
 }

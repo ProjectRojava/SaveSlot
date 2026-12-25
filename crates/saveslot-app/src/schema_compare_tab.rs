@@ -213,6 +213,8 @@ fn read_folder(folder: &Path) -> Result<Vec<DdlFile>, String> {
     if files.is_empty() {
         return Err(format!("{} holds no .sql files.", folder.display()));
     }
+    // The reader applies them as given, and a folder lists in no particular order.
+    files.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(files)
 }
 
