@@ -5,6 +5,8 @@ mod details;
 mod list;
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use gpui_kit::assets::IconName;
@@ -30,6 +32,7 @@ use crate::connect::{describe_failure, success_summary};
 use crate::connection_form::{ConnectionForm, FormEvent};
 use crate::i18n::t;
 use crate::keymap::CTX_CONNECTION_MANAGER;
+use crate::profile_connections::test_folder;
 use crate::state::AppState;
 use crate::theme::{env_color, env_label};
 use crate::ui;
@@ -37,6 +40,16 @@ use crate::workspace_state;
 
 /// Width of the connection form's dialog: two columns of fields side by side.
 const FORM_WIDTH: f32 = 680.;
+
+/// Tells the background work of a test to stop when the test is dropped.
+#[derive(Default)]
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
 
 /// Emitted when a connection is open and the main window should take over.
 // One event per connect or folder picked: boxing the common variant would buy nothing.
@@ -79,6 +92,8 @@ pub struct ConnectionManager {
     /// Looking up a password in `.pgpass`, an environment variable or a command.
     resolve_task: Option<Task<()>>,
     test_task: Option<Task<()>>,
+    /// Stops the reading of a DDL folder's test.
+    test_cancel: Option<CancelOnDrop>,
     failure: Option<Failure>,
     /// Notice from loading `connections.toml` (e.g. a corrupt file was quarantined).
     pub load_notice: Option<String>,
@@ -116,6 +131,7 @@ impl ConnectionManager {
             connect_task: None,
             resolve_task: None,
             test_task: None,
+            test_cancel: None,
             failure: None,
             load_notice: loaded.notice,
             shared: BTreeSet::new(),
@@ -343,6 +359,7 @@ impl ConnectionManager {
         self.form = None;
         self.form_sub = None;
         self.test_task = None;
+        self.test_cancel = None;
         cx.notify();
     }
 
@@ -1052,6 +1069,9 @@ impl ConnectionManager {
         let Some(form) = self.form.clone() else {
             return;
         };
+        if profile.ddl.is_some() {
+            return self.test_ddl_folder(profile, form, cx);
+        }
         // A blank password field on an existing profile means "use the saved one".
         let password = password.or_else(|| cx.global::<AppState>().secret_for(&profile));
         cx.global::<AppState>()
@@ -1116,6 +1136,36 @@ impl ConnectionManager {
             };
             form.update(cx, |f, cx| f.set_test_result(out, cx));
         }));
+    }
+
+    /// A DDL folder is tested by reading it: nothing connects and no password is asked for.
+    fn test_ddl_folder(
+        &mut self,
+        profile: ConnectionProfile,
+        form: Entity<ConnectionForm>,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = workspace_state::current(cx)
+            .filter(|_| form.read(cx).in_workspace() == Some(true))
+            .map(|w| w.read(cx).open.root.clone());
+        let cancel = CancelOnDrop::default();
+        let flag = cancel.0.clone();
+        self.test_cancel = Some(cancel);
+        self.test_task = Some(cx.spawn(async move |_this, cx| {
+            let found = cx
+                .background_spawn(async move { test_folder(&profile, workspace.as_deref(), &flag) })
+                .await;
+            let out = match found {
+                Ok(found) => Ok(SharedString::from(found)),
+                Err(why) => Err((SharedString::from(why), SharedString::default())),
+            };
+            form.update(cx, |f, cx| f.set_test_result(out, cx));
+        }));
+    }
+
+    #[cfg(test)]
+    pub fn test_cancel_for_test(&self) -> Option<Arc<AtomicBool>> {
+        self.test_cancel.as_ref().map(|c| c.0.clone())
     }
 
     // Only the unix-gated password-command UI tests read this.

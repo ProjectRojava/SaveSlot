@@ -20,7 +20,7 @@ use crate::state::AppState;
 
 mod ddl;
 mod model;
-pub(crate) use ddl::ddl_files;
+pub(crate) use ddl::{ddl_files, test_folder};
 pub(crate) use model::unix_now;
 
 pub use ddl::{DatabaseChoice, DdlState};

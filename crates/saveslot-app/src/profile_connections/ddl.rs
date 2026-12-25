@@ -239,6 +239,43 @@ pub(crate) fn read_source(p: &ConnectionProfile, cancel: &AtomicBool) -> Result<
     Ok(read)
 }
 
+/// Reads the folder of `p` as opening it would, and says what it found. For a background thread.
+pub(crate) fn test_folder(
+    p: &ConnectionProfile,
+    workspace: Option<&Path>,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    let read = read_source(&confined(p, workspace)?, cancel)?;
+    Ok(found(&read))
+}
+
+/// "2 objects in 1 schema, 1 statement not read".
+fn found(read: &ReadModel) -> String {
+    let schemas = &read.model.schemas;
+    let objects = read.model.shared.len() + schemas.iter().map(|s| s.objects.len()).sum::<usize>();
+    let used = schemas.iter().filter(|s| !s.objects.is_empty()).count();
+    let mut said = t!(
+        "ddl-folder-found",
+        objects = t!("ddl-folder-objects", count = objects),
+        schemas = t!("ddl-folder-schemas", count = used)
+    );
+    // A report without a file is about the model as a whole: nothing was left unread for it.
+    let (files, statements): (Vec<&Report>, Vec<&Report>) = read
+        .reports
+        .iter()
+        .filter(|r| r.kind == ReportKind::Unsupported && !r.file.is_empty())
+        .partition(|r| r.statement.is_empty());
+    for (key, count) in [
+        ("ddl-folder-statements-unread", statements.len()),
+        ("ddl-folder-files-unread", files.len()),
+    ] {
+        if count > 0 {
+            said = format!("{said}, {}", t!(key, count = count));
+        }
+    }
+    said
+}
+
 /// Sets when the schemas and objects of `model` were read.
 fn stamp(model: &mut DatabaseModel, at: u64) {
     for schema in &mut model.schemas {

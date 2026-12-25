@@ -39,7 +39,8 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Folders of DDL files are now saved in `connections.toml` (now version 2) and in workspaces (format 2 only when they hold one). Their paths use `/`, and a folder reached through a link can be shared.
 - Added a session for folders of DDL files. It answers questions about structure and refuses to run anything.
 - Folders of DDL files: clearer notices when one cannot be read, and the explorer filter matches the shown name.
-- A saved folder of DDL files opens in the main window: its objects are in the explorer and follow the files as they change. It cannot be added in the app yet.
+- DDL folders can be added, edited and tested in the connection form.
+- A saved folder of DDL files opens in the main window: its objects are in the explorer and follow the files as they change.
 - Design for DDL folders as data sources (`docs/superpowers/specs/2026-12-25-ddl-folder-data-sources-design.md`). Its build plan is in `docs/superpowers/plans/`.
 - Design and build plan for newer files and weekly tests (`docs/superpowers/specs/2026-12-24-newer-files-and-weekly-tests-design.md`).
 - The slow CI checks run weekly (`weekly.yml`) instead of nightly, and test each PostgreSQL and CockroachDB version once.

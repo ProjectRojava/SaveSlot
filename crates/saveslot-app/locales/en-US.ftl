@@ -270,6 +270,16 @@ connections-form-type-mysql = MySQL
 connections-form-type-mysql-caption = MySQL or MariaDB
 connections-form-type-file = SQLite file
 connections-form-type-file-caption = A database file on this computer
+connections-form-type-ddl-caption = .sql files that describe a database. Nothing runs.
+connections-form-ddl-path = Folder
+connections-form-ddl-path-placeholder = /path/to/ddl
+connections-form-choose = Choose…
+connections-form-select-folder = Select folder
+connections-form-dialect = Dialect
+connections-form-schema = Schema
+connections-form-schema-note = For names written without one.
+connections-form-read-first = Read first
+connections-form-read-first-note = Optional: files or subfolders to read first, one per line. The rest are read in name order.
 connections-form-url-placeholder = Paste a postgresql://, mysql:// or mariadb:// URL to fill in the form
 connections-form-paste-another = Paste another URL
 connections-form-tab-connection = Connection
@@ -860,6 +870,23 @@ history-reason-migration = Before a migration script
 history-reason-restore = Before a restore
 history-reason-manual = Tab closed
 ddl-folder = DDL folder
+ddl-folder-found = { $objects } in { $schemas }
+ddl-folder-objects = { $count ->
+    [one] 1 object
+   *[other] { $count } objects
+}
+ddl-folder-schemas = { $count ->
+    [one] 1 schema
+   *[other] { $count } schemas
+}
+ddl-folder-statements-unread = { $count ->
+    [one] 1 statement not read
+   *[other] { $count } statements not read
+}
+ddl-folder-files-unread = { $count ->
+    [one] 1 file not read
+   *[other] { $count } files not read
+}
 ddl-folder-reading = Reading the files…
 ddl-folder-empty = No objects in these files
 ddl-folder-unread = { $count } not read

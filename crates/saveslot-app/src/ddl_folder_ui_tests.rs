@@ -17,7 +17,9 @@ use saveslot_store::ModelStore;
 use tempfile::TempDir;
 
 use crate::app_view::{AppView, Screen};
+use crate::connection_form::{ConnectionForm, FormEvent, FormTab};
 use crate::connection_manager::ConnectionManager;
+use crate::form_model::{DdlForm, FormValues};
 use crate::profile_connections::{ModelPhase, ProfileConnections, ProfileEvent};
 use crate::state::AppState;
 use crate::ui_tests::{Connected, connect_profile, has_label, open, rows, setup, wait_for};
@@ -452,7 +454,7 @@ fn the_explorer_filter_finds_a_renamed_folder_by_its_name(cx: &mut TestAppContex
     };
     assert_eq!(
         filtered("sho"),
-        Some(("Shop".to_owned(), Vec::from_iter([0..3])))
+        Some(("Shop".to_owned(), std::iter::once(0..3).collect()))
     );
     // "schema" is only in the name it is stored under, which is not shown.
     assert_eq!(filtered("schema"), None);
@@ -686,6 +688,294 @@ fn the_list_offers_no_url_and_remembers_no_server_for_a_folder(cx: &mut TestAppC
     });
 }
 
+// ---- the connection form -------------------------------------------------------------------
+
+impl App {
+    /// Opens the form: new, or for the selected connection.
+    fn form(&self, cx: &mut TestAppContext, edit: bool) -> Entity<ConnectionForm> {
+        cx.update_window(self.window, |_, w, cx| {
+            self.manager.update(cx, |m, cx| {
+                if edit {
+                    m.edit_selected(w, cx)
+                } else {
+                    m.new_connection(w, cx)
+                }
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        self.manager.read_with(cx, |m, _| m.form()).expect("a form")
+    }
+
+    /// Changes the form's values as typing would.
+    fn fill(
+        &self,
+        cx: &mut TestAppContext,
+        form: &Entity<ConnectionForm>,
+        change: impl FnOnce(&mut FormValues),
+    ) {
+        cx.update_window(self.window, |_, w, cx| {
+            form.update(cx, |f, cx| {
+                let mut v = f.values(cx);
+                change(&mut v);
+                f.set_values(&v, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// Presses Save, which must close the form.
+    fn save(&self, cx: &mut TestAppContext, form: &Entity<ConnectionForm>) {
+        form.update(cx, |f, cx| f.save(cx));
+        cx.run_until_parked();
+        let error = form.read_with(cx, |f, _| f.error.clone());
+        assert!(
+            self.manager.read_with(cx, |m, _| m.form()).is_none(),
+            "{error:?}"
+        );
+    }
+
+    fn choose_ddl_folder(&self, cx: &mut TestAppContext, form: &Entity<ConnectionForm>) {
+        cx.update_window(self.window, |_, _, cx| {
+            form.update(cx, |f, cx| f.choose_ddl_folder(cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// Presses Test and waits for what it says.
+    fn test_result(
+        &self,
+        cx: &mut TestAppContext,
+        form: &Entity<ConnectionForm>,
+    ) -> Result<String, String> {
+        form.update(cx, |f, cx| f.test(cx));
+        wait_for(cx, "the test", |cx| {
+            form.read_with(cx, |f, _| f.test_result.is_some())
+        });
+        form.read_with(cx, |f, _| match f.test_result.clone().unwrap() {
+            Ok(msg) => Ok(msg.to_string()),
+            Err((why, _)) => Err(why.to_string()),
+        })
+    }
+}
+
+fn folder_of(cx: &mut TestAppContext, form: &Entity<ConnectionForm>) -> DdlForm {
+    form.read_with(cx, |f, cx| f.values(cx).ddl)
+        .expect("a DDL folder")
+}
+
+fn saved(cx: &mut TestAppContext) -> Vec<ConnectionProfile> {
+    cx.read(|cx| cx.global::<AppState>().store.load_connections().profiles)
+}
+
+#[gpui_kit::test]
+fn the_form_adds_a_ddl_folder(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "db/t.sql", T);
+    let path = dir.path().join("db");
+    let a = app(cx, Vec::new());
+    let form = a.form(cx, false);
+    a.fill(cx, &form, |v| v.password = "typed for a server".into());
+    a.choose_ddl_folder(cx, &form);
+    form.read_with(cx, |f, _| {
+        assert_eq!(f.tabs_for_test(), [FormTab::Connection]);
+        assert!(f.layout_for_test().ddl_fields);
+    });
+    assert_eq!(folder_of(cx, &form).schema, "public");
+
+    // Choose… asks for a folder, not a file.
+    cx.update_window(a.window, |_, w, cx| {
+        form.update(cx, |f, cx| f.choose_folder_for_test(w, cx))
+    })
+    .unwrap();
+    let chosen = path.clone();
+    cx.simulate_path_prompt_response(move |options| {
+        assert!(options.directories && !options.files);
+        Some(vec![chosen])
+    });
+    cx.run_until_parked();
+    assert_eq!(folder_of(cx, &form).path, path.display().to_string());
+
+    a.save(cx, &form);
+    let listed = a.manager.read_with(cx, |m, _| m.profiles.clone());
+    assert_eq!(listed, saved(cx));
+    let [p] = listed.as_slice() else {
+        panic!("{listed:?}")
+    };
+    assert_eq!((p.name.as_str(), p.database.as_str()), ("db", "db"));
+    assert_eq!(p.ddl.as_ref().unwrap().path, path);
+    cx.read(|cx| {
+        // The password of the other type was not kept.
+        let mut server = p.clone();
+        server.ddl = None;
+        server.auth = saveslot_core::AuthMethod::Password;
+        assert!(cx.global::<AppState>().secret_for(&server).is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn a_renamed_ddl_folder_shows_its_new_name(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "t.sql", T);
+    let a = app(cx, vec![folder_profile(dir.path(), EngineKind::Postgres)]);
+    let form = a.form(cx, true);
+    a.fill(cx, &form, |v| v.name = "Shop".into());
+    a.save(cx, &form);
+    assert_eq!(saved(cx)[0].database, NAME);
+
+    let conns = a.connect_selected(cx);
+    settled(cx, &conns);
+    let sidebar = a.view.read_with(cx, |v, cx| {
+        v.main_window.as_ref().unwrap().read(cx).sidebar.clone()
+    });
+    wait_for(cx, "the explorer", |cx| {
+        sidebar.read_with(cx, |s, _| {
+            s.rows
+                .iter()
+                .any(|r| r.kind == NodeKind::Database && r.label == "Shop")
+        })
+    });
+    let refused = Rc::new(RefCell::new(None));
+    let (into, weak) = (refused.clone(), conns.downgrade());
+    cx.spawn(async move |mut cx| {
+        let tag = ActionTag::new("test");
+        let s = ProfileConnections::session_in(&weak, &mut cx, NAME, &tag)
+            .await
+            .expect("a session");
+        let run = s.execute("SELECT 1", Default::default()).await;
+        *into.borrow_mut() = Some(format!("{:?}", run.map(|r| r.outcome)));
+    })
+    .detach();
+    wait_for(cx, "the refusal", |_| refused.borrow().is_some());
+    let why = refused.take().unwrap();
+    assert!(
+        why.contains("Shop is a folder of DDL files, so nothing runs here."),
+        "{why}"
+    );
+}
+
+#[gpui_kit::test]
+fn changing_the_dialect_changes_the_suggested_schema(cx: &mut TestAppContext) {
+    let a = app(cx, Vec::new());
+    let form = a.form(cx, false);
+    a.choose_ddl_folder(cx, &form);
+    let choose = |cx: &mut TestAppContext, dialect: EngineKind| {
+        form.update(cx, |f, cx| f.choose_dialect_for_test(dialect, cx));
+        cx.run_until_parked();
+        let ddl = folder_of(cx, &form);
+        assert_eq!(ddl.dialect, dialect);
+        ddl.schema
+    };
+    assert_eq!(choose(cx, EngineKind::Sqlite), "main");
+    assert_eq!(choose(cx, EngineKind::MySql), "");
+    assert_eq!(choose(cx, EngineKind::Cockroach), "public");
+    a.fill(cx, &form, |v| {
+        v.ddl.as_mut().unwrap().schema = "shop".into()
+    });
+    assert_eq!(choose(cx, EngineKind::Sqlite), "shop");
+    assert_eq!(choose(cx, EngineKind::MariaDb), "shop");
+}
+
+#[gpui_kit::test]
+fn switching_the_type_and_pasting_a_url_keep_what_was_typed(cx: &mut TestAppContext) {
+    let a = app(cx, Vec::new());
+    let form = a.form(cx, false);
+    a.fill(cx, &form, |v| v.host = "db.example.com".into());
+    a.choose_ddl_folder(cx, &form);
+    a.fill(cx, &form, |v| {
+        let ddl = v.ddl.as_mut().unwrap();
+        ddl.path = "/code/shop".into();
+        ddl.read_first = "types.sql".into();
+    });
+    let typed = folder_of(cx, &form);
+    cx.update_window(a.window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            f.set_engine_for_test(EngineKind::Postgres, w, cx);
+            let v = f.values(cx);
+            assert_eq!((v.ddl.as_ref(), v.host.as_str()), (None, "db.example.com"));
+            f.choose_ddl_folder(cx);
+            assert_eq!(f.values(cx).ddl.as_ref(), Some(&typed));
+
+            // A URL names a server, so it leaves the folder behind.
+            f.paste("mysql://app@h/d", w, cx);
+            let v = f.values(cx);
+            assert_eq!((v.ddl.as_ref(), v.engine), (None, EngineKind::MySql));
+            assert!(f.layout_for_test().server_fields);
+            f.choose_ddl_folder(cx);
+            assert_eq!(f.values(cx).ddl.as_ref(), Some(&typed));
+        })
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn testing_a_ddl_folder_says_what_it_found(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "t.sql", T);
+    write(dir.path(), "v.sql", V);
+    write(
+        dir.path(),
+        "a.sql",
+        "CREATE AGGREGATE s (int) (sfunc = int4pl, stype = int);",
+    );
+    let a = app(cx, vec![folder_profile(dir.path(), EngineKind::Postgres)]);
+    let form = a.form(cx, true);
+    assert_eq!(
+        a.test_result(cx, &form),
+        Ok("2 objects in 1 schema, 1 statement not read".to_owned())
+    );
+
+    fs::remove_file(dir.path().join("a.sql")).unwrap();
+    fs::remove_file(dir.path().join("v.sql")).unwrap();
+    assert_eq!(
+        a.test_result(cx, &form),
+        Ok("1 object in 1 schema".to_owned())
+    );
+
+    fs::write(dir.path().join("latin1.sql"), b"-- caf\xe9").unwrap();
+    assert_eq!(
+        a.test_result(cx, &form),
+        Ok("1 object in 1 schema, 1 file not read".to_owned())
+    );
+}
+
+#[gpui_kit::test]
+fn closing_the_form_cancels_its_test(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let a = app(cx, vec![folder_profile(dir.path(), EngineKind::Postgres)]);
+    let form = a.form(cx, true);
+    form.update(cx, |f, cx| f.test(cx));
+    let cancel = a
+        .manager
+        .read_with(cx, |m, _| m.test_cancel_for_test())
+        .expect("a test");
+    assert!(!cancel.load(Ordering::SeqCst));
+    form.update(cx, |_, cx| cx.emit(FormEvent::Cancel));
+    assert!(a.manager.read_with(cx, |m, _| m.form()).is_none());
+    assert!(cancel.load(Ordering::SeqCst));
+}
+
+#[gpui_kit::test]
+fn a_copy_of_a_ddl_folder_gets_its_own_database_name(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let a = app(cx, vec![folder_profile(dir.path(), EngineKind::Postgres)]);
+    cx.update_window(a.window, |_, w, cx| {
+        a.manager.update(cx, |m, cx| m.duplicate_selected(w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let form = a.manager.read_with(cx, |m, _| m.form()).expect("a form");
+    // The same folder in the same dialect would be refused as a duplicate.
+    a.fill(cx, &form, |v| {
+        v.ddl.as_mut().unwrap().dialect = EngineKind::Cockroach
+    });
+    a.save(cx, &form);
+    let copy = a.manager.read_with(cx, |m, _| m.profiles[0].clone());
+    assert_eq!(copy.database, format!("{NAME} (copy)"));
+}
+
 // ---- workspaces ----------------------------------------------------------------------------
 
 /// The app with a workspace at `root` whose file names the DDL folder `path`.
@@ -753,5 +1043,25 @@ fn a_workspace_path_that_comes_to_lead_out_is_not_read(cx: &mut TestAppContext) 
     let ModelPhase::Failed(why) = phase(cx, &conns) else {
         panic!("it was read");
     };
+    assert!(why.contains("outside the workspace"), "{why}");
+}
+
+/// The form's Test reads the folder as opening it would.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn testing_a_workspace_folder_that_leads_out_reads_nothing(cx: &mut TestAppContext) {
+    let (dir, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write(dir.path(), "db/t.sql", T);
+    write(outside.path(), "s.sql", "CREATE TABLE secret (id int);");
+    let a = workspace_app(cx, dir.path(), "db");
+    let form = a.form(cx, true);
+    assert_eq!(
+        a.test_result(cx, &form),
+        Ok("1 object in 1 schema".to_owned())
+    );
+    fs::rename(dir.path().join("db"), dir.path().join("moved")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("db")).unwrap();
+    // Still a folder, so the form's own check passes.
+    let why = a.test_result(cx, &form).unwrap_err();
     assert!(why.contains("outside the workspace"), "{why}");
 }
