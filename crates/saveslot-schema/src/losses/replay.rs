@@ -123,7 +123,7 @@ impl Database {
 fn own_indexes(t: &TableBody) -> impl Iterator<Item = &String> {
     let names = Held::all(t).filter_map(|h| match h {
         Held::Index(_, i) => Some(&i.name),
-        Held::Constraint(_) => None,
+        Held::Constraint(..) => None,
     });
     names.filter(|n| !generated_name(n))
 }

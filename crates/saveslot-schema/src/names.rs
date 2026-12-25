@@ -7,7 +7,9 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use saveslot_core::EngineKind;
-use saveslot_model::{Body, Column, Constraint, DatabaseModel, Object, SchemaModel, TableBody};
+use saveslot_model::{
+    Body, Column, Constraint, DatabaseModel, Index, Object, SchemaModel, TableBody,
+};
 
 use crate::diff::{AlterOp, Change, ChangeKind, Side, Subject};
 
@@ -199,6 +201,18 @@ pub(crate) fn prefixed(expr: &str) -> Option<(String, &str)> {
     }
     let name = unquoted(head).unwrap_or_else(|| head.to_owned());
     (!name.is_empty()).then_some((name, length))
+}
+
+/// The columns of which an index counts only the first characters, with how many, sorted. A unique
+/// index on the start of a column keeps out more values than one on the whole column.
+pub(crate) fn lengths(index: &Index) -> Vec<(String, &str)> {
+    let mut out: Vec<_> = index
+        .keys
+        .iter()
+        .filter_map(|k| prefixed(&k.expr))
+        .collect();
+    out.sort_unstable();
+    out
 }
 
 /// The column that a key of an index is, also with quotes or only its first characters; `None` for

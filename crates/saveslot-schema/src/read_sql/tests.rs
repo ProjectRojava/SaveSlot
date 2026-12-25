@@ -743,6 +743,16 @@ fn a_sqlite_foreign_key_and_a_second_table_are_found_in_any_case() {
 }
 
 #[test]
+fn only_a_table_or_view_lends_a_foreign_key_its_spelling() {
+    let text = "CREATE TABLE a (x INT PRIMARY KEY);
+                CREATE TRIGGER T AFTER INSERT ON a BEGIN SELECT 1; END;
+                CREATE TABLE c (y INT REFERENCES t);";
+    let of = read_ddl(EngineKind::Sqlite, "db", None, &[file(text)]);
+    let said: Vec<&str> = of.reports.iter().map(|r| r.message.as_str()).collect();
+    assert_eq!(said, ["main.c refers to main.t, which no file defines"]);
+}
+
+#[test]
 fn a_name_in_brackets_is_read_as_it_is() {
     let text = "CREATE TABLE [a\"\"b] ([c``d] INT); CREATE INDEX [i\"\"] ON [a\"\"b] ([c``d]);";
     let of = read_ddl(EngineKind::Sqlite, "db", None, &[file(text)]);

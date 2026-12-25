@@ -255,6 +255,7 @@ impl Reader {
             .flat_map(|s| {
                 s.objects
                     .iter()
+                    .filter(|o| o.meta.kind.is_relation())
                     .map(|o| (s.name.clone(), o.meta.name.clone()))
             })
             .collect();

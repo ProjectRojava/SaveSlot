@@ -390,7 +390,8 @@ fn sorted(columns: &[String]) -> Vec<&str> {
 /// One of the constraints and indexes of a table, or of the indexes of a materialized view.
 #[derive(Clone, Copy)]
 enum Held<'t> {
-    Constraint(&'t Constraint),
+    /// With the index behind it, when it is a key that the table lists one for.
+    Constraint(&'t Constraint, Option<&'t Index>),
     Index(&'t [Column], &'t Index),
 }
 
@@ -401,7 +402,10 @@ impl<'t> Held<'t> {
         let own = move |i: &&Index| {
             !i.primary && !t.constraints.iter().any(|c| is_key(c) && c.name == i.name)
         };
-        let constraints = t.constraints.iter().map(Held::Constraint);
+        let constraints = t.constraints.iter().map(move |c| {
+            let behind = t.indexes.iter().find(|i| is_key(c) && i.name == c.name);
+            Held::Constraint(c, behind)
+        });
         constraints.chain(
             t.indexes
                 .iter()
@@ -416,14 +420,14 @@ impl<'t> Held<'t> {
 
     fn name(self) -> &'t str {
         match self {
-            Held::Constraint(c) => &c.name,
+            Held::Constraint(c, _) => &c.name,
             Held::Index(_, i) => &i.name,
         }
     }
 
     fn part(self) -> Part {
         match self {
-            Held::Constraint(c) => Part::Constraint(c.name.clone()),
+            Held::Constraint(c, _) => Part::Constraint(c.name.clone()),
             Held::Index(_, i) => Part::Index(i.name.clone()),
         }
     }
@@ -431,18 +435,26 @@ impl<'t> Held<'t> {
     /// The columns whose values it makes unique together.
     fn unique(self) -> Option<Vec<&'t str>> {
         match self {
-            Held::Constraint(c) => is_key(c).then(|| sorted(&c.columns)),
+            Held::Constraint(c, _) => is_key(c).then(|| sorted(&c.columns)),
             Held::Index(columns, i) => index_columns(columns, i).filter(|_| i.unique),
+        }
+    }
+
+    /// The columns of which only the first characters count, with how many.
+    fn lengths(self) -> Vec<(String, &'t str)> {
+        match self {
+            Held::Constraint(_, behind) => behind.map(names::lengths).unwrap_or_default(),
+            Held::Index(_, i) => names::lengths(i),
         }
     }
 
     /// Whether both do the same, whatever they are called.
     fn does_the_same(self, other: Held<'_>) -> bool {
         if let (Some(a), Some(b)) = (self.unique(), other.unique()) {
-            return a == b;
+            return a == b && self.lengths() == other.lengths();
         }
         match (self, other) {
-            (Held::Constraint(c), Held::Constraint(d)) if c.kind == d.kind => {
+            (Held::Constraint(c, _), Held::Constraint(d, _)) if c.kind == d.kind => {
                 match (&c.foreign, &d.foreign) {
                     (Some(f), Some(g)) => {
                         c.columns == d.columns
@@ -464,10 +476,10 @@ impl<'t> Held<'t> {
     /// Whether `other`, of the other side, is what this one is there: by its name, by what it
     /// does, or because a table has one primary key.
     fn is(self, other: Held<'_>) -> bool {
-        let primary =
-            |h: Held<'_>| matches!(h, Held::Constraint(c) if c.kind == ConstraintKind::PrimaryKey);
+        let primary = |h: Held<'_>| matches!(h, Held::Constraint(c, _) if c.kind == ConstraintKind::PrimaryKey);
         // A check or foreign key and an index have nothing in common but the name.
-        let alike = !matches!((self, other), (Held::Constraint(c), Held::Index(..)) if !is_key(c));
+        let alike =
+            !matches!((self, other), (Held::Constraint(c, _), Held::Index(..)) if !is_key(c));
         alike && self.name() == other.name() && !generated_name(self.name())
             || primary(self) && primary(other)
             || self.does_the_same(other)
@@ -807,7 +819,7 @@ impl<'a> World<'a> {
                     t.columns.retain(|c| c.name != *column);
                 }
                 let uses = |h: &Held<'_>| match h {
-                    Held::Constraint(c) => constraint_uses(c, column),
+                    Held::Constraint(c, _) => constraint_uses(c, column),
                     Held::Index(_, i) => index_uses(i, column),
                 };
                 for h in Held::all(old).filter(uses) {

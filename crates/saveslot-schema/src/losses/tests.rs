@@ -539,3 +539,32 @@ fn sqlite_names_are_read_in_every_quoting() {
         }
     }
 }
+
+#[test]
+fn a_unique_key_on_the_start_of_a_column_is_not_one_on_the_whole_column() {
+    let table = |key: &str| format!("CREATE TABLE t (a varchar(50), {key});");
+    let whole = model(EngineKind::MySql, &table("UNIQUE KEY k (a)"));
+    let start = model(EngineKind::MySql, &table("UNIQUE KEY j (a(10))"));
+    fn held(model: &DatabaseModel) -> Held<'_> {
+        let Body::Table(t) = &model.schemas[0].objects[0].body else {
+            panic!("a table");
+        };
+        Held::all(t).next().expect("a key")
+    }
+    assert!(!held(&whole).does_the_same(held(&start)));
+    assert!(held(&start).does_the_same(held(&start)));
+
+    // A server lists the constraint beside the index, and only the index says how much counts.
+    let mut live = start.clone();
+    let Body::Table(t) = &mut live.schemas[0].objects[0].body else {
+        panic!("a table");
+    };
+    let Body::Table(w) = &whole.schemas[0].objects[0].body else {
+        panic!("a table");
+    };
+    let mut constraint = w.constraints[0].clone();
+    constraint.name = "j".into();
+    t.constraints.push(constraint);
+    assert!(!held(&live).does_the_same(held(&whole)));
+    assert!(held(&live).does_the_same(held(&start)));
+}

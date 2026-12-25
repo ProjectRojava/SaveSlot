@@ -12,7 +12,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Changed
 
-- SaveSlot 0.9 can no longer read connections saved by this version: it renames the file and starts with an empty list.
+- SaveSlot 0.9 can no longer read connections saved by this version: it renames the file, which is kept, and starts with an empty list.
 - Schema compare: a file of a DDL folder that cannot be read is now listed, and the rest are compared. Links are listed too, and `.git` is left out.
 
 ### Fixed
@@ -33,14 +33,22 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - SQLite: schema compare, DDL and the table dialog now show whether a key column can hold NULL, which SQLite allows for most keys without `NOT NULL`. A snapshot from an older version can show this as a difference.
 - SQLite: changing a table with an `INTEGER PRIMARY KEY DESC` column no longer replaces the NULLs in it with numbers.
 - CockroachDB, MySQL and MariaDB: renaming a column of a unique key in the table dialog no longer replaces the key's index with a plain ascending one.
-- Schema compare: a script could delete what you had not ticked, such as a column or partition with its data, or, even with the default ticks, a constraint or key. It now makes only the changes you tick or says what else to tick, so check scripts made with 0.9.0 before you run them.
-- Schema compare: a script no longer loses triggers of a detached partition (PostgreSQL) or indexes of a rebuilt materialized view (PostgreSQL, CockroachDB). Neither it nor the table dialog drops a SQLite trigger that writes its table's name in other capitals.
+- Schema compare: a script could delete things you had not ticked, even with the default ticks: a column or partition with its data, a constraint or a key. Check scripts made with 0.7.0 to 0.9.0 before you run them.
+- Schema compare: a script now makes only the changes you tick. If it cannot, SaveSlot writes no script and says what to tick.
+- Schema compare: a changed constraint, key or unique index is no longer dropped without its new version, also when that has another name.
+- Schema compare: ticking a change now also ticks what it uses, or what still uses the object it drops.
+- PostgreSQL: schema compare no longer loses triggers unnoticed when a partition is taken out of its table.
+- PostgreSQL and CockroachDB: schema compare no longer loses an index unnoticed when a materialized view is dropped and made again.
 - PostgreSQL and CockroachDB: in schema compare, a view or function that is only dropped and made again keeps its privileges and comment.
-- Schema compare: ticking a change now also ticks what it uses, or what still uses the object it drops. Choosing the other direction during a comparison now changes the script too.
-- Schema compare with DDL files: SQLite table names in other capitals are now found, and CockroachDB `INT` and `INTEGER` are read as 8 bytes.
+- SQLite: schema compare and the table dialog no longer drop a trigger that writes the name of its table or view in other capitals.
+- MySQL and MariaDB: schema compare no longer takes a unique key on the start of a column for one on the whole column.
+- Schema compare: choosing the other direction while a comparison runs now changes the script too.
+- SQLite: comparing with DDL files now finds a table that an index, trigger or `ALTER TABLE` writes in other capitals.
+- CockroachDB: comparing with DDL files now reads `INT` and `INTEGER`, and arrays of them, as 8 bytes.
 
 ### Internal
 
+- DDL folders, SQLite: only a table or view, not a trigger, gives a foreign key the spelling of its table.
 - DDL folders (ADR-097): a session without a server that refuses to run anything, one `RUNS_STATEMENTS` capability, and one folder reader shared with schema compare that says where each object is defined.
 - DDL folders are saved in `connections.toml` (now version 2) and `workspace.toml` (format 2 only when it holds one). Design and plan are in `docs/superpowers/`.
 - Release notes on GitHub leave out the changelog's Internal section.

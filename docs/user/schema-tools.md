@@ -175,11 +175,11 @@ Query tabs and files complete names and check your SQL against the folder. There
 
 Press Enter or double-click on an object to open its file, with the cursor on the statement that created it. A column, index or constraint without a statement of its own opens its table's. An object that is changed later with `ALTER TABLE` still opens at its `CREATE`.
 
-SaveSlot follows the files. A saved change shows up within about a second; text you have not saved does not count. **Refresh** reads the folder again. If the folder goes away, the last structure stays and you are told.
+SaveSlot follows the files. A saved change shows up within about a second; text you have not saved does not count. Where the system cannot watch the folder, as on some network drives, SaveSlot looks every 3 seconds and tells you so. **Refresh** reads the folder again. If the folder goes away, the last structure stays and you are told.
 
 ### What is not read
 
-Click **not read** in the status bar, or choose **Show problems**, to open the **Problems** tab. Each row has the file, the line, the reason and the start of the statement. Click a row to open it.
+Click **not read** in the status bar, or choose **Show problems** in **Find action**, to open the **Problems** tab. Each row has the file, the line, the reason and the start of the statement. Click a row to open it. A row without a place in a file does not open, such as a reference to a table that no file defines.
 
 - **Not read** means the structure shown lacks something a file says. These are counted. Examples: a kind of statement SaveSlot does not know, a file that is not UTF-8, a link, or a reference to a table that no file defines. [Comparing schemas](#comparing-schemas) lists more.
 - **Skipped** covers data, settings and transaction statements. Turn on **Show skipped** to see them.
