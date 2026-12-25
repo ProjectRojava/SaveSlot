@@ -1,9 +1,9 @@
-name: Nightly
+name: Weekly
 # The slow checks that do not run on every PR: the 10M-row export measurement (memory must stay flat),
 # against the full PostgreSQL x CockroachDB matrix.
 on:
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "17 3 * * 1"
   workflow_dispatch:
 
 env:
@@ -57,7 +57,7 @@ jobs:
         run: cargo test --locked -p saveslot-conformance --test ddl_property -- --nocapture
 
   mysql:
-    name: MySQL or MariaDB (nightly matrix) ${{ matrix.server }}
+    name: MySQL or MariaDB (weekly matrix) ${{ matrix.server }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false

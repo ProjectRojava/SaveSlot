@@ -31,8 +31,8 @@ Finish what v0.10 left at freeze, fix what users report after the first stable-p
 
 Filled in at v0.10 freeze from Phase 18's `later` label. Known candidates today:
 
-- [ ] DBG-1: the PL/pgSQL debugger, if it did not make v0.10 (Phase 17, slippable by design).
-- [ ] CU-5 external tools and CU-6 settings export/import, if they moved (Phase 17 risks).
+- [ ] DBG-1: the PL/pgSQL debugger, if it did not make v0.10 (Phase 17l, slippable by design).
+- [ ] CU-5 external tools and CU-6 settings export/import, if they moved out of v0.10 (Phase 17k, may slip).
 - [ ] Pageant support for SSH agents on Windows, if `russh` still lacks it (Phase 9 risks).
 - [ ] Features disabled behind a setting during the v0.10 RC cycle (Phase 18 risks): fix and turn back on, or remove.
 

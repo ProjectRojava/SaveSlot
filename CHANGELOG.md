@@ -14,6 +14,9 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Internal
 
+- Design for the first piece of v0.10: an older SaveSlot stops with an explanation when its files were saved by a newer one, and the slow tests pass on every server version (`docs/superpowers/specs/2026-12-24-newer-files-and-weekly-tests-design.md`), with its build plan in `docs/superpowers/plans/`.
+- The slow CI checks (10M-row export, 1,000 random schema pairs, every MySQL and MariaDB version, fuzzing) run weekly, on Mondays, instead of nightly. The workflow is now `weekly.yml` and can still be started by hand.
+- v0.10 plan: the part of Phase 17 that v0.9 did not start (17f–17l: DDL folder data sources, run configurations, imports from other tools, keymaps, themes, external tools and settings export, the debugger) moved to `docs/phases/v0.10/`, ahead of the feature freeze. The roadmap and the phase index follow.
 - ADR-095: a catalog read is repeated when an object was dropped while it ran.
 - The two tests that run a fake `pg_dump` and `psql` no longer fail now and then on Linux ("Text file busy"): a program started by one test could briefly hold the other's script open for writing.
 - The code passes the stricter lints of Rust 1.101, which CI now uses.

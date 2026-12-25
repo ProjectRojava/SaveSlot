@@ -2,14 +2,15 @@
 
 | | |
 |---|---|
-| **Parent** | [Phase 17](phase-17-workspace.md) §17.8 |
+| **Milestone** | v0.10.0 (moved from v0.9, not started there) |
+| **Parent** | [Phase 17](../v0.9/phase-17-workspace.md) §17.8 |
 | **Depends on** | — (17b for `$FILE` placeholders on workspace files) |
 | **Unblocks** | — |
 | **Size** | M |
 
 ## Goal
 
-Run the user's own tools on the current file or data source, and move a whole SaveSlot setup to another machine in one file (CU-5, CU-6). Per the parent's risks, this subphase may move to a later milestone without affecting v0.9's stability promises.
+Run the user's own tools on the current file or data source, and move a whole SaveSlot setup to another machine in one file (CU-5, CU-6). Per the parent's risks, this subphase may move to a later milestone. If it ships in v0.10, the settings archive is one of the formats Phase 18.6 freezes.
 
 ## Work
 

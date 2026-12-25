@@ -62,7 +62,7 @@ cargo test --workspace            # with PostgreSQL and CockroachDB up (see abov
 cargo deny check                  # licenses, advisories, sources (cargo install cargo-deny)
 ```
 
-Anything that touches the database must pass on **both** PostgreSQL and CockroachDB. Slow measurements (10M-row export) run nightly in CI and by hand: `cargo test -p saveslot-pg --test export_perf -- --ignored --nocapture`.
+Anything that touches the database must pass on **both** PostgreSQL and CockroachDB. Slow measurements (10M-row export) run weekly in CI and by hand: `cargo test -p saveslot-pg --test export_perf -- --ignored --nocapture`.
 
 ## Architecture decisions (ADRs)
 

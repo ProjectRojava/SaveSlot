@@ -3,11 +3,11 @@
 | | |
 |---|---|
 | **Milestone** | v0.10.0 |
-| **Depends on** | Phases 9–17 |
+| **Depends on** | Phases 9–17, including [17f–17l](#before-the-freeze-phase-17f17l), which moved here from v0.9 |
 | **Unblocks** | — |
-| **Size** | M |
+| **Size** | M, plus 17f–17l |
 | **Roadmap refs** | [§9 Performance budgets](../../roadmap.md#9-performance-budgets-for-v010), [§10 Quality](../../roadmap.md#10-quality-and-testing-strategy), [§11 Release engineering](../../roadmap.md#11-release-engineering-and-distribution), [§12 Milestones](../../roadmap.md#12-milestones) |
-| **Feature IDs** | None new (feature freeze) |
+| **Feature IDs** | SC-11, RUN-9, CN-15, CU-2, CU-3, CU-5, CU-6 and DBG-1 (stretch), through 17f–17l; none after the freeze |
 
 ## Goal
 
@@ -15,6 +15,7 @@ Ship v0.10.0: every milestone's acceptance criteria green on the full compatibil
 
 ## In scope
 
+- The part of Phase 17 that v0.9 did not start: 17f–17l, finished before the freeze
 - Feature freeze and release-candidate cycle
 - Performance budget sign-off; soak tests; accessibility audit
 - Security review and supply-chain checks
@@ -24,13 +25,27 @@ Ship v0.10.0: every milestone's acceptance criteria green on the full compatibil
 
 ## Out of scope
 
-- New features. Anything not merged at freeze moves to a later milestone (including DBG-1 if unfinished).
+- New features beyond 17f–17l. Anything not merged at freeze moves to a later milestone (including DBG-1 if unfinished).
 
 ## Work breakdown
 
+### Before the freeze: Phase 17f–17l
+
+Each has its own checklist, tests and acceptance criteria; together they finish [Phase 17](../v0.9/phase-17-workspace.md).
+
+| Subphase | Scope | Size | What the freeze (18.6) needs from it |
+|---|---|---|---|
+| [17f](phase-17f-ddl-data-sources.md) | DDL folder data sources (SC-11) | M | the new data source kind in `connections.toml` and `workspace.toml` |
+| [17g](phase-17g-run-configurations.md) | Run configurations (RUN-9) | M | `run.toml` |
+| [17h](phase-17h-import-from-other-tools.md) | Import from DBeaver and DataGrip (CN-15) | M | — (the migration guides in 18.5 use it) |
+| [17i](phase-17i-keymaps.md) | Keymap presets, `keymap.toml`, settings page (CU-2) | M | `keymap.toml`, the action names and their alias table |
+| [17j](phase-17j-themes.md) | High-contrast themes, live reload, OS appearance, token colours (CU-3) | S | the token colour settings |
+| [17k](phase-17k-external-tools-and-settings-export.md) | External tools, settings export and import (CU-5, CU-6); may slip | M | the external tool settings and the settings archive |
+| [17l](phase-17l-plpgsql-debugger.md) | PL/pgSQL debugger (DBG-1); stretch, only if spike S25 is go | L | — |
+
 ### 18.1 Freeze and RC cycle
 
-- [ ] Declare feature freeze; create `release/0.10` branch; only fixes merge there (cherry-picked from `main`).
+- [ ] Declare feature freeze once 17f–17k are merged or moved out; create `release/0.10` branch; only fixes merge there (cherry-picked from `main`).
 - [ ] Triage labels: `release-blocker`, `0.10-fix`, `later`. Blocker definition: data loss or silent wrong data, security issue, crash in a core workflow, guard-rail/read-only bypass, budget miss > 10%, accessibility blocker in a core workflow.
 - [ ] `0.10.0-rc.K` every time the blocker list empties; two consecutive RCs with no new blockers → `0.10.0`.
 
@@ -82,7 +97,7 @@ Ship v0.10.0: every milestone's acceptance criteria green on the full compatibil
 ## Risks
 
 - **Late blockers in big subsystems** (language engine, diff engine): the RC cycle allows multiple rounds; features may be disabled behind a setting rather than delaying v0.10 if the blocker is isolated and the feature is not a core workflow.
-- **Signing logistics** (certificates, Apple account): start procurement in Phase 17.
+- **Signing logistics** (certificates, Apple account): start procurement now; the repository has no signing credentials yet.
 
 ## Definition of done
 

@@ -97,7 +97,7 @@ services:
 
   # MySQL and MariaDB test servers (Phase 16). One user, password and database `saveslot`; the root
   # password is `root` (the tests use `saveslot`). `docker compose up -d --wait mysql84 mariadb118`
-  # starts the two the pull-request CI uses; the rest are the nightly version matrix.
+  # starts the two the pull-request CI uses; the rest are the weekly version matrix.
   mysql80:
     profiles: ["mysql-matrix"]
     image: mysql:8.0

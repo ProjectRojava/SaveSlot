@@ -2,7 +2,8 @@
 
 | | |
 |---|---|
-| **Parent** | [Phase 17](phase-17-workspace.md) §17.7 |
+| **Milestone** | v0.10.0 (moved from v0.9, not started there) |
+| **Parent** | [Phase 17](../v0.9/phase-17-workspace.md) §17.7 |
 | **Depends on** | — (profiles as they are; MySQL profiles once 16b lands) |
 | **Unblocks** | — |
 | **Size** | M |

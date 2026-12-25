@@ -2,7 +2,8 @@
 
 | | |
 |---|---|
-| **Parent** | [Phase 17](phase-17-workspace.md) §17.6 |
+| **Milestone** | v0.10.0 (moved from v0.9, not started there) |
+| **Parent** | [Phase 17](../v0.9/phase-17-workspace.md) §17.6 |
 | **Depends on** | 17b |
 | **Unblocks** | — |
 | **Size** | M |
