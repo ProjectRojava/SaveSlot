@@ -34,8 +34,8 @@ pub use default_privileges::{
     default_privilege_statements, default_privileges_text, parse_default_privileges,
 };
 pub use diff::{
-    AlterOp, Change, ChangeKind, ColumnChange, DiffError, DiffOptions, Rename, Side, Subject, diff,
-    renames,
+    AlterOp, Change, ChangeKind, ColumnChange, DiffError, DiffOptions, Rename, Side, Subject,
+    comparable, diff, renames,
 };
 pub use draft::{DraftColumn, DraftError, NewPartition, TableDraft, new_constraint, new_index};
 pub use grants_editor::{Cell as GrantCell, GrantKind, GrantsEditor, account_sql, privileges_for};

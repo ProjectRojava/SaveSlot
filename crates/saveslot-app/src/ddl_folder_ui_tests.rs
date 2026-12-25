@@ -38,6 +38,7 @@ use crate::palette::{PaletteTab, Target};
 use crate::profile_connections::{ModelPhase, ProfileConnections, ProfileEvent};
 use crate::query_tab::{QueryTab, RunScope};
 use crate::routine_tab::RoutineTarget;
+use crate::schema_compare_tab::SchemaCompareTab;
 use crate::sidebar::{MenuKind, SidebarEvent, ddl_menu_items};
 use crate::state::AppState;
 use crate::ui_tests::{Connected, connect_profile, has_label, open, rows, setup, wait_for};
@@ -48,13 +49,13 @@ const T: &str = "CREATE TABLE t (id int PRIMARY KEY);\n";
 const V: &str = "CREATE VIEW v AS SELECT id FROM t;\n";
 const EMPTY: &str = "No objects in these files";
 
-fn write(root: &Path, name: &str, text: impl AsRef<[u8]>) {
+pub(crate) fn write(root: &Path, name: &str, text: impl AsRef<[u8]>) {
     let path = root.join(name);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();
 }
 
-fn folder_profile(root: &Path, dialect: EngineKind) -> ConnectionProfile {
+pub(crate) fn folder_profile(root: &Path, dialect: EngineKind) -> ConnectionProfile {
     let mut settings = DdlSettings {
         path: root.to_owned(),
         schema: None,
@@ -1032,7 +1033,7 @@ fn sqlite_profile(dir: &Path) -> ConnectionProfile {
 }
 
 /// Which of the elements marked `names` the window draws.
-fn drawn(
+pub(crate) fn drawn(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
     names: &[&'static str],
@@ -1048,7 +1049,7 @@ fn drawn(
 }
 
 /// Clicks the middle of the element marked `name`.
-fn click(
+pub(crate) fn click(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
     name: &'static str,
@@ -2614,4 +2615,195 @@ fn a_problem_about_a_link_to_a_folder_is_not_opened(cx: &mut TestAppContext) {
         last_said(cx).is_some_and(|m| m.contains("l.sql is not a file"))
     });
     assert_eq!(tab_count(cx, &c), 1);
+}
+
+impl App {
+    /// The main window, once the folder it is connected to was read.
+    fn connected(&self, cx: &mut TestAppContext) -> Connected {
+        let ws = self
+            .view
+            .read_with(cx, |v, _| v.main_window.clone().unwrap());
+        let c = Connected {
+            window: self.window,
+            view: self.view.clone(),
+            sidebar: ws.read_with(cx, |w, _| w.sidebar.clone()),
+            conns: ws.read_with(cx, |w, _| w.conns.clone()),
+            ws,
+        };
+        settled(cx, &c.conns);
+        c
+    }
+}
+
+fn compared(
+    cx: &mut TestAppContext,
+    tab: &Entity<SchemaCompareTab>,
+) -> Result<Vec<(String, bool)>, String> {
+    tab.update(cx, |t, cx| t.compare_for_test(cx));
+    wait_for(cx, "the comparison", |cx| {
+        tab.read_with(cx, |t, _| t.result_for_test().is_some())
+    });
+    tab.read_with(cx, |t, _| t.result_for_test()).unwrap()
+}
+
+/// Opens Compare schema… on `schema` of the window's data source.
+fn open_compare(cx: &mut TestAppContext, c: &Connected, schema: &str) -> Entity<SchemaCompareTab> {
+    let database = c.conns.read_with(cx, |p, _| p.primary_database());
+    let schema = schema.to_owned();
+    c.sidebar.update(cx, |_, cx| {
+        cx.emit(SidebarEvent::CompareSchema { database, schema })
+    });
+    cx.run_until_parked();
+    c.ws.read_with(cx, |w, _| match &w.tabs.last().unwrap().view {
+        TabView::Compare(tab) => tab.clone(),
+        _ => panic!("no compare tab"),
+    })
+}
+
+const MIGRATION: [&str; 3] = ["migration-copy", "migration-console", "migration-save"];
+
+#[gpui_kit::test]
+fn a_folder_is_compared_with_its_snapshot_from_its_own_window(cx: &mut TestAppContext) {
+    // The aggregate is not read, whatever the folder is compared with.
+    let (c, dir) = open_folder(cx, &[("a.sql", AGGREGATE)], EngineKind::Postgres);
+    let database = c.conns.read_with(cx, |p, _| p.primary_database());
+    c.sidebar.update(cx, |_, cx| {
+        cx.emit(SidebarEvent::SaveSnapshot {
+            database,
+            schema: "public".into(),
+        })
+    });
+    let snapshots =
+        cx.read(|cx| saveslot_store::ModelSnapshots::new(cx.global::<AppState>().db.clone()));
+    wait_for(cx, "the snapshot", |_| snapshots.list().unwrap().len() == 1);
+
+    let changed = AGGREGATE.replace("(id int);", "(id int, added int);");
+    write(dir.path(), "a.sql", changed);
+    follow(cx, "the new column", |cx| {
+        let m = model(cx, &c.conns);
+        format!("{m:?}").contains("added")
+    });
+    let tab = open_compare(cx, &c, "public");
+    cx.update_window(c.window, |_, w, cx| {
+        tab.update(cx, |t, cx| t.set_snapshot_for_test(1, 0, w, cx))
+    })
+    .unwrap();
+    let found = compared(cx, &tab).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].0.contains("added"), "{found:?}");
+    let unread = tab.read_with(cx, |t, _| t.reports_for_test());
+    assert!(
+        unread.len() == 1 && unread[0].starts_with("a.sql:3: "),
+        "{unread:?}"
+    );
+    // Neither side is a database, whichever is changed.
+    for forward in [true, false] {
+        tab.update(cx, |t, cx| t.set_direction_for_test(forward, cx));
+        let script = tab.read_with(cx, |t, _| t.script_for_test()).unwrap();
+        assert!(script.contains(&format!("DDL source {NAME}")), "{script}");
+        assert_eq!(
+            drawn(cx, c.window, &MIGRATION),
+            ["migration-copy", "migration-save"]
+        );
+    }
+}
+
+/// The window of a folder with `files`, in the list with another one, "Wanted", with `wanted`.
+fn beside_another(
+    cx: &mut TestAppContext,
+    dialect: EngineKind,
+    files: &str,
+    wanted: &str,
+) -> (Connected, ConnectionProfile, [TempDir; 2]) {
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    write(dirs[0].path(), "a.sql", files);
+    write(dirs[1].path(), "a.sql", wanted);
+    let own = folder_profile(dirs[0].path(), dialect);
+    let mut other = folder_profile(dirs[1].path(), dialect);
+    other.name = "Wanted".into();
+    let a = app(cx, vec![own.clone()]);
+    cx.read(|cx| {
+        cx.global::<AppState>()
+            .store
+            .save_connections(&[own, other.clone()], &[])
+    })
+    .unwrap();
+    a.connect_selected(cx);
+    (a.connected(cx), other, dirs)
+}
+
+#[gpui_kit::test]
+fn a_folder_is_compared_with_another_one_and_not_offered_itself(cx: &mut TestAppContext) {
+    let (c, wanted, dirs) = beside_another(
+        cx,
+        EngineKind::Postgres,
+        AGGREGATE,
+        &AGGREGATE.replace("INSERT", "?"),
+    );
+    let tab = open_compare(cx, &c, "public");
+    assert_eq!(
+        tab.read_with(cx, |t, _| t.sources_for_test()),
+        [format!("Wanted · {}", dirs[1].path().display())]
+    );
+    tab.update(cx, |t, cx| t.set_source_for_test(1, &wanted, cx));
+    assert_eq!(compared(cx, &tab), Ok(Vec::new()));
+    // The files of the two are told apart.
+    let unread = tab.read_with(cx, |t, _| t.reports_for_test());
+    let starts = ["Left: a.sql:3: ", "Right: a.sql:3: ", "Right: a.sql:4: "];
+    assert_eq!(unread.len(), starts.len(), "{unread:?}");
+    for (line, start) in unread.iter().zip(starts) {
+        assert!(line.starts_with(start), "{unread:?}");
+    }
+}
+
+/// The folder's session can do nothing, but the script is for a database that can: an indexed
+/// column's type is changed in place, which CockroachDB can do and not every version could.
+#[gpui_kit::test]
+fn a_script_for_a_folder_is_one_for_a_database_of_its_dialect(cx: &mut TestAppContext) {
+    let files = "CREATE TABLE t (id int PRIMARY KEY, n int4);\nCREATE INDEX t_n ON t (n);\n";
+    let (c, wanted, _dirs) = beside_another(
+        cx,
+        EngineKind::Cockroach,
+        files,
+        &files.replace("n int4", "n text"),
+    );
+    let tab = open_compare(cx, &c, "public");
+    tab.update(cx, |t, cx| t.set_source_for_test(1, &wanted, cx));
+    assert_eq!(compared(cx, &tab).map(|found| found.len()), Ok(1));
+    tab.update(cx, |t, cx| t.tick_all_for_test(cx));
+    let script = tab.read_with(cx, |t, _| t.script_for_test());
+    assert!(
+        script
+            .as_deref()
+            .is_some_and(|s| s.contains("ALTER COLUMN \"n\" TYPE text")),
+        "{script:?}"
+    );
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_workspace_folder_that_comes_to_lead_out_is_not_compared(cx: &mut TestAppContext) {
+    let (dir, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write(dir.path(), "db/t.sql", T);
+    write(outside.path(), "t.sql", T);
+    let a = workspace_app(cx, dir.path(), "db");
+    let shared = a.manager.read_with(cx, |m, _| m.profiles[0].clone());
+    let own = tempfile::tempdir().unwrap();
+    write(own.path(), "t.sql", T);
+    a.manager.update(cx, |m, cx| {
+        m.connect_with(folder_profile(own.path(), EngineKind::Postgres), None, cx)
+    });
+    wait_for(cx, "main window", |cx| {
+        a.view
+            .read_with(cx, |v, _| matches!(v.screen, Screen::MainWindow))
+    });
+    let c = a.connected(cx);
+    let tab = open_compare(cx, &c, "public");
+    tab.update(cx, |t, cx| t.set_source_for_test(1, &shared, cx));
+    assert_eq!(compared(cx, &tab), Ok(Vec::new()));
+
+    fs::rename(dir.path().join("db"), dir.path().join("moved")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("db")).unwrap();
+    let why = compared(cx, &tab).unwrap_err();
+    assert!(why.contains("outside the workspace"), "{why}");
 }

@@ -359,6 +359,43 @@ fn unreadable_sides_and_unrelated_engines_are_errors_not_equality() {
     );
 }
 
+#[test]
+fn a_sqlite_key_column_without_not_null_equals_what_the_database_reports() {
+    let shop = |nullable, type_name: &str, key: &[&str]| {
+        let id = Column {
+            nullable,
+            ..column("id", type_name)
+        };
+        let key = constraint("", ConstraintKind::PrimaryKey, key);
+        db(vec![table("t", vec![id, column("n", "text")], vec![key])])
+    };
+    let changes = |engine, left: &DatabaseModel, right: &DatabaseModel| {
+        let side = |model| Side { model, engine };
+        diff(side(left), side(right), &DiffOptions::default()).expect("comparable")
+    };
+    // `id integer PRIMARY KEY` in a file, and as SQLite is read.
+    let (file, live) = (
+        shop(true, "integer", &["id"]),
+        shop(false, "integer", &["id"]),
+    );
+    assert_eq!(changes(EngineKind::Sqlite, &live, &file), vec![]);
+    assert_eq!(changes(EngineKind::Sqlite, &file, &live), vec![]);
+    // Another change of the column does not speak of NULLs.
+    let text = shop(false, "text", &["id"]);
+    let [change] = &changes(EngineKind::Sqlite, &file, &text)[..] else {
+        panic!("one change");
+    };
+    let why = change.destructive.as_deref().unwrap_or_default();
+    assert!(!why.contains("NOT NULL"), "{why}");
+    // A column outside the key, and other engines, are compared as before.
+    let (loose, strict) = (
+        shop(true, "integer", &["n"]),
+        shop(false, "integer", &["n"]),
+    );
+    assert_eq!(changes(EngineKind::Sqlite, &loose, &strict).len(), 1);
+    assert_eq!(changes(PG, &file, &live).len(), 1);
+}
+
 fn engines() -> impl Strategy<Value = EngineKind> {
     prop::sample::select(vec![
         EngineKind::Postgres,

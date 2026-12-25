@@ -557,7 +557,19 @@ impl<'a> Compare<'a> {
         if !self.same_type(&local(&a.type_name), &local(&b.type_name)) {
             out.push(ColumnChange::Type);
         }
-        if a.nullable != b.nullable {
+        // SQLite lets a key column hold NULL unless it says otherwise, but the column of a database
+        // is always read as NOT NULL: the two spellings cannot be told apart.
+        let key = |t: &TableBody, name: &str| {
+            t.constraints
+                .iter()
+                .filter(|c| c.kind == ConstraintKind::PrimaryKey)
+                .flat_map(|c| &c.columns)
+                .any(|c| c.eq_ignore_ascii_case(name))
+        };
+        let untold = self.left.engine == EngineKind::Sqlite
+            && key(tables.0, &a.name)
+            && key(tables.1, &b.name);
+        if a.nullable != b.nullable && !untold {
             out.push(ColumnChange::Nullability);
         }
         let identity = a.identity.is_some() || b.identity.is_some();
@@ -613,7 +625,7 @@ impl<'a> Compare<'a> {
                 a.name, a.type_name, b.type_name
             ));
         }
-        if a.nullable && !b.nullable {
+        if changes.contains(&ColumnChange::Nullability) && !b.nullable {
             why.push(format!("NOT NULL on {} fails if it holds NULLs", a.name));
         }
         if changes.contains(&ColumnChange::Generated) && b.generated.is_some() {
@@ -1045,16 +1057,23 @@ fn loaded(schema: &SchemaModel) -> Result<(), DiffError> {
     Ok(())
 }
 
+/// Whether schemas of these two engines can be compared.
+pub fn comparable(left: EngineKind, right: EngineKind) -> Result<(), DiffError> {
+    let server = |e| matches!(e, EngineKind::Postgres | EngineKind::Cockroach);
+    if left == right || (server(left) && server(right)) {
+        Ok(())
+    } else {
+        Err(DiffError::Engines(left, right))
+    }
+}
+
 /// The changes that turn `left` into `right`.
 pub fn diff(
     left: Side<'_>,
     right: Side<'_>,
     options: &DiffOptions,
 ) -> Result<Vec<Change>, DiffError> {
-    let server = |e| matches!(e, EngineKind::Postgres | EngineKind::Cockroach);
-    if left.engine != right.engine && !(server(left.engine) && server(right.engine)) {
-        return Err(DiffError::Engines(left.engine, right.engine));
-    }
+    comparable(left.engine, right.engine)?;
     let names: BTreeSet<&str> = left
         .model
         .schemas

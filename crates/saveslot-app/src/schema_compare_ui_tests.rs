@@ -1,14 +1,18 @@
 //! Schema compare (Phase 14o): a database against a folder of DDL files and against a saved
 //! snapshot. After the migration script runs, comparing again finds no differences.
 
-use gpui_kit::{Entity, TestAppContext};
-use saveslot_core::{ConnectionProfile, SqliteOpenMode, SqliteSettings};
+use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use saveslot_core::{
+    ConnectionProfile, DdlSettings, EngineKind, Secret, SqliteOpenMode, SqliteSettings,
+};
 
+use crate::ddl_folder_ui_tests::{click, drawn, folder_profile, open_folder, write};
 use crate::main_window::TabView;
 use crate::schema_compare_tab::SchemaCompareTab;
 use crate::sidebar::SidebarEvent;
+use crate::state::AppState;
 use crate::table_dialog_ui_tests::run_sql;
-use crate::ui_tests::{Connected, connect_main_window, connect_profile, wait_for};
+use crate::ui_tests::{Connected, connect_main_window, connect_profile, profile_from, wait_for};
 
 type Result_ = Result<Vec<(String, bool)>, String>;
 
@@ -294,4 +298,382 @@ fn a_file_of_a_windows_editor_is_read_from_its_first_line() {
             .line
     };
     assert_eq!((line("t"), line("u")), (1, 2));
+}
+
+const PHASE17: &str = "phase17_ddl";
+
+/// Saves `profiles` as the connections of this computer.
+fn save(cx: &mut TestAppContext, profiles: &[ConnectionProfile]) {
+    cx.read(|cx| {
+        cx.global::<AppState>()
+            .store
+            .save_connections(profiles, &[])
+    })
+    .expect("saved");
+}
+
+fn sqlite(dir: &std::path::Path) -> ConnectionProfile {
+    let mut settings = SqliteSettings::new(dir.join("phase17.sqlite"));
+    settings.open_mode = SqliteOpenMode::Create;
+    ConnectionProfile::sqlite("phase17", settings)
+}
+
+/// The migration buttons that are offered.
+fn offered(cx: &mut TestAppContext, c: &Connected) -> Vec<&'static str> {
+    let all = ["migration-copy", "migration-console", "migration-save"];
+    drawn(cx, c.window, &all)
+}
+
+/// What the test does on one engine: `(schema, statements before, statements after)`.
+fn phase17_schema(engine: EngineKind) -> (&'static str, Vec<String>, Vec<String>) {
+    match engine {
+        EngineKind::Sqlite => ("main", Vec::new(), Vec::new()),
+        EngineKind::MySql | EngineKind::MariaDb => {
+            let drop = format!("DROP DATABASE IF EXISTS {PHASE17}");
+            let create = format!("CREATE DATABASE {PHASE17}");
+            (PHASE17, vec![drop.clone(), create], vec![drop])
+        }
+        EngineKind::Postgres | EngineKind::Cockroach => {
+            let drop = format!("DROP SCHEMA IF EXISTS {PHASE17} CASCADE");
+            let create = format!("CREATE SCHEMA {PHASE17}");
+            (PHASE17, vec![drop.clone(), create], vec![drop])
+        }
+    }
+}
+
+/// The files of the folder, in the engine's own words: names without a schema, a child that is
+/// read before its parent, and an index in a folder whose name comes first.
+fn phase17_files(engine: EngineKind) -> [(&'static str, &'static str); 3] {
+    let index = (
+        "indexes/child_n.sql",
+        "CREATE INDEX child_n ON child (n);\n",
+    );
+    match engine {
+        EngineKind::MySql | EngineKind::MariaDb => [
+            (
+                "tables/child.sql",
+                "CREATE TABLE child (\n  id INT NOT NULL AUTO_INCREMENT,\n  parent INT NOT NULL,\n  \
+                 n INT DEFAULT 1,\n  PRIMARY KEY (id),\n  CONSTRAINT child_parent FOREIGN KEY \
+                 (parent) REFERENCES parent (id)\n) ENGINE=InnoDB;\n",
+            ),
+            (
+                "tables/parent.sql",
+                "CREATE TABLE parent (id INT NOT NULL PRIMARY KEY, name VARCHAR(80) NOT NULL);\n",
+            ),
+            index,
+        ],
+        _ => [
+            (
+                "tables/child.sql",
+                "CREATE TABLE child (id integer PRIMARY KEY, parent integer NOT NULL REFERENCES \
+                 parent (id), n integer DEFAULT 1);\n",
+            ),
+            (
+                "tables/parent.sql",
+                "CREATE TABLE parent (id integer PRIMARY KEY, name text NOT NULL);\n",
+            ),
+            index,
+        ],
+    }
+}
+
+#[gpui_kit::test]
+fn a_saved_ddl_folder_migrates_a_database_and_then_they_are_equal(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let vars = [
+        "SAVESLOT_TEST_PG_URL",
+        "SAVESLOT_TEST_CRDB_URL",
+        "SAVESLOT_TEST_MYSQL_URL",
+        "SAVESLOT_TEST_MARIADB_URL",
+    ];
+    let file = tempfile::tempdir().expect("tempdir");
+    let mut servers = vec![(sqlite(file.path()), None)];
+    let mut set = 0;
+    for var in vars {
+        if std::env::var_os(var).is_none() {
+            eprintln!("SKIP: {var} not set");
+            continue;
+        }
+        set += 1;
+        let (mut profile, mut password) = profile_from(var).expect("a URL");
+        if matches!(profile.engine, EngineKind::MySql | EngineKind::MariaDb) {
+            // The user of the URL may not create a database (`dev/mysql/README.md`).
+            profile.user = "root".into();
+            password = Some(Secret::new("root"));
+        }
+        servers.push((profile, password));
+    }
+    let mut ran = Vec::new();
+    for (profile, password) in servers {
+        let c = connect_profile(cx, profile, password, |_| {});
+        let session = c.conns.read_with(cx, |p, _| p.session.clone());
+        let engine = session.info().engine;
+        let (schema, before, after) = phase17_schema(engine);
+        let files = phase17_files(engine);
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (name, text) in files {
+            write(dir.path(), name, text);
+        }
+        // The database: without the index, and with a column no file has.
+        let [(_, child), (_, parent), _] = files;
+        let qualified = |sql: &str| {
+            sql.replace("TABLE ", &format!("TABLE {schema}."))
+                .replace("REFERENCES ", &format!("REFERENCES {schema}."))
+        };
+        let own = |sql: &str| match engine {
+            EngineKind::Sqlite => sql.to_owned(),
+            _ => qualified(sql),
+        };
+        let extra = format!("ALTER TABLE {schema}.parent ADD COLUMN extra integer");
+        for sql in before
+            .into_iter()
+            .chain([own(parent), own(child), extra.clone()])
+        {
+            assert!(run_sql(cx, &session, &sql), "{engine:?}: {sql}");
+        }
+        let folder = ConnectionProfile::ddl_folder(
+            "Shop files",
+            engine,
+            DdlSettings {
+                path: dir.path().to_owned(),
+                schema: (engine != EngineKind::Sqlite).then(|| schema.to_owned()),
+                read_first: vec!["tables/".into()],
+            },
+        );
+        save(cx, std::slice::from_ref(&folder));
+
+        let tab = open(cx, &c, schema);
+        tab.update(cx, |t, cx| t.set_source_for_test(1, &folder, cx));
+        let found = compare(cx, &tab).expect("compared");
+        assert_eq!(found.len(), 2, "{engine:?}: {found:?}");
+        assert_eq!(offered(cx, &c).len(), 3, "{engine:?}");
+        tab.update(cx, |t, cx| t.tick_all_for_test(cx));
+        let migration = script(cx, &tab);
+        assert!(
+            migration.contains("child_n") && migration.contains("extra"),
+            "{engine:?}: {migration}"
+        );
+        run(cx, &c, engine, &migration);
+        assert_eq!(compare(cx, &tab), Ok(Vec::new()), "{engine:?}: {migration}");
+
+        // The other way round it is the files that would change, which nothing here can do.
+        assert!(run_sql(cx, &session, &extra), "{engine:?}");
+        assert_eq!(compare(cx, &tab).map(|f| f.len()), Ok(1), "{engine:?}");
+        tab.update(cx, |t, cx| t.set_direction_for_test(false, cx));
+        let to_files = script(cx, &tab);
+        assert!(
+            to_files.contains("Changes: DDL source Shop files") && to_files.contains("extra"),
+            "{engine:?}: {to_files}"
+        );
+        assert_eq!(offered(cx, &c), ["migration-copy", "migration-save"]);
+        for sql in after {
+            assert!(run_sql(cx, &session, &sql), "{engine:?}: {sql}");
+        }
+        ran.push(engine);
+    }
+    assert_eq!(ran.len(), 1 + set, "{ran:?}");
+}
+
+#[gpui_kit::test]
+fn the_choice_lists_saved_folders_of_this_computer_and_of_the_workspace(cx: &mut TestAppContext) {
+    let (dir, root) = (
+        tempfile::tempdir().expect("tempdir"),
+        tempfile::tempdir().expect("tempdir"),
+    );
+    let c = connect_profile(cx, sqlite(dir.path()), None, |_| {});
+    let sources = |cx: &mut TestAppContext, tab: &Entity<SchemaCompareTab>| {
+        tab.read_with(cx, |t, _| t.sources_for_test())
+    };
+    let tab = open(cx, &c, "main");
+    assert_eq!(sources(cx, &tab), Vec::<String>::new());
+    // Nothing to choose from: it says so.
+    click(cx, c.window, "side-1-Source", gpui_kit::MouseButton::Left);
+    assert_eq!(drawn(cx, c.window, &["no-sources"]), ["no-sources"]);
+
+    let named = |name: &str, path: &str| {
+        let mut p = folder_profile(std::path::Path::new(path), EngineKind::Postgres);
+        p.name = name.into();
+        p
+    };
+    save(
+        cx,
+        &[
+            ConnectionProfile::new("A server"),
+            named("shop", "/srv/shop"),
+            named("Cellar", "/srv/cellar"),
+        ],
+    );
+    write(root.path(), "db/t.sql", "CREATE TABLE t (id int);");
+    let id = "6f2c1a10-0000-4000-8000-000000000017"
+        .parse()
+        .expect("an id");
+    let mut doc = saveslot_core::workspace::WorkspaceDoc::new(id);
+    doc.set_source(&named("My team's", "db"));
+    doc.set_source(&ConnectionProfile::new("Another server"));
+    write(root.path(), ".saveslot/workspace.toml", doc.to_text());
+    cx.update_window(c.window, |_, w, cx| {
+        c.view
+            .update(cx, |v, cx| v.open_folder(root.path().to_path_buf(), w, cx))
+    })
+    .expect("a window");
+    cx.run_until_parked();
+    let team = cx.read(|cx| {
+        let w = crate::workspace_state::current(cx).expect("a workspace");
+        w.read(cx).open.root.join("db").display().to_string()
+    });
+    // One that was added since the tab was opened is there when the choice is made.
+    click(cx, c.window, "side-1-Source", gpui_kit::MouseButton::Left);
+    assert_eq!(
+        sources(cx, &tab),
+        [
+            "Cellar · /srv/cellar".to_owned(),
+            format!("My team's · {team}"),
+            "shop · /srv/shop".to_owned(),
+        ]
+    );
+    assert!(drawn(cx, c.window, &["no-sources"]).is_empty());
+    let why = compare(cx, &tab).expect_err("nothing chosen");
+    assert_eq!(why, "Choose a DDL source for the right side.");
+}
+
+#[gpui_kit::test]
+fn a_saved_folder_keeps_its_own_dialect(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "t.sql", "CREATE TABLE t (id int);");
+    let (c, _files) = open_folder(
+        cx,
+        &[("t.sql", "CREATE TABLE t (id int);")],
+        EngineKind::Postgres,
+    );
+    let folder = folder_profile(dir.path(), EngineKind::Sqlite);
+    save(cx, std::slice::from_ref(&folder));
+    let tab = open(cx, &c, "public");
+    tab.update(cx, |t, cx| t.set_source_for_test(1, &folder, cx));
+    assert_eq!(
+        compare(cx, &tab),
+        Err("a PostgreSQL schema cannot be compared with a SQLite schema".to_owned())
+    );
+}
+
+/// A SQLite database with the table `t`, and a saved folder to compare it with.
+fn against_folder(
+    cx: &mut TestAppContext,
+    dir: &std::path::Path,
+) -> (Connected, ConnectionProfile, Entity<SchemaCompareTab>) {
+    cx.executor().allow_parking();
+    let c = connect_profile(cx, sqlite(dir), None, |_| {});
+    let session = c.conns.read_with(cx, |p, _| p.session.clone());
+    assert!(run_sql(cx, &session, "CREATE TABLE t (id INTEGER)"));
+    let folder = folder_profile(&dir.join("files"), EngineKind::Sqlite);
+    write(dir, "files/t.sql", "CREATE TABLE t (id INTEGER);\n");
+    save(cx, std::slice::from_ref(&folder));
+    let tab = open(cx, &c, "main");
+    tab.update(cx, |t, cx| t.set_source_for_test(1, &folder, cx));
+    (c, folder, tab)
+}
+
+#[gpui_kit::test]
+fn what_a_saved_folder_could_not_read_is_listed_above_the_result(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (c, folder, tab) = against_folder(cx, dir.path());
+    assert_eq!(compare(cx, &tab), Ok(Vec::new()));
+    assert!(drawn(cx, c.window, &["compare-reports"]).is_empty());
+
+    write(dir.path(), "files/bad.sql", b"\xff\xfe");
+    write(
+        dir.path(),
+        "files/t.sql",
+        "CREATE TABLE t (id INTEGER);\nCREATE TABEL u (id INTEGER);\nINSERT INTO t VALUES (1);\n",
+    );
+    // Whichever side it is.
+    for side in [1, 0] {
+        tab.update(cx, |t, cx| {
+            t.set_database_for_test(1 - side, cx);
+            t.set_source_for_test(side, &folder, cx);
+        });
+        assert_eq!(compare(cx, &tab), Ok(Vec::new()));
+        let unread = tab.read_with(cx, |t, _| t.reports_for_test());
+        assert_eq!(unread.len(), 2, "{unread:?}");
+        assert_eq!(unread[0], "bad.sql: it is not UTF-8 text");
+        assert!(
+            unread[1].starts_with("t.sql:2: ") && unread[1].contains("TABEL"),
+            "{unread:?}"
+        );
+        assert_eq!(
+            drawn(cx, c.window, &["compare-reports"]),
+            ["compare-reports"]
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn a_saved_folder_that_cannot_be_read_says_why(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (_c, _folder, tab) = against_folder(cx, dir.path());
+    let files = dir.path().join("files");
+    let big = files.join("big.sql");
+    std::fs::File::create(&big)
+        .and_then(|f| f.set_len(33 * 1024 * 1024))
+        .expect("a large file");
+    let why = compare(cx, &tab).expect_err("too large");
+    assert!(why.contains("larger than 32 MB"), "{why}");
+    std::fs::remove_file(big).expect("removed");
+
+    write(&files, "t.sql", "-- nothing here\n");
+    let why = compare(cx, &tab).expect_err("nothing defined");
+    assert!(why.contains("define nothing in the schema main"), "{why}");
+
+    std::fs::remove_dir_all(&files).expect("removed");
+    let why = compare(cx, &tab).expect_err("gone");
+    assert_eq!(why, format!("{} does not exist.", files.display()));
+}
+
+#[gpui_kit::test]
+fn a_loose_folder_is_read_in_the_dialect_of_the_saved_one(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (c, _, tab) = against_folder(cx, dir.path());
+    let (saved, loose) = (dir.path().join("saved"), dir.path().join("loose"));
+    let two = "CREATE TABLE t (id int);\nCREATE SCHEMA b;\nCREATE TABLE b.u (id serial);\n";
+    write(&saved, "t.sql", two);
+    write(
+        &loose,
+        "t.sql",
+        two.replace("(id serial)", "(id serial, n int)"),
+    );
+    let mut folder = folder_profile(&saved, EngineKind::Postgres);
+    folder.ddl.as_mut().expect("a folder").schema = Some("app".into());
+    save(cx, std::slice::from_ref(&folder));
+    click(cx, c.window, "side-1-Source", gpui_kit::MouseButton::Left);
+    // Every schema is compared, not only the first, and names without one go to the saved
+    // folder's own.
+    for side in [0, 1] {
+        tab.update(cx, |t, cx| {
+            t.set_source_for_test(side, &folder, cx);
+            t.set_folder_for_test(1 - side, &loose, cx);
+        });
+        let found = compare(cx, &tab).expect("compared");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].0.contains("table u"), "{found:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn reading_stops_when_another_comparison_starts_or_the_tab_closes(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (c, _, tab) = against_folder(cx, dir.path());
+    let start = |cx: &mut TestAppContext| {
+        tab.update(cx, |t, cx| {
+            t.compare_for_test(cx);
+            t.stopped_for_test().expect("a comparison")
+        })
+    };
+    let first = start(cx);
+    assert!(!first.load(Ordering::Relaxed));
+    let second = start(cx);
+    assert!(first.load(Ordering::Relaxed) && !second.load(Ordering::Relaxed));
+    drop(tab);
+    c.ws.update(cx, |ws, cx| ws.close_tab(0, cx));
+    cx.run_until_parked();
+    assert!(second.load(Ordering::Relaxed));
 }

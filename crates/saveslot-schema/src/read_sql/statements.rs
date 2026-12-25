@@ -346,7 +346,7 @@ impl Reader {
                     let mut a = Cursor::new(a, engine);
                     Ok(Attribute {
                         name: a.name()?,
-                        type_name: a.rest().to_owned(),
+                        type_name: self.type_name(a.rest()),
                     })
                 })
                 .collect::<Parsed<Vec<_>>>()?;
@@ -370,7 +370,7 @@ impl Reader {
                 .any(|w| c.is(w))
         };
         let mut body = DomainBody {
-            base_type: c.until(clause).to_owned(),
+            base_type: self.type_name(c.until(clause)),
             source: Some(text.to_owned()),
             ..DomainBody::default()
         };

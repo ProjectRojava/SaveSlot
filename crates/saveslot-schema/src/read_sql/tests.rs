@@ -124,6 +124,46 @@ fn mariadb_scripts_read_back() {
 }
 
 #[test]
+fn cockroachdbs_integer_has_eight_bytes() {
+    let text =
+        "CREATE TABLE t (a INT, b integer NOT NULL, c int4, d int[], e INTEGER [], f serial4,
+          g int8, h INT DEFAULT 1);
+        CREATE TYPE pair AS (x int, y int4);
+        CREATE DOMAIN amount AS integer;";
+    let types = |engine| -> Vec<String> {
+        let read = read_ddl(engine, "db", None, &[file(text)]);
+        assert_eq!(read.reports, []);
+        let of = |o: &Object| match &o.body {
+            Body::Table(t) => t.columns.iter().map(|c| c.type_name.clone()).collect(),
+            Body::Type(t) => match &t.shape {
+                saveslot_model::TypeShape::Composite(a) => {
+                    a.iter().map(|a| a.type_name.clone()).collect()
+                }
+                _ => Vec::new(),
+            },
+            Body::Domain(d) => vec![d.base_type.clone()],
+            _ => Vec::new(),
+        };
+        read.model.schemas[0].objects.iter().flat_map(of).collect()
+    };
+    let mut cockroach = types(EngineKind::Cockroach);
+    cockroach.sort();
+    let mut wanted = [
+        ["bigint"; 6].as_slice(),
+        &["bigint[]", "bigint[]", "int4", "int4", "int8"],
+    ]
+    .concat();
+    wanted.sort_unstable();
+    assert_eq!(cockroach, wanted);
+    // PostgreSQL's has four.
+    let postgres = types(EngineKind::Postgres);
+    assert!(
+        !postgres.iter().any(|t| t.contains("bigint")),
+        "{postgres:?}"
+    );
+}
+
+#[test]
 fn mysql_ddl_with_delimiter_wrapped_routines_reads_into_a_model() {
     let text = "CREATE TABLE `order` (
           `id` int unsigned NOT NULL AUTO_INCREMENT,

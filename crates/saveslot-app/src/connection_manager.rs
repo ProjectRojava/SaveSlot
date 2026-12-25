@@ -41,9 +41,9 @@ use crate::workspace_state;
 /// Width of the connection form's dialog: two columns of fields side by side.
 const FORM_WIDTH: f32 = 680.;
 
-/// Tells the background work of a test to stop when the test is dropped.
+/// Tells background work to stop when it is dropped with whatever wanted the result.
 #[derive(Default)]
-struct CancelOnDrop(Arc<AtomicBool>);
+pub(crate) struct CancelOnDrop(pub(crate) Arc<AtomicBool>);
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {

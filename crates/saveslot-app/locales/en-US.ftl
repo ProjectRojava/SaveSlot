@@ -917,6 +917,17 @@ ddl-problems-only-skipped = { $count ->
 ddl-problems-outside = { $file } leads outside the folder, so it is not opened.
 ddl-problems-not-a-file = { $file } is not a file, so it is not opened.
 status-problems-tip = Show what could not be read
+compare-source = DDL source
+compare-source-label = DDL source { $name }
+compare-source-choose = { $side ->
+    [left] Choose a DDL source for the left side.
+   *[right] Choose a DDL source for the right side.
+}
+compare-no-sources = No DDL folders to choose from. To add one, disconnect, choose New connection, and then DDL folder.
+compare-unread-of = { $side ->
+    [left] Left: { $what }
+   *[right] Right: { $what }
+}
 session-limit = Session limit
 objects-not-refreshed = Objects not refreshed
 workspace-polling = The folder cannot be watched, so changes are checked every few seconds

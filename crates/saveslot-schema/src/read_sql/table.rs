@@ -267,6 +267,24 @@ impl Reader {
         body.constraints.push(con);
     }
 
+    /// A type as the engine takes it. In CockroachDB `integer` has eight bytes, while the model
+    /// has the name the server reports, which is that of four.
+    pub(super) fn type_name(&self, written: &str) -> String {
+        let known = |t: &str| t.eq_ignore_ascii_case("int") || t.eq_ignore_ascii_case("integer");
+        if self.engine == EngineKind::Cockroach {
+            if known(written) {
+                return "bigint".to_owned();
+            }
+            if written
+                .strip_suffix("[]")
+                .is_some_and(|item| known(item.trim_end()))
+            {
+                return "bigint[]".to_owned();
+            }
+        }
+        written.to_owned()
+    }
+
     /// One column definition, with its inline constraints.
     pub(super) fn column(
         &mut self,
@@ -279,7 +297,7 @@ impl Reader {
         let type_name = if c.done() || at_clause(c) {
             String::new()
         } else {
-            c.until(at_clause).to_owned()
+            self.type_name(c.until(at_clause))
         };
         let mut column = Column {
             auto_increment: false,
@@ -408,6 +426,8 @@ impl Reader {
             column.type_name = int.to_owned();
             column.nullable = false;
             if self.engine == EngineKind::Cockroach {
+                // Whatever its size was asked to be: the values are row ids.
+                column.type_name = "bigint".to_owned();
                 column.default = Some("unique_rowid()".into());
             } else {
                 let sequence = format!("{table}_{name}_seq");
