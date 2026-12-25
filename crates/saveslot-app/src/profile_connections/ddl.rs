@@ -28,8 +28,11 @@ pub struct DdlState {
     /// file is one tab whichever way it is opened.
     root: Option<PathBuf>,
     /// What the last good read left out: statements and files not read, and statements skipped on
-    /// purpose.
-    pub reports: Vec<Report>,
+    /// purpose. By file and line; those about no file come last. Another list only when a read
+    /// found other reports.
+    pub reports: Arc<[Report]>,
+    /// How many of `reports` are about something the model lacks.
+    unread: usize,
     places: Places,
     /// The folder of the workspace the data source belongs to, which it must not lead out of.
     workspace: Option<PathBuf>,
@@ -95,7 +98,9 @@ struct Done {
 struct Read {
     /// `None` when the files say what is shown already.
     changed: Option<(Arc<DatabaseModel>, Arc<ModelIndex>)>,
-    reports: Vec<Report>,
+    /// By file and line.
+    reports: Arc<[Report]>,
+    unread: usize,
     places: Places,
     /// The folder without links.
     root: Option<PathBuf>,
@@ -106,7 +111,8 @@ impl DdlState {
     pub(super) fn new(profile: &ConnectionProfile, workspace: Option<PathBuf>) -> Option<Self> {
         profile.ddl.is_some().then(|| Self {
             root: None,
-            reports: Vec::new(),
+            reports: Arc::default(),
+            unread: 0,
             places: Places::default(),
             workspace,
             watch: None,
@@ -359,9 +365,12 @@ impl Job {
     fn read(&self, profile: &ConnectionProfile) -> Result<Read, String> {
         let ReadModel {
             mut model,
-            reports,
+            mut reports,
             places,
         } = read_source(profile, &self.cancel)?;
+        reports.sort_by(|a, b| {
+            (a.file.is_empty(), &a.file, a.line).cmp(&(b.file.is_empty(), &b.file, b.line))
+        });
         let folder = profile.ddl.as_ref().map(|ddl| real_folder(&ddl.path));
         // Compared as if read at the same time: when it was read is not in the files.
         let same = self.shown.as_ref().is_some_and(|shown| {
@@ -376,7 +385,8 @@ impl Job {
         });
         Ok(Read {
             changed,
-            reports,
+            unread: not_read(&reports).count(),
+            reports: reports.into(),
             places,
             root: folder.transpose()?,
         })
@@ -427,9 +437,7 @@ impl ProfileConnections {
 
     /// How many statements and files of the folder are missing from the model.
     pub fn unread_count(&self) -> usize {
-        self.ddl
-            .as_ref()
-            .map_or(0, |ddl| not_read(&ddl.reports).count())
+        self.ddl.as_ref().map_or(0, |ddl| ddl.unread)
     }
 
     /// The file and line (from 1) that create an object of a DDL folder, or its index `part`.
@@ -561,8 +569,12 @@ impl ProfileConnections {
             Ok(read) => {
                 ddl.lost_said = false;
                 tell |= state.stale_error.take().is_some();
-                tell |= ddl.reports != read.reports || ddl.places != read.places;
-                ddl.reports = read.reports;
+                tell |= ddl.places != read.places;
+                if ddl.reports != read.reports {
+                    tell = true;
+                    ddl.reports = read.reports;
+                    ddl.unread = read.unread;
+                }
                 ddl.places = read.places;
                 ddl.root = read.root;
                 if let Some((model, index)) = read.changed {

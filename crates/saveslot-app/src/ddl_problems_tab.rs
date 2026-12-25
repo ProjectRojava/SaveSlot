@@ -3,6 +3,7 @@
 //! main window to open a place.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::switch::Switch;
@@ -31,8 +32,8 @@ pub enum ProblemsEvent {
 
 pub struct DdlProblemsTab {
     conns: Entity<ProfileConnections>,
-    /// Every report of the folder, by file and line; those about no file come last.
-    reports: Vec<Report>,
+    /// Every report of the folder, as the connection holds them.
+    reports: Arc<[Report]>,
     /// The places in `reports` of the rows shown.
     rows: Vec<usize>,
     show_skipped: bool,
@@ -76,7 +77,7 @@ impl DdlProblemsTab {
         });
         let mut this = Self {
             conns,
-            reports: Vec::new(),
+            reports: Arc::default(),
             rows: Vec::new(),
             show_skipped: false,
             selected: None,
@@ -89,16 +90,12 @@ impl DdlProblemsTab {
     }
 
     fn follow(&mut self, cx: &App) {
-        let mut reports = self
-            .conns
-            .read(cx)
-            .ddl
-            .as_ref()
-            .map_or_else(Vec::new, |ddl| ddl.reports.clone());
-        reports.sort_by(|a, b| {
-            (a.file.is_empty(), &a.file, a.line).cmp(&(b.file.is_empty(), &b.file, b.line))
-        });
-        if reports != self.reports {
+        let Some(ddl) = &self.conns.read(cx).ddl else {
+            return;
+        };
+        // The connection tells of much more than reads, and the list of a large dump is long.
+        if !Arc::ptr_eq(&ddl.reports, &self.reports) {
+            let reports = ddl.reports.clone();
             let chosen = self.chosen().cloned();
             self.reports = reports;
             self.list(chosen);

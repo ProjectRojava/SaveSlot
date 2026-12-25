@@ -2465,7 +2465,15 @@ fn problems_follow_the_files(cx: &mut TestAppContext) {
     show_problems(cx, &c);
     assert_eq!(listed(cx, &c).len(), 1);
     click(cx, c.window, "show-skipped", MouseButton::Left);
+    assert_eq!(listed(cx, &c).len(), 2);
+    // The switch stays as it is when the files are read again.
+    write(dir.path(), "a.sql", format!("\n{AGGREGATE}"));
+    follow(cx, "the new line", |cx| {
+        listed(cx, &c)[0].contains("a.sql:4")
+    });
+    assert_eq!(listed(cx, &c).len(), 2);
     click(cx, c.window, "show-skipped", MouseButton::Left);
+    assert_eq!(listed(cx, &c).len(), 1);
     let message = |cx: &mut TestAppContext| problems(cx, &c).read_with(cx, |p, cx| p.message(cx));
 
     write(
@@ -2583,6 +2591,27 @@ fn a_problem_that_leads_out_of_the_folder_is_not_opened(cx: &mut TestAppContext)
     click(cx, c.window, "problem-row-0", MouseButton::Left);
     wait_for(cx, "the refusal", |cx| {
         last_said(cx).is_some_and(|m| m.contains("leads outside the folder"))
+    });
+    assert_eq!(tab_count(cx, &c), 1);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_problem_about_a_link_to_a_folder_is_not_opened(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "tables/t.sql", T);
+    std::os::unix::fs::symlink(dir.path().join("tables"), dir.path().join("l.sql")).unwrap();
+    let c = connect_profile(
+        cx,
+        folder_profile(dir.path(), EngineKind::Postgres),
+        None,
+        |_| {},
+    );
+    settled(cx, &c.conns);
+    show_problems(cx, &c);
+    click(cx, c.window, "problem-row-0", MouseButton::Left);
+    wait_for(cx, "the refusal", |cx| {
+        last_said(cx).is_some_and(|m| m.contains("l.sql is not a file"))
     });
     assert_eq!(tab_count(cx, &c), 1);
 }
