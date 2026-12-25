@@ -6,36 +6,37 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Added
 
-- SaveSlot stops with an explanation when a newer version saved its files, instead of setting them aside and starting empty. It changes nothing and names the version you need, in a window that has the pixel look and follows your system's light or dark mode. This works from 0.10 on.
-- SaveSlot tells you when it cannot keep the text of your consoles and unsaved files for the next start, for example because a newer version upgraded the local database meanwhile. It also asks before you quit or disconnect, so you can save the text first.
+- When a newer version of SaveSlot saved your files, SaveSlot now stops and tells you which version you need. It changes nothing.
+- SaveSlot warns you when it cannot keep the text of your consoles and unsaved files for the next start. It asks before you quit or disconnect, so you can save the text first.
 
 ### Fixed
 
-- PostgreSQL: loading a schema no longer fails with "could not open relation with OID" when someone drops a table at that moment.
-- CockroachDB: loading a schema no longer fails with "function is being dropped" when a function is dropped at that moment.
-- PostgreSQL and CockroachDB: a schema change that replaces a view in place now also takes away the privileges, grant options and comment the new view should not have. Before, they stayed.
-- SQLite: formatting no longer breaks a name in backticks right after an operator, such as ``a=`b` ``.
-- Formatting a `WITH` query you have not finished no longer adds an empty line each time.
-- CockroachDB: SaveSlot tells you before running anything when the server cannot change a column's type, instead of failing part-way. That is the case for primary key columns, and before CockroachDB 26.4 for columns in any index. The message names the index and says what to do.
-- Editing a table on MySQL, MariaDB or SQLite: SaveSlot no longer says the table changed, and asks you to confirm again, when only an unrelated table, view or trigger changed on the server.
-- Disconnecting, or closing a file's tab, with edits in a query result that are not applied: after you discard the edits, SaveSlot goes on to its next question. Before, it kept asking about the discarded edits.
-- MySQL: SaveSlot can load schemas from the newest MySQL 9 releases again. They no longer have the `MD5` function it used to notice changes.
-- PostgreSQL 15 and older: comparing schemas with a newer server no longer reports a view of one table as different when it is the same.
+- PostgreSQL: loading a schema no longer fails when someone drops a table at that moment.
+- CockroachDB: loading a schema no longer fails when someone drops a function at that moment.
+- PostgreSQL and CockroachDB: when a schema change replaces a view, privileges and comments the new view should not have are now removed.
+- SQLite: formatting no longer breaks a name in backticks right after an operator.
+- Formatting an unfinished `WITH` query no longer adds an empty line each time.
+- CockroachDB: SaveSlot now tells you before running a change when the server cannot change a column's type, and what to do instead.
+- MySQL, MariaDB and SQLite: editing a table no longer asks you to confirm again when only an unrelated table, view or trigger changed.
+- After you discard edits in a query result, disconnecting or closing a file's tab no longer asks about them again.
+- MySQL: schemas load again on the newest MySQL 9 releases.
+- PostgreSQL 15 and older: comparing schemas with a newer server no longer reports some identical views as different.
 
 ### Internal
 
-- Design for DDL folder data sources, Phase 17f (`docs/superpowers/specs/2026-12-25-ddl-folder-data-sources-design.md`): a folder of `.sql` files opens in the main window over a session that runs nothing.
-- Design for the first piece of v0.10: an older SaveSlot stops with an explanation when its files were saved by a newer one, and the slow tests pass on every server version (`docs/superpowers/specs/2026-12-24-newer-files-and-weekly-tests-design.md`), with its build plan in `docs/superpowers/plans/`.
-- The slow CI checks (10M-row export, many random schema pairs, every MySQL and MariaDB version, fuzzing) run weekly, on Mondays, instead of nightly. The workflow is now `weekly.yml` and can still be started by hand. Each PostgreSQL and CockroachDB version is tested once instead of in every combination: 1,000 pairs per PostgreSQL version and 100 per CockroachDB version, where each pair takes many seconds.
-- Upgrades are tested with real files: connections, settings, history and drafts as each release from 0.3 to 0.9 wrote them open in the current version with nothing lost, and the local database migrates from every earlier format.
-- The store recognises a local file whose format is newer than it knows by its format number alone, and neither renames nor overwrites it. `settings.toml`, `connections.toml`, `virtual.toml`, `diagrams.toml`, `workspaces.toml` and `saveslot.db` now also say which release first reads their format (`needs`).
-- Every pull request compares 8 random schema pairs per engine on PostgreSQL 15 to 18 and CockroachDB; the longer runs stay weekly.
-- v0.10 plan: the part of Phase 17 that v0.9 did not start (17f–17l: DDL folder data sources, run configurations, imports from other tools, keymaps, themes, external tools and settings export, the debugger) moved to `docs/phases/v0.10/`, ahead of the feature freeze. The roadmap and the phase index follow.
+- `CLAUDE.md`: changelog entries are short, written for the end user, and link the related GitHub issue.
+- Design for DDL folders as data sources (`docs/superpowers/specs/2026-12-25-ddl-folder-data-sources-design.md`).
+- Design and build plan for newer files and weekly tests (`docs/superpowers/specs/2026-12-24-newer-files-and-weekly-tests-design.md`).
+- The slow CI checks run weekly (`weekly.yml`) instead of nightly, and test each PostgreSQL and CockroachDB version once.
+- Tests open real files from every release since 0.3 and check that nothing is lost.
+- Local files now record which release first reads their format (`needs`). A file in a newer format is never renamed or overwritten.
+- Every pull request compares 8 random schema pairs on PostgreSQL 15 to 18 and CockroachDB.
+- v0.10 plan: the unfinished part of Phase 17 (17f–17l) moved to `docs/phases/v0.10/`.
 - ADR-095: a catalog read is repeated when an object was dropped while it ran.
-- The two tests that run a fake `pg_dump` and `psql` no longer fail now and then on Linux ("Text file busy"): a program started by one test could briefly hold the other's script open for writing.
+- The tests with a fake `pg_dump` and `psql` no longer fail now and then on Linux.
 - The code passes the stricter lints of Rust 1.101, which CI now uses.
-- The nightly fuzz job runs again: it was built with stable Rust, which cannot fuzz, so it failed before it started.
-- The explain test no longer fails now and then on CockroachDB: it uses a session of its own, as query tabs do. The search cancel test no longer fails now and then: another test dropped the view it was searching.
+- The fuzz job runs again; it was built with stable Rust, which cannot fuzz.
+- The explain and search cancel tests no longer fail now and then.
 
 ## [0.9.0] - 2026-12-24
 
