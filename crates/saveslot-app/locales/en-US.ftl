@@ -924,6 +924,12 @@ compare-source-choose = { $side ->
    *[right] Choose a DDL source for the right side.
 }
 compare-no-sources = No DDL folders to choose from. To add one, disconnect, choose New connection, and then DDL folder.
+compare-defines-nothing = The files of { $name } define nothing in the schema { $schema }. The two sides are compared by schema name.
+compare-first-unread = { $more ->
+    [0] Not read: { $what }.
+    [one] Not read: { $what }, and 1 more.
+   *[other] Not read: { $what }, and { $more } more.
+}
 compare-unread-of = { $side ->
     [left] Left: { $what }
    *[right] Right: { $what }

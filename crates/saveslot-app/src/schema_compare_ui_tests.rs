@@ -381,20 +381,20 @@ fn phase17_files(engine: EngineKind) -> [(&'static str, &'static str); 3] {
 fn a_saved_ddl_folder_migrates_a_database_and_then_they_are_equal(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let vars = [
-        "SAVESLOT_TEST_PG_URL",
-        "SAVESLOT_TEST_CRDB_URL",
-        "SAVESLOT_TEST_MYSQL_URL",
-        "SAVESLOT_TEST_MARIADB_URL",
+        ("SAVESLOT_TEST_PG_URL", EngineKind::Postgres),
+        ("SAVESLOT_TEST_CRDB_URL", EngineKind::Cockroach),
+        ("SAVESLOT_TEST_MYSQL_URL", EngineKind::MySql),
+        ("SAVESLOT_TEST_MARIADB_URL", EngineKind::MariaDb),
     ];
     let file = tempfile::tempdir().expect("tempdir");
     let mut servers = vec![(sqlite(file.path()), None)];
-    let mut set = 0;
-    for var in vars {
+    let mut wanted = vec![EngineKind::Sqlite];
+    for (var, engine) in vars {
         if std::env::var_os(var).is_none() {
             eprintln!("SKIP: {var} not set");
             continue;
         }
-        set += 1;
+        wanted.push(engine);
         let (mut profile, mut password) = profile_from(var).expect("a URL");
         if matches!(profile.engine, EngineKind::MySql | EngineKind::MariaDb) {
             // The user of the URL may not create a database (`dev/mysql/README.md`).
@@ -471,7 +471,8 @@ fn a_saved_ddl_folder_migrates_a_database_and_then_they_are_equal(cx: &mut TestA
         }
         ran.push(engine);
     }
-    assert_eq!(ran.len(), 1 + set, "{ran:?}");
+    // What each server says it is, so a variable with the address of another one is found out.
+    assert_eq!(ran, wanted);
 }
 
 #[gpui_kit::test]
@@ -622,6 +623,18 @@ fn a_saved_folder_that_cannot_be_read_says_why(cx: &mut TestAppContext) {
     write(&files, "t.sql", "-- nothing here\n");
     let why = compare(cx, &tab).expect_err("nothing defined");
     assert!(why.contains("define nothing in the schema main"), "{why}");
+    assert!(!why.contains("Not read"), "{why}");
+
+    // What could not be read may be the reason: the first is named, the others counted.
+    write(
+        &files,
+        "t.sql",
+        "-- a typing error\nCREATE TABEL t (id INTEGER);\nCREATE TABEL u (id INTEGER);\n",
+    );
+    let why = compare(cx, &tab).expect_err("nothing defined");
+    assert!(why.contains("Not read: t.sql:2: "), "{why}");
+    assert!(why.contains("TABEL t") && !why.contains("TABEL u"), "{why}");
+    assert!(why.ends_with("and 1 more."), "{why}");
 
     std::fs::remove_dir_all(&files).expect("removed");
     let why = compare(cx, &tab).expect_err("gone");
@@ -644,16 +657,108 @@ fn a_loose_folder_is_read_in_the_dialect_of_the_saved_one(cx: &mut TestAppContex
     folder.ddl.as_mut().expect("a folder").schema = Some("app".into());
     save(cx, std::slice::from_ref(&folder));
     click(cx, c.window, "side-1-Source", gpui_kit::MouseButton::Left);
-    // Every schema is compared, not only the first, and names without one go to the saved
-    // folder's own.
+    // Names without a schema go to the saved folder's own, which is the one compared.
     for side in [0, 1] {
         tab.update(cx, |t, cx| {
             t.set_source_for_test(side, &folder, cx);
             t.set_folder_for_test(1 - side, &loose, cx);
         });
-        let found = compare(cx, &tab).expect("compared");
+        assert_eq!(compare(cx, &tab), Ok(Vec::new()));
+    }
+    write(&loose, "t.sql", "CREATE TABLE t (id int, n int);");
+    let found = compare(cx, &tab).expect("compared");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].0.contains("table t"), "{found:?}");
+}
+
+#[gpui_kit::test]
+fn two_saved_folders_are_compared_in_the_schema_of_the_left_one(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (c, _, tab) = against_folder(cx, dir.path());
+    let folder = |name: &str, schema: &str, text: &str| {
+        write(dir.path(), &format!("{name}/t.sql"), text);
+        let mut p = folder_profile(&dir.path().join(name), EngineKind::Postgres);
+        p.name = name.into();
+        p.ddl.as_mut().expect("a folder").schema = Some(schema.into());
+        p
+    };
+    let table = "CREATE TABLE app.t (id int);\n";
+    let public = folder("in_public", "public", table);
+    let app = folder("in_app", "app", table);
+    let more = folder(
+        "more",
+        "app",
+        "CREATE TABLE t (id int, n int);\nCREATE TABLE other.u (id int);\n\
+         CREATE VIEW other.v AS SELECT id FROM other.u;\n",
+    );
+    save(cx, &[public.clone(), app.clone(), more.clone()]);
+    click(cx, c.window, "side-1-Source", gpui_kit::MouseButton::Left);
+    let both = |cx: &mut TestAppContext, left, right| {
+        tab.update(cx, |t, cx| {
+            t.set_source_for_test(0, left, cx);
+            t.set_source_for_test(1, right, cx);
+        });
+        compare(cx, &tab)
+    };
+    // The default schema of the other is empty, and no difference.
+    assert_eq!(both(cx, &app, &public), Ok(Vec::new()));
+    let why = both(cx, &public, &app).expect_err("nothing in public");
+    assert!(
+        why.contains("in_public define nothing in the schema public"),
+        "{why}"
+    );
+    // What only one side has in another schema is neither dropped nor created.
+    for (left, right) in [(&app, &more), (&more, &app)] {
+        let found = both(cx, left, right).expect("compared");
         assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].0.contains("table u"), "{found:?}");
+        assert!(found[0].0.contains("table t"), "{found:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn two_loose_folders_are_compared_even_when_the_left_defines_nothing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (_c, _, tab) = against_folder(cx, dir.path());
+    write(dir.path(), "a/t.sql", "-- nothing here\n");
+    write(dir.path(), "b/t.sql", "CREATE TABLE t (id INTEGER);\n");
+    tab.update(cx, |t, cx| {
+        t.set_folder_for_test(0, &dir.path().join("a"), cx);
+        t.set_folder_for_test(1, &dir.path().join("b"), cx);
+    });
+    assert_eq!(
+        compare(cx, &tab),
+        Ok(vec![("Create table t".to_owned(), true)])
+    );
+}
+
+#[gpui_kit::test]
+fn a_direction_chosen_while_a_comparison_runs_is_the_one_of_the_script(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (_c, _, tab) = against_folder(cx, dir.path());
+    write(
+        dir.path(),
+        "files/t.sql",
+        "CREATE TABLE t (id INTEGER);\nCREATE TABLE u (id INTEGER);\n",
+    );
+    // The files have one table more: the database gets it, or the files lose it.
+    for (forward, change) in [(false, "Drop table u"), (true, "Create table u")] {
+        tab.update(cx, |t, cx| {
+            t.compare_for_test(cx);
+            t.set_direction_for_test(forward, cx);
+        });
+        wait_for(cx, "the comparison", |cx| {
+            tab.read_with(cx, |t, _| t.result_for_test().is_some())
+        });
+        let found = tab
+            .read_with(cx, |t, _| t.result_for_test())
+            .expect("just waited for")
+            .expect("compared");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, change);
+        tab.update(cx, |t, cx| t.tick_all_for_test(cx));
+        let changed = if forward { "phase17: " } else { "DDL source" };
+        let script = script(cx, &tab);
+        assert!(script.contains(&format!("Changes: {changed}")), "{script}");
     }
 }
 

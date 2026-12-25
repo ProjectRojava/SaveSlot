@@ -557,19 +557,8 @@ impl<'a> Compare<'a> {
         if !self.same_type(&local(&a.type_name), &local(&b.type_name)) {
             out.push(ColumnChange::Type);
         }
-        // SQLite lets a key column hold NULL unless it says otherwise, but the column of a database
-        // is always read as NOT NULL: the two spellings cannot be told apart.
-        let key = |t: &TableBody, name: &str| {
-            t.constraints
-                .iter()
-                .filter(|c| c.kind == ConstraintKind::PrimaryKey)
-                .flat_map(|c| &c.columns)
-                .any(|c| c.eq_ignore_ascii_case(name))
-        };
-        let untold = self.left.engine == EngineKind::Sqlite
-            && key(tables.0, &a.name)
-            && key(tables.1, &b.name);
-        if a.nullable != b.nullable && !untold {
+        // What each side allows, not how it is written.
+        if tables.0.takes_null(a) != tables.1.takes_null(b) {
             out.push(ColumnChange::Nullability);
         }
         let identity = a.identity.is_some() || b.identity.is_some();
@@ -612,7 +601,14 @@ impl<'a> Compare<'a> {
         out
     }
 
-    fn column_risk(&self, a: &Column, b: &Column, changes: &[ColumnChange]) -> Option<String> {
+    /// `takes_null` is about `b`.
+    fn column_risk(
+        &self,
+        a: &Column,
+        b: &Column,
+        takes_null: bool,
+        changes: &[ColumnChange],
+    ) -> Option<String> {
         let mut why = Vec::new();
         if changes.contains(&ColumnChange::Type)
             && !widens(
@@ -625,7 +621,7 @@ impl<'a> Compare<'a> {
                 a.name, a.type_name, b.type_name
             ));
         }
-        if changes.contains(&ColumnChange::Nullability) && !b.nullable {
+        if changes.contains(&ColumnChange::Nullability) && !takes_null {
             why.push(format!("NOT NULL on {} fails if it holds NULLs", a.name));
         }
         if changes.contains(&ColumnChange::Generated) && b.generated.is_some() {
@@ -754,7 +750,11 @@ impl<'a> Compare<'a> {
         for d in visible(&b.columns).filter(|_| !stays) {
             match visible(&a.columns).find(|c| c.name == d.name) {
                 None => {
-                    let required = !d.nullable
+                    // SQLite numbers the rows itself for a column that is the rowid.
+                    let numbered =
+                        self.left.engine == EngineKind::Sqlite && b.rowid_column() == Some(&d.name);
+                    let required = !b.takes_null(d)
+                        && !numbered
                         && d.default.is_none()
                         && d.identity.is_none()
                         && d.generated.is_none();
@@ -781,7 +781,7 @@ impl<'a> Compare<'a> {
                     {
                         self.reshaped.insert(relation.clone());
                     }
-                    let risk = self.column_risk(c, d, &changes);
+                    let risk = self.column_risk(c, d, b.takes_null(d), &changes);
                     self.alter(
                         Phase::AlterTable,
                         key,

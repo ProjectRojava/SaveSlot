@@ -538,3 +538,27 @@ proptest! {
         prop_assert_eq!(route(&scene, &rects(&scene, &positions)).len(), scene.edges.len());
     }
 }
+
+#[test]
+fn a_sqlite_rowid_key_that_references_a_table_is_not_optional() {
+    // `id INTEGER PRIMARY KEY REFERENCES parent (id)`: the key declares no NOT NULL.
+    let key = constraint(ConstraintKind::PrimaryKey, &["id"], None);
+    let link = constraint(ConstraintKind::ForeignKey, &["id"], Some(("parent", "id")));
+    let mut schema = SchemaModel::new("s", Level::Structure);
+    schema.objects = vec![
+        table(
+            "parent",
+            vec![column("id", "INTEGER", true)],
+            vec![key.clone()],
+        ),
+        table(
+            "child",
+            vec![column("id", "INTEGER", true)],
+            vec![key, link],
+        ),
+    ];
+    let catalog = Catalog::new(&[schema], &[]);
+    assert!(!catalog.links[0].optional);
+    let columns = catalog.tables.values().flat_map(|t| &t.columns);
+    assert!(columns.into_iter().all(|c| !c.nullable));
+}

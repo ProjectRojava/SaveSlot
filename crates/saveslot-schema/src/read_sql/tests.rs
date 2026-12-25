@@ -127,7 +127,8 @@ fn mariadb_scripts_read_back() {
 fn cockroachdbs_integer_has_eight_bytes() {
     let text =
         "CREATE TABLE t (a INT, b integer NOT NULL, c int4, d int[], e INTEGER [], f serial4,
-          g int8, h INT DEFAULT 1);
+          g int8, h INT DEFAULT 1, i INTEGER ARRAY, j integer[3] NOT NULL, k INT ARRAY[4],
+          l int4[5], m text[2]);
         CREATE TYPE pair AS (x int, y int4);
         CREATE DOMAIN amount AS integer;";
     let types = |engine| -> Vec<String> {
@@ -150,7 +151,8 @@ fn cockroachdbs_integer_has_eight_bytes() {
     cockroach.sort();
     let mut wanted = [
         ["bigint"; 6].as_slice(),
-        &["bigint[]", "bigint[]", "int4", "int4", "int8"],
+        &["bigint[]"; 5],
+        &["int4", "int4", "int4[5]", "int8", "text[2]"],
     ]
     .concat();
     wanted.sort_unstable();

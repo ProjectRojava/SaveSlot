@@ -512,3 +512,53 @@ fn a_check_that_is_removed_in_the_same_change_as_a_rename_is_not_added_again() {
         assert!(statements[0].contains("`t_pos`") && statements[1].contains("RENAME COLUMN"));
     }
 }
+
+/// The form of the SQLite table `t` that `sql` creates.
+fn sqlite_form(sql: &str) -> TableDraft {
+    let file = crate::DdlFile {
+        name: "t.sql".into(),
+        text: sql.to_owned(),
+    };
+    let read = crate::read_ddl(EngineKind::Sqlite, "db", None, &[file]);
+    assert_eq!(read.reports, []);
+    let schema = read.model.schemas.into_iter().next().expect("a schema");
+    TableDraft::modify(EngineKind::Sqlite, "db", schema, "t").expect("a table")
+}
+
+#[test]
+fn a_sqlite_key_without_not_null_stays_so_until_it_is_asked_for() {
+    for key in ["TEXT", "INTEGER", "INT"] {
+        let form = sqlite_form(&format!("CREATE TABLE t (a {key} PRIMARY KEY, b TEXT);"));
+        assert_eq!(sql(&form), Vec::<String>::new(), "{key}");
+        // The rowid is never NULL.
+        assert_eq!(form.key_takes_null(&form.columns[0]), key != "INTEGER");
+        assert!(!form.key_takes_null(&form.columns[1]));
+    }
+    let mut form = sqlite_form("CREATE TABLE t (a TEXT PRIMARY KEY, b TEXT);");
+    form.columns[1].column.default = Some("'x'".into());
+    assert!(
+        !sql(&form).concat().contains("NOT NULL"),
+        "{:?}",
+        sql(&form)
+    );
+    form.columns[0].column.nullable = false;
+    let statements = form.statements().expect("valid");
+    assert!(statements.iter().any(|s| s.sql.contains("NOT NULL")));
+    assert!(statements.iter().any(|s| {
+        let why = s.destructive.as_deref().unwrap_or_default();
+        why.contains("fails if it holds NULLs")
+    }));
+}
+
+#[test]
+fn a_sqlite_key_that_stops_being_the_rowid_is_given_not_null() {
+    let mut form = sqlite_form("CREATE TABLE t (a INTEGER PRIMARY KEY, b TEXT);");
+    form.columns[0].column.type_name = "TEXT".into();
+    let changed = form.edited().expect("valid");
+    assert!(!changed.takes_null(&changed.columns[0]));
+    // So is a column that joins the key, as before.
+    let mut form = sqlite_form("CREATE TABLE t (a INTEGER PRIMARY KEY, b TEXT);");
+    form.toggle_primary_key("b");
+    let changed = form.edited().expect("valid");
+    assert!(changed.columns.iter().all(|c| !changed.takes_null(c)));
+}

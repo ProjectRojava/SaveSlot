@@ -574,3 +574,32 @@ fn json_literals_are_coloured_by_what_they_hold() {
     // Nothing is coloured when the statement does not parse.
     assert!(json_spans(&analyse("SELECT '{}'::jsonb FROM FROM", None, false)).is_empty());
 }
+
+#[test]
+fn a_sqlite_rowid_key_is_never_null_for_not_in() {
+    let mut db = ModelBuilder::new(EngineKind::Sqlite)
+        .table("main", "t", &[("id", "INTEGER"), ("code", "TEXT")])
+        .check("main", "t", "true")
+        .database();
+    for object in db.schemas.iter_mut().flat_map(|s| &mut s.objects) {
+        if let Body::Table(t) = &mut object.body {
+            // `id INTEGER PRIMARY KEY`, which declares no NOT NULL.
+            t.constraints[0].kind = ConstraintKind::PrimaryKey;
+            t.constraints[0].columns = vec!["id".into()];
+        }
+    }
+    let model = Arc::new(ModelSnapshot::new(EngineKind::Sqlite, Arc::new(db)));
+    let warned = |column: &str| {
+        let a = Analysis::new(
+            &format!("SELECT * FROM t WHERE id NOT IN (SELECT {column} FROM t)"),
+            Dialect::Sqlite,
+            model.clone(),
+            FileContext::default(),
+        );
+        inspect(&a, &everything())
+            .iter()
+            .any(|f| f.inspection == "not-in-nullable")
+    };
+    assert!(!warned("id"));
+    assert!(warned("code"));
+}

@@ -464,7 +464,7 @@ impl<'a> Generator<'a> {
         match op {
             AlterOp::AddColumn(column) => {
                 let c = column_of(table_of(self.right, key)?, column, &name)?;
-                let definition = self.column_definition(c, false)?;
+                let definition = self.column_definition(c, None)?;
                 self.w.push_destructive(
                     format!("ALTER TABLE {qualified} ADD COLUMN {definition}"),
                     &name,
@@ -542,8 +542,8 @@ impl<'a> Generator<'a> {
         Ok(())
     }
 
-    /// `inline_key` writes `INTEGER PRIMARY KEY AUTOINCREMENT` on the column.
-    fn column_definition(&self, c: &Column, inline_key: bool) -> Result<String, DdlError> {
+    /// `inline_key` is the rest of a `PRIMARY KEY` written on the column.
+    fn column_definition(&self, c: &Column, inline_key: Option<&str>) -> Result<String, DdlError> {
         let mut out = self.w.quote(&c.name)?;
         if c.identity.is_some() {
             return Err(Self::unsupported(
@@ -554,8 +554,8 @@ impl<'a> Generator<'a> {
         if !c.type_name.is_empty() {
             out.push_str(&format!(" {}", c.type_name));
         }
-        if inline_key {
-            out.push_str(" PRIMARY KEY AUTOINCREMENT");
+        if let Some(rest) = inline_key {
+            out.push_str(&format!(" PRIMARY KEY {rest}"));
         }
         if let Some(collation) = &c.collation {
             out.push_str(&format!(" COLLATE {collation}"));
@@ -580,17 +580,30 @@ impl<'a> Generator<'a> {
     /// The `( … ) options` of a `CREATE TABLE` for `t`, which is (or will be) called `table`.
     fn table_body(&self, table: &str, t: &TableBody) -> Result<String, DdlError> {
         let visible: Vec<&Column> = t.columns.iter().filter(|c| !c.hidden).collect();
-        let autoincrement = t
+        let key = t
             .constraints
             .iter()
-            .find(|c| c.kind == ConstraintKind::PrimaryKey && t.autoincrement)
-            .and_then(|c| match c.columns.as_slice() {
-                [only] => Some(only.clone()),
-                _ => None,
-            });
+            .find(|c| c.kind == ConstraintKind::PrimaryKey);
+        // `(column, what follows PRIMARY KEY)` of a key that must be written on its column.
+        let inline: Option<(&str, &str)> = key.and_then(|k| {
+            let [only] = k.columns.as_slice() else {
+                return None;
+            };
+            if t.autoincrement {
+                return Some((only.as_str(), "AUTOINCREMENT"));
+            }
+            // Written after the columns, a descending INTEGER key would become the rowid, and
+            // the NULLs in it numbers.
+            let integer = visible
+                .iter()
+                .any(|c| c.name == *only && c.type_name.eq_ignore_ascii_case("integer"));
+            let descending = backing(t, k).is_some_and(|i| i.keys.iter().any(|key| key.descending));
+            (integer && descending && !t.without_rowid).then_some((only.as_str(), "DESC"))
+        });
         let mut lines = Vec::new();
         for c in &visible {
-            lines.push(self.column_definition(c, autoincrement.as_deref() == Some(&c.name))?);
+            let rest = inline.filter(|(n, _)| *n == c.name).map(|(_, rest)| rest);
+            lines.push(self.column_definition(c, rest)?);
         }
         for c in constraints(t, false) {
             // Names SaveSlot or SQLite made up are left out, so the engine makes them again.
@@ -603,7 +616,7 @@ impl<'a> Generator<'a> {
                     .is_some_and(|n| !n.is_empty() && n.chars().all(|d| d.is_ascii_digit()));
             let clause = match c.kind {
                 ConstraintKind::PrimaryKey | ConstraintKind::Unique => {
-                    if c.kind == ConstraintKind::PrimaryKey && autoincrement.is_some() {
+                    if c.kind == ConstraintKind::PrimaryKey && inline.is_some() {
                         continue;
                     }
                     let index = backing(t, c);
@@ -710,12 +723,7 @@ impl<'a> Generator<'a> {
             }
         }
         // Rows keep their rowid unless a column of the new table is the rowid.
-        let aliased = new.constraints.iter().any(|c| {
-            c.kind == ConstraintKind::PrimaryKey
-                && matches!(c.columns.as_slice(), [only] if new.columns.iter().any(|x| {
-                    x.name == *only && x.type_name.eq_ignore_ascii_case("integer")
-                }))
-        });
+        let aliased = new.rowid_column().is_some();
         let shadowed = new
             .columns
             .iter()

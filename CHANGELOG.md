@@ -28,8 +28,10 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - PostgreSQL 15 and older: comparing schemas with a newer server no longer reports some identical views as different.
 - The notice of a failed refresh is now titled "Objects not refreshed", not "Session limit".
 - SQLite connections no longer show "Copy connection string", which did nothing there.
-- SQLite: comparing a schema with DDL files no longer reports a key column written without `NOT NULL` as different.
-- CockroachDB: comparing a schema with DDL files now reads `INT` and `INTEGER` as 8 bytes, as the server does.
+- SQLite: schema compare, DDL and the table dialog now show whether a key column can hold NULL, which SQLite allows for most keys without `NOT NULL`. A snapshot from an older version can show this as a difference.
+- SQLite: changing a table with an `INTEGER PRIMARY KEY DESC` column no longer replaces the NULLs in it with numbers.
+- Schema compare: choosing the other direction while a comparison runs now changes the script too.
+- CockroachDB: comparing a schema with DDL files now reads `INT` and `INTEGER`, and arrays of them, as 8 bytes, as the server does.
 
 ### Internal
 
@@ -49,7 +51,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - DDL folders: Find usages, the banner of a file mapped to one and the production tag no longer speak of running or changing a database.
 - A Problems tab lists what was not read from a DDL folder, with skipped statements on request. It opens from the "not read" count in the status bar or with Show problems.
 - The Problems tab of a large DDL folder sorts and counts its list only after a read that changed it.
-- Schema compare can use a saved DDL folder as either side, and works in a DDL folder's own window. "Open in console" is shown only when the script is for the connected database.
+- Schema compare can use a saved DDL folder as either side, and works in a DDL folder's own window. Two folders are compared in the default schema of the first saved one. "Open in console" is shown only when the script is for the connected database.
 - Design for DDL folders as data sources (`docs/superpowers/specs/2026-12-25-ddl-folder-data-sources-design.md`). Its build plan is in `docs/superpowers/plans/`.
 - Design and build plan for newer files and weekly tests (`docs/superpowers/specs/2026-12-24-newer-files-and-weekly-tests-design.md`).
 - The slow CI checks run weekly (`weekly.yml`) instead of nightly, and test each PostgreSQL and CockroachDB version once.

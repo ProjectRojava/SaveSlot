@@ -473,6 +473,27 @@ impl TableDraft {
         }
     }
 
+    /// SQLite: whether the column is in the key and, as the server has it, holds NULLs all the
+    /// same. Everywhere else a key column is `NOT NULL` without being asked.
+    pub fn key_takes_null(&self, column: &DraftColumn) -> bool {
+        self.primary_key().contains(&column.column.name)
+            && self
+                .declared_nullable_key(column)
+                .is_some_and(|was| self.rest.takes_null(was))
+    }
+
+    /// The column as it was read, if it was a key column without `NOT NULL`: only SQLite has them.
+    fn declared_nullable_key(&self, column: &DraftColumn) -> Option<&Column> {
+        let origin = column.origin.as_ref()?;
+        let key = self
+            .rest
+            .constraints
+            .iter()
+            .find(|c| c.kind == ConstraintKind::PrimaryKey)?;
+        let was = self.rest.columns.iter().find(|c| c.name == *origin)?;
+        (key.columns.contains(origin) && was.nullable).then_some(was)
+    }
+
     /// The primary key's columns, in key order.
     pub fn primary_key(&self) -> &[String] {
         self.constraints
@@ -651,7 +672,12 @@ impl TableDraft {
             c.ordinal = u32::try_from(n + 1).unwrap_or(u32::MAX);
             c.name = c.name.trim().to_owned();
             c.type_name = c.type_name.trim().to_owned();
-            if primary.contains(&c.name) || c.identity.is_some() {
+            // A SQLite key without NOT NULL is not given one unasked: a row may hold NULL.
+            let kept = self
+                .columns
+                .get(n)
+                .is_some_and(|d| self.declared_nullable_key(d).is_some());
+            if primary.contains(&c.name) && !kept || c.identity.is_some() {
                 c.nullable = false;
             }
         }
@@ -686,7 +712,7 @@ impl TableDraft {
                 "Every partition needs a name and a bound, such as FOR VALUES IN (1) or DEFAULT.",
             ));
         }
-        Ok(TableBody {
+        let mut body = TableBody {
             partition,
             columns,
             constraints,
@@ -694,7 +720,24 @@ impl TableDraft {
             autoincrement,
             create_sql: None,
             ..self.rest.clone()
-        })
+        };
+        // A key column that could not hold NULL as it was (SQLite's rowid) still cannot.
+        for (n, d) in self.columns.iter().enumerate() {
+            let safe = self
+                .declared_nullable_key(d)
+                .is_some_and(|was| !self.rest.takes_null(was));
+            let lost = body
+                .columns
+                .get(n)
+                .is_some_and(|c| primary.contains(&c.name) && body.takes_null(c));
+            if safe
+                && lost
+                && let Some(c) = body.columns.get_mut(n)
+            {
+                c.nullable = false;
+            }
+        }
+        Ok(body)
     }
 
     /// `(old name, new name)` of the renamed columns.

@@ -6,7 +6,10 @@ use saveslot_model::{
     Body, Constraint, ConstraintKind, DatabaseModel, ForeignRef, Level, TableBody,
 };
 use saveslot_pg::SessionHandle;
-use saveslot_schema::{DdlOptions, DiffOptions, Side, migration};
+use saveslot_schema::{
+    Change, DdlFile, DdlOptions, DiffOptions, Migration, Side, describe_change, diff, migration,
+    read_ddl,
+};
 
 fn sqlite() -> Target {
     targets()
@@ -198,4 +201,188 @@ fn a_rebuild_that_would_break_a_foreign_key_changes_nothing() {
     );
     assert_eq!(scalar(&s, "PRAGMA foreign_keys"), "1");
     assert_eq!(scalar(&s, "SELECT count(*) FROM phase14_upper"), "2");
+}
+
+/// The model of a file that holds `sql`.
+fn file(t: &Target, sql: &str) -> DatabaseModel {
+    let file = DdlFile {
+        name: "t.sql".into(),
+        text: sql.to_owned(),
+    };
+    let read = read_ddl(EngineKind::Sqlite, t.database(), None, &[file]);
+    assert_eq!(read.reports, [], "{sql}");
+    read.model
+}
+
+fn differences(from: &DatabaseModel, to: &DatabaseModel) -> Vec<Change> {
+    let side = |model| Side {
+        model,
+        engine: EngineKind::Sqlite,
+    };
+    diff(side(from), side(to), &DiffOptions::default()).expect("comparable")
+}
+
+fn described(from: &DatabaseModel, to: &DatabaseModel) -> Vec<String> {
+    differences(from, to).iter().map(describe_change).collect()
+}
+
+/// Runs what a comparison ticks at the start, and gives back its script.
+fn migrate(s: &SessionHandle, from: &DatabaseModel, to: &DatabaseModel) -> String {
+    let side = |model| Side {
+        model,
+        engine: EngineKind::Sqlite,
+    };
+    let script = Migration::new(differences(from, to))
+        .script(side(from), side(to), &DdlOptions::default())
+        .expect("writable");
+    let text = script.iter().map(|s| format!("{};\n", s.sql)).collect();
+    block_on(s.run_schema(script)).expect("runs");
+    text
+}
+
+/// Every way a key is written that decides whether it can hold NULL.
+const KEYS: [&str; 14] = [
+    "(a TEXT PRIMARY KEY, b TEXT)",
+    "(a TEXT NOT NULL PRIMARY KEY, b TEXT)",
+    "(a TEXT PRIMARY KEY, b TEXT) WITHOUT ROWID",
+    "(a TEXT PRIMARY KEY, b TEXT) STRICT",
+    "(a INTEGER PRIMARY KEY, b TEXT)",
+    "(a INTEGER, b TEXT, PRIMARY KEY (a))",
+    "(a INTEGER, b TEXT, PRIMARY KEY (a DESC))",
+    // Not the rowid, a quirk SQLite keeps for old files.
+    "(a INTEGER PRIMARY KEY DESC, b TEXT)",
+    "(a INTEGER PRIMARY KEY DESC, b TEXT) STRICT",
+    "(a INTEGER PRIMARY KEY DESC, b TEXT) WITHOUT ROWID",
+    "(a INT PRIMARY KEY, b TEXT)",
+    "(a INTEGER, b TEXT, PRIMARY KEY (a, b))",
+    "(a INTEGER NOT NULL, b TEXT, PRIMARY KEY (a, b))",
+    "(a INTEGER, b TEXT, PRIMARY KEY (a, b)) STRICT",
+];
+
+#[test]
+fn the_model_knows_which_keys_take_a_null() {
+    for key in KEYS {
+        let t = sqlite();
+        let s = t.connect();
+        let sql = format!("CREATE TABLE phase17_t {key}");
+        ok(&t, &exec(&s, &sql), &sql);
+        // Refused, given a number instead, or kept.
+        exec(&s, "INSERT INTO phase17_t VALUES (NULL, 'x')");
+        let holds = scalar(&s, "SELECT count(*) FROM phase17_t WHERE a IS NULL") == "1";
+        for model in [read(&t, &s), file(&t, &sql)] {
+            let Body::Table(body) = &model.schemas[0].objects[0].body else {
+                panic!("{key}: not a table");
+            };
+            assert_eq!(body.takes_null(&body.columns[0]), holds, "{key}");
+        }
+    }
+}
+
+#[test]
+fn a_key_reads_the_same_from_a_file_and_from_the_database() {
+    for key in KEYS {
+        let t = sqlite();
+        let s = t.connect();
+        let sql = format!("CREATE TABLE phase17_t {key}");
+        ok(&t, &exec(&s, &sql), &sql);
+        let (live, file) = (read(&t, &s), file(&t, &sql));
+        assert_eq!(described(&live, &file), Vec::<String>::new(), "{key}");
+        assert_eq!(described(&file, &live), Vec::<String>::new(), "{key}");
+    }
+}
+
+#[test]
+fn a_not_null_that_only_one_side_has_on_a_key_is_listed_and_the_rebuild_follows_the_target() {
+    let t = sqlite();
+    let s = t.connect();
+    let sql = "CREATE TABLE phase17_t (code TEXT NOT NULL PRIMARY KEY, n INTEGER)";
+    ok(&t, &exec(&s, sql), sql);
+    let loose = "CREATE TABLE phase17_t (code TEXT PRIMARY KEY, n INTEGER DEFAULT 1)";
+    let (live, wanted) = (read(&t, &s), file(&t, loose));
+    let found = described(&live, &wanted);
+    assert!(
+        found
+            .iter()
+            .any(|c| c.contains("column code (nullability)")),
+        "{found:?}"
+    );
+    migrate(&s, &live, &wanted);
+    let written = scalar(&s, "SELECT sql FROM sqlite_schema WHERE name = 'phase17_t'");
+    assert!(!written.contains("NOT NULL"), "{written}");
+    assert_eq!(described(&read(&t, &s), &wanted), Vec::<String>::new());
+
+    // Two files are told apart too.
+    let strict = file(&t, sql);
+    let bare = file(
+        &t,
+        "CREATE TABLE phase17_t (code TEXT PRIMARY KEY, n INTEGER)",
+    );
+    assert_eq!(described(&strict, &bare).len(), 1);
+    assert_eq!(described(&bare, &strict).len(), 1);
+}
+
+#[test]
+fn a_key_that_holds_a_null_is_not_made_not_null_without_a_warning() {
+    let t = sqlite();
+    let s = t.connect();
+    for sql in [
+        "CREATE TABLE phase17_t (code TEXT PRIMARY KEY)",
+        "INSERT INTO phase17_t VALUES (NULL)",
+    ] {
+        ok(&t, &exec(&s, sql), sql);
+    }
+    let live = read(&t, &s);
+    for wanted in [
+        "CREATE TABLE phase17_t (code TEXT NOT NULL PRIMARY KEY)",
+        "CREATE TABLE phase17_t (code TEXT PRIMARY KEY) STRICT",
+        "CREATE TABLE phase17_t (code TEXT PRIMARY KEY) WITHOUT ROWID",
+    ] {
+        let changes = differences(&live, &file(&t, wanted));
+        let warned = |c: &Change| {
+            let why = c.destructive.as_deref().unwrap_or_default();
+            why.contains("NOT NULL on code fails if it holds NULLs")
+        };
+        assert!(changes.iter().any(warned), "{wanted}: {changes:?}");
+        // What has a warning is not ticked.
+        let at = changes.iter().position(warned).expect("just seen");
+        assert!(!Migration::new(changes).is_ticked(at), "{wanted}");
+    }
+}
+
+#[test]
+fn a_table_made_from_another_has_the_not_null_of_its_source_and_no_more() {
+    let t = sqlite();
+    let s = t.connect();
+    let sql = "CREATE TABLE phase17_t (code TEXT PRIMARY KEY, n INTEGER)";
+    ok(&t, &exec(&s, sql), sql);
+    let live = read(&t, &s);
+    let mut empty = live.clone();
+    empty.schemas[0].objects.clear();
+    let new = sqlite();
+    let other = new.connect();
+    let script = migrate(&other, &empty, &live);
+    assert!(!script.contains("NOT NULL"), "{script}");
+}
+
+#[test]
+fn a_rebuild_keeps_a_descending_integer_key_that_is_not_the_rowid() {
+    let t = sqlite();
+    let s = t.connect();
+    for sql in [
+        "CREATE TABLE phase17_t (a INTEGER PRIMARY KEY DESC, b TEXT)",
+        "INSERT INTO phase17_t VALUES (NULL, 'x')",
+    ] {
+        ok(&t, &exec(&s, sql), sql);
+    }
+    let live = read(&t, &s);
+    let wanted = file(
+        &t,
+        "CREATE TABLE phase17_t (a INTEGER PRIMARY KEY DESC, b TEXT DEFAULT 'y')",
+    );
+    migrate(&s, &live, &wanted);
+    assert_eq!(
+        scalar(&s, "SELECT count(*) FROM phase17_t WHERE a IS NULL"),
+        "1"
+    );
+    assert_eq!(described(&read(&t, &s), &wanted), Vec::<String>::new());
 }

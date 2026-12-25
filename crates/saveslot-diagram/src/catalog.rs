@@ -212,7 +212,7 @@ fn table(id: TableId, body: &TableBody) -> Table {
                     && unique_sets
                         .iter()
                         .any(|u| u.len() == 1 && u.contains(&c.name)),
-                nullable: c.nullable,
+                nullable: body.takes_null(c),
             }
         })
         .collect();

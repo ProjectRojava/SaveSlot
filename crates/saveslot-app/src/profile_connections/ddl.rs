@@ -273,6 +273,11 @@ pub(crate) fn read_source(p: &ConnectionProfile, cancel: &AtomicBool) -> Result<
     Ok(read)
 }
 
+/// The schema of names without one in the folder of the DDL data source `p`.
+pub(crate) fn default_schema(p: &ConnectionProfile) -> Option<String> {
+    p.ddl.as_ref().map(|ddl| ddl.default_schema(p.engine))
+}
+
 /// Reads the folder of `p` as opening it would, and says what it found. For a background thread.
 pub(crate) fn test_folder(
     p: &ConnectionProfile,

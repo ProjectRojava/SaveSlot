@@ -1285,9 +1285,10 @@ impl TableDialog {
                 } else {
                     (i + 1).to_string()
                 });
+            let fixed = in_key && !r.draft.key_takes_null(c);
             let not_null = Checkbox::new(SharedString::from(format!("null-{i}")))
-                .checked(!column.nullable || in_key)
-                .disabled(in_key)
+                .checked(!column.nullable || fixed)
+                .disabled(fixed)
                 .on_click(cx.listener(move |this, v: &bool, _, cx| {
                     let v = *v;
                     this.edit(

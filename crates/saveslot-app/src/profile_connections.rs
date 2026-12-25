@@ -21,7 +21,7 @@ use crate::state::AppState;
 
 mod ddl;
 mod model;
-pub(crate) use ddl::{confined, ddl_files, read_source, report_file, test_folder};
+pub(crate) use ddl::{confined, ddl_files, default_schema, read_source, report_file, test_folder};
 pub(crate) use model::unix_now;
 
 pub use ddl::{DatabaseChoice, DdlState};

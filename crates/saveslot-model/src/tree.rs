@@ -608,7 +608,9 @@ fn read_only(o: &Object) -> bool {
                     c.kind == ConstraintKind::PrimaryKey
                         || (c.kind == ConstraintKind::Unique
                             && c.columns.iter().all(|n| {
-                                t.columns.iter().any(|col| col.name == *n && !col.nullable)
+                                t.columns
+                                    .iter()
+                                    .any(|col| col.name == *n && !t.takes_null(col))
                             }))
                 });
             !key

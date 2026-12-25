@@ -36,7 +36,7 @@ use saveslot_store::{ModelSnapshots, SnapshotInfo, read_ddl_folder};
 
 use crate::connection_manager::CancelOnDrop;
 use crate::diff_view::DiffView;
-use crate::profile_connections::{ProfileConnections, confined, read_source};
+use crate::profile_connections::{ProfileConnections, confined, default_schema, read_source};
 use crate::state::AppState;
 use crate::ui;
 
@@ -105,11 +105,10 @@ enum Wanted {
 /// A side that is files, for a background thread.
 struct FileSide {
     from: Files,
-    /// The database and the first schema of the other side, if that is loaded.
+    /// The database and the first schema of the other side, if that is loaded. Only that schema is
+    /// compared.
     database: Option<String>,
     schema: Option<String>,
-    /// Compare every schema, not only `schema`.
-    all: bool,
 }
 
 enum Files {
@@ -119,17 +118,16 @@ enum Files {
 
 impl FileSide {
     fn load(self, cancel: &AtomicBool) -> Result<Loaded, String> {
-        let schema = self.schema.as_deref();
-        let (name, label, engine, read) = match self.from {
+        let (name, label, engine, read, only) = match self.from {
             Files::Loose(folder, engine) => {
                 let (files, mut reports) = ddl_files(&folder, cancel)?;
                 let database = self.database.as_deref().unwrap_or("files");
-                let mut read = read_ddl(engine, database, schema, &files);
+                let mut read = read_ddl(engine, database, self.schema.as_deref(), &files);
                 reports.append(&mut read.reports);
                 read.reports = reports;
                 let name = folder.display().to_string();
                 let label = format!("folder {name}");
-                (name, label, engine, read)
+                (name, label, engine, read, self.schema)
             }
             Files::Saved(folder) => {
                 let mut p = confined(&folder.profile, folder.workspace.as_deref())?;
@@ -139,32 +137,17 @@ impl FileSide {
                 }
                 let read = read_source(&p, cancel)?;
                 let label = t!("compare-source-label", name = p.name.clone());
-                (p.name, label, p.engine, read)
+                // With files on the other side too, the first saved folder says which schema.
+                let only = self.schema.or_else(|| default_schema(&p));
+                (p.name, label, p.engine, read, only)
             }
         };
         let mut model = read.model;
-        let only = schema.filter(|_| !self.all);
         if let Some(schema) = only {
             model.schemas.retain(|s| s.name == schema);
-        }
-        if model.schemas.iter().all(|s| s.objects.is_empty()) {
-            let mut why = only.map_or_else(
-                || format!("The files of {name} define nothing."),
-                |schema| {
-                    format!(
-                        "The files of {name} define nothing in the schema {schema}. The two sides \
-                         are compared by schema name."
-                    )
-                },
-            );
-            // What was not read may be what defines it.
-            for r in &read.reports {
-                if r.kind == ReportKind::Unsupported && r.statement.is_empty() && !r.file.is_empty()
-                {
-                    why.push_str(&format!(" {}.", report_text(r)));
-                }
+            if model.schemas.iter().all(|s| s.objects.is_empty()) {
+                return Err(defines_nothing(&name, &schema, &read.reports));
             }
-            return Err(why);
         }
         Ok(Loaded {
             model,
@@ -302,6 +285,29 @@ fn unread(reports: &[Report]) -> Vec<String> {
         .filter(|r| r.kind == ReportKind::Unsupported)
         .map(report_text)
         .collect()
+}
+
+/// Why files without anything in `schema` are not compared. What was not read may be what defines
+/// it, so the first of that is named.
+fn defines_nothing(name: &str, schema: &str, reports: &[Report]) -> String {
+    let mut why = t!(
+        "compare-defines-nothing",
+        name = name.to_owned(),
+        schema = schema.to_owned()
+    );
+    let mut unread = reports
+        .iter()
+        .filter(|r| r.kind == ReportKind::Unsupported && !r.file.is_empty())
+        .map(report_text);
+    if let Some(first) = unread.next() {
+        why.push(' ');
+        why.push_str(&t!(
+            "compare-first-unread",
+            what = first,
+            more = unread.count()
+        ));
+    }
+    why
 }
 
 /// The DDL of one object, for the side-by-side view; empty when the side does not have it.
@@ -591,7 +597,7 @@ impl SchemaCompareTab {
         let conns = self.conns.downgrade();
         let store = Self::store(cx);
         let snapshots = self.snapshots.clone();
-        let (forward, owners, grants) = (self.forward, self.owners, self.grants);
+        let (owners, grants) = (self.owners, self.grants);
         self.message = None;
         self.compared = None;
         self.selected = None;
@@ -697,7 +703,6 @@ impl SchemaCompareTab {
                             database: other.map(|o| o.model.name.clone()),
                             schema: other
                                 .and_then(|o| o.model.schemas.first().map(|s| s.name.clone())),
-                            all: matches!(wanted[1 - i], Wanted::Source(_)),
                         };
                         let stopped = stopped.clone();
                         sides[i] = Some(
@@ -718,10 +723,24 @@ impl SchemaCompareTab {
                         names(&right).unwrap_or_default()
                     ));
                 }
-                cx.background_spawn(
-                    async move { compare_sides([left, right], forward, owners, grants) },
-                )
-                .await
+                let mut sides = [left, right];
+                // The direction can be changed while this runs; the script is for the one shown.
+                loop {
+                    let direction = |cx: &gpui_kit::AsyncApp| {
+                        this.read_with(cx, |t, _| t.forward)
+                            .map_err(|e| e.to_string())
+                    };
+                    let forward = direction(cx)?;
+                    let compared = cx
+                        .background_spawn(
+                            async move { compare_sides(sides, forward, owners, grants) },
+                        )
+                        .await?;
+                    if direction(cx)? == forward {
+                        return Ok(compared);
+                    }
+                    sides = compared.sides;
+                }
             }
             .await;
             this.update(cx, |t, cx| {

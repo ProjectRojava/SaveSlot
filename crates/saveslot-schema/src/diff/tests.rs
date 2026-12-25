@@ -360,40 +360,52 @@ fn unreadable_sides_and_unrelated_engines_are_errors_not_equality() {
 }
 
 #[test]
-fn a_sqlite_key_column_without_not_null_equals_what_the_database_reports() {
-    let shop = |nullable, type_name: &str, key: &[&str]| {
+fn a_key_column_is_compared_by_whether_it_can_hold_null() {
+    let shop = |nullable, type_name: &str, options: fn(&mut TableBody)| {
         let id = Column {
             nullable,
             ..column("id", type_name)
         };
-        let key = constraint("", ConstraintKind::PrimaryKey, key);
-        db(vec![table("t", vec![id, column("n", "text")], vec![key])])
+        let key = constraint("", ConstraintKind::PrimaryKey, &["id"]);
+        let mut t = table("t", vec![id, column("n", "text")], vec![key]);
+        let Body::Table(body) = &mut t.body else {
+            panic!("a table");
+        };
+        options(body);
+        db(vec![t])
     };
-    let changes = |engine, left: &DatabaseModel, right: &DatabaseModel| {
-        let side = |model| Side { model, engine };
+    let plain: fn(&mut TableBody) = |_| {};
+    let changes = |left: &DatabaseModel, right: &DatabaseModel| {
+        let side = |model| Side {
+            model,
+            engine: EngineKind::Sqlite,
+        };
         diff(side(left), side(right), &DiffOptions::default()).expect("comparable")
     };
-    // `id integer PRIMARY KEY` in a file, and as SQLite is read.
-    let (file, live) = (
-        shop(true, "integer", &["id"]),
-        shop(false, "integer", &["id"]),
-    );
-    assert_eq!(changes(EngineKind::Sqlite, &live, &file), vec![]);
-    assert_eq!(changes(EngineKind::Sqlite, &file, &live), vec![]);
-    // Another change of the column does not speak of NULLs.
-    let text = shop(false, "text", &["id"]);
-    let [change] = &changes(EngineKind::Sqlite, &file, &text)[..] else {
+    // The rowid, and the keys of STRICT and WITHOUT ROWID tables, never hold one.
+    for (type_name, options) in [
+        ("INTEGER", plain),
+        ("text", |t| t.strict = true),
+        ("text", |t| t.without_rowid = true),
+    ] {
+        let (bare, said) = (
+            shop(true, type_name, options),
+            shop(false, type_name, options),
+        );
+        assert_eq!(changes(&bare, &said), vec![]);
+        assert_eq!(changes(&said, &bare), vec![]);
+    }
+    // Any other key does unless it says otherwise.
+    let (bare, said) = (shop(true, "text", plain), shop(false, "text", plain));
+    let [loosened] = &changes(&said, &bare)[..] else {
         panic!("one change");
     };
-    let why = change.destructive.as_deref().unwrap_or_default();
-    assert!(!why.contains("NOT NULL"), "{why}");
-    // A column outside the key, and other engines, are compared as before.
-    let (loose, strict) = (
-        shop(true, "integer", &["n"]),
-        shop(false, "integer", &["n"]),
-    );
-    assert_eq!(changes(EngineKind::Sqlite, &loose, &strict).len(), 1);
-    assert_eq!(changes(PG, &file, &live).len(), 1);
+    assert_eq!(loosened.destructive, None);
+    let [tightened] = &changes(&bare, &said)[..] else {
+        panic!("one change");
+    };
+    let why = tightened.destructive.as_deref().unwrap_or_default();
+    assert!(why.contains("NOT NULL on id fails"), "{why}");
 }
 
 fn engines() -> impl Strategy<Value = EngineKind> {
