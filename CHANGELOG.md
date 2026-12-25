@@ -26,6 +26,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 - `CLAUDE.md`: changelog entries are short, written for the end user, and link the related GitHub issue.
 - Added the saved-connection data for folders of DDL files and a capability that says whether statements run.
+- Folders of DDL files are now saved in `connections.toml` (now version 2) and in workspaces (format 2 only when they hold one).
 - Design for DDL folders as data sources (`docs/superpowers/specs/2026-12-25-ddl-folder-data-sources-design.md`). Its build plan is in `docs/superpowers/plans/`.
 - Design and build plan for newer files and weekly tests (`docs/superpowers/specs/2026-12-24-newer-files-and-weekly-tests-design.md`).
 - The slow CI checks run weekly (`weekly.yml`) instead of nightly, and test each PostgreSQL and CockroachDB version once.

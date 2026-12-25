@@ -4,27 +4,28 @@
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use saveslot_core::{ConnectionProfile, FolderMeta};
+use saveslot_core::{ConnectionProfile, FolderMeta, SavedProfile, complete_saved_profile};
 use serde::{Deserialize, Serialize};
 
 use crate::fsutil::atomic_write;
 use crate::newer::Format;
 use crate::{Store, StoreError};
 
-pub const CONNECTIONS_VERSION: u32 = 1;
+pub const CONNECTIONS_VERSION: u32 = 2;
 pub(crate) const FORMAT: Format = Format {
     file: "connections.toml",
     version: CONNECTIONS_VERSION,
-    needs: "0.1.0",
+    needs: "0.10.0",
 };
 
 #[derive(Serialize, Deserialize)]
-struct ConnectionsFile {
+struct ConnectionsFile<P = ConnectionProfile> {
     version: u32,
     #[serde(skip_deserializing)]
     needs: &'static str,
-    #[serde(default)]
-    connections: Vec<ConnectionProfile>,
+    // Named, or serde asks for `P: Default`.
+    #[serde(default = "Vec::new")]
+    connections: Vec<P>,
     /// Folders with a colour or no profiles; others exist through their profiles' `folder`.
     #[serde(default, rename = "folders", skip_serializing_if = "Vec::is_empty")]
     folders: Vec<FolderMeta>,
@@ -36,6 +37,16 @@ pub struct LoadedConnections {
     pub profiles: Vec<ConnectionProfile>,
     pub folders: Vec<FolderMeta>,
     pub notice: Option<String>,
+}
+
+fn parse(text: &str) -> Result<ConnectionsFile, toml::de::Error> {
+    let mut file: toml::Table = toml::from_str(text)?;
+    if let Some(toml::Value::Array(entries)) = file.get_mut("connections") {
+        for entry in entries.iter_mut().filter_map(toml::Value::as_table_mut) {
+            complete_saved_profile(entry);
+        }
+    }
+    file.try_into()
 }
 
 impl Store {
@@ -66,7 +77,7 @@ impl Store {
                 };
             }
         };
-        match toml::from_str::<ConnectionsFile>(&text) {
+        match parse(&text) {
             Ok(f) => LoadedConnections {
                 profiles: f.connections,
                 folders: f.folders,
@@ -108,7 +119,7 @@ impl Store {
         let file = ConnectionsFile {
             version: FORMAT.version,
             needs: FORMAT.needs,
-            connections: profiles.to_vec(),
+            connections: profiles.iter().map(SavedProfile).collect(),
             folders: folders.to_vec(),
         };
         let text =
@@ -121,7 +132,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use saveslot_core::{EnvTag, TlsMode};
+    use saveslot_core::{DdlSettings, EngineKind, EnvTag, SqliteSettings, TlsMode};
 
     fn store() -> (tempfile::TempDir, Store) {
         let d = tempfile::tempdir().unwrap();
@@ -214,7 +225,95 @@ mod tests {
         s.save_connections(&[p], &[]).unwrap();
         let text = fs::read_to_string(s.config_dir.join("connections.toml")).unwrap();
         assert!(!text.contains("SuperSecretPw1"));
-        assert!(text.contains("version = 1"));
+        assert!(text.contains("version = 2"));
+    }
+
+    const ID: &str = "6f1b0f9e-0000-4000-8000-000000000001";
+
+    fn folder_profile() -> ConnectionProfile {
+        let mut p = ConnectionProfile::ddl_folder(
+            "Shop schema",
+            EngineKind::Postgres,
+            DdlSettings {
+                path: "/code/shop/db".into(),
+                schema: None,
+                read_first: Vec::new(),
+            },
+        );
+        p.id = ID.parse().unwrap();
+        p
+    }
+
+    fn written(s: &Store) -> String {
+        fs::read_to_string(s.config_dir.join("connections.toml")).unwrap()
+    }
+
+    #[test]
+    fn a_saved_ddl_folder_holds_only_what_a_folder_has_and_round_trips() {
+        let (_d, s) = store();
+        let mut p = folder_profile();
+        s.save_connections(std::slice::from_ref(&p), &[]).unwrap();
+        assert_eq!(
+            written(&s),
+            format!(
+                "version = 2\nneeds = \"0.10.0\"\n\n[[connections]]\nid = \"{ID}\"\n\
+                 name = \"Shop schema\"\nengine = \"postgres\"\ndatabase = \"Shop schema\"\n\n\
+                 [connections.ddl]\npath = \"/code/shop/db\"\n"
+            )
+        );
+        assert_eq!(s.load_connections().profiles, vec![p.clone()]);
+
+        p.color = EnvTag::Prod;
+        p.folder = Some("Schemas".into());
+        let ddl = p.ddl.as_mut().unwrap();
+        ddl.schema = Some("shop".into());
+        ddl.read_first = vec!["types.sql".into(), "tables/".into()];
+        s.save_connections(std::slice::from_ref(&p), &[]).unwrap();
+        assert_eq!(s.load_connections().profiles, vec![p]);
+    }
+
+    #[test]
+    fn a_ddl_folder_with_only_the_keys_of_the_design_loads() {
+        let (_d, s) = store();
+        fs::create_dir_all(&s.config_dir).unwrap();
+        fs::write(
+            s.config_dir.join("connections.toml"),
+            format!(
+                "version = 2\n[[connections]]\nid = \"{ID}\"\nname = \"Shop schema\"\n\
+                 engine = \"postgres\"\n[connections.ddl]\npath = \"/code/shop/db\"\n"
+            ),
+        )
+        .unwrap();
+        let l = s.load_connections();
+        assert_eq!((l.profiles, l.notice), (vec![folder_profile()], None));
+    }
+
+    #[test]
+    fn server_and_sqlite_entries_are_written_as_before_and_need_their_keys() {
+        let (_d, s) = store();
+        let sqlite = ConnectionProfile::sqlite("f", SqliteSettings::new("/data/app.db"));
+        let profiles = vec![sample(), sqlite];
+        s.save_connections(&profiles, &[]).unwrap();
+        #[derive(Serialize)]
+        struct Before {
+            version: u32,
+            needs: &'static str,
+            connections: Vec<ConnectionProfile>,
+        }
+        let before = Before {
+            version: 2,
+            needs: "0.10.0",
+            connections: profiles,
+        };
+        assert_eq!(written(&s), toml::to_string_pretty(&before).unwrap());
+
+        fs::write(
+            s.config_dir.join("connections.toml"),
+            format!("version = 2\n[[connections]]\nid = \"{ID}\"\nname = \"x\"\n"),
+        )
+        .unwrap();
+        let notice = s.load_connections().notice.unwrap();
+        assert!(notice.contains("missing field `host`"), "{notice}");
     }
 
     #[test]

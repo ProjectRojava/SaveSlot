@@ -344,6 +344,74 @@ fn is_postgres(e: &crate::EngineKind) -> bool {
     *e == crate::EngineKind::Postgres
 }
 
+/// A profile as `connections.toml` and `workspace.toml` hold it. A DDL folder has no server, so
+/// none of the server's keys are written for it; [`complete_saved_profile`] reads them back.
+pub struct SavedProfile<'a>(pub &'a ConnectionProfile);
+
+impl Serialize for SavedProfile<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        /// The engine is written even for PostgreSQL: it is the folder's dialect.
+        #[derive(Serialize)]
+        struct Folder<'a> {
+            id: Uuid,
+            name: &'a str,
+            engine: crate::EngineKind,
+            #[serde(skip_serializing_if = "is_untagged")]
+            color: EnvTag,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            folder: Option<&'a str>,
+            database: &'a str,
+            ddl: &'a DdlSettings,
+        }
+        let p = self.0;
+        match &p.ddl {
+            None => p.serialize(serializer),
+            Some(ddl) => Folder {
+                id: p.id,
+                name: &p.name,
+                engine: p.engine,
+                color: p.color,
+                folder: p.folder.as_deref(),
+                database: &p.database,
+                ddl,
+            }
+            .serialize(serializer),
+        }
+    }
+}
+
+fn is_untagged(tag: &EnvTag) -> bool {
+    *tag == EnvTag::None
+}
+
+/// Gives a saved DDL folder entry the keys [`SavedProfile`] leaves out (and `database`, which
+/// defaults to the name), so it reads as a [`ConnectionProfile`]. Other entries are not touched.
+pub fn complete_saved_profile(entry: &mut toml::Table) {
+    if !entry.contains_key("ddl") {
+        return;
+    }
+    let name = entry.get("name").and_then(toml::Value::as_str);
+    let folder = DdlSettings {
+        path: PathBuf::new(),
+        schema: None,
+        read_first: Vec::new(),
+    };
+    let profile = ConnectionProfile::ddl_folder(
+        name.unwrap_or_default(),
+        crate::EngineKind::Postgres,
+        folder,
+    );
+    // Cannot fail for a profile made here; if it did, the missing keys would be reported.
+    let Ok(defaults) = toml::Table::try_from(profile) else {
+        return;
+    };
+    for (key, value) in defaults {
+        if !matches!(key.as_str(), "id" | "name" | "ddl") {
+            entry.entry(key).or_insert(value);
+        }
+    }
+}
+
 /// How a SQLite file is opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -1216,7 +1284,7 @@ mod tests {
         };
         let pg = EngineKind::Postgres;
         // A `read_first` entry that does not exist is a problem shown later, not a refusal.
-        assert_eq!(make(pg, &dir.0, None, &["a.sql"]), Ok(()));
+        assert_eq!(make(pg, &dir.0, None, &["a.sql", "tables/"]), Ok(()));
         assert!(
             make(pg, std::path::Path::new(""), None, &[])
                 .unwrap_err()

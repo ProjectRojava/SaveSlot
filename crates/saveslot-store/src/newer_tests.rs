@@ -304,7 +304,7 @@ fn saved_files_say_which_release_they_need() {
     save_all(&s);
     for (name, release) in [
         ("settings.toml", "0.8.0"),
-        ("connections.toml", "0.1.0"),
+        ("connections.toml", "0.10.0"),
         ("virtual.toml", "0.7.0"),
         ("diagrams.toml", "0.7.0"),
         ("workspaces.toml", "0.9.0"),

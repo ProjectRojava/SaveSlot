@@ -6,7 +6,9 @@ use std::fs;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
-use saveslot_core::workspace::{RelPath, WorkspaceDoc, check_secrets, resolve_mapping};
+use saveslot_core::workspace::{
+    RelPath, WORKSPACE_FORMAT, WorkspaceDoc, check_secrets, resolve_mapping,
+};
 use saveslot_core::{AuthSource, EnvTag, VirtualSchema};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -180,9 +182,15 @@ impl OpenWorkspace {
         if name.ends_with(".toml")
             && let Ok(old) = fs::read_to_string(&path)
         {
+            // Only `workspace.toml` has moved past format 1.
+            let newest = if name == WORKSPACE_FILE {
+                WORKSPACE_FORMAT
+            } else {
+                1
+            };
             match toml::from_str::<toml::Table>(&old) {
                 Err(_) => return Err(WorkspaceError::Unreadable { file }),
-                Ok(t) if t.get("format").and_then(toml::Value::as_integer) > Some(1) => {
+                Ok(t) if t.get("format").and_then(toml::Value::as_integer) > Some(newest) => {
                     return Err(WorkspaceError::Newer { file });
                 }
                 Ok(_) => {}

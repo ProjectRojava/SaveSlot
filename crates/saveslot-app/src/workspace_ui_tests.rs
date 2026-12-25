@@ -6,7 +6,7 @@ use std::path::Path;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
-use saveslot_core::{ConnectionProfile, EnvTag, Secret};
+use saveslot_core::{ConnectionProfile, DdlSettings, EngineKind, EnvTag, Secret};
 
 use crate::app_view::AppView;
 use crate::connection_manager::ConnectionManager;
@@ -264,6 +264,90 @@ fn a_folder_with_a_broken_workspace_file_says_so_and_leaves_it(cx: &mut TestAppC
     assert!(notice.contains("line 2"), "{notice}");
     assert!(a.save(cx, own_profile("Shop"), None, true).is_err());
     assert_eq!(file_text(dir.path()), broken);
+}
+
+fn folder_source(path: &Path) -> ConnectionProfile {
+    ConnectionProfile::ddl_folder(
+        "Schema",
+        EngineKind::Postgres,
+        DdlSettings {
+            path: path.to_path_buf(),
+            schema: None,
+            read_first: Vec::new(),
+        },
+    )
+}
+
+#[gpui_kit::test]
+fn a_shared_ddl_folder_is_saved_relative_and_known_by_its_full_path(cx: &mut TestAppContext) {
+    let dir = folder(&[]);
+    let root = fs::canonicalize(dir.path()).unwrap();
+    fs::create_dir(root.join("db")).unwrap();
+    let a = app(cx, &[]);
+    a.open_folder(cx, &root);
+    a.save(cx, folder_source(&root.join("db")), None, true)
+        .unwrap();
+    let text = file_text(&root);
+    assert!(text.contains("path = \"db\""), "{text}");
+    let shown = a.profile(cx, "Schema");
+    assert_eq!(shown.ddl.as_ref().unwrap().path, root.join("db"));
+
+    // The workspace folder itself.
+    let mut moved = shown;
+    moved.ddl.as_mut().unwrap().path = root.clone();
+    a.save(cx, moved, None, true).unwrap();
+    let text = file_text(&root);
+    assert!(text.contains("path = \".\""), "{text}");
+    assert_eq!(
+        a.profile(cx, "Schema").ddl.unwrap().path.as_os_str(),
+        root.as_os_str()
+    );
+}
+
+#[gpui_kit::test]
+fn a_ddl_folder_outside_the_workspace_cannot_be_shared(cx: &mut TestAppContext) {
+    let dir = folder(&[]);
+    let outside = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let a = app(cx, &[]);
+    a.open_folder(cx, &root);
+    let before = file_text(&root);
+    for path in [outside.path().to_path_buf(), root.join("../elsewhere")] {
+        let e = a.save(cx, folder_source(&path), None, true).unwrap_err();
+        assert_eq!(
+            e,
+            "A workspace data source can only use a folder inside the workspace."
+        );
+    }
+    assert_eq!(file_text(&root), before);
+    assert!(a.names(cx).is_empty());
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_shared_ddl_folder_that_is_a_link_out_is_left_out(cx: &mut TestAppContext) {
+    let dir = folder(&[folder_source(Path::new("db"))]);
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("db")).unwrap();
+    let a = app(cx, &[]);
+    a.open_folder(cx, dir.path());
+    assert!(a.names(cx).is_empty());
+    let notice = a
+        .manager
+        .read_with(cx, |m, _| m.workspace_notice.clone())
+        .expect("a notice");
+    assert!(
+        notice.contains("Schema") && notice.contains("outside the workspace"),
+        "{notice}"
+    );
+    // Saving such a folder is refused too.
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let before = file_text(&root);
+    assert!(
+        a.save(cx, folder_source(&root.join("db")), None, true)
+            .is_err()
+    );
+    assert_eq!(file_text(&root), before);
 }
 
 #[gpui_kit::test]

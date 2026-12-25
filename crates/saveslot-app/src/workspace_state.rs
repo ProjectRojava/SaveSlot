@@ -9,16 +9,18 @@ mod git;
 mod index;
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::{App, Entity};
 use saveslot_core::workspace::{
-    Mapping, RelPath, not_shareable, resolve_mapping, secret_key, shareable_source,
+    Mapping, RelPath, leaves_workspace, not_shareable, resolve_mapping, secret_key,
+    shareable_source,
 };
 use saveslot_core::{AuthSource, ConnectionProfile, EnvTag, VirtualSchema};
 use saveslot_store::{OpenWorkspace, Store, WorkspaceError, WorkspaceUser, open_workspace};
 use uuid::Uuid;
 
+use crate::query_tab::leads_out;
 use crate::state::AppState;
 
 pub(crate) use index::Index;
@@ -77,12 +79,11 @@ impl WorkspaceState {
                 "This workspace was made by a newer SaveSlot and will not be changed.".into(),
             );
         }
-        self.notice = (!notes.is_empty()).then(|| notes.join("\n"));
         self.mappings = self.open.doc.mappings();
         let workspace = self.open.doc.id();
         self.entries = sources
             .into_iter()
-            .map(|mut p| {
+            .filter_map(|mut p| {
                 let source = p.id;
                 p.id = secret_key(workspace, &p);
                 if let Some(file) = &mut p.sqlite
@@ -90,15 +91,30 @@ impl WorkspaceState {
                 {
                     file.path = self.open.root.join(&file.path);
                 }
+                if let Some(ddl) = &mut p.ddl {
+                    if ddl.path == Path::new(".") {
+                        ddl.path = self.open.root.clone();
+                    } else {
+                        ddl.path = self.open.root.join(&ddl.path);
+                        if leads_out(&ddl.path, &self.open.root) {
+                            notes.push(format!(
+                                "{}: left out, because a link leads it outside the workspace.",
+                                p.name
+                            ));
+                            return None;
+                        }
+                    }
+                }
                 if let Some(own) = self.user.password_sources.get(&p.id) {
                     p.auth_source = own.clone();
                 }
                 if let Some(tag) = self.user.colors.get(&source) {
                     p.color = *tag;
                 }
-                Entry { source, profile: p }
+                Some(Entry { source, profile: p })
             })
             .collect();
+        self.notice = (!notes.is_empty()).then(|| notes.join("\n"));
     }
 
     pub fn sources(&self) -> impl Iterator<Item = &ConnectionProfile> {
@@ -142,6 +158,14 @@ impl WorkspaceState {
             && let Ok(inside) = db.path.strip_prefix(&self.open.root)
         {
             db.path = inside.to_path_buf();
+        }
+        if let Some(ddl) = &mut file.ddl {
+            // Refused here: once written, the data source would be left out when read back.
+            let outside = "A workspace data source can only use a folder inside the workspace.";
+            ddl.path = self.inside(&ddl.path).ok_or(outside)?;
+            if leaves_workspace(ddl) {
+                return Err(outside.into());
+            }
         }
         let before = self.open.doc.clone();
         self.open.doc.set_source(&file);
@@ -190,6 +214,19 @@ impl WorkspaceState {
         self.keep_user(store);
         self.reload();
         Ok(())
+    }
+
+    /// `folder` as a DDL data source names it in the file: relative, with `/` separators, and `.`
+    /// for the workspace folder. `None` when it is not in the workspace, links followed.
+    fn inside(&self, folder: &Path) -> Option<PathBuf> {
+        let rel = self.relative(folder)?;
+        if leads_out(folder, &self.open.root) {
+            return None;
+        }
+        Some(match rel.as_str() {
+            "" => ".".into(),
+            path => path.into(),
+        })
     }
 
     fn relative(&self, path: &Path) -> Option<RelPath> {
@@ -313,11 +350,7 @@ impl WorkspaceState {
     }
 
     /// Remember which folders outside the workspace this user lists beside it.
-    pub fn set_attached(
-        &mut self,
-        store: &Store,
-        attached: Vec<std::path::PathBuf>,
-    ) -> Result<(), String> {
+    pub fn set_attached(&mut self, store: &Store, attached: Vec<PathBuf>) -> Result<(), String> {
         self.user.attached = attached;
         store
             .save_workspace_user(self.open.doc.id(), &self.user)

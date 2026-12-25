@@ -13,9 +13,14 @@ use uuid::Uuid;
 
 pub use secrets::{SecretFound, check_secrets};
 
-use crate::profile::{AuthSource, ConnectionProfile, Transport};
+use crate::profile::{
+    AuthSource, ConnectionProfile, DdlSettings, SavedProfile, Transport, complete_saved_profile,
+};
 
-pub const WORKSPACE_FORMAT: i64 = 1;
+/// The newest format this version reads and writes.
+pub const WORKSPACE_FORMAT: i64 = 2;
+/// What a workspace is written as until it holds a DDL folder, which SaveSlot 0.9 cannot read.
+const BASE_FORMAT: i64 = 1;
 
 /// Why a workspace file could not be read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -119,7 +124,7 @@ pub fn secret_key(workspace: Uuid, p: &ConnectionProfile) -> Uuid {
         Transport::HttpConnect { host, port, user } => format!("http {host:?} {port} {user:?}"),
     };
     // Debug-quoted, so no value can imitate the separator.
-    let target = format!(
+    let mut target = format!(
         "{}|{}|{:?}|{}|{:?}|{:?}|{transport}|{:?}|{:?}|{:?}|{:?}",
         p.id,
         p.engine.display_name(),
@@ -132,6 +137,10 @@ pub fn secret_key(workspace: Uuid, p: &ConnectionProfile) -> Uuid {
         p.options.get("options"),
         p.sqlite.as_ref().map(|s| &s.path),
     );
+    // Added only when there is one: the keys of other data sources must not change.
+    if let Some(ddl) = &p.ddl {
+        target.push_str(&format!("|{:?}", ddl.path));
+    }
     Uuid::new_v5(&workspace, target.as_bytes())
 }
 
@@ -183,15 +192,43 @@ pub fn shareable_source(source: &AuthSource) -> bool {
     )
 }
 
+/// Whether a DDL folder, or one of the files it reads first, is named by a path that could leave
+/// the folder it is relative to.
+pub fn leaves_workspace(ddl: &DdlSettings) -> bool {
+    ddl.path.to_str().and_then(RelPath::new).is_none()
+        || ddl.read_first.iter().any(|e| RelPath::new(e).is_none())
+}
+
+/// Leaves out a DDL folder that points outside the workspace, and writes the path of one inside it
+/// the one way (`.`, or with `/`), so its key does not depend on how it was typed.
+fn confine(mut p: ConnectionProfile) -> Result<ConnectionProfile, String> {
+    if let Some(ddl) = &mut p.ddl {
+        let inside = ddl.path.to_str().and_then(RelPath::new);
+        match inside {
+            Some(path) if !leaves_workspace(ddl) => ddl.path = path.key().into(),
+            _ => {
+                return Err(format!(
+                    "{}: left out, because it points outside the workspace.",
+                    p.name
+                ));
+            }
+        }
+    }
+    Ok(p)
+}
+
 /// A table as a profile, unsanitised.
 fn read_source(t: &Table) -> Result<ConnectionProfile, String> {
     let mut doc = DocumentMut::new();
     *doc.as_table_mut() = t.clone();
-    toml::from_str(&doc.to_string()).map_err(|e| e.message().to_string())
+    let message = |e: toml::de::Error| e.message().to_string();
+    let mut entry: toml::Table = toml::from_str(&doc.to_string()).map_err(message)?;
+    complete_saved_profile(&mut entry);
+    entry.try_into().map_err(message)
 }
 
 fn source_table(p: &ConnectionProfile) -> Option<Table> {
-    let text = toml::to_string(p).ok()?;
+    let text = toml::to_string(&SavedProfile(p)).ok()?;
     Some(text.parse::<DocumentMut>().ok()?.as_table().clone())
 }
 
@@ -228,7 +265,7 @@ pub struct WorkspaceDoc {
 impl WorkspaceDoc {
     pub fn new(id: Uuid) -> Self {
         let mut doc = DocumentMut::new();
-        doc["format"] = value(WORKSPACE_FORMAT);
+        doc["format"] = value(BASE_FORMAT);
         doc["id"] = value(id.to_string());
         Self { doc }
     }
@@ -290,14 +327,15 @@ impl WorkspaceDoc {
                     found.key, found.what
                 ));
             }
-            match read_source(table) {
-                Ok(p) if out.iter().any(|o| o.id == p.id) => {
+            match read_source(table).map(confine) {
+                Ok(Err(outside)) => warnings.push(outside),
+                Ok(Ok(p)) if out.iter().any(|o| o.id == p.id) => {
                     warnings.push(format!(
                         "{}: a second data source with the same id.",
                         p.name
                     ));
                 }
-                Ok(p) => {
+                Ok(Ok(p)) => {
                     let (p, w) = sanitise(p);
                     out.push(p);
                     warnings.extend(w);
@@ -333,6 +371,10 @@ impl WorkspaceDoc {
                 merge(entry, &old, &new);
             }
             None => all.push(new),
+        }
+        let format = self.doc.get("format").and_then(Item::as_integer);
+        if p.ddl.is_some() && format.is_none_or(|f| f < WORKSPACE_FORMAT) {
+            self.doc["format"] = value(WORKSPACE_FORMAT);
         }
     }
 
