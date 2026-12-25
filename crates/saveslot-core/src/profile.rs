@@ -518,6 +518,18 @@ pub struct DdlSettings {
 }
 
 impl DdlSettings {
+    /// Refuses a relative path: it would mean a different folder for each place SaveSlot is
+    /// started from. For whatever reads the folder without validating the profile first.
+    pub fn check_full_path(&self) -> Result<(), CoreError> {
+        if self.path.is_absolute() {
+            return Ok(());
+        }
+        Err(CoreError::Invalid(format!(
+            "type the full path of the folder; {} is not one",
+            self.path.display()
+        )))
+    }
+
     /// The schema of names written without one. Empty for MySQL and MariaDB when none is given:
     /// they have no default.
     pub fn default_schema(&self, dialect: crate::EngineKind) -> String {
@@ -692,13 +704,7 @@ impl ConnectionProfile {
         if settings.path.as_os_str().is_empty() {
             return bad("choose a folder".into());
         }
-        // A relative path would mean a different folder for each place SaveSlot is started from.
-        if !settings.path.is_absolute() {
-            return bad(format!(
-                "type the full path of the folder; {} is not one",
-                settings.path.display()
-            ));
-        }
+        settings.check_full_path()?;
         if !settings.path.is_dir() {
             return bad(format!("folder not found: {}", settings.path.display()));
         }
@@ -786,8 +792,11 @@ impl ConnectionProfile {
 
     /// The engine to show for this profile. The profile only knows its driver (a PostgreSQL profile
     /// may reach CockroachDB), so the server it reached last time ("CockroachDB v26.1.0") decides,
-    /// then the one its URL named.
+    /// then the one its URL named. A DDL folder reaches no server: it has its dialect.
     pub fn engine_reached(&self, last_server: Option<&str>) -> crate::EngineKind {
+        if self.ddl.is_some() {
+            return self.engine;
+        }
         last_server
             .and_then(|s| s.split_whitespace().next())
             .and_then(crate::EngineKind::from_display_name)
@@ -1487,5 +1496,16 @@ mod tests {
         p.expected_flavor = Some(ServerFlavor::Cockroach);
         assert_eq!(p.engine_reached(None), EngineKind::Cockroach);
         assert_eq!(p.engine_reached(Some("")), EngineKind::Cockroach);
+        // A folder reaches no server: one it was before says nothing about its dialect.
+        p.ddl = Some(DdlSettings {
+            path: PathBuf::from("/db"),
+            schema: None,
+            read_first: Vec::new(),
+        });
+        p.engine = EngineKind::Sqlite;
+        assert_eq!(
+            p.engine_reached(Some("CockroachDB v26.1.0")),
+            EngineKind::Sqlite
+        );
     }
 }

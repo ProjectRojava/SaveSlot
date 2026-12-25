@@ -349,6 +349,68 @@ fn a_subfolder_moved_in_or_out_is_noticed(cx: &mut TestAppContext) {
     assert!(has_label(&rows(cx, &c), "t"));
 }
 
+/// A folder that is a repository root is written to all the time by builds and tools.
+#[gpui_kit::test]
+fn only_what_the_reader_looks_at_is_read_again(cx: &mut TestAppContext) {
+    let (c, dir) = open_folder(cx, &[("t.sql", T)], EngineKind::Postgres);
+    write(dir.path(), "out/first.log", "1");
+    quiet(cx, &c.conns);
+    let count = reads(cx, &c.conns);
+    write(dir.path(), "out/first.log", "rewritten");
+    write(dir.path(), "out/second.log", "new, in a subfolder");
+    write(dir.path(), "build.log", "new, in the folder");
+    quiet(cx, &c.conns);
+    assert_eq!(reads(cx, &c.conns), count);
+
+    write(dir.path(), "t.sql", "CREATE TABLE u (id int);");
+    follow(cx, "the changed file", |cx| has_label(&rows(cx, &c), "u"));
+    write(dir.path(), "w.SQL", "CREATE TABLE w (id int);");
+    follow(cx, "the file in capitals", |cx| {
+        has_label(&rows(cx, &c), "w")
+    });
+    fs::remove_file(dir.path().join("w.SQL")).unwrap();
+    follow(cx, "the deleted file", |cx| !has_label(&rows(cx, &c), "w"));
+}
+
+/// Temporary files of a build are gone when they are looked at, so they still count: a slow folder
+/// must then not be read without a pause.
+#[gpui_kit::test]
+fn after_a_slow_read_the_next_change_waits_as_long(cx: &mut TestAppContext) {
+    let (c, dir) = open_folder(cx, &[("t.sql", T)], EngineKind::Postgres);
+    quiet(cx, &c.conns);
+    let count = reads(cx, &c.conns);
+    c.conns.update(cx, |p, cx| p.load_model(NAME, true, cx));
+    while reads(cx, &c.conns) == count {
+        assert!(cx.executor().tick(), "the read did not start");
+    }
+    // It took a minute.
+    c.conns.update(cx, |p, _| {
+        let ddl = p.ddl.as_mut().unwrap();
+        ddl.backdate_read_for_test(Duration::from_secs(60));
+    });
+    wait_for(cx, "the reading to end", |cx| {
+        c.conns
+            .read_with(cx, |p, _| p.ddl.as_ref().unwrap().cancel_for_test())
+            .is_none()
+    });
+
+    write(dir.path(), "u.sql", "CREATE TABLE u (id int);");
+    // Half of the minute; the report of the write is in long before the end.
+    for _ in 0..60 {
+        std::thread::sleep(Duration::from_millis(20));
+        tick(cx);
+        cx.run_until_parked();
+    }
+    assert_eq!(reads(cx, &c.conns), count + 1);
+    // Asking is answered at once.
+    c.conns.update(cx, |p, cx| p.load_model(NAME, true, cx));
+    wait_for(cx, "the asked read", |cx| has_label(&rows(cx, &c), "u"));
+    assert_eq!(reads(cx, &c.conns), count + 2);
+    follow(cx, "the change that waited", |cx| {
+        reads(cx, &c.conns) == count + 3
+    });
+}
+
 #[gpui_kit::test]
 fn an_empty_folder_opens_and_says_so(cx: &mut TestAppContext) {
     let (c, dir) = open_folder(cx, &[], EngineKind::Postgres);
@@ -2806,4 +2868,61 @@ fn a_workspace_folder_that_comes_to_lead_out_is_not_compared(cx: &mut TestAppCon
     std::os::unix::fs::symlink(outside.path(), dir.path().join("db")).unwrap();
     let why = compared(cx, &tab).unwrap_err();
     assert!(why.contains("outside the workspace"), "{why}");
+}
+
+/// Puts `p` among the saved connections, where compare looks for folders.
+fn save(cx: &mut TestAppContext, p: &ConnectionProfile) {
+    cx.read(|cx| {
+        cx.global::<AppState>()
+            .store
+            .save_connections(std::slice::from_ref(p), &[])
+    })
+    .unwrap();
+}
+
+/// Connecting refuses it; a comparison must not read it from wherever SaveSlot was started.
+#[gpui_kit::test]
+fn a_saved_folder_with_a_relative_path_is_not_compared(cx: &mut TestAppContext) {
+    let (c, dir) = open_folder(cx, &[("t.sql", T)], EngineKind::Postgres);
+    let mut wanted = folder_profile(dir.path(), EngineKind::Postgres);
+    wanted.name = "Wanted".into();
+    // There is such a folder where the tests run.
+    wanted.ddl.as_mut().unwrap().path = "src".into();
+    save(cx, &wanted);
+    let tab = open_compare(cx, &c, "public");
+    tab.update(cx, |t, cx| t.set_source_for_test(1, &wanted, cx));
+    let why = compared(cx, &tab).unwrap_err();
+    assert_eq!(why, wanted.validate().unwrap_err().to_string());
+    assert!(why.contains("full path"), "{why}");
+}
+
+/// On MySQL and MariaDB a schema is a database, which may be named otherwise than the one the
+/// files were written for.
+#[gpui_kit::test]
+fn a_folder_of_another_schema_says_how_to_compare_it_anyway(cx: &mut TestAppContext) {
+    for dialect in [EngineKind::MySql, EngineKind::MariaDb] {
+        let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        for dir in &dirs {
+            write(dir.path(), "a.sql", T);
+        }
+        let mut own = folder_profile(dirs[0].path(), dialect);
+        own.ddl.as_mut().unwrap().schema = Some("shop_dev".into());
+        let c = connect_profile(cx, own, None, |_| {});
+        settled(cx, &c.conns);
+        let mut wanted = folder_profile(dirs[1].path(), dialect);
+        wanted.name = "Wanted".into();
+        save(cx, &wanted);
+
+        let tab = open_compare(cx, &c, "shop_dev");
+        tab.update(cx, |t, cx| t.set_source_for_test(1, &wanted, cx));
+        let why = compared(cx, &tab).unwrap_err();
+        assert!(
+            why.contains("define nothing in the schema shop_dev"),
+            "{why}"
+        );
+        assert!(why.contains("choose DDL files"), "{why}");
+        // What it says to do works.
+        tab.update(cx, |t, cx| t.set_folder_for_test(1, dirs[1].path(), cx));
+        assert_eq!(compared(cx, &tab), Ok(Vec::new()), "{dialect:?}");
+    }
 }

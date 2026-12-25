@@ -7,6 +7,10 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 ### Added
 
 - DDL folders: open a folder of `.sql` files as a data source to browse it, write SQL against it and compare it with a database. Nothing in it runs.
+- DDL folders: a change to a file that is not `.sql` no longer reads the folder again, and a folder that is slow to read pauses between reads.
+- DDL folders: a connection changed into a folder now shows the icon of its dialect, not of the server it used before.
+- Schema compare: a DDL source saved without the full path of its folder is now refused, as when connecting.
+- Schema compare: when a DDL source defines nothing in the compared schema because it was written for another, the message now says how to compare it anyway.
 - When a newer version of SaveSlot saved your files, SaveSlot now stops and tells you which version you need. It changes nothing.
 - SaveSlot warns you when it cannot keep the text of your consoles and unsaved files for the next start. It asks before you quit or disconnect, so you can save the text first.
 
@@ -43,11 +47,13 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - SQLite: schema compare and the table dialog no longer drop a trigger that writes the name of its table or view in other capitals.
 - MySQL and MariaDB: schema compare no longer takes a unique key on the start of a column for one on the whole column.
 - Schema compare: choosing the other direction while a comparison runs now changes the script too.
-- SQLite: comparing with DDL files now finds a table that an index, trigger or `ALTER TABLE` writes in other capitals.
+- SQLite: comparing with DDL files now finds a table that an index, trigger, foreign key or `ALTER TABLE` writes in other capitals.
 - CockroachDB: comparing with DDL files now reads `INT` and `INTEGER`, and arrays of them, as 8 bytes.
 
 ### Internal
 
+- Docs: what schema compare does not name with `INHERITS` and partitions, a CockroachDB table with indexes inside, and what changing a shared DDL folder does.
+- Tests for which workspace files are written over at format 2 and 3.
 - DDL folders, SQLite: only a table or view, not a trigger, gives a foreign key the spelling of its table.
 - DDL folders (ADR-097): a session without a server that refuses to run anything, one `RUNS_STATEMENTS` capability, and one folder reader shared with schema compare that says where each object is defined.
 - DDL folders are saved in `connections.toml` (now version 2) and `workspace.toml` (format 2 only when it holds one). Design and plan are in `docs/superpowers/`.

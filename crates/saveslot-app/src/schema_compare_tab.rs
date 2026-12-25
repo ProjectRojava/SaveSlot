@@ -118,6 +118,8 @@ enum Files {
 
 impl FileSide {
     fn load(self, cancel: &AtomicBool) -> Result<Loaded, String> {
+        // Set for a saved folder whose own schema is not the one compared.
+        let mut other_schema = false;
         let (name, label, engine, read, only) = match self.from {
             Files::Loose(folder, engine) => {
                 let (files, mut reports) = ddl_files(&folder, cancel)?;
@@ -137,6 +139,7 @@ impl FileSide {
                 }
                 let read = read_source(&p, cancel)?;
                 let label = t!("compare-source-label", name = p.name.clone());
+                other_schema = self.schema.is_some() && self.schema != default_schema(&p);
                 // With files on the other side too, the first saved folder says which schema.
                 let only = self.schema.or_else(|| default_schema(&p));
                 (p.name, label, p.engine, read, only)
@@ -146,7 +149,7 @@ impl FileSide {
         if let Some(schema) = only {
             model.schemas.retain(|s| s.name == schema);
             if model.schemas.iter().all(|s| s.objects.is_empty()) {
-                return Err(defines_nothing(&name, &schema, &read.reports));
+                return Err(defines_nothing(&name, &schema, other_schema, &read.reports));
             }
         }
         Ok(Loaded {
@@ -288,13 +291,20 @@ fn unread(reports: &[Report]) -> Vec<String> {
 }
 
 /// Why files without anything in `schema` are not compared. What was not read may be what defines
-/// it, so the first of that is named.
-fn defines_nothing(name: &str, schema: &str, reports: &[Report]) -> String {
+/// it, so the first of that is named. `other_schema` says that the files are a saved folder of
+/// another schema, which can be compared as loose files.
+fn defines_nothing(name: &str, schema: &str, other_schema: bool, reports: &[Report]) -> String {
     let mut why = t!(
         "compare-defines-nothing",
         name = name.to_owned(),
         schema = schema.to_owned()
     );
+    if other_schema {
+        why = format!(
+            "{why} {}",
+            t!("compare-other-schema", schema = schema.to_owned())
+        );
+    }
     let mut unread = reports
         .iter()
         .filter(|r| r.kind == ReportKind::Unsupported && !r.file.is_empty())

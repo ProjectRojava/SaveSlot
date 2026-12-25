@@ -69,6 +69,12 @@ struct Walk {
     unread: Vec<UnreadFile>,
 }
 
+/// Whether the reader takes a regular file at `path` as one of the folder's.
+pub fn is_sql_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("sql"))
+}
+
 /// Every `.sql` file below `root`: those `read_first` names (files or folders inside `root`) in
 /// its order, then the rest by name. What cannot be read is listed, and the others are read.
 pub fn read_ddl_folder(
@@ -189,9 +195,7 @@ fn walk(root: &Path, cancel: &AtomicBool) -> Result<Walk, DdlFolderError> {
                 _ => format!("{folder}/{}", file_name.to_string_lossy()),
             };
             let path = entry.path();
-            let sql = path
-                .extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case("sql"));
+            let sql = is_sql_file(&path);
             let mut not_read = |why: String| {
                 walk.unread.push(UnreadFile {
                     name: name.clone(),

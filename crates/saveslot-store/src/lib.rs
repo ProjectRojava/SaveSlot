@@ -42,7 +42,9 @@ pub use auth_source::{
 pub use bookmarks::{load_bookmarks, save_bookmarks};
 pub use connections::{CONNECTIONS_VERSION, LoadedConnections};
 pub use db::LocalDb;
-pub use ddl_folder::{DdlFolder, DdlFolderError, DdlText, UnreadFile, read_ddl_folder};
+pub use ddl_folder::{
+    DdlFolder, DdlFolderError, DdlText, UnreadFile, is_sql_file, read_ddl_folder,
+};
 pub use diagrams::{DiagramPosition, DiagramState, DiagramTable};
 pub use drafts::{Draft, DraftStore, MAX_DRAFT_CHARS, Recovery};
 pub use export_file::{ExportSink, default_export_dir};

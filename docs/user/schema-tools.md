@@ -175,7 +175,7 @@ Query tabs and files complete names and check your SQL against the folder. There
 
 Press Enter or double-click on an object to open its file, with the cursor on the statement that created it. A column, index or constraint without a statement of its own opens its table's. An object that is changed later with `ALTER TABLE` still opens at its `CREATE`.
 
-SaveSlot follows the files. A saved change shows up within about a second; text you have not saved does not count. Where the system cannot watch the folder, as on some network drives, SaveSlot looks every 3 seconds and tells you so. **Refresh** reads the folder again. If the folder goes away, the last structure stays and you are told.
+SaveSlot follows the files. A saved change to a `.sql` file shows up within about a second, or later for a folder that is slow to read; text you have not saved does not count. Where the system cannot watch the folder, as on some network drives, SaveSlot looks every 3 seconds and tells you so. **Refresh** reads the folder again. If the folder goes away, the last structure stays and you are told.
 
 ### What is not read
 
@@ -185,6 +185,8 @@ Click **not read** in the status bar, or choose **Show problems** in **Find acti
 - **Skipped** covers data, settings and transaction statements. Turn on **Show skipped** to see them.
 
 Do not trust a result until you have looked at what was not read.
+
+A CockroachDB `CREATE TABLE` with `INDEX` or `UNIQUE INDEX` inside it, as `SHOW CREATE TABLE` prints it, is not read: the table is listed in **Problems** and is missing. Write each index as a `CREATE INDEX` statement of its own.
 
 ### Limits
 
@@ -212,6 +214,10 @@ One schema is compared. If both sides are folders, it is the default schema of t
 folder's own window, **Database** means that folder's schemas. To compare a folder with a live database, connect to
 the database and choose **DDL source**. If the script changes the folder, you can copy or save it; SaveSlot does not
 write it into your files.
+
+On MySQL and MariaDB the database is the schema, so a DDL source written for the schema `shop` defines nothing in the
+database `shop_dev`. Choose **DDL files** and the same folder instead: names written without a schema are then read as
+`shop_dev`.
 
 Schemas are compared by name. Press **Compare**. The list shows what is only on the left, only on the right and
 different; click a line to see the object's definition on both sides. **Show equal objects** lists the rest.
@@ -244,6 +250,10 @@ privileges you gave on it.
 PostgreSQL deletes the triggers a partition has from its parent when the partition is detached. They are listed and
 ticked with the detach, and made again if the other side has them. If the other side does not have one, both start
 unticked.
+
+In PostgreSQL, dropping a column of a table that others inherit from (`INHERITS`) also deletes that column and its
+values in those tables, and a partition in another schema is dropped with its partitioned table. The script does not
+name them: look for such tables before you run it.
 
 **Left becomes right** and **Right becomes left** choose which side the script changes.
 

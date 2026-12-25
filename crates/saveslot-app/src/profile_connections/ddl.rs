@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::component::select::SelectItem;
 use gpui_kit::{AppContext as _, Context, SharedString, Task};
@@ -14,7 +14,7 @@ use saveslot_core::{ConnectionProfile, dialect_for};
 use saveslot_model::{DatabaseModel, ModelIndex, ObjectId};
 use saveslot_pg::SessionHandle;
 use saveslot_schema::{DdlFile, Places, ReadModel, Report, ReportKind, read_ddl};
-use saveslot_store::{DdlFolder, DdlFolderError, Watcher, read_ddl_folder};
+use saveslot_store::{DdlFolder, DdlFolderError, Watcher, is_sql_file, read_ddl_folder};
 
 use super::{ModelPhase, ProfileConnections, ProfileEvent, unix_now};
 use crate::i18n::t;
@@ -40,6 +40,9 @@ pub struct DdlState {
     reading: Option<Reading>,
     /// Looks for changes now and then.
     follow: Option<Task<()>>,
+    /// Changes are not taken in before this, so that a folder that is slow to read and is written
+    /// to all the time is not read without a pause. Reading it when asked does not wait.
+    rest_until: Option<Instant>,
     /// The folder was not there, so it may be another one when it is there again.
     missing: bool,
     /// The user knows that the folder cannot be read.
@@ -65,8 +68,8 @@ struct Watched {
 }
 
 struct Reading {
-    /// It has got to the files, so it may have missed a change made since.
-    begun: bool,
+    /// When it got to the files; from then on it may miss a change.
+    begun: Option<Instant>,
     again: bool,
     cancel: Arc<AtomicBool>,
     _task: Task<()>,
@@ -118,6 +121,7 @@ impl DdlState {
             watch: None,
             reading: None,
             follow: None,
+            rest_until: None,
             missing: false,
             lost_said: false,
             polling_said: false,
@@ -143,6 +147,16 @@ impl DdlState {
         self.watch.is_some()
     }
 
+    /// The running read, as if it had got to the files `earlier` than it did.
+    #[cfg(test)]
+    pub fn backdate_read_for_test(&mut self, earlier: Duration) {
+        let begun = self.reading.as_mut().and_then(|r| r.begun.as_mut());
+        let begun = begun.expect("a read that has begun");
+        *begun = begun
+            .checked_sub(earlier)
+            .expect("after the start of the clock");
+    }
+
     #[cfg(test)]
     pub fn cancel_for_test(&self) -> Option<Arc<AtomicBool>> {
         self.reading.as_ref().map(|r| r.cancel.clone())
@@ -157,12 +171,20 @@ impl Watch {
         }
     }
 
-    /// Whether anything the folder's reader looks at may have changed since the last call. A
-    /// folder that is moved in or out is reported alone, without its files.
-    fn changed(&self) -> bool {
+    /// The folder and what was reported in it since the last call.
+    fn drain(&self) -> Option<(PathBuf, Vec<PathBuf>)> {
         let changed = self.watcher.drain();
-        changed.iter().any(|path| !in_git(&self.of.real, path))
+        (!changed.is_empty()).then(|| (self.of.real.clone(), changed))
     }
+}
+
+/// Whether what was reported at `path` may change what the reader of the folder `root` finds.
+/// A folder that is moved in or out is reported alone, without its files, and so is a link; what
+/// is gone may have been either. Only a file that is there and is not `.sql` is known to say
+/// nothing. For a background thread.
+fn is_change(root: &Path, path: &Path) -> bool {
+    !in_git(root, path)
+        && (is_sql_file(path) || !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()))
 }
 
 /// Whether `path` is Git's own, which the reader leaves out.
@@ -260,6 +282,7 @@ pub(crate) fn read_source(p: &ConnectionProfile, cancel: &AtomicBool) -> Result<
     let Some(settings) = &p.ddl else {
         return Err(t!("ddl-folder-not-one", name = p.name.clone()));
     };
+    settings.check_full_path().map_err(|e| e.to_string())?;
     let folder =
         read_ddl_folder(&settings.path, &settings.read_first, cancel).map_err(|e| e.to_string())?;
     let (files, mut reports) = ddl_files(folder);
@@ -485,7 +508,19 @@ impl ProfileConnections {
                 ddl.follow = Some(cx.spawn(async move |this, cx| {
                     loop {
                         cx.background_executor().timer(EVERY).await;
-                        if this.update(cx, |t, cx| t.take_changes(cx)).is_err() {
+                        let now = cx.background_executor().now();
+                        let Ok(reported) = this.update(cx, |t, _| t.take_changes(now)) else {
+                            return;
+                        };
+                        let Some((root, paths)) = reported else {
+                            continue;
+                        };
+                        let changed = cx
+                            .background_spawn(async move {
+                                paths.iter().any(|path| is_change(&root, path))
+                            })
+                            .await;
+                        if changed && this.update(cx, |t, cx| t.read_folder(cx)).is_err() {
                             return;
                         }
                     }
@@ -496,11 +531,14 @@ impl ProfileConnections {
         cx.notify();
     }
 
-    fn take_changes(&mut self, cx: &mut Context<Self>) {
-        let watch = self.ddl.as_ref().and_then(|ddl| ddl.watch.as_ref());
-        if watch.is_some_and(Watch::changed) {
-            self.read_folder(cx);
+    /// What was reported and is due to be looked at. While a folder is read or rests, reports
+    /// stay with the watcher, so none is lost.
+    fn take_changes(&self, now: Instant) -> Option<(PathBuf, Vec<PathBuf>)> {
+        let ddl = self.ddl.as_ref()?;
+        if ddl.reading.is_some() || ddl.rest_until.is_some_and(|until| now < until) {
+            return None;
         }
+        ddl.watch.as_ref()?.drain()
     }
 
     /// Reads the whole folder: later statements change earlier objects. While a read is running,
@@ -508,32 +546,33 @@ impl ProfileConnections {
     fn read_folder(&mut self, cx: &mut Context<Self>) {
         let Some(ddl) = &mut self.ddl else { return };
         if let Some(reading) = &mut ddl.reading {
-            reading.again |= reading.begun;
+            reading.again |= reading.begun.is_some();
             return;
         }
         let task = cx.spawn(async move |this, cx| {
-            let Ok(Some(job)) = this.update(cx, |t, _| t.begin_read()) else {
+            let now = cx.background_executor().now();
+            let Ok(Some(job)) = this.update(cx, |t, _| t.begin_read(now)) else {
                 return;
             };
             let done = cx.background_spawn(async move { job.run() }).await;
             this.update(cx, |t, cx| t.folder_read(done, cx)).ok();
         });
         ddl.reading = Some(Reading {
-            begun: false,
+            begun: None,
             again: false,
             cancel: Arc::default(),
             _task: task,
         });
     }
 
-    fn begin_read(&mut self) -> Option<Job> {
+    fn begin_read(&mut self, now: Instant) -> Option<Job> {
         let shown = self
             .models
             .get(&self.primary_database())
             .and_then(|m| m.model.clone());
         let ddl = self.ddl.as_mut()?;
         let reading = ddl.reading.as_mut()?;
-        reading.begun = true;
+        reading.begun = Some(now);
         #[cfg(test)]
         {
             ddl.reads += 1;
@@ -554,7 +593,14 @@ impl ProfileConnections {
     fn folder_read(&mut self, done: Done, cx: &mut Context<Self>) {
         let db = self.primary_database();
         let Some(ddl) = &mut self.ddl else { return };
-        let again = ddl.reading.take().is_some_and(|r| r.again);
+        let now = cx.background_executor().now();
+        let reading = ddl.reading.take();
+        // As long again as the read took.
+        ddl.rest_until = reading
+            .as_ref()
+            .and_then(|r| r.begun)
+            .map(|begun| now + now.saturating_duration_since(begun));
+        let again = reading.is_some_and(|r| r.again);
         ddl.missing = done.missing;
         if let Some(watch) = done.watch {
             if let Some(why) = watch.watcher.fallback()
@@ -617,6 +663,28 @@ impl ProfileConnections {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_the_reader_ignores_is_not_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("tables.log")).unwrap();
+        for name in ["build.log", "sql", "a.sql", "b.SQL"] {
+            std::fs::write(root.join(name), "").unwrap();
+        }
+        for name in ["build.log", "sql"] {
+            assert!(!is_change(root, &root.join(name)), "{name}");
+        }
+        // A folder is reported alone when it is moved in, and what is gone may have been one.
+        for name in ["a.sql", "b.SQL", "tables.log", "gone", ""] {
+            assert!(is_change(root, &root.join(name)), "{name}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("build.log"), root.join("link")).unwrap();
+            assert!(is_change(root, &root.join("link")));
+        }
+    }
 
     #[test]
     fn what_git_writes_for_itself_is_not_a_change() {

@@ -67,6 +67,7 @@ A [DDL folder](connections.md#ddl-folders) inside the workspace can be a workspa
 - The folder must be inside the workspace folder. A link that leads outside is not read.
 - Map files or folders to it with **Data source…**, as for any data source. They complete and check names against the folder.
 - They never run. When you are connected elsewhere, the banner above the file offers to switch.
+- Changing the path or dialect of a shared data source makes it a new one: its console drafts and bookmarks are not shown until you change it back.
 - SaveSlot 0.9 does not know DDL folders. Once the workspace holds one, 0.9 cannot change the workspace's shared settings.
 
 ## Local history
