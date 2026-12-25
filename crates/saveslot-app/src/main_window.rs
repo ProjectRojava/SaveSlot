@@ -160,6 +160,15 @@ impl MainTab {
     }
 }
 
+/// Where to put the caret in a tab's text.
+#[derive(Clone, Copy)]
+enum Caret {
+    /// A byte offset.
+    Offset(usize),
+    /// The start of a line, from 1.
+    Line(u64),
+}
+
 pub struct MainWindow {
     pub conns: Entity<ProfileConnections>,
     pub sidebar: Entity<SchemaSidebar>,
@@ -237,6 +246,9 @@ impl MainWindow {
             &sidebar,
             window,
             |this, _, ev: &SidebarEvent, window, cx| match ev {
+                SidebarEvent::OpenPlace { object, part } => {
+                    this.open_place(Some(&object.id), &object.name, part.as_deref(), window, cx);
+                }
                 SidebarEvent::Open { target, sub } => {
                     this.open_relation(target.clone(), *sub, window, cx)
                 }
@@ -817,7 +829,8 @@ impl MainWindow {
                     .map(|q| q.read(cx).draft_text(cx).0);
                 if let (Some(ix), Some(text)) = (tab, text) {
                     self.select_tab(ix, cx);
-                    self.place_caret(ix, Some(line_start(&text, *line as usize)), window, cx);
+                    let at = Caret::Offset(line_start(&text, *line as usize));
+                    self.place_caret(ix, Some(at), window, cx);
                 } else if let Some(path) = history_view::key_path(key) {
                     let at = saveslot_store::read_text(&path)
                         .map(|f| line_start(&f.text, *line as usize))
@@ -1009,6 +1022,66 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_file_caret(path, at.map(Caret::Offset), window, cx);
+    }
+
+    /// Open a file with the caret at the start of `line` (from 1) of the text that is there.
+    pub fn open_file_line(
+        &mut self,
+        path: PathBuf,
+        line: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_file_caret(path, Some(Caret::Line(line)), window, cx);
+    }
+
+    /// A data source without a server has no tab for an object: show the statement that made it
+    /// (or its index `part`) instead. Whether that was so, and the request is handled.
+    fn open_place(
+        &mut self,
+        id: Option<&ObjectId>,
+        name: &str,
+        part: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let conns = self.conns.read(cx);
+        if conns.runs_statements() {
+            return false;
+        }
+        match id.and_then(|id| conns.place_of(id, part)) {
+            Some((path, line)) => self.open_file_line(path, line, window, cx),
+            None => notify(
+                window,
+                cx,
+                Notice::new(
+                    Severity::Info,
+                    t!("ddl-folder-nothing-to-open"),
+                    t!("ddl-folder-no-place", name = name.to_owned()),
+                ),
+            ),
+        }
+        true
+    }
+
+    /// The model's id of an open request's table or view.
+    fn relation_id(&self, r: &RelationRef, cx: &gpui_kit::App) -> Option<ObjectId> {
+        let conns = self.conns.read(cx);
+        let model = conns.models.get(&r.database)?.model.as_deref()?;
+        let found = model.schema(&r.schema)?.objects.iter().find(|o| {
+            o.meta.name == r.name && saveslot_model::relation_kind_of(o.meta.kind) == Some(r.kind)
+        })?;
+        Some(found.meta.id.clone())
+    }
+
+    fn open_file_caret(
+        &mut self,
+        path: PathBuf,
+        at: Option<Caret>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some((ix, q, _)) = self.file_tabs(cx).into_iter().find(|(_, _, p)| *p == path) {
             self.select_tab(ix, cx);
             let focus = q.read(cx).focus_handle(cx);
@@ -1062,7 +1135,7 @@ impl MainWindow {
     fn place_caret(
         &mut self,
         ix: usize,
-        at: Option<usize>,
+        at: Option<Caret>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1075,7 +1148,12 @@ impl MainWindow {
             q.update(cx, |q, cx| {
                 // The text may have changed since `at` was found.
                 let text = q.draft_text(cx).0;
-                let mut at = at.min(text.len());
+                let mut at = match at {
+                    Caret::Offset(at) => at.min(text.len()),
+                    Caret::Line(line) => {
+                        line_start(&text, usize::try_from(line).unwrap_or(usize::MAX))
+                    }
+                };
                 while !text.is_char_boundary(at) {
                     at -= 1;
                 }
@@ -1456,6 +1534,10 @@ impl MainWindow {
     ) {
         self.remember_object(&o.id);
         self.sidebar.update(cx, |s, cx| s.reveal_object(o, cx));
+        // A `line` counts within the object's source, which is not where a file has it.
+        if self.open_place(Some(&o.id), &o.name, None, window, cx) {
+            return;
+        }
         match (line, relation_kind_of(o.kind)) {
             (None, Some(kind)) => {
                 let target = RelationRef {
@@ -1660,6 +1742,10 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let id = self.relation_id(&target, cx);
+        if self.open_place(id.as_ref(), &target.name, None, window, cx) {
+            return;
+        }
         if let Some(ix) = self.tabs.iter().position(|t| t.object() == Some(&target)) {
             if let Some(v) = self.tabs[ix].table_view() {
                 v.update(cx, |t, cx| {
@@ -2022,6 +2108,11 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         if let RoutineTarget::Existing(o) = &target
+            && self.open_place(Some(&o.id), &o.name, None, window, cx)
+        {
+            return;
+        }
+        if let RoutineTarget::Existing(o) = &target
             && let Some(ix) = self
                 .tabs
                 .iter()
@@ -2080,6 +2171,9 @@ impl MainWindow {
 
     /// Open (or focus) the read-only source tab of a model object.
     fn open_source(&mut self, object: ObjectRef, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_place(Some(&object.id), &object.name, None, window, cx) {
+            return;
+        }
         let title = format!("{} (source)", object.name);
         if let Some(ix) = self.tabs.iter().position(|t| {
             t.title == title && matches!(&t.view, TabView::Source(v) if v.read(cx).is_for(&object))

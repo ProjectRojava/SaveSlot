@@ -398,10 +398,6 @@ impl ProfileConnections {
     }
 
     /// The file and line (from 1) that create an object of a DDL folder, or its index `part`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "opening an object at its file is the next step")
-    )]
     pub fn place_of(&self, id: &ObjectId, part: Option<&str>) -> Option<(PathBuf, u64)> {
         let ddl = self.ddl.as_ref()?;
         let place = ddl.places.get(id, part)?;

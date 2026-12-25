@@ -56,6 +56,12 @@ pub struct ObjectRef {
 }
 
 pub enum SidebarEvent {
+    /// Go to the statement that made `object`, or its index `part`: for the rows under an object
+    /// that open nothing on a server.
+    OpenPlace {
+        object: ObjectRef,
+        part: Option<String>,
+    },
     CompareSchema {
         database: String,
         schema: String,
@@ -358,10 +364,7 @@ impl SchemaSidebar {
         let state = c.models.get(&database)?;
         let model = state.model.as_deref()?;
         let empty = model.shared.is_empty() && model.schemas.iter().all(|s| s.objects.is_empty());
-        if c.session
-            .info()
-            .capabilities
-            .contains(Capabilities::RUNS_STATEMENTS)
+        if c.runs_statements()
             || !empty
             || state.phase != ModelPhase::Ready
             || !filter.trim().is_empty()
@@ -516,6 +519,11 @@ impl SchemaSidebar {
         self.select(&object_node_id(db, &object.id), cx);
     }
 
+    #[cfg(test)]
+    pub fn click_for_test(&mut self, id: &str, clicks: usize, cx: &mut Context<Self>) {
+        self.on_row_click(id.to_owned(), clicks, cx);
+    }
+
     fn on_row_click(&mut self, id: String, clicks: usize, cx: &mut Context<Self>) {
         self.select(&id, cx);
         let Some(row) = self.rows.iter().find(|r| r.id == id).cloned() else {
@@ -531,6 +539,12 @@ impl SchemaSidebar {
             }
             NodeKind::Error { retry_of } => self.retry(&retry_of.clone(), cx),
             NodeKind::Spinner | NodeKind::Hint => {}
+            // Without a server these open a file, so a double click means something.
+            NodeKind::Column | NodeKind::Index | NodeKind::Constraint(_) | NodeKind::Trigger
+                if clicks >= 2 && !self.conns.read(cx).runs_statements() =>
+            {
+                self.activate(cx);
+            }
             _ => {
                 if row.expanded.is_some() {
                     self.toggle(&id, cx);
@@ -561,6 +575,15 @@ impl SchemaSidebar {
             && !o.kind.is_relation()
         {
             cx.emit(SidebarEvent::ShowSource(o));
+        } else if !self.conns.read(cx).runs_statements()
+            && matches!(
+                row.kind,
+                NodeKind::Column | NodeKind::Index | NodeKind::Constraint(_) | NodeKind::Partition
+            )
+            && let Some(object) = self.owner_of(&row)
+        {
+            let part = (row.kind == NodeKind::Index).then(|| row.label.clone());
+            cx.emit(SidebarEvent::OpenPlace { object, part });
         } else if row.expanded.is_some() {
             self.toggle(&row.id, cx);
         }
@@ -631,6 +654,18 @@ impl SchemaSidebar {
             kind,
             id: row.object.clone()?,
         })
+    }
+
+    /// The object a row is listed under: its id starts with that object's.
+    fn owner_of(&self, row: &ExplorerRow) -> Option<ObjectRef> {
+        self.rows
+            .iter()
+            .filter(|r| {
+                row.id
+                    .strip_prefix(r.id.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+            })
+            .find_map(|r| self.object_ref(r))
     }
 
     fn relation_of(&self, row: &ExplorerRow) -> Option<RelationRef> {

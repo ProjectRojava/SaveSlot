@@ -196,6 +196,14 @@ impl ProfileConnections {
         self.pending_action = Some(tag);
     }
 
+    /// Whether statements can be sent: a data source without a server only knows structure.
+    pub fn runs_statements(&self) -> bool {
+        self.session
+            .info()
+            .capabilities
+            .contains(Capabilities::RUNS_STATEMENTS)
+    }
+
     pub fn primary_database(&self) -> String {
         self.session.tree_database()
     }

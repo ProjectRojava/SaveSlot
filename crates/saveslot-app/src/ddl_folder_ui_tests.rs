@@ -9,10 +9,13 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use saveslot_core::timing::ActionTag;
 use saveslot_core::{ConnectionProfile, DdlSettings, EngineKind};
-use saveslot_model::{DatabaseModel, Group, NodeKind, ObjectId, group_node_id};
+use saveslot_model::{
+    ConstraintKind, DatabaseModel, Group, NodeKind, ObjectId, ObjectKind, group_node_id,
+};
 use saveslot_store::ModelStore;
 use tempfile::TempDir;
 
@@ -20,7 +23,10 @@ use crate::app_view::{AppView, Screen};
 use crate::connection_form::{ConnectionForm, FormEvent, FormTab};
 use crate::connection_manager::ConnectionManager;
 use crate::form_model::{DdlForm, FormValues};
+use crate::palette::{PaletteTab, Target};
 use crate::profile_connections::{ModelPhase, ProfileConnections, ProfileEvent};
+use crate::query_tab::QueryTab;
+use crate::sidebar::SidebarEvent;
 use crate::state::AppState;
 use crate::ui_tests::{Connected, connect_profile, has_label, open, rows, setup, wait_for};
 
@@ -576,6 +582,297 @@ fn opening_a_table_or_a_console_does_not_panic(cx: &mut TestAppContext) {
         cx.run_until_parked();
     }
     assert_eq!(c.ws.read_with(cx, |w, _| w.tabs.len()), 2);
+}
+
+// ---- opening an object ---------------------------------------------------------------------
+
+/// The one file tab in front: its file's name, the line of the caret and the caret.
+fn shown_file(cx: &mut TestAppContext, c: &Connected) -> Option<(String, usize, usize)> {
+    c.ws.read_with(cx, |w, cx| {
+        let q = w.active.and_then(|a| w.tabs.get(a))?.query_view()?.read(cx);
+        let name = q.file()?.path.file_name()?.to_string_lossy().into_owned();
+        let (text, caret) = q.draft_text(cx);
+        Some((name, text[..caret].matches('\n').count() + 1, caret))
+    })
+}
+
+/// Waits for the caret to be on `line` of the file `name`.
+fn expect_place(cx: &mut TestAppContext, c: &Connected, name: &str, line: usize) {
+    wait_for(cx, &format!("{name}:{line}"), |cx| {
+        shown_file(cx, c).is_some_and(|(n, l, _)| n == name && l == line)
+    });
+}
+
+fn tab_count(cx: &mut TestAppContext, c: &Connected) -> usize {
+    c.ws.read_with(cx, |w, _| w.tabs.len())
+}
+
+fn row_id(cx: &mut TestAppContext, c: &Connected, kind: NodeKind, label: &str) -> String {
+    let all = rows(cx, c);
+    all.iter()
+        .find(|r| r.kind == kind && r.label == label)
+        .unwrap_or_else(|| panic!("no {kind:?} {label}: {all:?}"))
+        .id
+        .clone()
+}
+
+fn open_group(cx: &mut TestAppContext, c: &Connected, kind: ObjectKind) {
+    let group = Group::of(kind).expect("a kind with a group");
+    c.sidebar.update(cx, |s, cx| {
+        s.toggle(&group_node_id(NAME, "public", group), cx)
+    });
+}
+
+/// Two clicks, as the explorer gets them.
+fn double_click(cx: &mut TestAppContext, c: &Connected, id: &str) {
+    c.sidebar.update(cx, |s, cx| {
+        s.click_for_test(id, 1, cx);
+        s.click_for_test(id, 2, cx);
+    });
+}
+
+fn enter(cx: &mut TestAppContext, c: &Connected, id: &str) {
+    c.sidebar.update(cx, |s, cx| {
+        s.select(id, cx);
+        s.activate(cx);
+    });
+}
+
+const SHOP: &str = "-- shop\n\n\n\nCREATE TABLE t (\n  id int,\n  name text,\n  CONSTRAINT t_pk PRIMARY KEY (id)\n);\n\nCREATE INDEX t_name ON t (name);\n";
+
+#[gpui_kit::test]
+fn a_double_click_goes_to_the_statement_that_created_the_object(cx: &mut TestAppContext) {
+    let files = [
+        ("tables/t.sql", SHOP),
+        ("views/v.sql", "\n\nCREATE VIEW v AS SELECT id FROM t;\n"),
+        (
+            "functions.sql",
+            "CREATE FUNCTION f(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';\n\
+             CREATE FUNCTION f(a text) RETURNS int LANGUAGE sql AS 'SELECT 2';\n",
+        ),
+    ];
+    let (c, _dir) = open_folder(cx, &files, EngineKind::Postgres);
+    let t = row_id(cx, &c, NodeKind::Object(ObjectKind::Table), "t");
+    double_click(cx, &c, &t);
+    expect_place(cx, &c, "t.sql", 5);
+    assert_eq!(tab_count(cx, &c), 1);
+    assert_eq!(
+        c.sidebar.read_with(cx, |s, _| s.selected_id_for_test()),
+        Some(t.clone())
+    );
+    double_click(cx, &c, &t);
+    cx.run_until_parked();
+    assert_eq!(tab_count(cx, &c), 1);
+
+    open_group(cx, &c, ObjectKind::View);
+    let v = row_id(cx, &c, NodeKind::Object(ObjectKind::View), "v");
+    double_click(cx, &c, &v);
+    expect_place(cx, &c, "v.sql", 3);
+
+    // Overloads share their name: each goes to its own statement.
+    open_group(cx, &c, ObjectKind::Function);
+    let functions: Vec<String> = rows(cx, &c)
+        .into_iter()
+        .filter(|r| r.kind == NodeKind::Object(ObjectKind::Function))
+        .map(|r| r.id)
+        .collect();
+    let mut lines = Vec::new();
+    for f in &functions {
+        let before = shown_file(cx, &c);
+        double_click(cx, &c, f);
+        wait_for(cx, "the function", |cx| {
+            shown_file(cx, &c) != before
+                && shown_file(cx, &c).is_some_and(|s| s.0 == "functions.sql")
+        });
+        lines.push(shown_file(cx, &c).unwrap().1);
+    }
+    lines.sort_unstable();
+    assert_eq!(lines, [1, 2]);
+    assert_eq!(tab_count(cx, &c), 3);
+}
+
+#[gpui_kit::test]
+fn parts_of_a_table_go_to_the_table(cx: &mut TestAppContext) {
+    let (c, _dir) = open_folder(cx, &[("t.sql", SHOP)], EngineKind::Postgres);
+    let t = row_id(cx, &c, NodeKind::Object(ObjectKind::Table), "t");
+    c.sidebar.update(cx, |s, cx| s.toggle(&t, cx));
+    let sections: Vec<String> = rows(cx, &c)
+        .into_iter()
+        .filter(|r| matches!(r.kind, NodeKind::Section(_)))
+        .map(|r| r.id)
+        .collect();
+    for id in &sections {
+        c.sidebar.update(cx, |s, cx| s.toggle(id, cx));
+    }
+    let column = row_id(cx, &c, NodeKind::Column, "name");
+    let index = row_id(cx, &c, NodeKind::Index, "t_name");
+    let constraint = row_id(
+        cx,
+        &c,
+        NodeKind::Constraint(ConstraintKind::PrimaryKey),
+        "t_pk",
+    );
+    // From the index's statement to the table's and back, by key and by mouse.
+    enter(cx, &c, &index);
+    expect_place(cx, &c, "t.sql", 11);
+    enter(cx, &c, &column);
+    expect_place(cx, &c, "t.sql", 5);
+    double_click(cx, &c, &index);
+    expect_place(cx, &c, "t.sql", 11);
+    double_click(cx, &c, &constraint);
+    expect_place(cx, &c, "t.sql", 5);
+    assert_eq!(tab_count(cx, &c), 1);
+}
+
+#[gpui_kit::test]
+fn an_object_no_file_defines_says_so(cx: &mut TestAppContext) {
+    let (c, _dir) = open_folder(cx, &[("t.sql", T)], EngineKind::Postgres);
+    let target = saveslot_core::RelationRef {
+        database: NAME.into(),
+        schema: "public".into(),
+        name: "gone".into(),
+        kind: saveslot_core::RelationKind::Table,
+    };
+    cx.update_window(c.window, |_, w, cx| {
+        c.ws.update(cx, |ws, cx| {
+            ws.open_relation(target, crate::tabs::SubView::Data, w, cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(tab_count(cx, &c), 0);
+    let said = cx
+        .update_window(c.window, |_, w, cx| w.notifications(cx).len())
+        .unwrap();
+    assert_eq!(said, 1);
+}
+
+#[gpui_kit::test]
+fn search_and_go_to_definition_go_to_the_file_too(cx: &mut TestAppContext) {
+    let (c, _dir) = open_folder(cx, &[("t.sql", SHOP)], EngineKind::Postgres);
+    let palette = cx
+        .update_window(c.window, |_, w, cx| {
+            c.ws.update(cx, |ws, cx| ws.open_search(PaletteTab::Objects, w, cx))
+        })
+        .unwrap();
+    cx.update_window(c.window, |_, w, cx| {
+        palette.update(cx, |p, cx| p.set_query_for_test("t", w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let results = palette.read_with(cx, |p, _| p.results_for_test());
+    let ix = results
+        .iter()
+        .position(|(title, target)| title == "t" && matches!(target, Target::Object(_)))
+        .unwrap_or_else(|| panic!("t not found: {results:?}"));
+    palette.update(cx, |p, cx| p.choose_for_test(ix, cx));
+    expect_place(cx, &c, "t.sql", 5);
+
+    let q = console(cx, &c, "SELECT name FROM t");
+    for at in ["SELECT name FROM t".len(), "SELECT na".len()] {
+        let tab = c.ws.read_with(cx, |w, _| {
+            w.tabs
+                .iter()
+                .position(|t| t.query_view() == Some(&q))
+                .unwrap()
+        });
+        c.ws.update(cx, |w, cx| w.select_tab(tab, cx));
+        wait_for(cx, "go to definition", |cx| {
+            cx.update_window(c.window, |_, w, cx| {
+                q.update(cx, |q, cx| {
+                    q.set_caret(at, w, cx);
+                    q.go_to_declaration(w, cx)
+                })
+            })
+            .unwrap();
+            cx.run_until_parked();
+            shown_file(cx, &c).is_some_and(|(name, line, _)| name == "t.sql" && line == 5)
+        });
+    }
+}
+
+/// A console in front holding `text`, once it has been analysed against the folder.
+fn console(cx: &mut TestAppContext, c: &Connected, text: &str) -> Entity<QueryTab> {
+    cx.update_window(c.window, |_, w, cx| {
+        c.ws.update(cx, |ws, cx| ws.new_default_query_tab(w, cx))
+    })
+    .unwrap();
+    let q = c.ws.read_with(cx, |w, _| {
+        w.active
+            .and_then(|a| w.tabs.get(a))
+            .and_then(|t| t.query_view())
+            .expect("a console")
+            .clone()
+    });
+    cx.update_window(c.window, |_, w, cx| {
+        q.update(cx, |q, cx| {
+            q.editor
+                .update(cx, |e, cx| e.set_value(text.to_owned(), w, cx))
+        })
+    })
+    .unwrap();
+    wait_for(cx, "the analysis", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(150));
+        q.read_with(cx, |q, _| q.analysis_is_current_for_test())
+    });
+    q
+}
+
+#[gpui_kit::test]
+fn the_ddl_files_complete_against_the_folder(cx: &mut TestAppContext) {
+    let files = [("t.sql", T), ("u.sql", "CREATE TABLE u (id int);\n")];
+    let (c, _dir) = open_folder(cx, &files, EngineKind::Postgres);
+    let sessions = c.conns.read_with(cx, |p, _| p.session_count());
+    let t = row_id(cx, &c, NodeKind::Object(ObjectKind::Table), "t");
+    enter(cx, &c, &t);
+    expect_place(cx, &c, "t.sql", 1);
+    let q = c.ws.read_with(cx, |w, _| {
+        w.active
+            .and_then(|a| w.tabs.get(a))
+            .and_then(|t| t.query_view())
+            .expect("the file")
+            .clone()
+    });
+    let sql = "SELECT * FROM ";
+    wait_for(cx, "the other file's table", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(150));
+        q.read_with(cx, |q, _| q.completions_for_test(sql, sql.len()))
+            .iter()
+            .any(|l| l == "u")
+    });
+    assert_eq!(c.conns.read_with(cx, |p, _| p.session_count()), sessions);
+}
+
+#[gpui_kit::test]
+fn copy_ddl_works_without_a_server(cx: &mut TestAppContext) {
+    let (c, _dir) = open_folder(cx, &[("t.sql", SHOP)], EngineKind::Postgres);
+    let id = row_id(cx, &c, NodeKind::Object(ObjectKind::Table), "t");
+    let object = crate::sidebar::ObjectRef {
+        database: NAME.into(),
+        schema: "public".into(),
+        name: "t".into(),
+        kind: ObjectKind::Table,
+        id: table_id("public", "t"),
+    };
+    assert!(id.ends_with("public.table.t."));
+    c.sidebar
+        .update(cx, |_, cx| cx.emit(SidebarEvent::CopyDdl(object)));
+    wait_for(cx, "the clipboard", |cx| {
+        cx.read_from_clipboard()
+            .and_then(|c| c.text())
+            .is_some_and(|t| t.contains("CREATE TABLE") && t.contains("name"))
+    });
+}
+
+#[gpui_kit::test]
+fn a_file_edited_since_it_was_read_still_opens(cx: &mut TestAppContext) {
+    let (c, dir) = open_folder(cx, &[("t.sql", SHOP)], EngineKind::Postgres);
+    let t = row_id(cx, &c, NodeKind::Object(ObjectKind::Table), "t");
+    // Shorter than the place, and not read again yet.
+    write(dir.path(), "t.sql", "-- gone");
+    enter(cx, &c, &t);
+    expect_place(cx, &c, "t.sql", 1);
+    assert_eq!(shown_file(cx, &c).unwrap().2, "-- gone".len());
 }
 
 // ---- the connection list -------------------------------------------------------------------

@@ -324,12 +324,7 @@ impl ProfileConnections {
     /// part of one (ADR-080); the timed re-check is background work (ADR-079).
     fn load_model_as(&mut self, db: &str, force: bool, how: LoadAs, cx: &mut Context<Self>) {
         // A folder's structure is read from its files, not from a server.
-        if !self
-            .session
-            .info()
-            .capabilities
-            .contains(Capabilities::RUNS_STATEMENTS)
-        {
+        if !self.runs_statements() {
             return self.load_folder(force, cx);
         }
         let state = self.models.entry(db.to_owned()).or_default();
