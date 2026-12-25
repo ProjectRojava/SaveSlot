@@ -243,17 +243,21 @@ fn a_folder_is_applied_by_name_and_a_file_that_cannot_be_read_is_reported(cx: &m
 
     write("c.sql", &[0xff, 0xfe]);
     assert_eq!(compare(cx, &tab), Ok(Vec::new()));
-    assert_eq!(reports(cx), ["c.sql: is not UTF-8 text"]);
+    assert_eq!(reports(cx), ["c.sql: it is not UTF-8 text"]);
 
-    // With nothing left to compare, the reason is what there is to say.
+    // With nothing left to compare, the reasons are what there is to say.
+    write("e.sql", &[0xff]);
     std::fs::remove_file(files.path().join("a.sql")).expect("removed");
     std::fs::remove_file(files.path().join("b.sql")).expect("removed");
     let refused = compare(cx, &tab).expect_err("nothing read");
-    assert!(refused.contains("c.sql: is not UTF-8 text"), "{refused}");
+    assert_eq!(
+        refused,
+        "Cannot read c.sql: it is not UTF-8 text. Cannot read e.sql: it is not UTF-8 text."
+    );
     write("d.sql", b"-- nothing here\n");
     let refused = compare(cx, &tab).expect_err("nothing defined");
     assert!(refused.contains("define nothing"), "{refused}");
-    assert!(refused.contains("c.sql: is not UTF-8 text"), "{refused}");
+    assert!(refused.contains("c.sql: it is not UTF-8 text"), "{refused}");
 }
 
 #[test]

@@ -169,10 +169,15 @@ fn snapshot_label(s: &SnapshotInfo) -> String {
 fn ddl_files(folder: &Path) -> Result<(Vec<DdlFile>, Vec<Report>), String> {
     let read = read_ddl_folder(folder, &[], &AtomicBool::new(false)).map_err(|e| e.to_string())?;
     if read.files.is_empty() {
-        return Err(match read.unread.first() {
-            Some(u) => format!("Cannot read {}: {}", u.name, u.why),
-            None => format!("{} holds no .sql files.", folder.display()),
-        });
+        if read.unread.is_empty() {
+            return Err(format!("{} holds no .sql files.", folder.display()));
+        }
+        let why: Vec<String> = read
+            .unread
+            .iter()
+            .map(|u| format!("Cannot read {}: {}.", u.name, u.why))
+            .collect();
+        return Err(why.join(" "));
     }
     let files = read
         .files
@@ -197,9 +202,11 @@ fn ddl_files(folder: &Path) -> Result<(Vec<DdlFile>, Vec<Report>), String> {
     Ok((files, unread))
 }
 
-/// One line for a report: of a statement, or of a whole file.
+/// One line for a report: of a statement, of a whole file, or of the files as a whole.
 fn report_text(r: &Report) -> String {
-    if r.statement.is_empty() {
+    if r.file.is_empty() {
+        r.message.clone()
+    } else if r.statement.is_empty() {
         format!("{}: {}", r.file, r.message)
     } else {
         format!("{}:{}: {} — {}", r.file, r.line, r.message, r.statement)
@@ -1198,5 +1205,25 @@ mod testing {
         pub fn set_direction_for_test(&mut self, forward: bool, cx: &mut Context<Self>) {
             self.set_direction(forward, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_about_no_file_is_only_its_message() {
+        let mut report = Report {
+            kind: ReportKind::Unsupported,
+            file: String::new(),
+            line: 0,
+            message: "a refers to b, which no file defines".to_owned(),
+            statement: String::new(),
+        };
+        assert_eq!(report_text(&report), report.message);
+        report.file = "c.sql".to_owned();
+        report.message = "it is not UTF-8 text".to_owned();
+        assert_eq!(report_text(&report), "c.sql: it is not UTF-8 text");
     }
 }
