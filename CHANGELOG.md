@@ -4,6 +4,10 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- SaveSlot stops with an explanation when a newer version saved its files, instead of setting them aside and starting empty. It changes nothing and names the version you need. This works from 0.10 on.
+
 ### Fixed
 
 - PostgreSQL: loading a schema no longer fails with "could not open relation with OID" when someone drops a table at that moment.

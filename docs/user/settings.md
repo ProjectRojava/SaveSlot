@@ -56,7 +56,7 @@ The SaveSlot Pixel themes are the default look: square controls, 2 px borders on
 - **Regular font for labels** (Settings → Appearance) turns the pixel font off in the pixel themes if you find it hard to read. Icons and shapes stay pixel. It changes nothing in other themes.
 - **Interface scale:** the pixel font is sharpest at 100 % and 200 %. In-between sizes look softer.
 - **Your own themes** cannot be pixel themes, and a theme file that reuses the name *SaveSlot Pixel Dark* or *SaveSlot Pixel Light* is listed as a conflict.
-- **Going back to an older SaveSlot (0.7 or earlier):** this version saves a newer settings file. The older version cannot read it, sets it aside (as `settings.toml.corrupt-` followed by a timestamp) and starts with default settings. Your settings are not lost: the set-aside file is in the same folder, but you would need to copy values back by hand.
+- **Going back to an older SaveSlot:** 0.10 and later stop with an explanation and change nothing (see [Troubleshooting](troubleshooting.md#saveslot-cant-open-your-files)). For 0.7 or earlier: this version saves a newer settings file. The older version cannot read it, sets it aside (as `settings.toml.corrupt-` followed by a timestamp) and starts with default settings. Your settings are not lost: the set-aside file is in the same folder, but you would need to copy values back by hand.
 
 Ctrl/Cmd+Alt+T switches between light and dark. When Theme is set to Light or Dark, switching also changes that setting, so the app starts in the same mode next time.
 

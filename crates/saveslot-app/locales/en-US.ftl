@@ -869,3 +869,12 @@ status-git-problem-tip = SaveSlot cannot read this repository, so it shows no Gi
 file-not-run-closed = Not run: this file is mapped to a data source of the workspace in { $folder }. Open that folder to run it.
 file-not-run-unreadable = Not run: workspace.toml cannot be read, so which data source this file is for is unknown. Fix it and open the folder again.
 history-not-kept = What the file holds now could not be kept in local history, so it was not replaced.
+
+newer-files-title = SaveSlot { $version } can't open your files
+newer-files-body = A newer SaveSlot saved them. Nothing has been changed.
+newer-files-needs = needs SaveSlot { $needs } or newer
+newer-files-needs-unknown = needs a newer SaveSlot
+newer-files-install-that = Install that version to carry on.
+newer-files-install-newest = Install the newest SaveSlot to carry on.
+newer-files-open-folder = Open folder
+newer-files-quit = Quit

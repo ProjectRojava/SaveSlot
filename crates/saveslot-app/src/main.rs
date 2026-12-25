@@ -111,6 +111,7 @@ mod mapping_dialog;
 mod mapping_ui_tests;
 #[cfg(test)]
 mod navigation_ui_tests;
+mod newer_files;
 mod notify;
 mod object_dialog;
 #[cfg(test)]
@@ -213,6 +214,11 @@ fn main() {
         let tmp = std::env::temp_dir().join("saveslot");
         Store::new(tmp.join("config"), tmp.join("data"))
     });
+    // Before anything is read or written, the log included: these files are not ours to touch.
+    let newer = store.newer_files();
+    if !newer.is_empty() {
+        return newer_files::run(newer);
+    }
     // Settings first: a missing settings.toml is told apart from an upgrade by whether
     // saveslot.db already exists, and `open_db` creates it.
     let loaded_settings = store.load_settings();
