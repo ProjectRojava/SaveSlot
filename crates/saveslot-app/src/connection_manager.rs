@@ -31,7 +31,7 @@ use crate::actions::*;
 use crate::connect::{describe_failure, success_summary};
 use crate::connection_form::{ConnectionForm, FormEvent};
 use crate::i18n::t;
-use crate::keymap::CTX_CONNECTION_MANAGER;
+use crate::keymap::{CTX_CONNECTION_MANAGER, context_of};
 use crate::profile_connections::test_folder;
 use crate::state::AppState;
 use crate::theme::{env_color, env_label};
@@ -1318,7 +1318,11 @@ impl Render for ConnectionManager {
                     .outline()
                     .icon(IconName::Plus)
                     .label(t!("connections-new"))
-                    .tooltip_with_action(t!("connections-new"), &NewConnection, None)
+                    .tooltip_with_action(
+                        t!("connections-new"),
+                        &NewConnection,
+                        context_of(&NewConnection),
+                    )
                     .on_click(cx.listener(|this, _, window, cx| this.new_connection(window, cx))),
             );
 
@@ -1352,7 +1356,11 @@ impl Render for ConnectionManager {
                         Button::new("cancel-connect")
                             .small()
                             .label(t!("connections-cancel"))
-                            .tooltip_with_action(t!("connections-cancel"), &CancelConnect, None)
+                            .tooltip_with_action(
+                                t!("connections-cancel"),
+                                &CancelConnect,
+                                context_of(&CancelConnect),
+                            )
                             .with_variant(crate::ui::destructive(cx))
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_connect(cx))),
                     ),

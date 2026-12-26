@@ -37,7 +37,7 @@ use crate::grid::{
 };
 use crate::i18n::t;
 use crate::inspector::Inspector;
-use crate::keymap::{CTX_DATA_FILTER, CTX_DATA_GRID, Keymap, shown};
+use crate::keymap::{CTX_DATA_FILTER, CTX_DATA_GRID, Keymap, context_of, shown};
 use crate::notify::{Notice, Severity, notify};
 use crate::profile_connections::ProfileConnections;
 use crate::state::AppState;
@@ -1938,7 +1938,11 @@ impl Render for DataTab {
                                 .small()
                                 .map(|b| ui::label_font(b, cx))
                                 .label(t!("data-discard"))
-                                .tooltip_with_action(t!("data-discard"), &DiscardChanges, None)
+                                .tooltip_with_action(
+                                    t!("data-discard"),
+                                    &DiscardChanges,
+                                    context_of(&DiscardChanges),
+                                )
                                 .with_variant(crate::ui::destructive(cx))
                                 .on_click(cx.listener(|this, _, w, cx| {
                                     this.guard_pending(w, cx, std::rc::Rc::new(|_, _, _| {}));
@@ -1951,7 +1955,11 @@ impl Render for DataTab {
                                 .icon(IconName::Check)
                                 .map(|b| ui::label_font(b, cx))
                                 .label(t!("data-review-apply"))
-                                .tooltip_with_action(t!("data-review-apply"), &ApplyChanges, None)
+                                .tooltip_with_action(
+                                    t!("data-review-apply"),
+                                    &ApplyChanges,
+                                    context_of(&ApplyChanges),
+                                )
                                 .disabled(self.applying)
                                 .on_click(cx.listener(|this, _, w, cx| this.review(w, cx))),
                         );
@@ -2022,7 +2030,11 @@ impl Render for DataTab {
                             .icon(IconName::Plus)
                             .map(|b| ui::label_font(b, cx))
                             .label(t!("data-add-row"))
-                            .tooltip_with_action(t!("data-add-row"), &InsertRow, None)
+                            .tooltip_with_action(
+                                t!("data-add-row"),
+                                &InsertRow,
+                                context_of(&InsertRow),
+                            )
                             .on_click(cx.listener(|this, _, w, cx| this.insert_row(w, cx)))
                             .into_any_element()
                     })

@@ -53,7 +53,7 @@ use crate::grid::{
 };
 use crate::i18n::t;
 use crate::inspector::Inspector;
-use crate::keymap::{CTX_DATA_GRID, CTX_SQL_EDITOR, shown};
+use crate::keymap::{CTX_DATA_GRID, CTX_SQL_EDITOR, context_of, shown};
 use crate::notify::{Notice as UiNotice, Severity, notify};
 use crate::profile_connections::{DatabaseChoice, ProfileConnections};
 use crate::state::AppState;
@@ -2467,7 +2467,11 @@ impl Render for QueryTab {
                         .map(|b| ui::label_font(b, cx))
                         .label(t!("query-run"))
                         .debug_selector(|| "query-run".into())
-                        .tooltip_with_action(t!("query-run-tip"), &RunStatement, None)
+                        .tooltip_with_action(
+                            t!("query-run-tip"),
+                            &RunStatement,
+                            context_of(&RunStatement),
+                        )
                         .disabled(running.is_some())
                         .on_click(
                             cx.listener(|this, _, w, cx| this.run(RunScope::Statement, w, cx)),
@@ -2588,7 +2592,11 @@ impl Render for QueryTab {
                         .icon(IconName::Check)
                         .map(|b| ui::label_font(b, cx))
                         .label(t!("query-commit"))
-                        .tooltip_with_action(t!("query-commit"), &CommitTransaction, None)
+                        .tooltip_with_action(
+                            t!("query-commit"),
+                            &CommitTransaction,
+                            context_of(&CommitTransaction),
+                        )
                         .on_click(cx.listener(|this, _, w, cx| this.commit(w, cx))),
                 )
                 .child(
@@ -2597,7 +2605,11 @@ impl Render for QueryTab {
                         .icon(IconName::Undo2)
                         .map(|b| ui::label_font(b, cx))
                         .label(t!("query-rollback"))
-                        .tooltip_with_action(t!("query-rollback"), &RollbackTransaction, None)
+                        .tooltip_with_action(
+                            t!("query-rollback"),
+                            &RollbackTransaction,
+                            context_of(&RollbackTransaction),
+                        )
                         .with_variant(crate::ui::destructive(cx))
                         .on_click(cx.listener(|this, _, w, cx| this.rollback(w, cx))),
                 )

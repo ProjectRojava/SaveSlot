@@ -763,6 +763,40 @@ fn texts_follow_a_changed_shortcut(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn hints_and_tooltips_find_the_shortcut_of_every_command(cx: &mut TestAppContext) {
+    let (window, _ws, _q) = fake_main_window(cx);
+    for preset in [Preset::SaveSlot, Preset::DataGrip, Preset::VsCode] {
+        install(
+            cx,
+            &KeymapFile {
+                preset,
+                ..KeymapFile::default()
+            },
+        );
+        cx.update_window(window, |_, w, cx| {
+            let mut missing = Vec::new();
+            for command in CATALOGUE.commands {
+                let (area, _) = command.places[0];
+                let row = keymap::table(cx).row(command.name, area);
+                if area == Area::Text || row.is_none_or(|r| r.keys.is_empty()) {
+                    continue;
+                }
+                let name = keymap::action_name(command.name);
+                let action = cx.build_action(&name, None).unwrap();
+                let context = keymap::context_of(action.as_ref());
+                let kbd =
+                    gpui_kit::component::kbd::Kbd::binding_for_action(action.as_ref(), context, w);
+                if kbd.is_none() {
+                    missing.push(command.name);
+                }
+            }
+            assert!(missing.is_empty(), "{preset:?}: {missing:?}");
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
 fn a_two_step_shortcut_is_shown_whole(cx: &mut TestAppContext) {
     let (window, _ws, q) = fake_main_window(cx);
     install(

@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use gpui_kit::{App, Global, KeyBinding, KeyBindingContextPredicate};
+use gpui_kit::{Action, App, Global, KeyBinding, KeyBindingContextPredicate};
 use saveslot_core::keymap::{
     Area, Entry, KeymapFile, Keys, Os, Preset, Table, from_overrides, read as read_keymap,
 };
@@ -268,6 +268,13 @@ pub fn with_keys(label: String, command: &str, area: Area, cx: &App) -> String {
         Some(keys) => format!("{label} ({keys})"),
         None => label,
     }
+}
+
+/// The key context a hint or tooltip looks for the shortcut of `action` in: without one, GPUI only
+/// finds the shortcuts that work everywhere.
+pub fn context_of(action: &dyn Action) -> Option<&'static str> {
+    let command = CATALOGUE.find(action.name().strip_prefix("saveslot::")?)?;
+    command.places.first().map(|(area, _)| context(*area))
 }
 
 /// One entry of "Find Action": a command with its shortcuts.

@@ -18,6 +18,7 @@ use gpui_kit::{
 };
 
 use crate::anim::{self, Art};
+use crate::keymap::context_of;
 
 /// Family name of the bundled pixel font (Departure Mono, OFL 1.1).
 pub const PIXEL_FONT: &str = "Departure Mono";
@@ -234,7 +235,7 @@ pub fn action_button(
         .small()
         .icon(icon)
         .accessibility_label(tooltip.clone())
-        .tooltip_with_action(tooltip, action, None)
+        .tooltip_with_action(tooltip, action, context_of(action))
 }
 
 /// A [`Label`] whose id is the calling line and its text, for helpers that name fields and loops
@@ -406,18 +407,7 @@ pub fn shortcut_hint(
     window: &Window,
     cx: &App,
 ) -> Div {
-    shortcut_hint_in(label, action, None, window, cx)
-}
-
-/// [`shortcut_hint`] for a binding of the key context `context` (a `CTX_*` constant). The keys are
-/// then found from the very first frame, before focus has been resolved.
-pub fn shortcut_hint_in(
-    label: impl Into<SharedString>,
-    action: &dyn Action,
-    context: Option<&str>,
-    window: &Window,
-    cx: &App,
-) -> Div {
+    let context = context_of(action);
     let keys = gpui_kit::component::kbd::Kbd::binding_for_action(action, context, window);
     h_flex()
         .gap(space::SM)

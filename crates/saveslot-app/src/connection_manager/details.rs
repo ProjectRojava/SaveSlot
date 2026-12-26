@@ -16,7 +16,7 @@ use super::{ConnectionManager, env_badge};
 use crate::actions::*;
 use crate::engine_icon::EngineIcon;
 use crate::i18n::t;
-use crate::keymap::CTX_CONNECTION_MANAGER;
+use crate::keymap::context_of;
 use crate::state::AppState;
 use crate::theme::{env_color, is_dark};
 use crate::ui;
@@ -294,7 +294,11 @@ impl ConnectionManager {
                                 .label(t!("connections-connect"))
                                 .loading(connecting)
                                 .disabled(connecting)
-                                .tooltip_with_action(t!("connections-connect-tip"), &Connect, None)
+                                .tooltip_with_action(
+                                    t!("connections-connect-tip"),
+                                    &Connect,
+                                    context_of(&Connect),
+                                )
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.connect_selected(window, cx)
                                 })),
@@ -307,7 +311,7 @@ impl ConnectionManager {
                                 .tooltip_with_action(
                                     t!("connections-edit-button"),
                                     &EditConnection,
-                                    None,
+                                    context_of(&EditConnection),
                                 )
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.edit_selected(window, cx)
@@ -429,7 +433,7 @@ impl ConnectionManager {
         }
 
         let hint = |label: String, action: &dyn gpui_kit::Action| {
-            ui::shortcut_hint_in(label, action, Some(CTX_CONNECTION_MANAGER), window, cx)
+            ui::shortcut_hint(label, action, window, cx)
         };
         let hints = v_flex()
             .gap(ui::space::XS)

@@ -41,7 +41,7 @@ use crate::history_view::{self, HistoryEvent, HistoryView};
 use crate::i18n::t;
 use crate::import::{ImportEvent, ImportStatus, ImportTasks};
 use crate::jobs_tab::JobsTab;
-use crate::keymap::CTX_MAIN_WINDOW;
+use crate::keymap::{CTX_MAIN_WINDOW, context_of};
 use crate::notify::{Notice, Severity, notify};
 use crate::object_dialog::ObjectTarget;
 use crate::palette::{
@@ -3358,7 +3358,11 @@ impl MainWindow {
                         Button::new(("close-tab", t.id))
                             .xsmall()
                             .icon(IconName::X)
-                            .tooltip_with_action(t!("main-window-close-tab"), &CloseTab, None)
+                            .tooltip_with_action(
+                                t!("main-window-close-tab"),
+                                &CloseTab,
+                                context_of(&CloseTab),
+                            )
                             .with_variant(crate::ui::destructive(cx))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.request_close_tab(ix, window, cx)
