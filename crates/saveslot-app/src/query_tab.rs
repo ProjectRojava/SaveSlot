@@ -348,7 +348,7 @@ pub struct QueryTab {
     explain_task: Option<Task<()>>,
     /// The result tab being renamed, and its input.
     renaming: Option<(usize, Entity<InputState>)>,
-    /// The schema chosen for this console (`SET search_path`), if any.
+    /// The schema chosen for this console (`SET search_path`, `USE`), if any.
     pub schema: Option<String>,
     schema_select: Entity<SelectState<Vec<String>>>,
     /// What the schema selector currently lists.
@@ -359,7 +359,7 @@ pub struct QueryTab {
     pub param_slot: Option<i64>,
     /// The running script executes inside a transaction that is always rolled back.
     dry_run: bool,
-    /// A `SET search_path` ran: unqualified DDL targets are no longer in the default schema.
+    /// A `SET search_path` or `USE` ran: unqualified DDL targets are no longer in the default schema.
     search_path_changed: bool,
     history_query: Entity<InputState>,
     history_this_profile: bool,
@@ -1091,17 +1091,20 @@ impl QueryTab {
             // Every statement of the run is a step of one action (ADR-080).
             let session = session.in_action(&tag);
             if let Some((schema, set)) = mapped {
-                match session.execute(&set, ExecOptions::default()).await {
-                    Ok(_) => {
-                        this.update(cx, |t, _| t.schema_was_set(&schema)).ok();
-                    }
-                    Err(e) => {
-                        let msg = error_text(&e);
-                        this.update_in(cx, |t, window, cx| t.finish_run(Some(msg), window, cx))
-                            .ok();
-                        return;
-                    }
+                // In another schema than the one asked for, the script would be another script.
+                let failure = match session.execute(&set, ExecOptions::default()).await {
+                    Ok(done) => match done.outcome {
+                        StatementOutcome::Error(e) => Some(e.to_string()),
+                        _ => None,
+                    },
+                    Err(e) => Some(error_text(&e)),
+                };
+                if failure.is_some() {
+                    this.update_in(cx, |t, window, cx| t.finish_run(failure, window, cx))
+                        .ok();
+                    return;
                 }
+                this.update(cx, |t, _| t.schema_was_set(&schema)).ok();
             }
             if dry_run {
                 let r = session.execute("BEGIN", ExecOptions::default()).await;
@@ -1553,7 +1556,9 @@ impl QueryTab {
         // Show the newest result (or the error), like most SQL clients.
         self.active = Some(self.results.len() - 1);
         if ok && !self.dry_run {
-            if sql.to_ascii_lowercase().contains("search_path") {
+            if sql.to_ascii_lowercase().contains("search_path")
+                || first_kw.eq_ignore_ascii_case("use")
+            {
                 self.search_path_changed = true;
             }
             if is_ddl_keyword(&first_kw) {

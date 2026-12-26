@@ -13,7 +13,7 @@ use gpui_kit::{
     AppContext as _, Context, InteractiveElement as _, ParentElement as _, Styled as _, Window,
 };
 use saveslot_core::workspace::Mapping;
-use saveslot_core::{Capabilities, ExecOptions};
+use saveslot_core::{Capabilities, ExecOptions, StatementOutcome};
 use saveslot_pg::SessionHandle;
 use saveslot_store::{FileError, FileStamp, SnapshotReason, TextFile};
 
@@ -630,13 +630,14 @@ impl QueryTab {
         if self.session.is_some() && !self.schema_unset {
             return None;
         }
-        let quoted = saveslot_core::sql::quote_ident(&schema).ok()?;
-        Some((schema, format!("SET search_path TO {quoted}")))
+        let set = self.choose_schema_sql(&schema, cx)?;
+        Some((schema, set))
     }
 
     pub(super) fn schema_was_set(&mut self, schema: &str) {
         // Inside a transaction a rollback would undo it: keep setting it until there is none.
         self.schema_unset = self.tx_open();
+        self.search_path_changed = true;
         let schema = schema.to_string();
         self.log(
             false,
@@ -716,8 +717,11 @@ impl QueryTab {
                         s
                     }
                 };
-                session.execute(&set, ExecOptions::default()).await?;
-                Ok::<_, saveslot_core::CoreError>(())
+                let done = session.execute(&set, ExecOptions::default()).await?;
+                match done.outcome {
+                    StatementOutcome::Error(e) => Err(saveslot_core::CoreError::from(e)),
+                    _ => Ok(()),
+                }
             }
             .await;
             this.update_in(cx, |this, window, cx| match ready {

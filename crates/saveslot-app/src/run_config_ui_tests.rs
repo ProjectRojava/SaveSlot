@@ -1003,6 +1003,71 @@ fn a_file_for_another_data_source_refuses_and_changes_nothing(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn a_schema_the_engine_does_not_have_refuses_and_changes_nothing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = ConnectionProfile::sqlite(
+        "file",
+        SqliteSettings {
+            path: dir.path().join("phase17g_s.sqlite"),
+            open_mode: SqliteOpenMode::Create,
+            journal_mode: Default::default(),
+            foreign_keys: true,
+        },
+    );
+    let c = connect_profile(cx, profile, None, |_| {});
+    let q = new_query(cx, c.window, &c.ws, Some("select 1"));
+    let before = setting(cx, &q);
+    run_in(cx, c.window, &q, Place::Computer, &all_changed());
+    let log = messages(cx, &q);
+    assert_eq!(said(cx, &q, "asks for the schema ours"), 1, "{log:?}");
+    assert_eq!(setting(cx, &q), before);
+}
+
+#[gpui_kit::test]
+fn the_configurations_schema_is_the_servers(cx: &mut TestAppContext) {
+    for (var, schema, ask) in [
+        ("SAVESLOT_TEST_PG_URL", "pg_catalog", "show search_path"),
+        ("SAVESLOT_TEST_CRDB_URL", "pg_catalog", "show search_path"),
+        (
+            "SAVESLOT_TEST_MYSQL_URL",
+            "information_schema",
+            "select database()",
+        ),
+        (
+            "SAVESLOT_TEST_MARIADB_URL",
+            "information_schema",
+            "select database()",
+        ),
+    ] {
+        let Some(c) = crate::ui_tests::connect_main_window(cx, var) else {
+            continue;
+        };
+        let q = new_query(cx, c.window, &c.ws, Some(ask));
+        let mut settings = settings();
+        settings.schema = Some(schema.into());
+        run_in(cx, c.window, &q, Place::Computer, &settings);
+        let shown = q.read_with(cx, |q, cx| q.first_cell_for_test(cx));
+        let log = messages(cx, &q);
+        assert!(
+            shown.as_ref().is_some_and(|v| v.contains(schema)),
+            "{var}: {shown:?} {log:?}"
+        );
+        if var.contains("MYSQL") || var.contains("MARIADB") {
+            // One that is not there: the script does not run in the old one instead.
+            settings.schema = Some("phase17g_nowhere".into());
+            let before = titles(cx, &q);
+            run_in(cx, c.window, &q, Place::Computer, &settings);
+            assert_eq!(
+                titles(cx, &q).len(),
+                before.len() - 1,
+                "the old result went"
+            );
+            assert_eq!(said(cx, &q, "phase17g_nowhere, from"), 0);
+        }
+    }
+}
+
+#[gpui_kit::test]
 fn a_shared_auto_commit_is_smart_on_production_and_says_so(cx: &mut TestAppContext) {
     let why = "This connection is tagged production, so this shared configuration runs in Smart \
                mode, not Auto-commit.";

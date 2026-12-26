@@ -42,7 +42,7 @@ impl QueryTab {
             return;
         }
         if let Some(schema) = &config.schema {
-            let usable = self.has_schemas(cx) && saveslot_core::sql::quote_ident(schema).is_ok();
+            let usable = self.has_schemas(cx) && self.choose_schema_sql(schema, cx).is_some();
             if !usable {
                 let why = t!("run-config-no-schemas", schema = schema.clone());
                 return self.refuse(why, window, cx);

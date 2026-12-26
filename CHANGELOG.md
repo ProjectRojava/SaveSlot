@@ -24,6 +24,9 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Fixed
 
+- MySQL and MariaDB: choosing a schema in the SQL editor works, and a file mapped to a schema runs in it. Before, SaveSlot said it was set, but the file ran in the old one.
+- SQLite: the SQL editor no longer shows a schema list, which did nothing but fail.
+- A file mapped to a schema does not run when that schema cannot be set. SaveSlot shows why.
 - Button tooltips and the hints on an empty page show the shortcut of every command that has one.
 - macOS and Linux: Cmd/Ctrl+Shift+/ for a block comment and the shortcuts that fold and unfold everything work.
 - Workspaces: saving a second data source no longer damages the workspace file.

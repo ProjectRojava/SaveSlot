@@ -151,20 +151,36 @@ fn choosing_a_schema_runs_set_search_path_and_tells_the_analysis(cx: &mut TestAp
 
 #[gpui_kit::test]
 fn the_schema_choice_reaches_a_real_session(cx: &mut TestAppContext) {
-    for var in ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"] {
+    for (var, schema, ask) in [
+        ("SAVESLOT_TEST_PG_URL", "pg_catalog", "show search_path"),
+        ("SAVESLOT_TEST_CRDB_URL", "pg_catalog", "show search_path"),
+        (
+            "SAVESLOT_TEST_MYSQL_URL",
+            "information_schema",
+            "select database()",
+        ),
+        (
+            "SAVESLOT_TEST_MARIADB_URL",
+            "information_schema",
+            "select database()",
+        ),
+    ] {
         let Some(c) = crate::ui_tests::connect_main_window(cx, var) else {
             continue;
         };
         let q = crate::query_ui_tests::new_query(cx, c.window, &c.ws, None);
         cx.update_window(c.window, |_, w, cx| {
-            q.update(cx, |q, cx| q.set_schema("pg_catalog".into(), w, cx))
+            q.update(cx, |q, cx| q.set_schema(schema.into(), w, cx))
         })
         .unwrap();
         crate::query_ui_tests::finished(cx, &q);
-        set_text(cx, c.window, &q, "show search_path", 0);
+        set_text(cx, c.window, &q, ask, 0);
         crate::query_ui_tests::run(cx, c.window, &q, crate::query_tab::RunScope::All);
         crate::query_ui_tests::finished(cx, &q);
         let shown = q.read_with(cx, |q, cx| q.first_cell_for_test(cx));
-        assert!(shown.is_some_and(|v| v.contains("pg_catalog")), "{var}");
+        assert!(
+            shown.as_ref().is_some_and(|v| v.contains(schema)),
+            "{var}: {shown:?}"
+        );
     }
 }
