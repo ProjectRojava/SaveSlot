@@ -60,6 +60,16 @@ workspace**. A workspace data source is shared with everyone who opens the folde
   connection on your computer.
 - It may mark itself read-only or production. It cannot remove a tag you set.
 
+## Sharing a DDL folder
+
+A [DDL folder](connections.md#ddl-folders) inside the workspace can be a workspace data source. Say the workspace is `shop` and its files are in `shop/db`. Add a **DDL folder** data source for `shop/db` and choose **This workspace** under **Save in**. The shared file stores it as `db`, so it works on every computer.
+
+- The folder must be inside the workspace folder. A link that leads outside is not read.
+- Map files or folders to it with **Data source…**, as for any data source. They complete and check names against the folder.
+- They never run. When you are connected elsewhere, the banner above the file offers to switch.
+- Changing the path or dialect of a shared data source makes it a new one: its console drafts and bookmarks are not shown until you change it back.
+- SaveSlot 0.9 does not know DDL folders. Once the workspace holds one, 0.9 cannot change the workspace's shared settings.
+
 ## Local history
 
 SaveSlot keeps earlier versions of every file and console, apart from Git: when you save, when you
@@ -110,10 +120,53 @@ These files in `.saveslot/` are laid over your own, setting by setting:
 A file that cannot be read is reported and left out; yours still apply. A workspace never changes
 your guard rails, confirmations or other settings.
 
+## Run configurations
+
+A run configuration keeps how you run a script under a name: the SQL file, the data source,
+database and schema, the transaction mode, whether to stop when a statement fails, and values for its
+[parameters](query-parameters.md).
+
+**To make one,** set up a tab the way you want it to run, then open the menu beside **Run** in the title
+bar and choose **Save this tab as a configuration…**. **Edit configurations…** lists them all, to
+change, duplicate or delete. Both are also in Find action.
+
+From a console, the configuration gets **its own copy of the script**: a SQL file with the
+configuration's name, in **Scratches** or, when you save it in this workspace, in the workspace folder.
+**Runs** shows which. The file is made when you press **Save** and never replaces another one. You can
+then change or close the console; the configuration is not affected. To change what it runs, open the
+file and edit it.
+
+**To run one,** choose it in that menu, or type its name in [Search everywhere](search-and-navigation.md).
+The button beside the menu runs the one you used last. SaveSlot opens the script's tab, applies the
+settings to it and runs all of it, with the text you see in the tab, saved or not. Guard rails and the
+confirmation on production work as always.
+
+- **Save in** keeps it on **This computer** or in **This workspace**. Only a file of the folder and a
+  data source of the workspace can be shared. The dialog says what does not fit.
+- **Database and schema** may stay empty: then what the file or its tab says is used.
+- **As the connection** is the transaction mode a new console starts with.
+- **Parameters:** a value is used without asking. An empty field means you are asked each time, and
+  **NULL** is a value of its own. Parameters named like a password, token or key are never saved, not
+  even their name; you are asked on every run.
+- If you are connected to another data source, SaveSlot offers to switch. It then shows the script and
+  runs nothing: press Run again when you are ready.
+- One that cannot run stays in the list and says why. If its file is gone, choose another with **Choose
+  file…**, or take the script of the tab in front with **Use the script in …**. Both show the change
+  in the dialog first; press **Save** to keep it.
+- Renaming or moving a file in the Files window takes its configurations along; another program's rename
+  does not. Before you move a file to the trash, SaveSlot names the configurations that use it.
+- Renaming a configuration does not rename its file, and deleting it leaves the file.
+
+What somebody else shared can never make a run less safe. On a connection tagged production,
+Auto-commit becomes Smart, and values that are pasted into the SQL (`${name}`) are shown before they run.
+
+Files over 8 MiB cannot run this way; see [Run a SQL file](run-sql-file.md).
+
 ## What to commit
 
-Commit `.saveslot/`. Its own `.gitignore` leaves out `.saveslot/local/`, which holds what is only
-yours. SaveSlot refuses to write anything that looks like a password or key into the folder.
+Commit `.saveslot/`, with `run.toml`, which holds the shared run configurations. Its own
+`.gitignore` leaves out `.saveslot/local/`, which holds what is only yours. SaveSlot refuses to
+write anything that looks like a password or key into the folder.
 
 A workspace written by a newer SaveSlot, or a `workspace.toml` that does not parse, is read as far
 as possible and never overwritten.

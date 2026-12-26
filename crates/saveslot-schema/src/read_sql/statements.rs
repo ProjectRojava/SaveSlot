@@ -9,6 +9,7 @@ use saveslot_model::{
 use super::Reader;
 use super::cursor::{Cursor, Parsed, split_list};
 use super::table::sequence_options;
+use crate::names::same;
 
 /// Words that start a type of more than one word, after which a second word is part of it.
 const LONG_TYPES: [&str; 6] = [
@@ -236,6 +237,7 @@ impl Reader {
             }
         }
         let relation = self.relation(schema.as_deref(), &table)?;
+        let id = relation.meta.id.clone();
         let indexes = match &mut relation.body {
             Body::Table(t) => &mut t.indexes,
             Body::View(v) => &mut v.indexes,
@@ -248,7 +250,9 @@ impl Reader {
                 Err(format!("index {} is defined twice", index.name))
             };
         }
+        let name = index.name.clone();
         indexes.push(index);
+        self.index_added(id, &name);
         Ok(())
     }
 
@@ -343,7 +347,7 @@ impl Reader {
                     let mut a = Cursor::new(a, engine);
                     Ok(Attribute {
                         name: a.name()?,
-                        type_name: a.rest().to_owned(),
+                        type_name: self.type_name(a.rest()),
                     })
                 })
                 .collect::<Parsed<Vec<_>>>()?;
@@ -367,7 +371,7 @@ impl Reader {
                 .any(|w| c.is(w))
         };
         let mut body = DomainBody {
-            base_type: c.until(clause).to_owned(),
+            base_type: self.type_name(c.until(clause)),
             source: Some(text.to_owned()),
             ..DomainBody::default()
         };
@@ -482,7 +486,9 @@ impl Reader {
         c.expect("on")?;
         let (schema, table) = c.qualified()?;
         let schema = schema.or(own_schema);
-        self.relation(schema.as_deref(), &table)?;
+        // SQLite finds the table in any case. The trigger belongs to the one there is.
+        let relation = self.relation(schema.as_deref(), &table)?;
+        let table = relation.meta.name.clone();
         let body = Body::Trigger(TriggerBody {
             table: (self.resolved(schema.as_deref()), table.clone()),
             timing: timing.into(),
@@ -563,6 +569,8 @@ impl Reader {
     fn alter_table(&mut self, c: &mut Cursor<'_>, schema: Option<&str>, name: &str) -> Parsed<()> {
         let schema_name = self.resolved(schema);
         let engine = self.engine;
+        // As it was created: the names of its constraints are made of it.
+        let name = &self.relation(schema, name)?.meta.name.clone();
         let actions = split_list(c.rest(), engine);
         for action in actions {
             let mut a = Cursor::new(action, engine);
@@ -571,11 +579,16 @@ impl Reader {
                 return Err(format!("{name} is not a table"));
             };
             let mut body = std::mem::take(table);
+            let id = relation.meta.id.clone();
+            let had: Vec<String> = body.indexes.iter().map(|i| i.name.clone()).collect();
             let done = if self.engine.is_mysql_family() {
                 self.mysql_action(&mut a, name, &mut body)
             } else {
                 self.table_action(&mut a, &schema_name, name, &mut body)
             };
+            for index in body.indexes.iter().filter(|i| !had.contains(&i.name)) {
+                self.index_added(id.clone(), &index.name);
+            }
             // Put back whatever happened.
             if let Body::Table(t) = &mut self.relation(schema, name)?.body {
                 *t = body;
@@ -648,12 +661,13 @@ impl Reader {
             "PROCEDURE" => &[ObjectKind::Procedure],
             _ => return Err(format!("{kind} is not read here")),
         };
+        let engine = self.engine;
         self.schema(schema)
             .objects
             .iter_mut()
             .find(|o| {
                 wanted.contains(&o.meta.kind)
-                    && o.meta.name == name
+                    && same(engine, &o.meta.name, name)
                     && arguments.is_none_or(
                         |a| matches!(&o.body, Body::Routine(r) if r.argument_types == a),
                     )
@@ -700,9 +714,10 @@ impl Reader {
             "EVENT" if self.engine.is_mysql_family() => vec![ObjectKind::Event],
             _ => return Err(format!("DROP {kind} is not read")),
         };
+        let engine = self.engine;
         let objects = &mut self.schema(schema.as_deref()).objects;
         let before = objects.len();
-        objects.retain(|o| !(wanted.contains(&o.meta.kind) && o.meta.name == name));
+        objects.retain(|o| !(wanted.contains(&o.meta.kind) && same(engine, &o.meta.name, &name)));
         if before == objects.len() && !if_exists {
             return Err(format!("nothing named {name} to drop"));
         }
@@ -752,13 +767,14 @@ impl Reader {
             }
             "TRIGGER" => {
                 let (schema, table) = on.ok_or("a trigger comment needs its table")?;
+                let engine = self.engine;
                 let found = self
                     .schema(schema.as_deref())
                     .objects
                     .iter_mut()
                     .find(|o| {
-                        o.meta.name == name
-                            && matches!(&o.body, Body::Trigger(t) if t.table.1 == table)
+                        same(engine, &o.meta.name, &name)
+                            && matches!(&o.body, Body::Trigger(t) if same(engine, &t.table.1, &table))
                     })
                     .ok_or_else(|| format!("no trigger named {name}"))?;
                 found.meta.comment = comment;

@@ -18,6 +18,7 @@ use gpui_kit::{
 };
 
 use crate::anim::{self, Art};
+use crate::keymap::context_of;
 
 /// Family name of the bundled pixel font (Departure Mono, OFL 1.1).
 pub const PIXEL_FONT: &str = "Departure Mono";
@@ -234,12 +235,29 @@ pub fn action_button(
         .small()
         .icon(icon)
         .accessibility_label(tooltip.clone())
-        .tooltip_with_action(tooltip, action, None)
+        .tooltip_with_action(tooltip, action, context_of(action))
 }
 
-/// A muted caption (secondary text next to a control or under a title).
+/// A [`Label`] whose id is the calling line and its text, for helpers that name fields and loops
+/// over names.
+///
+/// `Label::new` takes its id from the calling line alone, so a helper gives all its labels the same
+/// id. Screen readers then miss all but the first, and GPUI's debug builds panic while one is
+/// connected. Mark such a helper `#[track_caller]` too: two fields with the same name then still
+/// differ. Where one line builds equal texts, as in the rows of a list, give each row an id: ids
+/// only have to differ within the nearest parent that has one.
+#[track_caller]
+pub fn named_label(text: impl Into<SharedString>) -> Label {
+    let text = text.into();
+    let line = ElementId::from(std::panic::Location::caller());
+    Label::new(text.clone()).id((line, text))
+}
+
+/// A muted caption (secondary text next to a control or under a title), with the id of a
+/// [`named_label`].
+#[track_caller]
 pub fn caption(text: impl Into<SharedString>, cx: &App) -> Label {
-    Label::new(text)
+    named_label(text)
         .text_size(text::SM)
         .text_color(cx.theme().muted_foreground)
 }
@@ -389,18 +407,7 @@ pub fn shortcut_hint(
     window: &Window,
     cx: &App,
 ) -> Div {
-    shortcut_hint_in(label, action, None, window, cx)
-}
-
-/// [`shortcut_hint`] for a binding of the key context `context` (a `CTX_*` constant). The keys are
-/// then found from the very first frame, before focus has been resolved.
-pub fn shortcut_hint_in(
-    label: impl Into<SharedString>,
-    action: &dyn Action,
-    context: Option<&str>,
-    window: &Window,
-    cx: &App,
-) -> Div {
+    let context = context_of(action);
     let keys = gpui_kit::component::kbd::Kbd::binding_for_action(action, context, window);
     h_flex()
         .gap(space::SM)

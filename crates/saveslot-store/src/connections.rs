@@ -4,19 +4,28 @@
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use saveslot_core::{ConnectionProfile, FolderMeta};
+use saveslot_core::{ConnectionProfile, FolderMeta, SavedProfile, complete_saved_profile};
 use serde::{Deserialize, Serialize};
 
 use crate::fsutil::atomic_write;
+use crate::newer::Format;
 use crate::{Store, StoreError};
 
-pub const CONNECTIONS_VERSION: u32 = 1;
+pub const CONNECTIONS_VERSION: u32 = 2;
+pub(crate) const FORMAT: Format = Format {
+    file: "connections.toml",
+    version: CONNECTIONS_VERSION,
+    needs: "0.10.0",
+};
 
 #[derive(Serialize, Deserialize)]
-struct ConnectionsFile {
+struct ConnectionsFile<P = ConnectionProfile> {
     version: u32,
-    #[serde(default)]
-    connections: Vec<ConnectionProfile>,
+    #[serde(skip_deserializing)]
+    needs: &'static str,
+    // Named, or serde asks for `P: Default`.
+    #[serde(default = "Vec::new")]
+    connections: Vec<P>,
     /// Folders with a colour or no profiles; others exist through their profiles' `folder`.
     #[serde(default, rename = "folders", skip_serializing_if = "Vec::is_empty")]
     folders: Vec<FolderMeta>,
@@ -30,14 +39,42 @@ pub struct LoadedConnections {
     pub notice: Option<String>,
 }
 
+fn parse(text: &str) -> Result<ConnectionsFile, toml::de::Error> {
+    let mut file: toml::Table = toml::from_str(text)?;
+    if let Some(toml::Value::Array(entries)) = file.get_mut("connections") {
+        for entry in entries.iter_mut().filter_map(toml::Value::as_table_mut) {
+            complete_saved_profile(entry);
+        }
+    }
+    file.try_into()
+}
+
 impl Store {
     fn connections_path(&self) -> std::path::PathBuf {
         self.config_dir.join("connections.toml")
     }
 
-    /// Load profiles. A missing file is an empty list; a corrupt or too-new file is renamed to
-    /// `.corrupt-<ts>` and reported through `notice`. Never fails.
+    /// The profiles as the file has them now, for a look in passing: nothing is moved or reported.
+    /// `None` when it cannot be read.
+    pub fn read_connections(&self) -> Option<Vec<ConnectionProfile>> {
+        if self.newer_config_file(&FORMAT).is_some() {
+            return None;
+        }
+        match fs::read_to_string(self.connections_path()) {
+            Ok(text) => parse(&text).ok().map(|f| f.connections),
+            Err(e) => (e.kind() == std::io::ErrorKind::NotFound).then(Vec::new),
+        }
+    }
+
+    /// Load profiles. A missing file is an empty list; a corrupt file is renamed to
+    /// `.corrupt-<ts>`, a newer one left alone, and both reported through `notice`. Never fails.
     pub fn load_connections(&self) -> LoadedConnections {
+        if let Some(newer) = self.newer_config_file(&FORMAT) {
+            return LoadedConnections {
+                notice: Some(newer.to_string()),
+                ..LoadedConnections::default()
+            };
+        }
         let path = self.connections_path();
         let text = match fs::read_to_string(&path) {
             Ok(t) => t,
@@ -52,20 +89,14 @@ impl Store {
                 };
             }
         };
-        match toml::from_str::<ConnectionsFile>(&text) {
-            Ok(f) if f.version <= CONNECTIONS_VERSION => LoadedConnections {
+        match parse(&text) {
+            Ok(f) => LoadedConnections {
                 profiles: f.connections,
                 folders: f.folders,
                 notice: None,
             },
-            other => {
-                let why = match other {
-                    Ok(f) => format!(
-                        "it was written by a newer SaveSlot (format version {})",
-                        f.version
-                    ),
-                    Err(e) => format!("it is corrupt ({})", e.message()),
-                };
+            Err(e) => {
+                let why = e.message();
                 let ts = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs());
@@ -78,7 +109,7 @@ impl Store {
                     profiles: vec![],
                     folders: vec![],
                     notice: Some(format!(
-                        "connections.toml was ignored because {why}. It was kept as {}.",
+                        "connections.toml was ignored because it is corrupt ({why}). It was kept as {}.",
                         moved
                             .file_name()
                             .and_then(|n| n.to_str())
@@ -94,9 +125,13 @@ impl Store {
         profiles: &[ConnectionProfile],
         folders: &[FolderMeta],
     ) -> Result<(), StoreError> {
+        if let Some(newer) = self.newer_config_file(&FORMAT) {
+            return Err(StoreError::Newer(newer));
+        }
         let file = ConnectionsFile {
-            version: CONNECTIONS_VERSION,
-            connections: profiles.to_vec(),
+            version: FORMAT.version,
+            needs: FORMAT.needs,
+            connections: profiles.iter().map(SavedProfile).collect(),
             folders: folders.to_vec(),
         };
         let text =
@@ -109,7 +144,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use saveslot_core::{EnvTag, TlsMode};
+    use saveslot_core::{DdlSettings, EngineKind, EnvTag, SqliteSettings, TlsMode};
 
     fn store() -> (tempfile::TempDir, Store) {
         let d = tempfile::tempdir().unwrap();
@@ -202,7 +237,128 @@ mod tests {
         s.save_connections(&[p], &[]).unwrap();
         let text = fs::read_to_string(s.config_dir.join("connections.toml")).unwrap();
         assert!(!text.contains("SuperSecretPw1"));
-        assert!(text.contains("version = 1"));
+        assert!(text.contains("version = 2"));
+    }
+
+    const ID: &str = "6f1b0f9e-0000-4000-8000-000000000001";
+
+    fn folder_profile() -> ConnectionProfile {
+        let mut p = ConnectionProfile::ddl_folder(
+            "Shop schema",
+            EngineKind::Postgres,
+            DdlSettings {
+                path: "/code/shop/db".into(),
+                schema: None,
+                read_first: Vec::new(),
+            },
+        );
+        p.id = ID.parse().unwrap();
+        p
+    }
+
+    fn written(s: &Store) -> String {
+        fs::read_to_string(s.config_dir.join("connections.toml")).unwrap()
+    }
+
+    #[test]
+    fn a_saved_ddl_folder_holds_only_what_a_folder_has_and_round_trips() {
+        let (_d, s) = store();
+        let mut p = folder_profile();
+        s.save_connections(std::slice::from_ref(&p), &[]).unwrap();
+        assert_eq!(
+            written(&s),
+            format!(
+                "version = 2\nneeds = \"0.10.0\"\n\n[[connections]]\nid = \"{ID}\"\n\
+                 name = \"Shop schema\"\nengine = \"postgres\"\ndatabase = \"Shop schema\"\n\n\
+                 [connections.ddl]\npath = \"/code/shop/db\"\n"
+            )
+        );
+        assert_eq!(s.load_connections().profiles, vec![p.clone()]);
+
+        p.color = EnvTag::Prod;
+        p.folder = Some("Schemas".into());
+        let ddl = p.ddl.as_mut().unwrap();
+        ddl.schema = Some("shop".into());
+        ddl.read_first = vec!["types.sql".into(), "tables/".into()];
+        s.save_connections(std::slice::from_ref(&p), &[]).unwrap();
+        assert_eq!(s.load_connections().profiles, vec![p]);
+    }
+
+    #[test]
+    fn read_first_is_written_and_read_with_forward_slashes() {
+        let (_d, s) = store();
+        let mut p = folder_profile();
+        p.ddl.as_mut().unwrap().read_first = vec!["types\\a.sql".into(), "tables\\".into()];
+        s.save_connections(std::slice::from_ref(&p), &[]).unwrap();
+        let text = written(&s);
+        assert!(
+            text.contains("\"types/a.sql\"") && text.contains("\"tables/\""),
+            "{text}"
+        );
+        assert!(!text.contains('\\'), "{text}");
+
+        // Typed into the file by hand.
+        let edited = text.replace("\"types/a.sql\"", "'types\\a.sql'");
+        fs::write(s.config_dir.join("connections.toml"), edited).unwrap();
+        let loaded = s.load_connections().profiles.remove(0);
+        assert_eq!(loaded.ddl.unwrap().read_first, ["types/a.sql", "tables/"]);
+    }
+
+    #[test]
+    fn a_ddl_folder_with_only_the_keys_of_the_design_loads() {
+        let (_d, s) = store();
+        fs::create_dir_all(&s.config_dir).unwrap();
+        fs::write(
+            s.config_dir.join("connections.toml"),
+            format!(
+                "version = 2\n[[connections]]\nid = \"{ID}\"\nname = \"Shop schema\"\n\
+                 engine = \"postgres\"\n[connections.ddl]\npath = \"/code/shop/db\"\n"
+            ),
+        )
+        .unwrap();
+        let l = s.load_connections();
+        assert_eq!((l.profiles, l.notice), (vec![folder_profile()], None));
+    }
+
+    #[test]
+    fn server_and_sqlite_entries_are_written_as_before_and_need_their_keys() {
+        let (_d, s) = store();
+        let sqlite = ConnectionProfile::sqlite("f", SqliteSettings::new("/data/app.db"));
+        let profiles = vec![sample(), sqlite];
+        s.save_connections(&profiles, &[]).unwrap();
+        #[derive(Serialize)]
+        struct Before {
+            version: u32,
+            needs: &'static str,
+            connections: Vec<ConnectionProfile>,
+        }
+        let before = Before {
+            version: 2,
+            needs: "0.10.0",
+            connections: profiles,
+        };
+        assert_eq!(written(&s), toml::to_string_pretty(&before).unwrap());
+
+        fs::write(
+            s.config_dir.join("connections.toml"),
+            format!("version = 2\n[[connections]]\nid = \"{ID}\"\nname = \"x\"\n"),
+        )
+        .unwrap();
+        let notice = s.load_connections().notice.unwrap();
+        assert!(notice.contains("missing field `host`"), "{notice}");
+    }
+
+    #[test]
+    fn looking_at_the_list_leaves_a_corrupt_file_where_it_is() {
+        let (_d, s) = store();
+        assert_eq!(s.read_connections(), Some(vec![]));
+        fs::create_dir_all(&s.config_dir).unwrap();
+        fs::write(s.connections_path(), "version = [oops").unwrap();
+        assert_eq!(s.read_connections(), None);
+        assert_eq!(
+            fs::read_to_string(s.connections_path()).unwrap(),
+            "version = [oops"
+        );
     }
 
     #[test]
@@ -220,14 +376,5 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
             .count();
         assert_eq!(n, 1);
-    }
-
-    #[test]
-    fn newer_version_is_not_overwritten_silently() {
-        let (_d, s) = store();
-        fs::create_dir_all(&s.config_dir).unwrap();
-        fs::write(s.config_dir.join("connections.toml"), "version = 99\n").unwrap();
-        let l = s.load_connections();
-        assert!(l.notice.unwrap().contains("newer"));
     }
 }

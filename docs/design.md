@@ -517,8 +517,8 @@ RETURNING 1;
 
 ### 11.2 Conventions
 
-- **Keyboard first:** `Ctrl+Enter` runs the statement at the cursor, `Ctrl+Shift+Enter` runs everything, `Esc` cancels, `Ctrl+T` opens a new query tab, `Ctrl+W` closes a tab, `Ctrl+S` applies pending edits, `Ctrl+F` focuses the sidebar filter, and `F5` refreshes. On macOS, Cmd replaces Ctrl.
-- **Shortcuts are GPUI actions.** Every command is an action from `actions!(saveslot, […])`, bound with `KeyBinding::new(chord, Action, Some(context))` in `keymap.rs`. Views declare a **key context** (`Workspace`, `Sidebar`, `DataGrid`, `SqlEditor`, `Dialog`), so the same chord can mean different things by focus, and menus show the bound shortcut automatically.
+- **Keyboard first:** `Ctrl+Enter` runs the statement at the cursor, `Ctrl+Shift+Enter` runs everything, `Esc` cancels, `Ctrl+T` opens a new query tab, `Ctrl+W` closes a tab, `Ctrl+S` opens the review of pending edits, `Ctrl+F` focuses the sidebar filter, and `F5` refreshes. On macOS, Cmd replaces Ctrl.
+- **Shortcuts are GPUI actions.** Every command is an action from `actions!(saveslot, […])` with a row in the catalogue (`keymap/catalogue.rs`): its name, areas and description. An area is a GPUI **key context** (`MainWindow`, `Sidebar`, `SqlEditor`, `DataGrid`, …), and the innermost wins. The keys come from one table made of the preset and `keymap.toml` (ADR-100). Menus, hints and the shortcut list read that table.
 - **Themes:** light and dark via GPUI Kit's `Theme` (`cx.theme()`, `ThemeRegistry`). Following the OS appearance is a goal; GPUI Kit's docs don't confirm it, so Phase 0 checks it. The environment color tag tints the toolbar and status bar so "production" is unmistakable.
 - **Async feedback:** every long operation shows a spinner, elapsed time, and a Cancel button. Errors show as non-blocking toasts plus an inline panel. Modals are reserved for destructive confirmations.
 - **Icons:** GPUI Kit's bundled Lucide icons (`Icon::new(IconName::Table)`), registered with `with_assets(...)` at startup. The database engines' own icons (ADR-088) and the pixel set (ADR-081) go through the app's own `AssetSource`.
@@ -533,7 +533,8 @@ Locations come from `directories::ProjectDirs` (e.g. `~/.config/saveslot/` on Li
 | File | Content |
 |---|---|
 | `connections.toml` | Profiles: id (UUID), name, color tag, host, port, database, user, sslmode, CA path, read-only flag, options. **No passwords** |
-| `settings.toml` | Theme, page size, max rows, timezone, font size, keybinding overrides |
+| `settings.toml` | Theme, page size, max rows, timezone, font size |
+| `keymap.toml` | The keymap preset and the user's own shortcuts (ADR-100) |
 | `history.jsonl` | Query history (§8.4) |
 | `state.json` | UI state: last opened profiles, column widths, sidebar width |
 | `logs/saveslot.log.*` | Rolling logs |

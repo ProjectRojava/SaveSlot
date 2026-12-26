@@ -502,6 +502,7 @@ mod explorer {
             sort: SortBy::Name,
             favorites: &fav,
             all_databases: true,
+            renamed: None,
             jobs: false,
             admin: Vec::new(),
         };
@@ -729,6 +730,7 @@ mod explorer {
                 sort: SortBy::Name,
                 favorites: &fav,
                 all_databases: true,
+                renamed: None,
                 jobs: false,
                 admin: Vec::new(),
             },
@@ -767,6 +769,7 @@ mod explorer {
             sort: SortBy::Name,
             favorites: &fav,
             all_databases: true,
+            renamed: None,
             jobs: false,
             admin: Vec::new(),
         };
@@ -1225,14 +1228,60 @@ fn mysql_table_options_and_column_flags_roundtrip() {
 }
 
 #[test]
-fn a_blob_of_the_previous_model_version_is_discarded_not_misread() {
-    // ADR-019: another version is never migrated, the schema is read again. Version 4 had no
-    // MySQL fields, and version 5 had no `on_update`, so reading either's bytes as the current
-    // version would be wrong.
-    let mut blob = encode_schema(&mysql_schema()).unwrap();
-    blob[..4].copy_from_slice(&(MODEL_VERSION - 1).to_le_bytes());
-    assert_eq!(MODEL_VERSION, 6);
-    assert!(decode_schema(&blob).unwrap().is_none());
+fn a_blob_of_version_6_is_read_and_older_ones_are_discarded() {
+    // Written by SaveSlot at version 6, before a schema said what is below its tables (ADR-098).
+    let blob = include_bytes!("fixtures/schema_v6.bin");
+    let schema = decode_schema(blob).unwrap().expect("version 6 is read");
+    assert_eq!(schema.name, "Public");
+    assert_eq!(schema.fingerprint.as_deref(), Some("f6"));
+    let names: Vec<&str> = schema
+        .objects
+        .iter()
+        .map(|o| o.meta.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Orders",
+            "items",
+            "big_orders",
+            "orders",
+            "nightly_cleanup",
+            "event"
+        ]
+    );
+    let Body::Table(event) = &schema.objects[5].body else {
+        panic!("a table")
+    };
+    let children = event.partition.as_ref().map(|p| p.children.as_slice());
+    assert_eq!(
+        children,
+        Some(&[("public".into(), "event_1".into())][..]),
+        "the last object is whole"
+    );
+    assert!(!schema.dependencies.is_empty());
+    assert_eq!(schema.below, None, "nobody looked");
+
+    let shared = decode_shared(include_bytes!("fixtures/shared_v6.bin")).unwrap();
+    assert_eq!(shared, Some(schema.objects));
+
+    // Version 5 had no `on_update`, so reading its bytes as a later version would be wrong.
+    let mut older = blob.to_vec();
+    older[..4].copy_from_slice(&5u32.to_le_bytes());
+    assert!(decode_schema(&older).unwrap().is_none());
+    assert!(is_readable(6) && is_readable(MODEL_VERSION));
+    assert!(!is_readable(5) && !is_readable(MODEL_VERSION + 1));
+}
+
+#[test]
+fn what_is_below_a_table_survives_encoding() {
+    let mut s = SchemaModel::new("public", Level::Structure);
+    s.below = Some(vec![TableLink {
+        parent: ("public".into(), "p".into()),
+        child: ("archive".into(), "x".into()),
+    }]);
+    let blob = encode_schema(&s).unwrap();
+    assert_eq!(decode_schema(&blob).unwrap(), Some(s));
 }
 
 #[test]
@@ -1267,6 +1316,7 @@ fn system_schemas_are_grouped_for_mysql() {
             sort: SortBy::Name,
             favorites: &favorites,
             all_databases: true,
+            renamed: None,
             jobs: false,
             admin: Vec::new(),
         };

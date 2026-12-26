@@ -1,5 +1,5 @@
 use super::*;
-use crate::profile::TlsMode;
+use crate::profile::{DdlSettings, EnvTag, TlsMode};
 
 const ID: &str = "6f2c1a10-0000-4000-8000-000000000001";
 
@@ -61,7 +61,7 @@ fn a_new_workspace_takes_sources_and_mappings() {
 
 #[test]
 fn a_newer_format_is_read_and_marked_newer() {
-    let doc = WorkspaceDoc::parse(&source("").replace("format = 1", "format = 2")).unwrap();
+    let doc = WorkspaceDoc::parse(&source("").replace("format = 1", "format = 3")).unwrap();
     assert!(doc.is_newer());
     assert_eq!(doc.sources().0.len(), 1);
     assert!(!WorkspaceDoc::parse(&source("")).unwrap().is_newer());
@@ -213,4 +213,289 @@ fn a_mapping_source_that_is_not_an_id_is_still_a_source() {
     )
     .unwrap();
     assert!(doc.mappings().values().any(|m| m.source.is_some()));
+}
+
+fn fixed_source(engine: crate::EngineKind) -> ConnectionProfile {
+    let mut p = ConnectionProfile::new("Shop");
+    p.id = Uuid::parse_str(ID).unwrap();
+    p.engine = engine;
+    p.host = "db".into();
+    p.database = "app".into();
+    p.user = "app".into();
+    p
+}
+
+#[test]
+fn the_key_of_an_existing_data_source_does_not_change() {
+    let workspace = Uuid::parse_str("5b0a3c2e-0000-4000-8000-000000000001").unwrap();
+    let pg = fixed_source(crate::EngineKind::Postgres);
+    let mut sqlite =
+        ConnectionProfile::sqlite("Shop", crate::profile::SqliteSettings::new("db/app.sqlite"));
+    sqlite.id = pg.id;
+    let keys = [&pg, &sqlite].map(|p| secret_key(workspace, p).to_string());
+    assert_eq!(
+        keys,
+        [
+            "c8a39530-d908-5b9e-8a8c-c45be4dcb2e0",
+            "e1538735-79fe-5062-ac25-da6ce9bd9ddb"
+        ]
+    );
+}
+
+fn ddl_source(path: &str) -> ConnectionProfile {
+    let mut p = ConnectionProfile::ddl_folder(
+        "Shop schema",
+        crate::EngineKind::Postgres,
+        DdlSettings {
+            path: path.into(),
+            schema: None,
+            read_first: Vec::new(),
+        },
+    );
+    p.id = Uuid::parse_str(ID).unwrap();
+    p
+}
+
+const HEAD: &str = "format = 1\nid = \"5b0a3c2e-0000-4000-8000-000000000001\"\n";
+
+#[test]
+fn a_ddl_folders_key_follows_its_folder() {
+    let workspace = Uuid::parse_str(ID).unwrap();
+    let key = secret_key(workspace, &ddl_source("db"));
+    assert_ne!(secret_key(workspace, &ddl_source("other")), key);
+    let mut renamed = ddl_source("db");
+    renamed.name = "Other".into();
+    assert_eq!(secret_key(workspace, &renamed), key);
+}
+
+#[test]
+fn the_format_rises_only_with_a_ddl_folder() {
+    let mut doc = WorkspaceDoc::new(Uuid::parse_str(ID).unwrap());
+    doc.set_source(&fixed_source(crate::EngineKind::Postgres));
+    assert!(
+        doc.to_text().starts_with("format = 1\n"),
+        "{}",
+        doc.to_text()
+    );
+    doc.set_source(&ddl_source("db"));
+    assert!(
+        doc.to_text().starts_with("format = 2\n"),
+        "{}",
+        doc.to_text()
+    );
+    assert!(!doc.is_newer());
+    doc.remove_source(Uuid::parse_str(ID).unwrap());
+    assert!(
+        doc.to_text().starts_with("format = 2\n"),
+        "{}",
+        doc.to_text()
+    );
+    let three = doc.to_text().replace("format = 2", "format = 3");
+    assert!(WorkspaceDoc::parse(&three).unwrap().is_newer());
+    let read = WorkspaceDoc::parse(&source("")).unwrap();
+    let _ = read.sources();
+    assert_eq!(read.to_text(), source(""));
+}
+
+#[test]
+fn a_saved_ddl_folder_holds_only_what_a_folder_has() {
+    let mut doc = WorkspaceDoc::parse(HEAD).unwrap();
+    doc.set_source(&ddl_source("db"));
+    assert_eq!(
+        doc.to_text(),
+        format!(
+            "format = 2\nid = \"5b0a3c2e-0000-4000-8000-000000000001\"\n\n[[data_source]]\n\
+             id = \"{ID}\"\nname = \"Shop schema\"\nengine = \"postgres\"\n\
+             database = \"Shop schema\"\n\n[data_source.ddl]\npath = \"db\"\n"
+        )
+    );
+    assert_eq!(
+        WorkspaceDoc::parse(&doc.to_text()).unwrap().sources(),
+        (vec![ddl_source("db")], Vec::new())
+    );
+}
+
+#[test]
+fn a_server_and_a_sqlite_data_source_are_written_as_before() {
+    let mut sqlite =
+        ConnectionProfile::sqlite("Shop", crate::profile::SqliteSettings::new("db/app.sqlite"));
+    sqlite.id = Uuid::parse_str(ID).unwrap();
+    for p in [fixed_source(crate::EngineKind::Postgres), sqlite] {
+        let mut doc = WorkspaceDoc::parse(HEAD).unwrap();
+        doc.set_source(&p);
+        let as_before = format!("{HEAD}\n[[data_source]]\n");
+        let text = doc.to_text();
+        assert!(text.starts_with(&as_before), "{text}");
+        let written: toml::Table = toml::from_str(&text).unwrap();
+        assert_eq!(
+            written["data_source"][0],
+            toml::Value::Table(toml::Table::try_from(&p).unwrap())
+        );
+    }
+}
+
+#[test]
+fn a_ddl_folder_with_only_the_keys_of_the_design_loads() {
+    let text = format!(
+        "{HEAD}\n[[data_source]]\nid = \"{ID}\"\nname = \"Shop schema\"\n\
+         engine = \"postgres\"\n[data_source.ddl]\npath = \"db\"\n"
+    );
+    assert_eq!(
+        WorkspaceDoc::parse(&text).unwrap().sources(),
+        (vec![ddl_source("db")], Vec::new())
+    );
+    // Only a folder may leave the server's keys out.
+    let server = format!("{HEAD}\n[[data_source]]\nid = \"{ID}\"\nname = \"Shop\"\n");
+    let (sources, warnings) = WorkspaceDoc::parse(&server).unwrap().sources();
+    assert!(sources.is_empty());
+    assert!(warnings[0].contains("missing field `host`"), "{warnings:?}");
+}
+
+#[test]
+fn a_committed_ddl_folder_stays_inside_the_workspace() {
+    let sources = |p: ConnectionProfile| {
+        let mut doc = WorkspaceDoc::new(Uuid::nil());
+        doc.set_source(&p);
+        doc.sources()
+    };
+    let mut escaping = ddl_source("db");
+    escaping.ddl.as_mut().unwrap().read_first = vec!["../a.sql".into()];
+    for p in [
+        ddl_source("/etc"),
+        ddl_source("../x"),
+        ddl_source("C:\\x"),
+        escaping,
+    ] {
+        let (kept, warnings) = sources(p);
+        assert!(kept.is_empty(), "{kept:?}");
+        assert!(
+            warnings[0].contains("Shop schema") && warnings[0].contains("outside the workspace"),
+            "{warnings:?}"
+        );
+    }
+    for (path, read_as) in [("db", "db"), (".", "."), ("./db/", "db"), ("", ".")] {
+        let (kept, warnings) = sources(ddl_source(path));
+        assert!(warnings.is_empty(), "{path}: {warnings:?}");
+        assert_eq!(kept[0].ddl.as_ref().unwrap().path.to_str(), Some(read_as));
+    }
+}
+
+fn numbered(n: u128, mut p: ConnectionProfile) -> ConnectionProfile {
+    p.id = Uuid::from_u128(n);
+    p.name = format!("Source {n}");
+    p
+}
+
+fn server(n: u128) -> ConnectionProfile {
+    numbered(n, fixed_source(crate::EngineKind::Postgres))
+}
+
+fn coloured(mut p: ConnectionProfile, color: EnvTag) -> ConnectionProfile {
+    p.color = color;
+    p
+}
+
+fn read_back(doc: &WorkspaceDoc) -> Vec<ConnectionProfile> {
+    let text = doc.to_text();
+    let back = WorkspaceDoc::parse(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    let (sources, warnings) = back.sources();
+    assert!(warnings.is_empty(), "{warnings:?}\n{text}");
+    sources
+}
+
+/// Saves them one after another, both into the document being edited and into one opened again
+/// before each.
+fn assert_saves(sources: &[ConnectionProfile]) {
+    for reopen in [false, true] {
+        let mut doc = WorkspaceDoc::new(Uuid::nil());
+        for p in sources {
+            if reopen {
+                doc = WorkspaceDoc::parse(&doc.to_text()).unwrap();
+            }
+            doc.set_source(p);
+        }
+        assert_eq!(
+            read_back(&doc),
+            sources,
+            "reopen {reopen}:\n{}",
+            doc.to_text()
+        );
+    }
+}
+
+#[test]
+fn a_second_server_data_source_keeps_both() {
+    assert_saves(&[server(1), server(2)]);
+}
+
+#[test]
+fn a_folder_added_after_a_server_keeps_both() {
+    assert_saves(&[server(1), numbered(2, ddl_source("db"))]);
+}
+
+#[test]
+fn a_coloured_folder_added_after_a_coloured_server_keeps_both() {
+    assert_saves(&[
+        coloured(server(1), EnvTag::Dev),
+        coloured(numbered(2, ddl_source("db")), EnvTag::Prod),
+    ]);
+}
+
+#[test]
+fn a_coloured_folder_does_not_give_its_colour_to_the_folder_before() {
+    assert_saves(&[
+        numbered(1, ddl_source("a")),
+        coloured(numbered(2, ddl_source("b")), EnvTag::Prod),
+    ]);
+}
+
+#[test]
+fn turning_the_middle_data_source_into_a_folder_leaves_the_others() {
+    let mut doc = WorkspaceDoc::new(Uuid::nil());
+    let mut sources = vec![server(1), server(2), server(3)];
+    for p in &sources {
+        doc.set_source(p);
+    }
+    sources[1] = numbered(2, ddl_source("db"));
+    doc.set_source(&sources[1]);
+    assert_eq!(read_back(&doc), sources, "{}", doc.to_text());
+}
+
+#[test]
+fn adding_a_data_source_leaves_a_hand_written_one_as_it_was() {
+    // Its own order, with a sub-table of the first key written after another table.
+    let text = format!(
+        "format = 1\nid = \"{ID}\"\n\n# Ours.\n[[data_source]]\nname = \"Shop\" # the shop\n\
+         id = \"{ID}\"\nhost = \"db\"\nport = 5432\nuser = \"app\"\ndatabase = \"app\"\n\n\
+         [data_source.later]\nx = 1\n\n[data_source.tls]\nmode = \"require\"\n\n\
+         [data_source.later.more]\ny = 2\n"
+    );
+    let mut doc = WorkspaceDoc::parse(&text).unwrap();
+    let (mut sources, _) = doc.sources();
+    sources.push(coloured(server(2), EnvTag::Prod));
+    doc.set_source(&sources[1]);
+    let written = doc.to_text();
+    assert!(written.starts_with(&text), "{written}");
+    assert_eq!(read_back(&doc), sources, "{written}");
+}
+
+#[test]
+fn read_first_is_written_with_forward_slashes() {
+    let mut p = ddl_source("db");
+    p.ddl.as_mut().unwrap().read_first = vec!["types\\a.sql".into(), "tables\\".into()];
+    let mut doc = WorkspaceDoc::new(Uuid::nil());
+    doc.set_source(&p);
+    let written = doc.to_text();
+    assert!(
+        written.contains("read_first = [\"types/a.sql\", \"tables/\"]"),
+        "{written}"
+    );
+    // Typed into the file by hand.
+    let edited = written.replace("\"types/a.sql\"", "'types\\a.sql'");
+    let (sources, warnings) = WorkspaceDoc::parse(&edited).unwrap().sources();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(
+        sources[0].ddl.as_ref().unwrap().read_first,
+        ["types/a.sql", "tables/"]
+    );
 }

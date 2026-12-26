@@ -323,6 +323,10 @@ impl ProfileConnections {
     /// As [`load_model`](Self::load_model). A user's load is an action of its own unless it is
     /// part of one (ADR-080); the timed re-check is background work (ADR-079).
     fn load_model_as(&mut self, db: &str, force: bool, how: LoadAs, cx: &mut Context<Self>) {
+        // A folder's structure is read from its files, not from a server.
+        if !self.runs_statements() {
+            return self.load_folder(force, cx);
+        }
         let state = self.models.entry(db.to_owned()).or_default();
         let running = state.progress.is_some() || state.phase == ModelPhase::Loading;
         // A failed load is retried only on request (`force`): the explorer observes this entity, so
@@ -477,7 +481,7 @@ impl ProfileConnections {
         self.set_model(db, Arc::new(model), Arc::new(index), cx);
     }
 
-    fn set_model(
+    pub(super) fn set_model(
         &mut self,
         db: &str,
         model: Arc<DatabaseModel>,
@@ -498,9 +502,10 @@ impl ProfileConnections {
             s.progress = None;
             if have_model && s.model.is_some() {
                 s.stale_error = Some(text.clone());
-                cx.emit(ProfileEvent::Notice(
-                    format!("Showing the saved schema of {db}: {text}").into(),
-                ));
+                cx.emit(ProfileEvent::Notice {
+                    title: t!("objects-not-refreshed").into(),
+                    text: format!("Showing the saved schema of {db}: {text}").into(),
+                });
             } else {
                 s.phase = ModelPhase::Failed(text);
             }

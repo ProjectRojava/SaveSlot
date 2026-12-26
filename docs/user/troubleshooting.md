@@ -6,6 +6,18 @@ Run SaveSlot from a terminal with `saveslot --verbose` to see what it logs; logs
 
 SaveSlot needs Vulkan. Check `vulkaninfo --summary`. Install the driver package for your GPU (`mesa-vulkan-drivers` for Intel/AMD, the vendor driver for NVIDIA). Virtual machines and remote desktops often have no Vulkan device; software rendering (`mesa-vulkan-drivers` with `lavapipe`) may work but is slow and has not been tested.
 
+## SaveSlot can't open your files
+
+A newer SaveSlot saved your settings, connections or query history, and the version you started cannot read them. It changes nothing: the window lists each file and the version it needs. Install that version, or the newest one, and everything is there again. **Open folder** shows where the files are.
+
+If you see this after going back to an older version on purpose, you can still try that version with folders of its own. It then starts empty, and your files stay as they are:
+
+```bash
+SAVESLOT_CONFIG_DIR=~/saveslot-old/config SAVESLOT_DATA_DIR=~/saveslot-old/data saveslot
+```
+
+SaveSlot 0.9 and earlier do not have this window. They set newer settings and connections files aside, as `settings.toml.corrupt-` or `connections.toml.corrupt-` followed by a timestamp, and start empty. To get such a file back, quit SaveSlot, remove that ending from its name (replacing the file the older version made) and start the newer version.
+
 ## "No system keychain found: passwords will not be saved"
 
 No keychain was found. On Linux SaveSlot uses the Secret Service (GNOME Keyring, KWallet): install and unlock one. Until then SaveSlot asks for the password each time and keeps it in memory only for the session.

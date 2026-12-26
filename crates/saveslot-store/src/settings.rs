@@ -9,10 +9,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::newer::Format;
 use crate::{Store, StoreError, atomic_write};
 
 /// Version 2: the default theme moved from SaveSlot Pastel to SaveSlot Pixel (see `migrate`).
 pub const SETTINGS_VERSION: u32 = 2;
+pub(crate) const FORMAT: Format = Format {
+    file: "settings.toml",
+    version: SETTINGS_VERSION,
+    needs: "0.8.0",
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -171,7 +177,9 @@ pub struct UserSettings {
     /// `<dialect>-<notation> = true | false`, with dialect `postgres`, `cockroachdb` or `sqlite`
     /// and notation `colon-named`, `question-mark` or `dollar-brace`. Absent keys keep the default.
     pub parameters: BTreeMap<String, bool>,
-    /// Extra key bindings: chord (`ctrl-shift-x`) → action name (`NewQueryTab`), applied after the defaults.
+    /// Shortcuts of SaveSlot 0.9 and older, keys to action name. Read to move them to `keymap.toml`,
+    /// and never written.
+    #[serde(skip_serializing)]
     pub keybindings: BTreeMap<String, String>,
 }
 
@@ -336,15 +344,12 @@ impl UserSettings {
         self
     }
 
-    /// Every setting as `section.key` → value (the keys the Settings window edits). Key bindings
-    /// are edited in the file and not listed.
+    /// Every setting as `section.key` → value (the keys the Settings window edits).
     pub fn flat(&self) -> BTreeMap<String, toml::Value> {
         let mut out = BTreeMap::new();
         if let Ok(toml::Value::Table(t)) = toml::Value::try_from(self) {
             for (section, v) in t {
-                if let toml::Value::Table(inner) = v
-                    && section != "keybindings"
-                {
+                if let toml::Value::Table(inner) = v {
                     for (k, v) in inner {
                         out.insert(format!("{section}.{k}"), v);
                     }
@@ -470,7 +475,10 @@ impl Store {
     fn first_settings(&self) -> LoadedSettings {
         let moved_to_pixel = self.config_dir.join("connections.toml").exists()
             || self.data_dir.join("saveslot.db").exists();
-        let marker = format!("version = {SETTINGS_VERSION}\n");
+        let marker = format!(
+            "version = {SETTINGS_VERSION}\nneeds = \"{}\"\n",
+            FORMAT.needs
+        );
         if let Err(e) = atomic_write(&self.settings_path(), marker.as_bytes(), false) {
             // The next start decides again, which is safe.
             tracing::warn!("could not write settings.toml: {e}");
@@ -483,6 +491,13 @@ impl Store {
     }
 
     pub fn load_settings(&self) -> LoadedSettings {
+        if let Some(newer) = self.newer_config_file(&FORMAT) {
+            return LoadedSettings {
+                settings: UserSettings::default(),
+                notice: Some(newer.to_string()),
+                moved_to_pixel: false,
+            };
+        }
         let path = self.settings_path();
         let text = match fs::read_to_string(&path) {
             Ok(t) => t,
@@ -496,7 +511,7 @@ impl Store {
             }
         };
         match toml::from_str::<UserSettings>(&text) {
-            Ok(s) if s.version <= SETTINGS_VERSION => {
+            Ok(s) => {
                 // `sanitized` stamps the current version, so read where the file came from first.
                 let raw = toml::from_str::<RawFile>(&text).unwrap_or(RawFile {
                     version: Some(SETTINGS_VERSION),
@@ -514,14 +529,8 @@ impl Store {
                     moved_to_pixel,
                 }
             }
-            other => {
-                let why = match other {
-                    Ok(s) => format!(
-                        "it was written by a newer SaveSlot (format version {})",
-                        s.version
-                    ),
-                    Err(e) => format!("it is corrupt ({})", e.message()),
-                };
+            Err(e) => {
+                let why = e.message();
                 let ts = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs());
@@ -532,7 +541,7 @@ impl Store {
                 LoadedSettings {
                     settings: UserSettings::default(),
                     notice: Some(format!(
-                        "settings.toml was ignored because {why}. It was kept as {}.",
+                        "settings.toml was ignored because it is corrupt ({why}). It was kept as {}.",
                         moved
                             .file_name()
                             .and_then(|n| n.to_str())
@@ -547,19 +556,40 @@ impl Store {
     /// Write `settings`, keeping the comments, key order and formatting of the existing file:
     /// only values that changed are touched. Without a usable existing file a fresh one is written.
     pub fn save_settings(&self, settings: &UserSettings) -> Result<(), StoreError> {
+        if let Some(newer) = self.newer_config_file(&FORMAT) {
+            return Err(StoreError::Newer(newer));
+        }
         let settings = settings.clone().sanitized();
-        let fresh = || -> Result<String, StoreError> {
-            toml::to_string_pretty(&settings).map_err(|e| StoreError::Serialize(e.to_string()))
-        };
         let existing = fs::read_to_string(self.settings_path()).unwrap_or_default();
-        let text = match existing.parse::<toml_edit::DocumentMut>() {
+        let mut doc = match existing.parse::<toml_edit::DocumentMut>() {
             Ok(mut doc) if !existing.trim().is_empty() => {
                 merge_into(&mut doc, &settings);
-                doc.to_string()
+                doc
             }
-            _ => fresh()?,
+            _ => toml::to_string_pretty(&settings)
+                .map_err(|e| StoreError::Serialize(e.to_string()))?
+                .parse()
+                .map_err(|e: toml_edit::TomlError| StoreError::Serialize(e.to_string()))?,
         };
+        doc["needs"] = toml_edit::value(FORMAT.needs);
+        let text = doc.to_string();
         atomic_write(&self.settings_path(), text.as_bytes(), true)?;
+        Ok(())
+    }
+}
+
+impl Store {
+    /// Drop `[keybindings]` from the file, once its shortcuts are in `keymap.toml`.
+    pub fn remove_keybindings(&self) -> Result<(), StoreError> {
+        if let Some(newer) = self.newer_config_file(&FORMAT) {
+            return Err(StoreError::Newer(newer));
+        }
+        let mut doc: toml_edit::DocumentMut = fs::read_to_string(self.settings_path())?
+            .parse()
+            .map_err(|e: toml_edit::TomlError| StoreError::Invalid(e.message().to_owned()))?;
+        if doc.remove("keybindings").is_some() {
+            atomic_write(&self.settings_path(), doc.to_string().as_bytes(), true)?;
+        }
         Ok(())
     }
 }
@@ -582,9 +612,6 @@ fn merge_into(doc: &mut toml_edit::DocumentMut, settings: &UserSettings) {
         let Some(table) = doc[&section].as_table_mut() else {
             continue;
         };
-        if section == "keybindings" {
-            table.clear();
-        }
         for (key, value) in inner {
             let new = to_edit_value(&value);
             let same = table
@@ -653,8 +680,6 @@ mod tests {
         st.general.ui_font_percent = 125;
         st.data.page_size = 1000;
         st.data.null_text = "∅".into();
-        st.keybindings
-            .insert("ctrl-alt-q".into(), "NewQueryTab".into());
         s.save_settings(&st).unwrap();
         assert_eq!(s.load_settings().settings, st);
         assert!(!s.config_dir.join("settings.toml.tmp").exists());
@@ -868,7 +893,7 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_or_newer_files_are_moved_aside_with_a_notice() {
+    fn a_corrupt_file_is_moved_aside_with_a_notice() {
         let (_d, s) = store();
         fs::create_dir_all(&s.config_dir).unwrap();
         fs::write(s.config_dir.join("settings.toml"), "= nope").unwrap();
@@ -876,8 +901,6 @@ mod tests {
         assert_eq!(l.settings, UserSettings::default());
         assert!(l.notice.unwrap().contains("corrupt"));
         assert!(!s.config_dir.join("settings.toml").exists());
-        fs::write(s.config_dir.join("settings.toml"), "version = 99\n").unwrap();
-        assert!(s.load_settings().notice.unwrap().contains("newer"));
     }
 
     #[test]
@@ -939,6 +962,30 @@ mod tests {
         store.save_settings(&s).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("page_size = 300 # trailing"), "{text}");
+    }
+
+    #[test]
+    fn removing_the_old_section_keeps_the_other_settings_and_comments() {
+        let (_d, s) = store();
+        let path = write_settings(
+            &s,
+            "# my notes\nversion = 2\n\n[keybindings]\nctrl-alt-q = \"NewQueryTab\"\n\n[data]\npage_size = 200 # small\n",
+        );
+        let settings = s.load_settings().settings;
+        assert_eq!(settings.keybindings["ctrl-alt-q"], "NewQueryTab");
+        // Saving before they are moved does not lose them.
+        s.save_settings(&settings).unwrap();
+        assert_eq!(s.load_settings().settings.keybindings.len(), 1);
+
+        s.remove_keybindings().unwrap();
+        let text = fs::read_to_string(path).unwrap();
+        assert!(
+            !text.contains("keybindings") && !text.contains("ctrl-alt-q"),
+            "{text}"
+        );
+        assert!(text.contains("# my notes"), "{text}");
+        assert!(text.contains("page_size = 200 # small"), "{text}");
+        assert!(s.load_settings().settings.keybindings.is_empty());
     }
 
     #[test]

@@ -5,6 +5,8 @@ mod details;
 mod list;
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use gpui_kit::assets::IconName;
@@ -29,7 +31,8 @@ use crate::actions::*;
 use crate::connect::{describe_failure, success_summary};
 use crate::connection_form::{ConnectionForm, FormEvent};
 use crate::i18n::t;
-use crate::keymap::CTX_CONNECTION_MANAGER;
+use crate::keymap::{CTX_CONNECTION_MANAGER, context_of};
+use crate::profile_connections::test_folder;
 use crate::state::AppState;
 use crate::theme::{env_color, env_label};
 use crate::ui;
@@ -37,6 +40,16 @@ use crate::workspace_state;
 
 /// Width of the connection form's dialog: two columns of fields side by side.
 const FORM_WIDTH: f32 = 680.;
+
+/// Tells background work to stop when it is dropped with whatever wanted the result.
+#[derive(Default)]
+pub(crate) struct CancelOnDrop(pub(crate) Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
 
 /// Emitted when a connection is open and the main window should take over.
 // One event per connect or folder picked: boxing the common variant would buy nothing.
@@ -79,6 +92,8 @@ pub struct ConnectionManager {
     /// Looking up a password in `.pgpass`, an environment variable or a command.
     resolve_task: Option<Task<()>>,
     test_task: Option<Task<()>>,
+    /// Stops the reading of a DDL folder's test.
+    test_cancel: Option<CancelOnDrop>,
     failure: Option<Failure>,
     /// Notice from loading `connections.toml` (e.g. a corrupt file was quarantined).
     pub load_notice: Option<String>,
@@ -116,6 +131,7 @@ impl ConnectionManager {
             connect_task: None,
             resolve_task: None,
             test_task: None,
+            test_cancel: None,
             failure: None,
             load_notice: loaded.notice,
             shared: BTreeSet::new(),
@@ -343,6 +359,7 @@ impl ConnectionManager {
         self.form = None;
         self.form_sub = None;
         self.test_task = None;
+        self.test_cancel = None;
         cx.notify();
     }
 
@@ -402,11 +419,13 @@ impl ConnectionManager {
             } => {
                 // Two entries for one database only invite connecting to the wrong one.
                 if let Some(other) = self.duplicate_of(profile, *in_workspace) {
-                    let msg = t!(
-                        "connections-form-duplicate",
-                        name = other.name.clone(),
-                        target = other.summary()
-                    );
+                    // A folder has no host, user or file to change.
+                    let key = if profile.ddl.is_some() {
+                        "connections-form-duplicate-folder"
+                    } else {
+                        "connections-form-duplicate"
+                    };
+                    let msg = t!(key, name = other.name.clone(), target = other.summary());
                     if let Some(form) = &self.form {
                         form.update(cx, |f, cx| {
                             f.error = Some(msg.into());
@@ -540,7 +559,7 @@ impl ConnectionManager {
     }
 
     pub fn copy_connection_string(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.selected_profile().filter(|p| p.engine.is_networked()) else {
+        let Some(p) = self.selected_profile().filter(|p| p.is_networked()) else {
             return;
         };
         let url = p.to_url_with_password_placeholder();
@@ -863,7 +882,8 @@ impl ConnectionManager {
         let Some(profile) = self.selected_profile().cloned() else {
             return;
         };
-        if profile.auth != saveslot_core::AuthMethod::Password {
+        // Without a server there is no password, whatever a hand-edited file asks for.
+        if !profile.is_networked() || profile.auth != saveslot_core::AuthMethod::Password {
             self.connect_with(profile, None, cx);
             return;
         }
@@ -1002,7 +1022,10 @@ impl ConnectionManager {
                             format!("{} {}", info.engine.display_name(), info.server_version);
                         let st = cx.global_mut::<AppState>();
                         st.touch_last_used(profile.id);
-                        st.remember_server(profile.id, server);
+                        // A DDL folder reached no server.
+                        if profile.ddl.is_none() {
+                            st.remember_server(profile.id, server);
+                        }
                         st.flush();
                         cx.emit(ManagerEvent::Opened {
                             profile,
@@ -1039,7 +1062,7 @@ impl ConnectionManager {
         });
     }
 
-    fn run_test(
+    pub(crate) fn run_test(
         &mut self,
         mut profile: ConnectionProfile,
         password: Option<Secret>,
@@ -1048,6 +1071,9 @@ impl ConnectionManager {
         let Some(form) = self.form.clone() else {
             return;
         };
+        if profile.ddl.is_some() {
+            return self.test_ddl_folder(profile, form, cx);
+        }
         // A blank password field on an existing profile means "use the saved one".
         let password = password.or_else(|| cx.global::<AppState>().secret_for(&profile));
         cx.global::<AppState>()
@@ -1058,7 +1084,7 @@ impl ConnectionManager {
         let rt = cx.global::<AppState>().runtime.clone();
         self.test_task = Some(cx.spawn(async move |_this, cx| {
             // Passwords that live elsewhere are looked up for the test too.
-            let password = if profile.auth_source.is_external() {
+            let password = if profile.is_networked() && profile.auth_source.is_external() {
                 let looked_up = profile.clone();
                 match cx
                     .background_spawn(async move { saveslot_store::resolve_external(&looked_up) })
@@ -1114,6 +1140,36 @@ impl ConnectionManager {
         }));
     }
 
+    /// A DDL folder is tested by reading it: nothing connects and no password is asked for.
+    fn test_ddl_folder(
+        &mut self,
+        profile: ConnectionProfile,
+        form: Entity<ConnectionForm>,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = workspace_state::current(cx)
+            .filter(|_| form.read(cx).in_workspace() == Some(true))
+            .map(|w| w.read(cx).open.root.clone());
+        let cancel = CancelOnDrop::default();
+        let flag = cancel.0.clone();
+        self.test_cancel = Some(cancel);
+        self.test_task = Some(cx.spawn(async move |_this, cx| {
+            let found = cx
+                .background_spawn(async move { test_folder(&profile, workspace.as_deref(), &flag) })
+                .await;
+            let out = match found {
+                Ok(found) => Ok(SharedString::from(found)),
+                Err(why) => Err((SharedString::from(why), SharedString::default())),
+            };
+            form.update(cx, |f, cx| f.set_test_result(out, cx));
+        }));
+    }
+
+    #[cfg(test)]
+    pub fn test_cancel_for_test(&self) -> Option<Arc<AtomicBool>> {
+        self.test_cancel.as_ref().map(|c| c.0.clone())
+    }
+
     // Only the unix-gated password-command UI tests read this.
     #[cfg(all(test, unix))]
     pub fn failure_details_for_test(&self) -> String {
@@ -1133,6 +1189,12 @@ impl Focusable for ConnectionManager {
     fn focus_handle(&self, _: &gpui_kit::App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+fn list_hint(cx: &gpui_kit::App) -> String {
+    let keys = crate::keymap::shown("Connect", saveslot_core::keymap::Area::Connections, cx);
+    let keys = keys.map_or_else(String::new, |k| t!("connections-list-hint-keys", keys = k));
+    t!("connections-list-hint", keys = keys)
 }
 
 impl Render for ConnectionManager {
@@ -1216,7 +1278,7 @@ impl Render for ConnectionManager {
                         .text_size(ui::text::SM)
                         .text_color(muted)
                         .child(Icon::new(IconName::Info).size_3())
-                        .child(t!("connections-list-hint")),
+                        .child(list_hint(cx)),
                 )
                 .into_any_element()
         };
@@ -1256,7 +1318,11 @@ impl Render for ConnectionManager {
                     .outline()
                     .icon(IconName::Plus)
                     .label(t!("connections-new"))
-                    .tooltip_with_action(t!("connections-new"), &NewConnection, None)
+                    .tooltip_with_action(
+                        t!("connections-new"),
+                        &NewConnection,
+                        context_of(&NewConnection),
+                    )
                     .on_click(cx.listener(|this, _, window, cx| this.new_connection(window, cx))),
             );
 
@@ -1290,7 +1356,11 @@ impl Render for ConnectionManager {
                         Button::new("cancel-connect")
                             .small()
                             .label(t!("connections-cancel"))
-                            .tooltip_with_action(t!("connections-cancel"), &CancelConnect, None)
+                            .tooltip_with_action(
+                                t!("connections-cancel"),
+                                &CancelConnect,
+                                context_of(&CancelConnect),
+                            )
                             .with_variant(crate::ui::destructive(cx))
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_connect(cx))),
                     ),

@@ -13,9 +13,9 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, Window, div, px,
+    AppContext as _, Context, ElementId, Entity, EventEmitter, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, Window, div, px,
 };
 use saveslot_core::{Capabilities, EnvTag};
 use saveslot_model::{
@@ -415,6 +415,9 @@ impl AdminTab {
     }
 }
 
+/// A cell of a list row. Its label takes the caller's line as its id, so the cells of one row
+/// differ whatever they hold; the row's own id tells the rows apart.
+#[track_caller]
 fn cell(text: impl Into<SharedString>, w: f32) -> gpui_kit::Div {
     div().w(px(w)).overflow_hidden().child(Label::new(text))
 }
@@ -638,8 +641,9 @@ impl Render for AdminTab {
             col = col.child(Label::new(needs_message(n)).text_color(muted));
         }
         let mut list = v_flex().id("admin-list").flex_1().overflow_y_scroll();
-        let row = || {
+        let row = |id: ElementId| {
             h_flex()
+                .id(id)
                 .gap_2()
                 .h(px(28.))
                 .border_b_1()
@@ -661,7 +665,7 @@ impl Render for AdminTab {
                 for r in activity_view(&a.rows, &self.activity) {
                     let (r1, r2, r3) = (r.clone(), r.clone(), r.clone());
                     list = list.child(
-                        row()
+                        row(SharedString::from(format!("session-{}", r.id)).into())
                             .child(cell(r.id.clone(), 90.))
                             .child(cell(r.user.clone(), 90.))
                             .child(cell(r.application.clone(), 110.))
@@ -707,7 +711,7 @@ impl Render for AdminTab {
                     list =
                         list.child(Label::new("Nothing is blocked right now.").text_color(muted));
                 }
-                for r in &a.rows {
+                for (i, r) in a.rows.iter().enumerate() {
                     let r1 = ActivityRow {
                         id: r.id.clone(),
                         ..Default::default()
@@ -719,7 +723,7 @@ impl Render for AdminTab {
                         format!("waits for {} ({})", r.relation, r.mode)
                     };
                     list = list.child(
-                        row()
+                        row(("lock", i).into())
                             .child(div().w(px(16. * r.depth as f32)))
                             .child(cell(
                                 if r.cycle {
@@ -759,7 +763,7 @@ impl Render for AdminTab {
                     let stmt = saveslot_core::dialect_for(engine)
                         .set_setting_sql(&r.name, r.value.as_deref().unwrap_or(""));
                     list = list.child(
-                        row()
+                        row(SharedString::from(format!("setting-{}", r.name)).into())
                             .child(cell(r.name.clone(), 260.))
                             .child(cell(
                                 r.value.clone().unwrap_or_else(|| "(hidden)".into()),
@@ -805,7 +809,7 @@ impl Render for AdminTab {
                         .collect::<Vec<_>>()
                         .join(", ");
                     list = list.child(
-                        row()
+                        row(("statement", i).into())
                             .child(cell(format!("{:.0}", r.calls), 70.))
                             .child(cell(format!("{:.1} ms", r.total_ms), 100.))
                             .child(cell(format!("{:.2} ms", r.mean_ms), 90.))
@@ -871,7 +875,7 @@ impl Render for AdminTab {
                         .collect::<Vec<_>>()
                         .join(", ");
                     list = list.child(
-                        row()
+                        row(SharedString::from(format!("role-{}", r.name)).into())
                             .child(cell(r.name.clone(), 200.))
                             .child(cell(attrs, 280.))
                             .child(cell(
@@ -891,7 +895,7 @@ impl Render for AdminTab {
                 let tree = saveslot_model::membership_tree(roles);
                 if !tree.is_empty() {
                     list = list.child(Label::new("Membership").text_color(muted));
-                    for r in tree {
+                    for (i, r) in tree.into_iter().enumerate() {
                         let text = format!(
                             "{}{}{}{}",
                             "    ".repeat(r.depth),
@@ -907,7 +911,7 @@ impl Render for AdminTab {
                                 ""
                             }
                         );
-                        list = list.child(Label::new(text));
+                        list = list.child(Label::new(text).id(("membership", i)));
                     }
                 }
             }

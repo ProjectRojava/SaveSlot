@@ -22,7 +22,7 @@ A coloured stripe and badge mark the environment (dev, staging, prod); a lock ma
 
 Red marks what takes something away: close, delete, remove, discard, roll back, clear and stop buttons, and the confirm button of a prompt that throws work away.
 
-- **Title bar:** the connection (with its environment colour and a *Read-only* badge when it is one), the database picker, then buttons for **Search everywhere**, **New query console**, **Keyboard shortcuts**, **Light / dark mode**, **Settings** and **Disconnect** (in red; it asks before closing the connection). Hover any button to see what it does and its shortcut.
+- **Title bar:** the connection (with its environment colour and a *Read-only* badge when it is one), the database picker, then **Run** with the [run configurations](workspaces.md#run-configurations) and buttons for **Search everywhere**, **New query console**, **Keyboard shortcuts**, **Light / dark mode**, **Settings** and **Disconnect** (in red; it asks before closing the connection). Hover any button to see what it does and its shortcut.
 - **Explorer** (left): the databases, schemas and objects. The filter box narrows the tree; next to it, **View options** shows all databases, system objects and empty groups and sorts by name or kind, **Collapse all** closes everything but the databases, and the last button reloads. See [Schema browser](schema-browser.md).
 - **Tabs:** tables open with a grid icon, consoles with a terminal icon. A dot on a tab means unapplied edits or an open transaction. With no tab open, the middle shows the main shortcuts.
 - **Status bar** (bottom): its background has a tint of the database's brand colour, so you can tell a MySQL window from a PostgreSQL one. Hover any part for what it means. From the left:
@@ -47,6 +47,10 @@ Under the editor, the results strip holds one tab per result, then **Output**, *
 ## Tables
 
 A table tab has **Data**, **Structure**, **DDL** and **Info** tabs. In Data, the filter box takes a `WHERE` condition; the clock button shows recent filters. The second row adds and deletes rows and, once you have edits, shows how many are pending with **Discard** and **Review & apply**. The footer shows the total rows, how many are loaded and being fetched, the rows on screen and the time of the last fetch, and has buttons to count rows exactly and show hidden columns. See [Data viewer](data-viewer.md) and [Editing data](editing-data.md).
+
+## Questions
+
+Before it deletes, discards or disconnects, SaveSlot asks. **Cancel** has the focus, so Enter cancels, as Escape does. To confirm with the keyboard, press Tab and then Enter. In a question with a text field, Enter in the field confirms.
 
 ## Size and colours
 

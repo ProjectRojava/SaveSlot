@@ -473,6 +473,27 @@ impl TableDraft {
         }
     }
 
+    /// SQLite: whether the column is in the key and, as the server has it, holds NULLs all the
+    /// same. Everywhere else a key column is `NOT NULL` without being asked.
+    pub fn key_takes_null(&self, column: &DraftColumn) -> bool {
+        self.primary_key().contains(&column.column.name)
+            && self
+                .declared_nullable_key(column)
+                .is_some_and(|was| self.rest.takes_null(was))
+    }
+
+    /// The column as it was read, if it was a key column without `NOT NULL`: only SQLite has them.
+    fn declared_nullable_key(&self, column: &DraftColumn) -> Option<&Column> {
+        let origin = column.origin.as_ref()?;
+        let key = self
+            .rest
+            .constraints
+            .iter()
+            .find(|c| c.kind == ConstraintKind::PrimaryKey)?;
+        let was = self.rest.columns.iter().find(|c| c.name == *origin)?;
+        (key.columns.contains(origin) && was.nullable).then_some(was)
+    }
+
     /// The primary key's columns, in key order.
     pub fn primary_key(&self) -> &[String] {
         self.constraints
@@ -618,13 +639,20 @@ impl TableDraft {
                 i.name = Self::free_name(&mut taken, wanted);
             }
         }
+        // As read, but with the names the columns have now: the constraints have those too.
+        let mut behind = self.rest.indexes.clone();
+        for c in &self.columns {
+            if let Some(old) = c.origin.as_ref().filter(|old| **old != c.column.name) {
+                rename_in_table(&mut [], &mut behind, old, &c.column.name, self.engine);
+            }
+        }
         for c in &constraints {
             let primary = c.kind == ConstraintKind::PrimaryKey;
             if !primary && c.kind != ConstraintKind::Unique {
                 continue;
             }
             // The index the server already has keeps its direction, `INCLUDE` and hashing.
-            let existing = self.rest.indexes.iter().find(|i| {
+            let existing = behind.iter().find(|i| {
                 (i.name == c.name || (primary && i.primary))
                     && i.keys.iter().map(|k| &k.expr).eq(c.columns.iter())
             });
@@ -651,7 +679,12 @@ impl TableDraft {
             c.ordinal = u32::try_from(n + 1).unwrap_or(u32::MAX);
             c.name = c.name.trim().to_owned();
             c.type_name = c.type_name.trim().to_owned();
-            if primary.contains(&c.name) || c.identity.is_some() {
+            // A SQLite key without NOT NULL is not given one unasked: a row may hold NULL.
+            let kept = self
+                .columns
+                .get(n)
+                .is_some_and(|d| self.declared_nullable_key(d).is_some());
+            if primary.contains(&c.name) && !kept || c.identity.is_some() {
                 c.nullable = false;
             }
         }
@@ -686,7 +719,7 @@ impl TableDraft {
                 "Every partition needs a name and a bound, such as FOR VALUES IN (1) or DEFAULT.",
             ));
         }
-        Ok(TableBody {
+        let mut body = TableBody {
             partition,
             columns,
             constraints,
@@ -694,7 +727,24 @@ impl TableDraft {
             autoincrement,
             create_sql: None,
             ..self.rest.clone()
-        })
+        };
+        // A key column that could not hold NULL as it was (SQLite's rowid) still cannot.
+        for (n, d) in self.columns.iter().enumerate() {
+            let safe = self
+                .declared_nullable_key(d)
+                .is_some_and(|was| !self.rest.takes_null(was));
+            let lost = body
+                .columns
+                .get(n)
+                .is_some_and(|c| primary.contains(&c.name) && body.takes_null(c));
+            if safe
+                && lost
+                && let Some(c) = body.columns.get_mut(n)
+            {
+                c.nullable = false;
+            }
+        }
+        Ok(body)
     }
 
     /// `(old name, new name)` of the renamed columns.
@@ -903,6 +953,7 @@ impl TableDraft {
             grants: true,
             algorithm: self.algorithm,
             lock: self.lock,
+            fixed_indexed_types: !self.caps.contains(Capabilities::RETYPE_INDEXED_COLUMN),
             ..DdlOptions::default()
         };
         let rest = script(&changes, side(&left), side(&right), &keep)?;
@@ -935,9 +986,22 @@ impl TableDraft {
     }
 
     /// What differs between the schema the form was filled from and `fresh`, as the statements
-    /// that would make it. Empty when the form is still up to date.
+    /// that would make it, for the table and what a change to it can touch. Empty when the form is
+    /// still up to date. SQLite, MySQL and MariaDB are read as whole schemas (ADR-072), so what has
+    /// nothing to do with the table is left out here.
     pub fn changed_on_server(&self, fresh: &SchemaModel) -> Result<Vec<String>, DraftError> {
-        let (old, new) = (self.model(self.base.clone()), self.model(fresh.clone()));
+        let Some(origin) = &self.origin else {
+            return Ok(Vec::new());
+        };
+        let mut names = related(&self.base, origin);
+        names.extend(related(fresh, origin));
+        let only = |schema: &SchemaModel| {
+            let mut schema = schema.clone();
+            schema.objects.retain(|o| concerns(o, &names));
+            schema
+        };
+        let (base, fresh) = (only(&self.base), only(fresh));
+        let (old, new) = (self.model(base.clone()), self.model(fresh.clone()));
         let side = |model| Side {
             model,
             engine: self.engine,
@@ -964,7 +1028,7 @@ impl TableDraft {
                 })
                 .collect::<BTreeSet<_>>()
         };
-        if triggers(&self.base) != triggers(fresh) {
+        if triggers(&base) != triggers(&fresh) {
             found.push("Triggers of the schema changed.".into());
         }
         Ok(found)
@@ -1036,6 +1100,62 @@ impl TableDraft {
         });
         out.indexes = merge(&was.indexes, &self.indexes, &out.indexes, |i| &i.name);
         Ok(out)
+    }
+}
+
+/// The names, in lower case, of the relations of `schema` that a change to `table` can touch: the
+/// table, the views that read it and the views over those, the sequences it owns, its partitions
+/// and the tables whose foreign keys point at it. The narrowed read finds the same ones by oid.
+fn related(schema: &SchemaModel, table: &str) -> BTreeSet<String> {
+    let is_table = |s: &str, name: &str| s == schema.name && name.eq_ignore_ascii_case(table);
+    let mut names = BTreeSet::from([table.to_ascii_lowercase()]);
+    names.extend(schema.objects.iter().filter_map(|o| {
+        let touched = match &o.body {
+            Body::Table(t) => {
+                t.constraints
+                    .iter()
+                    .filter_map(|c| c.foreign.as_ref())
+                    .any(|f| is_table(&f.schema, &f.table))
+                    || t.partition
+                        .as_ref()
+                        .and_then(|p| p.parent.as_ref())
+                        .is_some_and(|(s, name)| is_table(s, name))
+            }
+            Body::Sequence(q) => q
+                .owned_by
+                .as_ref()
+                .is_some_and(|(s, name, _)| is_table(s, name)),
+            _ => false,
+        };
+        touched.then(|| o.meta.name.to_ascii_lowercase())
+    }));
+    let mut read = vec![table.to_owned()];
+    while let Some(name) = read.pop() {
+        for o in &schema.objects {
+            if let Body::View(v) = &o.body
+                && v.definition.as_deref().is_some_and(|d| mentions(d, &name))
+                && names.insert(o.meta.name.to_ascii_lowercase())
+            {
+                read.push(o.meta.name.clone());
+            }
+        }
+    }
+    names
+}
+
+/// Whether `o` is one of the relations `names`, or a trigger that fires on or reads one.
+fn concerns(o: &Object, names: &BTreeSet<String>) -> bool {
+    match &o.body {
+        Body::Trigger(t) => {
+            names.contains(&t.table.1.to_ascii_lowercase())
+                || t.definition
+                    .as_deref()
+                    .is_some_and(|d| names.iter().any(|n| mentions(d, n)))
+        }
+        Body::Table(_) | Body::View(_) | Body::Sequence(_) => {
+            names.contains(&o.meta.name.to_ascii_lowercase())
+        }
+        _ => false,
     }
 }
 

@@ -183,3 +183,42 @@ fn a_view_whose_table_was_dropped_is_listed_without_columns() {
         .expect("the view is listed");
     assert!(matches!(&view.body, Body::View(v) if v.columns.is_empty()));
 }
+
+#[test]
+fn a_key_column_is_not_null_in_the_model_only_where_the_table_says_so() {
+    let (_d, e) = open_with(&[
+        "CREATE TABLE bare (k TEXT PRIMARY KEY)",
+        "CREATE TABLE said (k TEXT NOT NULL PRIMARY KEY)",
+        "CREATE TABLE row (k INTEGER PRIMARY KEY)",
+        "CREATE TABLE pair (k TEXT NOT NULL, l TEXT, PRIMARY KEY (k, l))",
+    ]);
+    let s = e.introspect_schema("main", Level::Structure, 1).unwrap();
+    let nullable = |table: &str| -> Vec<bool> {
+        let o = s.objects.iter().find(|o| o.meta.name == table).unwrap();
+        let Body::Table(t) = &o.body else { panic!() };
+        t.columns.iter().map(|c| c.nullable).collect()
+    };
+    assert_eq!(nullable("bare"), [true]);
+    assert_eq!(nullable("said"), [false]);
+    assert_eq!(nullable("row"), [true]);
+    assert_eq!(nullable("pair"), [false, true]);
+    // The grid goes by `describe`, which never offers NULL for a key.
+    for table in ["bare", "said", "row", "pair"] {
+        let d = e.describe("main", table).unwrap();
+        assert!(d.columns.iter().all(|c| !c.nullable), "{table}");
+    }
+}
+
+#[test]
+fn a_model_that_an_older_version_cached_is_read_again() {
+    let (_d, mut e) = engine();
+    let StatementOutcome::Rows(rows) = e
+        .execute("PRAGMA schema_version", ExecOptions::default())
+        .outcome
+    else {
+        panic!("rows");
+    };
+    // What versions up to 0.9 kept as the fingerprint: their models call every key NOT NULL.
+    let old = rows.rows[0][0].as_str().map(str::to_owned);
+    assert_ne!(e.schema_fingerprint("main").ok(), old);
+}

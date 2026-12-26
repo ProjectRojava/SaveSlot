@@ -53,6 +53,7 @@ status-connected = Connected
 status-connected-tip = Connected. Click to measure the round trip to the server.
 status-latency-tip = Round trip to the server: { $latency }, measured when you connected or last clicked here. Click to measure it again. SaveSlot sends nothing to an idle server on its own.
 status-local-file = Local file
+status-ddl-folder = DDL folder · { $dialect }
 status-disconnected = Disconnected
 status-disconnected-tip = The connection to the server was lost. Click to reconnect.
 status-reconnecting-tip = Connecting to the server again.
@@ -170,6 +171,7 @@ settings-cat-editor = Editor
 settings-cat-data = Data
 settings-cat-connections = Connections
 settings-cat-history = History
+settings-cat-keymap = Keymap
 settings-cat-advanced = Advanced
 
 connections-title = Connections
@@ -234,6 +236,9 @@ connections-field-tls = TLS
 connections-field-route = Route
 connections-field-folder = Folder
 connections-field-file = File
+connections-field-path = Path
+connections-field-dialect = Dialect
+connections-field-schema = Schema
 connections-field-last-connected = Last connected
 connections-section-server = Server
 connections-section-access = Access
@@ -241,7 +246,8 @@ connections-section-file = File
 connections-section-activity = Activity
 connections-prod-notice = Production connection. SaveSlot asks you to confirm before it applies edits, runs scripts, restores or copies data here.
 connections-read-only-notice = Read-only connection. SaveSlot refuses statements that write or change the schema here; reading works as usual.
-connections-list-hint = Double-click a connection or press Enter to connect. Drag a connection or folder onto a folder to move it there, or below the list to take it out.
+connections-list-hint-keys = , or press { $keys }
+connections-list-hint = Double-click a connection to connect{ $keys }. Drag a connection or folder onto a folder to move it there, or below the list to take it out.
 connections-sign-in-password = Password
 connections-sign-in-cert = Client certificate
 connections-sign-in-none = No password
@@ -258,6 +264,7 @@ connections-env-staging = Staging
 connections-env-prod = Prod
 connections-form-new-title = New connection
 connections-form-duplicate = “{ $name }” already connects to { $target }. Edit that connection, or change the host, port, database, user or file here to make a different one.
+connections-form-duplicate-folder = “{ $name }” already reads { $target }. Edit it, or choose another folder or dialect.
 connections-form-edit-title = Edit “{ $name }”
 connections-form-new-subtitle = Saved on this computer. Passwords go to your system keychain, never to a file.
 connections-form-edit-subtitle = Changes apply the next time you connect.
@@ -267,6 +274,16 @@ connections-form-type-mysql = MySQL
 connections-form-type-mysql-caption = MySQL or MariaDB
 connections-form-type-file = SQLite file
 connections-form-type-file-caption = A database file on this computer
+connections-form-type-ddl-caption = .sql files that describe a database. Nothing runs.
+connections-form-ddl-path = Folder
+connections-form-ddl-path-placeholder = /path/to/ddl
+connections-form-choose = Choose…
+connections-form-select-folder = Select folder
+connections-form-dialect = Dialect
+connections-form-schema = Schema
+connections-form-schema-note = For names written without one.
+connections-form-read-first = Read first
+connections-form-read-first-note = Optional: files or subfolders to read first, one per line. The rest are read in name order.
 connections-form-url-placeholder = Paste a postgresql://, mysql:// or mariadb:// URL to fill in the form
 connections-form-paste-another = Paste another URL
 connections-form-tab-connection = Connection
@@ -362,6 +379,9 @@ main-window-empty-body = Open a table or view from the explorer on the left, or 
 main-window-connection-lost = Connection lost
 
 query-run = Run
+query-ready = Ready.
+query-ready-statement = { $keys } runs the statement under the cursor.
+query-ready-all = { $keys } runs everything.
 query-run-tip = Run the statement at the caret (or the selection)
 query-run-all = Run the whole script
 query-cancel = Cancel the running statement
@@ -380,6 +400,7 @@ query-tx-open = { $count ->
 query-cancelling = Cancelling…
 query-progress = Statement { $current } of { $total } · { $seconds } s
 query-options = Run options
+query-editor-options = Editor options
 query-max-rows = Rows to fetch
 query-stop-on-error = Stop on error
 query-hints = Show hints under the editor
@@ -418,8 +439,8 @@ diff-duplicate-keys = { $count ->
 }
 diff-position = Difference { $at } of { $total }
 diff-no-differences = No differences
-diff-previous = Previous difference (Shift+F7)
-diff-next = Next difference (F7)
+diff-previous = Previous difference
+diff-next = Next difference
 diff-side-by-side = Side by side
 diff-unified = Unified
 diff-text-summary = { $count ->
@@ -476,7 +497,10 @@ table-info = Info
 
 data-recent-filters = Recent filters
 data-apply-filter = Apply
-data-filter-placeholder = Example: { $example }  (Enter to apply, Esc to revert)
+data-filter-placeholder = Example: { $example }  ({ $keys })
+data-filter-placeholder-plain = WHERE …  ({ $keys })
+data-filter-apply = Enter to apply
+data-filter-revert = { $keys } to revert
 data-refresh = Reload rows
 data-export = Export…
 data-read-only = Read-only: { $reason }
@@ -515,7 +539,7 @@ data-count-exact = Count rows exactly
 sidebar-rls-tip = Row-level security is on: queries see only the rows its policies allow.
 sidebar-lock-tip = Rows cannot be edited here: no primary key or non-null unique constraint, or it is a view.
 sidebar-retry = Retry
-sidebar-filter-placeholder = Filter objects (Ctrl+F)
+sidebar-filter-placeholder = Filter objects
 sidebar-view-options = View options
 sidebar-show = Show
 sidebar-show-all-databases = All databases of the server
@@ -535,8 +559,12 @@ data-no-match-title = No rows match the filter
 data-no-match-body = Nothing matches WHERE { $filter }.
 data-clear-filter = Clear filter
 data-retry-describe = Retry
-data-open-cell-editor = Open the full editor (Shift+Enter)
-data-editing-cell = Editing { $column } ({ $type }): Enter keeps it, Tab moves on, Esc cancels, Shift+Enter opens the full editor
+data-open-cell-editor = Open the full editor
+data-editing-cell = Editing { $column } ({ $type }): { $keys }
+data-editing-keep = Enter keeps it
+data-editing-next = { $keys } moves on
+data-editing-cancel = { $keys } cancels
+data-editing-open = { $keys } opens the full editor
 explorer-refresh = Reload the explorer
 query-no-problems = No problems found in this script.
 query-no-statements = The script has no statements yet.
@@ -749,9 +777,9 @@ find-count = { $count ->
    *[other] { $count } matches
 } in the loaded rows
 find-position = { $current } of { $count }
-find-previous = Previous match (Shift+F3)
-find-next = Next match (F3)
-find-close = Close (Esc)
+find-previous = Previous match
+find-next = Next match
+find-close = Close
 find-server-side = Search server-side
 find-server-side-tooltip = Filter the whole table to rows where a shown column contains the text
 
@@ -814,6 +842,92 @@ file-quit-body = { $count ->
 }
 file-quit-ok = Quit
 
+unkept-title = Your unsaved text is not being kept
+unkept-body = { $why } Text you type in consoles and unsaved files will be lost when SaveSlot closes. Save it to a file or copy it.
+unkept-quit-title = Quit and lose unsaved text?
+unkept-quit-body = { $why } Text in your consoles or unsaved files could not be kept, so quitting loses it. To keep it, cancel and save it to a file or copy it.
+unkept-disconnect = { $why } Text in your consoles or unsaved files could not be kept, so disconnecting loses it. To keep it, cancel and save it to a file or copy it.
+
+run-config-no-workspace = No folder is open.
+run-config-none = There are no run configurations yet. Make one with the Run button in the title bar.
+run-config-not-moved = The run configurations were not updated
+run-config-file-gone = { $file } is not there any more.
+run-config-file-outside = { $file } is outside the workspace.
+run-config-no-file = It names no file to run.
+run-config-source-gone = Its data source is not there any more.
+run-config-busy = A statement is still running in this tab. Nothing else has run.
+run-config-open-transaction = This tab has an open transaction. Commit it or roll it back, then run the configuration again. Nothing has run.
+run-config-no-schemas = The configuration asks for the schema { $schema }, which cannot be chosen on this data source. Nothing has run.
+run-config-schema-set = Schema { $schema }, from the run configuration.
+run-config-smart-on-production = This connection is tagged production, so this shared configuration runs in Smart mode, not Auto-commit.
+run-config-not-run = Nothing has run
+run-config-changed = { $name } was changed. Look at it and run it again.
+run-config-deleted = { $name } is not there any more.
+run-config-cannot-run = { $name } cannot run
+run-config-too-large = { $file } is larger than 8 MiB. Use Run SQL script… for it.
+run-config-elsewhere = { $name } runs on { $source }
+run-config-elsewhere-body = You are connected to { $current }. Nothing has run.
+run-config-switched = Connected to { $source }
+run-config-switched-body = { $name } has not run yet. Run it when you are ready.
+run-config-run = Run…
+run-config-run-named = Run { $name }
+run-config-run-tip = Run { $name } on { $source }
+run-config-choose = Choose a run configuration
+run-config-here = This workspace
+run-config-computer = This computer
+run-config-save-tab = Save this tab as a configuration…
+run-config-edit-all = Edit configurations…
+run-config-edit = Edit…
+run-config-no-tab = No script to save
+run-config-no-tab-body = Open a SQL file or a console first.
+run-config-empty-tab = { $name } is empty. Type a script first.
+run-config-title = Run configurations
+run-config-new = New configuration
+run-config-duplicate = Duplicate
+run-config-copy = { $name } copy
+run-config-delete = Delete
+run-config-delete-title = Delete { $name }?
+run-config-delete-body = Its script stays.
+run-config-name = Name
+run-config-save-in = Save in
+run-config-runs = Runs
+run-config-nothing-chosen = Nothing chosen
+run-config-use-tab = Use the script in { $name }
+run-config-repair = Choose another script, or put the file back.
+run-config-repair-none = Choose a script for it.
+run-config-breaks-one = The run configuration { $name } uses it and will stop working.
+run-config-breaks = These run configurations use it and will stop working: { $names }.
+run-config-breaks-more = These run configurations use it and will stop working: { $names } and { $count } more.
+run-config-copy-of = A copy of { $name }. Later changes there do not affect it.
+run-config-choose-file = Choose file…
+run-config-source = Data source
+run-config-unknown-source = a data source that is not there any more
+run-config-set-elsewhere = This file is set to { $source }, so it will not run here.
+run-config-database = Database
+run-config-schema = Schema
+run-config-empty-means = Left empty, what the file or its tab says is used.
+run-config-transactions = Transactions
+run-config-as-connection = As the connection
+run-config-stop = Stop when a statement fails
+run-config-parameters = Parameters
+run-config-value-saved = saved
+run-config-value-asked = asks each time
+run-config-value-secret = never saved
+run-config-value-unused = unused
+run-config-value-remove = Remove this value
+run-config-cancel = Cancel
+run-config-save = Save
+run-config-save-run = Save and run
+run-config-not-saved = Nothing was changed: { $why }
+run-config-discard-title = Discard your changes?
+run-config-discard-body = This configuration has changes that are not saved.
+run-config-discard = Discard
+run-config-keep-editing = Keep editing
+run-config-replace-title = This configuration was changed meanwhile
+run-config-replace-body = Somebody else, or another window, changed or deleted it since you opened it. Replace it with yours?
+run-config-replace = Replace
+run-config-source-ddl = { $source } is a folder of DDL files, so nothing can run on it.
+
 mapping-title = Data source for { $name }
 mapping-menu = Data source…
 mapping-button = Data source
@@ -826,6 +940,7 @@ mapping-save = Save
 mapping-not-saved = The mapping was not saved
 mapping-schema-set = Schema { $schema }, as the file is mapped.
 file-elsewhere-banner = This file is for { $name }. Connect to it to run the file.
+file-elsewhere-banner-ddl = This file is for { $name }, a folder of DDL files.
 file-switch-source = Switch to { $name }
 file-not-run-elsewhere = This file is mapped to { $name }, not to the data source you are connected to.
 
@@ -850,11 +965,80 @@ history-reason-refactor = Before a refactoring
 history-reason-migration = Before a migration script
 history-reason-restore = Before a restore
 history-reason-manual = Tab closed
+ddl-folder = DDL folder
+ddl-folder-found = { $objects } in { $schemas }
+ddl-folder-objects = { $count ->
+    [one] 1 object
+   *[other] { $count } objects
+}
+ddl-folder-schemas = { $count ->
+    [one] 1 schema
+   *[other] { $count } schemas
+}
+ddl-folder-statements-unread = { $count ->
+    [one] 1 statement not read
+   *[other] { $count } statements not read
+}
+ddl-folder-files-unread = { $count ->
+    [one] 1 file not read
+   *[other] { $count } files not read
+}
+ddl-folder-references-missing = { $count ->
+    [one] 1 reference to a table no file defines
+   *[other] { $count } references to tables no file defines
+}
+ddl-folder-reading = Reading the files…
+ddl-folder-empty = No objects in these files
+ddl-folder-unread = { $count } not read
+ddl-folder-not-one = { $name } is not a folder of DDL files.
+ddl-folder-outside-workspace = { $folder } leads outside the workspace, so it is not read.
+ddl-folder-not-read = The folder was not read
+ddl-folder-kept = { $why } The last structure stays. If it does not update once this is fixed, refresh.
+ddl-folder-nothing-to-open = Nothing to open
+needs-server = This needs a server
+ddl-folder-no-place = No file defines { $name }.
+ddl-problems-title = Problems
+ddl-problems-show-skipped = Show skipped
+ddl-problems-not-read = Not read
+ddl-problems-skipped = Skipped
+ddl-problems-none = Everything in this folder was read.
+ddl-problems-only-skipped = { $count ->
+    [one] Nothing is missing. 1 statement was skipped on purpose; turn on Show skipped to see it.
+   *[other] Nothing is missing. { $count } statements were skipped on purpose; turn on Show skipped to see them.
+}
+ddl-problems-outside = { $file } leads outside the folder, so it is not opened.
+ddl-problems-not-a-file = { $file } is not a file, so it is not opened.
+status-problems-tip = Show what could not be read
+compare-source = DDL source
+compare-source-label = DDL source { $name }
+compare-source-choose = { $side ->
+    [left] Choose a DDL source for the left side.
+   *[right] Choose a DDL source for the right side.
+}
+compare-no-sources = No DDL folders to choose from. To add one, disconnect, choose New connection, and then DDL folder.
+compare-defines-nothing = The files of { $name } define nothing in the schema { $schema }. The two sides are compared by schema name.
+compare-other-schema = If the files write names without a schema, choose DDL files and then this folder: such names are then read as { $schema }, and the files in name order.
+compare-first-unread = { $more ->
+    [0] Not read: { $what }.
+    [one] Not read: { $what }, and 1 more.
+   *[other] Not read: { $what }, and { $more } more.
+}
+compare-unread-of = { $side ->
+    [left] Left: { $what }
+   *[right] Right: { $what }
+}
+session-limit = Session limit
+objects-not-refreshed = Objects not refreshed
 workspace-polling = The folder cannot be watched, so changes are checked every few seconds
 usages-before-rename = before renaming to { $name }
+usages-in-database = in the database, not changed here
+usages-from-ddl = as read from the DDL files, not changed here
+usages-scope = Open tabs, every file of the workspace and the database
+usages-scope-ddl = Open tabs, every file of the workspace and the objects read from the DDL files
 
 bookmarks-title = Bookmarks
-bookmarks-empty = No bookmarks yet. Press F11 on a line, or on an object in the explorer.
+bookmarks-empty = No bookmarks yet. Press { $keys } on a line, or on an object in the explorer.
+bookmarks-empty-no-shortcut = No bookmarks yet. Use Find action to add one on a line, or on an object in the explorer.
 bookmarks-remove = Remove
 bookmarks-mnemonic = A digit or letter for this line
 bookmarks-gone = The bookmarked object is not there
@@ -869,3 +1053,62 @@ status-git-problem-tip = SaveSlot cannot read this repository, so it shows no Gi
 file-not-run-closed = Not run: this file is mapped to a data source of the workspace in { $folder }. Open that folder to run it.
 file-not-run-unreadable = Not run: workspace.toml cannot be read, so which data source this file is for is unknown. Fix it and open the folder again.
 history-not-kept = What the file holds now could not be kept in local history, so it was not replaced.
+
+newer-files-title = SaveSlot { $version } can't open your files
+newer-files-body = A newer SaveSlot saved them. Nothing has been changed.
+newer-files-needs = needs SaveSlot { $needs } or newer
+newer-files-needs-unknown = needs a newer SaveSlot
+newer-files-install-that = Install that version to carry on.
+newer-files-install-newest = Install the newest SaveSlot to carry on.
+newer-files-open-folder = Open folder
+newer-files-quit = Quit
+
+# Keyboard shortcuts (help.rs)
+shortcuts-changed = changed
+keymap-notice-title = Shortcuts
+keymap-not-moved = Your own shortcuts could not be moved to keymap.toml: { $why } They work until you quit, and SaveSlot tries again at the next start.
+keymap-not-all-moved = Your own shortcuts are in keymap.toml now. These could not be moved: { $list }
+
+# Keymap page (keymap_page.rs)
+keymap-change = Change shortcuts…
+keymap-search = Search by name or keys
+keymap-changed-only = Changed only
+keymap-reset-all = Reset all
+keymap-reset = Reset the shortcuts of { $command }
+keymap-count-changed = { $count } changed
+keymap-count-conflicts = { $count ->
+    [one] { $count } conflict
+   *[other] { $count } conflicts
+ }
+keymap-changed = changed
+keymap-conflict = conflict
+keymap-fixed = Fixed
+keymap-none = none
+keymap-taken = { $keys } is { $command }
+keymap-problems = Not used from keymap.toml
+keymap-not-saved = Shortcuts were not saved
+keymap-fixed-move = Move the cursor and select
+keymap-fixed-move-keys = Arrows, Home, End, Page Up, Page Down, also with Shift
+keymap-fixed-delete = Delete a character or the selection
+keymap-fixed-accept = Accept or start a new line, and cancel
+keymap-fixed-tab = Indent, or go to the next field
+keymap-press = Press keys
+keymap-listening = Press the keys. A second step is possible.
+keymap-listening-more = { $keys }, then another key or a short wait.
+keymap-add = Add shortcut
+keymap-remove = Remove { $keys }
+keymap-use = Use { $keys }
+keymap-use-and-remove = Also remove it from { $command }
+keymap-other-keys = Choose other keys
+keymap-take = Take it from { $command }
+keymap-has-it = { $keys } is a shortcut of this command already.
+keymap-same-area = { $keys } is { $command } in { $area }.
+keymap-inner-area = { $area }: { $keys } is { $command } there.
+keymap-outer-area = { $area }: { $keys } is { $command }. Here this command takes its place.
+keymap-also-set = { $keys } is also set for { $command }.
+keymap-remove-from = Remove { $keys } from { $command }
+keymap-waits = { $short } waits a moment, because { $long } starts with it.
+keymap-system = Your system may take { $keys } for itself. Then SaveSlot never sees it.
+keymap-ask-last = { $command } would have no shortcut.
+keymap-ask-keep = Keep it
+keymap-ask-go-on = Go on

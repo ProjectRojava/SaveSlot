@@ -10,3 +10,6 @@ dev/seed/** text eol=lf
 crates/saveslot-transfer/src/template/examples/* text eol=lf
 # Generated user pages are compared byte for byte with what the code generates.
 docs/user/inspections.md text eol=lf
+# Files as old releases wrote them; the databases are not text.
+crates/saveslot-store/tests/fixtures/releases/**/*.toml text eol=lf
+crates/saveslot-store/tests/fixtures/releases/**/*.db binary

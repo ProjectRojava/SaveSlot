@@ -13,10 +13,9 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
-use gpui_kit::component::label::Label;
 use gpui_kit::component::list::ListState;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::select::{Select, SelectState};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::tooltip::Tooltip;
@@ -38,8 +37,9 @@ use saveslot_core::{
 
 use crate::engine_icon::EngineIcon;
 use crate::form_model::{
-    AUTH_SOURCES, ENV_CHOICES, FormLayout, FormValues, MY_CNF_SOURCE, OPEN_MODES, ROUTES,
+    AUTH_SOURCES, DdlForm, ENV_CHOICES, FormLayout, FormValues, MY_CNF_SOURCE, OPEN_MODES, ROUTES,
     auth_source_name, open_mode_from_name, open_mode_name, port_after_engine_change, route_name,
+    schema_after_dialect_change,
 };
 use crate::i18n::t;
 use crate::theme::{env_color, is_dark};
@@ -67,6 +67,8 @@ enum PathField {
     Key,
     /// The SQLite database file.
     Database,
+    /// The folder of a DDL data source.
+    DdlFolder,
 }
 
 /// The form's tabs. Security and Proxy exist only for engines with network access.
@@ -126,6 +128,14 @@ pub struct ConnectionForm {
     base: ConnectionProfile,
     is_new: bool,
     engine: EngineKind,
+    /// The type is DDL folder. `engine` keeps the type chosen before it.
+    ddl_chosen: bool,
+    ddl_path: Entity<InputState>,
+    /// A DDL folder's dialect, shown by `dialect_select`.
+    dialect: EngineKind,
+    dialect_select: Entity<SelectState<Vec<&'static str>>>,
+    ddl_schema: Entity<InputState>,
+    read_first: Entity<EditorState>,
     tab: FormTab,
     file_path: Entity<InputState>,
     /// MySQL and MariaDB: a socket file instead of host and port.
@@ -224,6 +234,10 @@ impl ConnectionForm {
         let mut base = source;
         base.id = uuid::Uuid::new_v4();
         base.name = format!("{} (copy)", base.name);
+        // A copy of a DDL folder is a new data source, whose database is named when it is saved.
+        if base.ddl.is_some() {
+            base.database.clear();
+        }
         Self::build_form(
             base,
             true,
@@ -244,7 +258,6 @@ impl ConnectionForm {
     }
 
     /// Where Save puts the connection; `None` without an open folder.
-    #[cfg(test)]
     pub fn in_workspace(&self) -> Option<bool> {
         self.in_workspace
     }
@@ -417,6 +430,12 @@ impl ConnectionForm {
                 cx,
             )
         });
+        let dialect = EngineKind::Postgres;
+        let dialect_select = cx.new(|cx| {
+            let names: Vec<&'static str> = EngineKind::ALL.map(EngineKind::display_name).to_vec();
+            let ix = EngineKind::ALL.iter().position(|e| *e == dialect);
+            SelectState::new(names, ix.map(IndexPath::new), window, cx)
+        });
         let tls_names: Vec<&'static str> = layout.tls_modes.iter().map(|m| m.as_str()).collect();
         let tls_ix = layout
             .tls_modes
@@ -432,6 +451,12 @@ impl ConnectionForm {
             base: base.clone(),
             is_new,
             engine: FormValues::from_profile(&base).engine,
+            ddl_chosen: false,
+            ddl_path: input(window, cx, t!("connections-form-ddl-path-placeholder")),
+            dialect,
+            dialect_select,
+            ddl_schema: input(window, cx, String::new()),
+            read_first: cx.new(|cx| EditorState::new(window, cx).line_number(false)),
             tab: FormTab::Connection,
             file_path: input(window, cx, "/path/to/database.sqlite".into()),
             socket: input(window, cx, t!("connections-form-socket-placeholder")),
@@ -482,6 +507,10 @@ impl ConnectionForm {
             pasted: None,
             _subs: Vec::new(),
         };
+        // What DDL folder starts with when it is chosen.
+        let schema = schema_after_dialect_change(dialect, dialect, "");
+        this.ddl_schema
+            .update(cx, |i, cx| i.set_value(schema, window, cx));
         let mut values = FormValues::from_profile(&base);
         if let Some(pw) = password_value {
             values.password = pw.expose().to_owned();
@@ -511,7 +540,35 @@ impl ConnectionForm {
             },
         );
         this._subs.push(sub);
+        let sub = cx.subscribe_in(
+            &this.dialect_select,
+            window,
+            |this, _, ev: &SelectEvent<Vec<&'static str>>, window, cx| {
+                if let SelectEvent::Confirm(Some(name)) = ev
+                    && let Some(to) = EngineKind::from_display_name(name)
+                {
+                    this.change_dialect(to, window, cx);
+                }
+            },
+        );
+        this._subs.push(sub);
         this
+    }
+
+    fn change_dialect(&mut self, to: EngineKind, window: &mut Window, cx: &mut Context<Self>) {
+        let schema = Self::text(&self.ddl_schema, cx);
+        let schema = schema_after_dialect_change(self.dialect, to, &schema);
+        self.ddl_schema
+            .update(cx, |i, cx| i.set_value(schema, window, cx));
+        self.dialect = to;
+        cx.notify();
+    }
+
+    /// The DDL folder segment of the type switch.
+    pub fn choose_ddl_folder(&mut self, cx: &mut Context<Self>) {
+        self.ddl_chosen = true;
+        self.tab = FormTab::Connection;
+        cx.notify();
     }
 
     fn text(e: &Entity<InputState>, cx: &gpui_kit::App) -> String {
@@ -529,6 +586,12 @@ impl ConnectionForm {
 
     pub fn values(&self, cx: &gpui_kit::App) -> FormValues {
         FormValues {
+            ddl: self.ddl_chosen.then(|| DdlForm {
+                path: Self::text(&self.ddl_path, cx),
+                dialect: self.dialect,
+                schema: Self::text(&self.ddl_schema, cx),
+                read_first: self.read_first.read(cx).value().to_string(),
+            }),
             socket: Self::text(&self.socket, cx),
             engine: self.engine,
             file_path: Self::text(&self.file_path, cx),
@@ -595,6 +658,19 @@ impl ConnectionForm {
             e.update(cx, |s, cx| s.set_value(t, window, cx));
         };
         self.set_engine(v.engine, window, cx);
+        // Without a folder in `v`, what was typed for one stays.
+        if let Some(ddl) = &v.ddl {
+            self.choose_ddl_folder(cx);
+            self.dialect = ddl.dialect;
+            let name = ddl.dialect.display_name();
+            self.dialect_select
+                .update(cx, |s, cx| s.set_selected_value(&name, window, cx));
+            set(&self.ddl_path, &ddl.path, window, cx);
+            set(&self.ddl_schema, &ddl.schema, window, cx);
+            let read_first = ddl.read_first.clone();
+            self.read_first
+                .update(cx, |e, cx| e.set_value(read_first, window, cx));
+        }
         set(&self.file_path, &v.file_path, window, cx);
         set(&self.socket, &v.socket, window, cx);
         let mode = open_mode_name(v.open_mode);
@@ -654,6 +730,7 @@ impl ConnectionForm {
     fn set_engine(&mut self, engine: EngineKind, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.engine;
         self.engine = engine;
+        self.ddl_chosen = false;
         let layout = self.layout();
         let port = port_after_engine_change(from, engine, &Self::text(&self.port, cx));
         self.port.update(cx, |s, cx| s.set_value(port, window, cx));
@@ -688,12 +765,19 @@ impl ConnectionForm {
     }
 
     fn layout(&self) -> FormLayout {
+        if self.ddl_chosen {
+            return FormLayout::for_ddl_folder();
+        }
         FormLayout::for_capabilities(self.engine.capabilities())
     }
 
     /// The tabs the current engine has, in order.
     fn tabs(&self) -> Vec<FormTab> {
-        if self.layout().server_fields {
+        let layout = self.layout();
+        if layout.ddl_fields {
+            return vec![FormTab::Connection];
+        }
+        if layout.server_fields {
             vec![
                 FormTab::Connection,
                 FormTab::Security,
@@ -703,6 +787,25 @@ impl ConnectionForm {
         } else {
             vec![FormTab::Connection, FormTab::Session]
         }
+    }
+
+    #[cfg(test)]
+    pub fn tabs_for_test(&self) -> Vec<FormTab> {
+        self.tabs()
+    }
+
+    /// What picking `dialect` in the list does.
+    #[cfg(test)]
+    pub fn choose_dialect_for_test(&mut self, dialect: EngineKind, cx: &mut Context<Self>) {
+        self.dialect_select.update(cx, |_, cx| {
+            cx.emit(SelectEvent::Confirm(Some(dialect.display_name())))
+        });
+    }
+
+    /// What the Choose… button does.
+    #[cfg(test)]
+    pub fn choose_folder_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.browse(PathField::DdlFolder, window, cx);
     }
 
     #[cfg(test)]
@@ -802,7 +905,12 @@ impl ConnectionForm {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Option<(ConnectionProfile, Option<Secret>, bool)> {
-        let v = self.values(cx);
+        let mut v = self.values(cx);
+        // A folder has no password: one typed for another type is not kept.
+        if v.ddl.is_some() {
+            v.password.clear();
+            v.save_password = false;
+        }
         match v.to_profile(&self.base) {
             Ok(p) => {
                 self.error = None;
@@ -837,6 +945,11 @@ impl ConnectionForm {
         }
     }
 
+    #[cfg(all(test, unix))]
+    pub fn test_result_for_test(&self) -> Option<bool> {
+        self.test_result.as_ref().map(Result::is_ok)
+    }
+
     pub fn set_test_result(
         &mut self,
         r: Result<SharedString, (SharedString, SharedString)>,
@@ -848,11 +961,16 @@ impl ConnectionForm {
     }
 
     fn browse(&mut self, field: PathField, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = matches!(field, PathField::DdlFolder);
         let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
+            files: !folder,
+            directories: folder,
             multiple: false,
-            prompt: Some(t!("connections-form-select-file").into()),
+            prompt: Some(if folder {
+                t!("connections-form-select-folder").into()
+            } else {
+                t!("connections-form-select-file").into()
+            }),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
@@ -880,6 +998,7 @@ impl ConnectionForm {
             PathField::Cert => &self.cert,
             PathField::Key => &self.key,
             PathField::Database => &self.file_path,
+            PathField::DdlFolder => &self.ddl_path,
         };
         target.update(cx, |s, cx| s.set_value(path, window, cx));
     }
@@ -926,22 +1045,20 @@ impl ConnectionForm {
 // ---- layout pieces -------------------------------------------------------------------------
 
 /// A labelled control that shares its row with others.
+#[track_caller]
 fn field(label: impl Into<SharedString>, body: impl IntoElement, cx: &gpui_kit::App) -> Div {
     v_flex()
         .flex_1()
         .min_w_0()
         .gap(ui::space::XS)
-        .child(
-            Label::new(label)
-                .text_size(ui::text::SM)
-                .text_color(cx.theme().muted_foreground),
-        )
+        .child(ui::caption(label, cx))
         .child(body)
 }
 
 /// [`field`] for a control the pasted URL filled: a dot in the URL part's colour beside the label,
 /// matching the colour of that part in the URL shown above. Label and border stay neutral, so the
 /// colours never read as validation states.
+#[track_caller]
 fn marked(
     label: impl Into<SharedString>,
     tint: Option<Hsla>,
@@ -959,11 +1076,7 @@ fn marked(
             h_flex()
                 .gap(ui::space::XS)
                 .child(div().size(px(6.)).rounded_full().bg(color))
-                .child(
-                    Label::new(label)
-                        .text_size(ui::text::SM)
-                        .text_color(cx.theme().muted_foreground),
-                ),
+                .child(ui::caption(label, cx)),
         )
         .child(body)
 }
@@ -998,6 +1111,7 @@ fn note(text: impl Into<SharedString>, color: gpui_kit::Hsla) -> Div {
 }
 
 impl ConnectionForm {
+    #[track_caller]
     fn file_row(
         &self,
         id: &'static str,
@@ -1025,20 +1139,21 @@ impl ConnectionForm {
         )
     }
 
-    /// The "what are you connecting to" switch at the top: two segments in one bordered pill, so
+    /// The "what are you connecting to" switch at the top: segments in one bordered pill, so
     /// it takes one short row. The captions are tooltips.
     fn type_switch(&self, cx: &mut Context<Self>) -> Div {
         let t = cx.theme();
         let (primary, border, hover, muted_fg) =
             (t.primary, t.border, t.list_hover, t.muted_foreground);
-        let current = self.engine;
+        // `None` is the DDL folder.
+        let current = (!self.ddl_chosen).then_some(self.engine);
         let segment = |id: &'static str,
-                       engine: EngineKind,
-                       icons: &[EngineKind],
+                       choice: Option<EngineKind>,
+                       icons: Vec<AnyElement>,
                        title: String,
                        caption: String,
                        cx: &mut Context<Self>| {
-            let selected = current == engine;
+            let selected = current == choice;
             h_flex()
                 .id(id)
                 .h(px(28.))
@@ -1056,35 +1171,54 @@ impl ConnectionForm {
                         el.text_color(muted_fg).hover(move |s| s.bg(hover))
                     }
                 })
-                .children(icons.iter().map(|e| EngineIcon::new(*e, rems(0.875))))
+                .children(icons)
                 .child(title)
                 .tooltip(move |window, cx| Tooltip::new(caption.clone()).build(window, cx))
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.set_engine(engine, window, cx)),
-                )
+                .on_click(cx.listener(move |this, _, window, cx| match choice {
+                    Some(engine) => this.set_engine(engine, window, cx),
+                    None => this.choose_ddl_folder(cx),
+                }))
+        };
+        let icons = |engines: &[EngineKind]| -> Vec<AnyElement> {
+            engines
+                .iter()
+                .map(|e| EngineIcon::new(*e, rems(0.875)).into_any_element())
+                .collect()
         };
         let server = segment(
             "type-server",
-            EngineKind::Postgres,
-            &[EngineKind::Postgres, EngineKind::Cockroach],
+            Some(EngineKind::Postgres),
+            icons(&[EngineKind::Postgres, EngineKind::Cockroach]),
             t!("connections-form-type-server"),
             t!("connections-form-type-server-caption"),
             cx,
         );
         let mysql = segment(
             "type-mysql",
-            EngineKind::MySql,
-            &[EngineKind::MySql, EngineKind::MariaDb],
+            Some(EngineKind::MySql),
+            icons(&[EngineKind::MySql, EngineKind::MariaDb]),
             t!("connections-form-type-mysql"),
             t!("connections-form-type-mysql-caption"),
             cx,
         );
         let file = segment(
             "type-file",
-            EngineKind::Sqlite,
-            &[EngineKind::Sqlite],
+            Some(EngineKind::Sqlite),
+            icons(&[EngineKind::Sqlite]),
             t!("connections-form-type-file"),
             t!("connections-form-type-file-caption"),
+            cx,
+        );
+        let ddl = segment(
+            "type-ddl",
+            None,
+            vec![
+                Icon::new(IconName::FolderOpen)
+                    .size_3p5()
+                    .into_any_element(),
+            ],
+            t!("ddl-folder"),
+            t!("connections-form-type-ddl-caption"),
             cx,
         );
         h_flex().child(
@@ -1096,7 +1230,8 @@ impl ConnectionForm {
                 .border_color(border)
                 .child(server)
                 .child(mysql)
-                .child(file),
+                .child(file)
+                .child(ddl),
         )
     }
 
@@ -1330,13 +1465,15 @@ impl ConnectionForm {
 
 impl ConnectionForm {
     fn connection_tab(&self, cx: &mut Context<Self>) -> Div {
-        let networked = self.layout().server_fields;
+        let layout = self.layout();
         let mut col = v_flex().gap(ui::space::MD).child(field(
             t!("connections-form-name"),
             Input::new(&self.name),
             cx,
         ));
-        col = if networked {
+        col = if layout.ddl_fields {
+            self.ddl_folder_fields(col, cx)
+        } else if layout.server_fields {
             self.server_fields(col, cx)
         } else {
             self.file_fields(col, cx)
@@ -1355,15 +1492,63 @@ impl ConnectionForm {
                         cx,
                     )),
             )
-            .child(
+            // Nothing runs against a folder, so there is nothing to make read-only.
+            .children((!layout.ddl_fields).then(|| {
                 Switch::new("read-only")
                     .label(t!("connections-form-read-only"))
                     .checked(self.read_only)
                     .on_click(cx.listener(|this, v: &bool, _, cx| {
                         this.read_only = *v;
                         cx.notify();
-                    })),
-            )
+                    }))
+            }))
+    }
+
+    fn ddl_folder_fields(&self, col: Div, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        col.child(field(
+            t!("connections-form-ddl-path"),
+            h_flex()
+                .gap(ui::space::SM)
+                .child(div().flex_1().min_w_0().child(Input::new(&self.ddl_path)))
+                .child(
+                    Button::new("choose-ddl-folder")
+                        .outline()
+                        .label(t!("connections-form-choose"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.browse(PathField::DdlFolder, window, cx)
+                        })),
+                ),
+            cx,
+        ))
+        .child(
+            row()
+                .child(field(
+                    t!("connections-form-dialect"),
+                    Select::new(&self.dialect_select),
+                    cx,
+                ))
+                .child(field(
+                    t!("connections-form-schema"),
+                    v_flex()
+                        .gap(ui::space::XS)
+                        .child(Input::new(&self.ddl_schema))
+                        .child(note(t!("connections-form-schema-note"), muted)),
+                    cx,
+                )),
+        )
+        .child(field(
+            t!("connections-form-read-first"),
+            v_flex()
+                .gap(ui::space::XS)
+                .child(
+                    div()
+                        .h(px(70.))
+                        .child(Editor::new(&self.read_first).h(gpui_kit::relative(1.))),
+                )
+                .child(note(t!("connections-form-read-first-note"), muted)),
+            cx,
+        ))
     }
 
     fn server_fields(&self, col: Div, cx: &mut Context<Self>) -> Div {
@@ -1688,6 +1873,20 @@ impl ConnectionForm {
         col
     }
 
+    /// The line under the dialog's title.
+    fn subtitle(&self) -> Option<String> {
+        if !self.is_new {
+            return Some(t!("connections-form-edit-subtitle"));
+        }
+        // It is about passwords, which a DDL folder has none of.
+        (!self.ddl_chosen).then(|| t!("connections-form-new-subtitle"))
+    }
+
+    #[cfg(test)]
+    pub fn subtitle_for_test(&self) -> Option<String> {
+        self.subtitle()
+    }
+
     /// Error, test result and the Test / Cancel / Save buttons. The owner puts them in the dialog's
     /// footer, which stays in view while the rest scrolls (in a short window, or with a pasted URL
     /// shown), whichever tab is open.
@@ -1813,14 +2012,7 @@ impl Render for ConnectionForm {
             .id("connection-form")
             .w_full()
             .gap(ui::space::MD)
-            .child(ui::caption(
-                if self.is_new {
-                    t!("connections-form-new-subtitle")
-                } else {
-                    t!("connections-form-edit-subtitle")
-                },
-                cx,
-            ))
+            .children(self.subtitle().map(|text| ui::caption(text, cx)))
             .child(types)
             .children(url)
             .child(self.tab_strip(cx))

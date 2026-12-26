@@ -258,6 +258,7 @@ fn grid_empty(text: &'static str, cx: &App) -> Div {
 }
 
 /// A labelled field of a column's details.
+#[track_caller]
 fn labelled(label: &'static str, field: AnyElement, cx: &App) -> Div {
     v_flex()
         .gap(px(3.))
@@ -1285,9 +1286,10 @@ impl TableDialog {
                 } else {
                     (i + 1).to_string()
                 });
+            let fixed = in_key && !r.draft.key_takes_null(c);
             let not_null = Checkbox::new(SharedString::from(format!("null-{i}")))
-                .checked(!column.nullable || in_key)
-                .disabled(in_key)
+                .checked(!column.nullable || fixed)
+                .disabled(fixed)
                 .on_click(cx.listener(move |this, v: &bool, _, cx| {
                     let v = *v;
                     this.edit(

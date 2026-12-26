@@ -501,42 +501,10 @@ fn table_node(o: &ObjectRef) -> String {
     saveslot_model::object_node_id(&o.database, &o.id)
 }
 
-fn shift(cx: &mut TestAppContext, c: &Connected, down: bool) {
-    use gpui_kit::{InputEvent as _, Modifiers, ModifiersChangedEvent};
-    cx.update_window(c.window, |_, w, cx| {
-        let modifiers = if down {
-            Modifiers::shift()
-        } else {
-            Modifiers::none()
-        };
-        w.dispatch_event(
-            ModifiersChangedEvent {
-                modifiers,
-                capslock: w.capslock(),
-            }
-            .to_platform_input(),
-            cx,
-        );
-    })
-    .unwrap();
-}
-
 fn dialog_open(cx: &mut TestAppContext, c: &Connected) -> bool {
     use gpui_kit::component::WindowExt as _;
     cx.update_window(c.window, |_, w, cx| w.has_active_dialog(cx))
         .unwrap()
-}
-
-#[gpui_kit::test]
-fn pressing_shift_twice_opens_search_everywhere_and_one_press_does_not(cx: &mut TestAppContext) {
-    let Some(c) = connect_with_tables(cx) else {
-        return;
-    };
-    shift(cx, &c, true);
-    shift(cx, &c, false);
-    assert!(!dialog_open(cx, &c), "one press must not open the palette");
-    shift(cx, &c, true);
-    assert!(dialog_open(cx, &c));
 }
 
 #[gpui_kit::test]
@@ -570,7 +538,6 @@ fn the_search_shortcuts_open_the_palette_from_the_keyboard(cx: &mut TestAppConte
         return;
     };
     use gpui_kit::test::TestWindowExt as _;
-    cx.update(crate::keymap::bind_keys);
     // `secondary` is Cmd on macOS and Ctrl elsewhere, like the keymap's defaults.
     for keys in [
         "secondary-n",

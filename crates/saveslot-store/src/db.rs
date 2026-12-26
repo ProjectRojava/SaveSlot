@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 use crate::StoreError;
+use crate::newer::{newer_connection, newer_database};
 
 /// Schema migrations, applied in order; `PRAGMA user_version` is the number applied. Append only:
 /// never edit a migration that has shipped.
@@ -151,8 +152,22 @@ const MIGRATIONS: &[&str] = &[
     ",
 ];
 
+/// Its name in the data folder.
+pub(crate) const FILE: &str = "saveslot.db";
+
+/// The first release that reads the format the last migration gives. A new migration changes it to
+/// the release it ships in (see [`crate::newer::Format`]).
+const NEEDS: &str = "0.9.0";
+
+/// The format this version reads and writes.
+pub(crate) fn format_version() -> i64 {
+    MIGRATIONS.len() as i64
+}
+
 pub struct LocalDb {
     conn: Mutex<Connection>,
+    /// In the place of a file that could not be used: what that holds is not known.
+    stands_in: bool,
 }
 
 fn now() -> i64 {
@@ -167,7 +182,28 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         let tx = conn.unchecked_transaction()?;
         tx.execute_batch(sql)?;
         tx.execute_batch(&format!("PRAGMA user_version = {}", i + 1))?;
+        if i + 1 == MIGRATIONS.len() {
+            tx.execute(
+                "INSERT OR REPLACE INTO kv(key, value) VALUES ('needs', ?1)",
+                [NEEDS],
+            )?;
+        }
         tx.commit()?;
+    }
+    // 0.9 has this format too, and does not write the row. A file that cannot take it is still
+    // good, and the next start tries again.
+    if have == MIGRATIONS.len()
+        && !conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM kv WHERE key = 'needs')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?
+        && let Err(e) = conn.execute(
+            "INSERT OR IGNORE INTO kv(key, value) VALUES ('needs', ?1)",
+            [NEEDS],
+        )
+    {
+        tracing::warn!(error = %e, "could not note the release the local database needs");
     }
     Ok(())
 }
@@ -192,7 +228,16 @@ fn open_file(path: &Path) -> rusqlite::Result<Connection> {
 impl LocalDb {
     /// Open (creating and migrating) the database at `path`. Never fails: the second value is a
     /// message for the user when the file had to be replaced or could not be used at all.
+    /// A newer file is left as it is, and a database in memory takes its place.
     pub fn open(path: &Path) -> (Self, Option<String>) {
+        if let Some(newer) = newer_database(path) {
+            return (
+                Self::stand_in(),
+                Some(format!(
+                    "{newer} History and drafts are kept in memory only for this session."
+                )),
+            );
+        }
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -216,7 +261,7 @@ impl LocalDb {
                         (Self::wrap(conn), Some(note))
                     }
                     Err(second) => (
-                        Self::open_in_memory(),
+                        Self::stand_in(),
                         Some(format!(
                             "The local database could not be opened ({first}; {second}). History and drafts are kept in memory only for this session."
                         )),
@@ -229,7 +274,20 @@ impl LocalDb {
     fn wrap(conn: Connection) -> Self {
         Self {
             conn: Mutex::new(conn),
+            stands_in: false,
         }
+    }
+
+    fn stand_in() -> Self {
+        Self {
+            stands_in: true,
+            ..Self::open_in_memory()
+        }
+    }
+
+    /// Whether this is an empty one in memory, because the file could not be used.
+    pub fn stands_in(&self) -> bool {
+        self.stands_in
     }
 
     fn move_aside(path: &Path) -> Option<PathBuf> {
@@ -260,6 +318,10 @@ impl LocalDb {
         f: impl FnOnce(&Connection) -> rusqlite::Result<R>,
     ) -> Result<R, StoreError> {
         let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        // A newer SaveSlot may have migrated the file while this one has it open.
+        if let Some(newer) = newer_connection(&c, c.path().map_or(Path::new(""), Path::new)) {
+            return Err(StoreError::Newer(newer));
+        }
         Ok(f(&c)?)
     }
 
@@ -314,26 +376,56 @@ mod tests {
 
     #[test]
     fn migrations_run_from_every_earlier_version() {
-        let d = dir();
-        let p = d.path().join("saveslot.db");
-        // A database at version 0 (just created) and one that already has version 1 both end up current.
-        {
-            let c = Connection::open(&p).unwrap();
+        for have in 0..=MIGRATIONS.len() {
+            let d = dir();
+            let p = d.path().join("saveslot.db");
+            {
+                let c = Connection::open(&p).unwrap();
+                for sql in &MIGRATIONS[..have] {
+                    c.execute_batch(sql).unwrap();
+                }
+                c.execute_batch(&format!("PRAGMA user_version = {have}"))
+                    .unwrap();
+                // `kv` is part of migration 1.
+                if have > 0 {
+                    c.execute("INSERT INTO kv(key, value) VALUES ('layout', 'a')", [])
+                        .unwrap();
+                }
+            }
+            let (db, note) = LocalDb::open(&p);
+            assert_eq!(note, None, "from version {have}");
+            assert_eq!(db.schema_version(), MIGRATIONS.len(), "from version {have}");
             assert_eq!(
-                c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
-                    .unwrap(),
-                0
+                db.kv_get("layout").as_deref(),
+                (have > 0).then_some("a"),
+                "from version {have}"
             );
         }
-        let (db, _) = LocalDb::open(&p);
-        assert_eq!(db.schema_version(), MIGRATIONS.len());
-        drop(db);
-        let (db, _) = LocalDb::open(&p);
-        assert_eq!(
-            db.schema_version(),
-            MIGRATIONS.len(),
-            "opening again changes nothing"
-        );
+    }
+
+    /// The release a file needs is only a label: a full disk or a file that cannot be written must
+    /// not cost the user their history.
+    #[test]
+    fn a_healthy_file_that_refuses_the_release_it_needs_is_not_set_aside() {
+        let d = dir();
+        let p = d.path().join("saveslot.db");
+        {
+            let (db, _) = LocalDb::open(&p);
+            db.kv_set("layout", "a").unwrap();
+            // As 0.9 leaves it, with every attempt to add the row failing.
+            db.with(|c| {
+                c.execute_batch(
+                    "DELETE FROM kv WHERE key = 'needs';
+                     CREATE TRIGGER full BEFORE INSERT ON kv WHEN NEW.key = 'needs'
+                     BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+                )
+            })
+            .unwrap();
+        }
+        let (db, note) = LocalDb::open(&p);
+        assert_eq!(note, None);
+        assert_eq!(db.kv_get("layout").as_deref(), Some("a"));
+        assert_eq!(db.kv_get("needs"), None);
     }
 
     #[test]

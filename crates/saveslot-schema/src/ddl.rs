@@ -12,7 +12,9 @@ use saveslot_model::{
     TableBody,
 };
 
+use crate::applied::applied;
 use crate::diff::{Change, DiffError, DiffOptions, Side, diff};
+use crate::names::aligned;
 
 mod mysql;
 mod server;
@@ -37,6 +39,9 @@ pub struct DdlOptions {
     pub grants: bool,
     /// Create materialized views `WITH NO DATA`: they stay empty until refreshed.
     pub no_data: bool,
+    /// The server refuses to change the type of a column that is in an index (CockroachDB before
+    /// 26.4).
+    pub fixed_indexed_types: bool,
     /// MySQL and MariaDB: `ALGORITHM=…` on an `ALTER TABLE`. `None` leaves it to the server.
     pub algorithm: Option<OnlineAlgorithm>,
     /// MySQL and MariaDB: `LOCK=…` on an `ALTER TABLE`. `None` leaves it to the server.
@@ -111,6 +116,24 @@ pub enum DdlError {
     },
     /// A name that cannot be written as SQL.
     Name(String),
+    /// The ticked changes would delete something that no ticked change is about.
+    Loss(Loss),
+}
+
+/// What a script would delete although nobody ticked that. The changes are named by their rows
+/// in the comparison, see [`crate::describe_change`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loss {
+    /// The object it is, or is part of, with its schema.
+    pub object: String,
+    /// `table x and all its rows`, `index i`, …
+    pub lost: String,
+    /// The ticked change that deletes it.
+    pub by: String,
+    /// The change to tick as well, if there is one.
+    pub tick: Option<String>,
+    /// `by` is there to delete it, but the other side has it too.
+    pub itself: bool,
 }
 
 impl std::fmt::Display for DdlError {
@@ -122,6 +145,27 @@ impl std::fmt::Display for DdlError {
                 write!(f, "{object} is not in the schema that was read")
             }
             DdlError::Name(e) => f.write_str(e),
+            DdlError::Loss(Loss {
+                object,
+                lost,
+                by,
+                tick,
+                itself,
+            }) => {
+                if *itself {
+                    write!(
+                        f,
+                        "{object}: \"{by}\" deletes {lost}, which the other side has too, and no \
+                         ticked change makes it again. "
+                    )?;
+                } else {
+                    write!(f, "{object}: \"{by}\" would also delete {lost}. ")?;
+                }
+                match tick {
+                    Some(tick) => write!(f, "Also tick \"{tick}\", or untick \"{by}\"."),
+                    None => write!(f, "Untick \"{by}\"."),
+                }
+            }
         }
     }
 }
@@ -140,18 +184,53 @@ impl From<CoreError> for DdlError {
     }
 }
 
-/// The statements for `changes`, which [`diff`] computed from the same `left` and `right`.
+/// The statements for `changes`, which [`diff`] computed from the same `left` and `right`, or some
+/// of them. The generators see the left side with those changes made as their right side, so
+/// nothing they restate can hold a change that was left out.
 pub fn script(
     changes: &[Change],
     left: Side<'_>,
     right: Side<'_>,
     options: &DdlOptions,
 ) -> Result<Vec<SchemaStatement>, DdlError> {
-    match left.engine {
+    let (old, new) = aligned(left, right);
+    let (left, right) = (
+        Side {
+            model: &old,
+            ..left
+        },
+        Side {
+            model: &new,
+            ..right
+        },
+    );
+    Ok(written(changes, left, right, options)?.statements)
+}
+
+/// A script, and the model its statements were written towards.
+pub(crate) struct Written {
+    pub(crate) statements: Vec<SchemaStatement>,
+    pub(crate) target: DatabaseModel,
+}
+
+/// [`script`] for sides whose names are [`aligned`].
+pub(crate) fn written(
+    changes: &[Change],
+    left: Side<'_>,
+    right: Side<'_>,
+    options: &DdlOptions,
+) -> Result<Written, DdlError> {
+    let target = applied(changes, left, right)?;
+    let right = Side {
+        model: &target,
+        engine: right.engine,
+    };
+    let statements = match left.engine {
         EngineKind::Sqlite => sqlite::script(changes, left, right, options),
         EngineKind::MySql | EngineKind::MariaDb => mysql::script(changes, left, right, options),
         _ => server::script(changes, left, right, options),
-    }
+    }?;
+    Ok(Written { statements, target })
 }
 
 /// Compares and writes the statements in one step.

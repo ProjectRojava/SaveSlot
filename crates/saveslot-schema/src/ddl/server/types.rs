@@ -295,6 +295,9 @@ impl Generator<'_> {
         );
         self.create_type(key, object)?;
         self.describe(key, noun, qualified.clone(), object)?;
+        for (table, _, new) in &kept {
+            self.check_retype(table, &new.name)?;
+        }
         for (table, old, new) in kept {
             let target = format!(
                 "ALTER TABLE {}",

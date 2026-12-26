@@ -19,6 +19,7 @@ use gpui_kit::{
 use saveslot_core::column_format::valid_pattern;
 use saveslot_core::extract::{CopyAs, ExtractColumn, ExtractInput, literal_class};
 use saveslot_core::filter::search_filter;
+use saveslot_core::keymap::Area;
 use saveslot_core::{
     BinaryDisplay, BoolDisplay, ColumnFormat, ColumnLayout, TypeClass, ZoneDisplay, dialect_for,
 };
@@ -33,7 +34,7 @@ type TemplateRows = (
 );
 use crate::actions::{CloseFind, FindNext, FindPrevious};
 use crate::i18n::t;
-use crate::keymap::CTX_FIND_BAR;
+use crate::keymap::{CTX_FIND_BAR, with_keys};
 use crate::notify::{Notice, Severity, notify};
 use crate::state::AppState;
 use crate::ui;
@@ -521,7 +522,7 @@ impl DataTab {
                     ui::icon_button(
                         "find-prev",
                         gpui_kit::assets::IconName::ChevronUp,
-                        t!("find-previous"),
+                        with_keys(t!("find-previous"), "FindPrevious", Area::DataGrid, cx),
                     )
                     .disabled(count == 0)
                     .on_click(cx.listener(|this, _, w, cx| this.find_step(false, w, cx))),
@@ -530,7 +531,7 @@ impl DataTab {
                     ui::icon_button(
                         "find-next",
                         gpui_kit::assets::IconName::ChevronDown,
-                        t!("find-next"),
+                        with_keys(t!("find-next"), "FindNext", Area::DataGrid, cx),
                     )
                     .disabled(count == 0)
                     .on_click(cx.listener(|this, _, w, cx| this.find_step(true, w, cx))),
@@ -549,7 +550,7 @@ impl DataTab {
                     ui::icon_button(
                         "find-close",
                         gpui_kit::assets::IconName::Close,
-                        t!("find-close"),
+                        with_keys(t!("find-close"), "CloseFind", Area::FindBar, cx),
                     )
                     .with_variant(crate::ui::destructive(cx))
                     .on_click(cx.listener(|this, _, w, cx| this.close_find(w, cx))),

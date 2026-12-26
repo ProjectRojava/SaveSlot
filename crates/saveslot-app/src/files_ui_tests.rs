@@ -13,6 +13,7 @@ use saveslot_store::FileError;
 
 use crate::app_view::AppView;
 use crate::files_panel::FilesPanel;
+use crate::keymap_ui_tests::say_yes;
 use crate::main_window::MainWindow;
 use crate::query_tab::{FileState, QueryTab};
 use crate::state::AppState;
@@ -55,7 +56,7 @@ pub(crate) fn files_app(cx: &mut TestAppContext, folder: Option<&Path>) -> Files
     }
 }
 
-fn fake_trash(path: &Path) -> Result<(), FileError> {
+pub(crate) fn fake_trash(path: &Path) -> Result<(), FileError> {
     Ok(fs::rename(path, path.with_extension("trashed"))?)
 }
 
@@ -186,7 +187,7 @@ fn delete_goes_to_the_trash_after_confirming(cx: &mut TestAppContext) {
     })
     .unwrap();
     assert!(a.exists());
-    cx.simulate_keystrokes(f.window, "enter");
+    say_yes(cx, f.window);
     cx.run_until_parked();
     assert!(!a.exists() && a.with_extension("trashed").exists());
     assert!(!f.rows(cx).contains(&"  a.sql".to_string()));
@@ -263,7 +264,7 @@ impl Files {
         cx.run_until_parked();
     }
 
-    fn save(&self, cx: &mut TestAppContext, q: &Entity<QueryTab>) {
+    pub fn save(&self, cx: &mut TestAppContext, q: &Entity<QueryTab>) {
         cx.update_window(self.window, |_, w, cx| {
             q.update(cx, |q, cx| q.save_file(w, cx))
         })
@@ -379,7 +380,7 @@ fn an_outside_change_asks_for_a_modified_tab_and_keeps_the_text(cx: &mut TestApp
     f.save(cx, &q);
     assert!(f.dialog(cx));
     assert_eq!(fs::read_to_string(&a).unwrap(), "select 'theirs';");
-    f.key(cx, "enter");
+    say_yes(cx, f.window);
     assert_eq!(fs::read_to_string(&a).unwrap(), "select 'mine';");
     assert_eq!(f.state(cx, &q), FileState::Clean);
 }
@@ -411,7 +412,7 @@ fn a_file_deleted_outside_keeps_the_text_and_asks_before_recreating(cx: &mut Tes
     f.save(cx, &q);
     assert!(f.dialog(cx));
     assert!(!a.exists());
-    f.key(cx, "enter");
+    say_yes(cx, f.window);
     assert_eq!(fs::read_to_string(&a).unwrap(), "select 'mine';");
 }
 
@@ -481,7 +482,7 @@ fn closing_a_modified_file_asks(cx: &mut TestAppContext) {
     f.close_active(cx);
     assert!(f.dialog(cx));
     assert_eq!(f.tabs(cx), 1);
-    f.key(cx, "enter");
+    say_yes(cx, f.window);
     assert_eq!(f.tabs(cx), 0);
     assert_eq!(fs::read_to_string(&a).unwrap(), "select 1;");
     // Discarded for good.
@@ -516,6 +517,20 @@ fn quitting_with_modified_files_asks(cx: &mut TestAppContext) {
     assert!(f.dialog(cx));
 }
 
+/// "They come back when you next connect" would be untrue here.
+#[gpui_kit::test]
+fn a_file_whose_unsaved_text_cannot_be_kept_is_reported(cx: &mut TestAppContext) {
+    let dir = project();
+    let f = files_app(cx, Some(dir.path()));
+    let q = f.open_file(cx, &root(&dir).join("a.sql"));
+    let db = cx.read(|cx| cx.global::<crate::state::AppState>().db.clone());
+    db.with(|c| c.execute_batch("PRAGMA user_version = 99"))
+        .unwrap();
+    f.type_text(cx, &q, "select 'mine';");
+    f.main.update(cx, |m, cx| m.save_drafts(cx));
+    assert!(f.main.read_with(cx, |m, _| m.unkept().is_some()));
+}
+
 #[gpui_kit::test]
 fn deleting_a_file_with_unsaved_changes_says_so(cx: &mut TestAppContext) {
     let dir = project();
@@ -530,7 +545,7 @@ fn deleting_a_file_with_unsaved_changes_says_so(cx: &mut TestAppContext) {
         f.panel.update(cx, |p, cx| p.ask_to_delete(path, cx));
         cx.run_until_parked();
         assert!(f.dialog(cx));
-        f.key(cx, "enter");
+        say_yes(cx, f.window);
     }
     // The unchanged tab closed with its file; the modified one keeps its text.
     assert_eq!(f.tabs(cx), 1);

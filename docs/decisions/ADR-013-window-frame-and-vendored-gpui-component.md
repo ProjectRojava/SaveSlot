@@ -12,13 +12,18 @@ On the maintainer's machine (GNOME 50, Wayland, AMD RADV/Vulkan) that margin sho
 
 ## Decision
 Vendor gpui-component 0.12.0 under `vendor/gpui-component` and use it through `[patch.crates-io]` in the workspace `Cargo.toml`.
-The only change is `SHADOW_SIZE = 0` on every platform in `src/window_border.rs`, marked with a `SaveSlot patch (ADR-013)` comment (Apache-2.0 requires modified files to say so).
+The changes, each marked with a `SaveSlot patch (ADR-013)` comment (Apache-2.0 requires modified files to say so):
+
+- `src/window_border.rs`: `SHADOW_SIZE = 0` on every platform.
+- `src/kbd.rs` (2026-12-26, with keymaps): a hint shows every step of a shortcut such as `Ctrl+K Ctrl+S`, not only the first, and `Kbd::text` is public for our tests.
+- `src/dialog/alert_dialog.rs` (2026-12-26): Cancel and OK of a question sit in a key context, `AlertDialogButtons`. The library binds Enter to OK in the whole dialog, so Enter deleted or discarded while Cancel had the focus. Our keymap gives Enter back to the focused button there. Enter in a text field of a question still means OK.
+
 The window is opaque again (default `window_background`): with no margin, transparency is not needed, and an opaque window keeps subpixel text antialiasing.
 
 ## Consequences
 - No shadow around the window on Linux; the 1px frame border stays. Resizing uses the 4px band inside the frame edge.
-- `gpui-kit` stays pinned `=0.12.0`; upgrading it means re-applying the one-line patch to the matching gpui-component version or dropping the patch.
+- `gpui-kit` stays pinned `=0.12.0`; upgrading it means re-applying these patches to the matching gpui-component version or dropping the patch.
 - `vendor/` is excluded from the workspace, so clippy and the workspace tests do not run on it. `cargo deny` accepts it (path dependency).
 
 ## Revisit when
-Upstream makes the shadow size configurable on `Root`, or the white margin is explained and fixed upstream. Then delete `vendor/` and the `[patch]` section.
+Upstream makes the shadow size configurable on `Root`, or the white margin is explained and fixed upstream. Then delete `vendor/` and the `[patch]` section, if upstream also shows every step of a shortcut and lets Enter press the focused button of a question.

@@ -42,6 +42,9 @@ mod data_search_view;
 mod data_tab;
 #[cfg(test)]
 mod data_ui_tests;
+#[cfg(test)]
+mod ddl_folder_ui_tests;
+mod ddl_problems_tab;
 mod deps_tab;
 mod diagram_tab;
 #[cfg(test)]
@@ -99,6 +102,9 @@ mod info_tab;
 mod inspector;
 mod jobs_tab;
 mod keymap;
+mod keymap_page;
+#[cfg(test)]
+mod keymap_ui_tests;
 #[cfg(test)]
 mod language_ui_tests;
 mod logging;
@@ -111,6 +117,7 @@ mod mapping_dialog;
 mod mapping_ui_tests;
 #[cfg(test)]
 mod navigation_ui_tests;
+mod newer_files;
 mod notify;
 mod object_dialog;
 #[cfg(test)]
@@ -139,6 +146,10 @@ mod review;
 mod routine_tab;
 #[cfg(test)]
 mod routine_ui_tests;
+mod run_config_dialog;
+#[cfg(test)]
+mod run_config_ui_tests;
+mod run_configs;
 mod schema_compare_tab;
 #[cfg(test)]
 mod schema_compare_ui_tests;
@@ -213,6 +224,11 @@ fn main() {
         let tmp = std::env::temp_dir().join("saveslot");
         Store::new(tmp.join("config"), tmp.join("data"))
     });
+    // Before anything is read or written, the log included: these files are not ours to touch.
+    let newer = store.newer_files();
+    if !newer.is_empty() {
+        return newer_files::run(newer);
+    }
     // Settings first: a missing settings.toml is told apart from an upgrade by whether
     // saveslot.db already exists, and `open_db` creates it.
     let loaded_settings = store.load_settings();
@@ -268,11 +284,8 @@ fn main() {
             workspace: None,
         });
         op_log::install(&runtime, cx);
-        keymap::bind_keys(cx);
-        cx.set_menus(menus());
-        for problem in keymap::apply_overrides(cx, &user_settings.keybindings) {
-            tracing::warn!("settings.toml [keybindings]: {problem}");
-        }
+        let keymap_notices = keymap::start(&store, &user_settings.keybindings, cx);
+        cx.set_menus(menus(true));
 
         let bounds = Bounds::new(
             point(px(window_state.x), px(window_state.y)),
@@ -310,6 +323,15 @@ fn main() {
                             cx,
                             Notice::new(Severity::Warning, "Settings were reset", why),
                         );
+                    });
+                });
+            }
+            for why in keymap_notices.clone() {
+                let view = view.clone();
+                window.defer(cx, move |window, cx| {
+                    view.update(cx, |_, cx| {
+                        let title = crate::i18n::t!("keymap-notice-title");
+                        notify(window, cx, Notice::new(Severity::Warning, title, why));
                     });
                 });
             }
@@ -365,10 +387,22 @@ fn main() {
 }
 
 /// The application menu. macOS shows it in the menu bar; elsewhere the same actions are on the
-/// toolbar buttons and the shortcut list (F1).
-fn menus() -> Vec<gpui_kit::Menu> {
+/// toolbar buttons and the shortcut list (F1). `runs` is false while the open data source has no
+/// server.
+pub(crate) fn menus(runs: bool) -> Vec<gpui_kit::Menu> {
     use crate::actions::*;
     use gpui_kit::{Menu, MenuItem};
+    let mut connection = vec![
+        MenuItem::action("Open folder…", OpenFolder),
+        MenuItem::action("Close workspace", CloseWorkspace),
+        MenuItem::separator(),
+        MenuItem::action("New query tab", NewQueryTab),
+        MenuItem::action("Refresh", Refresh),
+    ];
+    if runs {
+        connection.push(MenuItem::action("Reconnect", Reconnect));
+    }
+    connection.push(MenuItem::action("Disconnect", Disconnect));
     vec![
         Menu {
             name: APP_NAME.into(),
@@ -382,15 +416,7 @@ fn menus() -> Vec<gpui_kit::Menu> {
         },
         Menu {
             name: "Connection".into(),
-            items: vec![
-                MenuItem::action("Open folder…", OpenFolder),
-                MenuItem::action("Close workspace", CloseWorkspace),
-                MenuItem::separator(),
-                MenuItem::action("New query tab", NewQueryTab),
-                MenuItem::action("Refresh", Refresh),
-                MenuItem::action("Reconnect", Reconnect),
-                MenuItem::action("Disconnect", Disconnect),
-            ],
+            items: connection,
             disabled: false,
         },
         Menu {

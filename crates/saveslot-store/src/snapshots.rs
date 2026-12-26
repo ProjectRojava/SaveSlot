@@ -1,12 +1,12 @@
 //! Saved model snapshots (Phase 14o): a schema's model at a point in time, kept until the user
-//! deletes it. Unlike the model cache, a snapshot an older version wrote is never discarded: it
-//! is listed as unreadable.
+//! deletes it. Unlike the model cache, a snapshot in a format this version does not read is never
+//! discarded: it is listed as unreadable.
 
 use std::sync::Arc;
 
 use rusqlite::{OptionalExtension as _, params};
 use saveslot_core::EngineKind;
-use saveslot_model::{MODEL_VERSION, SchemaModel, decode_schema, encode_schema};
+use saveslot_model::{MODEL_VERSION, SchemaModel, decode_schema, encode_schema, is_readable};
 
 use crate::StoreError;
 use crate::db::LocalDb;
@@ -22,7 +22,7 @@ pub struct SnapshotInfo {
     pub engine: Option<EngineKind>,
     /// Unix seconds.
     pub taken: i64,
-    /// Written by a version with the same model format.
+    /// Written in a model format this version reads.
     pub readable: bool,
 }
 
@@ -79,7 +79,7 @@ impl ModelSnapshots {
                     schema: r.get(3)?,
                     engine: EngineKind::from_display_name(&r.get::<_, String>(4)?),
                     taken: r.get(5)?,
-                    readable: r.get::<_, u32>(6)? == MODEL_VERSION,
+                    readable: is_readable(r.get(6)?),
                 })
             })?;
             rows.collect()
@@ -136,6 +136,19 @@ mod tests {
         })
         .expect("aged");
         assert!(!store.list().expect("list")[0].readable);
+        // SaveSlot 0.9 wrote version 6 (ADR-098).
+        let old = include_bytes!("../../saveslot-model/src/fixtures/schema_v6.bin");
+        db.with(|c| {
+            c.execute(
+                "UPDATE model_snapshots SET model_version = 6, model = ?1",
+                [&old[..]],
+            )
+            .map(|_| ())
+        })
+        .expect("of 0.9");
+        assert!(store.list().expect("list")[0].readable);
+        let loaded = store.load(id).expect("load").expect("read");
+        assert_eq!((loaded.name.as_str(), loaded.below), ("Public", None));
         store.delete(id).expect("delete");
         assert!(store.list().expect("list").is_empty());
     }

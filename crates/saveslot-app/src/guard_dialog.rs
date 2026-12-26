@@ -44,13 +44,14 @@ impl Render for GuardDialog {
         let can_dry_run = pending.can_dry_run;
         let swatch = env_color(tag, is_dark(cx)).unwrap_or(muted);
         let mut list = v_flex().gap_1();
-        for f in pending.findings.iter().take(SHOWN) {
+        for (i, f) in pending.findings.iter().take(SHOWN).enumerate() {
             list = list
                 .child(
                     Label::new(format!("Statement {} {}", f.number, f.describe()))
+                        .id(("finding", i))
                         .text_color(muted),
                 )
-                .child(Label::new(one_line(&f.sql)));
+                .child(Label::new(one_line(&f.sql)).id(("finding-sql", i)));
         }
         if pending.findings.len() > SHOWN {
             list = list.child(

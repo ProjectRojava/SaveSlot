@@ -377,3 +377,115 @@ fn engine_columns_keys_and_a_foreign_key_change_in_one_pass_on_mysql() {
         );
     }
 }
+
+/// `t` with a foreign key to itself. Without `own_index` the server makes one, called like the
+/// foreign key, which no comparison lists.
+fn self_reference(own_index: &str, note: &str) -> String {
+    format!(
+        "CREATE TABLE t (id int PRIMARY KEY, parent int, note {note}{own_index}, \
+         CONSTRAINT t_parent FOREIGN KEY (parent) REFERENCES t (id) ON DELETE CASCADE)"
+    )
+}
+
+/// Both servers refuse the statement with 1553, "Cannot drop index", unless it brings the index
+/// that takes over.
+#[test]
+fn the_only_index_behind_a_foreign_key_that_stays_can_go_on_mysql() {
+    for t in mysql() {
+        for (label, own) in [("fk_index", ""), ("fk_index_desc", " DESC")] {
+            mysql_change(
+                &t,
+                label,
+                &[&self_reference(
+                    &format!(", KEY t_idx (parent{own})"),
+                    "int",
+                )],
+                &["INSERT INTO t VALUES (1, NULL, 5), (2, 1, 6)"],
+                &[&self_reference("", "int")],
+                &["DELETE FROM t WHERE id = 1"],
+            );
+        }
+        mysql_change(
+            &t,
+            "fk_index_moved",
+            &[&self_reference(", KEY t_idx (parent)", "int")],
+            &["INSERT INTO t VALUES (1, NULL, 5), (2, 1, 6)"],
+            &[&self_reference(", UNIQUE KEY t_idx (note)", "int")],
+            &["DELETE FROM t WHERE id = 1"],
+        );
+    }
+}
+
+/// A new column type makes MariaDB copy the table, and then the missing index is only noticed at
+/// the end: errno 150, "Foreign key constraint is incorrectly formed".
+#[test]
+fn the_index_behind_a_foreign_key_can_go_while_a_column_changes_type_on_mysql() {
+    for t in mysql() {
+        mysql_change(
+            &t,
+            "fk_index_copy",
+            &[&self_reference(", KEY t_idx (parent)", "int")],
+            &["INSERT INTO t VALUES (1, NULL, 5), (2, 1, 6)"],
+            &[&self_reference("", "bigint")],
+            &["DELETE FROM t WHERE id = 1"],
+        );
+    }
+}
+
+/// The index the server made for a foreign key outlives it and keeps its name, so the next thing
+/// of that name is refused with 1061, "Duplicate key name", unless that index goes first.
+#[test]
+fn a_foreign_key_moves_to_another_column_under_its_name_on_mysql() {
+    let on = |columns: &str, rest: &str| {
+        format!(
+            "CREATE TABLE t (id int PRIMARY KEY, {columns}{rest}, \
+             CONSTRAINT t_parent FOREIGN KEY (b) REFERENCES t (id) ON DELETE CASCADE)"
+        )
+    };
+    let before = "CREATE TABLE t (id int PRIMARY KEY, a int, b int, \
+                  CONSTRAINT t_parent FOREIGN KEY (a) REFERENCES t (id) ON DELETE CASCADE)";
+    // Another foreign key uses the index called like the one that moves.
+    let shared = "CREATE TABLE t (id int PRIMARY KEY, a int, b int, KEY t_parent (a), \
+                  CONSTRAINT t_parent FOREIGN KEY (a) REFERENCES t (id) ON DELETE CASCADE, \
+                  CONSTRAINT t_other FOREIGN KEY (a) REFERENCES t (id))";
+    let other = ", CONSTRAINT t_other FOREIGN KEY (a) REFERENCES t (id)";
+    let rows = ["INSERT INTO t (id, a, b) VALUES (1, NULL, NULL), (2, 1, 1)"];
+    for t in mysql() {
+        for (label, before, after) in [
+            ("fk_moved", before, on("a int, b int", "")),
+            ("fk_moved_gone", before, on("b int", "")),
+            (
+                "fk_moved_index",
+                before,
+                on("a int, b int", ", KEY t_b (b)"),
+            ),
+            ("fk_moved_shared", shared, on("a int, b int", other)),
+        ] {
+            mysql_change(&t, label, &[before], &rows, &[&after], &[]);
+        }
+    }
+}
+
+#[test]
+fn an_index_takes_the_name_of_a_foreign_key_that_goes_on_mysql() {
+    for t in mysql() {
+        for (label, own_index, column) in [
+            ("fk_to_index", "", "parent"),
+            ("fk_to_other", "", "note"),
+            // The servers replace the same index by themselves only if they made it.
+            ("fk_to_same", ", KEY t_parent (parent)", "parent"),
+        ] {
+            mysql_change(
+                &t,
+                label,
+                &[&self_reference(own_index, "int")],
+                &["INSERT INTO t VALUES (1, NULL, 5), (2, 1, 6)"],
+                &[&format!(
+                    "CREATE TABLE t (id int PRIMARY KEY, parent int, note int, \
+                     KEY t_parent ({column}))"
+                )],
+                &["INSERT INTO t VALUES (3, 99, 7)"],
+            );
+        }
+    }
+}

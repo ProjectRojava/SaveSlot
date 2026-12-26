@@ -22,7 +22,9 @@ use saveslot_core::pg_tools::{
     CLEARED_ENV, Found, Os, RestoreOptions, ScriptFilter, Tool, ToolConn, Version, known_locations,
     parse_version, pgpass_line, psql_args, restore_args, restore_script_args, search_dirs,
 };
-use saveslot_core::{ConnectionProfile, CoreError, EngineKind, MySqlFlavor, Secret};
+use saveslot_core::{
+    ConnectionProfile, CoreError, EngineKind, MySqlFlavor, Secret, nothing_runs_here,
+};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot};
@@ -368,11 +370,17 @@ async fn supervise(
         stdout: String::new(),
         error: Some(e),
     };
-    let prepared = match prepare(&cmd).await {
+    // A folder of DDL files has a host in its profile, but no server there.
+    let folder = cmd.connection.as_ref().filter(|(p, _)| p.ddl.is_some());
+    let prepared = match folder {
+        Some((p, _)) => Err(nothing_runs_here(&p.name)),
+        None => prepare(&cmd).await.map_err(|e| e.to_string()),
+    };
+    let prepared = match prepared {
         Ok(p) => p,
-        Err(e) => {
+        Err(why) => {
             let _ = pid.send(None);
-            let _ = events.send(ToolEvent::Exit(fail(e.to_string()))).await;
+            let _ = events.send(ToolEvent::Exit(fail(why))).await;
             return;
         }
     };

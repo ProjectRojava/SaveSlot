@@ -1,778 +1,294 @@
-//! Key bindings: one table is the source of truth for the defaults, the shortcut overlay, the
-//! conflict test and the `[keybindings]` overrides from `settings.toml`.
+//! The running keymap: every shortcut comes from one table, made of the SaveSlot preset, the chosen
+//! preset and the user's own entries (`saveslot_core::keymap`). This module gives the table to
+//! GPUI and is where the rest of the app reads it, so what is shown is what works.
 //!
-//! Key contexts: `MainWindow`, `Sidebar`, `DataGrid`, `CellEdit`, `DataFilter`, `SqlEditor`,
-//! `ConnectionManager`. A key with no context is global.
+//! GPUI lets the binding of the innermost key context win, which is the rule of the areas too. One
+//! without a context would count as the innermost, so "everywhere" is bound to the window's root.
+
+mod catalogue;
+mod two_steps;
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::OnceLock;
 
-use gpui_kit::{App, KeyBinding, KeyBindingContextPredicate};
+use gpui_kit::{Action, App, Global, KeyBinding, KeyBindingContextPredicate};
+use saveslot_core::keymap::{
+    Area, Entry, KeymapFile, Keys, Os, Preset, Table, from_overrides, read as read_keymap,
+};
+use saveslot_store::Store;
 
+use crate::i18n::t;
+
+pub use catalogue::{CATALOGUE, ONLY_WITHOUT_SERVER, TEXT_COMMANDS, needs_server};
+#[cfg(test)]
+pub use catalogue::{DATA_ACTIONS, DATAGRIP_EQUIVALENTS, NEEDS_SERVER, WORKS_WITHOUT_SERVER};
+#[cfg(test)]
+pub use two_steps::WAIT;
+pub use two_steps::watch as watch_two_steps;
+
+/// The outermost view of every window, of GPUI Kit.
+const CTX_ROOT: &str = "Root";
+/// A text field, of GPUI Kit.
+const CTX_INPUT: &str = "Input";
 pub const CTX_MAIN_WINDOW: &str = "MainWindow";
 pub const CTX_SQL_EDITOR: &str = "SqlEditor";
 pub const CTX_DATA_GRID: &str = "DataGrid";
 pub const CTX_CELL_EDIT: &str = "CellEdit";
 pub const CTX_DATA_FILTER: &str = "DataFilter";
-/// The grid but not a text field inside it (the filter and order bars sit in the same tab): a
-/// bare `space` bound on the whole tab would be taken before the field could type it.
-pub const CTX_DATA_GRID_CELLS: &str = "DataGrid && !Input";
 pub const CTX_SIDEBAR: &str = "Sidebar";
 pub const CTX_CONNECTION_MANAGER: &str = "ConnectionManager";
 pub const CTX_PALETTE: &str = "SearchPalette";
 pub const CTX_FIND_BAR: &str = "FindBar";
 pub const CTX_DIFF_VIEW: &str = "DiffView";
+pub const CTX_PROBLEMS: &str = "Problems";
 
-/// Back / forward: Ctrl+Alt+arrows, Cmd+[ and Cmd+] on macOS.
-#[cfg(target_os = "macos")]
-const BACK_KEYS: &str = "cmd-[";
-#[cfg(not(target_os = "macos"))]
-const BACK_KEYS: &str = "ctrl-alt-left";
-#[cfg(target_os = "macos")]
-const FORWARD_KEYS: &str = "cmd-]";
-#[cfg(not(target_os = "macos"))]
-const FORWARD_KEYS: &str = "ctrl-alt-right";
-
-/// Platform modifier: `cmd` on macOS, `ctrl` elsewhere.
-#[cfg(target_os = "macos")]
-macro_rules! m {
-    ($k:literal) => {
-        concat!("cmd-", $k)
-    };
-}
-#[cfg(not(target_os = "macos"))]
-macro_rules! m {
-    ($k:literal) => {
-        concat!("ctrl-", $k)
-    };
-}
-
-/// One default binding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Binding {
-    pub keys: &'static str,
-    /// Action name without the `saveslot::` namespace.
-    pub action: &'static str,
-    pub context: Option<&'static str>,
-    /// Shown in the shortcut overlay.
-    pub help: &'static str,
-}
-
-const fn b(
-    keys: &'static str,
-    action: &'static str,
-    context: Option<&'static str>,
-    help: &'static str,
-) -> Binding {
-    Binding {
-        keys,
-        action,
-        context,
-        help,
+/// The key context of an area.
+pub const fn context(area: Area) -> &'static str {
+    match area {
+        Area::Everywhere => CTX_ROOT,
+        Area::Connections => CTX_CONNECTION_MANAGER,
+        Area::MainWindow => CTX_MAIN_WINDOW,
+        Area::Explorer => CTX_SIDEBAR,
+        Area::SqlEditor => CTX_SQL_EDITOR,
+        Area::DataGrid => CTX_DATA_GRID,
+        Area::CellEditor => CTX_CELL_EDIT,
+        Area::FilterBar => CTX_DATA_FILTER,
+        Area::FindBar => CTX_FIND_BAR,
+        Area::Comparison => CTX_DIFF_VIEW,
+        Area::Problems => CTX_PROBLEMS,
+        Area::Search => CTX_PALETTE,
+        Area::Text => CTX_INPUT,
     }
 }
 
-pub const DEFAULT_BINDINGS: &[Binding] = &[
-    // Global
-    b(m!("q"), "Quit", None, "Quit SaveSlot"),
-    b(
-        m!("alt-t"),
-        "ToggleTheme",
-        None,
-        "Switch light / dark theme",
-    ),
-    b("f1", "ShowShortcuts", None, "Show keyboard shortcuts"),
-    b(m!("/"), "ShowShortcuts", None, "Show keyboard shortcuts"),
-    b(m!(","), "OpenSettings", None, "Open settings"),
-    b(m!("s"), "SaveFile", Some(CTX_SQL_EDITOR), "Save the file"),
-    b(
-        m!("alt-s"),
-        "SaveFileAs",
-        Some(CTX_SQL_EDITOR),
-        "Save as a new file",
-    ),
-    b(
-        "alt-1",
-        "ToggleFiles",
-        Some(CTX_MAIN_WINDOW),
-        "Show the Files window",
-    ),
-    b(
-        m!("shift-n"),
-        "ShowTestNotification",
-        None,
-        "Show a test notification",
-    ),
-    // Connection manager
-    b(
-        m!("n"),
-        "NewConnection",
-        Some(CTX_CONNECTION_MANAGER),
-        "New connection",
-    ),
-    b("enter", "Connect", Some(CTX_CONNECTION_MANAGER), "Connect"),
-    b(
-        m!("e"),
-        "EditConnection",
-        Some(CTX_CONNECTION_MANAGER),
-        "Edit connection",
-    ),
-    b(
-        m!("d"),
-        "DuplicateConnection",
-        Some(CTX_CONNECTION_MANAGER),
-        "Duplicate connection",
-    ),
-    b(
-        m!("shift-c"),
-        "CopyConnectionString",
-        Some(CTX_CONNECTION_MANAGER),
-        "Copy connection string",
-    ),
-    b(
-        "delete",
-        "DeleteConnection",
-        Some(CTX_CONNECTION_MANAGER),
-        "Delete connection",
-    ),
-    b(
-        "escape",
-        "CancelConnect",
-        Some(CTX_CONNECTION_MANAGER),
-        "Cancel connecting",
-    ),
-    b(
-        "up",
-        "SelectPreviousConnection",
-        Some(CTX_CONNECTION_MANAGER),
-        "Previous connection",
-    ),
-    b(
-        "down",
-        "SelectNextConnection",
-        Some(CTX_CONNECTION_MANAGER),
-        "Next connection",
-    ),
-    // Main window
-    b(
-        m!("shift-w"),
-        "Disconnect",
-        Some(CTX_MAIN_WINDOW),
-        "Disconnect",
-    ),
-    b(m!("r"), "Reconnect", Some(CTX_MAIN_WINDOW), "Reconnect"),
-    b(
-        m!("f"),
-        "FocusSidebarFilter",
-        Some(CTX_MAIN_WINDOW),
-        "Filter the schema tree",
-    ),
-    b("f5", "Refresh", Some(CTX_MAIN_WINDOW), "Refresh"),
-    b(m!("w"), "CloseTab", Some(CTX_MAIN_WINDOW), "Close tab"),
-    b(
-        m!("shift-pageup"),
-        "MoveTabLeft",
-        Some(CTX_MAIN_WINDOW),
-        "Move tab left",
-    ),
-    b(
-        m!("shift-pagedown"),
-        "MoveTabRight",
-        Some(CTX_MAIN_WINDOW),
-        "Move tab right",
-    ),
-    b(
-        m!("t"),
-        "NewQueryTab",
-        Some(CTX_MAIN_WINDOW),
-        "New query tab",
-    ),
-    b(m!("n"), "GoToObject", Some(CTX_MAIN_WINDOW), "Go to object"),
-    b(
-        "f11",
-        "ToggleBookmark",
-        Some(CTX_SQL_EDITOR),
-        "Add or remove a bookmark",
-    ),
-    b(
-        "f11",
-        "ToggleBookmark",
-        Some(CTX_SIDEBAR),
-        "Bookmark the object",
-    ),
-    b(
-        m!("f11"),
-        "ToggleMnemonicBookmark",
-        Some(CTX_SQL_EDITOR),
-        "Bookmark with a digit or letter",
-    ),
-    b(
-        "shift-f11",
-        "ShowBookmarks",
-        Some(CTX_MAIN_WINDOW),
-        "Show bookmarks",
-    ),
-    b(
-        m!("shift-n"),
-        "GoToFile",
-        Some(CTX_MAIN_WINDOW),
-        "Go to file",
-    ),
-    b(
-        m!("alt-shift-n"),
-        "GoToSymbol",
-        Some(CTX_MAIN_WINDOW),
-        "Go to symbol in the workspace's files",
-    ),
-    b(
-        m!("shift-a"),
-        "FindAction",
-        Some(CTX_MAIN_WINDOW),
-        "Find action",
-    ),
-    b(
-        m!("k"),
-        "SearchEverywhere",
-        Some(CTX_MAIN_WINDOW),
-        "Search everywhere (also: press Shift twice)",
-    ),
-    b(
-        m!("shift-f"),
-        "SearchSources",
-        Some(CTX_MAIN_WINDOW),
-        "Search in view, routine and trigger sources",
-    ),
-    b(BACK_KEYS, "NavigateBack", Some(CTX_MAIN_WINDOW), "Back"),
-    b(
-        FORWARD_KEYS,
-        "NavigateForward",
-        Some(CTX_MAIN_WINDOW),
-        "Forward",
-    ),
-    // Search palette
-    b("up", "PaletteUp", Some(CTX_PALETTE), "Previous result"),
-    b("down", "PaletteDown", Some(CTX_PALETTE), "Next result"),
-    b("tab", "PaletteNextTab", Some(CTX_PALETTE), "Next tab"),
-    b(
-        "shift-tab",
-        "PalettePreviousTab",
-        Some(CTX_PALETTE),
-        "Previous tab",
-    ),
-    // Schema tree
-    b("up", "SidebarUp", Some(CTX_SIDEBAR), "Previous item"),
-    b("down", "SidebarDown", Some(CTX_SIDEBAR), "Next item"),
-    b(
-        "left",
-        "SidebarLeft",
-        Some(CTX_SIDEBAR),
-        "Collapse / go to parent",
-    ),
-    b("right", "SidebarRight", Some(CTX_SIDEBAR), "Expand"),
-    b(
-        "enter",
-        "SidebarActivate",
-        Some(CTX_SIDEBAR),
-        "Open the selected item",
-    ),
-    b(
-        "ctrl-q",
-        "QuickDocumentation",
-        Some(CTX_SIDEBAR),
-        "Quick documentation",
-    ),
-    b(
-        "alt-f7",
-        "FindUsages",
-        Some(CTX_SIDEBAR),
-        "Find usages and rename",
-    ),
-    // Data grid
-    b(
-        m!("b"),
-        "GoToReferencedRow",
-        Some(CTX_DATA_GRID),
-        "Go to the row a foreign-key cell references",
-    ),
-    b(
-        m!("c"),
-        "CopySelection",
-        Some(CTX_DATA_GRID),
-        "Copy selection",
-    ),
-    b(
-        m!("shift-c"),
-        "CopyWithHeaders",
-        Some(CTX_DATA_GRID),
-        "Copy selection with headers",
-    ),
-    b(
-        "shift-up",
-        "ExtendUp",
-        Some(CTX_DATA_GRID),
-        "Extend selection up",
-    ),
-    b(
-        "shift-down",
-        "ExtendDown",
-        Some(CTX_DATA_GRID),
-        "Extend selection down",
-    ),
-    b(
-        "shift-left",
-        "ExtendLeft",
-        Some(CTX_DATA_GRID),
-        "Extend selection left",
-    ),
-    b(
-        "shift-right",
-        "ExtendRight",
-        Some(CTX_DATA_GRID),
-        "Extend selection right",
-    ),
-    b("enter", "EditCell", Some(CTX_DATA_GRID), "Edit the cell"),
-    b("f2", "EditCell", Some(CTX_DATA_GRID), "Edit the cell"),
-    b(
-        "shift-enter",
-        "OpenCellEditor",
-        Some(CTX_DATA_GRID),
-        "Edit the cell in the value editor",
-    ),
-    b(
-        m!("shift-n"),
-        "SetNull",
-        Some(CTX_DATA_GRID),
-        "Set the cell to NULL",
-    ),
-    b(
-        m!("delete"),
-        "DeleteRow",
-        Some(CTX_DATA_GRID),
-        "Delete the row",
-    ),
-    b(
-        m!("insert"),
-        "InsertRow",
-        Some(CTX_DATA_GRID),
-        "Insert a row",
-    ),
-    b(
-        m!("d"),
-        "FillDown",
-        Some(CTX_DATA_GRID),
-        "Fill down: copy the top row of the selection into the rows below",
-    ),
-    b(
-        m!("v"),
-        "PasteCells",
-        Some(CTX_DATA_GRID),
-        "Paste into the selected cells",
-    ),
-    b(
-        m!("shift-v"),
-        "PasteAsNewRows",
-        Some(CTX_DATA_GRID),
-        "Paste as new rows",
-    ),
-    b(
-        m!("f"),
-        "FindInGrid",
-        Some(CTX_DATA_GRID),
-        "Find in the loaded rows",
-    ),
-    b("f3", "FindNext", Some(CTX_DATA_GRID), "Next match"),
-    b(
-        "shift-f3",
-        "FindPrevious",
-        Some(CTX_DATA_GRID),
-        "Previous match",
-    ),
-    b(
-        "escape",
-        "CloseFind",
-        Some(CTX_FIND_BAR),
-        "Close the find bar",
-    ),
-    b(
-        "f7",
-        "NextDifference",
-        Some(CTX_DIFF_VIEW),
-        "Next difference",
-    ),
-    b(
-        "shift-f7",
-        "PreviousDifference",
-        Some(CTX_DIFF_VIEW),
-        "Previous difference",
-    ),
-    b(
-        "shift-enter",
-        "FindPrevious",
-        Some(CTX_FIND_BAR),
-        "Previous match",
-    ),
-    b(
-        m!("s"),
-        "ApplyChanges",
-        Some(CTX_DATA_GRID),
-        "Review and apply changes",
-    ),
-    b(
-        "space",
-        "ToggleBool",
-        Some(CTX_DATA_GRID_CELLS),
-        "Cycle a boolean: true, false, NULL",
-    ),
-    b(
-        m!("shift-e"),
-        "ExportData",
-        Some(CTX_DATA_GRID),
-        "Export the table",
-    ),
-    // In-cell editor
-    b(
-        "escape",
-        "CancelCellEdit",
-        Some(CTX_CELL_EDIT),
-        "Cancel the edit",
-    ),
-    b(
-        "tab",
-        "CommitAndNext",
-        Some(CTX_CELL_EDIT),
-        "Commit and edit the next cell",
-    ),
-    b(
-        "shift-tab",
-        "CommitAndPrevious",
-        Some(CTX_CELL_EDIT),
-        "Commit and edit the previous cell",
-    ),
-    // Filter bar
-    b(
-        "escape",
-        "RevertFilter",
-        Some(CTX_DATA_FILTER),
-        "Revert to the applied filter",
-    ),
-    // SQL editor
-    b(
-        m!("enter"),
-        "RunStatement",
-        Some(CTX_SQL_EDITOR),
-        "Run the statement under the cursor",
-    ),
-    b(
-        m!("alt-i"),
-        "RunInnerQuery",
-        Some(CTX_SQL_EDITOR),
-        "Run the subquery or WITH query under the cursor on its own",
-    ),
-    b(
-        m!("shift-enter"),
-        "RunAll",
-        Some(CTX_SQL_EDITOR),
-        "Run the whole script",
-    ),
-    b(
-        m!("alt-shift-enter"),
-        "DryRun",
-        Some(CTX_SQL_EDITOR),
-        "Run in a transaction and roll it back (dry run)",
-    ),
-    b(
-        m!("ctrl-alt-e"),
-        "Explain",
-        Some(CTX_SQL_EDITOR),
-        "Show the query plan of the statement without running it",
-    ),
-    b(
-        m!("ctrl-alt-shift-e"),
-        "ExplainAnalyze",
-        Some(CTX_SQL_EDITOR),
-        "Run the statement and show the plan with real timings (writes are rolled back)",
-    ),
-    b(
-        m!("alt-l"),
-        "FormatSql",
-        Some(CTX_SQL_EDITOR),
-        "Format the selection, or the whole script",
-    ),
-    b(
-        "alt-up",
-        "ExtendSelection",
-        Some(CTX_SQL_EDITOR),
-        "Extend the selection to the enclosing clause or statement",
-    ),
-    b(
-        "alt-down",
-        "ShrinkSelection",
-        Some(CTX_SQL_EDITOR),
-        "Shrink the selection again",
-    ),
-    b(
-        m!("alt-/"),
-        "ToggleLineComment",
-        Some(CTX_SQL_EDITOR),
-        "Comment or uncomment the lines",
-    ),
-    b(
-        m!("shift-/"),
-        "ToggleBlockComment",
-        Some(CTX_SQL_EDITOR),
-        "Wrap the selection in a block comment, or unwrap it",
-    ),
-    b(
-        m!("d"),
-        "DuplicateLine",
-        Some(CTX_SQL_EDITOR),
-        "Duplicate the line or selection",
-    ),
-    b(
-        m!("alt-shift-up"),
-        "MoveStatementUp",
-        Some(CTX_SQL_EDITOR),
-        "Move the statement up",
-    ),
-    b(
-        m!("alt-shift-down"),
-        "MoveStatementDown",
-        Some(CTX_SQL_EDITOR),
-        "Move the statement down",
-    ),
-    b(
-        m!("shift-j"),
-        "JoinLines",
-        Some(CTX_SQL_EDITOR),
-        "Join lines",
-    ),
-    b(
-        m!("shift-u"),
-        "ToggleCase",
-        Some(CTX_SQL_EDITOR),
-        "Toggle upper and lower case of the selection",
-    ),
-    b(
-        m!("alt-shift-u"),
-        "ToUpperCase",
-        Some(CTX_SQL_EDITOR),
-        "Upper-case the selection or word",
-    ),
-    b(
-        m!("alt-shift-l"),
-        "ToLowerCase",
-        Some(CTX_SQL_EDITOR),
-        "Lower-case the selection or word",
-    ),
-    b(
-        m!("b"),
-        "GoToDeclaration",
-        Some(CTX_SQL_EDITOR),
-        "Go to the declaration of the name",
-    ),
-    b(
-        "tab",
-        "ExpandTemplate",
-        // As specific as the editor's own `tab` binding, and registered after it, so this one
-        // answers; it hands the key back as an indent when no template is spelled.
-        Some("SqlEditor > Input"),
-        "Expand the template before the caret",
-    ),
-    b(
-        "ctrl-q",
-        "QuickDocumentation",
-        Some(CTX_SQL_EDITOR),
-        "Quick documentation for the name",
-    ),
-    b(
-        m!("alt-shift-["),
-        "FoldAll",
-        Some(CTX_SQL_EDITOR),
-        "Fold all statements and subqueries",
-    ),
-    b(
-        m!("alt-shift-]"),
-        "UnfoldAll",
-        Some(CTX_SQL_EDITOR),
-        "Unfold everything",
-    ),
-    b(
-        m!("space"),
-        "TriggerCompletion",
-        Some(CTX_SQL_EDITOR),
-        "Show completions",
-    ),
-    b(
-        "escape",
-        "CancelQuery",
-        Some(CTX_SQL_EDITOR),
-        "Cancel the running query",
-    ),
-    b(
-        "alt-enter",
-        "ShowCodeActions",
-        Some(CTX_SQL_EDITOR),
-        "Show quick fixes and code actions",
-    ),
-    b(
-        m!("alt-enter"),
-        "CommitTransaction",
-        Some(CTX_SQL_EDITOR),
-        "Commit the open transaction",
-    ),
-    b(
-        m!("h"),
-        "ToggleHistory",
-        Some(CTX_SQL_EDITOR),
-        "Show or hide the query history",
-    ),
-];
+/// What people call an area.
+pub const fn area_title(area: Area) -> &'static str {
+    match area {
+        Area::Everywhere => "Everywhere",
+        Area::Connections => "Connections",
+        Area::MainWindow => "Main window",
+        Area::Explorer => "Schema tree",
+        Area::SqlEditor => "SQL editor",
+        Area::DataGrid => "Data grid",
+        Area::CellEditor => "While editing a cell",
+        Area::FilterBar => "Filter bar",
+        Area::FindBar => "Find bar",
+        Area::Comparison => "Comparison",
+        Area::Problems => "Problems of a DDL folder",
+        Area::Search => "Search",
+        Area::Text => "Typing in any text field",
+    }
+}
 
-/// Actions that are deliberately reachable only from a menu, a button or a dialog.
-/// Actions that carry data (a template name), so they come only from menus that fill it in; they
-/// are neither bound nor listed in Find action, where they would have nothing to act on.
-#[cfg(test)]
-pub const DATA_ACTIONS: &[&str] = &["CopyAsTemplate"];
+/// Tab expands a template in the editor. It has to be as specific as the text field's own Tab and
+/// registered after it, and it hands the key back as an indent when no template is spelled, so it
+/// is not one that can be moved.
+const EXPAND_TEMPLATE: (&str, &str, &str) =
+    ("tab", "saveslot::ExpandTemplate", "SqlEditor > Input");
 
-pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
-    ("DiffWithHead", "compare button of the editor toolbar"),
-    (
-        "ShowHistory",
-        "clock button of the editor toolbar and the Files window's context menu",
-    ),
-    (
-        "NewFolder",
-        "button and folder context menu in the connection list",
-    ),
-    ("RenameFolder", "folder context menu in the connection list"),
-    ("DeleteFolder", "folder context menu in the connection list"),
-    (
-        "CycleFolderColor",
-        "folder context menu in the connection list",
-    ),
-    (
-        "MoveToFolder",
-        "connection context menu in the connection list",
-    ),
-    ("TestConnection", "button in the connection form"),
-    ("ForcePanic", "developer crash-handler check"),
-    ("BackToConnections", "button; Disconnect has the shortcut"),
-    ("RollbackTransaction", "toolbar button in the query tab"),
-    ("SetDefault", "cell context menu"),
-    ("CloneRow", "cell context menu"),
-    ("SetSelectionValue", "cell context menu"),
-    ("ToggleAutoSubmit", "toolbar toggle in the data tab"),
-    ("RevertCell", "cell context menu"),
-    ("RevertRow", "cell context menu"),
-    ("DiscardChanges", "toolbar button"),
-    ("CommitCellEdit", "Enter inside the cell editor"),
-    ("CopyAsCsv", "grid context menu"),
-    ("CopyAsMarkdown", "grid context menu"),
-    ("CopyAsSqlInsert", "grid context menu"),
-    ("CopyAsSqlUpdate", "grid context menu"),
-    ("CopyAsSqlWhere", "grid context menu"),
-    ("CopyAsJsonLines", "grid context menu"),
-    ("CopyAsXml", "grid context menu"),
-    ("CopyAsHtml", "grid context menu"),
-    ("CopyAsSqlUpsert", "grid context menu"),
-    (
-        "ChooseColumns",
-        "grid context menu and the data tab toolbar",
-    ),
-    ("FormatColumn", "grid context menu"),
-    ("FreezeColumns", "grid context menu"),
-    ("UnfreezeColumns", "grid context menu"),
-    ("HideColumn", "grid context menu"),
-    ("CopyAsJson", "grid context menu"),
-    ("CopyAsSqlIn", "grid context menu"),
-    ("FilterEqual", "grid context menu"),
-    ("FilterNotEqual", "grid context menu"),
-    ("FilterLess", "grid context menu"),
-    ("FilterGreater", "grid context menu"),
-    ("FilterStartsWith", "grid context menu"),
-    ("FilterIsNull", "grid context menu"),
-    ("FilterIsNotNull", "grid context menu"),
-    ("FilterInSelection", "grid context menu"),
-    ("ClearValueFilters", "grid context menu"),
-    ("QuickFilterColumn", "grid context menu"),
-    ("ShowReferencingRows", "grid context menu"),
-    ("InspectCell", "grid context menu"),
-    ("ToggleHiddenColumns", "status bar button"),
-    ("CountExact", "status bar button"),
-    ("CancelLoad", "status bar button"),
-    ("OpenData", "tree context menu"),
-    ("OpenStructure", "tree context menu"),
-    ("CopyName", "tree context menu"),
-    ("CopyQualifiedName", "tree context menu"),
-    ("SelectStarQuery", "tree context menu"),
-    ("ExportRelation", "tree context menu"),
-    ("ExportSchemaTables", "tree context menu (schema)"),
-    ("ImportIntoTable", "tree context menu (table)"),
-    ("ImportIntoNewTable", "tree context menu (schema)"),
-    (
-        "CopyRelationTo",
-        "tree context menu (table) and dragging a table onto a schema",
-    ),
-    ("CopySchemaTablesTo", "tree context menu (schema)"),
-    ("DumpDatabase", "tree context menu (database)"),
-    ("DumpSchema", "tree context menu (schema)"),
-    ("RestoreDatabase", "tree context menu (database)"),
-    ("RunSqlScript", "tree context menu (database)"),
-    ("SearchData", "tree context menu (database, schema)"),
-    ("GenerateTestData", "tree context menu (table)"),
-    ("MaintenanceDialog", "tree context menu (table)"),
-    ("EditGrants", "tree context menu (table, schema)"),
-    ("CockroachJobDialog", "tree context menu (table)"),
-    ("EditTemplates", "grid context menu and Export dialog"),
-    ("ShowSource", "tree context menu"),
-    ("CopyDdl", "tree context menu"),
-    ("ToggleFavorite", "tree context menu"),
-    ("ShowDependencies", "tree context menu"),
-    ("EditComment", "tree context menu"),
-    ("DropObject", "tree context menu"),
-    ("NewTable", "tree context menu (schema)"),
-    ("ModifyTable", "tree context menu (table)"),
-    ("GenerateSql", "tree context menu (schema, object)"),
-    ("CompareSchema", "tree context menu (schema)"),
-    ("ShowDiagram", "tree context menu (schema, table)"),
-    ("SaveSnapshot", "tree context menu (schema)"),
-    ("VirtualKeys", "tree context menu (table)"),
-    ("EditSource", "tree context menu (function, trigger, rule)"),
-    ("NewFunction", "tree context menu (schema)"),
-    ("NewProcedure", "tree context menu (schema)"),
-    ("NewTrigger", "tree context menu (table)"),
-    ("NewRule", "tree context menu (table)"),
-    ("NewView", "tree context menu (schema)"),
-    ("NewMaterializedView", "tree context menu (schema)"),
-    ("NewIndex", "tree context menu (table)"),
-    ("NewSequence", "tree context menu (schema)"),
-    ("NewEnum", "tree context menu (schema)"),
-    ("NewComposite", "tree context menu (schema)"),
-    ("NewDomain", "tree context menu (schema)"),
-    ("NewSchema", "tree context menu (database)"),
-    ("NewExtension", "tree context menu (database)"),
-    ("ManageRoles", "tree context menu (database)"),
-    ("ModifyObject", "tree context menu"),
-    ("OpenInfo", "tree context menu"),
-    ("ReadSchemaNames", "schema context menu"),
-    ("ReadSchemaStructure", "schema context menu"),
-    ("ReadSchemaSources", "schema context menu"),
-    ("ResetSchemaLevel", "schema context menu"),
-    ("ShowAbout", "settings dialog, Help menu"),
-    ("ReportBug", "About dialog, Help menu"),
-    ("OpenFolder", "connections toolbar, File menu"),
-    ("CloseWorkspace", "connections toolbar, File menu"),
-];
+/// The Settings window, the box for one shortcut and the buttons of the run configurations. A
+/// dialog would take Enter for its default button, which is not the one that has the focus.
+pub const CTX_SETTINGS: &str = "Settings";
+const ENTER_PRESSES_THE_BUTTON: (&str, &str, &str) = ("enter", "zed::NoAction", CTX_SETTINGS);
+/// The same for Cancel and OK of a question, a context of the vendored library (ADR-013).
+const ENTER_ANSWERS: (&str, &str, &str) = ("enter", "zed::NoAction", "AlertDialogButtons");
 
-/// One entry of "Find Action": every action with the keys it is bound to.
+pub struct Keymap {
+    /// The shortcuts of the UI library as it registered them.
+    library: Vec<KeyBinding>,
+    /// The user's keymap that made the table.
+    file: KeymapFile,
+    table: Table,
+}
+
+impl Global for Keymap {}
+
+fn preset_text(preset: Preset) -> &'static str {
+    match preset {
+        Preset::SaveSlot => include_str!("keymap/presets/saveslot.toml"),
+        Preset::DataGrip => include_str!("keymap/presets/datagrip.toml"),
+        Preset::VsCode => include_str!("keymap/presets/vscode.toml"),
+    }
+}
+
+/// A shipped preset as `os` reads it.
+fn read_preset(preset: Preset, os: Os) -> KeymapFile {
+    read_keymap(preset_text(preset), os, &CATALOGUE)
+        .expect("a shipped preset is TOML, which a test checks")
+}
+
+/// The entries of a shipped preset on this system.
+pub fn preset_entries(preset: Preset) -> &'static [Entry] {
+    static ALL: OnceLock<Vec<(Preset, Vec<Entry>)>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        Preset::ALL
+            .into_iter()
+            .map(|p| (p, read_preset(p, Os::current()).entries))
+            .collect()
+    })
+    .iter()
+    .find(|(p, _)| *p == preset)
+    .map_or(&[], |(_, entries)| entries)
+}
+
+/// The table a keymap file makes on this system.
+pub fn table_of(file: &KeymapFile) -> Table {
+    let chosen = match file.preset {
+        Preset::SaveSlot => &[],
+        other => preset_entries(other),
+    };
+    Table::build(
+        &CATALOGUE,
+        preset_entries(Preset::SaveSlot),
+        chosen,
+        &file.entries,
+    )
+}
+
+/// The registered name of a command's action.
+pub(crate) fn action_name(command: &str) -> String {
+    TEXT_COMMANDS
+        .iter()
+        .find(|(name, _)| *name == command)
+        .map_or_else(
+            || format!("saveslot::{command}"),
+            |(_, library)| (*library).to_owned(),
+        )
+}
+
+fn predicate(area: Area, keys: &Keys) -> String {
+    let context = context(area);
+    // The filter bar sits inside the grid's area: its text would never get the character.
+    if keys.types_text() {
+        format!("{context} && !{CTX_INPUT}")
+    } else {
+        context.to_owned()
+    }
+}
+
+fn binding(
+    keys: &str,
+    action: &str,
+    context: Option<&str>,
+    cx: &App,
+) -> Result<KeyBinding, String> {
+    let action = cx
+        .build_action(action, None)
+        .map_err(|_| format!("`{action}` is not an action"))?;
+    let predicate = context
+        .map(KeyBindingContextPredicate::parse)
+        .transpose()
+        .map_err(|e| format!("context {context:?}: {e}"))?
+        .map(Rc::new);
+    KeyBinding::load(keys, action, predicate, false, None, cx)
+        .map_err(|e| format!("`{keys}` is not a valid key: {e}"))
+}
+
+/// Whether the table takes the place of one of the library's shortcuts.
+fn is_replaced(library: &KeyBinding, table: &Table, cx: &App) -> bool {
+    let name = library.action().name();
+    if !name.starts_with("input::") {
+        return false;
+    }
+    let os = cx.platform_info().os;
+    let text: Vec<String> = library.keystrokes().iter().map(|k| k.unparse(os)).collect();
+    let Ok(keys) = Keys::parse(&text.join(" "), Os::current()) else {
+        return false;
+    };
+    // Ctrl+Enter in a field that is not the SQL editor means what the library says.
+    if keys.is_fixed_in_text() || name == "input::Enter" {
+        return false;
+    }
+    TEXT_COMMANDS.iter().any(|(_, l)| *l == name)
+        || name == "input::ToggleCodeActions"
+        || !table.runs(&keys).is_empty()
+}
+
+/// Makes `file` the keymap in use: every shortcut of the app is replaced.
+pub fn install(file: &KeymapFile, cx: &mut App) {
+    let library = match cx.try_global::<Keymap>() {
+        Some(k) => k.library.clone(),
+        None => cx.key_bindings().borrow().bindings().cloned().collect(),
+    };
+    let table = table_of(file);
+    let mut all: Vec<KeyBinding> = library
+        .iter()
+        .filter(|b| !is_replaced(b, &table, cx))
+        .cloned()
+        .collect();
+    let mut add =
+        |keys: &str, action: &str, context: &str| match binding(keys, action, Some(context), cx) {
+            Ok(b) => all.push(b),
+            Err(e) => tracing::error!("shortcut {keys} of {action}: {e}"),
+        };
+    for row in table.rows() {
+        for keys in &row.keys {
+            add(
+                &keys.gpui(),
+                &action_name(row.command.name),
+                &predicate(row.area, keys),
+            );
+        }
+    }
+    for (keys, action, context) in [EXPAND_TEMPLATE, ENTER_PRESSES_THE_BUTTON, ENTER_ANSWERS] {
+        add(keys, action, context);
+    }
+    cx.clear_key_bindings();
+    cx.bind_keys(all);
+    cx.set_global(Keymap {
+        library,
+        file: file.clone(),
+        table,
+    });
+}
+
+/// Installs the SaveSlot keymap, for a window that opens before the user's file is known.
+pub fn bind_keys(cx: &mut App) {
+    install(&KeymapFile::default(), cx);
+}
+
+/// The user's keymap in use.
+pub fn file(cx: &App) -> &KeymapFile {
+    &cx.global::<Keymap>().file
+}
+
+/// The shortcuts in use.
+pub fn table(cx: &App) -> &Table {
+    &cx.global::<Keymap>().table
+}
+
+/// The first shortcut of a command in an area, as people read it.
+pub fn shown(command: &str, area: Area, cx: &App) -> Option<String> {
+    let row = table(cx).row(command, area)?;
+    row.keys.first().map(ToString::to_string)
+}
+
+/// `label` with the command's shortcut after it, if it has one: "Next match (F3)".
+pub fn with_keys(label: String, command: &str, area: Area, cx: &App) -> String {
+    match shown(command, area, cx) {
+        Some(keys) => format!("{label} ({keys})"),
+        None => label,
+    }
+}
+
+/// The key context a hint or tooltip looks for the shortcut of `action` in: without one, GPUI only
+/// finds the shortcuts that work everywhere.
+pub fn context_of(action: &dyn Action) -> Option<&'static str> {
+    let command = CATALOGUE.find(action.name().strip_prefix("saveslot::")?)?;
+    command.places.first().map(|(area, _)| context(*area))
+}
+
+/// One entry of "Find Action": a command with its shortcuts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionEntry {
     /// Name without the `saveslot::` namespace.
     pub action: &'static str,
     /// `CopyQualifiedName` → "Copy qualified name".
     pub title: String,
-    /// Display form of each chord, overrides from `settings.toml` included.
+    /// Each shortcut as people read it.
     pub keys: Vec<String>,
-    /// Where the action is available (the key context, or how it is reached when unbound).
+    /// Where the action is available (the area, or how it is reached without a shortcut).
     pub where_: String,
 }
 
@@ -790,346 +306,71 @@ pub fn humanize(action: &str) -> String {
     out
 }
 
-/// Every action, bound ones first by title, then the unbound ones.
-pub fn action_entries(overrides: &BTreeMap<String, String>) -> Vec<ActionEntry> {
-    let mut out: Vec<ActionEntry> = Vec::new();
-    for d in DEFAULT_BINDINGS {
-        match out.iter_mut().find(|e| e.action == d.action) {
-            Some(e) => e.keys.push(display_keys(d.keys)),
-            None => out.push(ActionEntry {
-                action: d.action,
-                title: humanize(d.action),
-                keys: vec![display_keys(d.keys)],
-                where_: context_title(d.context).to_owned(),
-            }),
-        }
-    }
-    for (chord, action) in overrides {
-        if let Some(e) = out.iter_mut().find(|e| e.action == action.as_str()) {
-            e.keys.push(display_keys(chord));
-        }
-    }
-    for (action, how) in UNBOUND_ACTIONS {
-        if !out.iter().any(|e| e.action == *action) {
-            out.push(ActionEntry {
-                action,
-                title: humanize(action),
-                keys: Vec::new(),
-                where_: (*how).to_owned(),
-            });
-        }
-    }
+/// Every action by title. The commands of text fields are left out: they need the field that the
+/// list takes the focus from.
+pub fn action_entries(table: &Table) -> Vec<ActionEntry> {
+    let mut out: Vec<ActionEntry> = CATALOGUE
+        .commands
+        .iter()
+        .filter(|c| !matches!(c.places, [(Area::Text, _)]))
+        .map(|command| {
+            let mut keys: Vec<String> = Vec::new();
+            for row in table.rows().iter().filter(|r| r.command == command) {
+                for k in row.keys.iter().map(Keys::to_string) {
+                    if !keys.contains(&k) {
+                        keys.push(k);
+                    }
+                }
+            }
+            let place = command.places.first().map_or("", |(a, _)| area_title(*a));
+            ActionEntry {
+                action: command.name,
+                title: humanize(command.name),
+                where_: if keys.is_empty() && !command.reached.is_empty() {
+                    command.reached.to_owned()
+                } else {
+                    place.to_owned()
+                },
+                keys,
+            }
+        })
+        .collect();
     out.sort_by(|a, b| a.title.cmp(&b.title));
     out
 }
 
-/// Human name of a key context for the overlay.
-pub fn context_title(ctx: Option<&str>) -> &'static str {
-    match ctx {
-        None => "Everywhere",
-        Some(CTX_CONNECTION_MANAGER) => "Connections",
-        Some(CTX_MAIN_WINDOW) => "Main window",
-        Some(CTX_SIDEBAR) => "Schema tree",
-        Some(CTX_PALETTE) => "Search",
-        Some(CTX_DATA_GRID | CTX_DATA_GRID_CELLS) => "Data grid",
-        Some(CTX_CELL_EDIT) => "While editing a cell",
-        Some(CTX_DATA_FILTER) => "Filter bar",
-        Some(CTX_SQL_EDITOR) => "SQL editor",
-        Some(CTX_DIFF_VIEW) => "Comparison",
-        Some(_) => "Other",
-    }
-}
-
-/// A key as people read it: `ctrl-shift-e` → `Ctrl+Shift+E`.
-pub fn display_keys(keys: &str) -> String {
-    keys.split('-')
-        .map(|p| match p {
-            "ctrl" => "Ctrl".to_owned(),
-            "cmd" => "Cmd".to_owned(),
-            "alt" => "Alt".to_owned(),
-            "shift" => "Shift".to_owned(),
-            "pageup" => "PageUp".to_owned(),
-            "pagedown" => "PageDown".to_owned(),
-            p if p.len() > 1 => {
-                let mut c = p.chars();
-                c.next()
-                    .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
-                    .unwrap_or_default()
+/// Reads the user's keymap and makes it the one in use. `old` are the shortcuts of `settings.toml`
+/// from SaveSlot 0.9 and older, which move to `keymap.toml` once. Returns what the user has to know.
+pub fn start(store: &Store, old: &BTreeMap<String, String>, cx: &mut App) -> Vec<String> {
+    let os = Os::current();
+    let loaded = store.load_keymap(os, &CATALOGUE);
+    let mut notices: Vec<String> = loaded.notice.into_iter().collect();
+    let mut file = loaded.file;
+    if !old.is_empty() {
+        let (moved, skipped) = from_overrides(old, &table_of(&file), os);
+        let add = |file: &mut KeymapFile| {
+            for entry in moved.clone() {
+                file.entries
+                    .retain(|e| (e.command, e.area) != (entry.command, entry.area));
+                file.entries.push(entry);
             }
-            p => p.to_uppercase(),
-        })
-        .collect::<Vec<_>>()
-        .join("+")
-}
-
-/// Is `keys` a sequence of real chords (`ctrl-shift-e`, `g d`)? GPUI accepts any word as a key, so a
-/// typo like `ctrl-alt-wx` would silently bind nothing useful.
-pub fn chord_problem(keys: &str) -> Option<String> {
-    const NAMED: &[&str] = &[
-        "enter",
-        "escape",
-        "tab",
-        "space",
-        "backspace",
-        "delete",
-        "insert",
-        "home",
-        "end",
-        "pageup",
-        "pagedown",
-        "up",
-        "down",
-        "left",
-        "right",
-    ];
-    if keys.trim().is_empty() {
-        return Some("no key given".into());
-    }
-    for chord in keys.split_whitespace() {
-        let mut parts: Vec<&str> = chord.split('-').collect();
-        // A literal `-` key ends the chord (`ctrl--`).
-        let key = if chord == "-" {
-            parts.clear();
-            "-"
-        } else if chord.ends_with("--") {
-            parts.truncate(parts.len().saturating_sub(2));
-            "-"
-        } else {
-            parts.pop().unwrap_or_default()
         };
-        for m in &parts {
-            if ![
-                "ctrl",
-                "alt",
-                "shift",
-                "cmd",
-                "super",
-                "win",
-                "fn",
-                "secondary",
-            ]
-            .contains(m)
-            {
-                return Some(format!("unknown modifier `{m}` in `{chord}`"));
-            }
-        }
-        let is_function = key
-            .strip_prefix('f')
-            .and_then(|n| n.parse::<u8>().ok())
-            .is_some_and(|n| (1..=24).contains(&n));
-        if !(key.chars().count() == 1 || NAMED.contains(&key) || is_function) {
-            return Some(format!("unknown key `{key}` in `{chord}`"));
+        add(&mut file);
+        // The new file first: a crash in between only means that they are moved again.
+        let written = store
+            .change_keymap(os, &CATALOGUE, add)
+            .and_then(|_| store.remove_keybindings());
+        if let Err(e) = written {
+            notices.push(t!("keymap-not-moved", why = e.to_string()));
+        } else if !skipped.is_empty() {
+            let list: Vec<String> = skipped.iter().map(ToString::to_string).collect();
+            notices.push(t!("keymap-not-all-moved", list = list.join("; ")));
         }
     }
-    None
-}
-
-fn build(cx: &App, keys: &str, action: &str, context: Option<&str>) -> Result<KeyBinding, String> {
-    if let Some(p) = chord_problem(keys) {
-        return Err(p);
-    }
-    let act = cx
-        .build_action(&format!("saveslot::{action}"), None)
-        .map_err(|_| format!("`{action}` is not an action"))?;
-    let predicate = match context {
-        Some(c) => Some(std::rc::Rc::new(
-            KeyBindingContextPredicate::parse(c).map_err(|e| format!("context `{c}`: {e}"))?,
-        )),
-        None => None,
-    };
-    KeyBinding::load(keys, act, predicate, false, None, cx)
-        .map_err(|e| format!("`{keys}` is not a valid key: {e}"))
-}
-
-pub fn bind_keys(cx: &mut App) {
-    let built: Vec<KeyBinding> = DEFAULT_BINDINGS
-        .iter()
-        .filter_map(|d| match build(cx, d.keys, d.action, d.context) {
-            Ok(k) => Some(k),
-            Err(e) => {
-                tracing::error!("default key binding {} → {}: {e}", d.keys, d.action);
-                None
-            }
-        })
-        .collect();
-    cx.bind_keys(built);
-}
-
-/// Problems with the default table: names that are not actions, bad keys or bad contexts.
-#[cfg(test)]
-pub fn validate_defaults(cx: &App) -> Vec<String> {
-    DEFAULT_BINDINGS
-        .iter()
-        .filter_map(|d| build(cx, d.keys, d.action, d.context).err())
-        .collect()
-}
-
-/// Apply `[keybindings]` from `settings.toml` after the defaults (chord → action name). Overrides are
-/// global; they win over a default only where GPUI's context rules let them. Returns a description
-/// of every entry that could not be applied.
-pub fn apply_overrides(cx: &mut App, overrides: &BTreeMap<String, String>) -> Vec<String> {
-    let mut problems = Vec::new();
-    let mut built = Vec::new();
-    for (keys, action) in overrides {
-        match build(cx, keys, action, None) {
-            Ok(k) => built.push(k),
-            Err(e) => problems.push(format!("{keys} = \"{action}\": {e}")),
-        }
-    }
-    cx.bind_keys(built);
-    problems
+    install(&file, cx);
+    notices
 }
 
 #[cfg(test)]
-/// Pairs of defaults that claim the same keys in the same context for different actions.
-pub fn conflicts(bindings: &[Binding]) -> Vec<String> {
-    let mut out = Vec::new();
-    for (i, a) in bindings.iter().enumerate() {
-        for c in &bindings[i + 1..] {
-            if a.keys == c.keys && a.context == c.context && a.action != c.action {
-                out.push(format!(
-                    "{} in {}: {} and {}",
-                    a.keys,
-                    context_title(a.context),
-                    a.action,
-                    c.action
-                ));
-            }
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn no_two_actions_share_keys_in_one_context() {
-        assert_eq!(conflicts(DEFAULT_BINDINGS), Vec::<String>::new());
-    }
-
-    #[test]
-    fn the_conflict_check_catches_a_clash() {
-        let clash = [
-            b("ctrl-x", "A", Some("C"), ""),
-            b("ctrl-x", "B", Some("C"), ""),
-            b("ctrl-x", "B", Some("D"), ""),
-        ];
-        assert_eq!(conflicts(&clash).len(), 1);
-    }
-
-    #[test]
-    fn keys_overlapping_across_contexts_are_the_known_ones() {
-        // The same chord in different contexts is how GPUI scopes keys: the innermost focused context
-        // wins. This list is the audit: a new overlap has to be added here on purpose.
-        let mut overlaps: Vec<(&str, Vec<&str>)> = Vec::new();
-        for (i, a) in DEFAULT_BINDINGS.iter().enumerate() {
-            for c in &DEFAULT_BINDINGS[i + 1..] {
-                if a.keys == c.keys && a.context != c.context {
-                    let mut ctxs = vec![context_title(a.context), context_title(c.context)];
-                    ctxs.sort_unstable();
-                    match overlaps.iter_mut().find(|(k, _)| *k == a.keys) {
-                        Some((_, v)) => {
-                            v.extend(ctxs);
-                            v.sort_unstable();
-                            v.dedup();
-                        }
-                        None => overlaps.push((a.keys, ctxs)),
-                    }
-                }
-            }
-        }
-        overlaps.sort();
-        let names: Vec<&str> = overlaps.iter().map(|(k, _)| *k).collect();
-        // `ctrl-q` is Quit on Linux/Windows and Quick documentation while the explorer has focus
-        // (the roadmap's key); the focused context wins.
-        // The search palette's arrows and tab keys apply only while the palette has focus.
-        let known = [
-            "enter",
-            "escape",
-            // Bookmark the caret's line (editor) and the selected object (explorer).
-            "f11",
-            m!("shift-n"),
-            "ctrl-q",
-            m!("d"),
-            m!("n"),
-            // Save the file (SQL editor) and apply changes (a result grid inside it, focused).
-            m!("s"),
-            // Copy connection string (connection list) and Copy with headers (data grid).
-            m!("shift-c"),
-            // "Go to": declaration (SQL editor) and referenced row (data grid).
-            m!("b"),
-            // Filter the schema tree (main window) and find in the grid (data grid, focused).
-            m!("f"),
-            // Open the value editor (data grid) and previous match (find bar, inside the grid).
-            "shift-enter",
-            "tab",
-            "up",
-            "down",
-            "shift-tab",
-        ];
-        for n in &names {
-            assert!(known.contains(n), "unreviewed overlapping chord: {n}");
-        }
-    }
-
-    #[test]
-    fn find_action_lists_every_action_once_with_its_keys() {
-        let none = BTreeMap::new();
-        let all = action_entries(&none);
-        let mut names: Vec<&str> = all.iter().map(|e| e.action).collect();
-        names.sort_unstable();
-        let before = names.len();
-        names.dedup();
-        assert_eq!(before, names.len(), "an action is listed twice");
-        let find = all.iter().find(|e| e.action == "FindAction").unwrap();
-        assert_eq!(find.title, "Find action");
-        assert!(find.keys.iter().any(|k| k.contains("Shift+A")));
-        assert!(
-            all.iter()
-                .any(|e| e.action == "CopyDdl" && e.keys.is_empty())
-        );
-        let mut o = BTreeMap::new();
-        o.insert("ctrl-alt-f".to_owned(), "FindAction".to_owned());
-        let with = action_entries(&o);
-        let f = with.iter().find(|e| e.action == "FindAction").unwrap();
-        assert!(f.keys.iter().any(|k| k == "Ctrl+Alt+F"));
-        assert_eq!(humanize("OpenData"), "Open data");
-    }
-
-    #[test]
-    fn chords_are_checked() {
-        for ok in [
-            "ctrl-shift-e",
-            "f1",
-            "escape",
-            "ctrl-/",
-            "ctrl-,",
-            "g d",
-            "ctrl--",
-            "alt-pageup",
-            "f24",
-        ] {
-            assert_eq!(chord_problem(ok), None, "{ok}");
-        }
-        for bad in ["", "not a key", "ctrl-alt-wx", "hyper-x", "f25", "ctrl-"] {
-            assert!(chord_problem(bad).is_some(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn every_default_chord_is_valid() {
-        for d in DEFAULT_BINDINGS {
-            assert_eq!(chord_problem(d.keys), None, "{}", d.keys);
-        }
-    }
-
-    #[test]
-    fn keys_are_readable() {
-        assert_eq!(display_keys("ctrl-shift-e"), "Ctrl+Shift+E");
-        assert_eq!(display_keys("f5"), "F5");
-        assert_eq!(display_keys("ctrl-pageup"), "Ctrl+PageUp");
-        assert_eq!(display_keys("escape"), "Escape");
-    }
-}
+#[path = "keymap/tests.rs"]
+mod tests;

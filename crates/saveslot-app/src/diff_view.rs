@@ -18,13 +18,14 @@ use gpui_kit::{
     UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use saveslot_core::ResultSet;
+use saveslot_core::keymap::Area;
 use saveslot_core::row_diff::{DiffColumn, DiffSummary, RowChange, RowDiff};
 use saveslot_core::text_diff::{TextDiff, TextLine, TokenClass, hunk_starts, unified};
 
 use crate::actions::{NextDifference, PreviousDifference};
 use crate::grid::cell::{GridCell, grid_cell};
 use crate::i18n::t;
-use crate::keymap::CTX_DIFF_VIEW;
+use crate::keymap::{CTX_DIFF_VIEW, with_keys};
 use crate::ui;
 
 const CELL_WIDTH: f32 = 140.;
@@ -369,6 +370,8 @@ fn line_frame(i: usize, current: bool, cx: &App) -> gpui_kit::Stateful<gpui_kit:
     let theme = cx.theme();
     h_flex()
         .id(("diff-line", i))
+        // Without it a line is as wide as its text, and the halves do not line up.
+        .w_full()
         .h(px(LINE_HEIGHT))
         .text_size(ui::text::SM)
         .font_family(theme.mono_font_family.clone())
@@ -397,7 +400,10 @@ fn text_list(
                         frame
                             .child(text_half(&diff.left, row.left, row.change, true, cx))
                             .child(div().w(px(1.)).h_full().bg(cx.theme().border))
-                            .child(text_half(&diff.right, row.right, row.change, false, cx)),
+                            .child(
+                                text_half(&diff.right, row.right, row.change, false, cx)
+                                    .debug_selector(move || format!("diff-right-{i}")),
+                            ),
                     );
                 }
                 let &(row, left) = content.unified.get(i)?;
@@ -457,6 +463,7 @@ fn cell_list(
                 };
                 h_flex()
                     .id(("diff-line", i))
+                    .w_full()
                     .h(px(LINE_HEIGHT))
                     .text_size(ui::text::SM)
                     .border_b_1()
@@ -478,12 +485,10 @@ fn cell_list(
                             .text_color(mark_color)
                             .child(mark),
                     )
-                    .child(DiffView::render_cells(
-                        l.right.as_ref(),
-                        &l.changed,
-                        right_bg,
-                        cx,
-                    ))
+                    .child(
+                        DiffView::render_cells(l.right.as_ref(), &l.changed, right_bg, cx)
+                            .debug_selector(move || format!("diff-right-{i}")),
+                    )
             })
             .collect()
     })
@@ -555,22 +560,35 @@ impl Render for DiffView {
             .children(layouts)
             .child(div().text_color(theme.muted_foreground).child(position))
             .child(
-                ui::icon_button("diff-previous", IconName::ChevronUp, t!("diff-previous"))
-                    .xsmall()
-                    .disabled(!has_prev)
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        v.step(false);
-                        cx.notify();
-                    })),
+                ui::icon_button(
+                    "diff-previous",
+                    IconName::ChevronUp,
+                    with_keys(
+                        t!("diff-previous"),
+                        "PreviousDifference",
+                        Area::Comparison,
+                        cx,
+                    ),
+                )
+                .xsmall()
+                .disabled(!has_prev)
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.step(false);
+                    cx.notify();
+                })),
             )
             .child(
-                ui::icon_button("diff-next", IconName::ChevronDown, t!("diff-next"))
-                    .xsmall()
-                    .disabled(!has_next)
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        v.step(true);
-                        cx.notify();
-                    })),
+                ui::icon_button(
+                    "diff-next",
+                    IconName::ChevronDown,
+                    with_keys(t!("diff-next"), "NextDifference", Area::Comparison, cx),
+                )
+                .xsmall()
+                .disabled(!has_next)
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.step(true);
+                    cx.notify();
+                })),
             );
         let title = |title: SharedString| {
             div()

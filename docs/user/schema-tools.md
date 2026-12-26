@@ -57,7 +57,10 @@ the statements that would run, updated as you type. Anything that would delete d
 - On **SQLite**, changes that `ALTER TABLE` cannot make are done by rebuilding the table: a new table is created,
   the rows are copied, and the old one is replaced. Views and triggers that use it are created again. A rename
   cannot be combined with a rebuild when views or triggers use the table: rename first, then make the other change.
-- On **CockroachDB**, a table used by a view or trigger cannot be renamed.
+- On **CockroachDB**, a table used by a view or trigger cannot be renamed, and the type of a primary key column cannot
+  be changed. Before CockroachDB 26.4 the type of a column in any index cannot be changed either: drop the index,
+  change the type, then create the index again. The form says so and runs nothing. Schema compare says the same in
+  place of the script.
 - Where a view has to be dropped and created again, its owner, privileges and triggers are put back.
 
 The form reads only the table and what a change to it can touch: views over it, its sequences and partitions, and
@@ -164,6 +167,35 @@ Things to know:
 - A selection does not pull in what it needs: a table that uses a type or refers to a table you left out fails to
   load into an empty database.
 
+## DDL folders
+
+A [DDL folder](connections.md#ddl-folders) opens in the normal window. The explorer shows one database, named after the data source, with the schemas and objects the files define. Search, **Find usages**, bookmarks, dependencies, diagrams, **Generate SQL**, **Copy DDL**, **Save model snapshot** and schema compare work. Whatever needs a server is not shown, such as running a query, opening a table's data, importing and changing tables. The status bar shows "DDL folder" and the dialect.
+
+Query tabs and files complete names and check your SQL against the folder. There is no **Run**.
+
+Press Enter or double-click on an object to open its file, with the cursor on the statement that created it. A column, index or constraint without a statement of its own opens its table's. An object that is changed later with `ALTER TABLE` still opens at its `CREATE`.
+
+SaveSlot follows the files. A saved change to a `.sql` file shows up within about a second, or later for a folder that is slow to read; text you have not saved does not count. Where the system cannot watch the folder, as on some network drives, SaveSlot looks every 3 seconds and tells you so. **Refresh** reads the folder again. If the folder goes away, the last structure stays and you are told.
+
+### What is not read
+
+Click **not read** in the status bar, or choose **Show problems** in **Find action**, to open the **Problems** tab. Each row has the file, the line, the reason and the start of the statement. Click a row to open it. A row without a place in a file does not open, such as a reference to a table that no file defines.
+
+- **Not read** means the structure shown lacks something a file says. These are counted. Examples: a kind of statement SaveSlot does not know, a file that is not UTF-8, a link, or a reference to a table that no file defines. [Comparing schemas](#comparing-schemas) lists more.
+- **Skipped** covers data, settings and transaction statements. Turn on **Show skipped** to see them.
+
+Do not trust a result until you have looked at what was not read.
+
+A CockroachDB `CREATE TABLE` with `INDEX` or `UNIQUE INDEX` inside it, as `SHOW CREATE TABLE` prints it, is not read: the table is listed in **Problems** and is missing. Write each index as a `CREATE INDEX` statement of its own.
+
+### Limits
+
+- If you have added lines above a statement and not saved them, the cursor lands that many lines too high.
+- On CockroachDB, `int` in the arguments of a function can show as a difference in compare.
+- On CockroachDB, so can columns made with `serial` or `int`, if you changed the server settings for serial numbers or for the size of `int`.
+- More than 32 MB of `.sql` files is refused. Links inside the folder are not followed, and the `.git` folder is left out.
+- SaveSlot never writes to the folder for you. You can edit the files yourself and save them.
+
 ## Comparing schemas
 
 Right-click a schema and choose **Compare schema…**. Each side is one of:
@@ -171,7 +203,21 @@ Right-click a schema and choose **Compare schema…**. Each side is one of:
 - **Database**: a schema of this connection.
 - **Snapshot**: a schema as it was when you chose **Save model snapshot** on it. To compare two connections,
   save a snapshot in one and pick it in the other.
-- **DDL files**: a folder of `.sql` files, read in name order, subfolders included.
+- **DDL files**: a folder of `.sql` files, read in name order, subfolders included. The `.git` folder is left out.
+  More than 32 MB of files is refused. Links are not followed. A file or link that is not read is listed above the
+  result, and the others are compared.
+- **DDL source**: a [DDL folder](connections.md#ddl-folders) you have saved, on this computer or in the open
+  workspace. It is read with its own dialect, schema and **Read first** order. Its dialect must fit the other side:
+  PostgreSQL and CockroachDB fit each other; SQLite, MySQL and MariaDB only themselves.
+
+One schema is compared. If both sides are folders, it is the default schema of the first saved folder. In a DDL
+folder's own window, **Database** means that folder's schemas. To compare a folder with a live database, connect to
+the database and choose **DDL source**. If the script changes the folder, you can copy or save it; SaveSlot does not
+write it into your files.
+
+On MySQL and MariaDB the database is the schema, so a DDL source written for the schema `shop` defines nothing in the
+database `shop_dev`. Choose **DDL files** and the same folder instead: names written without a schema are then read as
+`shop_dev`. The files are read in name order, so the source's **Read first** does not apply.
 
 Schemas are compared by name. Press **Compare**. The list shows what is only on the left, only on the right and
 different; click a line to see the object's definition on both sides. **Show equal objects** lists the rest.
@@ -190,14 +236,41 @@ the server stores its own rewrite of the query.
 ### The migration script
 
 Tick the changes to make. Ticking one also ticks what it needs. Changes that lose data start unticked and say
-why. **Left becomes right** and **Right becomes left** choose which side the script changes.
+why. The script makes the ticked changes and no others: where SQLite needs the whole table to be built again,
+columns, indexes, triggers and views you did not tick stay as they are. A view, trigger, index or constraint
+that changed is dropped and made again, and the two changes are always ticked together; this is also so for a
+constraint or unique index that only has another name on the other side. If two other changes can only be made
+together, SaveSlot says what else to tick. If a script would also delete something you did not tick, such as a
+partition with its rows, SaveSlot writes no script and names what would be lost and what to tick or untick.
+
+A PostgreSQL table that becomes partitioned, or stops being so, is dropped with all its rows and made again. This
+starts unticked. If you tick it, its foreign keys, triggers, policies and views are made again too, but not the
+privileges you gave on it.
+
+PostgreSQL deletes the triggers a partition has from its parent when the partition is detached. They are listed and
+ticked with the detach, and made again if the other side has them. If the other side does not have one, both start
+unticked.
+
+A comparison is of one schema, but a PostgreSQL table can have partitions in other schemas. They are deleted with
+their partitioned table, and lose a column with it. The warning on that change names each of them.
+
+When other tables inherit from a table (`INHERITS`) and you drop one of its columns, those tables keep the column and
+its values. The warning names the ones in other schemas; one in the schema you compare has a change of its own if it
+should lose the column too. The table dialog does the same. Two things still reach the tables that inherit: a changed
+column type, whose warning names them if data can be lost, and a dropped check constraint, which goes from them without
+a warning.
+
+If the side you change is a folder of files or a snapshot saved with SaveSlot 0.9, SaveSlot does not know about tables
+in other schemas. The warning then says that they were not checked.
+
+**Left becomes right** and **Right becomes left** choose which side the script changes.
 
 The script is never run for you: **Copy SQL**, **Open in console** (when the changed side is a database) or
 **Save to file…**. Read it first, and run it against the database you meant. A rename is only suggested: the
 script drops and creates unless you edit it.
 
-Snapshots stay until you delete them (choose one and press **Delete snapshot**). One saved by a version of
-SaveSlot with a different model format is shown as unreadable.
+Snapshots stay until you delete them (choose one and press **Delete snapshot**). Those saved with SaveSlot 0.9 can
+still be used. One saved by an older or a newer version with a different model format is shown as unreadable.
 
 ## Virtual foreign keys and columns
 

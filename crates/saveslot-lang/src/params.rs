@@ -213,22 +213,6 @@ pub fn param_ranges(text: &str, dialect: Dialect, patterns: ParamPatterns) -> Ve
         .collect()
 }
 
-/// A value of this name should not be remembered: it is probably a secret.
-pub fn is_secret_name(name: &str) -> bool {
-    let n = name.to_ascii_lowercase();
-    [
-        "password",
-        "passwd",
-        "secret",
-        "token",
-        "apikey",
-        "api_key",
-        "credential",
-    ]
-    .iter()
-    .any(|w| n.contains(w))
-}
-
 /// Rewrite `text` with `$n` placeholders for bound parameters (numbered by first appearance) and
 /// `${var}` replaced by its value. `value_of` gives the value for a parameter name.
 pub fn bind(

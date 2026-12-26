@@ -145,6 +145,8 @@ pub struct DraftContext {
     pub extensions: Vec<(String, Vec<String>)>,
     /// Whether an index can be built `CONCURRENTLY`.
     pub concurrent_index: bool,
+    /// See [`DdlOptions::fixed_indexed_types`].
+    pub fixed_indexed_types: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -763,6 +765,7 @@ impl ObjectDraft {
             owners: true,
             grants: true,
             concurrently: self.flagged(CONCURRENTLY),
+            fixed_indexed_types: self.context.fixed_indexed_types,
             ..DdlOptions::default()
         };
         Ok(script(&changes, side(&left), side(&right), &options)?)

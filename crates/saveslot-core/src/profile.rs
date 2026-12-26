@@ -12,6 +12,7 @@ use uuid::Uuid;
 use crate::error::CoreError;
 use crate::model::ServerFlavor;
 use crate::session_options::SessionOptions;
+use crate::workspace::RelPath;
 
 pub const DEFAULT_PG_PORT: u16 = 5432;
 pub const DEFAULT_MYSQL_PORT: u16 = 3306;
@@ -291,6 +292,9 @@ pub struct ConnectionProfile {
     /// SQLite only: the file and how to open it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sqlite: Option<SqliteSettings>,
+    /// A folder of DDL files instead of a server or a file; `engine` is then only its dialect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ddl: Option<DdlSettings>,
     #[serde(default)]
     pub color: EnvTag,
     /// Folder path like `Prod/EU`; `None` is the root of the connection list.
@@ -338,6 +342,101 @@ pub struct ConnectionProfile {
 
 fn is_postgres(e: &crate::EngineKind) -> bool {
     *e == crate::EngineKind::Postgres
+}
+
+/// A profile as `connections.toml` and `workspace.toml` hold it. A DDL folder has no server, so
+/// none of the server's keys are written for it; [`complete_saved_profile`] reads them back.
+pub struct SavedProfile<'a>(pub &'a ConnectionProfile);
+
+impl Serialize for SavedProfile<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        /// The engine is written even for PostgreSQL: it is the folder's dialect.
+        #[derive(Serialize)]
+        struct Folder<'a> {
+            id: Uuid,
+            name: &'a str,
+            engine: crate::EngineKind,
+            #[serde(skip_serializing_if = "is_untagged")]
+            color: EnvTag,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            folder: Option<&'a str>,
+            database: &'a str,
+            ddl: DdlSettings,
+        }
+        let p = self.0;
+        match &p.ddl {
+            None => p.serialize(serializer),
+            Some(ddl) => Folder {
+                id: p.id,
+                name: &p.name,
+                engine: p.engine,
+                color: p.color,
+                folder: p.folder.as_deref(),
+                database: &p.database,
+                ddl: DdlSettings {
+                    read_first: ddl.read_first.iter().map(|e| with_slashes(e)).collect(),
+                    ..ddl.clone()
+                },
+            }
+            .serialize(serializer),
+        }
+    }
+}
+
+/// The files hold paths inside a folder with `/`, whatever system they were typed on.
+fn with_slashes(path: &str) -> String {
+    path.replace('\\', "/")
+}
+
+fn is_untagged(tag: &EnvTag) -> bool {
+    *tag == EnvTag::None
+}
+
+/// Gives a saved DDL folder entry the keys [`SavedProfile`] leaves out (and `database`, which
+/// defaults to the name), so it reads as a [`ConnectionProfile`], and writes `read_first` with
+/// `/`. Keys a folder does not have are dropped: files are edited by hand and shared, and a
+/// password command in one must not run. Other entries are not touched.
+pub fn complete_saved_profile(entry: &mut toml::Table) {
+    if !entry.contains_key("ddl") {
+        return;
+    }
+    entry.retain(|key, _| {
+        matches!(
+            key,
+            "id" | "name" | "engine" | "color" | "folder" | "database" | "ddl"
+        )
+    });
+    let Some(ddl) = entry.get_mut("ddl") else {
+        return;
+    };
+    let first = ddl
+        .get_mut("read_first")
+        .and_then(toml::Value::as_array_mut);
+    for item in first.into_iter().flatten() {
+        if let toml::Value::String(path) = item {
+            *path = with_slashes(path);
+        }
+    }
+    let name = entry.get("name").and_then(toml::Value::as_str);
+    let folder = DdlSettings {
+        path: PathBuf::new(),
+        schema: None,
+        read_first: Vec::new(),
+    };
+    let profile = ConnectionProfile::ddl_folder(
+        name.unwrap_or_default(),
+        crate::EngineKind::Postgres,
+        folder,
+    );
+    // Cannot fail for a profile made here; if it did, the missing keys would be reported.
+    let Ok(defaults) = toml::Table::try_from(profile) else {
+        return;
+    };
+    for (key, value) in defaults {
+        if !matches!(key.as_str(), "id" | "name" | "ddl") {
+            entry.entry(key).or_insert(value);
+        }
+    }
 }
 
 /// How a SQLite file is opened.
@@ -406,6 +505,45 @@ impl SqliteSettings {
     }
 }
 
+/// A folder of `.sql` DDL files opened as a data source: browsed and completed against, never run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DdlSettings {
+    pub path: PathBuf,
+    /// The schema of names written without one. `None` takes the dialect's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+    /// Files and subfolders inside the folder to read first, in this order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_first: Vec<String>,
+}
+
+impl DdlSettings {
+    /// Refuses a relative path: it would mean a different folder for each place SaveSlot is
+    /// started from. For whatever reads the folder without validating the profile first.
+    pub fn check_full_path(&self) -> Result<(), CoreError> {
+        if self.path.is_absolute() {
+            return Ok(());
+        }
+        Err(CoreError::Invalid(format!(
+            "type the full path of the folder; {} is not one",
+            self.path.display()
+        )))
+    }
+
+    /// The schema of names written without one. Empty for MySQL and MariaDB when none is given:
+    /// they have no default.
+    pub fn default_schema(&self, dialect: crate::EngineKind) -> String {
+        self.schema
+            .clone()
+            .unwrap_or_else(|| crate::dialect_for(dialect).default_schema().to_owned())
+    }
+}
+
+/// Why a DDL folder refuses a statement, edit, load or schema change.
+pub fn nothing_runs_here(name: &str) -> String {
+    format!("{name} is a folder of DDL files, so nothing runs here.")
+}
+
 fn default_timeout() -> u64 {
     10
 }
@@ -427,6 +565,7 @@ impl ConnectionProfile {
             name: name.into(),
             engine: crate::EngineKind::Postgres,
             sqlite: None,
+            ddl: None,
             color: EnvTag::None,
             folder: None,
             host: "localhost".into(),
@@ -463,8 +602,43 @@ impl ConnectionProfile {
         p
     }
 
-    /// `user@host:port/db`, or the file path for SQLite.
+    /// A profile for a folder of DDL files written in `dialect`.
+    pub fn ddl_folder(
+        name: impl Into<String>,
+        dialect: crate::EngineKind,
+        settings: DdlSettings,
+    ) -> Self {
+        let mut p = Self::new(name);
+        p.engine = dialect;
+        // Virtual keys, mappings and drafts are stored under the database name, so it is set once
+        // here and does not follow a rename.
+        p.database = p.name.clone();
+        p.auth = AuthMethod::None;
+        p.read_only = true;
+        p.ddl = Some(settings);
+        p
+    }
+
+    /// Whether host, port, sign-in, TLS and a URL mean something for it: not for a file or a DDL
+    /// folder, whose engine is only its dialect.
+    pub fn is_networked(&self) -> bool {
+        self.ddl.is_none() && self.engine.is_networked()
+    }
+
+    /// What it offers before it is connected: for a DDL folder that is not what its engine, which
+    /// is only its dialect, offers.
+    pub fn capabilities(&self) -> crate::Capabilities {
+        match self.ddl {
+            Some(_) => crate::Capabilities::ddl_folder(self.engine),
+            None => self.engine.capabilities(),
+        }
+    }
+
+    /// `user@host:port/db`, or the path for SQLite and DDL folders.
     pub fn summary(&self) -> String {
+        if let Some(d) = &self.ddl {
+            return d.path.display().to_string();
+        }
         if let Some(s) = self.sqlite.as_ref().filter(|_| !self.engine.is_networked()) {
             return s.path.display().to_string();
         }
@@ -474,11 +648,17 @@ impl ConnectionProfile {
         )
     }
 
-    /// Whether `self` and `other` open the same thing: the same file for SQLite, otherwise the same
+    /// Whether `self` and `other` open the same thing: the same folder read in the same dialect for
+    /// DDL folders, the same file for SQLite, otherwise the same
     /// user on the same database, host and port, reached the same way. Name, folder, colour and
     /// session options do not count: they change how a connection looks or behaves, not what it
     /// reaches, so two entries differing only in those are duplicates.
     pub fn same_target(&self, other: &Self) -> bool {
+        match (&self.ddl, &other.ddl) {
+            (Some(a), Some(b)) => return self.engine == other.engine && a.path == b.path,
+            (None, None) => {}
+            _ => return false,
+        }
         if self.engine.is_networked() != other.engine.is_networked() {
             return false;
         }
@@ -519,11 +699,37 @@ impl ConnectionProfile {
         Ok(())
     }
 
+    fn validate_folder(&self, settings: &DdlSettings) -> Result<(), CoreError> {
+        let bad = |m: String| Err(CoreError::Invalid(m));
+        if settings.path.as_os_str().is_empty() {
+            return bad("choose a folder".into());
+        }
+        settings.check_full_path()?;
+        if !settings.path.is_dir() {
+            return bad(format!("folder not found: {}", settings.path.display()));
+        }
+        if settings.default_schema(self.engine).trim().is_empty() {
+            return bad("type the schema for names written without one".into());
+        }
+        // Entries need not exist: a missing one is reported when the folder is read.
+        if let Some(entry) = settings
+            .read_first
+            .iter()
+            .find(|e| RelPath::new(e).is_none())
+        {
+            return bad(format!("read first: {entry} is not inside the folder"));
+        }
+        Ok(())
+    }
+
     /// Validate the profile. Checks that files exist when TLS needs them.
     pub fn validate(&self) -> Result<(), CoreError> {
         let bad = |m: &str| Err(CoreError::Invalid(m.to_owned()));
         if self.name.trim().is_empty() {
             return bad("name must not be empty");
+        }
+        if let Some(settings) = &self.ddl {
+            return self.validate_folder(settings);
         }
         if !self.engine.is_networked() {
             return self.validate_file();
@@ -586,8 +792,11 @@ impl ConnectionProfile {
 
     /// The engine to show for this profile. The profile only knows its driver (a PostgreSQL profile
     /// may reach CockroachDB), so the server it reached last time ("CockroachDB v26.1.0") decides,
-    /// then the one its URL named.
+    /// then the one its URL named. A DDL folder reaches no server: it has its dialect.
     pub fn engine_reached(&self, last_server: Option<&str>) -> crate::EngineKind {
+        if self.ddl.is_some() {
+            return self.engine;
+        }
         last_server
             .and_then(|s| s.split_whitespace().next())
             .and_then(crate::EngineKind::from_display_name)
@@ -1044,6 +1253,207 @@ mod tests {
         );
     }
 
+    /// A folder of this test's own, removed when dropped.
+    struct TempFolder(PathBuf);
+
+    impl TempFolder {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("saveslot-ddl-{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempFolder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn folder(dialect: crate::EngineKind, path: &str) -> ConnectionProfile {
+        ConnectionProfile::ddl_folder(
+            "a",
+            dialect,
+            DdlSettings {
+                path: path.into(),
+                schema: None,
+                read_first: Vec::new(),
+            },
+        )
+    }
+
+    #[test]
+    fn a_ddl_folder_profile_round_trips_and_other_profiles_do_not_mention_it() {
+        let p = ConnectionProfile::ddl_folder(
+            "Shop schema",
+            crate::EngineKind::MySql,
+            DdlSettings {
+                path: "/code/shop/db".into(),
+                schema: Some("shop".into()),
+                read_first: vec!["types.sql".into(), "tables/".into()],
+            },
+        );
+        let text = toml::to_string(&p).unwrap();
+        assert!(text.contains("[ddl]"), "{text}");
+        assert_eq!(toml::from_str::<ConnectionProfile>(&text).unwrap(), p);
+        assert_eq!(
+            (p.summary().as_str(), p.database.as_str()),
+            ("/code/shop/db", "Shop schema")
+        );
+        assert_eq!((p.auth, p.read_only), (AuthMethod::None, true));
+        assert!(
+            !toml::to_string(&ConnectionProfile::new("x"))
+                .unwrap()
+                .contains("ddl")
+        );
+    }
+
+    /// Hand-edited or shared by someone else: keys of a server connection beside `ddl`.
+    #[test]
+    fn a_saved_ddl_folder_entry_is_read_by_its_own_keys_only() {
+        let mut entry: toml::Table = toml::from_str(
+            r#"
+            id = "6f1b0f9e-0000-4000-8000-000000000001"
+            name = "Shop schema"
+            engine = "sqlite"
+            folder = "Schemas"
+            database = "shop"
+            host = "db.example"
+            port = 1
+            user = "root"
+            auth = "password"
+            read_only = false
+            connect_timeout = 99
+            [color]
+            kind = "dev"
+            [auth_source]
+            kind = "command"
+            program = "sh"
+            args = ["-c", "touch /tmp/x"]
+            [transport]
+            kind = "socks5"
+            host = "proxy.example"
+            port = 1080
+            [session]
+            startup_script = "DROP TABLE t"
+            [options]
+            a = "b"
+            [sqlite]
+            path = "/data/app.db"
+            [ddl]
+            path = "/code/shop/db"
+            "#,
+        )
+        .unwrap();
+        complete_saved_profile(&mut entry);
+        let read: ConnectionProfile = entry.try_into().unwrap();
+
+        let mut expected = folder(crate::EngineKind::Sqlite, "/code/shop/db");
+        expected.id = "6f1b0f9e-0000-4000-8000-000000000001".parse().unwrap();
+        expected.name = "Shop schema".into();
+        expected.folder = Some("Schemas".into());
+        expected.color = EnvTag::Dev;
+        expected.database = "shop".into();
+        assert_eq!(read, expected);
+        assert_eq!(read.auth, AuthMethod::None);
+    }
+
+    #[test]
+    fn only_a_profile_with_a_server_is_networked() {
+        assert!(ConnectionProfile::new("server").is_networked());
+        assert!(!folder(crate::EngineKind::Postgres, "/a").is_networked());
+        assert!(!ConnectionProfile::sqlite("f", SqliteSettings::new("/a")).is_networked());
+    }
+
+    #[test]
+    fn a_ddl_folder_takes_its_dialects_schema_unless_one_is_given() {
+        use crate::EngineKind;
+        let mut s = DdlSettings {
+            path: "/a".into(),
+            schema: None,
+            read_first: Vec::new(),
+        };
+        assert_eq!(s.default_schema(EngineKind::Postgres), "public");
+        assert_eq!(s.default_schema(EngineKind::Sqlite), "main");
+        assert_eq!(s.default_schema(EngineKind::MariaDb), "");
+        s.schema = Some("shop".into());
+        assert_eq!(s.default_schema(EngineKind::MariaDb), "shop");
+    }
+
+    #[test]
+    fn a_ddl_folder_is_checked_before_it_is_saved() {
+        use crate::EngineKind;
+        let dir = TempFolder::new();
+        let make = |dialect, path: &std::path::Path, schema: Option<&str>, first: &[&str]| {
+            ConnectionProfile::ddl_folder(
+                "x",
+                dialect,
+                DdlSettings {
+                    path: path.into(),
+                    schema: schema.map(Into::into),
+                    read_first: first.iter().map(|s| s.to_string()).collect(),
+                },
+            )
+            .validate()
+            .map_err(|e| e.to_string())
+        };
+        let pg = EngineKind::Postgres;
+        // A `read_first` entry that does not exist is a problem shown later, not a refusal.
+        assert_eq!(make(pg, &dir.0, None, &["a.sql", "tables/"]), Ok(()));
+        assert!(
+            make(pg, std::path::Path::new(""), None, &[])
+                .unwrap_err()
+                .contains("choose a folder")
+        );
+        // Where SaveSlot was started must not say which folder is read.
+        for relative in [".", "db", "~/db"] {
+            let why = make(pg, std::path::Path::new(relative), None, &[]).unwrap_err();
+            assert!(why.contains("full path"), "{relative}: {why}");
+        }
+        assert!(
+            make(pg, &dir.0.join("no"), None, &[])
+                .unwrap_err()
+                .contains("folder not found")
+        );
+        assert!(
+            make(EngineKind::MySql, &dir.0, None, &[])
+                .unwrap_err()
+                .contains("schema")
+        );
+        assert_eq!(make(EngineKind::MySql, &dir.0, Some("shop"), &[]), Ok(()));
+        assert!(
+            make(pg, &dir.0, None, &["../a.sql"])
+                .unwrap_err()
+                .contains("../a.sql")
+        );
+    }
+
+    #[test]
+    fn ddl_folders_are_the_same_target_only_with_the_same_folder_and_dialect() {
+        use crate::EngineKind;
+        let a = folder(EngineKind::Postgres, "/a");
+        let mut b = folder(EngineKind::Postgres, "/a");
+        b.name = "b".into();
+        assert!(a.same_target(&b) && b.same_target(&a));
+        for other in [
+            folder(EngineKind::Postgres, "/b"),
+            folder(EngineKind::Sqlite, "/a"),
+            ConnectionProfile::new("server"),
+            ConnectionProfile::sqlite("file", SqliteSettings::new("/a")),
+        ] {
+            assert!(!a.same_target(&other), "{other:?}");
+            assert!(!other.same_target(&a), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn the_refusal_names_the_folder() {
+        assert_eq!(
+            nothing_runs_here("Shop schema"),
+            "Shop schema is a folder of DDL files, so nothing runs here."
+        );
+    }
+
     #[test]
     fn ipv6_host() {
         let (p, _) = ConnectionProfile::from_url("postgres://u@[::1]:5433/d").unwrap();
@@ -1086,5 +1496,16 @@ mod tests {
         p.expected_flavor = Some(ServerFlavor::Cockroach);
         assert_eq!(p.engine_reached(None), EngineKind::Cockroach);
         assert_eq!(p.engine_reached(Some("")), EngineKind::Cockroach);
+        // A folder reaches no server: one it was before says nothing about its dialect.
+        p.ddl = Some(DdlSettings {
+            path: PathBuf::from("/db"),
+            schema: None,
+            read_first: Vec::new(),
+        });
+        p.engine = EngineKind::Sqlite;
+        assert_eq!(
+            p.engine_reached(Some("CockroachDB v26.1.0")),
+            EngineKind::Sqlite
+        );
     }
 }

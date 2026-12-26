@@ -21,8 +21,11 @@ use crate::classify::{classify_sqlstate, connect_error};
 use crate::exec::{NoticeQueue, exec_statement};
 use crate::tls::{RustlsConnector, client_config};
 
+pub(crate) mod ddl;
+mod late_cancels;
 mod mysql;
 mod sqlite;
+use late_cancels::LateCancels;
 pub use sqlite::BackupProgress;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,9 +187,10 @@ pub(crate) enum CancelRoute {
     SocketFile,
 }
 
-/// Send a cancel request and wait until the server has acted on it: it signals the session, then
-/// closes this connection. `tokio_postgres` returns once the request is written, when the signal
-/// can still arrive after the next statement began.
+/// Send a cancel request and wait until the server closes this connection. PostgreSQL has then
+/// signalled the session; CockroachDB may not have acted on it yet ([`LateCancels`]).
+/// `tokio_postgres` returns once the request is written, when the signal can still arrive after the
+/// next statement began.
 async fn cancel_over(
     stream: tokio::net::TcpStream,
     token: &CancelToken,
@@ -223,6 +227,37 @@ pub(crate) struct PgCancel {
     /// The server's name, for the certificate check.
     host: String,
     tls: Option<RustlsConnector>,
+    /// CockroachDB only: the session's state and the cancels that may still reach it.
+    late: Option<(watch::Receiver<SessionState>, Arc<LateCancels>)>,
+}
+
+impl PgCancel {
+    async fn request(&self) -> Result<(), CoreError> {
+        let Self {
+            token,
+            route,
+            host,
+            tls,
+            ..
+        } = self;
+        let stream = match route {
+            CancelRoute::Address(addr, timeout) => {
+                tokio::time::timeout(*timeout, tokio::net::TcpStream::connect(addr))
+                    .await
+                    .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()))
+                    .map_err(|e| connect_error(&e))?
+            }
+            CancelRoute::Proxy(dial) => dial.dial().await?,
+            CancelRoute::SocketFile => {
+                return match tls {
+                    None => token.cancel_query(NoTls).await,
+                    Some(c) => token.cancel_query(c.clone()).await,
+                }
+                .map_err(|e| to_core(&e));
+            }
+        };
+        cancel_over(stream, token, host, tls.as_ref()).await
+    }
 }
 
 #[derive(Clone)]
@@ -238,35 +273,24 @@ pub(crate) enum Canceller {
         Arc<saveslot_mysql::KillHandle>,
         watch::Receiver<SessionState>,
     ),
+    /// A DDL folder: there is never a statement to stop.
+    NothingRuns,
 }
 
 impl Canceller {
     pub(crate) async fn fire(&self) -> Result<(), CoreError> {
         match self {
             Canceller::Pg(pg) => {
-                let PgCancel {
-                    token,
-                    route,
-                    host,
-                    tls,
-                } = &**pg;
-                let stream = match route {
-                    CancelRoute::Address(addr, timeout) => {
-                        tokio::time::timeout(*timeout, tokio::net::TcpStream::connect(addr))
-                            .await
-                            .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()))
-                            .map_err(|e| connect_error(&e))?
-                    }
-                    CancelRoute::Proxy(dial) => dial.dial().await?,
-                    CancelRoute::SocketFile => {
-                        return match tls {
-                            None => token.cancel_query(NoTls).await,
-                            Some(c) => token.cancel_query(c.clone()).await,
-                        }
-                        .map_err(|e| to_core(&e));
-                    }
+                let Some((state, late)) = &pg.late else {
+                    return pg.request().await;
                 };
-                cancel_over(stream, token, host, tls.as_ref()).await
+                let busy = *state.borrow() == SessionState::Busy;
+                if !late.sending(busy, Instant::now()) {
+                    return Ok(());
+                }
+                let res = pg.request().await;
+                late.closed(Instant::now());
+                res
             }
             Canceller::Fake(f) => {
                 f.store(true, Ordering::SeqCst);
@@ -277,6 +301,7 @@ impl Canceller {
                 Ok(())
             }
             Canceller::MySql(kill, state) => Self::fire_mysql(kill, state).await,
+            Canceller::NothingRuns => Ok(()),
         }
     }
 }
@@ -357,6 +382,7 @@ async fn raw_connect(
         route,
         host: profile.host.clone(),
         tls,
+        late: None,
     }));
     Ok((client, cancel, tls_state))
 }
@@ -432,11 +458,14 @@ pub struct SessionHandle {
     cancels: CancelGate,
     /// Where and as what this clone reports its operations (ADR-079).
     timing: crate::timing::Timing,
+    /// Set for a folder of DDL files, which has no server (see `ddl.rs`).
+    folder: Option<ddl::Folder>,
 }
 
 impl SessionHandle {
     /// Connect, run session init and detect the engine. Dropping the returned future aborts the
-    /// connection attempt. SQLite profiles open their file on a thread of their own (no runtime).
+    /// connection attempt. SQLite profiles open their file on a thread of their own (no runtime);
+    /// DDL folders open no connection at all.
     pub async fn connect(
         rt: &DriverRuntime,
         profile: &ConnectionProfile,
@@ -482,6 +511,10 @@ impl SessionHandle {
         profile: &ConnectionProfile,
         password: Option<Secret>,
     ) -> Result<Self, CoreError> {
+        // First: such a profile has an engine and a host too, which must not be connected to.
+        if profile.ddl.is_some() {
+            return Self::connect_ddl(rt, profile).await;
+        }
         if profile.engine == EngineKind::Sqlite {
             return Self::connect_sqlite(profile).await;
         }
@@ -525,7 +558,7 @@ impl SessionHandle {
         let notices: NoticeQueue = Arc::new(Mutex::new(Vec::new()));
         let (st_tx, state_rx) = watch::channel(SessionState::Idle);
         let state_tx = Arc::new(st_tx);
-        let (client, cancel, tls_state) =
+        let (client, mut cancel, tls_state) =
             raw_connect(profile, password.clone(), state_tx.clone(), notices.clone()).await?;
 
         init_session(&client, profile)
@@ -539,8 +572,12 @@ impl SessionHandle {
 
         let (tx, mut rx) = mpsc::channel::<Envelope>(16);
         let tx_status = Arc::new(AtomicU8::new(0));
-        let (actor_tx_status, actor_cancel) = (tx_status.clone(), cancel.clone());
         let crdb = info.engine == EngineKind::Cockroach;
+        let late = Arc::new(LateCancels::default());
+        if crdb && let Canceller::Pg(pg) = &mut cancel {
+            pg.late = Some((state_rx.clone(), late.clone()));
+        }
+        let (actor_tx_status, actor_cancel) = (tx_status.clone(), cancel.clone());
         let (caps, dialect) = (info.capabilities, saveslot_core::dialect_for(info.engine));
         let keepalive = (profile.session.keepalive_secs > 0)
             .then(|| Duration::from_secs(profile.session.keepalive_secs));
@@ -564,6 +601,12 @@ impl SessionHandle {
                 let Some(envelope) = next else {
                     break;
                 };
+                // A cancel of an earlier statement may still arrive: let it find nothing to stop.
+                // Busy, because a cancel sent from now on is meant for this command.
+                if let Some(until) = late.take_quiet_until(Instant::now()) {
+                    set_live_state(&state_tx, SessionState::Busy);
+                    tokio::time::sleep_until(until.into()).await;
+                }
                 match envelope.open() {
                     Command::Exec {
                         sql,
@@ -594,6 +637,9 @@ impl SessionHandle {
                             },
                             None => fut.await,
                         };
+                        if let saveslot_core::StatementOutcome::Error(e) = &res.outcome {
+                            late.statement_failed(e);
+                        }
                         if timed_out
                             && let saveslot_core::StatementOutcome::Error(e) = &mut res.outcome
                             && e.sqlstate == "57014"
@@ -647,6 +693,11 @@ impl SessionHandle {
                                 .unwrap_or(Err(CoreError::Timeout)),
                             None => run_query(&client, &sql, max_rows).await,
                         };
+                        match &res {
+                            Err(CoreError::Db(e)) => late.statement_failed(e),
+                            Err(CoreError::Timeout) => late.statement_left_running(),
+                            _ => {}
+                        }
                         set_live_state(&state_tx, SessionState::Idle);
                         // The requester may have been dropped; that is not an error.
                         let _ = reply.send(res);
@@ -692,6 +743,8 @@ impl SessionHandle {
                     Command::Sqlite(_) | Command::MySql(_) => {}
                     Command::Close => break,
                 }
+                // For a command that does not set it itself but had to wait above.
+                set_live_state(&state_tx, SessionState::Idle);
             }
             // `client` drops here: the connection task ends and the socket closes.
         });
@@ -703,6 +756,7 @@ impl SessionHandle {
             tx_status,
             cancels: CancelGate::default(),
             timing: Default::default(),
+            folder: None,
         })
     }
 
@@ -871,6 +925,7 @@ impl SessionHandle {
                 connection: Arc::from("fake"),
                 ..Default::default()
             },
+            folder: None,
         }
     }
 
@@ -1126,6 +1181,9 @@ impl SessionHandle {
             None,
             Result::is_ok,
             move |mark| async move {
+                if let Some(why) = self.why_nothing_runs() {
+                    return Err(saveslot_core::ApplyError::Session(why));
+                }
                 if self.info().read_only {
                     return Err(saveslot_core::ApplyError::ReadOnly);
                 }
@@ -1157,6 +1215,9 @@ impl SessionHandle {
             Result::is_ok,
             move |mark| async move {
                 use saveslot_core::SchemaError;
+                if let Some(why) = self.why_nothing_runs() {
+                    return Err(SchemaError::Session(why));
+                }
                 if self.info().read_only {
                     return Err(SchemaError::ReadOnly);
                 }
@@ -1193,6 +1254,7 @@ impl SessionHandle {
         &self,
         spec: saveslot_core::load::LoadSpec,
     ) -> Result<crate::Loader, CoreError> {
+        self.check_runs_statements()?;
         if self.info().read_only {
             return Err(CoreError::Invalid(
                 "this connection is read-only, so nothing can be loaded".into(),
@@ -1500,9 +1562,13 @@ async fn detect_info(
             .and_then(|v| v.split_whitespace().next().map(str::to_owned))
             .unwrap_or_else(|| parse_pg_version(&version_string)),
     };
+    let capabilities = match engine {
+        EngineKind::Cockroach => EngineKind::cockroach_capabilities(&server_version),
+        _ => engine.capabilities(),
+    };
     Ok(ServerInfo {
         engine,
-        capabilities: engine.capabilities(),
+        capabilities,
         version_string,
         server_version,
         current_user: get(1),

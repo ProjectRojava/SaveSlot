@@ -4,8 +4,9 @@
 use saveslot_core::{EngineKind, IndexKey};
 use serde::{Deserialize, Serialize};
 
-/// Bump on every change to a serialized type; stored models of another version are discarded.
-pub const MODEL_VERSION: u32 = 6;
+/// Bump on every change to a serialized type. Stored models of version 6 are still read (ADR-098,
+/// `codec.rs`), and those of any other version are discarded.
+pub const MODEL_VERSION: u32 = 7;
 
 /// Stable identity of an object: the catalog and OID where the engine has them (a `pg_class` and
 /// a `pg_proc` row may share an OID number, so the catalog is part of the id), else the qualified
@@ -369,6 +370,44 @@ pub struct TableBody {
     pub mysql: Option<MySqlTableOptions>,
 }
 
+impl TableBody {
+    /// The primary key's columns, in key order.
+    fn key_columns(&self) -> &[String] {
+        self.constraints
+            .iter()
+            .find(|c| c.kind == ConstraintKind::PrimaryKey)
+            .map_or(&[], |c| &c.columns)
+    }
+
+    /// SQLite: the column that is the rowid under another name, which is an only key column
+    /// declared `INTEGER`. One declared `INTEGER PRIMARY KEY DESC` is not (a quirk SQLite keeps
+    /// for old files): the model has a descending index for such a key.
+    pub fn rowid_column(&self) -> Option<&str> {
+        let [only] = self.key_columns() else {
+            return None;
+        };
+        let integer = self.columns.iter().any(|c| {
+            c.name.eq_ignore_ascii_case(only) && c.type_name.eq_ignore_ascii_case("integer")
+        });
+        let descending = self
+            .indexes
+            .iter()
+            .any(|i| i.primary && i.keys.iter().any(|k| k.descending));
+        (integer && !descending && !self.without_rowid).then_some(only)
+    }
+
+    /// Whether `column` can hold NULL. `Column::nullable` is what the table declares, and in
+    /// SQLite a key column without `NOT NULL` holds NULLs, unless the table is `STRICT` or
+    /// `WITHOUT ROWID` or the column is the rowid. Other servers report every key as `NOT NULL`.
+    pub fn takes_null(&self, column: &Column) -> bool {
+        let is = |name: &str| name.eq_ignore_ascii_case(&column.name);
+        let forbidden = (self.strict || self.without_rowid)
+            && self.key_columns().iter().any(|n| is(n))
+            || self.rowid_column().is_some_and(is);
+        column.nullable && !forbidden
+    }
+}
+
 /// What `information_schema.tables` says about a MySQL or MariaDB table.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MySqlTableOptions {
@@ -568,6 +607,18 @@ pub struct SchemaModel {
     pub objects: Vec<Object>,
     /// Edges whose `from` is an object of this schema.
     pub dependencies: Vec<Dependency>,
+    /// PostgreSQL: every table below one of this schema, at any depth and in any schema: its
+    /// partitions, and the tables that inherit from it (ADR-098). `None` when nobody looked: a
+    /// model of version 6, files, or below `Structure`. Last, so that version 6 is what comes
+    /// before it.
+    pub below: Option<Vec<TableLink>>,
+}
+
+/// `child` is a partition of `parent` or inherits from it. Both are `(schema, table)`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct TableLink {
+    pub parent: (String, String),
+    pub child: (String, String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -639,6 +690,7 @@ impl SchemaModel {
             fingerprint: None,
             objects: Vec::new(),
             dependencies: Vec::new(),
+            below: None,
         }
     }
 }

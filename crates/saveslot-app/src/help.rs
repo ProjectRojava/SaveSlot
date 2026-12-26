@@ -1,60 +1,60 @@
 //! The shortcut overlay and the About dialog.
 
-use gpui_kit::component::button::ButtonVariants as _;
-use std::collections::BTreeMap;
-
 use gpui_kit::component::button::Button;
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Div, FontWeight, InteractiveElement as _, ParentElement as _,
+    App, Div, FontWeight, InteractiveElement as _, ParentElement as _, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
-use crate::keymap::{Binding, DEFAULT_BINDINGS, context_title, display_keys};
-use crate::state::AppState;
+use saveslot_core::keymap::{Area, Keys, Source, Table};
+
+use crate::i18n::t;
+use crate::keymap::{area_title, table};
 use crate::ui;
 
-/// Default bindings grouped by context, in table order. The overlay is built from the same table
-/// that registers the keys, so it cannot drift from what actually works.
-pub fn grouped(bindings: &[Binding]) -> Vec<(&'static str, Vec<(String, &'static str)>)> {
-    let mut order: Vec<&'static str> = Vec::new();
-    let mut map: BTreeMap<&'static str, Vec<(String, &'static str)>> = BTreeMap::new();
-    for b in bindings {
-        let title = context_title(b.context);
-        if !order.contains(&title) {
-            order.push(title);
-        }
-        let list = map.entry(title).or_default();
-        // The same action on two chords is one row: "Enter / F2".
-        match list.iter_mut().find(|(_, h)| *h == b.help) {
-            Some((keys, _)) => {
-                keys.push_str(" / ");
-                keys.push_str(&display_keys(b.keys));
-            }
-            None => list.push((display_keys(b.keys), b.help)),
-        }
-    }
-    order
+/// The key caps of one shortcut, step by step: `Ctrl+K Ctrl+S` is two steps of two caps.
+type Caps = Vec<Vec<String>>;
+
+/// One row of the overlay: a command with its shortcuts.
+#[derive(Clone)]
+pub struct Shortcuts {
+    pub keys: Vec<Caps>,
+    pub help: String,
+    /// The user's own, not the ones SaveSlot comes with.
+    pub changed: bool,
+}
+
+/// The shortcuts in use grouped by area. The overlay is built from the same table that registers the
+/// keys, so it cannot drift from what actually works.
+pub fn grouped(table: &Table) -> Vec<(&'static str, Vec<Shortcuts>)> {
+    Area::ALL
         .into_iter()
-        .filter_map(|t| map.remove(t).map(|v| (t, v)))
+        .filter_map(|area| {
+            let rows: Vec<Shortcuts> = table
+                .rows()
+                .iter()
+                .filter(|r| r.area == area && !r.keys.is_empty())
+                .filter_map(|r| {
+                    let (_, help) = r.command.places.iter().find(|(a, _)| *a == area)?;
+                    Some(Shortcuts {
+                        keys: r.keys.iter().map(Keys::caps).collect(),
+                        help: (*help).to_owned(),
+                        changed: r.source == Source::User,
+                    })
+                })
+                .collect();
+            (!rows.is_empty()).then(|| (area_title(area), rows))
+        })
         .collect()
 }
 
 /// One titled card of the overlay: keys and what they do.
-type Section = (String, Vec<(String, String)>);
-
-/// The key caps of one chord: `Ctrl+Shift+N` → `Ctrl`, `Shift`, `N`. A chord on the `+` or `-`
-/// key cannot be told apart once joined, so it stays in one cap.
-fn caps(chord: &str) -> Vec<&str> {
-    let parts: Vec<&str> = chord.split('+').collect();
-    if parts.iter().any(|p| p.is_empty()) {
-        vec![chord]
-    } else {
-        parts
-    }
-}
+type Section = (String, Vec<Shortcuts>);
 
 /// Split the cards, in order, into two columns of about the same height. Returns how many go in
 /// the left one.
@@ -87,25 +87,28 @@ fn key_cap(text: &str, cx: &App) -> Div {
         .child(text.to_owned())
 }
 
-/// The keys of one row: alternatives ("Enter / F2") side by side, each a run of caps.
-fn keys_view(keys: &str, cx: &App) -> Div {
+/// The keys of one row: alternatives ("Enter or F2") side by side, each a run of caps.
+fn keys_view(keys: &[Caps], cx: &App) -> Div {
     let mut row = h_flex().flex_shrink_0().gap(ui::space::XS).items_center();
-    for (i, chord) in keys.split(" / ").enumerate() {
+    for (i, steps) in keys.iter().enumerate() {
         if i > 0 {
-            row = row.child(ui::caption("or", cx));
+            row = row.child(ui::caption("or", cx).id(("or", i)));
         }
-        let mut group = h_flex().gap(px(3.));
-        for cap in caps(chord) {
-            group = group.child(key_cap(cap, cx));
+        for caps in steps {
+            row = row.child(
+                h_flex()
+                    .gap(px(3.))
+                    .children(caps.iter().map(|cap| key_cap(cap, cx))),
+            );
         }
-        row = row.child(group);
     }
     row
 }
 
-fn section_card((title, rows): &Section, cx: &App) -> Div {
+fn section_card((title, rows): &Section, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     v_flex()
+        .id(SharedString::from(title.clone()))
         .border_1()
         .border_color(theme.border)
         .rounded(ui::RADIUS)
@@ -120,8 +123,9 @@ fn section_card((title, rows): &Section, cx: &App) -> Div {
                 .text_color(theme.primary)
                 .child(title.clone()),
         )
-        .children(rows.iter().map(|(keys, help)| {
+        .children(rows.iter().enumerate().map(|(i, row)| {
             h_flex()
+                .id(("shortcut", i))
                 .gap(ui::space::MD)
                 .justify_between()
                 .items_center()
@@ -129,33 +133,29 @@ fn section_card((title, rows): &Section, cx: &App) -> Div {
                 .py(px(5.))
                 .border_t_1()
                 .border_color(theme.border.opacity(0.5))
-                .child(div().min_w_0().text_size(ui::text::MD).child(help.clone()))
-                .child(keys_view(keys, cx))
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .gap(ui::space::SM)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_size(ui::text::MD)
+                                .child(row.help.clone()),
+                        )
+                        .when(row.changed, |el| {
+                            el.child(ui::caption(t!("shortcuts-changed"), cx).id(("changed", i)))
+                        }),
+                )
+                .child(keys_view(&row.keys, cx))
         }))
 }
 
 pub fn open_shortcuts(window: &mut Window, cx: &mut App) {
-    let mut sections: Vec<Section> = grouped(DEFAULT_BINDINGS)
+    let sections: Vec<Section> = grouped(table(cx))
         .into_iter()
-        .map(|(title, rows)| {
-            let rows = rows
-                .into_iter()
-                .map(|(keys, help)| (keys, help.to_owned()))
-                .collect();
-            (title.to_owned(), rows)
-        })
+        .map(|(title, rows)| (title.to_owned(), rows))
         .collect();
-    let custom: Vec<(String, String)> = cx
-        .global::<AppState>()
-        .settings
-        .user
-        .keybindings
-        .iter()
-        .map(|(k, v)| (display_keys(k), v.clone()))
-        .collect();
-    if !custom.is_empty() {
-        sections.push(("Your overrides (settings.toml)".to_owned(), custom));
-    }
     let split = left_column(&sections.iter().map(|s| s.1.len()).collect::<Vec<_>>());
     window.open_dialog(cx, move |d, window, cx| {
         let viewport = window.viewport_size();
@@ -181,6 +181,17 @@ pub fn open_shortcuts(window: &mut Window, cx: &mut App) {
                             .child(column(left))
                             .child(column(right)),
                     ),
+            )
+            .child(
+                h_flex().pt(ui::space::MD).justify_end().child(
+                    Button::new("shortcuts-change")
+                        .small()
+                        .label(t!("keymap-change"))
+                        .on_click(|_, window, cx| {
+                            window.close_dialog(cx);
+                            crate::keymap_page::open_keymap(window, cx);
+                        }),
+                ),
             )
     });
 }
@@ -248,30 +259,21 @@ pub fn open_about(window: &mut Window, cx: &mut gpui_kit::App) {
 
 #[cfg(test)]
 mod tests {
+    use saveslot_core::keymap::{Entry, KeymapFile, Os};
+
     use super::*;
+    use crate::keymap::table_of;
 
     #[test]
-    fn every_default_binding_appears_in_the_overlay() {
-        let groups = grouped(DEFAULT_BINDINGS);
-        let shown: usize = groups
+    fn every_shortcut_appears_in_the_overlay() {
+        let table = table_of(&KeymapFile::default());
+        let shown: usize = grouped(&table)
             .iter()
-            .map(|(_, rows)| {
-                rows.iter()
-                    .map(|(k, _)| k.matches(" / ").count() + 1)
-                    .sum::<usize>()
-            })
+            .flat_map(|(_, rows)| rows)
+            .map(|r| r.keys.len())
             .sum();
-        assert_eq!(shown, DEFAULT_BINDINGS.len());
-        for b in DEFAULT_BINDINGS {
-            assert!(!b.help.is_empty(), "{} needs help text", b.action);
-        }
-    }
-
-    #[test]
-    fn a_chord_is_drawn_as_one_cap_per_key() {
-        assert_eq!(caps("Ctrl+Shift+N"), ["Ctrl", "Shift", "N"]);
-        assert_eq!(caps("Ctrl+/"), ["Ctrl", "/"]);
-        assert_eq!(caps("Ctrl++"), ["Ctrl++"]);
+        let all: usize = table.rows().iter().map(|r| r.keys.len()).sum();
+        assert_eq!(shown, all);
     }
 
     #[test]
@@ -283,12 +285,36 @@ mod tests {
 
     #[test]
     fn two_chords_for_one_action_share_a_row() {
-        let rows = &grouped(DEFAULT_BINDINGS)
+        let rows = &grouped(&table_of(&KeymapFile::default()))
             .into_iter()
             .find(|(t, _)| *t == "Data grid")
             .unwrap()
             .1;
-        let edit = rows.iter().find(|(_, h)| *h == "Edit the cell").unwrap();
-        assert_eq!(edit.0, "Enter / F2");
+        let edit = rows.iter().find(|r| r.help == "Edit the cell").unwrap();
+        assert_eq!(edit.keys, [[["Enter"]], [["F2"]]]);
+    }
+
+    #[test]
+    fn what_the_user_changed_is_marked_and_what_has_no_key_is_left_out() {
+        let entry = |command, keys: &[&str]| Entry {
+            command,
+            area: Area::DataGrid,
+            keys: keys
+                .iter()
+                .map(|k| Keys::parse(k, Os::current()).unwrap())
+                .collect(),
+        };
+        let rows = grouped(&table_of(&KeymapFile {
+            entries: vec![entry("EditCell", &["f4"]), entry("InsertRow", &[])],
+            ..KeymapFile::default()
+        }));
+        let rows: Vec<&Shortcuts> = rows.iter().flat_map(|(_, rows)| rows).collect();
+        let changed: Vec<&str> = rows
+            .iter()
+            .filter(|r| r.changed)
+            .map(|r| r.help.as_str())
+            .collect();
+        assert_eq!(changed, ["Edit the cell"]);
+        assert!(rows.iter().all(|r| r.help != "Insert a row"));
     }
 }

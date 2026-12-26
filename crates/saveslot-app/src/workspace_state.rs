@@ -9,16 +9,18 @@ mod git;
 mod index;
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::{App, Entity};
 use saveslot_core::workspace::{
-    Mapping, RelPath, not_shareable, resolve_mapping, secret_key, shareable_source,
+    Mapping, RelPath, leaves_workspace, not_shareable, resolve_mapping, secret_key,
+    shareable_source,
 };
 use saveslot_core::{AuthSource, ConnectionProfile, EnvTag, VirtualSchema};
 use saveslot_store::{OpenWorkspace, Store, WorkspaceError, WorkspaceUser, open_workspace};
 use uuid::Uuid;
 
+use crate::query_tab::leads_out;
 use crate::state::AppState;
 
 pub(crate) use index::Index;
@@ -26,6 +28,8 @@ pub(crate) use index::Index;
 struct Entry {
     /// The id in the file, which mappings refer to.
     source: Uuid,
+    /// The tag in the file, which the user's own hides.
+    tag: EnvTag,
     profile: ConnectionProfile,
 }
 
@@ -77,12 +81,11 @@ impl WorkspaceState {
                 "This workspace was made by a newer SaveSlot and will not be changed.".into(),
             );
         }
-        self.notice = (!notes.is_empty()).then(|| notes.join("\n"));
         self.mappings = self.open.doc.mappings();
         let workspace = self.open.doc.id();
         self.entries = sources
             .into_iter()
-            .map(|mut p| {
+            .filter_map(|mut p| {
                 let source = p.id;
                 p.id = secret_key(workspace, &p);
                 if let Some(file) = &mut p.sqlite
@@ -90,15 +93,35 @@ impl WorkspaceState {
                 {
                     file.path = self.open.root.join(&file.path);
                 }
+                if let Some(ddl) = &mut p.ddl {
+                    if ddl.path == Path::new(".") {
+                        ddl.path = self.open.root.clone();
+                    } else {
+                        ddl.path = self.open.root.join(&ddl.path);
+                        if leads_out(&ddl.path, &self.open.root) {
+                            notes.push(format!(
+                                "{}: left out, because a link leads it outside the workspace.",
+                                p.name
+                            ));
+                            return None;
+                        }
+                    }
+                }
                 if let Some(own) = self.user.password_sources.get(&p.id) {
                     p.auth_source = own.clone();
                 }
-                if let Some(tag) = self.user.colors.get(&source) {
-                    p.color = *tag;
+                let tag = p.color;
+                if let Some(own) = self.user.colors.get(&source) {
+                    p.color = *own;
                 }
-                Entry { source, profile: p }
+                Some(Entry {
+                    source,
+                    tag,
+                    profile: p,
+                })
             })
             .collect();
+        self.notice = (!notes.is_empty()).then(|| notes.join("\n"));
     }
 
     pub fn sources(&self) -> impl Iterator<Item = &ConnectionProfile> {
@@ -107,6 +130,17 @@ impl WorkspaceState {
 
     pub fn source(&self, id: Uuid) -> Option<&ConnectionProfile> {
         self.sources().find(|p| p.id == id)
+    }
+
+    /// Whether the file or the user tags this data source production.
+    pub fn tagged_production(&self, id: Uuid) -> bool {
+        self.entry(id)
+            .is_some_and(|e| e.tag == EnvTag::Prod || e.profile.color == EnvTag::Prod)
+    }
+
+    /// The workspace folder, for one of its data sources.
+    pub fn root_of(&self, id: Uuid) -> Option<&Path> {
+        self.source(id).map(|_| self.open.root.as_path())
     }
 
     fn entry(&self, id: Uuid) -> Option<&Entry> {
@@ -142,6 +176,14 @@ impl WorkspaceState {
             && let Ok(inside) = db.path.strip_prefix(&self.open.root)
         {
             db.path = inside.to_path_buf();
+        }
+        if let Some(ddl) = &mut file.ddl {
+            // Refused here: once written, the data source would be left out when read back.
+            let outside = "A workspace data source can only use a folder inside the workspace.";
+            ddl.path = self.inside(&ddl.path).ok_or(outside)?;
+            if leaves_workspace(ddl) {
+                return Err(outside.into());
+            }
         }
         let before = self.open.doc.clone();
         self.open.doc.set_source(&file);
@@ -190,6 +232,24 @@ impl WorkspaceState {
         self.keep_user(store);
         self.reload();
         Ok(())
+    }
+
+    /// `folder` as a DDL data source names it in the file: relative, with `/` separators, and `.`
+    /// for the workspace folder. `None` when the folder it really is, links followed, is not in
+    /// the workspace.
+    fn inside(&self, folder: &Path) -> Option<PathBuf> {
+        // The workspace root is canonical, so the folder has to be for the two to compare: it may
+        // be reached through a link, and Windows canonical paths are spelled `\\?\C:\…`.
+        let real = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+        let rel = self.relative(&real)?;
+        // For a folder that is not there, so could not be resolved above.
+        if leads_out(&real, &self.open.root) {
+            return None;
+        }
+        Some(match rel.as_str() {
+            "" => ".".into(),
+            path => path.into(),
+        })
     }
 
     fn relative(&self, path: &Path) -> Option<RelPath> {
@@ -280,6 +340,11 @@ impl WorkspaceState {
             .map(|e| &e.profile)
     }
 
+    /// The id in the file of the data source the app knows as `profile`.
+    pub fn id_in_file(&self, profile: Uuid) -> Option<Uuid> {
+        self.entry(profile).map(|e| e.source)
+    }
+
     /// The data sources a mapping can name: id in the file, and name.
     pub fn choices(&self) -> Vec<(Uuid, String)> {
         self.entries
@@ -313,11 +378,7 @@ impl WorkspaceState {
     }
 
     /// Remember which folders outside the workspace this user lists beside it.
-    pub fn set_attached(
-        &mut self,
-        store: &Store,
-        attached: Vec<std::path::PathBuf>,
-    ) -> Result<(), String> {
+    pub fn set_attached(&mut self, store: &Store, attached: Vec<PathBuf>) -> Result<(), String> {
         self.user.attached = attached;
         store
             .save_workspace_user(self.open.doc.id(), &self.user)

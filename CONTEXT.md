@@ -6,6 +6,7 @@ One word per concept, the same in code, UI text and docs. Decisions are in `docs
 
 - **Profile**: a saved connection. The explorer and some UI text call it a **data source**.
 - **Session**: a live connection, served by one actor.
+- **DDL folder**: a data source that is a folder of `.sql` files. It has structure and no server, so nothing runs on it.
 - **Capability**: something an engine or server can do. The UI asks for capabilities, never for the engine.
 
 ## Data
@@ -22,6 +23,8 @@ One word per concept, the same in code, UI text and docs. Decisions are in `docs
 
 - **Console**: a query tab that is not a file. Its unsaved text is a **draft**.
 - **Main window**: the application window of a connected data source (code: `saveslot-app::main_window`).
+- **Keymap**: the shortcuts in use: a **preset** (SaveSlot, DataGrip or VS Code) with the user's changes on top (ADR-100).
+- **Area**: the place where a shortcut works, such as the SQL editor. The innermost area wins.
 
 ## Workspaces (ADR-085)
 
@@ -29,4 +32,5 @@ One word per concept, the same in code, UI text and docs. Decisions are in `docs
 - **Workspace data source**: a data source defined in the workspace and committed with it, never with a secret.
 - **Global data source**: one of the user's own, outside any workspace.
 - **Mapping**: which data source, database and schema a file or folder belongs to.
+- **Run configuration**: a named way to run a script: SQL file, data source, database, schema, transaction mode, values. Its **place** is the workspace or this computer. Made from a console, it has a file of its own (ADR-101).
 - **Scratch**: a file kept in the config folder, belonging to no workspace.

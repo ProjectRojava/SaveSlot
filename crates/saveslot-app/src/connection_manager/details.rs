@@ -16,7 +16,7 @@ use super::{ConnectionManager, env_badge};
 use crate::actions::*;
 use crate::engine_icon::EngineIcon;
 use crate::i18n::t;
-use crate::keymap::CTX_CONNECTION_MANAGER;
+use crate::keymap::context_of;
 use crate::state::AppState;
 use crate::theme::{env_color, is_dark};
 use crate::ui;
@@ -96,7 +96,28 @@ struct Section {
 
 fn sections(p: &ConnectionProfile, last_used: Age) -> Vec<Section> {
     let mut out = Vec::new();
-    if let Some(s) = p.sqlite.as_ref().filter(|_| !p.engine.is_networked()) {
+    if let Some(ddl) = &p.ddl {
+        out.push(Section {
+            title: t!("ddl-folder"),
+            fields: vec![
+                Field::new(
+                    t!("connections-field-path"),
+                    ddl.path.display().to_string(),
+                    true,
+                ),
+                Field::new(
+                    t!("connections-field-dialect"),
+                    p.engine.display_name(),
+                    false,
+                ),
+                Field::new(
+                    t!("connections-field-schema"),
+                    ddl.default_schema(p.engine),
+                    false,
+                ),
+            ],
+        });
+    } else if let Some(s) = p.sqlite.as_ref().filter(|_| !p.engine.is_networked()) {
         out.push(Section {
             title: t!("connections-section-file"),
             fields: vec![Field::new(
@@ -166,10 +187,15 @@ impl ConnectionManager {
         let st = cx.global::<AppState>();
         let last_server = st.last_server(p.id);
         let engine = p.engine_reached(last_server);
-        let server: SharedString = last_server
-            .unwrap_or(engine.display_name())
-            .to_owned()
-            .into();
+        let is_folder = p.ddl.is_some();
+        let server: SharedString = if is_folder {
+            t!("ddl-folder").into()
+        } else {
+            last_server
+                .unwrap_or(engine.display_name())
+                .to_owned()
+                .into()
+        };
         let last_used = age(now_secs(), st.last_used(p.id));
         let connecting = self.connecting.is_some();
 
@@ -212,7 +238,8 @@ impl ConnectionManager {
                             .child(ui::caption(server, cx))
                             .children(env_badge(shown, dark, cx.theme().background, cx))
                             .children(
-                                p.read_only
+                                // Nothing runs in a folder, so there is nothing to guard.
+                                (p.read_only && !is_folder)
                                     .then(|| ui::badge(t!("connections-read-only"), muted, cx)),
                             ),
                     ),
@@ -220,7 +247,9 @@ impl ConnectionManager {
 
         // Say what the tag means before the user connects. Confirmation follows the profile's own
         // tag (as the dialogs check it), not one inherited from its folder.
-        let notice = if p.color == EnvTag::Prod {
+        let notice = if is_folder {
+            None
+        } else if p.color == EnvTag::Prod {
             Some((
                 IconName::TriangleAlert,
                 cx.theme().danger,
@@ -265,7 +294,11 @@ impl ConnectionManager {
                                 .label(t!("connections-connect"))
                                 .loading(connecting)
                                 .disabled(connecting)
-                                .tooltip_with_action(t!("connections-connect-tip"), &Connect, None)
+                                .tooltip_with_action(
+                                    t!("connections-connect-tip"),
+                                    &Connect,
+                                    context_of(&Connect),
+                                )
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.connect_selected(window, cx)
                                 })),
@@ -278,7 +311,7 @@ impl ConnectionManager {
                                 .tooltip_with_action(
                                     t!("connections-edit-button"),
                                     &EditConnection,
-                                    None,
+                                    context_of(&EditConnection),
                                 )
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.edit_selected(window, cx)
@@ -299,7 +332,7 @@ impl ConnectionManager {
                                 |this, _, window, cx| this.duplicate_selected(window, cx),
                             )),
                         )
-                        .children(p.engine.is_networked().then(|| {
+                        .children(p.is_networked().then(|| {
                             ui::action_button(
                                 "details-copy-string",
                                 IconName::Link,
@@ -400,7 +433,7 @@ impl ConnectionManager {
         }
 
         let hint = |label: String, action: &dyn gpui_kit::Action| {
-            ui::shortcut_hint_in(label, action, Some(CTX_CONNECTION_MANAGER), window, cx)
+            ui::shortcut_hint(label, action, window, cx)
         };
         let hints = v_flex()
             .gap(ui::space::XS)
@@ -436,7 +469,7 @@ impl ConnectionManager {
 
 #[cfg(test)]
 mod tests {
-    use saveslot_core::{ConnectionProfile, SqliteSettings};
+    use saveslot_core::{ConnectionProfile, DdlSettings, SqliteSettings};
 
     use super::{Age, age, panel_width, sections};
 
@@ -464,6 +497,21 @@ mod tests {
         );
         let file = ConnectionProfile::sqlite("local", SqliteSettings::new("/tmp/x.db"));
         assert_eq!(shape(&file), [1, 1], "file, activity");
+        let folder = ConnectionProfile::ddl_folder(
+            "Shop schema",
+            server.engine,
+            DdlSettings {
+                path: "/code/shop/db".into(),
+                schema: None,
+                read_first: Vec::new(),
+            },
+        );
+        assert_eq!(shape(&folder), [3, 1], "folder, activity");
+        let shown: Vec<String> = sections(&folder, Age::Never)
+            .iter()
+            .flat_map(|s| s.fields.iter().map(|f| f.value.to_string()))
+            .collect();
+        assert_eq!(shown[..3], ["/code/shop/db", "PostgreSQL", "public"]);
     }
 
     #[test]

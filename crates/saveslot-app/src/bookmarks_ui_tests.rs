@@ -51,7 +51,6 @@ fn bookmarks_show_in_the_window_and_jump(cx: &mut TestAppContext) {
         q.update(cx, |q, cx| q.set_caret(16, w, cx))
     })
     .unwrap();
-    cx.update(crate::keymap::bind_keys);
     f.key(cx, "f11");
     f.key(cx, "f11");
     f.key(cx, "f11");
@@ -127,6 +126,7 @@ fn model() -> DatabaseModel {
             fingerprint: None,
             objects: vec![t],
             dependencies: Vec::new(),
+            below: None,
         }],
         shared: Vec::new(),
     }

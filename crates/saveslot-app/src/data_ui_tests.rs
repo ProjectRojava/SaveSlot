@@ -1595,8 +1595,6 @@ fn a_space_typed_in_the_filter_bar_is_text_not_a_grid_shortcut(cx: &mut TestAppC
     })
     .unwrap();
     frame(cx, &c);
-    // The app's own bindings are what swallowed it.
-    cx.update(crate::keymap::bind_keys);
     cx.simulate_keystrokes(c.window, "a n d space i d");
     cx.run_until_parked();
     assert_eq!(

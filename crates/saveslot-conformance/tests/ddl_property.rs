@@ -3,16 +3,17 @@
 //! compare. An empty comparison is the proof. PostgreSQL and CockroachDB use a schema of their
 //! own per pair (`phase14_prop_…`), SQLite a file of its own.
 //!
-//! `SAVESLOT_DDL_PAIRS` sets the number of pairs per engine (default 8; nightly runs 1,000).
+//! `SAVESLOT_DDL_PAIRS` sets the number of pairs per engine (default 8; the weekly CI run
+//! uses 1,000 on PostgreSQL and 100 on CockroachDB, where a pair takes many seconds).
 
 use proptest::strategy::{Strategy, ValueTree};
 use proptest::test_runner::TestRunner;
 use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets};
-use saveslot_core::{EngineKind, SchemaStatement};
+use saveslot_core::{Capabilities, EngineKind, SchemaStatement};
 use saveslot_model::{Body, DatabaseModel, Level, ObjectKind, SchemaModel};
 use saveslot_pg::SessionHandle;
 use saveslot_schema::generate::{ROLES, database};
-use saveslot_schema::{DdlOptions, DiffOptions, Side, Subject, ddl_text, diff, script};
+use saveslot_schema::{DdlError, DdlOptions, DiffOptions, Side, Subject, ddl_text, diff, script};
 
 fn pairs() -> usize {
     std::env::var("SAVESLOT_DDL_PAIRS")
@@ -77,7 +78,8 @@ fn statements(
     from: &DatabaseModel,
     to: &DatabaseModel,
     as_read: bool,
-) -> Vec<SchemaStatement> {
+    caps: Capabilities,
+) -> Result<Vec<SchemaStatement>, DdlError> {
     let side = |model| Side {
         model,
         engine: t.engine,
@@ -100,14 +102,28 @@ fn statements(
     let options = DdlOptions {
         owners: true,
         grants: true,
+        fixed_indexed_types: !caps.contains(Capabilities::RETYPE_INDEXED_COLUMN),
         ..DdlOptions::default()
     };
     script(&changes, side(from), side(to), &options)
-        .unwrap_or_else(|e| panic!("{}: {e}\nfrom {from:#?}\nto {to:#?}", t.name()))
 }
 
 fn apply(t: &Target, s: &SessionHandle, from: &DatabaseModel, to: &DatabaseModel, as_read: bool) {
-    let script = statements(t, from, to, true);
+    let caps = s.info().capabilities;
+    let unwritable = |from: &DatabaseModel, e: DdlError| -> Vec<SchemaStatement> {
+        panic!("{}: {e}\nfrom {from:#?}\nto {to:#?}", t.name())
+    };
+    let script = match statements(t, from, to, true, caps) {
+        // CockroachDB before 26.4 refuses this change, and so does the generator.
+        Err(DdlError::Unsupported { object, reason })
+            if !caps.contains(Capabilities::RETYPE_INDEXED_COLUMN)
+                && reason.contains("while the index") =>
+        {
+            eprintln!("{}: not applied: {object}: {reason}", t.name());
+            return;
+        }
+        script => script.unwrap_or_else(|e| unwritable(from, e)),
+    };
     if script.is_empty() {
         return;
     }
@@ -115,7 +131,7 @@ fn apply(t: &Target, s: &SessionHandle, from: &DatabaseModel, to: &DatabaseModel
     block_on(s.run_schema(script.clone()))
         .unwrap_or_else(|e| panic!("{}: {e}\nrunning:\n{}", t.name(), text.join(";\n")));
     let got = read(t, s, &to.schemas[0].name);
-    let left_over = statements(t, &got, to, as_read);
+    let left_over = statements(t, &got, to, as_read, caps).unwrap_or_else(|e| unwritable(&got, e));
     let left_over: Vec<&str> = left_over.iter().map(|s| s.sql.as_str()).collect();
     assert!(
         left_over.is_empty(),
@@ -317,11 +333,17 @@ fn the_ddl_tab_text_recreates_the_relations_of_a_schema() {
             }
         }
         let copy = read(&t, &s, &to);
-        let left_over: Vec<String> =
-            statements(&t, &moved(original, t.database(), &to), &copy, false)
-                .into_iter()
-                .map(|s| s.sql)
-                .collect();
+        let left_over: Vec<String> = statements(
+            &t,
+            &moved(original, t.database(), &to),
+            &copy,
+            false,
+            s.info().capabilities,
+        )
+        .expect("writable")
+        .into_iter()
+        .map(|s| s.sql)
+        .collect();
         assert!(left_over.is_empty(), "{left_over:#?}");
     }
 }

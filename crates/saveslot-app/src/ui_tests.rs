@@ -10,6 +10,7 @@ use saveslot_store::{MemorySecretStore, SecretStore as _, Store};
 
 use crate::actions::ToggleTheme;
 use crate::app_view::{AppView, Screen};
+use crate::keymap_ui_tests::say_yes;
 use crate::state::{AppState, Settings};
 use crate::theme;
 
@@ -40,6 +41,7 @@ pub(crate) fn setup(cx: &mut TestAppContext) -> Store {
             workspace: None,
         });
         crate::op_log::install(&runtime, cx);
+        crate::keymap::bind_keys(cx);
     });
     store
 }
@@ -57,7 +59,49 @@ pub(crate) fn open(
     (win.into(), view.unwrap())
 }
 
-/// Run the executors until `cond` holds (the driver runtime lives on real threads).
+/// Texts of the labels drawn in the window's last frame whose id an earlier label already has.
+///
+/// Such a label is missing for screen readers, and GPUI's debug builds panic on it while one is
+/// connected. The test window cannot build the accessibility tree (nothing can activate it), so
+/// this compares the id paths GPUI Kit records for its own test queries, which the tree's node ids
+/// are made from.
+pub(crate) fn labels_sharing_an_id(window: &gpui_kit::Window) -> Vec<String> {
+    use gpui_kit::base::test_support::{snapshots, texts};
+    let labels: std::collections::HashSet<_> = snapshots(window)
+        .iter()
+        .filter(|e| e.role() == Some(gpui_kit::Role::Label))
+        .map(|e| e.path().to_vec())
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    texts(window)
+        .iter()
+        .filter(|t| !t.text().is_empty() && labels.contains(t.path()))
+        .filter(|t| !seen.insert(t.path().to_vec()))
+        .map(|t| t.text().to_owned())
+        .collect()
+}
+
+/// Fails if two labels of an open window share an id. Only windows around `Root` count: it clears
+/// the recorded texts as it renders, so elsewhere they add up over frames.
+#[track_caller]
+pub(crate) fn assert_labels_have_their_own_ids(cx: &mut TestAppContext) {
+    for window in cx.windows() {
+        if window.downcast::<gpui_kit::component::Root>().is_none() {
+            continue;
+        }
+        let shared = cx
+            .update_window(window, |_, w, _| labels_sharing_an_id(w))
+            .unwrap_or_default();
+        assert!(
+            shared.is_empty(),
+            "these labels share their id with another one (see `ui::named_label`): {shared:?}"
+        );
+    }
+}
+
+/// Run the executors until `cond` holds (the driver runtime lives on real threads). What is on
+/// screen then must have distinct label ids, so every screen a test waits for is checked.
+#[track_caller]
 pub(crate) fn wait_for(
     cx: &mut TestAppContext,
     what: &str,
@@ -69,6 +113,7 @@ pub(crate) fn wait_for(
         std::thread::sleep(Duration::from_millis(20));
         cx.run_until_parked();
         if cond(cx) {
+            assert_labels_have_their_own_ids(cx);
             return;
         }
     }
@@ -681,8 +726,6 @@ fn pasting_a_rejected_url_says_why_at_once(cx: &mut TestAppContext) {
 fn pressing_enter_in_the_url_box_does_not_connect_the_selected_profile(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
     let _store = setup(cx);
-    // The app's own bindings (Enter → Connect) are what the bug needs.
-    cx.update(crate::keymap::bind_keys);
     let (window, view) = open(cx);
     let conns = view.read_with(cx, |v, _| v.connections.clone());
     let mut p = ConnectionProfile::new("previous");
@@ -867,7 +910,7 @@ fn closing_a_connection_form_with_edits_asks_before_discarding(cx: &mut TestAppC
 
     cx.simulate_keystrokes(window, "escape");
     frame(cx);
-    cx.simulate_keystrokes(window, "enter");
+    say_yes(cx, window);
     cx.run_until_parked();
     assert!(conns.read_with(cx, |m, _| m.form().is_none()), "discarded");
     assert!(
@@ -964,6 +1007,38 @@ fn switching_the_form_to_a_file_leaves_the_server_only_tabs(cx: &mut TestAppCont
         form.read_with(cx, |f, _| f.tab_for_test()),
         FormTab::Connection
     );
+}
+
+/// Every tab of the form names many fields through one helper. Each name needs its own id, or
+/// screen readers miss all but the first and debug builds panic when one is connected.
+#[gpui_kit::test]
+fn every_label_of_the_connection_form_has_its_own_id(cx: &mut TestAppContext) {
+    let _store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    for engine in EngineKind::ALL {
+        cx.update_window(window, |_, w, cx| {
+            form.update(cx, |f, cx| f.set_engine_for_test(engine, w, cx))
+        })
+        .unwrap();
+        for tab in form.read_with(cx, |f, _| f.tabs_for_test()) {
+            form.update(cx, |f, cx| f.show_tab_for_test(tab, cx));
+            cx.run_until_parked();
+            let labels = cx
+                .update_window(window, |_, w, cx| {
+                    w.draw(cx).clear(cx);
+                    gpui_kit::base::test_support::texts(w).len()
+                })
+                .unwrap();
+            assert!(labels > 0, "{engine:?} {tab:?} drew no text");
+            assert_labels_have_their_own_ids(cx);
+        }
+    }
 }
 
 /// Choosing MySQL or MariaDB moves a default port, offers `~/.my.cnf` instead of `~/.pgpass` and

@@ -33,6 +33,22 @@ pub fn fetch_source(
     if let Some(text) = conns.read(cx).object_source(&o.database, &o.id) {
         return Task::ready(Ok(text));
     }
+    let c = conns.read(cx);
+    // Without a server there is nothing to describe: the model is all there is.
+    if relation_kind_of(o.kind).is_some() && !c.runs_statements() {
+        let engine = c.session.info().engine;
+        let Some(model) = c.models.get(&o.database).and_then(|m| m.model.clone()) else {
+            return Task::ready(Err(t!(
+                "source-none",
+                name = o.name.clone(),
+                kind = o.kind.label()
+            )));
+        };
+        let (schema, name) = (o.schema.clone(), o.name.clone());
+        return cx.background_spawn(async move {
+            saveslot_schema::ddl_text(&model, engine, &schema, &name).map_err(|e| e.to_string())
+        });
+    }
     let weak = conns.downgrade();
     let o = o.clone();
     cx.spawn(async move |cx| {

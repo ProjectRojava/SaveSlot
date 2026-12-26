@@ -23,10 +23,12 @@ pub use admin::{
     TopSort, activity_view, blocking_tree, distinct_values, filter_statements, membership_tree,
     needs_message, next_choice, settings_view, sort_statements,
 };
-pub use codec::{CodecError, decode_schema, decode_shared, encode_schema, encode_shared};
+pub use codec::{
+    CodecError, decode_schema, decode_shared, encode_schema, encode_shared, is_readable,
+};
 pub use convert::{body_from_description, kind_of, relation_kind_of};
 pub use docs::{DepDirection, DepRow, QuickDoc, comment_on_sql, dependency_rows, quick_doc};
-pub use drop::{Dependent, Effect, drop_preview, drop_statement, mentions};
+pub use drop::{Dependent, Effect, bare_word, drop_preview, drop_statement, mentioned, mentions};
 pub use index::ModelIndex;
 pub use levels::{NAMES_ONLY_ABOVE, choose_level};
 pub use refresh::{RefreshAction, decide, wanted_level};

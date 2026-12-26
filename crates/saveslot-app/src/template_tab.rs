@@ -407,7 +407,7 @@ impl Render for TemplateTab {
             .p_2()
             .child(templates)
             .children(unreadable.into_iter().map(|(n, e)| {
-                Label::new(format!("{n}.jinja could not be read: {e}"))
+                crate::ui::named_label(format!("{n}.jinja could not be read: {e}"))
                     .text_color(danger)
                     .text_size(px(12.))
             }))

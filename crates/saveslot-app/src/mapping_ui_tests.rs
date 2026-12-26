@@ -14,6 +14,7 @@ use saveslot_pg::SessionHandle;
 use uuid::Uuid;
 
 use crate::files_ui_tests::{Files, files_app};
+use crate::keymap_ui_tests::say_yes;
 use crate::query_tab::{QueryTab, RunScope};
 use crate::state::AppState;
 use crate::workspace_state;
@@ -38,7 +39,11 @@ impl Project {
 }
 
 /// A data source of the workspace: its id in the file, and as the app connects to it.
-fn add_source(cx: &mut TestAppContext, f: &Files, name: &str) -> (Uuid, ConnectionProfile) {
+pub(crate) fn add_source(
+    cx: &mut TestAppContext,
+    f: &Files,
+    name: &str,
+) -> (Uuid, ConnectionProfile) {
     let mut profile = ConnectionProfile::new(name);
     profile.host = "db.invalid".into();
     let file_id = profile.id;
@@ -55,7 +60,7 @@ fn add_source(cx: &mut TestAppContext, f: &Files, name: &str) -> (Uuid, Connecti
     (file_id, saved.unwrap())
 }
 
-fn map(cx: &mut TestAppContext, f: &Files, path: &std::path::Path, mapping: Mapping) {
+pub(crate) fn map(cx: &mut TestAppContext, f: &Files, path: &std::path::Path, mapping: Mapping) {
     cx.update_window(f.window, |_, _, cx| {
         workspace_state::current(cx).unwrap().update(cx, |w, cx| {
             w.set_mapping(path, Some(mapping)).unwrap();
@@ -150,6 +155,7 @@ fn two_schemas() -> DatabaseModel {
             fingerprint: None,
             objects: vec![t],
             dependencies: Vec::new(),
+            below: None,
         }
     };
     DatabaseModel {
@@ -276,7 +282,7 @@ fn switching_to_the_mapped_source_reopens_the_file(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     assert!(f.dialog(cx), "disconnecting is asked first");
-    f.key(cx, "enter");
+    say_yes(cx, f.window);
     f.view.read_with(cx, |v, cx| {
         assert!(v.main_window.is_none());
         assert_eq!(

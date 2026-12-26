@@ -103,7 +103,7 @@ impl AppState {
     /// Fill in the saved proxy password on a copy of a profile used to connect. A password typed in
     /// the form (already on the profile) wins.
     pub fn with_proxy_secret(&self, p: &mut ConnectionProfile) {
-        if p.transport.is_default() || p.proxy_password.is_some() {
+        if !p.is_networked() || p.transport.is_default() || p.proxy_password.is_some() {
             return;
         }
         let id = Self::proxy_secret_id(p.id);
@@ -139,7 +139,11 @@ impl AppState {
     }
 
     /// The remembered password for a profile: this session's first, then the keychain.
+    /// Nothing for a data source without a server: it has no password, whatever its file says.
     pub fn secret_for(&self, p: &ConnectionProfile) -> Option<Secret> {
+        if !p.is_networked() {
+            return None;
+        }
         if let Ok(Some(s)) = self.session_secrets.get(p.id) {
             return Some(s);
         }

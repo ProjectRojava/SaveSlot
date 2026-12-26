@@ -354,8 +354,9 @@ impl DropDialog {
                 .text_color(muted),
             );
         } else {
-            let rows = p.dependents.iter().map(|d| {
+            let rows = p.dependents.iter().enumerate().map(|(i, d)| {
                 h_flex()
+                    .id(("drop-dependent", i))
                     .gap_2()
                     .child(Label::new(format!("{}.{}", d.schema, d.name)))
                     .child(Label::new(d.kind.label()).text_color(muted))

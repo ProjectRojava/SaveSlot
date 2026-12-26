@@ -13,8 +13,9 @@ use saveslot_sql::{TokenKind, is_name};
 use crate::analysis::Analysis;
 use crate::cursor::{Tok, significant_tokens};
 use crate::names::{Folding, Name};
-use crate::scope::{ColumnOwner, RefKind, Reference, Resolved};
+use crate::scope::{ColumnOwner, RefKind, Reference, Resolved, Source};
 use crate::ty::Ty;
+use crate::walk::column_resolved;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
@@ -69,7 +70,7 @@ pub fn diagnostics(a: &Analysis) -> Vec<Diagnostic> {
             (Resolved::NotFound, RefKind::Column) => {
                 ("unknown-column", unknown_column(a, r, written))
             }
-            (Resolved::Ambiguous(c), _) => ("ambiguous-column", ambiguous(a, c, written)),
+            (Resolved::Ambiguous(c), _) => ("ambiguous-column", ambiguous(a, r, c, written)),
             _ => continue,
         };
         out.push(Diagnostic {
@@ -137,8 +138,21 @@ fn unknown_column(a: &Analysis, r: &Reference, written: &str) -> String {
     }
 }
 
-fn ambiguous(a: &Analysis, candidates: &[Resolved], written: &str) -> String {
-    let owners: Vec<String> = candidates.iter().filter_map(|c| owner_name(a, c)).collect();
+fn ambiguous(a: &Analysis, r: &Reference, candidates: &[Resolved], written: &str) -> String {
+    // The candidates come in the order of the sources, so each one is looked for after the last:
+    // both sides of a self-join have the same owner and differ only in their alias.
+    let sources = a.sources_at(r.range.start);
+    let mut sources = sources.iter().map(|v| v.source);
+    let owners: Vec<String> = candidates
+        .iter()
+        .filter_map(|candidate| {
+            sources
+                .find(|s| offers(a, s, candidate))
+                .and_then(|s| s.name.clone())
+                // Not a column of a `FROM` item.
+                .or_else(|| owner_name(a, candidate))
+        })
+        .collect();
     match owners.as_slice() {
         [] => format!("Column {written} is ambiguous. Qualify it with a table name."),
         [first, ..] => format!(
@@ -146,6 +160,14 @@ fn ambiguous(a: &Analysis, candidates: &[Resolved], written: &str) -> String {
             owners.join(" and ")
         ),
     }
+}
+
+/// Whether a bare name can mean this column of the source; one merged by `USING` cannot.
+fn offers(a: &Analysis, source: &Source, column: &Resolved) -> bool {
+    source.columns.iter().any(|c| {
+        column_resolved(&source.kind, source.name.clone(), c) == *column
+            && !source.merged.contains(&a.folding().model_key(&c.name))
+    })
 }
 
 fn owner_name(a: &Analysis, resolved: &Resolved) -> Option<String> {

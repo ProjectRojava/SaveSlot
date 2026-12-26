@@ -49,7 +49,7 @@ pub fn target_at(a: &Analysis, offset: usize) -> Option<UsageTarget> {
     let r = a.reference_at(offset)?;
     let parts = name_parts(a, &r.range);
     let last = parts.last()?;
-    // `INSERT INTO t (c)` sees the target twice: identical candidates are one answer.
+    // `DO UPDATE SET c = c + 1` sees the table twice: identical candidates are one answer.
     let resolved = match &r.resolved {
         Resolved::Ambiguous(c) if !c.is_empty() && c.iter().all(|x| x == &c[0]) => &c[0],
         other => other,
@@ -99,7 +99,7 @@ fn is_column(r: &Resolved, owner: &ObjectId, name: &str) -> bool {
             name: n,
             ..
         } => o == owner && same(n, name),
-        // `INSERT INTO t (c)` sees the target twice: all candidates are the same column.
+        // `DO UPDATE SET c = c + 1` sees the table twice: all candidates are the same column.
         Resolved::Ambiguous(c) => !c.is_empty() && c.iter().all(|c| is_column(c, owner, name)),
         _ => false,
     }

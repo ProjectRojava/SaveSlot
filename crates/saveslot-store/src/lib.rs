@@ -6,6 +6,7 @@ mod auth_source;
 mod bookmarks;
 mod connections;
 mod db;
+mod ddl_folder;
 mod diagrams;
 mod drafts;
 mod export_file;
@@ -20,11 +21,14 @@ mod history;
 mod index;
 #[cfg(test)]
 mod index_tests;
+mod keymap;
 mod layouts;
 mod model_store;
+mod newer;
 mod params;
 mod profile_file;
 mod routines;
+mod run_configs;
 mod script_files;
 mod secrets;
 mod settings;
@@ -40,23 +44,29 @@ pub use auth_source::{
 pub use bookmarks::{load_bookmarks, save_bookmarks};
 pub use connections::{CONNECTIONS_VERSION, LoadedConnections};
 pub use db::LocalDb;
+pub use ddl_folder::{
+    DdlFolder, DdlFolderError, DdlText, UnreadFile, is_sql_file, read_ddl_folder,
+};
 pub use diagrams::{DiagramPosition, DiagramState, DiagramTable};
 pub use drafts::{Draft, DraftStore, MAX_DRAFT_CHARS, Recovery};
 pub use export_file::{ExportSink, default_export_dir};
 pub use file_history::{FileHistory, HistorySnapshot, SnapshotReason};
 pub use files::{
-    DirEntry, FileError, FileStamp, MAX_TEXT_FILE, TextFile, create_dir, create_file, list_dir,
-    move_to_trash, read_text, rename, save_all_or_none, save_text, scratch_dir,
+    DirEntry, FileError, FileStamp, MAX_TEXT_FILE, TextFile, create_dir, create_file, create_text,
+    list_dir, move_to_trash, read_text, rename, save_all_or_none, save_text, scratch_dir,
 };
 pub use filters::{FilterHistory, MAX_FILTERS};
 pub use fsutil::atomic_write;
 pub use git::{GitState, GitStatus, GitUnreadable, Head, git_status, head_text};
 pub use history::{DEFAULT_MAX_ENTRIES, HistoryEntry, HistoryQuery, HistoryStore, MAX_SQL_CHARS};
 pub use index::{FileIndex, IndexEntry};
+pub use keymap::LoadedKeymap;
 pub use layouts::ColumnLayouts;
 pub use model_store::ModelStore;
+pub use newer::NewerFile;
 pub use params::{MAX_REMEMBERED, ParamStore};
 pub use routines::{MAX_VERSIONS, RoutineVersion, RoutineVersions};
+pub use run_configs::LoadedRunConfigs;
 pub use script_files::{ScriptFile, ScriptFileError, read_folder, write_all_or_none};
 pub use secrets::{
     KeyringSecretStore, MemorySecretStore, SecretError, SecretStore, open_secret_store,
@@ -94,6 +104,8 @@ pub enum StoreError {
     Db(#[from] rusqlite::Error),
     #[error("{0}")]
     Invalid(String),
+    #[error("{0}")]
+    Newer(NewerFile),
 }
 
 /// Window geometry remembered between launches.
@@ -209,6 +221,10 @@ impl Store {
             d.config_dir().to_path_buf(),
             d.data_dir().to_path_buf(),
         ))
+    }
+
+    pub(crate) fn database_path(&self) -> PathBuf {
+        self.data_dir.join(db::FILE)
     }
 
     pub fn log_dir(&self) -> PathBuf {

@@ -12,7 +12,7 @@ To try SaveSlot by hand against realistic data, use [the seeded MySQL image](../
 | MariaDB 11.8 | 33118 | `SAVESLOT_TEST_MARIADB_URL` | `mariadb://saveslot:saveslot@localhost:33118/saveslot` |
 | MariaDB 11.8, TLS only | 33218 | `SAVESLOT_TEST_MARIADB_TLS_URL` | `mariadb://saveslot:saveslot@localhost:33218/saveslot` |
 
-The nightly matrix adds MySQL 8.0 (33080) and 9 (33090) and MariaDB 10.11 (33110), started with
+The weekly matrix adds MySQL 8.0 (33080) and 9 (33090) and MariaDB 10.11 (33110), started with
 `docker compose -f dev/docker-compose.yml --profile mysql-matrix up -d --wait`; point the
 variables above at the port to test against one of them.
 

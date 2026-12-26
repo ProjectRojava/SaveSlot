@@ -1,6 +1,6 @@
 # ADR-092: Statements wait until a cancel has finished
 
-- **Status:** Accepted (v0.9).
+- **Status:** Accepted (v0.9). Extended by ADR-099: on CockroachDB the close of the cancel connection proves nothing.
 
 ## Context
 

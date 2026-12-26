@@ -108,7 +108,8 @@ each statement takes seconds, ran 150 (104 applied): none missed. The default pe
 (60 on CockroachDB) as the regression check.
 
 ## Consequences
-- Adding an object kind or field changes `MODEL_VERSION`; stored models are dropped, never migrated.
+- Adding an object kind or field changes `MODEL_VERSION`; stored models are dropped, never migrated. One
+  exception: version 6 is still read (ADR-098).
 - SQLite has no dependency catalog: view dependencies are not derived yet (a parser-based pass is Phase 11). A
   SQLite view whose table was dropped is listed without columns instead of failing the schema.
 - The pipeline is an API on `SessionHandle`; running it on connect, as a background task with the status bar's

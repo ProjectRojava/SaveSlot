@@ -193,6 +193,7 @@ impl Render for JobsTab {
                         .progress
                         .map_or(String::new(), |p| format!("{:.0}%", p * 100.0));
                     let mut row = h_flex()
+                        .id(SharedString::from(format!("job-{}", j.id)))
                         .gap_2()
                         .h(px(28.))
                         .border_b_1()

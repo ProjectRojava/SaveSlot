@@ -9,9 +9,11 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex};
-use gpui_kit::{AppContext as _, Context, ParentElement as _, Styled as _, Window};
-use saveslot_core::ExecOptions;
+use gpui_kit::{
+    AppContext as _, Context, InteractiveElement as _, ParentElement as _, Styled as _, Window,
+};
 use saveslot_core::workspace::Mapping;
+use saveslot_core::{Capabilities, ExecOptions, StatementOutcome};
 use saveslot_pg::SessionHandle;
 use saveslot_store::{FileError, FileStamp, SnapshotReason, TextFile};
 
@@ -213,7 +215,7 @@ impl QueryTab {
         .detach();
     }
 
-    fn apply_disk(
+    pub(crate) fn apply_disk(
         &mut self,
         path: &Path,
         read: Result<TextFile, FileError>,
@@ -466,7 +468,7 @@ impl QueryTab {
 
     // ---- mapping ----------------------------------------------------------------------------
 
-    fn mapping(&self, cx: &gpui_kit::App) -> Option<Mapping> {
+    pub(super) fn mapping(&self, cx: &gpui_kit::App) -> Option<Mapping> {
         let file = self.file.as_ref()?;
         Some(
             workspace_state::current(cx)?
@@ -502,6 +504,26 @@ impl QueryTab {
         })
     }
 
+    /// What the banner says of a file that is mapped elsewhere.
+    pub fn elsewhere_text(&self, cx: &gpui_kit::App) -> Option<String> {
+        let name = self.mapped_elsewhere(cx)?;
+        let target = self.mapping(cx).and_then(|m| m.source).and_then(|id| {
+            let workspace = workspace_state::current(cx)?;
+            workspace
+                .read(cx)
+                .source_in_file(id)
+                .map(|p| p.capabilities())
+        });
+        // Connecting to a folder of DDL files does not let the file run.
+        Some(
+            if target.is_some_and(|c| !c.contains(Capabilities::RUNS_STATEMENTS)) {
+                t!("file-elsewhere-banner-ddl", name = name)
+            } else {
+                t!("file-elsewhere-banner", name = name)
+            },
+        )
+    }
+
     /// Ask the file's own folder again. Reads the disk: on changes and runs, never in `render`.
     fn check_claim(&mut self, cx: &gpui_kit::App) {
         let Some(file) = &mut self.file else { return };
@@ -513,10 +535,12 @@ impl QueryTab {
         };
     }
 
-    /// The schema the file is mapped to, where the engine has schemas.
+    /// The schema of the run configuration, or the one the file is mapped to, where the engine has
+    /// schemas.
     pub(super) fn mapped_schema(&self, cx: &gpui_kit::App) -> Option<String> {
-        self.mapping(cx)?
-            .schema
+        self.configured_schema
+            .clone()
+            .or_else(|| self.mapping(cx)?.schema)
             .filter(|_| self.has_schemas(cx) && self.mapped_elsewhere(cx).is_none())
     }
 
@@ -537,8 +561,11 @@ impl QueryTab {
             }
             _ => return,
         }
+        self.configured_schema = None;
+        // A DDL folder is one database, whatever a server's are called.
         if let Some(database) = mapping.database
             && database != self.database
+            && self.conns.read(cx).runs_statements()
         {
             self.db_select
                 .update(cx, |s, cx| s.set_selected_value(&database, window, cx));
@@ -547,17 +574,43 @@ impl QueryTab {
         if let Some(schema) = self.mapped_schema(cx)
             && self.schema.as_ref() != Some(&schema)
         {
-            self.schema = Some(schema.clone());
-            self.schema_select
-                .update(cx, |s, cx| s.set_selected_value(&schema, window, cx));
-            self.language.set_search_path(vec![schema]);
+            self.show_schema(schema, window, cx);
             self.schema_unset = true;
-            self.schedule_analysis(cx);
         }
     }
 
-    /// Why nothing runs here: the file is for another data source.
+    pub(super) fn show_schema(
+        &mut self,
+        schema: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.schema = Some(schema.clone());
+        self.schema_select
+            .update(cx, |s, cx| s.set_selected_value(&schema, window, cx));
+        self.language.set_search_path(vec![schema]);
+        self.schedule_analysis(cx);
+    }
+
+    /// Nothing runs on a data source without a server.
+    pub(super) fn refuse_without_server(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(why) = self.conns.read(cx).refusal() else {
+            return false;
+        };
+        self.refuse(why, window, cx);
+        true
+    }
+
+    /// Why nothing runs here: there is no server, or the file is for another data source. Every
+    /// path that runs something or opens a session comes through here first.
     pub(super) fn refuse_elsewhere(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.refuse_without_server(window, cx) {
+            return true;
+        }
         self.check_claim(cx);
         let Some(block) = self.blocked(cx) else {
             return false;
@@ -577,14 +630,23 @@ impl QueryTab {
         if self.session.is_some() && !self.schema_unset {
             return None;
         }
-        let quoted = saveslot_core::sql::quote_ident(&schema).ok()?;
-        Some((schema, format!("SET search_path TO {quoted}")))
+        let set = self.choose_schema_sql(&schema, cx)?;
+        Some((schema, set))
     }
 
     pub(super) fn schema_was_set(&mut self, schema: &str) {
         // Inside a transaction a rollback would undo it: keep setting it until there is none.
         self.schema_unset = self.tx_open();
-        self.log(false, t!("mapping-schema-set", schema = schema.to_string()));
+        self.search_path_changed = true;
+        let schema = schema.to_string();
+        self.log(
+            false,
+            if self.configured_schema.is_some() {
+                t!("run-config-schema-set", schema = schema)
+            } else {
+                t!("mapping-schema-set", schema = schema)
+            },
+        );
     }
 
     /// Disconnect and connect to the data source the file is mapped to.
@@ -655,8 +717,11 @@ impl QueryTab {
                         s
                     }
                 };
-                session.execute(&set, ExecOptions::default()).await?;
-                Ok::<_, saveslot_core::CoreError>(())
+                let done = session.execute(&set, ExecOptions::default()).await?;
+                match done.outcome {
+                    StatementOutcome::Error(e) => Err(saveslot_core::CoreError::from(e)),
+                    _ => Ok(()),
+                }
             }
             .await;
             this.update_in(cx, |this, window, cx| match ready {
@@ -682,18 +747,16 @@ impl QueryTab {
             }
             Some(Block::Elsewhere(_)) | None => {}
         }
-        if let Some(name) = self.mapped_elsewhere(cx) {
+        if let Some((name, text)) = self.mapped_elsewhere(cx).zip(self.elsewhere_text(cx)) {
             return Some(
-                banner(cx)
-                    .child(t!("file-elsewhere-banner", name = name.clone()))
-                    .child(ui::spacer())
-                    .child(
-                        Button::new("switch-source")
-                            .small()
-                            .outline()
-                            .label(t!("file-switch-source", name = name))
-                            .on_click(cx.listener(|q, _, window, cx| q.switch_source(window, cx))),
-                    ),
+                banner(cx).child(text).child(ui::spacer()).child(
+                    Button::new("switch-source")
+                        .debug_selector(|| "switch-source".into())
+                        .small()
+                        .outline()
+                        .label(t!("file-switch-source", name = name))
+                        .on_click(cx.listener(|q, _, window, cx| q.switch_source(window, cx))),
+                ),
             );
         }
         let file = self.file.as_ref()?;

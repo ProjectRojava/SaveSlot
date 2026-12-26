@@ -23,6 +23,8 @@ The diff engine and DDL generators need the object model and the SQL parser and 
 ## Consequences
 
 - On CockroachDB a multi-statement change can stop half way. The preview says so, and the failure says what already ran.
+- The weekly run applies 1,000 random schema pairs on each PostgreSQL version and 100 on each CockroachDB version. Spike S26 estimated about 3 s per pair on CockroachDB; measured, it is about 7 s on a developer machine and up to 17 s on GitHub, so 1,000 would take hours.
+- A change CockroachDB is known to refuse is therefore refused by the generator, before anything runs: `ALTER COLUMN … TYPE … USING` on a primary key column (0A000 on 26.4.0 and 26.4.3), and before 26.4 on a column of an index that stays (0A000 on 26.3, found by the weekly run). `RETYPE_INDEXED_COLUMN` says which server it is; a snapshot or folder counts as a current one. SaveSlot does not drop and create the index by itself: a unique index would stop guarding the rows meanwhile, and the user should decide that.
 - The runner takes statements, not text, so nothing is re-split or re-generated between preview and run.
 
 ## Note (14c)

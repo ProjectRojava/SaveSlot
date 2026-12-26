@@ -153,16 +153,51 @@ pub(super) fn status_bar_frame(cx: &App) -> Stateful<Div> {
 }
 
 impl MainWindow {
-    /// The engine and the server's version.
+    /// The engine and the server's version, or that it is a folder and the dialect of its files.
+    pub(crate) fn server_label(&self, cx: &App) -> String {
+        let c = self.conns.read(cx);
+        let info = c.session.info();
+        if !c.runs_statements() {
+            return t!("status-ddl-folder", dialect = info.engine.display_name());
+        }
+        format!("{} {}", info.engine.display_name(), info.server_version)
+    }
+
+    /// [`server_label`](Self::server_label) as the bar shows it.
     pub(super) fn server_item(&self, cx: &App) -> Stateful<Div> {
-        let info = self.conns.read(cx).session.info().clone();
+        let c = self.conns.read(cx);
+        let info = c.session.info().clone();
+        // A folder has no version to tell; where it is says more.
+        let about = if c.runs_statements() {
+            info.version_string.clone()
+        } else {
+            c.profile.summary()
+        };
         let item = item_with(
             "status-server",
             EngineIcon::new(info.engine, rems(0.75)),
-            format!("{} {}", info.engine.display_name(), info.server_version),
+            self.server_label(cx),
         )
-        .tooltip(tip(info.version_string.clone()));
+        .debug_selector(|| "status-server".into())
+        .tooltip(tip(about));
         ui::data_font(item, cx)
+    }
+
+    /// What the environment block says when pointed at.
+    pub(crate) fn env_tip(&self, cx: &App) -> String {
+        let c = self.conns.read(cx);
+        // Nothing is applied to a data source without a server, so nothing is confirmed.
+        if c.profile.color == EnvTag::Prod && c.runs_statements() {
+            t!("status-env-prod-tip")
+        } else {
+            t!("status-env-tip", name = c.profile.name.clone())
+        }
+    }
+
+    /// "2 not read", for a DDL folder with something missing.
+    pub(crate) fn problems_label(&self, cx: &App) -> Option<String> {
+        let count = self.conns.read(cx).unread_count();
+        (count > 0).then(|| t!("ddl-folder-unread", count = count))
     }
 
     pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -176,6 +211,8 @@ impl MainWindow {
         let profile = c.profile.clone();
         let (lost, reconnecting, latency, sessions) =
             (c.lost, c.reconnecting, c.latency, c.session_count());
+        // A DDL folder has no server whose health, sessions or operations could be shown.
+        let runs = c.runs_statements();
         let network = info.capabilities.contains(Capabilities::NETWORK);
         let env = env_color(profile.color, dark);
         // The environment has the block and the top edge; the database has the background.
@@ -196,11 +233,7 @@ impl MainWindow {
                 EnvTag::Staging => IconName::FlaskConical,
                 _ => IconName::Tag,
             };
-            let tooltip = if profile.color == EnvTag::Prod {
-                t!("status-env-prod-tip")
-            } else {
-                t!("status-env-tip", name = profile.name.clone())
-            };
+            let tooltip = self.env_tip(cx);
             left.push(
                 h_flex()
                     .id("status-env")
@@ -286,8 +319,14 @@ impl MainWindow {
                 .child(dot(green))
                 .child(t!("status-local-file"))
         };
-        left.push(health.into_any_element());
-        left.push(rule(cx).into_any_element());
+        if runs {
+            left.push(
+                health
+                    .debug_selector(|| "status-health".into())
+                    .into_any_element(),
+            );
+            left.push(rule(cx).into_any_element());
+        }
 
         if let Some(label) = self.git_label(cx) {
             let tooltip = crate::workspace_state::current(cx)
@@ -305,6 +344,16 @@ impl MainWindow {
 
         // Server, then who and where, then how the connection is protected.
         left.push(self.server_item(cx).into_any_element());
+        if let Some(text) = self.problems_label(cx) {
+            left.push(
+                clickable(item("status-problems", IconName::TriangleAlert, text), cx)
+                    .debug_selector(|| "status-problems".into())
+                    .text_color(yellow)
+                    .tooltip(tip(t!("status-problems-tip")))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_problems(window, cx)))
+                    .into_any_element(),
+            );
+        }
         if network {
             left.push(
                 item(
@@ -352,10 +401,11 @@ impl MainWindow {
                     .tooltip(tip(tooltip))
                     .into_any_element(),
             );
-        } else {
+        } else if runs {
             left.push(
                 ui::data_font(
-                    item("status-file", IconName::Database, profile.summary()),
+                    item("status-file", IconName::Database, profile.summary())
+                        .debug_selector(|| "status-file".into()),
                     cx,
                 )
                 .into_any_element(),
@@ -422,7 +472,7 @@ impl MainWindow {
                 .into_any_element(),
             );
         }
-        if info.read_only {
+        if info.read_only && runs {
             right.push(
                 pill(
                     "status-read-only",
@@ -430,6 +480,7 @@ impl MainWindow {
                     t!("main-window-read-only"),
                     quiet,
                 )
+                .debug_selector(|| "status-read-only".into())
                 .tooltip(tip(t!("status-read-only-tip")))
                 .into_any_element(),
             );
@@ -439,7 +490,7 @@ impl MainWindow {
         }
 
         // How long the last database operation took (ADR-079), and the recent ones on click.
-        if let Some(log) = crate::op_log::OpLogView::global(cx) {
+        if runs && let Some(log) = crate::op_log::OpLogView::global(cx) {
             right.push(log.into_any_element());
         }
         // SaveSlot's own memory and CPU (its own view, notified when a sample changes).
@@ -479,19 +530,22 @@ impl MainWindow {
                     .into_any_element(),
             );
         }
-        right.push({
-            let (conns, ws) = (self.conns.clone(), cx.entity().downgrade());
-            Button::new("services")
-                .ghost()
-                .xsmall()
-                .icon(IconName::Cable)
-                .label(t!("services-sessions", count = sessions))
-                .tooltip(t!("services-title"))
-                .on_click(move |_, window, cx| {
-                    crate::services::open_services(conns.clone(), ws.clone(), window, cx)
-                })
-                .into_any_element()
-        });
+        if runs {
+            right.push({
+                let (conns, ws) = (self.conns.clone(), cx.entity().downgrade());
+                Button::new("services")
+                    .debug_selector(|| "services".into())
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Cable)
+                    .label(t!("services-sessions", count = sessions))
+                    .tooltip(t!("services-title"))
+                    .on_click(move |_, window, cx| {
+                        crate::services::open_services(conns.clone(), ws.clone(), window, cx)
+                    })
+                    .into_any_element()
+            });
+        }
 
         status_bar_frame(cx)
             .bg(tinted)

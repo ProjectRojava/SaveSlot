@@ -8,11 +8,15 @@ use gpui_base::TestTextExt as _;
 
 use crate::{ActiveTheme, StyledExt};
 
+// SaveSlot patch (ADR-013): upstream shows only the first keystroke of a binding with several, so
+// `Ctrl+K Ctrl+S` read `Ctrl+K`. `rest` holds the others, and `text` is public for SaveSlot's tests.
+
 /// A tag for displaying keyboard keybindings.
 #[derive(IntoElement, Clone, Debug)]
 pub struct Kbd {
     style: StyleRefinement,
     stroke: Keystroke,
+    rest: Vec<Keystroke>,
     label: Option<SharedString>,
     appearance: bool,
     outline: bool,
@@ -30,6 +34,7 @@ impl Kbd {
         Self {
             style: StyleRefinement::default(),
             stroke,
+            rest: Vec::new(),
             label: None,
             appearance: true,
             outline: false,
@@ -52,10 +57,15 @@ impl Kbd {
 
     /// The text this tag shows: its label, or its keystroke formatted for the
     /// platform.
-    fn text(&self) -> SharedString {
+    pub fn text(&self) -> SharedString {
         match &self.label {
             Some(label) => label.clone(),
-            None => Self::format(&self.stroke).into(),
+            None => std::iter::once(&self.stroke)
+                .chain(&self.rest)
+                .map(Self::format)
+                .collect::<Vec<_>>()
+                .join(" ")
+                .into(),
         }
     }
 
@@ -111,10 +121,14 @@ impl Kbd {
     }
 
     fn from_binding(binding: &KeyBinding) -> Option<Self> {
-        binding
-            .keystrokes()
-            .first()
-            .map(Self::from_keybinding_keystroke)
+        let (first, rest) = binding.keystrokes().split_first()?;
+        Some(Self {
+            rest: rest
+                .iter()
+                .map(|key| Self::from_keybinding_keystroke(key).stroke)
+                .collect(),
+            ..Self::from_keybinding_keystroke(first)
+        })
     }
 
     /// Show a keystroke as it was bound. On Windows its inner keystroke is

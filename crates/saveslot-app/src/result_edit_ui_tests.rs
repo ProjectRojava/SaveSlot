@@ -3,6 +3,7 @@
 //! without the key is refused with a reason. Runs on SQLite always, on PostgreSQL and CockroachDB
 //! when their test servers are set. Tables `phase12_redit*`, dropped at the end.
 
+use gpui_kit::component::{WindowExt as _, dialog::Confirm};
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use saveslot_core::CellInput;
 
@@ -151,10 +152,9 @@ fn a_single_table_result_is_edited_and_a_join_is_refused_on_both_servers(cx: &mu
     }
 }
 
-#[gpui_kit::test]
-fn a_single_table_result_is_edited_and_a_join_is_refused_on_sqlite(cx: &mut TestAppContext) {
+/// A connection to a new SQLite file in `dir`.
+fn connect_sqlite(cx: &mut TestAppContext, dir: &tempfile::TempDir) -> Connected {
     use saveslot_core::{ConnectionProfile, SqliteOpenMode, SqliteSettings};
-    let dir = tempfile::tempdir().unwrap();
     let profile = ConnectionProfile::sqlite(
         "redit",
         SqliteSettings {
@@ -164,8 +164,52 @@ fn a_single_table_result_is_edited_and_a_join_is_refused_on_sqlite(cx: &mut Test
             foreign_keys: true,
         },
     );
-    let c = crate::ui_tests::connect_profile(cx, profile, None, |_| {});
+    crate::ui_tests::connect_profile(cx, profile, None, |_| {})
+}
+
+#[gpui_kit::test]
+fn a_single_table_result_is_edited_and_a_join_is_refused_on_sqlite(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = connect_sqlite(cx, &dir);
     edit_a_single_table_result(cx, &c, "phase12_redit");
+}
+
+#[gpui_kit::test]
+fn discarding_result_edits_to_disconnect_asks_the_next_question_once(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = connect_sqlite(cx, &dir);
+    let q = new_query(cx, c.window, &c.ws, None);
+    run_sql(
+        cx,
+        &c,
+        &q,
+        "CREATE TABLE phase17_leave (id INT PRIMARY KEY, v TEXT);\n\
+         INSERT INTO phase17_leave VALUES (1, 'old');",
+    );
+    run_sql(cx, &c, &q, "SELECT id, v FROM phase17_leave");
+    let t = q.read_with(cx, |q, _| q.result_table_for_test(0).unwrap());
+    t.update(cx, |t, _| {
+        t.delegate_mut()
+            .set_input(0, 1, CellInput::Value("new".into()))
+            .unwrap()
+    });
+    cx.update_window(c.window, |_, w, cx| {
+        c.ws.update(cx, |ws, cx| ws.disconnect(w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(q.read_with(cx, |q, cx| q.pending_result_changes(cx)), 1);
+    let mut confirm = || {
+        cx.dispatch_action(c.window, Confirm { secondary: false });
+        cx.run_until_parked();
+        (
+            cx.update_window(c.window, |_, w, cx| w.has_active_dialog(cx))
+                .unwrap(),
+            q.read_with(cx, |q, cx| q.pending_result_changes(cx)),
+        )
+    };
+    assert_eq!(confirm(), (true, 0), "discarded; disconnecting is asked");
+    assert_eq!(confirm(), (false, 0), "and that answer disconnects");
 }
 
 #[gpui_kit::test]

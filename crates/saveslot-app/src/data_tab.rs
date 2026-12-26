@@ -17,6 +17,7 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, Window, div, px,
 };
+use saveslot_core::keymap::Area;
 use saveslot_core::timing::ActionTag;
 use saveslot_core::{CellRange, RelationRef, ValueFilter, ValueOp, format_range};
 use saveslot_pg::SessionHandle;
@@ -36,7 +37,7 @@ use crate::grid::{
 };
 use crate::i18n::t;
 use crate::inspector::Inspector;
-use crate::keymap::{CTX_DATA_FILTER, CTX_DATA_GRID};
+use crate::keymap::{CTX_DATA_FILTER, CTX_DATA_GRID, Keymap, context_of, shown};
 use crate::notify::{Notice, Severity, notify};
 use crate::profile_connections::ProfileConnections;
 use crate::state::AppState;
@@ -56,6 +57,8 @@ pub struct DataTab {
     phase: Phase,
     session: Option<SessionHandle>,
     filter: Entity<EditorState>,
+    /// A condition on this table, for the empty filter bar.
+    filter_example: Option<String>,
     /// What the filter bar completes and colours from, once the session (and so the engine) is
     /// known.
     filter_provider: Option<std::rc::Rc<filter_editor::BarProvider>>,
@@ -141,7 +144,7 @@ impl DataTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let filter = filter_editor::new_bar("WHERE …  (Enter to apply, Esc to revert)", window, cx);
+        let filter = filter_editor::new_bar(filter_placeholder(None, cx), window, cx);
         let sub = cx.subscribe_in(
             &filter,
             window,
@@ -151,7 +154,7 @@ impl DataTab {
                 _ => {}
             },
         );
-        let order_input = filter_editor::new_bar("ORDER BY …  (Enter)", window, cx);
+        let order_input = filter_editor::new_bar("ORDER BY …  (Enter)".into(), window, cx);
         let order_sub = cx.subscribe_in(
             &order_input,
             window,
@@ -161,6 +164,7 @@ impl DataTab {
                 _ => {}
             },
         );
+        let keys_sub = cx.observe_global_in::<Keymap>(window, Self::show_filter_placeholder);
         let profile_id = conns.read(cx).profile.id;
         let key = format!(
             "{profile_id}/{}/{}.{}",
@@ -173,6 +177,7 @@ impl DataTab {
             phase: Phase::Loading,
             session: None,
             filter,
+            filter_example: None,
             filter_provider: None,
             filter_problem: None,
             order_problem: None,
@@ -218,7 +223,7 @@ impl DataTab {
             saved_count: 0,
             saved_clear: None,
             last_edit_error: None,
-            _subs: vec![sub, order_sub],
+            _subs: vec![sub, order_sub, keys_sub],
         };
         this.init(
             open.unwrap_or_else(|| open_action(&this.object)),
@@ -350,9 +355,8 @@ impl DataTab {
         self.filter_provider = Some(filter_provider);
         let dialect = saveslot_lang::sql_dialect(session.info().engine);
         if let Some(example) = saveslot_lang::filter_example(dialect, &cols) {
-            let placeholder = t!("data-filter-placeholder", example = example);
-            self.filter
-                .update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
+            self.filter_example = Some(example);
+            self.show_filter_placeholder(window, cx);
         }
         self.order_provider = Some(order_provider);
         self.bar_changed(true, cx);
@@ -672,6 +676,12 @@ impl DataTab {
 
     /// A bar's text changed (or its table's model did): underline what is wrong in it and keep
     /// the first message for the line under the bars.
+    fn show_filter_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = filter_placeholder(self.filter_example.as_deref(), cx);
+        self.filter
+            .update(cx, |s, cx| s.set_placeholder(text, window, cx));
+    }
+
     fn bar_changed(&mut self, filter: bool, cx: &mut Context<Self>) {
         let (state, provider) = if filter {
             (&self.filter, &self.filter_provider)
@@ -1483,9 +1493,7 @@ impl Render for DataTab {
             .on_action(cx.listener(|this, _: &ClearValueFilters, w, cx| {
                 this.update_value_filters(w, cx, |v| v.clear())
             }))
-            .on_action(
-                cx.listener(|this, _: &QuickFilterColumn, w, cx| this.open_quick_filter(w, cx)),
-            )
+            .on_action(cx.listener(|this, _: &FilterColumn, w, cx| this.open_quick_filter(w, cx)))
             .on_action(
                 cx.listener(|this, _: &GoToReferencedRow, w, cx| this.go_to_referenced_row(w, cx)),
             )
@@ -1930,7 +1938,11 @@ impl Render for DataTab {
                                 .small()
                                 .map(|b| ui::label_font(b, cx))
                                 .label(t!("data-discard"))
-                                .tooltip_with_action(t!("data-discard"), &DiscardChanges, None)
+                                .tooltip_with_action(
+                                    t!("data-discard"),
+                                    &DiscardChanges,
+                                    context_of(&DiscardChanges),
+                                )
                                 .with_variant(crate::ui::destructive(cx))
                                 .on_click(cx.listener(|this, _, w, cx| {
                                     this.guard_pending(w, cx, std::rc::Rc::new(|_, _, _| {}));
@@ -1943,7 +1955,11 @@ impl Render for DataTab {
                                 .icon(IconName::Check)
                                 .map(|b| ui::label_font(b, cx))
                                 .label(t!("data-review-apply"))
-                                .tooltip_with_action(t!("data-review-apply"), &ApplyChanges, None)
+                                .tooltip_with_action(
+                                    t!("data-review-apply"),
+                                    &ApplyChanges,
+                                    context_of(&ApplyChanges),
+                                )
                                 .disabled(self.applying)
                                 .on_click(cx.listener(|this, _, w, cx| this.review(w, cx))),
                         );
@@ -1976,11 +1992,7 @@ impl Render for DataTab {
         }));
         // The editor's keys are not visible anywhere else while it is open.
         if let Some((column, ty)) = editing {
-            status_bar = status_bar.child(
-                div()
-                    .truncate()
-                    .child(t!("data-editing-cell", column = column, type = ty)),
-            );
+            status_bar = status_bar.child(div().truncate().child(editing_text(&column, &ty, cx)));
         }
         if has_hidden {
             status_bar = status_bar.child(
@@ -2018,7 +2030,11 @@ impl Render for DataTab {
                             .icon(IconName::Plus)
                             .map(|b| ui::label_font(b, cx))
                             .label(t!("data-add-row"))
-                            .tooltip_with_action(t!("data-add-row"), &InsertRow, None)
+                            .tooltip_with_action(
+                                t!("data-add-row"),
+                                &InsertRow,
+                                context_of(&InsertRow),
+                            )
                             .on_click(cx.listener(|this, _, w, cx| this.insert_row(w, cx)))
                             .into_any_element()
                     })
@@ -2074,6 +2090,35 @@ impl Render for DataTab {
 
 /// Height of the grid's column header row, which the empty state leaves uncovered.
 const EMPTY_STATE_TOP: f32 = 34.;
+
+/// What the empty filter bar shows, with the keys that work in it.
+fn filter_placeholder(example: Option<&str>, cx: &gpui_kit::App) -> String {
+    let mut keys = vec![t!("data-filter-apply")];
+    if let Some(revert) = shown("RevertFilter", Area::FilterBar, cx) {
+        keys.push(t!("data-filter-revert", keys = revert));
+    }
+    let keys = keys.join(", ");
+    match example {
+        Some(example) => t!("data-filter-placeholder", example = example, keys = keys),
+        None => t!("data-filter-placeholder-plain", keys = keys),
+    }
+}
+
+/// The status line while a cell is edited. Enter belongs to the text field.
+fn editing_text(column: &str, ty: &str, cx: &gpui_kit::App) -> String {
+    let mut keys = vec![t!("data-editing-keep")];
+    if let Some(next) = shown("CommitAndNext", Area::CellEditor, cx) {
+        keys.push(t!("data-editing-next", keys = next));
+    }
+    if let Some(cancel) = shown("CancelCellEdit", Area::CellEditor, cx) {
+        keys.push(t!("data-editing-cancel", keys = cancel));
+    }
+    if let Some(open) = shown("OpenCellEditor", Area::DataGrid, cx) {
+        keys.push(t!("data-editing-open", keys = open));
+    }
+    let keys = keys.join(", ");
+    t!("data-editing-cell", column = column, type = ty, keys = keys)
+}
 
 fn fmt_elapsed(d: Duration) -> String {
     format!("{} ms", d.as_millis())

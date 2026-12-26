@@ -193,7 +193,7 @@ fn a_table_copies_to_another_saved_connection_and_read_only_targets_refuse(
     });
     let d = open(cx, &c, table);
     wait_for(cx, "saved connections listed", |cx| {
-        d.read_with(cx, |d, _| d.targets_for_test() == 3)
+        d.read_with(cx, |d, _| d.target_names_for_test().len() == 3)
     });
     // Sorted by name: 1 is "phase13f locked", 2 "phase13f target".
     cx.update_window(c.window, |_, w, cx| {

@@ -356,6 +356,7 @@ impl StructureTab {
             .children(hint.map(|h| ui::caption(h.to_owned(), cx)))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(key, cx)));
         let card = v_flex()
+            .id(SharedString::from(format!("{key}-card")))
             .w_full()
             .border_1()
             .border_color(theme.border)

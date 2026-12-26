@@ -723,6 +723,7 @@ impl DiagramTab {
         let detail = self.detail();
         let depth = self.depth();
         let selected = self.selected.is_some();
+        let runs = self.conns.read(cx).runs_statements();
         let button = |id: &'static str, label: &'static str| Button::new(id).small().label(label);
         let choose = |id: &'static str, label: &'static str, d: Detail, cx: &mut Context<Self>| {
             button(id, label)
@@ -790,15 +791,17 @@ impl DiagramTab {
                             .disabled(!selected)
                             .on_click(cx.listener(|this, _, _, cx| this.remove_selected(cx))),
                     )
-                    .child(
+                    .children(runs.then(|| {
                         button("diagram-data", "Open data")
+                            .debug_selector(|| "diagram-data".into())
                             .disabled(!selected)
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.open_selected(SubView::Data, cx)),
-                            ),
-                    )
+                            )
+                    }))
                     .child(
                         button("diagram-structure", "Structure")
+                            .debug_selector(|| "diagram-structure".into())
                             .disabled(!selected)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_selected(SubView::Structure, cx)

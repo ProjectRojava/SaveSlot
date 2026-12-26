@@ -38,7 +38,23 @@ impl Notice {
 /// Marker type that namespaces notification ids.
 struct NoticeKey;
 
+/// The text of every notice so far, which a notification does not give back.
+#[cfg(test)]
+#[derive(Default)]
+struct Said(Vec<String>);
+
+#[cfg(test)]
+impl gpui_kit::Global for Said {}
+
+/// The texts of the notices shown so far.
+#[cfg(test)]
+pub fn said_for_test(cx: &mut App) -> Vec<String> {
+    cx.default_global::<Said>().0.clone()
+}
+
 pub fn notify(window: &mut Window, cx: &mut App, notice: Notice) {
+    #[cfg(test)]
+    cx.default_global::<Said>().0.push(notice.body.clone());
     let message = notice.body.clone();
     let n = match notice.severity {
         Severity::Info => Notification::info(message),

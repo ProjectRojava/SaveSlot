@@ -11,9 +11,9 @@ Open a query tab with Ctrl/Cmd+T (or *SELECT * in new query tab* from the sideba
 - **Compare results:** with a result shown, the compare button in the results strip compares it with another result of the console. Choose the other result and how rows are matched: **by key columns** (the columns both results share; `id` is picked when both have it) or **by position** (first row with first row). The comparison opens as a new result tab with the two results side by side: changed rows tinted with the changed cells highlighted, rows only on the left (removed) in red, rows only on the right (added) in green. The line at the top counts them ("3 changed, 1 added, 2 removed, 40 the same"); F7 and Shift+F7, or the arrow buttons, jump to the next and previous difference. Values are compared exactly as the server returned them, so `1.0` and `1.00` differ. If a key repeats, rows with that key are matched in order and the summary says how many repeated. Columns only one result has are shown but not compared.
 - **Pin, rename, close:** with a result shown, the buttons at the right end of the results strip pin it (it stays when you run again; the new results open beside it), rename it, close the other results (pinned ones stay) or close it (a pinned one asks first). Hover a button to see what it does.
 - **Output:** the last tab lists every statement you ran, with the time (UTC), duration, rows and outcome, across runs. Click an entry to jump to its statement; for an error, to the failing position. The eraser button at the right end of the strip empties it.
-- **Schema:** on PostgreSQL and CockroachDB the toolbar has a schema selector; choosing one runs `SET search_path` for this console and the editor resolves unqualified names against it. SQLite has no such selector.
+- **Schema:** the toolbar has a schema selector; choosing one runs `SET search_path` (PostgreSQL and CockroachDB) or `USE` (MySQL and MariaDB) for this console, and the editor resolves unqualified names against it. SQLite has no such selector.
 - **Consoles** are named `console 1`, `console 2`, … and come back after a restart.
-- **History:** Ctrl/Cmd+H toggles the history list; see [Query history](query-history.md).
+- **History:** Ctrl+Alt+H (Cmd+H on macOS) toggles the history list; see [Query history](query-history.md).
 - Statements are split with SaveSlot's own lexer, so `;` inside strings, comments and `$$` bodies does not end a statement.
 - **Transactions:** each console has a mode (Auto-commit, Manual, Smart), an isolation level and savepoints; see [Transactions](transactions.md).
 - **History:** filter by result (any / succeeded / failed / cancelled) and by connection; search matches any part of the SQL. History is kept in `saveslot.db` and trimmed by count and (optionally) age.
@@ -27,7 +27,7 @@ The editor reads your script as you type (after a short pause) and checks it aga
 - **Underlines:** syntax errors, tables and columns that do not exist, and ambiguous columns are underlined; hover to read the message. A name SaveSlot has not loaded yet is never flagged. Query parameters (`:id`, `${var}`) are not flagged either.
 - **Completion:** keywords, schemas, tables, columns, functions and joins appear as you type an identifier or after `.`. Ctrl/Cmd+Space opens the list on demand. After `JOIN` it proposes the join from foreign keys.
 - **Hover:** shows what a table, view, column, alias or CTE is.
-- **Format:** Alt+L formats the selection, or the whole script when nothing is selected, as one undo step. Style comes from `code-style.toml` in the config folder; see [Formatting](formatting.md).
+- **Format:** Ctrl/Cmd+Alt+L formats the selection, or the whole script when nothing is selected, as one undo step. Style comes from `code-style.toml` in the config folder; see [Formatting](formatting.md).
 - **Query parameters:** see [Query parameters](query-parameters.md).
 
 - **Colours by meaning:** tables, views, columns, aliases, with-queries, functions, parameters and keywords get their own colours.
@@ -37,14 +37,14 @@ The editor reads your script as you type (after a short pause) and checks it aga
 - **Quick fixes:** Alt+Enter (or Ctrl/Cmd+.) lists what can be done at the cursor: fix the finding, qualify an ambiguous column, add an alias, create a missing table or column (opens the table form), try a write inside a `BEGIN … ROLLBACK`, or suppress the inspection for this statement or file. A fix is applied together and nothing runs by itself.
 - **Problems:** the **Problems** tab next to Output lists every underline, grouped by its id (`syntax`, `null-comparison`, …) with the worst group first; click one to jump to it.
 - **Structure:** the **Structure** tab lists the statements of the script with their with-queries and subqueries, and marks the one the cursor is in; click to jump.
-- **Folding:** multi-line statements, with-queries, subqueries, `$$ … $$` bodies and block comments can be folded from the gutter. Ctrl/Cmd+Alt+Shift+[ folds everything, Ctrl/Cmd+Alt+Shift+] unfolds it.
+- **Folding:** multi-line statements, with-queries, subqueries, `$$ … $$` bodies and block comments can be folded from the gutter. Ctrl/Cmd+Alt+{ folds everything, Ctrl/Cmd+Alt+} unfolds it.
 - **Editing commands:**
 
   | Keys | What it does |
   |---|---|
   | Alt+Up / Alt+Down | extend the selection to the enclosing clause, statement and finally the script; shrink it again |
   | Ctrl/Cmd+Alt+/ | comment or uncomment the lines |
-  | Ctrl/Cmd+Shift+/ | wrap the selection in `/* … */`, or unwrap it |
+  | Ctrl/Cmd+? (Shift+/ on a US keyboard) | wrap the selection in `/* … */`, or unwrap it |
   | Ctrl/Cmd+D | duplicate the line or selection |
   | Ctrl/Cmd+Alt+Shift+Up / Down | move the statement up or down |
   | Ctrl/Cmd+Shift+J | join lines |

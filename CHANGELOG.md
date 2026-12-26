@@ -4,21 +4,114 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- DDL folders: open a folder of `.sql` files as a data source to browse it, write SQL against it and compare it with a database. Nothing in it runs.
+- When a newer version of SaveSlot saved your files, SaveSlot now stops and tells you which version you need. It changes nothing.
+- SaveSlot warns you when it cannot keep the text of your consoles and unsaved files for the next start. It asks before you quit or disconnect, so you can save the text first.
+- Settings has a **Keymap** page: choose shortcuts in the style of SaveSlot, DataGrip or VS Code, find a command by name or keys, and reset what you changed. F1 leads there too.
+- Settings → Keymap: change a shortcut by pressing the keys. SaveSlot tells you what else uses them and offers a way out. **Press keys** finds what a shortcut does.
+- **Run configurations:** save how you run a script (data source, database, schema, transaction mode and parameter values), then run it again from the title bar or search. Keep it on this computer or share it in the workspace; passwords and tokens are never saved.
+- Run configurations made from a console keep their own copy of the script as a SQL file, so you can change or close the console. If that file is gone, SaveSlot offers to use another script, and it warns you before you move one to the trash.
+
+### Changed
+
+- A query parameter named like a private key is hidden while you type and never remembered.
+- SaveSlot 0.9 can no longer read connections saved by this version: it renames the file, which is kept, and starts with an empty list.
+- SaveSlot 0.9 cannot open model snapshots saved by this version. This version still opens those saved with 0.9.
+- Schema compare: a file of a DDL folder that cannot be read is now listed, and the rest are compared. Links are listed too, and `.git` is left out.
+- Find action: some commands have clearer names, such as "Show file history" and "Toggle query history".
+- Your own shortcuts are now in `keymap.toml`, and SaveSlot moves the ones you have there. Each now works only where its command does, so it no longer takes a key away from typing.
+- Questions such as "Discard your changes?": Enter now presses the button that has the focus, which is Cancel at first. Press Tab, then Enter, to confirm.
+- Shortcuts: on macOS, Replace is now Cmd+Alt+F. On Windows and Linux, query history is now Ctrl+Alt+H, and Replace keeps Ctrl+H.
+
 ### Fixed
 
-- PostgreSQL: loading a schema no longer fails with "could not open relation with OID" when someone drops a table at that moment.
-- CockroachDB: loading a schema no longer fails with "function is being dropped" when a function is dropped at that moment.
-- PostgreSQL and CockroachDB: a schema change that replaces a view in place now also takes away the privileges, grant options and comment the new view should not have. Before, they stayed.
-- SQLite: formatting no longer breaks a name in backticks right after an operator, such as ``a=`b` ``.
-- Formatting a `WITH` query you have not finished no longer adds an empty line each time.
+- MySQL and MariaDB: choosing a schema in the SQL editor works, and a file mapped to a schema runs in it. Before, SaveSlot said it was set, but the file ran in the old one.
+- SQLite: the SQL editor no longer shows a schema list, which did nothing but fail.
+- A file mapped to a schema does not run when that schema cannot be set. SaveSlot shows why.
+- Button tooltips and the hints on an empty page show the shortcut of every command that has one.
+- macOS and Linux: Cmd/Ctrl+Shift+/ for a block comment and the shortcuts that fold and unfold everything work.
+- Workspaces: saving a second data source no longer damages the workspace file.
+- PostgreSQL: loading a schema no longer fails when someone drops a table at that moment.
+- CockroachDB: loading a schema no longer fails when someone drops a function at that moment.
+- PostgreSQL and CockroachDB: when a schema change replaces a view, privileges and comments the new view should not have are now removed.
+- SQLite: formatting no longer breaks a name in backticks right after an operator.
+- Formatting an unfinished `WITH` query no longer adds an empty line each time.
+- CockroachDB: SaveSlot now tells you before running a change when the server cannot change a column's type, and what to do instead.
+- MySQL, MariaDB and SQLite: editing a table no longer asks you to confirm again when only an unrelated table, view or trigger changed.
+- After you discard edits in a query result, disconnecting or closing a file's tab no longer asks about them again.
+- MySQL: schemas load again on the newest MySQL 9 releases.
+- PostgreSQL 15 and older: comparing schemas with a newer server no longer reports some identical views as different.
+- The notice of a failed refresh is now titled "Objects not refreshed", not "Session limit".
+- SQLite connections no longer show "Copy connection string", which did nothing there.
+- SQLite: schema compare, DDL and the table dialog now show whether a key column can hold NULL, which SQLite allows for most keys without `NOT NULL`. A snapshot from an older version can show this as a difference.
+- SQLite: changing a table with an `INTEGER PRIMARY KEY DESC` column no longer replaces the NULLs in it with numbers.
+- CockroachDB, MySQL and MariaDB: renaming a column of a unique key in the table dialog no longer replaces the key's index with a plain ascending one.
+- Schema compare: a script could delete things you had not ticked, even with the default ticks: a column or partition with its data, a constraint or a key. Check scripts made with 0.7.0 to 0.9.0 before you run them.
+- Schema compare: a script now makes only the changes you tick. If it cannot, SaveSlot writes no script and says what to tick.
+- Schema compare: a changed constraint, key or unique index is no longer dropped without its new version, also when that has another name.
+- Schema compare: ticking a change now also ticks what it uses, or what still uses the object it drops.
+- PostgreSQL: schema compare no longer loses triggers unnoticed when a partition is taken out of its table.
+- PostgreSQL and CockroachDB: schema compare no longer loses an index unnoticed when a materialized view is dropped and made again.
+- PostgreSQL and CockroachDB: in schema compare, a view or function that is only dropped and made again keeps its privileges and comment.
+- SQLite: schema compare and the table dialog no longer drop a trigger that writes the name of its table or view in other capitals.
+- MySQL and MariaDB: schema compare no longer takes a unique key on the start of a column for one on the whole column.
+- Schema compare: choosing the other direction while a comparison runs now changes the script too.
+- PostgreSQL: schema compare now names the partitions in other schemas that are deleted, or lose a column, with their partitioned table.
+- PostgreSQL: dropping a column in schema compare or the table dialog no longer deletes it, with its data, from the tables that inherit from that table (`INHERITS`).
+- MySQL and MariaDB: a schema compare script no longer stops halfway when it removes the only index that a foreign key uses. The foreign key gets an index of its own in the same step.
+- MySQL and MariaDB: a schema compare script no longer stops halfway when a foreign key moves to another column, or an index takes the name of a removed foreign key.
+- SQLite: comparing with DDL files now finds a table that an index, trigger, foreign key or `ALTER TABLE` writes in other capitals.
+- CockroachDB: comparing with DDL files now reads `INT` and `INTEGER`, and arrays of them, as 8 bytes.
+- `INSERT` statements no longer show a false "Column is ambiguous" problem.
+- The "Column is ambiguous" problem now suggests a name that works in your query: the alias, if the table has one.
+- Side-by-side comparisons: the right side now lines up under its heading.
+- Search: an action that you choose with Enter now runs.
+- Screen readers now read every field name in forms and dialogs, and every row of lists such as sessions, jobs and search results. Before, they could miss all but the first. The connection list and the explorer are not read yet.
+- CockroachDB: stopping a statement no longer sometimes stops the next one too, for example a filter applied right after stopping a slow sort.
+- Shortcuts in the SQL editor: "Go to file" now works there, and on macOS also Back, Forward and "Search sources".
+- Selecting twice with Shift and a click no longer opens the search.
+- Shortcuts keep working when the part of the window you were in goes away.
+- Hints, tooltips and the filter fields show the shortcuts that are really in use, on macOS with Cmd. A shortcut of two steps is shown whole.
 
 ### Internal
 
+- Design and build plan for run configurations (`docs/superpowers/specs/2026-12-26-run-configurations-design.md`), the decision (ADR-101) and the user pages.
+- Design and build plan for run configurations that keep their own script (`docs/superpowers/specs/2026-12-26-run-configuration-scripts-design.md`).
+- Run configurations no longer name consoles (`Script::Console` is gone, ADR-101). An entry of a development build that does is listed without a script.
+- Run configurations: the model, the file form and the rules for shared ones in `saveslot-core::run_config`, the two `run.toml` files, the list with what is wrong with each entry, a tab that runs with their settings, the way there from the main window, the title bar menu, search entries and commands, and the edit dialog. Tests run one on a second machine and compare a run with one by hand on every server.
+- Git ignores the `.DS_Store` files that Finder writes on macOS.
+- Run button in the title bar: a double-click no longer also resizes the window.
+- Run configurations dialog: Enter presses the button that has the focus. The dialog took it for Save, so **Cancel** saved and **Save and run** did not run.
+- Design and build plan for keymaps (`docs/superpowers/specs/2026-12-26-keymaps-design.md`), the decision (ADR-100) and the user page (`docs/user/customization.md`), whose tables a test compares with the presets.
+- Keymaps: areas, commands, key sequences, the file form and the table of shortcuts in `saveslot-core::keymap`. The app makes all its shortcuts from that table, and tests compare it with what GPUI runs.
+- Vendored `Kbd` shows every step of a shortcut (ADR-013).
+- The code passes clippy on Windows again: an import that only a Unix test uses is now Unix-only.
+- Docs: what schema compare does not name with `INHERITS` and partitions, a CockroachDB table with indexes inside, and what changing a shared DDL folder does.
+- ADR-099: a CockroachDB cancel can arrive after its connection closed. Tests use a relay that delivers it late.
+- The object model (version 7) holds what is below each PostgreSQL table in any schema, and version 6 is still read (ADR-098).
+- UI tests fail when two labels on screen share an id, which also made debug builds panic while a screen reader was connected.
+- Live and unit tests for the index behind a foreign key that stays, moves or goes, on MySQL and MariaDB (ADR-083).
+- Tests for which workspace files are written over at format 2 and 3.
+- DDL folders, from the final review: files other than `.sql` do not cause a read, a folder shows its dialect's icon, and compare refuses a relative path and says what to do about another schema.
+- DDL folders, SQLite: only a table or view, not a trigger, gives a foreign key the spelling of its table.
+- DDL folders (ADR-097): a session without a server that refuses to run anything, one `RUNS_STATEMENTS` capability, and one folder reader shared with schema compare that says where each object is defined.
+- DDL folders are saved in `connections.toml` (now version 2) and `workspace.toml` (format 2 only when it holds one). Design and plan are in `docs/superpowers/`.
+- Release notes on GitHub leave out the changelog's Internal section.
+- `CLAUDE.md`: changelog entries are short, written for the end user, and link the related GitHub issue.
+- Design and build plan for newer files and weekly tests (`docs/superpowers/specs/2026-12-24-newer-files-and-weekly-tests-design.md`).
+- The slow CI checks run weekly (`weekly.yml`) instead of nightly, and test each PostgreSQL and CockroachDB version once.
+- Tests open real files from every release since 0.3 and check that nothing is lost.
+- Local files now record which release first reads their format (`needs`). A file in a newer format is never renamed or overwritten.
+- Every pull request compares 8 random schema pairs on PostgreSQL 15 to 18 and CockroachDB.
+- v0.10 plan: the unfinished part of Phase 17 (17f–17l) moved to `docs/phases/v0.10/`.
 - ADR-095: a catalog read is repeated when an object was dropped while it ran.
-- The two tests that run a fake `pg_dump` and `psql` no longer fail now and then on Linux ("Text file busy"): a program started by one test could briefly hold the other's script open for writing.
+- The tests with a fake `pg_dump` and `psql` no longer fail now and then on Linux.
 - The code passes the stricter lints of Rust 1.101, which CI now uses.
-- The nightly fuzz job runs again: it was built with stable Rust, which cannot fuzz, so it failed before it started.
-- The explain test no longer fails now and then on CockroachDB: it uses a session of its own, as query tabs do. The search cancel test no longer fails now and then: another test dropped the view it was searching.
+- The fuzz job runs again; it was built with stable Rust, which cannot fuzz.
+- The explain and search cancel tests no longer fail now and then.
+- ADR-068: every migration script is checked for what it would delete without a tick, and property tests run randomly ticked scripts on SQLite and PostgreSQL.
 
 ## [0.9.0] - 2026-12-24
 
