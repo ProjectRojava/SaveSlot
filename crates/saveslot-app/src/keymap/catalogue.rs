@@ -1118,6 +1118,10 @@ const MEANT: &[(&str, &str)] = &[
     // The grid's keys, while the grid has the focus.
     ("GoToFile", "SetNull"),
     ("OpenCellEditor", "FindPrevious"),
+    // DataGrip: Ctrl+Enter submits in a grid and runs in the editor above it.
+    ("RunStatement", "ApplyChanges"),
+    // VS Code: the Files window, but a grid still exports.
+    ("ToggleFiles", "ExportData"),
     // Ctrl+Q quits on Windows and Linux, but shows the documentation of a name (as in DataGrip).
     ("Quit", "ShowDocumentation"),
 ];
@@ -1401,3 +1405,115 @@ pub const ONLY_WITHOUT_SERVER: &[&str] = &[
 pub fn needs_server(action: &str) -> bool {
     NEEDS_SERVER.contains(&action)
 }
+
+/// Shortcuts that people know from DataGrip: command, area, keys on Windows and Linux, on macOS.
+#[cfg(test)]
+pub const DATAGRIP_EQUIVALENTS: &[(&str, Area, &str, &str)] = &[
+    ("OpenSettings", Area::Everywhere, "ctrl-alt-s", "cmd-,"),
+    ("ShowShortcuts", Area::Everywhere, "f1", ""),
+    (
+        "SearchEverywhere",
+        Area::MainWindow,
+        "shift shift",
+        "shift shift",
+    ),
+    ("GoToObject", Area::MainWindow, "ctrl-n", "cmd-o"),
+    ("GoToFile", Area::MainWindow, "ctrl-shift-n", "cmd-shift-o"),
+    (
+        "GoToSymbol",
+        Area::MainWindow,
+        "ctrl-alt-shift-n",
+        "cmd-alt-o",
+    ),
+    (
+        "FindAction",
+        Area::MainWindow,
+        "ctrl-shift-a",
+        "cmd-shift-a",
+    ),
+    (
+        "SearchSources",
+        Area::MainWindow,
+        "ctrl-shift-f",
+        "cmd-shift-f",
+    ),
+    ("NavigateBack", Area::MainWindow, "ctrl-alt-left", "cmd-["),
+    (
+        "NavigateForward",
+        Area::MainWindow,
+        "ctrl-alt-right",
+        "cmd-]",
+    ),
+    ("CloseTab", Area::MainWindow, "ctrl-f4", "cmd-w"),
+    ("Disconnect", Area::MainWindow, "", "cmd-shift-w"),
+    ("Reconnect", Area::MainWindow, "", ""),
+    ("Refresh", Area::MainWindow, "ctrl-f5", "f5"),
+    ("ToggleFiles", Area::MainWindow, "alt-1", "alt-1"),
+    ("ShowBookmarks", Area::MainWindow, "shift-f11", "cmd-f3"),
+    ("ToggleBookmark", Area::SqlEditor, "f11", "f3"),
+    ("ToggleBookmark", Area::Explorer, "f11", "f3"),
+    (
+        "ToggleMnemonicBookmark",
+        Area::SqlEditor,
+        "ctrl-f11",
+        "alt-f3",
+    ),
+    ("SaveFileAs", Area::SqlEditor, "", "cmd-alt-s"),
+    ("RunStatement", Area::SqlEditor, "ctrl-enter", "cmd-enter"),
+    ("FormatSql", Area::SqlEditor, "ctrl-alt-l", "cmd-alt-l"),
+    ("ExtendSelection", Area::SqlEditor, "ctrl-w", "alt-up"),
+    (
+        "ShrinkSelection",
+        Area::SqlEditor,
+        "ctrl-shift-w",
+        "alt-down",
+    ),
+    (
+        "MoveStatementUp",
+        Area::SqlEditor,
+        "ctrl-shift-up",
+        "cmd-shift-up",
+    ),
+    (
+        "MoveStatementDown",
+        Area::SqlEditor,
+        "ctrl-shift-down",
+        "cmd-shift-down",
+    ),
+    ("ToggleLineComment", Area::SqlEditor, "ctrl-/", "cmd-/"),
+    (
+        "ToggleBlockComment",
+        Area::SqlEditor,
+        "ctrl-shift-/",
+        "cmd-alt-/",
+    ),
+    ("DuplicateLine", Area::SqlEditor, "ctrl-d", "cmd-d"),
+    ("JoinLines", Area::SqlEditor, "ctrl-shift-j", "ctrl-shift-j"),
+    ("ToggleCase", Area::SqlEditor, "ctrl-shift-u", "cmd-shift-u"),
+    ("GoToDeclaration", Area::SqlEditor, "ctrl-b", "cmd-b"),
+    ("ShowDocumentation", Area::SqlEditor, "ctrl-q", "f1"),
+    ("ShowDocumentation", Area::Explorer, "ctrl-q", "f1"),
+    (
+        "TriggerCompletion",
+        Area::SqlEditor,
+        "ctrl-space",
+        "ctrl-space",
+    ),
+    ("ToggleQueryHistory", Area::SqlEditor, "ctrl-alt-e", "cmd-h"),
+    ("Explain", Area::SqlEditor, "", "ctrl-alt-cmd-e"),
+    ("FindUsages", Area::Explorer, "alt-f7", "alt-f7"),
+    ("ModifyObject", Area::Explorer, "ctrl-f6", ""),
+    ("GenerateSql", Area::Explorer, "alt-insert", "cmd-n"),
+    ("FindNext", Area::DataGrid, "f3", "cmd-g"),
+    ("FindPrevious", Area::DataGrid, "shift-f3", "cmd-shift-g"),
+    ("ApplyChanges", Area::DataGrid, "ctrl-enter", "cmd-s"),
+    ("NextDifference", Area::Comparison, "f7", "f7"),
+    (
+        "PreviousDifference",
+        Area::Comparison,
+        "shift-f7",
+        "shift-f7",
+    ),
+    ("ReplaceInText", Area::Text, "ctrl-r", "cmd-r"),
+    ("Redo", Area::Text, "ctrl-shift-z", "cmd-shift-z"),
+];

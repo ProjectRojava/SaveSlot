@@ -121,6 +121,8 @@ as `"shift shift"`, so it can be changed too.
 Only differences from the SaveSlot preset are listed. "—" means no shortcut because the key is taken.
 Sources: the default keymap pages of DataGrip 2026.3 and VS Code, read on 2026-12-26. Rows marked * are
 not on those pages; the builder checks them in the program itself before shipping, or drops them.
+Checked on 2026-12-26 in the public source of IntelliJ and VS Code: Go to object, and both Close tab rows.
+Dropped: Cmd+Enter for Review and apply on macOS, which only DataGrip's own code could confirm. It stays Cmd+S.
 
 ### DataGrip
 
@@ -147,7 +149,7 @@ not on those pages; the builder checks them in the program itself before shippin
 | Redo | Ctrl+Shift+Z only | same |
 | Find next, previous (grid) | same | Cmd+G, Cmd+Shift+G |
 | Bookmark, with mnemonic, list | same | F3, Alt+F3, Cmd+F3 |
-| Review and apply (grid) | Ctrl+Enter | Cmd+Enter * |
+| Review and apply (grid) | Ctrl+Enter | same |
 | Refresh | Ctrl+F5 | same |
 | Query history | Ctrl+Alt+E | same |
 | Explain | — | same |
@@ -193,7 +195,8 @@ The last row of the DataGrip table and the selection row of the VS Code table ar
 editor would otherwise keep those keys for itself. They hold for every text field, not only the SQL editor.
 
 Computed from today's shortcuts and these tables, for all three systems: no preset has two commands on one
-key in one area, and only two keys are still used by an inner area on purpose. Ctrl/Cmd+F finds in the
+key in one area. Some keys are used by an inner area on purpose; the builder found more than the two
+named here, and each pair is listed, with its reason, in `MEANT` in the catalogue. Ctrl/Cmd+F finds in the
 editor or grid and filters the tree elsewhere. Ctrl+Q shows documentation in the editor and tree and quits
 elsewhere (not on macOS).
 

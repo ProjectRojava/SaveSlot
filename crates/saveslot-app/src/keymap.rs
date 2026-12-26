@@ -21,7 +21,7 @@ use crate::i18n::t;
 
 pub use catalogue::{CATALOGUE, ONLY_WITHOUT_SERVER, TEXT_COMMANDS, needs_server};
 #[cfg(test)]
-pub use catalogue::{DATA_ACTIONS, NEEDS_SERVER, WORKS_WITHOUT_SERVER};
+pub use catalogue::{DATA_ACTIONS, DATAGRIP_EQUIVALENTS, NEEDS_SERVER, WORKS_WITHOUT_SERVER};
 
 /// The outermost view of every window, of GPUI Kit.
 const CTX_ROOT: &str = "Root";
@@ -93,10 +93,9 @@ impl Global for Keymap {}
 
 fn preset_text(preset: Preset) -> &'static str {
     match preset {
-        // The other two come with their own files.
-        Preset::SaveSlot | Preset::DataGrip | Preset::VsCode => {
-            include_str!("keymap/presets/saveslot.toml")
-        }
+        Preset::SaveSlot => include_str!("keymap/presets/saveslot.toml"),
+        Preset::DataGrip => include_str!("keymap/presets/datagrip.toml"),
+        Preset::VsCode => include_str!("keymap/presets/vscode.toml"),
     }
 }
 

@@ -2,27 +2,79 @@ use saveslot_core::keymap::Command;
 
 use super::*;
 
+fn table_on(preset: Preset, os: Os) -> Table {
+    let base = read_preset(Preset::SaveSlot, os);
+    let chosen = read_preset(preset, os);
+    let chosen: &[Entry] = match preset {
+        Preset::SaveSlot => &[],
+        _ => &chosen.entries,
+    };
+    Table::build(&CATALOGUE, &base.entries, chosen, &[])
+}
+
 #[test]
-fn the_presets_are_whole_on_every_system() {
-    for os in Os::ALL {
-        let base = read_preset(Preset::SaveSlot, os);
-        assert_eq!(base.skipped, [], "{os:?}");
-        let table = Table::build(&CATALOGUE, &base.entries, &[], &[]);
-        assert_eq!(table.conflicts(), [], "{os:?}");
+fn every_preset_is_whole_on_every_system() {
+    for (preset, os) in Preset::ALL
+        .into_iter()
+        .flat_map(|p| Os::ALL.map(|os| (p, os)))
+    {
+        assert_eq!(read_preset(preset, os).skipped, [], "{preset:?} {os:?}");
+        let table = table_on(preset, os);
+        assert_eq!(table.conflicts(), [], "{preset:?} {os:?}");
         // A pair that shares a key has to be reviewed and added to `MEANT` on purpose.
-        let mut hidden: Vec<(&str, &str)> = table
+        let mut hidden: Vec<(String, &str, &str)> = table
             .rows()
             .iter()
             .flat_map(|r| {
                 table
                     .hidden_by(r.command.name, r.area)
                     .into_iter()
-                    .map(|(_, inner)| (r.command.name, inner.command.name))
+                    .map(|(k, inner)| (k.to_string(), r.command.name, inner.command.name))
             })
             .collect();
         hidden.sort_unstable();
         hidden.dedup();
-        assert_eq!(hidden, [], "{os:?}");
+        assert_eq!(hidden, [], "{preset:?} {os:?}");
+        // What a preset takes from another command has to be written down in it.
+        let lost: Vec<_> = table
+            .rows()
+            .iter()
+            .filter(|r| !r.lost.is_empty())
+            .map(|r| (r.command.name, &r.lost))
+            .collect();
+        assert_eq!(lost, [], "{preset:?} {os:?}");
+    }
+}
+
+#[test]
+fn the_presets_say_no_more_than_the_difference() {
+    for preset in [Preset::DataGrip, Preset::VsCode] {
+        for os in Os::ALL {
+            let base = read_preset(Preset::SaveSlot, os).entries;
+            let same: Vec<Entry> = read_preset(preset, os)
+                .entries
+                .into_iter()
+                .filter(|e| base.contains(e))
+                .collect();
+            assert_eq!(same, [], "{preset:?} {os:?}");
+        }
+    }
+}
+
+#[test]
+fn datagrip_has_every_shortcut_with_an_equivalent() {
+    for (command, area, keys, mac) in DATAGRIP_EQUIVALENTS {
+        for os in Os::ALL {
+            let wanted = if os == Os::MacOs { mac } else { keys };
+            let wanted: Vec<Keys> = wanted
+                .split(", ")
+                .filter(|k| !k.is_empty())
+                .map(|k| Keys::parse(k, os).unwrap())
+                .collect();
+            let table = table_on(Preset::DataGrip, os);
+            let row = table.row(command, *area).unwrap();
+            assert_eq!(row.keys, wanted, "{command} in {area:?} on {os:?}");
+        }
     }
 }
 

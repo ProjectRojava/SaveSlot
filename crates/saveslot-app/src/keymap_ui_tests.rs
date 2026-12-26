@@ -10,7 +10,8 @@ use gpui_kit::{
     Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseUpEvent,
     TestAppContext, point, px,
 };
-use saveslot_core::keymap::{Area, Entry, KeymapFile, Keys, Os};
+use saveslot_core::CellInput;
+use saveslot_core::keymap::{Area, Entry, KeymapFile, Keys, Os, Preset};
 
 use crate::data_ui_tests::frame;
 use crate::edit_ui_tests::{open_sqlite_table, sel};
@@ -144,7 +145,16 @@ fn check_all_nestings(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_table_and_gpui_agree_on_who_wins(cx: &mut TestAppContext) {
     setup(cx);
-    check_all_nestings(cx);
+    for preset in Preset::ALL {
+        install(
+            cx,
+            &KeymapFile {
+                preset,
+                ..KeymapFile::default()
+            },
+        );
+        check_all_nestings(cx);
+    }
 }
 
 /// Where the focus is, as areas, outermost first.
@@ -764,4 +774,74 @@ fn old_shortcuts_move_once(cx: &mut TestAppContext) {
     assert_eq!(ran(cx, window, "ctrl-alt-q"), ["NewQueryTab"]);
     // As after a crash before the old section was removed.
     assert_eq!(start(cx), first);
+}
+
+#[gpui_kit::test]
+fn a_first_step_without_a_second_changes_nothing(cx: &mut TestAppContext) {
+    let (window, _ws, q) = fake_main_window(cx);
+    install(
+        cx,
+        &KeymapFile {
+            preset: Preset::VsCode,
+            ..KeymapFile::default()
+        },
+    );
+    set_text(cx, window, &q, "select 1", 8);
+    focus_editor(cx, window, &q);
+    // No shortcut starts with these two; the second has none of its own.
+    cx.simulate_keystrokes(window, "secondary-k secondary-u");
+    assert_eq!(q.read_with(cx, |q, cx| q.text(cx)), "select 1");
+    cx.simulate_input(window, "a");
+    assert_eq!(q.read_with(cx, |q, cx| q.text(cx)), "select 1a");
+    assert!(!dialog_open(cx, window));
+}
+
+/// One key press may open the review, but nothing is written without it.
+#[gpui_kit::test]
+fn no_preset_applies_without_the_review(cx: &mut TestAppContext) {
+    for preset in Preset::ALL {
+        let dir = tempfile::tempdir().unwrap();
+        let (c, data, table) = open_sqlite_table(
+            cx,
+            dir.path(),
+            "reviewed",
+            "CREATE TABLE reviewed (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO reviewed VALUES (1, 'a')",
+        );
+        install(
+            cx,
+            &KeymapFile {
+                preset,
+                ..KeymapFile::default()
+            },
+        );
+        table.update(cx, |t, _| {
+            t.delegate_mut()
+                .set_input(0, 1, CellInput::Value("b".into()))
+                .unwrap()
+        });
+        let grid = data.read_with(cx, |d, cx| d.focus_handle(cx));
+        focus(cx, c.window, grid);
+        let keys = cx.update(|cx| {
+            let row = keymap::table(cx).row("ApplyChanges", Area::DataGrid);
+            row.unwrap().keys[0].gpui()
+        });
+        assert_eq!(ran(cx, c.window, &keys), ["ApplyChanges"]);
+        assert!(dialog_open(cx, c.window), "{preset:?}: the review is open");
+        let session = c.conns.read_with(cx, |p, _| p.session.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        cx.background_executor
+            .spawn(async move {
+                let r = session
+                    .query("SELECT id FROM reviewed WHERE name = 'a'", 2)
+                    .await;
+                let _ = tx.send(r.unwrap().rows.len());
+            })
+            .detach();
+        let mut unchanged = None;
+        crate::ui_tests::wait_for(cx, "the stored row", |_| {
+            unchanged = rx.try_recv().ok();
+            unchanged.is_some()
+        });
+        assert_eq!(unchanged, Some(1), "{preset:?}: nothing is written");
+    }
 }

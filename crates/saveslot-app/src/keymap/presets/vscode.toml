@@ -1,0 +1,64 @@
+# Shortcuts in the style of VS Code: only what differs from the SaveSlot keymap.
+
+[everywhere]
+ShowShortcuts = ["secondary-k secondary-s"]
+
+[main-window]
+FindAction = ["secondary-shift-p", "f1"]
+SearchEverywhere = ["secondary-p"]
+GoToObject = ["secondary-shift-o"]
+GoToSymbol = ["secondary-t"]
+NewQueryTab = ["secondary-n"]
+ToggleFiles = ["secondary-shift-e"]
+
+[windows.main-window]
+CloseTab = ["ctrl-f4", "ctrl-w"]
+NavigateBack = ["alt-left"]
+NavigateForward = ["alt-right"]
+
+[linux.main-window]
+NavigateBack = ["ctrl-alt--"]
+NavigateForward = ["ctrl-shift--"]
+
+[macos.main-window]
+NavigateBack = ["ctrl--"]
+NavigateForward = ["ctrl-shift--"]
+
+[explorer]
+FindUsages = ["shift-f12"]
+ShowDocumentation = ["secondary-k secondary-i"]
+
+[sql-editor]
+SaveFileAs = ["secondary-shift-s"]
+GoToDeclaration = ["f12"]
+ShowDocumentation = ["secondary-k secondary-i"]
+ShowCodeActions = ["secondary-."]
+FormatSql = ["alt-shift-f"]
+ExtendSelection = ["alt-shift-right"]
+ShrinkSelection = ["alt-shift-left"]
+DuplicateLine = ["alt-shift-down"]
+MoveStatementUp = ["alt-up"]
+MoveStatementDown = ["alt-down"]
+ToggleLineComment = ["secondary-/"]
+ToggleBlockComment = ["alt-shift-a"]
+FoldAll = ["secondary-k secondary-0"]
+UnfoldAll = ["secondary-k secondary-j"]
+
+[linux.sql-editor]
+FormatSql = ["ctrl-shift-i"]
+DuplicateLine = ["ctrl-alt-shift-down"]
+ToggleBlockComment = ["ctrl-shift-a"]
+
+[macos.sql-editor]
+TriggerCompletion = ["ctrl-space"]
+ExtendSelection = ["ctrl-cmd-shift-right"]
+ShrinkSelection = ["ctrl-cmd-shift-left"]
+
+# They would take the keys that extend the selection.
+[linux.text]
+SelectToPreviousWord = ["ctrl-shift-left"]
+SelectToNextWord = ["ctrl-shift-right"]
+
+[macos.text]
+IndentLines = ["cmd-]"]
+OutdentLines = ["cmd-["]
