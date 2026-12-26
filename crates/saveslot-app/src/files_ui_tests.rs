@@ -263,7 +263,7 @@ impl Files {
         cx.run_until_parked();
     }
 
-    fn save(&self, cx: &mut TestAppContext, q: &Entity<QueryTab>) {
+    pub fn save(&self, cx: &mut TestAppContext, q: &Entity<QueryTab>) {
         cx.update_window(self.window, |_, w, cx| {
             q.update(cx, |q, cx| q.save_file(w, cx))
         })

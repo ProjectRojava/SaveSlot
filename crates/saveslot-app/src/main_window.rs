@@ -54,6 +54,7 @@ use crate::query_tab::FileState;
 use crate::query_tab::RunScope;
 use crate::query_tab::{QueryEvent, QueryTab};
 use crate::routine_tab::{RoutineTab, RoutineTabEvent, RoutineTarget};
+use crate::run_configs::{self, RunConfigs};
 use crate::schema_compare_tab::{SchemaCompareEvent, SchemaCompareTab};
 use crate::settings_view::open_settings_for;
 use crate::sidebar::{ObjectRef, SchemaSidebar, SidebarEvent};
@@ -180,6 +181,7 @@ pub struct MainWindow {
     pub conns: Entity<ProfileConnections>,
     pub sidebar: Entity<SchemaSidebar>,
     pub files: Entity<FilesPanel>,
+    pub run_configs: Entity<RunConfigs>,
     /// The left side shows the Files window instead of the database explorer.
     show_files: bool,
     pub tabs: Vec<MainTab>,
@@ -230,6 +232,7 @@ impl MainWindow {
             .new(|cx| SelectState::new(vec![choice.clone()], Some(IndexPath::new(0)), window, cx));
         let sidebar = cx.new(|cx| SchemaSidebar::new(conns.clone(), window, cx));
         let files = cx.new(FilesPanel::new);
+        let run_configs = cx.new(RunConfigs::new);
         let panel_state = cx.new(|_| ResizableState::default());
 
         let mut subs = Vec::new();
@@ -602,6 +605,7 @@ impl MainWindow {
             conns,
             sidebar,
             files,
+            run_configs,
             show_files: false,
             tabs: Vec::new(),
             active: None,
@@ -699,6 +703,7 @@ impl MainWindow {
             FilesEvent::Moved { from, to } => {
                 self.files_moved(from, to, cx);
                 self.move_mappings(from, to, window, cx);
+                self.move_run_configs(from, to, window, cx);
             }
             FilesEvent::Removed(path) => self.files_removed(path, cx),
         }
@@ -1273,15 +1278,19 @@ impl MainWindow {
         else {
             return;
         };
-        if let Some(name) = tab
-            .query_view()
-            .and_then(|q| q.read(cx).file().map(|f| f.name()))
-        {
+        let file = tab.query_view().and_then(|q| q.read(cx).file());
+        let path = file.map(|f| f.path.clone());
+        if let Some(name) = file.map(|f| f.name()) {
             tab.title = name;
         }
         if let Some(slot) = tab.draft_slot.take() {
             let _ = self.drafts.delete(&profile, slot);
             self.saved_drafts.remove(&slot);
+            if let Some(path) = path {
+                let id = self.conns.read(cx).profile.id;
+                self.run_configs
+                    .update(cx, |c, cx| c.console_became_file(id, slot, &path, cx));
+            }
         }
         self.files.update(cx, |f, cx| f.reload(cx));
         cx.notify();
@@ -1297,13 +1306,8 @@ impl MainWindow {
         let key = |p: &std::path::Path| format!("file:{}", p.display());
         bookmarks_panel::change(cx, |marks| marks.rename(&key(from), &key(to)));
         for (ix, q, path) in self.file_tabs(cx) {
-            let Ok(rest) = path.strip_prefix(from) else {
+            let Some(new) = run_configs::moved(&path, from, to) else {
                 continue;
-            };
-            let new = if rest.as_os_str().is_empty() {
-                to.to_path_buf()
-            } else {
-                to.join(rest)
             };
             self.drop_recovery(&path);
             q.update(cx, |q, cx| q.file_moved(new.clone(), cx));
@@ -1333,6 +1337,25 @@ impl MainWindow {
                 window,
                 cx,
                 Notice::new(Severity::Warning, t!("mapping-not-saved"), why),
+            );
+        }
+    }
+
+    fn move_run_configs(
+        &mut self,
+        from: &std::path::Path,
+        to: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let moved = self
+            .run_configs
+            .update(cx, |c, cx| c.script_moved(from, to, cx));
+        if let Err(why) = moved {
+            notify(
+                window,
+                cx,
+                Notice::new(Severity::Warning, t!("run-config-not-moved"), why),
             );
         }
     }
@@ -1588,6 +1611,11 @@ impl MainWindow {
     /// whether it quit, crashed or was killed.
     fn restore_consoles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let drafts = self.drafts.load(&self.profile_key(cx));
+        // An empty console was not kept, and its number is free for a new one.
+        let kept: Vec<i64> = drafts.iter().map(|d| d.slot).collect();
+        let id = self.conns.read(cx).profile.id;
+        self.run_configs
+            .update(cx, |c, cx| c.consoles_left(id, &kept, cx));
         if drafts.is_empty() {
             return;
         }
@@ -2874,6 +2902,9 @@ impl MainWindow {
             let _ = saveslot_store::ParamStore::new(cx.global::<AppState>().db.clone())
                 .forget(&self.profile_key(cx), slot);
             self.saved_drafts.remove(&slot);
+            let id = self.conns.read(cx).profile.id;
+            self.run_configs
+                .update(cx, |c, cx| c.console_closed(id, slot, cx));
         }
         // The tab's dedicated data session goes with it, and its detail split's.
         self.conns.update(cx, |c, cx| {

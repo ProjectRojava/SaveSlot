@@ -38,7 +38,11 @@ impl Project {
 }
 
 /// A data source of the workspace: its id in the file, and as the app connects to it.
-fn add_source(cx: &mut TestAppContext, f: &Files, name: &str) -> (Uuid, ConnectionProfile) {
+pub(crate) fn add_source(
+    cx: &mut TestAppContext,
+    f: &Files,
+    name: &str,
+) -> (Uuid, ConnectionProfile) {
     let mut profile = ConnectionProfile::new(name);
     profile.host = "db.invalid".into();
     let file_id = profile.id;
@@ -55,7 +59,7 @@ fn add_source(cx: &mut TestAppContext, f: &Files, name: &str) -> (Uuid, Connecti
     (file_id, saved.unwrap())
 }
 
-fn map(cx: &mut TestAppContext, f: &Files, path: &std::path::Path, mapping: Mapping) {
+pub(crate) fn map(cx: &mut TestAppContext, f: &Files, path: &std::path::Path, mapping: Mapping) {
     cx.update_window(f.window, |_, _, cx| {
         workspace_state::current(cx).unwrap().update(cx, |w, cx| {
             w.set_mapping(path, Some(mapping)).unwrap();

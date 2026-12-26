@@ -529,8 +529,12 @@ impl AppView {
     fn workspace_changed(&mut self, cx: &mut Context<Self>) {
         self.connections.update(cx, |m, cx| m.load_workspace(cx));
         if let Some(main) = &self.main_window {
-            let files = main.read(cx).files.clone();
+            let (files, configs) = {
+                let main = main.read(cx);
+                (main.files.clone(), main.run_configs.clone())
+            };
             files.update(cx, |f, cx| f.reload(cx));
+            configs.update(cx, |c, cx| c.refresh(cx));
         }
     }
 

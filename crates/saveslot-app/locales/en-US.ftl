@@ -848,6 +848,15 @@ unkept-quit-title = Quit and lose unsaved text?
 unkept-quit-body = { $why } Text in your consoles or unsaved files could not be kept, so quitting loses it. To keep it, cancel and save it to a file or copy it.
 unkept-disconnect = { $why } Text in your consoles or unsaved files could not be kept, so disconnecting loses it. To keep it, cancel and save it to a file or copy it.
 
+run-config-no-workspace = No folder is open.
+run-config-not-moved = The run configurations were not updated
+run-config-file-gone = { $file } is not there any more.
+run-config-file-outside = { $file } is outside the workspace.
+run-config-no-file = It names no file to run.
+run-config-console-gone = Its console was closed.
+run-config-source-gone = Its data source is not there any more.
+run-config-source-ddl = { $source } is a folder of DDL files, so nothing can run on it.
+
 mapping-title = Data source for { $name }
 mapping-menu = Data source…
 mapping-button = Data source
