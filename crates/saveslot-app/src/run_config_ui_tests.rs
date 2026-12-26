@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Focusable as _, TestAppContext};
 use saveslot_core::run_config::{Place, RunConfig, Script, SourceRef, Unfit};
 use saveslot_core::workspace::Mapping;
 use saveslot_core::workspace::RelPath;
@@ -15,7 +17,9 @@ use uuid::Uuid;
 
 use crate::files_ui_tests::{Files, files_app, project};
 use crate::main_window::MainWindow;
+use crate::main_window::run_config::{MenuRow, menu_rows};
 use crate::mapping_ui_tests::{add_source, map};
+use crate::palette::{PaletteTab, Target};
 use crate::query_tab::{QueryTab, RunScope};
 use crate::query_ui_tests::{finished, new_query, set_text};
 use crate::run_configs::{Listed, RunConfigs, SaveError};
@@ -1209,6 +1213,9 @@ fn at_shop(cx: &mut TestAppContext, dir: &Path) -> (Files, SourceRef) {
         .read_with(cx, |v, _| v.connections.clone())
         .update(cx, |m, cx| m.connect_with(profile.clone(), None, cx));
     arrive(cx, &mut f, &profile);
+    // The first connection's "Connection lost" would lie over the title bar.
+    cx.update_window(f.window, |_, w, cx| w.clear_notifications(cx))
+        .unwrap();
     (f, source)
 }
 
@@ -1425,7 +1432,10 @@ fn the_wrong_connection_runs_nothing_before_and_after_the_switch(cx: &mut TestAp
     assert_eq!(still, Some(shop), "Cancel stays where it was");
 
     press(cx, &f, &l, 1);
-    assert!(f.dialog(cx));
+    let all = shown(cx, &f);
+    let there = |t: &str| all.iter().any(|a| a.contains(t));
+    assert!(there("Report runs on stock"), "{all:?}");
+    assert!(there("Switch to stock") && there("Cancel"), "{all:?}");
     f.key(cx, "enter");
     arrive(cx, &mut f, &other);
     crate::ui_tests::wait_for(cx, "the file is open", |cx| f.tabs(cx) > 0);
@@ -1495,4 +1505,285 @@ fn another_connection_forgets_what_was_waiting(cx: &mut TestAppContext) {
         })
         .unwrap();
     }
+}
+
+// ---- the title bar, search and commands ----------------------------------------------------------
+
+/// Every text on screen, and what a screen reader says for what has none.
+fn shown(cx: &mut TestAppContext, f: &Files) -> Vec<String> {
+    cx.update_window(f.window, |_, w, cx| {
+        w.render_frame(cx);
+        use gpui_kit::base::test_support::{snapshots, texts};
+        let texts: Vec<String> = texts(w).iter().map(|t| t.text().to_owned()).collect();
+        let labels = snapshots(w).into_iter();
+        let labels = labels.filter_map(|e| e.label().map(str::to_owned));
+        texts.into_iter().chain(labels).collect()
+    })
+    .unwrap()
+}
+
+fn sees(cx: &mut TestAppContext, f: &Files, text: &str) -> bool {
+    shown(cx, f).iter().any(|t| t == text)
+}
+
+fn click(cx: &mut TestAppContext, f: &Files, name: &'static str) {
+    crate::ddl_folder_ui_tests::click(cx, f.window, name, gpui_kit::MouseButton::Left);
+}
+
+fn is_drawn(cx: &mut TestAppContext, f: &Files, name: &'static str) -> bool {
+    !crate::ddl_folder_ui_tests::drawn(cx, f.window, &[name]).is_empty()
+}
+
+fn rows(cx: &mut TestAppContext, f: &Files) -> Vec<String> {
+    configs(cx, f).read_with(cx, |c, _| {
+        menu_rows(c)
+            .into_iter()
+            .map(|r| match r {
+                MenuRow::Heading(t) => format!("# {t}"),
+                MenuRow::Entry(l) => format!("{}: {}", l.config.name, l.detail()),
+                MenuRow::Note(t) => format!("({t})"),
+            })
+            .collect()
+    })
+}
+
+fn palette(cx: &mut TestAppContext, f: &Files, tab: PaletteTab, q: &str) -> Vec<(String, Target)> {
+    let p = cx
+        .update_window(f.window, |_, w, cx| {
+            f.main.update(cx, |m, cx| m.open_search(tab, w, cx))
+        })
+        .unwrap();
+    cx.update_window(f.window, |_, w, cx| {
+        p.update(cx, |p, cx| p.set_query_for_test(q, w, cx))
+    })
+    .unwrap();
+    p.read_with(cx, |p, _| p.results_for_test())
+}
+
+fn dispatch(cx: &mut TestAppContext, f: &Files, action: impl gpui_kit::Action) {
+    cx.update_window(f.window, |_, w, cx| {
+        let focus = f.main.read(cx).focus_handle(cx);
+        w.focus(&focus, cx);
+        w.render_frame(cx);
+        w.dispatch_action(Box::new(action), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// Wait until the active tab has run once.
+fn ran(cx: &mut TestAppContext, f: &Files) -> Entity<QueryTab> {
+    crate::ui_tests::wait_for(cx, "a result", |cx| {
+        f.main.read_with(cx, |m, cx| {
+            m.active
+                .and_then(|a| m.tabs[a].query_view())
+                .is_some_and(|q| !q.read(cx).results.is_empty() && !q.read(cx).is_running())
+        })
+    });
+    f.tab(cx)
+}
+
+#[gpui_kit::test]
+fn the_button_names_the_last_used_or_opens_the_menu(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, source) = at_shop(cx, &root(&dir));
+    let c = config("Report", inside("a.sql"), source);
+    save(cx, &f, Place::Workspace, &c).unwrap();
+    assert!(!is_drawn(cx, &f, "title-run"));
+    click(cx, &f, "title-run-menu");
+    click(cx, &f, "run-config-entry-1");
+    let q = ran(cx, &f);
+    assert_eq!(first_cell(cx, &q), "1");
+    assert!(!is_drawn(cx, &f, "run-config-entry-1"), "the menu closed");
+    // Now it has a name, and runs without the menu.
+    click(cx, &f, "title-run");
+    crate::ui_tests::wait_for(cx, "the second run", |cx| said(cx, &q, "[1] select 1") == 2);
+    configs(cx, &f)
+        .update(cx, |all, cx| all.delete(Place::Workspace, c.id, cx))
+        .unwrap();
+    assert!(!is_drawn(cx, &f, "title-run"));
+    assert!(is_drawn(cx, &f, "title-run-menu"));
+}
+
+#[gpui_kit::test]
+fn the_menu_lists_both_places_and_the_reason_of_a_broken_one(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, source) = at_shop(cx, &root(&dir));
+    assert_eq!(rows(cx, &f), ["(No run configurations yet.)"]);
+    save(
+        cx,
+        &f,
+        Place::Workspace,
+        &config("Shared", inside("a.sql"), source),
+    )
+    .unwrap();
+    let file = Script::File(root(&dir).join("b.sql"));
+    save(cx, &f, Place::Computer, &config("Mine", file, source)).unwrap();
+    fs::remove_file(dir.path().join("b.sql")).unwrap();
+    let gone = format!(
+        "Mine: {} is not there any more.",
+        root(&dir).join("b.sql").display()
+    );
+    click(cx, &f, "title-run-menu");
+    let want = ["# This workspace", "Shared: shop", "# This computer"];
+    let all = rows(cx, &f);
+    assert_eq!(all[..3], want);
+    assert_eq!(all[3], gone, "read again when the menu opened");
+    assert!(sees(cx, &f, "shop"));
+    assert!(sees(cx, &f, gone.strip_prefix("Mine: ").unwrap()));
+    // Choosing it says why.
+    click(cx, &f, "run-config-entry-3");
+    assert!(f.dialog(cx));
+    let all = shown(cx, &f);
+    assert!(all.iter().any(|t| t == "Mine cannot run"), "{all:?}");
+    nothing_ran(cx, &f);
+}
+
+#[gpui_kit::test]
+fn opening_the_menu_reads_the_file_again(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, source) = at_shop(cx, &root(&dir));
+    let ws = cx.update(|cx| workspace_state::current(cx).unwrap());
+    ws.read_with(cx, |w, _| {
+        w.open
+            .change_run_configs(|doc| doc.set(&config("Pulled", inside("a.sql"), source)))
+            .unwrap()
+    });
+    assert_eq!(rows(cx, &f), ["(No run configurations yet.)"]);
+    click(cx, &f, "title-run-menu");
+    assert!(is_drawn(cx, &f, "run-config-entry-1"), "in the menu itself");
+}
+
+#[gpui_kit::test]
+fn what_was_left_out_of_a_file_is_said_in_the_menu(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, source) = at_shop(cx, &root(&dir));
+    save(
+        cx,
+        &f,
+        Place::Workspace,
+        &config("Shared", inside("a.sql"), source),
+    )
+    .unwrap();
+    let text = run_file(dir.path());
+    let twice = format!("{text}\n[[configuration]]\nname = \"No id\"\nfile = \"a.sql\"\n");
+    fs::write(dir.path().join(".saveslot/run.toml"), twice).unwrap();
+    click(cx, &f, "title-run-menu");
+    let all = rows(cx, &f);
+    assert_eq!(all.len(), 3, "{all:?}");
+    assert!(all[2].contains("No id"), "{all:?}");
+    f.key(cx, "escape");
+    fs::write(dir.path().join(".saveslot/run.toml"), "not = [toml").unwrap();
+    click(cx, &f, "title-run-menu");
+    let all = rows(cx, &f);
+    assert_eq!((all.len(), all[0].as_str()), (2, "# This workspace"));
+    assert!(sees(cx, &f, all[1].trim_matches(['(', ')'])));
+}
+
+#[gpui_kit::test]
+fn a_long_name_does_not_push_the_other_buttons_away(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, source) = at_shop(cx, &root(&dir));
+    let c = config(&"Quarterly ".repeat(20), inside("a.sql"), source);
+    save(cx, &f, Place::Workspace, &c).unwrap();
+    configs(cx, &f).update(cx, |all, cx| all.set_last(Place::Workspace, c.id, cx));
+    for width in [700., 800., 1200.] {
+        let mut cx = gpui_kit::VisualTestContext::from_window(f.window, cx);
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(width), gpui_kit::px(600.)));
+        cx.run_until_parked();
+        let run = cx.debug_bounds("title-run").unwrap();
+        let menu = cx.debug_bounds("title-run-menu").unwrap();
+        let last = cx.debug_bounds("title-disconnect").unwrap();
+        assert!(run.size.width <= gpui_kit::px(230.), "{run:?}");
+        assert!(run.right() <= menu.left() && menu.right() <= last.left());
+        assert!(last.right() <= gpui_kit::px(width), "{width}: {last:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn choosing_by_command_lists_only_configurations(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, source) = at_shop(cx, &root(&dir));
+    for (name, file) in [("One", "a.sql"), ("Two", "b.sql")] {
+        save(
+            cx,
+            &f,
+            Place::Workspace,
+            &config(name, inside(file), source),
+        )
+        .unwrap();
+    }
+    let names: Vec<String> = palette(cx, &f, PaletteTab::Configurations, "")
+        .into_iter()
+        .map(|(title, _)| title)
+        .collect();
+    assert_eq!(names, ["Run One", "Run Two"]);
+    f.key(cx, "escape");
+    // Without a last one, running it chooses.
+    dispatch(cx, &f, crate::actions::RunLastConfiguration);
+    assert!(f.dialog(cx));
+    f.key(cx, "down");
+    f.key(cx, "enter");
+    let q = ran(cx, &f);
+    assert_eq!(first_cell(cx, &q), "2");
+    dispatch(cx, &f, crate::actions::RunLastConfiguration);
+    crate::ui_tests::wait_for(cx, "the second run", |cx| said(cx, &q, "[1] select 2") == 2);
+    assert!(!f.dialog(cx));
+    dispatch(cx, &f, crate::actions::ChooseRunConfiguration);
+    assert!(f.dialog(cx));
+}
+
+#[gpui_kit::test]
+fn search_everywhere_and_find_action_run_it(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, source) = at_shop(cx, &root(&dir));
+    save(
+        cx,
+        &f,
+        Place::Workspace,
+        &config("Monthly", inside("a.sql"), source),
+    )
+    .unwrap();
+    for tab in [PaletteTab::All, PaletteTab::Actions] {
+        let found = palette(cx, &f, tab, "monthly");
+        assert_eq!(found[0].0, "Run Monthly", "{tab:?}");
+        assert!(sees(cx, &f, "shop"));
+        f.key(cx, "escape");
+    }
+    assert!(palette(cx, &f, PaletteTab::Files, "monthly").is_empty());
+    f.key(cx, "escape");
+    palette(cx, &f, PaletteTab::All, "monthly");
+    f.key(cx, "enter");
+    let q = ran(cx, &f);
+    assert_eq!(first_cell(cx, &q), "1");
+}
+
+#[gpui_kit::test]
+fn every_menu_entry_can_be_reached_by_keyboard(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, source) = at_shop(cx, &root(&dir));
+    for (name, file) in [("One", "a.sql"), ("Two", "b.sql")] {
+        save(
+            cx,
+            &f,
+            Place::Workspace,
+            &config(name, inside(file), source),
+        )
+        .unwrap();
+    }
+    click(cx, &f, "title-run-menu");
+    f.key(cx, "down");
+    f.key(cx, "down");
+    f.key(cx, "enter");
+    let q = ran(cx, &f);
+    assert_eq!(first_cell(cx, &q), "2");
+}
+
+#[test]
+fn two_data_sources_of_one_name_are_told_apart() {
+    let mut profile = ConnectionProfile::new("shop");
+    let name = |p: &ConnectionProfile| crate::run_configs::source_name(p);
+    assert_eq!(name(&profile), "shop");
+    profile.color = EnvTag::Staging;
+    assert_eq!(name(&profile), "shop (staging)");
 }

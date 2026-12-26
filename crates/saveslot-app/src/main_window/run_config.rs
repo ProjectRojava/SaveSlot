@@ -1,8 +1,16 @@
 //! From a run configuration to its run (ADR-101): is it still what the user chose, is this its
 //! data source, then its script in a tab. The first thing that fails says so, and nothing has run.
 
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::{AppContext as _, Context, Window};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::theme::ActiveTheme as _;
+use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::{
+    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Styled as _, Window, div, px,
+};
 use saveslot_core::run_config::{Place, Script};
 use saveslot_store::FileError;
 use uuid::Uuid;
@@ -10,7 +18,8 @@ use uuid::Uuid;
 use super::MainWindow;
 use crate::i18n::t;
 use crate::notify::{Notice, Severity, notify};
-use crate::run_configs::Listed;
+use crate::run_configs::{Listed, RunConfigs, source_name};
+use crate::ui;
 
 /// What to show once the other data source is connected.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,7 +28,183 @@ pub enum After {
     Configuration(Place, Uuid),
 }
 
+/// The menu of the title bar, from top to bottom.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum MenuRow {
+    Heading(String),
+    Entry(Box<Listed>),
+    /// What was left out of a file, or that there is nothing.
+    Note(String),
+}
+
+pub(crate) fn menu_rows(all: &RunConfigs) -> Vec<MenuRow> {
+    let mut rows = Vec::new();
+    for (place, heading) in [
+        (Place::Workspace, t!("run-config-here")),
+        (Place::Computer, t!("run-config-computer")),
+    ] {
+        let entries = all.listed().iter().filter(|l| l.place == place);
+        let mut found: Vec<MenuRow> = entries
+            .map(|l| MenuRow::Entry(Box::new(l.clone())))
+            .collect();
+        let notes = all.notes().iter().filter(|(of, _)| *of == place);
+        found.extend(notes.map(|(_, note)| MenuRow::Note(note.clone())));
+        if !found.is_empty() {
+            rows.push(MenuRow::Heading(heading));
+            rows.append(&mut found);
+        }
+    }
+    if rows.is_empty() {
+        rows.push(MenuRow::Note(t!("run-config-none")));
+    }
+    rows
+}
+
+/// Wide enough for a reason; a longer text goes on below or ends with an ellipsis.
+const MENU_WIDTH: f32 = 380.;
+
+fn menu_item(ix: usize, row: MenuRow, main: Entity<MainWindow>) -> PopupMenuItem {
+    match row {
+        MenuRow::Heading(text) => PopupMenuItem::label(text),
+        MenuRow::Note(text) => {
+            let shown = text.clone();
+            PopupMenuItem::element(move |_, cx| {
+                let muted = cx.theme().muted_foreground;
+                let text = Label::new(shown.clone()).text_size(ui::text::SM);
+                div()
+                    .w(px(MENU_WIDTH))
+                    .whitespace_normal()
+                    .child(text.text_color(muted))
+            })
+            .accessibility_label(text)
+            .disabled(true)
+        }
+        MenuRow::Entry(l) => {
+            let spoken = format!("{}, {}", l.config.name, l.detail());
+            let icon = if l.problem.is_some() {
+                IconName::TriangleAlert
+            } else {
+                IconName::Play
+            };
+            let shown = l.clone();
+            PopupMenuItem::element(move |_, cx| {
+                let theme = cx.theme();
+                let color = if shown.problem.is_some() {
+                    theme.warning
+                } else {
+                    theme.muted_foreground
+                };
+                let detail = Label::new(shown.detail()).text_size(ui::text::SM);
+                v_flex()
+                    .w(px(MENU_WIDTH))
+                    .py(px(2.))
+                    .debug_selector(move || format!("run-config-entry-{ix}"))
+                    .child(div().truncate().child(shown.config.name.clone()))
+                    .child(div().whitespace_normal().child(detail.text_color(color)))
+            })
+            .icon(icon)
+            .accessibility_label(spoken)
+            .on_click(move |_, window, cx| {
+                let (main, l) = (main.clone(), l.clone());
+                // Once the menu is gone and the focus is back.
+                window.defer(cx, move |window, cx| {
+                    main.update(cx, |w, cx| w.run_configuration(&l, window, cx))
+                });
+            })
+        }
+    }
+}
+
 impl MainWindow {
+    /// The title bar's button: runs the configuration used last, with the menu beside it. Without
+    /// a last one it is the menu.
+    pub(super) fn run_configuration_button(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let main = cx.entity();
+        let (for_menu, for_refresh) = (main.clone(), self.run_configs.clone());
+        let with_menu = move |button: Button| {
+            button
+                .dropdown_menu_with_anchor(
+                    gpui_kit::Anchor::TopRight,
+                    move |menu: PopupMenu, _, cx| {
+                        let rows = menu_rows(for_menu.read(cx).run_configs.read(cx));
+                        rows.into_iter()
+                            .enumerate()
+                            .fold(menu.scrollable(true), |menu, (ix, row)| {
+                                menu.item(menu_item(ix, row, for_menu.clone()))
+                            })
+                    },
+                )
+                // Comes before the menu is made, which happens while drawing: there it is too late
+                // to read files.
+                .on_open_change(move |open, _, cx| {
+                    if *open {
+                        for_refresh.update(cx, |c, cx| c.refresh(cx));
+                    }
+                })
+        };
+        let Some(last) = self.run_configs.read(cx).last().cloned() else {
+            return with_menu(
+                Button::new("tb-run")
+                    .debug_selector(|| "title-run-menu".into())
+                    .ghost()
+                    .small()
+                    .icon(IconName::Play)
+                    .label(t!("run-config-run"))
+                    .dropdown_caret(true)
+                    .tooltip(t!("run-config-choose")),
+            )
+            .into_any_element();
+        };
+        // The bar does not shrink its content: what is left beside the rest of it, for the name.
+        let room = (window.viewport_size().width - px(760.)).clamp(px(40.), px(180.));
+        let name = last.config.name.clone();
+        let tip = t!(
+            "run-config-run-tip",
+            name = name.clone(),
+            source = last.source_name()
+        );
+        h_flex()
+            .min_w(px(0.))
+            .child(
+                Button::new("tb-run-last")
+                    .debug_selector(|| "title-run".into())
+                    .ghost()
+                    .small()
+                    .min_w(px(0.))
+                    .accessibility_label(t!("run-config-run-named", name = name.clone()))
+                    .tooltip(tip)
+                    .child(Icon::new(IconName::Play).small().flex_shrink_0())
+                    .child(div().min_w(px(0.)).max_w(room).truncate().child(name))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.run_last_configuration(window, cx)),
+                    ),
+            )
+            .child(with_menu(
+                Button::new("tb-run")
+                    .debug_selector(|| "title-run-menu".into())
+                    .ghost()
+                    .small()
+                    .icon(IconName::ChevronDown)
+                    .accessibility_label(t!("run-config-choose"))
+                    .tooltip(t!("run-config-choose")),
+            ))
+            .into_any_element()
+    }
+
+    /// Run the one used last, or choose one when there is none.
+    pub fn run_last_configuration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.run_configs.read(cx).last().cloned() {
+            Some(last) => self.run_configuration(&last, window, cx),
+            None => {
+                self.open_search(crate::palette::PaletteTab::Configurations, window, cx);
+            }
+        }
+    }
+
     /// Run `chosen`, as it was listed when the user chose it.
     pub fn run_configuration(
         &mut self,
@@ -58,7 +243,7 @@ impl MainWindow {
         };
         let here = &self.conns.read(cx).profile;
         if profile.id != here.id {
-            let current = here.name.clone();
+            let current = source_name(here);
             return self.ask_to_switch(&now, profile.id, current, window, cx);
         }
         self.run_configs
@@ -154,8 +339,7 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let source = chosen.profile.as_ref().map(|p| p.name.clone());
-        let source = source.unwrap_or_default();
+        let source = chosen.source_name();
         let name = chosen.config.name.clone();
         let title = t!("run-config-elsewhere", name = name, source = source.clone());
         let body = t!("run-config-elsewhere-body", current = current);
@@ -204,7 +388,7 @@ impl MainWindow {
                 }
             }
         }
-        let source = self.conns.read(cx).profile.name.clone();
+        let source = source_name(&self.conns.read(cx).profile);
         notify(
             window,
             cx,

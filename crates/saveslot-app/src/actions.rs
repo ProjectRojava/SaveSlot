@@ -165,6 +165,8 @@ actions!(
         ToggleMnemonicBookmark,
         ShowBookmarks,
         SearchSources,
+        RunLastConfiguration,
+        ChooseRunConfiguration,
         NavigateBack,
         NavigateForward,
         PaletteUp,

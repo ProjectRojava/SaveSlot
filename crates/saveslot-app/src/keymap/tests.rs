@@ -202,3 +202,17 @@ fn the_user_docs_name_the_shortcuts_in_use() {
         "docs/user/customization.md should hold these tables:\n<<<{right}>>>"
     );
 }
+
+#[test]
+fn run_configurations_have_no_keys_in_any_preset() {
+    for (preset, os) in Preset::ALL
+        .into_iter()
+        .flat_map(|p| Os::ALL.map(|os| (p, os)))
+    {
+        let all = action_entries(&table_on(preset, os));
+        for command in ["RunLastConfiguration", "ChooseRunConfiguration"] {
+            let entry = all.iter().find(|a| a.action == command).unwrap();
+            assert_eq!(entry.keys, Vec::<String>::new(), "{preset:?} {os:?}");
+        }
+    }
+}

@@ -7,15 +7,16 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{App, Context};
-use saveslot_core::ConnectionProfile;
 use saveslot_core::run_config::{Place, RunConfig, RunConfigDoc, Script, SourceRef, Unfit};
 use saveslot_core::workspace::RelPath;
+use saveslot_core::{ConnectionProfile, EnvTag};
 use saveslot_store::LoadedRunConfigs;
 use uuid::Uuid;
 
 use crate::i18n::t;
 use crate::query_tab::leads_out;
 use crate::state::AppState;
+use crate::theme::env_label;
 use crate::workspace_state;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -28,6 +29,25 @@ pub struct Listed {
     pub path: Option<PathBuf>,
     /// Why it cannot run.
     pub problem: Option<String>,
+}
+
+impl Listed {
+    /// The name of its data source, with the environment that tells two of one name apart.
+    pub fn source_name(&self) -> String {
+        self.profile.as_ref().map(source_name).unwrap_or_default()
+    }
+
+    /// What stands beside its name in a list: why it cannot run, or where it runs.
+    pub fn detail(&self) -> String {
+        self.problem.clone().unwrap_or_else(|| self.source_name())
+    }
+}
+
+pub(crate) fn source_name(profile: &ConnectionProfile) -> String {
+    match profile.color {
+        EnvTag::None | EnvTag::Custom(_) => profile.name.clone(),
+        tag => format!("{} ({})", profile.name, env_label(tag)),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -576,12 +576,14 @@ impl Focusable for AppView {
 }
 
 impl Render for AppView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Client-side decorations (Wayland, and X11 without a window manager frame) leave the
         // app to draw the window controls; the title bar also moves and double-click-maximises.
         // Connected, it is also the main window's toolbar (ADR-032).
         let bar: AnyElement = match (&self.screen, &self.main_window) {
-            (Screen::MainWindow, Some(ws)) => ws.update(cx, |w, cx| w.title_bar_content(cx)),
+            (Screen::MainWindow, Some(ws)) => {
+                ws.update(cx, |w, cx| w.title_bar_content(window, cx))
+            }
             _ => h_flex()
                 .size_full()
                 .gap(ui::space::SM)

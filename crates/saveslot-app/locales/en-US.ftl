@@ -869,6 +869,13 @@ run-config-elsewhere = { $name } runs on { $source }
 run-config-elsewhere-body = You are connected to { $current }. Nothing has run.
 run-config-switched = Connected to { $source }
 run-config-switched-body = { $name } has not run yet. Run it when you are ready.
+run-config-run = Run…
+run-config-run-named = Run { $name }
+run-config-run-tip = Run { $name } on { $source }
+run-config-choose = Choose a run configuration
+run-config-here = This workspace
+run-config-computer = This computer
+run-config-none = No run configurations yet.
 run-config-source-ddl = { $source } is a folder of DDL files, so nothing can run on it.
 
 mapping-title = Data source for { $name }

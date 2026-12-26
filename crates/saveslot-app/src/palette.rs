@@ -22,8 +22,10 @@ use saveslot_lang::SymbolKind;
 use saveslot_model::{Boosts, ObjectId, SearchIndex, fuzzy_match};
 
 use crate::actions::*;
+use crate::i18n::t;
 use crate::keymap::{ActionEntry, CTX_PALETTE, ONLY_WITHOUT_SERVER, action_entries, needs_server};
 use crate::profile_connections::ProfileConnections;
+use crate::run_configs::Listed;
 use crate::settings_view::{SETTINGS, Setting};
 use crate::sidebar::ObjectRef;
 use crate::workspace_state::Index;
@@ -37,6 +39,8 @@ pub enum PaletteTab {
     Actions,
     Settings,
     Sources,
+    /// Run configurations alone, opened by its own command: not one of [`ALL`](Self::ALL).
+    Configurations,
 }
 
 impl PaletteTab {
@@ -59,10 +63,11 @@ impl PaletteTab {
             PaletteTab::Actions => "Actions",
             PaletteTab::Settings => "Settings",
             PaletteTab::Sources => "Sources",
+            PaletteTab::Configurations => "Configurations",
         }
     }
 
-    fn placeholder(self) -> &'static str {
+    fn placeholder(self) -> String {
         match self {
             PaletteTab::All => "Search objects, actions and settings",
             PaletteTab::Objects => "Go to object (kind:view, schema.name, ord_it)",
@@ -71,7 +76,9 @@ impl PaletteTab {
             PaletteTab::Actions => "Find action",
             PaletteTab::Settings => "Find setting",
             PaletteTab::Sources => "Search in view, routine and trigger sources",
+            PaletteTab::Configurations => return t!("run-config-choose"),
         }
+        .to_owned()
     }
 }
 
@@ -93,6 +100,7 @@ pub enum Target {
         path: PathBuf,
         offset: usize,
     },
+    RunConfiguration(Box<Listed>),
 }
 
 pub enum PaletteEvent {
@@ -143,6 +151,7 @@ pub struct SearchPalette {
     actions: Vec<ActionEntry>,
     favorites: HashSet<ObjectId>,
     recent: Vec<ObjectId>,
+    configurations: Vec<Listed>,
     results: Vec<ResultRow>,
     selected: usize,
     /// Objects without source text in the index, shown beside source results.
@@ -157,6 +166,7 @@ impl SearchPalette {
         tab: PaletteTab,
         favorites: HashSet<ObjectId>,
         recent: Vec<ObjectId>,
+        configurations: Vec<Listed>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -189,6 +199,7 @@ impl SearchPalette {
             actions,
             favorites,
             recent,
+            configurations,
             results: Vec::new(),
             selected: 0,
             note: None,
@@ -250,6 +261,34 @@ impl SearchPalette {
                         id: e.id.clone(),
                     }),
                 }
+            })
+            .collect()
+    }
+
+    fn configuration_rows(&self, q: &str, limit: usize) -> Vec<ResultRow> {
+        let mut found: Vec<(i32, String, Vec<Range<usize>>, &Listed)> = self
+            .configurations
+            .iter()
+            .filter_map(|l| {
+                let title = t!("run-config-run-named", name = l.config.name.clone());
+                let (score, highlight) = if q.trim().is_empty() {
+                    (0, Vec::new())
+                } else {
+                    fuzzy_match(&title, q)?
+                };
+                Some((score, title, highlight, l))
+            })
+            .collect();
+        found.sort_by_key(|(score, ..)| std::cmp::Reverse(*score));
+        found
+            .into_iter()
+            .take(limit)
+            .map(|(_, title, highlight, l)| ResultRow {
+                title,
+                detail: l.detail(),
+                tag: "Run",
+                highlight,
+                target: Target::RunConfiguration(Box::new(l.clone())),
             })
             .collect()
     }
@@ -418,7 +457,13 @@ impl SearchPalette {
                 Some(_) => None,
             };
         }
-        let lists_all = matches!(self.tab, PaletteTab::Objects | PaletteTab::Files);
+        if self.tab == PaletteTab::Configurations && self.configurations.is_empty() {
+            self.note = Some(t!("run-config-none"));
+        }
+        let lists_all = matches!(
+            self.tab,
+            PaletteTab::Objects | PaletteTab::Files | PaletteTab::Configurations
+        );
         self.results = if q.trim().is_empty() && !lists_all {
             Vec::new()
         } else {
@@ -426,13 +471,19 @@ impl SearchPalette {
                 PaletteTab::Objects => self.object_rows(&q, 50),
                 PaletteTab::Files => self.file_rows(&q, 50, cx),
                 PaletteTab::Symbols => self.symbol_rows(&q, 50, true, cx),
-                PaletteTab::Actions => self.action_rows(&q, 50),
+                PaletteTab::Actions => {
+                    let mut v = self.configuration_rows(&q, 10);
+                    v.extend(self.action_rows(&q, 50));
+                    v
+                }
+                PaletteTab::Configurations => self.configuration_rows(&q, usize::MAX),
                 PaletteTab::Settings => self.setting_rows(&q, 50),
                 PaletteTab::Sources => self.source_rows(&q, 50),
                 PaletteTab::All => {
                     let mut v = self.object_rows(&q, 8);
                     v.extend(self.file_rows(&q, 5, cx));
                     v.extend(self.symbol_rows(&q, 5, false, cx));
+                    v.extend(self.configuration_rows(&q, 5));
                     v.extend(self.action_rows(&q, 5));
                     v.extend(self.setting_rows(&q, 3));
                     v
@@ -600,10 +651,12 @@ pub fn open_palette(
     tab: PaletteTab,
     favorites: HashSet<ObjectId>,
     recent: Vec<ObjectId>,
+    configurations: Vec<Listed>,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<SearchPalette> {
-    let palette = cx.new(|cx| SearchPalette::new(conns, tab, favorites, recent, window, cx));
+    let palette =
+        cx.new(|cx| SearchPalette::new(conns, tab, favorites, recent, configurations, window, cx));
     let p = palette.clone();
     window.open_dialog(cx, move |d, _, _| {
         // Enter belongs to the search field. If the dialog also closed on it, the focus would not

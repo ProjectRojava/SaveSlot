@@ -412,6 +412,16 @@ fn shortcuts_in_the_editor_do_what_the_docs_say(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_key_given_to_the_last_configuration_runs_it(cx: &mut TestAppContext) {
+    let (window, ws, _q) = fake_main_window(cx);
+    let command = "RunLastConfiguration";
+    install(cx, &user(&[(Area::MainWindow, command, &["secondary-f9"])]));
+    let handle = ws.read_with(cx, |w, cx| w.focus_handle(cx));
+    focus(cx, window, handle);
+    assert_eq!(ran(cx, window, "secondary-f9"), [command]);
+}
+
+#[gpui_kit::test]
 fn undo_survives_a_shortcut_made_for_everywhere(cx: &mut TestAppContext) {
     let (window, _ws, q) = fake_main_window(cx);
     install(

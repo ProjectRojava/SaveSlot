@@ -71,9 +71,7 @@ use gpui_kit::component::notification::Notification;
 use saveslot_model::ObjectKind;
 use std::path::PathBuf;
 
-// Called from the title bar in the next commit; this fails to build then.
-#[cfg_attr(not(test), expect(dead_code))]
-mod run_config;
+pub(crate) mod run_config;
 mod status_bar;
 
 pub use run_config::After;
@@ -1558,7 +1556,20 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> Entity<SearchPalette> {
         let favorites = self.sidebar.read(cx).favorites.clone();
-        let palette = open_palette(&self.conns, tab, favorites, self.recent.clone(), window, cx);
+        let configurations = self.run_configs.update(cx, |c, cx| {
+            c.refresh(cx);
+            c.listed().to_vec()
+        });
+        let recent = self.recent.clone();
+        let palette = open_palette(
+            &self.conns,
+            tab,
+            favorites,
+            recent,
+            configurations,
+            window,
+            cx,
+        );
         self._subs.push(cx.subscribe_in(
             &palette,
             window,
@@ -1582,6 +1593,13 @@ impl MainWindow {
             Target::Setting(label) => open_settings_for(label, window, cx),
             Target::File(path) => self.open_file(path, window, cx),
             Target::Symbol { path, offset } => self.open_file_at(path, Some(offset), window, cx),
+            Target::RunConfiguration(chosen) => {
+                let me = cx.entity();
+                // Once the palette is gone: this may ask something in a dialog of its own.
+                window.defer(cx, move |window, cx| {
+                    me.update(cx, |w, cx| w.run_configuration(&chosen, window, cx))
+                });
+            }
         }
     }
 
@@ -3281,7 +3299,7 @@ impl MainWindow {
 impl MainWindow {
     /// What the window's title bar shows while connected (ADR-032): the connection with its
     /// environment colour, the database picker, then the main window and app commands as icon buttons.
-    pub fn title_bar_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub fn title_bar_content(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         // The badges' pixel corners must match the bar they sit on, not the window background.
         let title_bar = cx.theme().title_bar;
@@ -3326,6 +3344,7 @@ impl MainWindow {
                     .child(Select::new(&self.db_select).small()),
             )
             .child(ui::spacer())
+            .child(self.run_configuration_button(window, cx))
             .child(
                 ui::action_button(
                     "tb-search",
@@ -3358,6 +3377,7 @@ impl MainWindow {
                     t!("main-window-disconnect"),
                     &Disconnect,
                 )
+                .debug_selector(|| "title-disconnect".into())
                 // Red so it does not read as one of the harmless view buttons beside it.
                 .with_variant(ui::destructive(cx))
                 .on_click(cx.listener(|this, _, window, cx| this.disconnect(window, cx))),
@@ -3737,6 +3757,12 @@ impl Render for MainWindow {
             }))
             .on_action(cx.listener(|this, _: &SearchSources, window, cx| {
                 this.open_search(PaletteTab::Sources, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RunLastConfiguration, window, cx| {
+                this.run_last_configuration(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ChooseRunConfiguration, window, cx| {
+                this.open_search(PaletteTab::Configurations, window, cx);
             }))
             .on_action(cx.listener(|this, _: &NavigateBack, _, cx| this.navigate(true, cx)))
             .on_action(cx.listener(|this, _: &NavigateForward, _, cx| this.navigate(false, cx)))
