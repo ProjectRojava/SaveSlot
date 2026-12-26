@@ -232,7 +232,7 @@ impl DocumentRangeSemanticTokensProvider for BarProvider {
 /// A one-line editor for a bar: SQL colours, no gutter, Enter applies (`PressEnter`) instead of
 /// starting a second line.
 pub(super) fn new_bar(
-    placeholder: &'static str,
+    placeholder: String,
     window: &mut Window,
     cx: &mut Context<super::DataTab>,
 ) -> Entity<EditorState> {

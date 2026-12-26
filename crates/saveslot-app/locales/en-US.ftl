@@ -245,7 +245,8 @@ connections-section-file = File
 connections-section-activity = Activity
 connections-prod-notice = Production connection. SaveSlot asks you to confirm before it applies edits, runs scripts, restores or copies data here.
 connections-read-only-notice = Read-only connection. SaveSlot refuses statements that write or change the schema here; reading works as usual.
-connections-list-hint = Double-click a connection or press Enter to connect. Drag a connection or folder onto a folder to move it there, or below the list to take it out.
+connections-list-hint-keys = , or press { $keys }
+connections-list-hint = Double-click a connection to connect{ $keys }. Drag a connection or folder onto a folder to move it there, or below the list to take it out.
 connections-sign-in-password = Password
 connections-sign-in-cert = Client certificate
 connections-sign-in-none = No password
@@ -377,6 +378,9 @@ main-window-empty-body = Open a table or view from the explorer on the left, or 
 main-window-connection-lost = Connection lost
 
 query-run = Run
+query-ready = Ready.
+query-ready-statement = { $keys } runs the statement under the cursor.
+query-ready-all = { $keys } runs everything.
 query-run-tip = Run the statement at the caret (or the selection)
 query-run-all = Run the whole script
 query-cancel = Cancel the running statement
@@ -434,8 +438,8 @@ diff-duplicate-keys = { $count ->
 }
 diff-position = Difference { $at } of { $total }
 diff-no-differences = No differences
-diff-previous = Previous difference (Shift+F7)
-diff-next = Next difference (F7)
+diff-previous = Previous difference
+diff-next = Next difference
 diff-side-by-side = Side by side
 diff-unified = Unified
 diff-text-summary = { $count ->
@@ -492,7 +496,10 @@ table-info = Info
 
 data-recent-filters = Recent filters
 data-apply-filter = Apply
-data-filter-placeholder = Example: { $example }  (Enter to apply, Esc to revert)
+data-filter-placeholder = Example: { $example }  ({ $keys })
+data-filter-placeholder-plain = WHERE …  ({ $keys })
+data-filter-apply = Enter to apply
+data-filter-revert = { $keys } to revert
 data-refresh = Reload rows
 data-export = Export…
 data-read-only = Read-only: { $reason }
@@ -531,7 +538,7 @@ data-count-exact = Count rows exactly
 sidebar-rls-tip = Row-level security is on: queries see only the rows its policies allow.
 sidebar-lock-tip = Rows cannot be edited here: no primary key or non-null unique constraint, or it is a view.
 sidebar-retry = Retry
-sidebar-filter-placeholder = Filter objects (Ctrl+F)
+sidebar-filter-placeholder = Filter objects
 sidebar-view-options = View options
 sidebar-show = Show
 sidebar-show-all-databases = All databases of the server
@@ -551,8 +558,12 @@ data-no-match-title = No rows match the filter
 data-no-match-body = Nothing matches WHERE { $filter }.
 data-clear-filter = Clear filter
 data-retry-describe = Retry
-data-open-cell-editor = Open the full editor (Shift+Enter)
-data-editing-cell = Editing { $column } ({ $type }): Enter keeps it, Tab moves on, Esc cancels, Shift+Enter opens the full editor
+data-open-cell-editor = Open the full editor
+data-editing-cell = Editing { $column } ({ $type }): { $keys }
+data-editing-keep = Enter keeps it
+data-editing-next = { $keys } moves on
+data-editing-cancel = { $keys } cancels
+data-editing-open = { $keys } opens the full editor
 explorer-refresh = Reload the explorer
 query-no-problems = No problems found in this script.
 query-no-statements = The script has no statements yet.
@@ -765,9 +776,9 @@ find-count = { $count ->
    *[other] { $count } matches
 } in the loaded rows
 find-position = { $current } of { $count }
-find-previous = Previous match (Shift+F3)
-find-next = Next match (F3)
-find-close = Close (Esc)
+find-previous = Previous match
+find-next = Next match
+find-close = Close
 find-server-side = Search server-side
 find-server-side-tooltip = Filter the whole table to rows where a shown column contains the text
 
@@ -945,7 +956,8 @@ usages-scope = Open tabs, every file of the workspace and the database
 usages-scope-ddl = Open tabs, every file of the workspace and the objects read from the DDL files
 
 bookmarks-title = Bookmarks
-bookmarks-empty = No bookmarks yet. Press F11 on a line, or on an object in the explorer.
+bookmarks-empty = No bookmarks yet. Press { $keys } on a line, or on an object in the explorer.
+bookmarks-empty-no-shortcut = No bookmarks yet. Use Find action to add one on a line, or on an object in the explorer.
 bookmarks-remove = Remove
 bookmarks-mnemonic = A digit or letter for this line
 bookmarks-gone = The bookmarked object is not there
@@ -969,3 +981,6 @@ newer-files-install-that = Install that version to carry on.
 newer-files-install-newest = Install the newest SaveSlot to carry on.
 newer-files-open-folder = Open folder
 newer-files-quit = Quit
+
+# Keyboard shortcuts (help.rs)
+shortcuts-changed = changed

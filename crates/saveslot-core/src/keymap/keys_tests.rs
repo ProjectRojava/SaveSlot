@@ -50,7 +50,7 @@ fn keys_are_shown_as_people_read_them() {
         ("ctrl-shift-e", "Ctrl+Shift+E"),
         ("cmd-shift-a", "Cmd+Shift+A"),
         ("ctrl-pageup", "Ctrl+PageUp"),
-        ("escape", "Escape"),
+        ("escape", "Esc"),
         ("f5", "F5"),
         ("ctrl--", "Ctrl+-"),
         ("ctrl-k ctrl-s", "Ctrl+K Ctrl+S"),

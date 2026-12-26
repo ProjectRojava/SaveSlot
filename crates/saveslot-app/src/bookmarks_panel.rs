@@ -10,9 +10,11 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use saveslot_core::bookmarks::{Bookmark, BookmarkTarget, Bookmarks};
+use saveslot_core::keymap::Area;
 
 use crate::history_view::key_path;
 use crate::i18n::t;
+use crate::keymap::shown;
 use crate::state::AppState;
 use crate::ui;
 
@@ -138,13 +140,20 @@ impl BookmarksView {
     }
 }
 
+fn empty_text(cx: &App) -> String {
+    match shown("ToggleBookmark", Area::SqlEditor, cx) {
+        Some(keys) => t!("bookmarks-empty", keys = keys),
+        None => t!("bookmarks-empty-no-shortcut"),
+    }
+}
+
 impl Render for BookmarksView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (muted, hover) = (theme.muted_foreground, theme.list_hover);
         let mut list = v_flex().id("bookmarks").max_h(px(420.)).overflow_y_scroll();
         if self.rows.is_empty() {
-            list = list.child(div().text_color(muted).child(t!("bookmarks-empty")));
+            list = list.child(div().text_color(muted).child(empty_text(cx)));
         }
         for (ix, row) in self.rows.iter().enumerate() {
             let mnemonic = row.bookmark.mnemonic.map_or_else(String::new, String::from);

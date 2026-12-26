@@ -129,6 +129,7 @@ impl Press {
             .map(|(_, name)| name.to_owned())
             .collect();
         caps.push(match self.key.as_str() {
+            "escape" => "Esc".to_owned(),
             "pageup" => "PageUp".to_owned(),
             "pagedown" => "PageDown".to_owned(),
             key => {

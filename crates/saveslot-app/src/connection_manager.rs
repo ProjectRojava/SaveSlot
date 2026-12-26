@@ -1191,6 +1191,12 @@ impl Focusable for ConnectionManager {
     }
 }
 
+fn list_hint(cx: &gpui_kit::App) -> String {
+    let keys = crate::keymap::shown("Connect", saveslot_core::keymap::Area::Connections, cx);
+    let keys = keys.map_or_else(String::new, |k| t!("connections-list-hint-keys", keys = k));
+    t!("connections-list-hint", keys = keys)
+}
+
 impl Render for ConnectionManager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
@@ -1272,7 +1278,7 @@ impl Render for ConnectionManager {
                         .text_size(ui::text::SM)
                         .text_color(muted)
                         .child(Icon::new(IconName::Info).size_3())
-                        .child(t!("connections-list-hint")),
+                        .child(list_hint(cx)),
                 )
                 .into_any_element()
         };

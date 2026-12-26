@@ -5,32 +5,48 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Div, FontWeight, InteractiveElement as _, ParentElement as _, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
-use saveslot_core::keymap::{Area, Table};
+use saveslot_core::keymap::{Area, Keys, Os, Source, Table};
 
-use crate::keymap::{area_title, display_keys, table};
+use crate::i18n::t;
+use crate::keymap::{area_title, table};
 use crate::state::AppState;
 use crate::ui;
 
+/// The key caps of one shortcut, step by step: `Ctrl+K Ctrl+S` is two steps of two caps.
+type Caps = Vec<Vec<String>>;
+
+/// One row of the overlay: a command with its shortcuts.
+#[derive(Clone)]
+pub struct Shortcuts {
+    pub keys: Vec<Caps>,
+    pub help: String,
+    /// The user's own, not the ones SaveSlot comes with.
+    pub changed: bool,
+}
+
 /// The shortcuts in use grouped by area. The overlay is built from the same table that registers the
 /// keys, so it cannot drift from what actually works.
-pub fn grouped(table: &Table) -> Vec<(&'static str, Vec<(String, &'static str)>)> {
+pub fn grouped(table: &Table) -> Vec<(&'static str, Vec<Shortcuts>)> {
     Area::ALL
         .into_iter()
         .filter_map(|area| {
-            let rows: Vec<(String, &'static str)> = table
+            let rows: Vec<Shortcuts> = table
                 .rows()
                 .iter()
                 .filter(|r| r.area == area && !r.keys.is_empty())
                 .filter_map(|r| {
                     let (_, help) = r.command.places.iter().find(|(a, _)| *a == area)?;
-                    // Several shortcuts are one row: "Enter / F2".
-                    let keys: Vec<String> = r.keys.iter().map(ToString::to_string).collect();
-                    Some((keys.join(" / "), *help))
+                    Some(Shortcuts {
+                        keys: r.keys.iter().map(Keys::caps).collect(),
+                        help: (*help).to_owned(),
+                        changed: r.source == Source::User,
+                    })
                 })
                 .collect();
             (!rows.is_empty()).then(|| (area_title(area), rows))
@@ -39,18 +55,7 @@ pub fn grouped(table: &Table) -> Vec<(&'static str, Vec<(String, &'static str)>)
 }
 
 /// One titled card of the overlay: keys and what they do.
-type Section = (String, Vec<(String, String)>);
-
-/// The key caps of one chord: `Ctrl+Shift+N` → `Ctrl`, `Shift`, `N`. A chord on the `+` or `-`
-/// key cannot be told apart once joined, so it stays in one cap.
-fn caps(chord: &str) -> Vec<&str> {
-    let parts: Vec<&str> = chord.split('+').collect();
-    if parts.iter().any(|p| p.is_empty()) {
-        vec![chord]
-    } else {
-        parts
-    }
-}
+type Section = (String, Vec<Shortcuts>);
 
 /// Split the cards, in order, into two columns of about the same height. Returns how many go in
 /// the left one.
@@ -83,18 +88,20 @@ fn key_cap(text: &str, cx: &App) -> Div {
         .child(text.to_owned())
 }
 
-/// The keys of one row: alternatives ("Enter / F2") side by side, each a run of caps.
-fn keys_view(keys: &str, cx: &App) -> Div {
+/// The keys of one row: alternatives ("Enter or F2") side by side, each a run of caps.
+fn keys_view(keys: &[Caps], cx: &App) -> Div {
     let mut row = h_flex().flex_shrink_0().gap(ui::space::XS).items_center();
-    for (i, chord) in keys.split(" / ").enumerate() {
+    for (i, steps) in keys.iter().enumerate() {
         if i > 0 {
             row = row.child(ui::caption("or", cx).id(("or", i)));
         }
-        let mut group = h_flex().gap(px(3.));
-        for cap in caps(chord) {
-            group = group.child(key_cap(cap, cx));
+        for caps in steps {
+            row = row.child(
+                h_flex()
+                    .gap(px(3.))
+                    .children(caps.iter().map(|cap| key_cap(cap, cx))),
+            );
         }
-        row = row.child(group);
     }
     row
 }
@@ -117,7 +124,7 @@ fn section_card((title, rows): &Section, cx: &App) -> Stateful<Div> {
                 .text_color(theme.primary)
                 .child(title.clone()),
         )
-        .children(rows.iter().enumerate().map(|(i, (keys, help))| {
+        .children(rows.iter().enumerate().map(|(i, row)| {
             h_flex()
                 .id(("shortcut", i))
                 .gap(ui::space::MD)
@@ -127,29 +134,42 @@ fn section_card((title, rows): &Section, cx: &App) -> Stateful<Div> {
                 .py(px(5.))
                 .border_t_1()
                 .border_color(theme.border.opacity(0.5))
-                .child(div().min_w_0().text_size(ui::text::MD).child(help.clone()))
-                .child(keys_view(keys, cx))
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .gap(ui::space::SM)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_size(ui::text::MD)
+                                .child(row.help.clone()),
+                        )
+                        .when(row.changed, |el| {
+                            el.child(ui::caption(t!("shortcuts-changed"), cx).id(("changed", i)))
+                        }),
+                )
+                .child(keys_view(&row.keys, cx))
         }))
 }
 
 pub fn open_shortcuts(window: &mut Window, cx: &mut App) {
     let mut sections: Vec<Section> = grouped(table(cx))
         .into_iter()
-        .map(|(title, rows)| {
-            let rows = rows
-                .into_iter()
-                .map(|(keys, help)| (keys, help.to_owned()))
-                .collect();
-            (title.to_owned(), rows)
-        })
+        .map(|(title, rows)| (title.to_owned(), rows))
         .collect();
-    let custom: Vec<(String, String)> = cx
+    let custom: Vec<Shortcuts> = cx
         .global::<AppState>()
         .settings
         .user
         .keybindings
         .iter()
-        .map(|(k, v)| (display_keys(k), v.clone()))
+        .map(|(k, v)| Shortcuts {
+            keys: vec![
+                Keys::parse(k, Os::current()).map_or_else(|_| vec![vec![k.clone()]], |k| k.caps()),
+            ],
+            help: v.clone(),
+            changed: false,
+        })
         .collect();
     if !custom.is_empty() {
         sections.push(("Your overrides (settings.toml)".to_owned(), custom));
@@ -246,7 +266,7 @@ pub fn open_about(window: &mut Window, cx: &mut gpui_kit::App) {
 
 #[cfg(test)]
 mod tests {
-    use saveslot_core::keymap::KeymapFile;
+    use saveslot_core::keymap::{Entry, KeymapFile};
 
     use super::*;
     use crate::keymap::table_of;
@@ -257,17 +277,10 @@ mod tests {
         let shown: usize = grouped(&table)
             .iter()
             .flat_map(|(_, rows)| rows)
-            .map(|(k, _)| k.matches(" / ").count() + 1)
+            .map(|r| r.keys.len())
             .sum();
         let all: usize = table.rows().iter().map(|r| r.keys.len()).sum();
         assert_eq!(shown, all);
-    }
-
-    #[test]
-    fn a_chord_is_drawn_as_one_cap_per_key() {
-        assert_eq!(caps("Ctrl+Shift+N"), ["Ctrl", "Shift", "N"]);
-        assert_eq!(caps("Ctrl+/"), ["Ctrl", "/"]);
-        assert_eq!(caps("Ctrl++"), ["Ctrl++"]);
     }
 
     #[test]
@@ -284,7 +297,31 @@ mod tests {
             .find(|(t, _)| *t == "Data grid")
             .unwrap()
             .1;
-        let edit = rows.iter().find(|(_, h)| *h == "Edit the cell").unwrap();
-        assert_eq!(edit.0, "Enter / F2");
+        let edit = rows.iter().find(|r| r.help == "Edit the cell").unwrap();
+        assert_eq!(edit.keys, [[["Enter"]], [["F2"]]]);
+    }
+
+    #[test]
+    fn what_the_user_changed_is_marked_and_what_has_no_key_is_left_out() {
+        let entry = |command, keys: &[&str]| Entry {
+            command,
+            area: Area::DataGrid,
+            keys: keys
+                .iter()
+                .map(|k| Keys::parse(k, Os::current()).unwrap())
+                .collect(),
+        };
+        let rows = grouped(&table_of(&KeymapFile {
+            entries: vec![entry("EditCell", &["f4"]), entry("InsertRow", &[])],
+            ..KeymapFile::default()
+        }));
+        let rows: Vec<&Shortcuts> = rows.iter().flat_map(|(_, rows)| rows).collect();
+        let changed: Vec<&str> = rows
+            .iter()
+            .filter(|r| r.changed)
+            .map(|r| r.help.as_str())
+            .collect();
+        assert_eq!(changed, ["Edit the cell"]);
+        assert!(rows.iter().all(|r| r.help != "Insert a row"));
     }
 }

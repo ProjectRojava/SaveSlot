@@ -31,6 +31,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
     Window, div, px, uniform_list,
 };
+use saveslot_core::keymap::Area;
 use saveslot_core::sql::{
     TokenKind, error_offset_in_document, is_ddl_keyword, split, split_dialect,
     statement_at_dialect, tokenize,
@@ -52,7 +53,7 @@ use crate::grid::{
 };
 use crate::i18n::t;
 use crate::inspector::Inspector;
-use crate::keymap::{CTX_DATA_GRID, CTX_SQL_EDITOR};
+use crate::keymap::{CTX_DATA_GRID, CTX_SQL_EDITOR, shown};
 use crate::notify::{Notice as UiNotice, Severity, notify};
 use crate::profile_connections::{DatabaseChoice, ProfileConnections};
 use crate::state::AppState;
@@ -583,8 +584,14 @@ impl QueryTab {
             }));
         this.refresh_schema_items(window, cx);
         let ready = this.conns.read(cx).refusal().unwrap_or_else(|| {
-            "Ready. Ctrl+Enter runs the statement under the cursor, Ctrl+Shift+Enter runs everything."
-                .to_owned()
+            let mut text = t!("query-ready");
+            if let Some(keys) = shown("RunStatement", Area::SqlEditor, cx) {
+                text = format!("{text} {}", t!("query-ready-statement", keys = keys));
+            }
+            if let Some(keys) = shown("RunAll", Area::SqlEditor, cx) {
+                text = format!("{text} {}", t!("query-ready-all", keys = keys));
+            }
+            text
         });
         this.log(false, ready);
         this

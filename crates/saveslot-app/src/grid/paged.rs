@@ -21,6 +21,7 @@ use gpui_kit::{
 };
 use gpui_kit::{Focusable as _, MouseDownEvent};
 use saveslot_core::find::Needle;
+use saveslot_core::keymap::Area;
 use saveslot_core::timing::ActionTag;
 use saveslot_core::{
     CellRange, ColumnFormat, ColumnLayout, CopyValue, CoreError, DEFAULT_PAGE_SIZE, Dir,
@@ -40,6 +41,7 @@ use super::cell::{
 };
 use crate::actions::*;
 use crate::i18n::t;
+use crate::keymap::with_keys;
 pub use editing::EditBuffer;
 
 struct Page {
@@ -1167,7 +1169,12 @@ fn render_editor(input: &Entity<InputState>, cx: &App) -> AnyElement {
         .xsmall()
         .ghost()
         .icon(IconName::Maximize)
-        .tooltip(t!("data-open-cell-editor"))
+        .tooltip(with_keys(
+            t!("data-open-cell-editor"),
+            "OpenCellEditor",
+            Area::DataGrid,
+            cx,
+        ))
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenCellEditor), cx));
     gpui_kit::div()
         .size_full()

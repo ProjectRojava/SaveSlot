@@ -7,6 +7,7 @@
 //! state stable across refreshes. Opening a database loads its model (the local cache first, then
 //! the server); the sidebar never queries the server itself.
 
+use saveslot_core::keymap::Area;
 use saveslot_core::timing::ActionTag;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -37,7 +38,7 @@ use saveslot_model::{
 use crate::actions::*;
 use crate::engine_icon::EngineIcon;
 use crate::i18n::t;
-use crate::keymap::CTX_SIDEBAR;
+use crate::keymap::{CTX_SIDEBAR, Keymap, with_keys};
 use crate::object_dialog::ObjectTarget;
 use crate::profile_connections::{ModelPhase, ProfileConnections};
 use crate::state::AppState;
@@ -251,14 +252,28 @@ pub struct SchemaSidebar {
     _subs: Vec<Subscription>,
 }
 
+fn filter_placeholder(cx: &App) -> String {
+    let label = t!("sidebar-filter-placeholder");
+    with_keys(label, "FocusSidebarFilter", Area::MainWindow, cx)
+}
+
 impl SchemaSidebar {
+    #[cfg(test)]
+    pub(crate) fn filter_for_test(&self) -> Entity<InputState> {
+        self.filter.clone()
+    }
+
     pub fn new(
         conns: Entity<ProfileConnections>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let filter =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t!("sidebar-filter-placeholder")));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(filter_placeholder(cx)));
+        let s3 = cx.observe_global_in::<Keymap>(window, |this, window, cx| {
+            let text = filter_placeholder(cx);
+            this.filter
+                .update(cx, |f, cx| f.set_placeholder(text, window, cx));
+        });
         let s1 = cx.subscribe(&filter, |this: &mut Self, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.rebuild(cx);
@@ -282,7 +297,7 @@ impl SchemaSidebar {
             filter,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
-            _subs: vec![s1, s2],
+            _subs: vec![s1, s2, s3],
         };
         this.bootstrap(cx);
         this

@@ -61,11 +61,13 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Shortcuts in the SQL editor: "Go to file" now works there, and on macOS also Back, Forward and "Search sources".
 - Selecting twice with Shift and a click no longer opens the search.
 - Shortcuts keep working when the part of the window you were in goes away.
+- Hints, tooltips and the filter fields show the shortcuts that are really in use, on macOS with Cmd. A shortcut of two steps is shown whole.
 
 ### Internal
 
 - Design and build plan for keymaps (`docs/superpowers/specs/2026-12-26-keymaps-design.md`).
 - Keymaps: areas, commands, key sequences, the file form and the table of shortcuts in `saveslot-core::keymap`. The app makes all its shortcuts from that table, and tests compare it with what GPUI runs.
+- Vendored `Kbd` shows every step of a shortcut (ADR-013).
 - The code passes clippy on Windows again: an import that only a Unix test uses is now Unix-only.
 - Docs: what schema compare does not name with `INHERITS` and partitions, a CockroachDB table with indexes inside, and what changing a shared DDL folder does.
 - ADR-099: a CockroachDB cancel can arrive after its connection closed. Tests use a relay that delivers it late.

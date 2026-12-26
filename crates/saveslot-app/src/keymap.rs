@@ -80,7 +80,7 @@ pub const fn area_title(area: Area) -> &'static str {
 const EXPAND_TEMPLATE: (&str, &str, &str) =
     ("tab", "saveslot::ExpandTemplate", "SqlEditor > Input");
 
-struct Keymap {
+pub struct Keymap {
     /// The shortcuts of the UI library as it registered them.
     library: Vec<KeyBinding>,
     table: Table,
@@ -231,6 +231,20 @@ pub fn bind_keys(cx: &mut App) {
 /// The shortcuts in use.
 pub fn table(cx: &App) -> &Table {
     &cx.global::<Keymap>().table
+}
+
+/// The first shortcut of a command in an area, as people read it.
+pub fn shown(command: &str, area: Area, cx: &App) -> Option<String> {
+    let row = table(cx).row(command, area)?;
+    row.keys.first().map(ToString::to_string)
+}
+
+/// `label` with the command's shortcut after it, if it has one: "Next match (F3)".
+pub fn with_keys(label: String, command: &str, area: Area, cx: &App) -> String {
+    match shown(command, area, cx) {
+        Some(keys) => format!("{label} ({keys})"),
+        None => label,
+    }
 }
 
 /// One entry of "Find Action": a command with its shortcuts.

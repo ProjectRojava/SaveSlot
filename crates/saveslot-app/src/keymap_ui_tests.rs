@@ -658,3 +658,81 @@ fn closing_a_dialog_gives_the_focus_back_to_the_editor(cx: &mut TestAppContext) 
     draw(cx, window);
     assert_eq!(nesting(cx, window), before);
 }
+
+#[gpui_kit::test]
+fn texts_follow_a_changed_shortcut(cx: &mut TestAppContext) {
+    let (window, ws, _q) = fake_main_window(cx);
+    let placeholder = |cx: &mut TestAppContext| {
+        let sidebar = ws.read_with(cx, |w, _| w.sidebar.clone());
+        let filter = sidebar.read_with(cx, |s, _| s.filter_for_test());
+        filter.read_with(cx, |f, _| f.presentation().placeholder().to_string())
+    };
+    let ready = |cx: &mut TestAppContext| {
+        let q = new_query(cx, window, &ws, None);
+        q.read_with(cx, |q, _| q.messages[0].text.to_string())
+    };
+    install(
+        cx,
+        &user(&[
+            (Area::MainWindow, "FocusSidebarFilter", &["ctrl-alt-j"]),
+            (Area::SqlEditor, "RunStatement", &["f5"]),
+            (Area::SqlEditor, "RunAll", &["ctrl-k ctrl-e"]),
+        ]),
+    );
+    cx.run_until_parked();
+    assert_eq!(placeholder(cx), "Filter objects (Ctrl+Alt+J)");
+    assert_eq!(
+        ready(cx),
+        "Ready. F5 runs the statement under the cursor. Ctrl+K Ctrl+E runs everything."
+    );
+    install(
+        cx,
+        &user(&[
+            (Area::MainWindow, "FocusSidebarFilter", &[]),
+            (Area::SqlEditor, "RunAll", &[]),
+            (Area::SqlEditor, "RunStatement", &["f5"]),
+        ]),
+    );
+    cx.run_until_parked();
+    assert_eq!(placeholder(cx), "Filter objects");
+    assert_eq!(ready(cx), "Ready. F5 runs the statement under the cursor.");
+}
+
+#[gpui_kit::test]
+fn a_two_step_shortcut_is_shown_whole(cx: &mut TestAppContext) {
+    let (window, _ws, q) = fake_main_window(cx);
+    install(
+        cx,
+        &user(&[(Area::MainWindow, "GoToObject", &["ctrl-k ctrl-g"])]),
+    );
+    // Hints and tooltips both draw a `Kbd` of the binding.
+    cx.update_window(window, |_, w, cx| {
+        let kbd = gpui_kit::component::kbd::Kbd::binding_for_action(
+            &crate::actions::GoToObject,
+            Some(keymap::CTX_MAIN_WINDOW),
+            w,
+        );
+        let text = kbd.expect("it has a shortcut").text().to_string();
+        let one = if cfg!(target_os = "macos") {
+            "⌃K ⌃G"
+        } else {
+            "Ctrl+K Ctrl+G"
+        };
+        assert_eq!(text, one);
+
+        let actions = keymap::action_entries(keymap::table(cx), &Default::default());
+        let entry = actions.iter().find(|a| a.action == "GoToObject").unwrap();
+        assert_eq!(entry.keys, ["Ctrl+K Ctrl+G"]);
+
+        let shown = crate::help::grouped(keymap::table(cx));
+        let row = shown
+            .iter()
+            .flat_map(|(_, rows)| rows)
+            .find(|r| r.changed)
+            .unwrap();
+        let caps = |s: &str| vec!["Ctrl".to_owned(), s.to_owned()];
+        assert_eq!(row.keys, [vec![caps("K"), caps("G")]]);
+    })
+    .unwrap();
+    drop(q);
+}

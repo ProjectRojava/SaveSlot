@@ -18,13 +18,14 @@ use gpui_kit::{
     UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use saveslot_core::ResultSet;
+use saveslot_core::keymap::Area;
 use saveslot_core::row_diff::{DiffColumn, DiffSummary, RowChange, RowDiff};
 use saveslot_core::text_diff::{TextDiff, TextLine, TokenClass, hunk_starts, unified};
 
 use crate::actions::{NextDifference, PreviousDifference};
 use crate::grid::cell::{GridCell, grid_cell};
 use crate::i18n::t;
-use crate::keymap::CTX_DIFF_VIEW;
+use crate::keymap::{CTX_DIFF_VIEW, with_keys};
 use crate::ui;
 
 const CELL_WIDTH: f32 = 140.;
@@ -559,22 +560,35 @@ impl Render for DiffView {
             .children(layouts)
             .child(div().text_color(theme.muted_foreground).child(position))
             .child(
-                ui::icon_button("diff-previous", IconName::ChevronUp, t!("diff-previous"))
-                    .xsmall()
-                    .disabled(!has_prev)
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        v.step(false);
-                        cx.notify();
-                    })),
+                ui::icon_button(
+                    "diff-previous",
+                    IconName::ChevronUp,
+                    with_keys(
+                        t!("diff-previous"),
+                        "PreviousDifference",
+                        Area::Comparison,
+                        cx,
+                    ),
+                )
+                .xsmall()
+                .disabled(!has_prev)
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.step(false);
+                    cx.notify();
+                })),
             )
             .child(
-                ui::icon_button("diff-next", IconName::ChevronDown, t!("diff-next"))
-                    .xsmall()
-                    .disabled(!has_next)
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        v.step(true);
-                        cx.notify();
-                    })),
+                ui::icon_button(
+                    "diff-next",
+                    IconName::ChevronDown,
+                    with_keys(t!("diff-next"), "NextDifference", Area::Comparison, cx),
+                )
+                .xsmall()
+                .disabled(!has_next)
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.step(true);
+                    cx.notify();
+                })),
             );
         let title = |title: SharedString| {
             div()
