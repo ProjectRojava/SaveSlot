@@ -54,10 +54,12 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Side-by-side comparisons: the right side now lines up under its heading.
 - Search: an action that you choose with Enter now runs.
 - Screen readers now read every field name and list row in forms, dialogs and lists. Before, they could miss all but the first.
+- CockroachDB: stopping a statement no longer sometimes stops the next one too, for example a filter applied right after stopping a slow sort.
 
 ### Internal
 
 - Docs: what schema compare does not name with `INHERITS` and partitions, a CockroachDB table with indexes inside, and what changing a shared DDL folder does.
+- ADR-099: a CockroachDB cancel can arrive after its connection closed. Tests use a relay that delivers it late.
 - The object model (version 7) holds what is below each PostgreSQL table in any schema, and version 6 is still read (ADR-098).
 - UI tests fail when two labels on screen share an id, which also made debug builds panic while a screen reader was connected.
 - Live and unit tests for the index behind a foreign key that stays, moves or goes, on MySQL and MariaDB (ADR-083).
