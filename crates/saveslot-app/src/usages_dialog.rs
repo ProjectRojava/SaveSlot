@@ -914,6 +914,7 @@ impl Render for UsagesDialog {
                 && g.items.iter().all(|o| o.checked || o.possible);
             list = list.child(
                 h_flex()
+                    .id(("usages-group", gi))
                     .gap_2()
                     .child(
                         Checkbox::new(SharedString::from(format!("group-{gi}")))
@@ -942,6 +943,7 @@ impl Render for UsagesDialog {
                     None => format!("{}:{}  [{kind}]  {}", o.line, o.column, o.context.trim()),
                 };
                 let row = h_flex()
+                    .id(SharedString::from(format!("usage-{gi}-{ii}")))
                     .gap_2()
                     .child(
                         Checkbox::new(SharedString::from(format!("occ-{gi}-{ii}")))

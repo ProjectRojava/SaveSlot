@@ -51,11 +51,13 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - `INSERT` statements no longer show a false "Column is ambiguous" problem.
 - Side-by-side comparisons: the right side now lines up under its heading.
 - Search: an action that you choose with Enter now runs.
+- Screen readers now read every field name and list row in forms, dialogs and lists. Before, they could miss all but the first.
 
 ### Internal
 
 - Docs: what schema compare does not name with `INHERITS` and partitions, a CockroachDB table with indexes inside, and what changing a shared DDL folder does.
 - The object model (version 7) holds what is below each PostgreSQL table in any schema, and version 6 is still read (ADR-098).
+- UI tests fail when two labels on screen share an id, which also made debug builds panic while a screen reader was connected.
 - Tests for which workspace files are written over at format 2 and 3.
 - DDL folders, from the final review: files other than `.sql` do not cause a read, a folder shows its dialect's icon, and compare refuses a relative path and says what to do about another schema.
 - DDL folders, SQLite: only a table or view, not a trigger, gives a foreign key the spelling of its table.

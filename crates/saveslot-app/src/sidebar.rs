@@ -2555,9 +2555,10 @@ fn quick_panel(q: &QuickPanel, cx: &mut Context<SchemaSidebar>) -> impl IntoElem
     if let Some(c) = &q.doc.comment {
         col = col.child(Label::new(c.clone()));
     }
-    for (k, v) in q.doc.lines.iter().chain(&q.extra) {
+    for (i, (k, v)) in q.doc.lines.iter().chain(&q.extra).enumerate() {
         col = col.child(
             h_flex()
+                .id(("quick-doc-line", i))
                 .gap_2()
                 .child(
                     div()

@@ -5,7 +5,8 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::v_flex;
 use gpui_kit::{
-    Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Task, Window, div,
+    Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
+    Task, Window, div,
 };
 use saveslot_core::timing::ActionTag;
 use saveslot_core::{RelationRef, dialect_for, format_age, format_size, group_digits};
@@ -128,9 +129,10 @@ impl Render for InfoTab {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let mut col = v_flex().p_4().gap_2();
-        for (k, v) in self.lines(cx) {
+        for (i, (k, v)) in self.lines(cx).into_iter().enumerate() {
             col = col.child(
                 gpui_kit::component::h_flex()
+                    .id(("info-line", i))
                     .gap_4()
                     .child(
                         div()

@@ -482,10 +482,11 @@ fn flag(
         }))
 }
 
+#[track_caller]
 fn row(label: &'static str) -> gpui_kit::Div {
     h_flex()
         .gap_2()
-        .child(div().w(px(110.)).child(Label::new(label)))
+        .child(div().w(px(110.)).child(crate::ui::named_label(label)))
 }
 
 impl ExportDialog {

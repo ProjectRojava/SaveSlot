@@ -258,6 +258,7 @@ fn grid_empty(text: &'static str, cx: &App) -> Div {
 }
 
 /// A labelled field of a column's details.
+#[track_caller]
 fn labelled(label: &'static str, field: AnyElement, cx: &App) -> Div {
     v_flex()
         .gap(px(3.))

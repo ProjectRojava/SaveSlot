@@ -977,7 +977,7 @@ impl SchemaCompareTab {
                     input
                         .folder
                         .as_ref()
-                        .map(|f| Label::new(f.display().to_string())),
+                        .map(|f| Label::new(f.display().to_string()).id(("side-folder", side))),
                 ),
             Kind::Source if self.sources.is_empty() => row.child(
                 div()
@@ -1047,7 +1047,7 @@ impl SchemaCompareTab {
             if rows.is_empty() {
                 continue;
             }
-            list = list.child(Label::new(title).text_color(theme.muted_foreground));
+            list = list.child(crate::ui::named_label(title).text_color(theme.muted_foreground));
             for i in rows {
                 let c = &changes[i];
                 let row = h_flex()

@@ -411,9 +411,11 @@ impl Render for GrantsDialog {
         );
         for p in privileges {
             head = head.child(
-                div()
-                    .w(width)
-                    .child(Label::new(*p).text_color(muted).text_size(px(11.))),
+                div().w(width).child(
+                    crate::ui::named_label(*p)
+                        .text_color(muted)
+                        .text_size(px(11.)),
+                ),
             );
         }
         let mut grid = v_flex()
@@ -424,6 +426,7 @@ impl Render for GrantsDialog {
             .child(head);
         for role in editor.roles() {
             let mut row = h_flex()
+                .id(SharedString::from(format!("role-{role}")))
                 .gap_1()
                 .h(px(26.))
                 .border_b_1()
@@ -507,8 +510,8 @@ impl Render for GrantsDialog {
                 String::new()
             }
             Ok(s) => {
-                for st in s {
-                    col = col.child(Label::new(st.sql.clone()));
+                for (n, st) in s.iter().enumerate() {
+                    col = col.child(Label::new(st.sql.clone()).id(("statement", n)));
                 }
                 schema_run_ui::script_text(s)
             }

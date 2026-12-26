@@ -10,8 +10,8 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Window, div, px,
+    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, Styled as _, Subscription, Window, div, px,
 };
 use saveslot_lang::ParamKind;
 
@@ -132,6 +132,7 @@ impl Render for ParamDialog {
                 ParamKind::Bound => format!("{} ({})", e.notation, e.type_name),
             };
             let mut line = h_flex()
+                .id(("param", i))
                 .gap_2()
                 .items_center()
                 .child(div().w(px(190.)).child(Label::new(label)))
@@ -155,7 +156,11 @@ impl Render for ParamDialog {
             }
             col = col.child(line);
             if !e.recent.is_empty() {
-                let mut recent = h_flex().gap_1().pl(px(198.)).items_center();
+                let mut recent = h_flex()
+                    .id(("param-before", i))
+                    .gap_1()
+                    .pl(px(198.))
+                    .items_center();
                 recent = recent.child(Label::new("Before:").text_color(muted));
                 for (j, v) in e.recent.iter().take(RECENT_SHOWN).enumerate() {
                     let v = v.clone();
@@ -180,8 +185,8 @@ impl Render for ParamDialog {
         match &verdict {
             Ok(sql) if pending.has_text_substitution() => {
                 col = col.child(Label::new("The statement will be sent as:").text_color(muted));
-                for s in sql.iter().take(PREVIEW_STATEMENTS) {
-                    col = col.child(Label::new(s.clone()));
+                for (n, s) in sql.iter().take(PREVIEW_STATEMENTS).enumerate() {
+                    col = col.child(Label::new(s.clone()).id(("statement", n)));
                 }
                 if sql.len() > PREVIEW_STATEMENTS {
                     col = col.child(

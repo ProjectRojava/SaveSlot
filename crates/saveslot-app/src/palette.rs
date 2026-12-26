@@ -497,6 +497,7 @@ impl SearchPalette {
     }
 }
 
+/// Each piece's id is where it starts in `text`.
 fn highlighted(text: &str, ranges: &[Range<usize>], cx: &App) -> gpui_kit::AnyElement {
     let hl = cx.theme().warning.opacity(0.35);
     let mut row = h_flex();
@@ -510,13 +511,17 @@ fn highlighted(text: &str, ranges: &[Range<usize>], cx: &App) -> gpui_kit::AnyEl
             continue;
         }
         if r.start > at {
-            row = row.child(Label::new(text[at..r.start].to_owned()));
+            row = row.child(Label::new(text[at..r.start].to_owned()).id(at));
         }
-        row = row.child(div().bg(hl).child(Label::new(text[r.clone()].to_owned())));
+        row = row.child(
+            div()
+                .bg(hl)
+                .child(Label::new(text[r.clone()].to_owned()).id(r.start)),
+        );
         at = r.end;
     }
     if at < text.len() {
-        row = row.child(Label::new(text[at..].to_owned()));
+        row = row.child(Label::new(text[at..].to_owned()).id(at));
     }
     row.into_any_element()
 }

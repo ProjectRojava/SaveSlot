@@ -653,11 +653,12 @@ fn flag(
         }))
 }
 
+#[track_caller]
 fn row(label: &'static str) -> gpui_kit::Div {
     h_flex()
         .gap_2()
         .items_start()
-        .child(div().w(px(130.)).child(Label::new(label)))
+        .child(div().w(px(130.)).child(crate::ui::named_label(label)))
 }
 
 fn field(e: &Entity<InputState>, width: f32) -> gpui_kit::Div {
@@ -706,7 +707,7 @@ impl Render for DumpDialog {
                 _ if through_psql => &[Tool::PgRestore, Tool::Psql],
                 _ => &[Tool::PgRestore],
             };
-            for t in needed {
+            for (n, t) in needed.iter().enumerate() {
                 let line = match (&self.tools, self.tool(*t)) {
                     (Tools::Finding, _) => {
                         Label::new("Looking for the PostgreSQL client tools…").text_color(muted)
@@ -725,15 +726,21 @@ impl Render for DumpDialog {
                     ))
                     .text_color(muted),
                 };
-                body = body.child(row("Tool").child(line));
+                body = body.child(row("Tool").id(("tool", n)).child(line));
                 if let Some(w) = self.tool(*t).and_then(|c| c.warning.clone()) {
-                    body = body.child(Label::new(w).text_color(warning)).child(flag(
-                        "old-tool-ok",
-                        "Run it anyway",
-                        self.old_tool_confirmed,
-                        cx,
-                        |d, v| d.old_tool_confirmed = v,
-                    ));
+                    body = body.child(
+                        v_flex()
+                            .id(("tool-warning", n))
+                            .gap_2()
+                            .child(Label::new(w).text_color(warning))
+                            .child(flag(
+                                "old-tool-ok",
+                                "Run it anyway",
+                                self.old_tool_confirmed,
+                                cx,
+                                |d, v| d.old_tool_confirmed = v,
+                            )),
+                    );
                 }
             }
             if through_psql && !matches!(self.contents, Contents::Plain) {

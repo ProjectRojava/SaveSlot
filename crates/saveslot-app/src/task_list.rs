@@ -101,7 +101,7 @@ impl Render for TaskList {
                     ));
                 }
             }
-            let mut row = h_flex().gap_2().child(
+            let mut row = h_flex().id(("task", id)).gap_2().child(
                 div().flex_1().child(
                     v_flex()
                         .gap_px()

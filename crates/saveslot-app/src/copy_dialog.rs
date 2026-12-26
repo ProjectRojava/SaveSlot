@@ -682,11 +682,12 @@ fn flag(
         }))
 }
 
+#[track_caller]
 fn row(label: &'static str) -> gpui_kit::Div {
     h_flex()
         .gap_2()
         .items_start()
-        .child(div().w(px(120.)).child(Label::new(label)))
+        .child(div().w(px(120.)).child(crate::ui::named_label(label)))
 }
 
 impl Render for CopyDialog {
@@ -869,6 +870,7 @@ impl Render for CopyDialog {
                 };
                 list = list.child(
                     h_flex()
+                        .id(("copy-col", i))
                         .gap_2()
                         .child(div().w(px(160.)).child(c.name.clone()))
                         .child(
@@ -904,11 +906,11 @@ impl Render for CopyDialog {
                             .child(text),
                     );
                 }
-                body = body.children(
-                    p.skipped
-                        .iter()
-                        .map(|s| Label::new(format!("Not copied: {s}")).text_color(warning)),
-                );
+                body = body.children(p.skipped.iter().enumerate().map(|(n, s)| {
+                    Label::new(format!("Not copied: {s}"))
+                        .id(("not-copied", n))
+                        .text_color(warning)
+                }));
             }
             Err(e) if !matches!(self.probe, Probe::Failed(_) | Probe::NeedsPassword) => {
                 body = body.child(Label::new(e.clone()).text_color(muted));

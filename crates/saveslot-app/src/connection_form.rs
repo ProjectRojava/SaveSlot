@@ -13,7 +13,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
-use gpui_kit::component::label::Label;
 use gpui_kit::component::list::ListState;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -1046,22 +1045,20 @@ impl ConnectionForm {
 // ---- layout pieces -------------------------------------------------------------------------
 
 /// A labelled control that shares its row with others.
+#[track_caller]
 fn field(label: impl Into<SharedString>, body: impl IntoElement, cx: &gpui_kit::App) -> Div {
     v_flex()
         .flex_1()
         .min_w_0()
         .gap(ui::space::XS)
-        .child(
-            Label::new(label)
-                .text_size(ui::text::SM)
-                .text_color(cx.theme().muted_foreground),
-        )
+        .child(ui::caption(label, cx))
         .child(body)
 }
 
 /// [`field`] for a control the pasted URL filled: a dot in the URL part's colour beside the label,
 /// matching the colour of that part in the URL shown above. Label and border stay neutral, so the
 /// colours never read as validation states.
+#[track_caller]
 fn marked(
     label: impl Into<SharedString>,
     tint: Option<Hsla>,
@@ -1079,11 +1076,7 @@ fn marked(
             h_flex()
                 .gap(ui::space::XS)
                 .child(div().size(px(6.)).rounded_full().bg(color))
-                .child(
-                    Label::new(label)
-                        .text_size(ui::text::SM)
-                        .text_color(cx.theme().muted_foreground),
-                ),
+                .child(ui::caption(label, cx)),
         )
         .child(body)
 }
@@ -1118,6 +1111,7 @@ fn note(text: impl Into<SharedString>, color: gpui_kit::Hsla) -> Div {
 }
 
 impl ConnectionForm {
+    #[track_caller]
     fn file_row(
         &self,
         id: &'static str,

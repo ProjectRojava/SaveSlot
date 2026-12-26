@@ -3205,7 +3205,7 @@ impl Render for QueryTab {
                         ("Where", &error.context),
                     ] {
                         if let Some(val) = val {
-                            v = v.child(Label::new(format!("{label}: {val}")));
+                            v = v.child(Label::new(format!("{label}: {val}")).id(label));
                         }
                     }
                     if error.sqlstate == "40001" {

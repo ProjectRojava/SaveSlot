@@ -412,6 +412,7 @@ impl Render for TestDataDialog {
                 .and_then(|k| k.params_hint());
             grid = grid.child(
                 h_flex()
+                    .id(("test-data-column", i))
                     .gap_2()
                     .child(
                         v_flex()
@@ -451,8 +452,12 @@ impl Render for TestDataDialog {
             .map(|p| p.warnings())
             .unwrap_or_default();
         let mut body = v_flex().gap_2().w_full().child(grid);
-        for w in warnings {
-            body = body.child(Label::new(w).text_color(warning));
+        for (n, w) in warnings.into_iter().enumerate() {
+            body = body.child(
+                Label::new(w)
+                    .id(("test-data-warning", n))
+                    .text_color(warning),
+            );
         }
         if let Some((cols, rows)) = &self.preview {
             let cell = |t: String| {

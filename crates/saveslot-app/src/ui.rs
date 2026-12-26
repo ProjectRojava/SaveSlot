@@ -237,9 +237,26 @@ pub fn action_button(
         .tooltip_with_action(tooltip, action, None)
 }
 
-/// A muted caption (secondary text next to a control or under a title).
+/// A [`Label`] whose id is the calling line and its text, for helpers that name fields and loops
+/// over names.
+///
+/// `Label::new` takes its id from the calling line alone, so a helper gives all its labels the same
+/// id. Screen readers then miss all but the first, and GPUI's debug builds panic while one is
+/// connected. Mark such a helper `#[track_caller]` too: two fields with the same name then still
+/// differ. Where one line builds equal texts, as in the rows of a list, give each row an id: ids
+/// only have to differ within the nearest parent that has one.
+#[track_caller]
+pub fn named_label(text: impl Into<SharedString>) -> Label {
+    let text = text.into();
+    let line = ElementId::from(std::panic::Location::caller());
+    Label::new(text.clone()).id((line, text))
+}
+
+/// A muted caption (secondary text next to a control or under a title), with the id of a
+/// [`named_label`].
+#[track_caller]
 pub fn caption(text: impl Into<SharedString>, cx: &App) -> Label {
-    Label::new(text)
+    named_label(text)
         .text_size(text::SM)
         .text_color(cx.theme().muted_foreground)
 }

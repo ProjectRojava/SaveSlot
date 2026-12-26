@@ -8,7 +8,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    App, Div, FontWeight, InteractiveElement as _, ParentElement as _,
+    App, Div, FontWeight, InteractiveElement as _, ParentElement as _, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
@@ -92,7 +92,7 @@ fn keys_view(keys: &str, cx: &App) -> Div {
     let mut row = h_flex().flex_shrink_0().gap(ui::space::XS).items_center();
     for (i, chord) in keys.split(" / ").enumerate() {
         if i > 0 {
-            row = row.child(ui::caption("or", cx));
+            row = row.child(ui::caption("or", cx).id(("or", i)));
         }
         let mut group = h_flex().gap(px(3.));
         for cap in caps(chord) {
@@ -103,9 +103,10 @@ fn keys_view(keys: &str, cx: &App) -> Div {
     row
 }
 
-fn section_card((title, rows): &Section, cx: &App) -> Div {
+fn section_card((title, rows): &Section, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     v_flex()
+        .id(SharedString::from(title.clone()))
         .border_1()
         .border_color(theme.border)
         .rounded(ui::RADIUS)
@@ -120,8 +121,9 @@ fn section_card((title, rows): &Section, cx: &App) -> Div {
                 .text_color(theme.primary)
                 .child(title.clone()),
         )
-        .children(rows.iter().map(|(keys, help)| {
+        .children(rows.iter().enumerate().map(|(i, (keys, help))| {
             h_flex()
+                .id(("shortcut", i))
                 .gap(ui::space::MD)
                 .justify_between()
                 .items_center()

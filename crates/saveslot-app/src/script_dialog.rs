@@ -141,11 +141,12 @@ fn choice(
         }))
 }
 
+#[track_caller]
 fn row(label: &'static str) -> gpui_kit::Div {
     h_flex()
         .gap_2()
         .items_start()
-        .child(div().w(px(130.)).child(Label::new(label)))
+        .child(div().w(px(130.)).child(crate::ui::named_label(label)))
 }
 
 impl Render for ScriptDialog {

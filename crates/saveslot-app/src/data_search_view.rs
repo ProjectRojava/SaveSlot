@@ -447,11 +447,12 @@ fn flag(
         }))
 }
 
+#[track_caller]
 fn row(label: &'static str) -> gpui_kit::Div {
     h_flex()
         .gap_2()
         .items_start()
-        .child(div().w(px(110.)).child(Label::new(label)))
+        .child(div().w(px(110.)).child(crate::ui::named_label(label)))
 }
 
 impl Render for DataSearchView {
@@ -556,7 +557,7 @@ impl Render for DataSearchView {
                     if h.more { " (more not shown)" } else { "" }
                 )),
             };
-            results = results.child(head);
+            results = results.child(head.id(("search-table", ti)));
             for r in 0..h.rows.len() {
                 let line = self.preview(h, r);
                 results = results.child(
