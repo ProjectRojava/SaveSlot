@@ -119,6 +119,17 @@ impl OpenWorkspace {
         read_workspace_file(&self.root, name)
     }
 
+    /// As [`Self::read`], but tells a file that is not there from one that cannot be read.
+    pub(crate) fn read_or_missing(&self, name: &str) -> Result<Option<String>, WorkspaceError> {
+        match read_small(&self.target(name)?) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(WorkspaceError::Unreadable {
+                file: name.to_string(),
+            }),
+        }
+    }
+
     /// The virtual keys and columns of one data source (by its id in the file), and a notice
     /// when `virtual.toml` could not be used.
     pub fn load_virtual(&self, source: Uuid) -> (VirtualSchema, Option<String>) {

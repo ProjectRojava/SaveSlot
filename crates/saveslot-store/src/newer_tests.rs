@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 use saveslot_core::keymap::{Catalogue, Os};
+use saveslot_core::run_config::{RunConfig, Script, SourceRef};
 use saveslot_core::virtual_schema::VirtualSchema;
 use uuid::Uuid;
 
@@ -11,13 +12,14 @@ use super::*;
 use crate::{DiagramState, LocalDb, Store, StoreError, UserSettings, WorkspaceUser};
 
 /// In the order they are listed.
-const FILES: [&str; 7] = [
+const FILES: [&str; 8] = [
     "settings.toml",
     "keymap.toml",
     "connections.toml",
     "virtual.toml",
     "diagrams.toml",
     "workspaces.toml",
+    "run.toml",
     "saveslot.db",
 ];
 
@@ -48,6 +50,21 @@ fn a_diagram() -> DiagramState {
     }
 }
 
+fn a_run_configuration() -> RunConfig {
+    RunConfig {
+        id: Uuid::nil(),
+        name: "Report".into(),
+        script: Script::Console(1),
+        source: SourceRef::Computer(Uuid::nil()),
+        workspace: None,
+        database: None,
+        schema: None,
+        transactions: None,
+        stop_on_error: true,
+        values: BTreeMap::new(),
+    }
+}
+
 /// Every file, as this version saves it.
 fn save_all(s: &Store) {
     s.save_settings(&UserSettings::default()).unwrap();
@@ -57,6 +74,8 @@ fn save_all(s: &Store) {
         .unwrap();
     s.save_diagram(Uuid::nil(), "all", &a_diagram()).unwrap();
     s.save_workspace_user(Uuid::nil(), &WorkspaceUser::default())
+        .unwrap();
+    s.change_run_configs(|doc| doc.set(&a_run_configuration()))
         .unwrap();
     let (db, note) = s.open_db();
     assert_eq!(note, None);
@@ -243,6 +262,7 @@ fn saving_over_a_file_that_became_newer_fails_and_changes_nothing() {
         s.save_virtual(Uuid::nil(), &VirtualSchema::default()),
         s.save_diagram(Uuid::nil(), "all", &a_diagram()),
         s.save_workspace_user(Uuid::nil(), &WorkspaceUser::default()),
+        s.change_run_configs(|doc| doc.remove(Uuid::nil())),
         db.kv_set("layout", "b"),
     ];
     for (name, result) in FILES.into_iter().zip(results) {

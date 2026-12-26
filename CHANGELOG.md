@@ -72,7 +72,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 ### Internal
 
 - Design and build plan for run configurations (`docs/superpowers/specs/2026-12-26-run-configurations-design.md`).
-- Run configurations: the model, the file form and the rules for shared ones in `saveslot-core::run_config`.
+- Run configurations: the model, the file form and the rules for shared ones in `saveslot-core::run_config`, and the two `run.toml` files.
 - Design and build plan for keymaps (`docs/superpowers/specs/2026-12-26-keymaps-design.md`), the decision (ADR-100) and the user page (`docs/user/customization.md`), whose tables a test compares with the presets.
 - Keymaps: areas, commands, key sequences, the file form and the table of shortcuts in `saveslot-core::keymap`. The app makes all its shortcuts from that table, and tests compare it with what GPUI runs.
 - Vendored `Kbd` shows every step of a shortcut (ADR-013).
