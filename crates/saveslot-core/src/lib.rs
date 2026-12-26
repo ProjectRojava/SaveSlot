@@ -25,6 +25,7 @@ pub mod folders;
 pub mod geo;
 pub mod guard;
 pub mod history;
+pub mod keymap;
 pub mod keyset;
 pub mod layout;
 pub mod load;

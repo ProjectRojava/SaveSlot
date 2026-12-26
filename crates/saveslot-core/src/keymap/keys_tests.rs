@@ -1,0 +1,109 @@
+use proptest::prelude::*;
+
+use super::*;
+use crate::keymap::Os;
+
+fn p(text: &str, os: Os) -> Keys {
+    Keys::parse(text, os).unwrap_or_else(|e| panic!("{text}: {e}"))
+}
+
+#[test]
+fn keys_are_one_spelling_whatever_way_they_are_written() {
+    assert_eq!(p("secondary-e", Os::MacOs), p("cmd-e", Os::MacOs));
+    assert_eq!(p("secondary-e", Os::Linux), p("ctrl-e", Os::Linux));
+    // Explain on Windows and Linux before there was a keymap file.
+    assert_eq!(p("ctrl-ctrl-alt-e", Os::Linux), p("alt-ctrl-e", Os::Linux));
+    assert_eq!(p("ctrl-E", Os::Linux), p("ctrl-shift-e", Os::Linux));
+    assert_eq!(p("super-e", Os::Linux), p("cmd-e", Os::Linux));
+    assert_eq!(p("ctrl-k   ctrl-s", Os::Linux).gpui(), "ctrl-k ctrl-s");
+    assert_eq!(p("cmd-shift-alt-e", Os::MacOs).gpui(), "alt-shift-cmd-e");
+}
+
+#[test]
+fn files_name_the_main_modifier_so_that_another_system_can_read_them() {
+    assert_eq!(p("cmd-e", Os::MacOs).for_file(Os::MacOs), "secondary-e");
+    assert_eq!(p("ctrl-e", Os::MacOs).for_file(Os::MacOs), "ctrl-e");
+    assert_eq!(
+        p("ctrl-e", Os::Windows).for_file(Os::Windows),
+        "secondary-e"
+    );
+    assert_eq!(p("cmd-e", Os::Linux).for_file(Os::Linux), "cmd-e");
+}
+
+#[test]
+fn keys_that_type_and_keys_that_start_others_are_known() {
+    let p = |t| p(t, Os::Linux);
+    for t in ["a", "shift-a", "space", "/", "-"] {
+        assert!(p(t).types_text(), "{t}");
+    }
+    for t in ["ctrl-a", "alt-1", "f5", "enter", "delete", "shift shift"] {
+        assert!(!p(t).types_text(), "{t}");
+    }
+    assert!(p("ctrl-k").starts(&p("ctrl-k ctrl-s")));
+    assert!(!p("ctrl-k").starts(&p("ctrl-k")));
+    assert!(!p("ctrl-k ctrl-s").starts(&p("ctrl-k")));
+}
+
+#[test]
+fn what_is_not_a_key_is_refused_with_the_reason() {
+    for ok in [
+        "ctrl-shift-e",
+        "f1",
+        "escape",
+        "ctrl-/",
+        "ctrl-,",
+        "g d",
+        "ctrl--",
+        "alt-pageup",
+        "f24",
+        "shift shift",
+        "é",
+    ] {
+        assert!(Keys::parse(ok, Os::Linux).is_ok(), "{ok}");
+    }
+    assert_eq!(p("ctrl--", Os::Linux).gpui(), "ctrl--");
+    let problem = |t| Keys::parse(t, Os::Linux).unwrap_err();
+    assert_eq!(problem(""), KeysProblem::Empty);
+    assert_eq!(problem("  "), KeysProblem::Empty);
+    assert_eq!(
+        problem("hyper-x"),
+        KeysProblem::UnknownModifier("hyper".into())
+    );
+    for (text, key) in [
+        ("ctrl-alt-wx", "wx"),
+        ("f25", "f25"),
+        ("ctrl-", ""),
+        ("shift", "shift"),
+    ] {
+        assert_eq!(problem(text), KeysProblem::UnknownKey(key.into()), "{text}");
+    }
+    assert_eq!(
+        problem("shift ctrl-a"),
+        KeysProblem::UnknownKey("shift".into())
+    );
+    assert_eq!(problem("ctrl-a ctrl-b ctrl-c"), KeysProblem::TooLong);
+}
+
+proptest! {
+    #[test]
+    fn any_text_is_read_or_refused(text in ".{0,24}") {
+        for os in Os::ALL {
+            if let Ok(k) = Keys::parse(&text, os) {
+                prop_assert_eq!(Keys::parse(&k.for_file(os), os), Ok(k.clone()));
+                prop_assert_eq!(Keys::parse(&k.gpui(), os), Ok(k));
+            }
+        }
+    }
+
+    #[test]
+    fn keys_survive_being_written(
+        presses in prop::collection::vec(
+            ("(ctrl-)?(alt-)?(shift-)?(cmd-)?", "[a-z0-9/,.=+-]|f[1-9]|enter|space|left"), 1..=2)
+    ) {
+        let text: Vec<String> = presses.iter().map(|(m, k)| format!("{m}{k}")).collect();
+        for os in Os::ALL {
+            let k = Keys::parse(&text.join(" "), os).unwrap();
+            prop_assert_eq!(Keys::parse(&k.for_file(os), os), Ok(k));
+        }
+    }
+}
