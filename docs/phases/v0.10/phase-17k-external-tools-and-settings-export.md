@@ -8,6 +8,8 @@
 | **Unblocks** | — |
 | **Size** | M |
 
+Design: [External tools and the settings archive](../../superpowers/specs/2026-12-26-external-tools-and-settings-archive-design.md).
+
 ## Goal
 
 Run the user's own tools on the current file or data source, and move a whole SaveSlot setup to another machine in one file (CU-5, CU-6). Per the parent's risks, this subphase may move to a later milestone. If it ships in v0.10, the settings archive is one of the formats Phase 18.6 freezes.

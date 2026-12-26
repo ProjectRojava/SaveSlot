@@ -322,13 +322,13 @@ Each table lists features with an ID, the milestone that ships it, and notes. ID
 |---|---|---|---|
 | CN-1 | Data source folders/groups, drag to reorder, per-group color | v0.2 | Folders in the explorer and the connection manager |
 | CN-2 | Global vs workspace data sources | v0.9 | Workspace data sources live in `.saveslot/` and can be committed (no secrets) |
-| CN-3 | SSH tunnels: password, key, agent, jump hosts, `~/.ssh/config` aliases | v0.2 | §6.8; strict host-key verification |
+| CN-3 | SSH tunnels: password, key, agent, jump hosts, `~/.ssh/config` aliases | v0.12 | §6.8; strict host-key verification. Planned for v0.2, not built then |
 | CN-4 | SOCKS5 / HTTP proxy | v0.2 | |
 | CN-5 | TLS: all v0.1 modes + client certs + CRL; cert pickers with expiry warnings | v0.2 | Extends design.md §12.3 |
 | CN-6 | Auth: password, `.pgpass`, `~/.my.cnf`, environment variables, external command (e.g. `op read …`, `vault kv get …`) | v0.2 | Command output used once, never stored |
 | CN-7 | "Ask for password every time" and "remember until restart" modes | v0.2 | |
 | CN-8 | Connection URL import/export; import data sources from `pg_service.conf` | v0.2 | |
-| CN-9 | Cloud IAM auth: AWS RDS/Aurora, GCP Cloud SQL/AlloyDB, Azure Entra ID | v0.2 | Token providers in `saveslot-net` |
+| CN-9 | Cloud IAM auth: AWS RDS/Aurora, GCP Cloud SQL/AlloyDB, Azure Entra ID | v0.12 | Planned for v0.2, not built then. Phase 22 proposes the clouds' own tools instead of token providers in `saveslot-net` |
 | CN-10 | Per-data-source startup script (SQL run on every new session) | v0.2 | e.g. `SET search_path`, `SET role` |
 | CN-11 | Keep-alive and automatic disconnect after idle | v0.2 | Configurable per data source |
 | CN-12 | Driver/session options: statement timeout, lock timeout, `application_name`, arbitrary session parameters | v0.2 | |
@@ -492,6 +492,7 @@ Each table lists features with an ID, the milestone that ships it, and notes. ID
 | AD-5 | Server settings browser (`pg_settings`, cluster settings), with "changed from default" filter | v0.8 | **SaveSlot extra** |
 | AD-6 | Top statements from `pg_stat_statements` / CRDB statement statistics when available, with click-to-explain | v0.8 | **SaveSlot extra** |
 | AD-7 | Maintenance actions with preview: `VACUUM`, `ANALYZE`, `REINDEX`, `REFRESH MATERIALIZED VIEW`, CRDB `ALTER TABLE … SPLIT/SCATTER` | v0.8 | |
+| AD-8 | Live server overview: connections, throughput, lock waits, longest statement and more over time, with a way to the cause | v0.12 | **SaveSlot extra**; read only while the overview is open |
 
 ### 7.12 Routine development and debugging (DBG)
 
@@ -640,7 +641,7 @@ Sizes are relative (S < M < L < XL), as in the v0.1 plan, not time estimates. Ea
 
 ### v0.2 "Connected": connectivity, sessions, shell (L)
 
-- **Scope:** CN-1, 3–12; TX-1–6; RUN-6, RUN-8; WS-7; CU-1, CU-4. Background task system (§6.6). Local SQLite store and history migration (§6.7). `DockArea` shell with tool windows (§6.9) and Fluent string externalization.
+- **Scope:** CN-1, 3–12 (CN-3 and CN-9 were not built and moved to v0.12, §14.2); TX-1–6; RUN-6, RUN-8; WS-7; CU-1, CU-4. Background task system (§6.6). Local SQLite store and history migration (§6.7). `DockArea` shell with tool windows (§6.9) and Fluent string externalization.
 - **Exit criteria:** connect through a two-hop SSH jump host and an AWS RDS IAM token; Smart commit mode works on PG and CRDB; a long export runs in Background Tasks while the user keeps browsing; restart restores every tab and unsaved console.
 
 ### v0.3 "Model": object model, explorer, second engine (XL)
@@ -749,4 +750,18 @@ A sketch, with draft phase files: [Phase 19: DuckDB](phases/v0.11/phase-19-duckd
 
 - **Spikes first:** the `duckdb` crate's bundled C++ build (binary size, compile time, cross-platform CI), with an ADR on how it is built and linked; the LSP's server crate and how it finds and reads a workspace's cached models.
 - **Exit criteria (draft):** DuckDB passes the conformance suite and the language corpus thresholds at Tier 2; a Parquet file browses and filters without being imported; `saveslot-lsp` serves completion within the §9 budget on the 10k-table fixture in at least two other editors, without opening a connection.
-- **Not in v0.11:** the WASM plugin API (CU-8) waits for extension requests the declarative extension points cannot meet, because a plugin interface adds a second stability surface right after the first is frozen. Notebook documents and MySQL/MariaDB to Tier 1 are v0.12 candidates. The AI assistant stays parked.
+- **Not in v0.11:** the WASM plugin API (CU-8) waits for extension requests the declarative extension points cannot meet, because a plugin interface adds a second stability surface right after the first is frozen. Notebook documents and MySQL/MariaDB to Tier 1 are v0.13 candidates (§14.2). The AI assistant stays parked.
+
+### 14.2 v0.12 "Real servers" (sketch)
+
+A sketch for after v0.11, with draft phase files: [Phase 22: real servers](phases/v0.12/phase-22-real-servers.md). It is revised at v0.11 feature freeze. The theme is working with the servers people actually run, for developers and for those who run them.
+
+| Part | Scope | Notes |
+|---|---|---|
+| **SSH tunnels** (CN-3) | One or more SSH servers, agent, keys, one-time codes, `~/.ssh/config`, strict host keys; every engine, cancel and dump tools included | Left over from v0.2. Can move up to v0.11 if there is room |
+| **Cloud sign-in** (CN-9) | AWS, Google Cloud and Azure through their own command-line tools, with tokens renewed as needed | Left over from v0.2. Only over TLS that checks the server |
+| **Live overview** (AD-8) | Vital figures over time on PostgreSQL, CockroachDB, MySQL and MariaDB, kept on this computer for 7 days | An exception to ADR-055: reads only while the overview is open |
+| **Field fixes** | Reports about v0.11 | About a third of the release |
+
+- **Not in v0.12:** alerts and watching servers while SaveSlot is closed; figures of the machine. Notebook documents and MySQL/MariaDB to Tier 1 become v0.13 candidates.
+- **Redis** and similar stores were considered for v0.12 on 2026-12-26 and dropped by the owner.

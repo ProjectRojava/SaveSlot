@@ -88,6 +88,8 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Internal
 
+- Design and build plan for external tools and the settings archive (`docs/superpowers/specs/2026-12-26-external-tools-and-settings-archive-design.md`).
+- Draft plan for v0.12: SSH tunnels, cloud sign-in and a live server overview (`docs/phases/v0.12/`).
 - Design and build plan for run configurations (`docs/superpowers/specs/2026-12-26-run-configurations-design.md`), the decision (ADR-101) and the user pages.
 - Design and build plan for run configurations that keep their own script (`docs/superpowers/specs/2026-12-26-run-configuration-scripts-design.md`).
 - Run configurations no longer name consoles (`Script::Console` is gone, ADR-101). An entry of a development build that does is listed without a script.
