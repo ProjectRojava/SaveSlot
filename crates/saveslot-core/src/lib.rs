@@ -47,6 +47,7 @@ pub mod report;
 pub mod result_edit;
 pub mod routine;
 pub mod row_diff;
+pub mod run_config;
 pub mod schema;
 pub mod schema_change;
 pub mod script;

@@ -11,7 +11,8 @@ use std::collections::BTreeMap;
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
 use uuid::Uuid;
 
-pub use secrets::{SecretFound, check_secrets};
+pub(crate) use secrets::holds_secret;
+pub use secrets::{SecretFound, check_secrets, is_secret_name};
 
 use crate::profile::{
     AuthSource, ConnectionProfile, DdlSettings, SavedProfile, Transport, complete_saved_profile,
@@ -28,6 +29,18 @@ const BASE_FORMAT: i64 = 1;
 pub struct FormatError {
     pub line: Option<usize>,
     pub message: String,
+}
+
+impl FormatError {
+    pub(crate) fn from_toml(text: &str, e: &toml_edit::TomlError) -> Self {
+        Self {
+            line: e
+                .span()
+                .and_then(|s| text.get(..s.start))
+                .map(|before| before.matches('\n').count() + 1),
+            message: e.message().to_string(),
+        }
+    }
 }
 
 /// A path inside the workspace folder, with `/` separators. The folder itself is [`RelPath::root`].
@@ -236,7 +249,7 @@ fn source_table(p: &ConnectionProfile) -> Option<Table> {
 
 /// Says where in the text `table` and the tables inside it are written. A table parsed on its own
 /// keeps the places it had there, and `to_text` would sort it by them in among the others.
-fn set_positions(table: &mut Table, at: Option<isize>) {
+pub(crate) fn set_positions(table: &mut Table, at: Option<isize>) {
     table.set_position(at);
     for (_, item) in table.iter_mut() {
         match item {
@@ -248,7 +261,7 @@ fn set_positions(table: &mut Table, at: Option<isize>) {
 }
 
 /// The furthest place in the text of `table` or a table inside it.
-fn last_position(table: &Table) -> Option<isize> {
+pub(crate) fn last_position(table: &Table) -> Option<isize> {
     let inside = table.iter().filter_map(|(_, item)| match item {
         Item::Table(inner) => last_position(inner),
         Item::ArrayOfTables(all) => all.iter().filter_map(last_position).max(),
@@ -296,16 +309,9 @@ impl WorkspaceDoc {
     }
 
     pub fn parse(text: &str) -> Result<Self, FormatError> {
-        let doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| {
-            let line = e
-                .span()
-                .and_then(|s| text.get(..s.start))
-                .map(|before| before.matches('\n').count() + 1);
-            FormatError {
-                line,
-                message: e.message().to_string(),
-            }
-        })?;
+        let doc: DocumentMut = text
+            .parse()
+            .map_err(|e: toml_edit::TomlError| FormatError::from_toml(text, &e))?;
         let id = doc.get("id").and_then(Item::as_str);
         if id.is_none_or(|s| Uuid::parse_str(s).is_err()) {
             return Err(FormatError {

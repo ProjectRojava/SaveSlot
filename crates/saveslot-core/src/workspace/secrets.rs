@@ -10,7 +10,7 @@ pub struct SecretFound {
     pub what: &'static str,
 }
 
-const SECRET_KEYS: [&str; 7] = [
+const SECRET_WORDS: [&str; 8] = [
     "password",
     "passwd",
     "secret",
@@ -18,7 +18,15 @@ const SECRET_KEYS: [&str; 7] = [
     "api_key",
     "apikey",
     "private_key",
+    "credential",
 ];
+
+/// A key or parameter of this name probably holds a secret: its value is not remembered, shown or
+/// written to a file.
+pub fn is_secret_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    SECRET_WORDS.iter().any(|w| name.contains(w))
+}
 
 /// Checks the text of the file `name` before it is written.
 pub fn check_secrets(name: &str, text: &str) -> Result<(), SecretFound> {
@@ -46,9 +54,8 @@ fn walk_table(table: &dyn TableLike, prefix: &str) -> Result<(), SecretFound> {
         } else {
             format!("{prefix}.{key}")
         };
-        let lower = key.to_ascii_lowercase();
         // Under `[mapping]` the keys are file names.
-        if prefix != "mapping" && SECRET_KEYS.iter().any(|s| lower.contains(s)) {
+        if prefix != "mapping" && is_secret_name(key) {
             return Err(SecretFound {
                 key: path,
                 what: "a password, secret or token",
@@ -70,21 +77,27 @@ fn walk_item(item: &Item, path: &str) -> Result<(), SecretFound> {
 
 fn walk_value(v: &Value, path: &str) -> Result<(), SecretFound> {
     match v {
-        Value::String(s) => {
-            let s = s.value();
-            let conninfo = s.to_ascii_lowercase().contains("password=");
-            match in_text(s).or(conninfo.then_some("a password")) {
-                Some(what) => Err(SecretFound {
-                    key: path.to_string(),
-                    what,
-                }),
-                None => Ok(()),
-            }
-        }
+        Value::String(s) => match in_value(s.value()) {
+            Some(what) => Err(SecretFound {
+                key: path.to_string(),
+                what,
+            }),
+            None => Ok(()),
+        },
         Value::Array(a) => a.iter().try_for_each(|v| walk_value(v, path)),
         Value::InlineTable(t) => walk_table(t, path),
         _ => Ok(()),
     }
+}
+
+fn in_value(s: &str) -> Option<&'static str> {
+    let conninfo = s.to_ascii_lowercase().contains("password=");
+    in_text(s).or(conninfo.then_some("a password"))
+}
+
+/// Whether [`check_secrets`] would refuse a file for this value.
+pub(crate) fn holds_secret(value: &str) -> bool {
+    in_value(value).is_some()
 }
 
 /// A secret that can be told by its shape, wherever it stands.
@@ -151,6 +164,21 @@ mod tests {
         }
         let found = check_secrets("workspace.toml", "[[data_source]]\ntoken = 1").unwrap_err();
         assert_eq!(found.key, "data_source.token");
+    }
+
+    #[test]
+    fn one_list_of_names_says_what_is_secret() {
+        for name in [
+            "passwd",
+            "api_key",
+            "credential",
+            "private_key",
+            "DB_Password",
+        ] {
+            assert!(is_secret_name(name), "{name}");
+            assert!(check_secrets("a.toml", &format!("{name} = 1")).is_err());
+        }
+        assert!(!is_secret_name("user_id"));
     }
 
     #[test]

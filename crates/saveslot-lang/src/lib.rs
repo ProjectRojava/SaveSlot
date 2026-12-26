@@ -73,7 +73,7 @@ pub use layers::{Layer, load_layers, merge_named};
 pub use names::Name;
 pub use params::{
     BoundStatement, Param, ParamError, ParamKind, ParamPatterns, bind, find_params, infer_types,
-    is_secret_name, mask_params, param_ranges,
+    mask_params, param_ranges,
 };
 pub use refactor::{
     Entry as RefactorEntry, Outcome as RefactorOutcome, Refusal, RenameKind, RenameTarget,
@@ -81,6 +81,7 @@ pub use refactor::{
     introduce_alias, rename, rename_target, render_ident,
 };
 pub use result_shape::query_shape;
+pub use saveslot_core::workspace::is_secret_name;
 pub use saveslot_sql::Dialect as SqlDialect;
 pub use scope::{ColumnOwner, CteDef, RefKind, Reference, Resolved, Scope, Source, SourceKind};
 pub use snapshot::{ColumnInfo, ModelSnapshot};
