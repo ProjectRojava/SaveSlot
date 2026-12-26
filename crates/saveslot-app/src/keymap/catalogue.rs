@@ -1310,7 +1310,6 @@ pub const WORKS_WITHOUT_SERVER: &[&str] = &[
     "Disconnect",
     "BackToConnections",
     "ToggleTheme",
-    "ForcePanic",
     "FocusSidebarFilter",
     "NewQueryTab",
     "FormatSql",

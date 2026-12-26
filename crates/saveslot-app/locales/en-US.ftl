@@ -984,3 +984,6 @@ newer-files-quit = Quit
 
 # Keyboard shortcuts (help.rs)
 shortcuts-changed = changed
+keymap-notice-title = Shortcuts
+keymap-not-moved = Your own shortcuts could not be moved to keymap.toml: { $why } They work until you quit, and SaveSlot tries again at the next start.
+keymap-not-all-moved = Your own shortcuts are in keymap.toml now. These could not be moved: { $list }

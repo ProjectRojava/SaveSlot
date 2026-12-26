@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
 
-use crate::{Store, connections, db, diagrams, settings, virtual_keys, workspace};
+use crate::{Store, connections, db, diagrams, keymap, settings, virtual_keys, workspace};
 
 /// The format of a versioned file in the configuration folder.
 pub(crate) struct Format {
@@ -48,6 +48,7 @@ impl Store {
     pub fn newer_files(&self) -> Vec<NewerFile> {
         [
             &settings::FORMAT,
+            &keymap::FORMAT,
             &connections::FORMAT,
             &virtual_keys::FORMAT,
             &diagrams::FORMAT,

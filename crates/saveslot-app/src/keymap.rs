@@ -13,8 +13,11 @@ use std::sync::OnceLock;
 
 use gpui_kit::{App, Global, KeyBinding, KeyBindingContextPredicate};
 use saveslot_core::keymap::{
-    Area, Entry, KeymapFile, Keys, Os, Preset, Table, read as read_keymap,
+    Area, Entry, KeymapFile, Keys, Os, Preset, Table, from_overrides, read as read_keymap,
 };
+use saveslot_store::Store;
+
+use crate::i18n::t;
 
 pub use catalogue::{CATALOGUE, ONLY_WITHOUT_SERVER, TEXT_COMMANDS, needs_server};
 #[cfg(test)]
@@ -276,7 +279,7 @@ pub fn humanize(action: &str) -> String {
 
 /// Every action by title. The commands of text fields are left out: they need the field that the
 /// list takes the focus from.
-pub fn action_entries(table: &Table, overrides: &BTreeMap<String, String>) -> Vec<ActionEntry> {
+pub fn action_entries(table: &Table) -> Vec<ActionEntry> {
     let mut out: Vec<ActionEntry> = CATALOGUE
         .commands
         .iter()
@@ -288,11 +291,6 @@ pub fn action_entries(table: &Table, overrides: &BTreeMap<String, String>) -> Ve
                     if !keys.contains(&k) {
                         keys.push(k);
                     }
-                }
-            }
-            for (chord, name) in overrides {
-                if CATALOGUE.find(name) == Some(command) {
-                    keys.push(display_keys(chord));
                 }
             }
             let place = command.places.first().map_or("", |(a, _)| area_title(*a));
@@ -312,28 +310,36 @@ pub fn action_entries(table: &Table, overrides: &BTreeMap<String, String>) -> Ve
     out
 }
 
-/// A key of `[keybindings]` as people read it, or as it was written if it is not one.
-pub fn display_keys(keys: &str) -> String {
-    Keys::parse(keys, Os::current()).map_or_else(|_| keys.to_owned(), |k| k.to_string())
-}
-
-/// Apply `[keybindings]` from `settings.toml` after the defaults (chord → action name). Overrides
-/// win everywhere. Returns a description of every entry that could not be applied.
-pub fn apply_overrides(cx: &mut App, overrides: &BTreeMap<String, String>) -> Vec<String> {
-    let mut problems = Vec::new();
-    let mut built = Vec::new();
-    for (keys, action) in overrides {
-        let name = CATALOGUE.find(action).map_or(action.as_str(), |c| c.name);
-        let new = Keys::parse(keys, Os::current())
-            .map_err(|e| e.to_string())
-            .and_then(|k| binding(&k.gpui(), &action_name(name), None, cx));
-        match new {
-            Ok(k) => built.push(k),
-            Err(e) => problems.push(format!("{keys} = \"{action}\": {e}")),
+/// Reads the user's keymap and makes it the one in use. `old` are the shortcuts of `settings.toml`
+/// from SaveSlot 0.9 and older, which move to `keymap.toml` once. Returns what the user has to know.
+pub fn start(store: &Store, old: &BTreeMap<String, String>, cx: &mut App) -> Vec<String> {
+    let os = Os::current();
+    let loaded = store.load_keymap(os, &CATALOGUE);
+    let mut notices: Vec<String> = loaded.notice.into_iter().collect();
+    let mut file = loaded.file;
+    if !old.is_empty() {
+        let (moved, skipped) = from_overrides(old, &table_of(&file), os);
+        let add = |file: &mut KeymapFile| {
+            for entry in moved.clone() {
+                file.entries
+                    .retain(|e| (e.command, e.area) != (entry.command, entry.area));
+                file.entries.push(entry);
+            }
+        };
+        add(&mut file);
+        // The new file first: a crash in between only means that they are moved again.
+        let written = store
+            .change_keymap(os, &CATALOGUE, add)
+            .and_then(|_| store.remove_keybindings());
+        if let Err(e) = written {
+            notices.push(t!("keymap-not-moved", why = e.to_string()));
+        } else if !skipped.is_empty() {
+            let list: Vec<String> = skipped.iter().map(ToString::to_string).collect();
+            notices.push(t!("keymap-not-all-moved", list = list.join("; ")));
         }
     }
-    cx.bind_keys(built);
-    problems
+    install(&file, cx);
+    notices
 }
 
 #[cfg(test)]

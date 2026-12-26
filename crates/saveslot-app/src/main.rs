@@ -279,11 +279,8 @@ fn main() {
             workspace: None,
         });
         op_log::install(&runtime, cx);
-        keymap::bind_keys(cx);
+        let keymap_notices = keymap::start(&store, &user_settings.keybindings, cx);
         cx.set_menus(menus(true));
-        for problem in keymap::apply_overrides(cx, &user_settings.keybindings) {
-            tracing::warn!("settings.toml [keybindings]: {problem}");
-        }
 
         let bounds = Bounds::new(
             point(px(window_state.x), px(window_state.y)),
@@ -321,6 +318,15 @@ fn main() {
                             cx,
                             Notice::new(Severity::Warning, "Settings were reset", why),
                         );
+                    });
+                });
+            }
+            for why in keymap_notices.clone() {
+                let view = view.clone();
+                window.defer(cx, move |window, cx| {
+                    view.update(cx, |_, cx| {
+                        let title = crate::i18n::t!("keymap-notice-title");
+                        notify(window, cx, Notice::new(Severity::Warning, title, why));
                     });
                 });
             }

@@ -632,11 +632,6 @@ impl Render for AppView {
             .on_action(cx.listener(|_, _: &OpenSettings, window, cx| {
                 crate::settings_view::open_settings(window, cx);
             }))
-            .on_action(cx.listener(|_, _: &ForcePanic, _, _| {
-                // Debug-only hook to exercise the crash handler; release builds ignore the action.
-                #[cfg(debug_assertions)]
-                panic!("forced panic (crash-handler check)");
-            }))
             .child(content)
     }
 }

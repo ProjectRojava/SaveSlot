@@ -720,7 +720,7 @@ fn a_two_step_shortcut_is_shown_whole(cx: &mut TestAppContext) {
         };
         assert_eq!(text, one);
 
-        let actions = keymap::action_entries(keymap::table(cx), &Default::default());
+        let actions = keymap::action_entries(keymap::table(cx));
         let entry = actions.iter().find(|a| a.action == "GoToObject").unwrap();
         assert_eq!(entry.keys, ["Ctrl+K Ctrl+G"]);
 
@@ -735,4 +735,33 @@ fn a_two_step_shortcut_is_shown_whole(cx: &mut TestAppContext) {
     })
     .unwrap();
     drop(q);
+}
+
+#[gpui_kit::test]
+fn old_shortcuts_move_once(cx: &mut TestAppContext) {
+    let (window, _ws, q) = fake_main_window(cx);
+    let store = cx.update(|cx| cx.global::<crate::state::AppState>().store.clone());
+    let settings = store.config_dir.join("settings.toml");
+    let old = "version = 2\n\n[keybindings]\nctrl-alt-q = \"NewQueryTab\"\nctrl-alt-w = \"NoSuchAction\"\nctrl-alt-j = \"ToggleHistory\"\n";
+    let start = |cx: &mut TestAppContext| {
+        std::fs::create_dir_all(&store.config_dir).unwrap();
+        std::fs::write(&settings, old).unwrap();
+        let old = store.load_settings().settings.keybindings;
+        let notices = cx.update(|cx| keymap::start(&store, &old, cx));
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(
+            notices[0].contains("ctrl-alt-w = \"NoSuchAction\""),
+            "{notices:?}"
+        );
+        assert!(store.load_settings().settings.keybindings.is_empty());
+        std::fs::read_to_string(store.keymap_path()).unwrap()
+    };
+    let first = start(cx);
+    assert!(first.contains("[main-window]\nNewQueryTab = ["), "{first}");
+    assert!(first.contains("ToggleQueryHistory = ["), "{first}");
+    focus_editor(cx, window, &q);
+    assert_eq!(ran(cx, window, "ctrl-alt-j"), ["ToggleQueryHistory"]);
+    assert_eq!(ran(cx, window, "ctrl-alt-q"), ["NewQueryTab"]);
+    // As after a crash before the old section was removed.
+    assert_eq!(start(cx), first);
 }

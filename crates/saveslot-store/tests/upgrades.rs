@@ -6,12 +6,19 @@ use std::fs;
 use std::path::Path;
 
 use saveslot_core::ConnectionProfile;
+use saveslot_core::keymap::{Catalogue, KeymapFile, Os};
 use saveslot_store::{Draft, DraftStore, HistoryEntry, HistoryQuery, LocalDb, Store};
 
 const RELEASES: [&str; 7] = [
     "0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.7.0", "0.8.0", "0.9.0",
 ];
 const PROFILE: &str = "6f1b0f9e-0000-4000-8000-000000000001";
+
+static NO_COMMANDS: Catalogue = Catalogue {
+    commands: &[],
+    aliases: &[],
+    meant: &[],
+};
 
 /// A store on a copy of what `release` wrote.
 fn copy_of(release: &str) -> (tempfile::TempDir, Store) {
@@ -58,6 +65,10 @@ fn files_of_every_release_open_with_nothing_lost() {
             (250, "(none)", "Europe/Berlin"),
             "{release}"
         );
+
+        assert!(loaded.settings.keybindings.is_empty(), "{release}");
+        let keymap = store.load_keymap(Os::current(), &NO_COMMANDS);
+        assert_eq!((keymap.file, keymap.notice), (KeymapFile::default(), None));
 
         let (db, note) = store.open_db();
         assert_eq!(note, None, "{release}");

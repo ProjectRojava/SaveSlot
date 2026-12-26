@@ -387,7 +387,7 @@ pub(crate) const SETTINGS: &[Setting] = &[
         Page::Advanced,
         "Files",
         SHORTCUTS,
-        "Override shortcuts in settings.toml under [keybindings].",
+        "Your own shortcuts are in keymap.toml, in the configuration folder.",
     ),
     action(
         Page::Advanced,

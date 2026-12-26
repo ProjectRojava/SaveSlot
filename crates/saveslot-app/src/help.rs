@@ -11,11 +11,10 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
-use saveslot_core::keymap::{Area, Keys, Os, Source, Table};
+use saveslot_core::keymap::{Area, Keys, Source, Table};
 
 use crate::i18n::t;
 use crate::keymap::{area_title, table};
-use crate::state::AppState;
 use crate::ui;
 
 /// The key caps of one shortcut, step by step: `Ctrl+K Ctrl+S` is two steps of two caps.
@@ -153,27 +152,10 @@ fn section_card((title, rows): &Section, cx: &App) -> Stateful<Div> {
 }
 
 pub fn open_shortcuts(window: &mut Window, cx: &mut App) {
-    let mut sections: Vec<Section> = grouped(table(cx))
+    let sections: Vec<Section> = grouped(table(cx))
         .into_iter()
         .map(|(title, rows)| (title.to_owned(), rows))
         .collect();
-    let custom: Vec<Shortcuts> = cx
-        .global::<AppState>()
-        .settings
-        .user
-        .keybindings
-        .iter()
-        .map(|(k, v)| Shortcuts {
-            keys: vec![
-                Keys::parse(k, Os::current()).map_or_else(|_| vec![vec![k.clone()]], |k| k.caps()),
-            ],
-            help: v.clone(),
-            changed: false,
-        })
-        .collect();
-    if !custom.is_empty() {
-        sections.push(("Your overrides (settings.toml)".to_owned(), custom));
-    }
     let split = left_column(&sections.iter().map(|s| s.1.len()).collect::<Vec<_>>());
     window.open_dialog(cx, move |d, window, cx| {
         let viewport = window.viewport_size();
@@ -266,7 +248,7 @@ pub fn open_about(window: &mut Window, cx: &mut gpui_kit::App) {
 
 #[cfg(test)]
 mod tests {
-    use saveslot_core::keymap::{Entry, KeymapFile};
+    use saveslot_core::keymap::{Entry, KeymapFile, Os};
 
     use super::*;
     use crate::keymap::table_of;

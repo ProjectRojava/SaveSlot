@@ -2,9 +2,9 @@
 //! In one area a key belongs to one command; what loses a key says to whom.
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-use super::{Area, Catalogue, Command, Entry, Keys};
+use super::{Area, Catalogue, Command, Entry, Keys, Os, Skipped};
 
 /// Where the shortcuts of a row come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,6 +267,76 @@ pub fn take(
         all.push(keys.clone());
     }
     set(entries, table, to.0, to.1, all);
+}
+
+/// `[keybindings]` of SaveSlot 0.9 and older (keys to command) as entries: each command keeps the
+/// keys it has in `table` and gets the old ones, in its own areas.
+pub fn from_overrides(
+    old: &BTreeMap<String, String>,
+    table: &Table,
+    os: Os,
+) -> (Vec<Entry>, Vec<Skipped>) {
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut skipped = Vec::new();
+    for (text, name) in old {
+        if let Err(why) = add_override(&mut entries, text, name, table, os) {
+            skipped.push(Skipped {
+                place: format!("{text} = \"{name}\""),
+                why,
+            });
+        }
+    }
+    (entries, skipped)
+}
+
+fn add_override(
+    entries: &mut Vec<Entry>,
+    text: &str,
+    name: &str,
+    table: &Table,
+    os: Os,
+) -> Result<(), String> {
+    let command = table
+        .catalogue
+        .find(name)
+        .ok_or("there is no such command")?;
+    if !command.assignable {
+        return Err("this command cannot have a shortcut".into());
+    }
+    let keys = Keys::parse(text, os).map_err(|e| e.to_string())?;
+    let mut refused = None;
+    let mut added = false;
+    for (area, _) in command.places {
+        if let Some(why) = area.refusal(&keys) {
+            refused.get_or_insert(why);
+            continue;
+        }
+        added = true;
+        let at = entries
+            .iter_mut()
+            .find(|e| e.command == command.name && e.area == *area);
+        if let Some(entry) = at {
+            if !entry.keys.contains(&keys) {
+                entry.keys.push(keys.clone());
+            }
+            continue;
+        }
+        let mut all = table
+            .row(command.name, *area)
+            .map_or_else(Vec::new, |r| r.keys.clone());
+        if !all.contains(&keys) {
+            all.push(keys.clone());
+        }
+        entries.push(Entry {
+            command: command.name,
+            area: *area,
+            keys: all,
+        });
+    }
+    match refused {
+        Some(why) if !added => Err(why),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]

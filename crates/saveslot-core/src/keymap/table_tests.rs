@@ -246,6 +246,54 @@ fn one_each(mut entries: Vec<Entry>) -> Vec<Entry> {
     entries
 }
 
+#[test]
+fn old_overrides_become_entries_of_the_commands_own_areas() {
+    let base = [
+        entry(Area::SqlEditor, "Run", &["ctrl-enter"]),
+        entry(Area::Explorer, "Docs", &["f1"]),
+    ];
+    let table = build(&base, &[], &[]);
+    let old = [
+        ("ctrl-alt-q", "Run"),
+        ("ctrl-alt-h", "ToggleHistory"),
+        ("ctrl-alt-w", "NoSuch"),
+        ("f3", "DropThis"),
+        ("not a key", "Quit"),
+        ("space", "Docs"),
+        ("x", "Run"),
+    ];
+    let old = old.map(|(k, a)| (k.to_owned(), a.to_owned())).into();
+    let (entries, skipped) = from_overrides(&old, &table, Os::Linux);
+    assert_eq!(
+        entries,
+        [
+            entry(Area::SqlEditor, "History", &["ctrl-alt-h"]),
+            entry(Area::SqlEditor, "Run", &["ctrl-enter", "ctrl-alt-q"]),
+            // Space would never reach a command of the editor.
+            entry(Area::Explorer, "Docs", &["f1", "space"]),
+        ]
+    );
+    let skipped: Vec<&str> = skipped.iter().map(|s| s.place.as_str()).collect();
+    assert_eq!(
+        skipped,
+        [
+            "ctrl-alt-w = \"NoSuch\"",
+            "f3 = \"DropThis\"",
+            "not a key = \"Quit\"",
+            "x = \"Run\"",
+        ]
+    );
+}
+
+#[test]
+fn moving_old_overrides_twice_changes_nothing() {
+    let old = [("ctrl-alt-q".to_owned(), "Run".to_owned())].into();
+    let base = [entry(Area::SqlEditor, "Run", &["ctrl-enter"])];
+    let (once, _) = from_overrides(&old, &build(&base, &[], &[]), Os::Linux);
+    let (twice, _) = from_overrides(&old, &build(&base, &[], &once), Os::Linux);
+    assert_eq!(once, twice);
+}
+
 proptest! {
     #[test]
     fn no_two_rows_of_an_area_share_a_key(

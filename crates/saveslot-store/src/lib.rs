@@ -21,6 +21,7 @@ mod history;
 mod index;
 #[cfg(test)]
 mod index_tests;
+mod keymap;
 mod layouts;
 mod model_store;
 mod newer;
@@ -58,6 +59,7 @@ pub use fsutil::atomic_write;
 pub use git::{GitState, GitStatus, GitUnreadable, Head, git_status, head_text};
 pub use history::{DEFAULT_MAX_ENTRIES, HistoryEntry, HistoryQuery, HistoryStore, MAX_SQL_CHARS};
 pub use index::{FileIndex, IndexEntry};
+pub use keymap::LoadedKeymap;
 pub use layouts::ColumnLayouts;
 pub use model_store::ModelStore;
 pub use newer::NewerFile;

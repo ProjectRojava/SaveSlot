@@ -27,7 +27,7 @@ fn every_action_is_in_the_catalogue_and_every_command_is_an_action(cx: &mut Test
             .all_action_names()
             .iter()
             .filter_map(|n| n.strip_prefix("saveslot::"))
-            .filter(|n| !keymap::DATA_ACTIONS.contains(n) && *n != "ForcePanic")
+            .filter(|n| !keymap::DATA_ACTIONS.contains(n))
             .collect();
         assert!(mine.len() > 50, "actions are registered: {}", mine.len());
         assert_eq!(
@@ -74,41 +74,6 @@ fn every_action_says_whether_it_needs_a_server(cx: &mut TestAppContext) {
             );
         }
     }
-}
-
-#[gpui_kit::test]
-fn an_old_action_name_still_binds(cx: &mut TestAppContext) {
-    setup(cx);
-    cx.update(|cx| {
-        let old = [("ctrl-alt-q".to_owned(), "ToggleHistory".to_owned())].into();
-        assert_eq!(keymap::apply_overrides(cx, &old), Vec::<String>::new());
-        let km = cx.key_bindings();
-        let found = km
-            .borrow()
-            .bindings()
-            .any(|b| b.action().name() == "saveslot::ToggleQueryHistory");
-        assert!(found, "the new action is bound");
-    });
-}
-
-#[gpui_kit::test]
-fn keybinding_overrides_apply_and_bad_ones_are_reported(cx: &mut TestAppContext) {
-    setup(cx);
-    cx.update(|cx| {
-        let mut o = std::collections::BTreeMap::new();
-        o.insert("ctrl-alt-q".to_owned(), "NewQueryTab".to_owned());
-        o.insert("ctrl-alt-w".to_owned(), "NoSuchAction".to_owned());
-        o.insert("not a key".to_owned(), "Quit".to_owned());
-        let problems = keymap::apply_overrides(cx, &o);
-        assert_eq!(problems.len(), 2, "{problems:?}");
-        assert!(problems.iter().any(|p| p.contains("NoSuchAction")));
-        let km = cx.key_bindings();
-        let found = km.borrow().bindings().any(|b| {
-            b.action().name() == "saveslot::NewQueryTab"
-                && format!("{:?}", b.keystrokes()).contains("alt")
-        });
-        assert!(found, "the override is bound");
-    });
 }
 
 #[gpui_kit::test]

@@ -16,6 +16,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - SaveSlot 0.9 cannot open model snapshots saved by this version. This version still opens those saved with 0.9.
 - Schema compare: a file of a DDL folder that cannot be read is now listed, and the rest are compared. Links are listed too, and `.git` is left out.
 - Find action: some commands have clearer names, such as "Show file history" and "Toggle query history".
+- Your own shortcuts are now in `keymap.toml`, and SaveSlot moves the ones you have there. Each now works only where its command does, so it no longer takes a key away from typing.
 - Shortcuts: on macOS, Replace is now Cmd+Alt+F. On Windows and Linux, query history is now Ctrl+Alt+H, and Replace keeps Ctrl+H.
 
 ### Fixed

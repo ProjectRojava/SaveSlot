@@ -177,7 +177,9 @@ pub struct UserSettings {
     /// `<dialect>-<notation> = true | false`, with dialect `postgres`, `cockroachdb` or `sqlite`
     /// and notation `colon-named`, `question-mark` or `dollar-brace`. Absent keys keep the default.
     pub parameters: BTreeMap<String, bool>,
-    /// Extra key bindings: chord (`ctrl-shift-x`) → action name (`NewQueryTab`), applied after the defaults.
+    /// Shortcuts of SaveSlot 0.9 and older, keys to action name. Read to move them to `keymap.toml`,
+    /// and never written.
+    #[serde(skip_serializing)]
     pub keybindings: BTreeMap<String, String>,
 }
 
@@ -342,15 +344,12 @@ impl UserSettings {
         self
     }
 
-    /// Every setting as `section.key` → value (the keys the Settings window edits). Key bindings
-    /// are edited in the file and not listed.
+    /// Every setting as `section.key` → value (the keys the Settings window edits).
     pub fn flat(&self) -> BTreeMap<String, toml::Value> {
         let mut out = BTreeMap::new();
         if let Ok(toml::Value::Table(t)) = toml::Value::try_from(self) {
             for (section, v) in t {
-                if let toml::Value::Table(inner) = v
-                    && section != "keybindings"
-                {
+                if let toml::Value::Table(inner) = v {
                     for (k, v) in inner {
                         out.insert(format!("{section}.{k}"), v);
                     }
@@ -579,6 +578,22 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Drop `[keybindings]` from the file, once its shortcuts are in `keymap.toml`.
+    pub fn remove_keybindings(&self) -> Result<(), StoreError> {
+        if let Some(newer) = self.newer_config_file(&FORMAT) {
+            return Err(StoreError::Newer(newer));
+        }
+        let mut doc: toml_edit::DocumentMut = fs::read_to_string(self.settings_path())?
+            .parse()
+            .map_err(|e: toml_edit::TomlError| StoreError::Invalid(e.message().to_owned()))?;
+        if doc.remove("keybindings").is_some() {
+            atomic_write(&self.settings_path(), doc.to_string().as_bytes(), true)?;
+        }
+        Ok(())
+    }
+}
+
 /// Update `doc` to hold `settings`, replacing only values that differ.
 fn merge_into(doc: &mut toml_edit::DocumentMut, settings: &UserSettings) {
     use toml_edit::{Item, Table};
@@ -597,9 +612,6 @@ fn merge_into(doc: &mut toml_edit::DocumentMut, settings: &UserSettings) {
         let Some(table) = doc[&section].as_table_mut() else {
             continue;
         };
-        if section == "keybindings" {
-            table.clear();
-        }
         for (key, value) in inner {
             let new = to_edit_value(&value);
             let same = table
@@ -668,8 +680,6 @@ mod tests {
         st.general.ui_font_percent = 125;
         st.data.page_size = 1000;
         st.data.null_text = "∅".into();
-        st.keybindings
-            .insert("ctrl-alt-q".into(), "NewQueryTab".into());
         s.save_settings(&st).unwrap();
         assert_eq!(s.load_settings().settings, st);
         assert!(!s.config_dir.join("settings.toml.tmp").exists());
@@ -952,6 +962,30 @@ mod tests {
         store.save_settings(&s).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("page_size = 300 # trailing"), "{text}");
+    }
+
+    #[test]
+    fn removing_the_old_section_keeps_the_other_settings_and_comments() {
+        let (_d, s) = store();
+        let path = write_settings(
+            &s,
+            "# my notes\nversion = 2\n\n[keybindings]\nctrl-alt-q = \"NewQueryTab\"\n\n[data]\npage_size = 200 # small\n",
+        );
+        let settings = s.load_settings().settings;
+        assert_eq!(settings.keybindings["ctrl-alt-q"], "NewQueryTab");
+        // Saving before they are moved does not lose them.
+        s.save_settings(&settings).unwrap();
+        assert_eq!(s.load_settings().settings.keybindings.len(), 1);
+
+        s.remove_keybindings().unwrap();
+        let text = fs::read_to_string(path).unwrap();
+        assert!(
+            !text.contains("keybindings") && !text.contains("ctrl-alt-q"),
+            "{text}"
+        );
+        assert!(text.contains("# my notes"), "{text}");
+        assert!(text.contains("page_size = 200 # small"), "{text}");
+        assert!(s.load_settings().settings.keybindings.is_empty());
     }
 
     #[test]

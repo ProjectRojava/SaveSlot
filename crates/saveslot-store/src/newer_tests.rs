@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
+use saveslot_core::keymap::{Catalogue, Os};
 use saveslot_core::virtual_schema::VirtualSchema;
 use uuid::Uuid;
 
@@ -10,14 +11,21 @@ use super::*;
 use crate::{DiagramState, LocalDb, Store, StoreError, UserSettings, WorkspaceUser};
 
 /// In the order they are listed.
-const FILES: [&str; 6] = [
+const FILES: [&str; 7] = [
     "settings.toml",
+    "keymap.toml",
     "connections.toml",
     "virtual.toml",
     "diagrams.toml",
     "workspaces.toml",
     "saveslot.db",
 ];
+
+static NO_COMMANDS: Catalogue = Catalogue {
+    commands: &[],
+    aliases: &[],
+    meant: &[],
+};
 
 fn store() -> (tempfile::TempDir, Store) {
     let d = tempfile::tempdir().unwrap();
@@ -43,6 +51,7 @@ fn a_diagram() -> DiagramState {
 /// Every file, as this version saves it.
 fn save_all(s: &Store) {
     s.save_settings(&UserSettings::default()).unwrap();
+    s.change_keymap(Os::Linux, &NO_COMMANDS, |_| {}).unwrap();
     s.save_connections(&[], &[]).unwrap();
     s.save_virtual(Uuid::nil(), &VirtualSchema::default())
         .unwrap();
@@ -182,7 +191,7 @@ fn older_and_damaged_files_are_not_newer() {
     for text in ["version = 1\n", "version = \"3\"\n", "= nope", ""] {
         let (_d, s) = store();
         fs::create_dir_all(&s.config_dir).unwrap();
-        for name in &FILES[..5] {
+        for name in &FILES[..6] {
             fs::write(path(&s, name), text).unwrap();
         }
         assert_eq!(s.newer_files(), [], "{text:?}");
@@ -229,6 +238,7 @@ fn saving_over_a_file_that_became_newer_fails_and_changes_nothing() {
     let before = snapshot(&s.config_dir);
     let results = [
         s.save_settings(&UserSettings::default()),
+        s.change_keymap(Os::Linux, &NO_COMMANDS, |_| {}).map(|_| ()),
         s.save_connections(&[], &[]),
         s.save_virtual(Uuid::nil(), &VirtualSchema::default()),
         s.save_diagram(Uuid::nil(), "all", &a_diagram()),

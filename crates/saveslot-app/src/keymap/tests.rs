@@ -70,7 +70,7 @@ fn a_command_that_cannot_have_a_shortcut_or_had_none_says_how_it_is_reached() {
 #[test]
 fn find_action_lists_every_action_once_with_its_keys() {
     let table = table_of(&KeymapFile::default());
-    let all = action_entries(&table, &BTreeMap::new());
+    let all = action_entries(&table);
     let find = all.iter().find(|e| e.action == "FindAction").unwrap();
     assert_eq!(find.title, "Find action");
     assert!(find.keys.iter().any(|k| k.contains("Shift+A")));
@@ -78,11 +78,5 @@ fn find_action_lists_every_action_once_with_its_keys() {
     assert!(copy.keys.is_empty());
     assert_eq!(copy.where_, "tree context menu");
     assert!(!all.iter().any(|e| e.action == "Undo"));
-    let with = action_entries(
-        &table,
-        &[("ctrl-alt-f".to_owned(), "FindAction".to_owned())].into(),
-    );
-    let f = with.iter().find(|e| e.action == "FindAction").unwrap();
-    assert!(f.keys.iter().any(|k| k == "Ctrl+Alt+F"));
     assert_eq!(humanize("OpenData"), "Open data");
 }

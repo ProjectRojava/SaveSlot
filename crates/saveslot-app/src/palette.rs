@@ -26,7 +26,6 @@ use crate::keymap::{ActionEntry, CTX_PALETTE, ONLY_WITHOUT_SERVER, action_entrie
 use crate::profile_connections::ProfileConnections;
 use crate::settings_view::{SETTINGS, Setting};
 use crate::sidebar::ObjectRef;
-use crate::state::AppState;
 use crate::workspace_state::Index;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,8 +165,7 @@ impl SearchPalette {
             let models = c.models.values().filter_map(|m| m.model.as_deref());
             (SearchIndex::build(models), c.runs_statements())
         };
-        let overrides = cx.global::<AppState>().settings.user.keybindings.clone();
-        let actions: Vec<ActionEntry> = action_entries(crate::keymap::table(cx), &overrides)
+        let actions: Vec<ActionEntry> = action_entries(crate::keymap::table(cx))
             .into_iter()
             .filter(offered)
             .filter(|a| {
