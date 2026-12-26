@@ -8,17 +8,19 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Styled as _, Window, div, px,
 };
-use saveslot_core::run_config::{Place, Script};
+use saveslot_core::run_config::{Place, Script, SourceRef};
 use saveslot_store::FileError;
 use uuid::Uuid;
 
 use super::MainWindow;
 use crate::i18n::t;
 use crate::notify::{Notice, Severity, notify};
-use crate::run_configs::{Listed, RunConfigs, source_name};
+use crate::query_tab::QueryTab;
+use crate::run_config_dialog::{self, Start};
+use crate::run_configs::{Listed, RunConfigs, source_name, source_ref};
 use crate::ui;
 
 /// What to show once the other data source is connected.
@@ -33,11 +35,14 @@ pub enum After {
 pub(crate) enum MenuRow {
     Heading(String),
     Entry(Box<Listed>),
-    /// What was left out of a file, or that there is nothing.
+    /// What was left out of a file.
     Note(String),
+    SaveTab,
+    Edit,
 }
 
-pub(crate) fn menu_rows(all: &RunConfigs) -> Vec<MenuRow> {
+/// `runs`: whether the connection runs statements at all, so that a tab is worth saving.
+pub(crate) fn menu_rows(all: &RunConfigs, runs: bool) -> Vec<MenuRow> {
     let mut rows = Vec::new();
     for (place, heading) in [
         (Place::Workspace, t!("run-config-here")),
@@ -54,14 +59,25 @@ pub(crate) fn menu_rows(all: &RunConfigs) -> Vec<MenuRow> {
             rows.append(&mut found);
         }
     }
-    if rows.is_empty() {
-        rows.push(MenuRow::Note(t!("run-config-none")));
+    if runs {
+        rows.push(MenuRow::SaveTab);
     }
+    rows.push(MenuRow::Edit);
     rows
 }
 
 /// Wide enough for a reason; a longer text goes on below or ends with an ellipsis.
 const MENU_WIDTH: f32 = 380.;
+
+fn command_item(label: String, name: &'static str) -> PopupMenuItem {
+    let shown = label.clone();
+    PopupMenuItem::element(move |_, _| {
+        div()
+            .debug_selector(move || name.into())
+            .child(shown.clone())
+    })
+    .accessibility_label(label)
+}
 
 fn menu_item(ix: usize, row: MenuRow, main: Entity<MainWindow>) -> PopupMenuItem {
     match row {
@@ -78,6 +94,24 @@ fn menu_item(ix: usize, row: MenuRow, main: Entity<MainWindow>) -> PopupMenuItem
             })
             .accessibility_label(text)
             .disabled(true)
+        }
+        MenuRow::SaveTab => {
+            let label = t!("run-config-save-tab");
+            command_item(label, "run-config-save-tab").on_click(move |_, window, cx| {
+                let main = main.clone();
+                window.defer(cx, move |window, cx| {
+                    main.update(cx, |w, cx| w.save_as_configuration(window, cx))
+                });
+            })
+        }
+        MenuRow::Edit => {
+            let label = t!("run-config-edit-all");
+            command_item(label, "run-config-edit-all").on_click(move |_, window, cx| {
+                let main = main.clone();
+                window.defer(cx, move |window, cx| {
+                    run_config_dialog::open(main, Start::List, window, cx);
+                });
+            })
         }
         MenuRow::Entry(l) => {
             let spoken = format!("{}, {}", l.config.name, l.detail());
@@ -115,6 +149,14 @@ fn menu_item(ix: usize, row: MenuRow, main: Entity<MainWindow>) -> PopupMenuItem
     }
 }
 
+/// Open the dialog once the main window can be read.
+pub(super) fn edit(start: Start, window: &mut Window, cx: &mut Context<MainWindow>) {
+    let me = cx.entity();
+    window.defer(cx, move |window, cx| {
+        run_config_dialog::open(me, start, window, cx);
+    });
+}
+
 impl MainWindow {
     /// The title bar's button: runs the configuration used last, with the menu beside it. Without
     /// a last one it is the menu.
@@ -130,12 +172,20 @@ impl MainWindow {
                 .dropdown_menu_with_anchor(
                     gpui_kit::Anchor::TopRight,
                     move |menu: PopupMenu, _, cx| {
-                        let rows = menu_rows(for_menu.read(cx).run_configs.read(cx));
-                        rows.into_iter()
-                            .enumerate()
-                            .fold(menu.scrollable(true), |menu, (ix, row)| {
-                                menu.item(menu_item(ix, row, for_menu.clone()))
-                            })
+                        let main = for_menu.read(cx);
+                        let runs = main.conns.read(cx).runs_statements();
+                        let rows = menu_rows(main.run_configs.read(cx), runs);
+                        let mut menu = menu.scrollable(true);
+                        let mut commands = false;
+                        for (ix, row) in rows.into_iter().enumerate() {
+                            let command = matches!(row, MenuRow::SaveTab | MenuRow::Edit);
+                            if command && !commands && ix > 0 {
+                                menu = menu.separator();
+                            }
+                            commands = command;
+                            menu = menu.item(menu_item(ix, row, for_menu.clone()));
+                        }
+                        menu
                     },
                 )
                 // Comes before the menu is made, which happens while drawing: there it is too late
@@ -195,6 +245,55 @@ impl MainWindow {
             .into_any_element()
     }
 
+    /// The open tab `script` runs in, for a configuration of `source`.
+    pub(crate) fn script_tab(
+        &self,
+        script: &Script,
+        source: SourceRef,
+        cx: &App,
+    ) -> Option<Entity<QueryTab>> {
+        let ix = match script {
+            Script::File(path) => self.tab_of_file(path, cx),
+            // Another connection has its own console of this number.
+            Script::Console(slot) if source == source_ref(self.conns.read(cx).profile.id, cx) => {
+                self.tabs.iter().position(|t| t.draft_slot == Some(*slot))
+            }
+            _ => None,
+        };
+        self.tabs.get(ix?)?.query_view().cloned()
+    }
+
+    /// Open the dialog with a new configuration, filled in from the tab in front.
+    pub fn save_as_configuration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_without_server(cx) {
+            return;
+        }
+        let tab = self.active.and_then(|ix| self.tabs.get(ix));
+        let Some((tab, q)) = tab.and_then(|t| Some((t, t.query_view()?))) else {
+            return notify(
+                window,
+                cx,
+                Notice::new(
+                    Severity::Info,
+                    t!("run-config-no-tab"),
+                    t!("run-config-no-tab-body"),
+                ),
+            );
+        };
+        let source = source_ref(self.conns.read(cx).profile.id, cx);
+        let mut config = q.read(cx).as_configuration(source, cx);
+        config.name = match &config.script {
+            Script::File(path) => path.file_stem().map(|s| s.to_string_lossy().into_owned()),
+            _ => None,
+        }
+        .unwrap_or_else(|| tab.title.clone());
+        if let Some(slot) = tab.draft_slot {
+            config.script = Script::Console(slot);
+        }
+        let start = Start::New(Box::new(config));
+        edit(start, window, cx);
+    }
+
     /// Run the one used last, or choose one when there is none.
     pub fn run_last_configuration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.run_configs.read(cx).last().cloned() {
@@ -236,8 +335,22 @@ impl MainWindow {
         let (None, Some(profile)) = (&now.problem, &now.profile) else {
             let title = t!("run-config-cannot-run", name = name);
             let why = now.problem.unwrap_or_default();
+            let me = cx.entity();
             window.open_alert_dialog(cx, move |alert, _, _| {
-                alert.title(title.clone()).description(why.clone())
+                let me = me.clone();
+                alert
+                    .title(title.clone())
+                    .description(why.clone())
+                    .ok_text(t!("run-config-edit"))
+                    .show_cancel(true)
+                    .on_ok(move |_, window, cx| {
+                        let me = me.clone();
+                        // Once this one is gone, which would else close the new one.
+                        window.defer(cx, move |window, cx| {
+                            run_config_dialog::open(me, Start::Edit(place, id), window, cx);
+                        });
+                        true
+                    })
             });
             return;
         };

@@ -11,6 +11,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - SaveSlot warns you when it cannot keep the text of your consoles and unsaved files for the next start. It asks before you quit or disconnect, so you can save the text first.
 - Settings has a **Keymap** page: choose shortcuts in the style of SaveSlot, DataGrip or VS Code, find a command by name or keys, and reset what you changed. F1 leads there too.
 - Settings → Keymap: change a shortcut by pressing the keys. SaveSlot tells you what else uses them and offers a way out. **Press keys** finds what a shortcut does.
+- **Run configurations:** save how you run a script (data source, database, schema, transaction mode and parameter values) and run it again with one click from the title bar or search. Keep it on this computer, or share it in the workspace. Passwords and tokens are never saved; SaveSlot asks for them on each run.
 
 ### Changed
 
@@ -75,7 +76,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 ### Internal
 
 - Design and build plan for run configurations (`docs/superpowers/specs/2026-12-26-run-configurations-design.md`).
-- Run configurations: the model, the file form and the rules for shared ones in `saveslot-core::run_config`, the two `run.toml` files, the list with what is wrong with each entry, a tab that runs with their settings, the way there from the main window, and the title bar menu, search entries and commands.
+- Run configurations: the model, the file form and the rules for shared ones in `saveslot-core::run_config`, the two `run.toml` files, the list with what is wrong with each entry, a tab that runs with their settings, the way there from the main window, the title bar menu, search entries and commands, and the edit dialog.
 - Design and build plan for keymaps (`docs/superpowers/specs/2026-12-26-keymaps-design.md`), the decision (ADR-100) and the user page (`docs/user/customization.md`), whose tables a test compares with the presets.
 - Keymaps: areas, commands, key sequences, the file form and the table of shortcuts in `saveslot-core::keymap`. The app makes all its shortcuts from that table, and tests compare it with what GPUI runs.
 - Vendored `Kbd` shows every step of a shortcut (ADR-013).

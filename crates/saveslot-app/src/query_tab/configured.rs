@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 
 use gpui_kit::{Context, Window};
 use saveslot_core::EnvTag;
-use saveslot_core::run_config::{Place, RunConfig, run_mode};
+use saveslot_core::run_config::{Place, RunConfig, Script, SourceRef, run_mode};
+use uuid::Uuid;
 
 use super::{QueryTab, Severity, UiNotice, notify};
 use crate::i18n::t;
@@ -20,6 +21,24 @@ pub(super) struct Given {
 }
 
 impl QueryTab {
+    /// What this tab runs with now. Its name, a console's number and the data source are the main
+    /// window's to say.
+    pub fn as_configuration(&self, source: SourceRef, cx: &gpui_kit::App) -> RunConfig {
+        let file = self.file().map(|f| f.path.clone());
+        RunConfig {
+            id: Uuid::new_v4(),
+            name: String::new(),
+            script: file.map_or(Script::Gone, Script::File),
+            source,
+            workspace: None,
+            database: Some(self.database.clone()),
+            schema: self.schema.clone().filter(|_| self.has_schemas(cx)),
+            transactions: Some(self.tx_mode),
+            stop_on_error: self.stop_on_error,
+            values: self.last_values(cx),
+        }
+    }
+
     /// Run the whole script as `config` says. Refuses before anything is changed.
     pub fn run_configured(
         &mut self,

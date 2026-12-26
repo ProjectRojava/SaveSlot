@@ -336,8 +336,15 @@ impl RunConfigs {
     }
 }
 
+/// How a configuration names the connection `profile`: by the workspace's file when it is there.
+pub(crate) fn source_ref(profile: Uuid, cx: &App) -> SourceRef {
+    workspace_state::current(cx)
+        .and_then(|w| w.read(cx).id_in_file(profile))
+        .map_or(SourceRef::Computer(profile), SourceRef::Workspace)
+}
+
 /// `path` as a shared configuration names it.
-fn inside(path: &Path, root: &Path) -> Option<RelPath> {
+pub(crate) fn inside(path: &Path, root: &Path) -> Option<RelPath> {
     path.strip_prefix(root)
         .ok()
         .and_then(Path::to_str)

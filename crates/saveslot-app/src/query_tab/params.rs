@@ -202,6 +202,27 @@ impl QueryTab {
         cx.notify();
     }
 
+    /// What was used last for each parameter the script has now, without secrets.
+    pub(super) fn last_values(
+        &self,
+        cx: &gpui_kit::App,
+    ) -> std::collections::BTreeMap<String, Option<String>> {
+        let dialect = self.conns.read(cx).session.info().sql_dialect();
+        let patterns = patterns_for(dialect, &cx.global::<AppState>().settings.user.parameters);
+        let statements = self.all_statements(cx);
+        let found: Vec<Vec<Param>> = statements
+            .iter()
+            .map(|(sql, _)| find_params(sql, dialect, patterns))
+            .collect();
+        let entries = self.entries_for(&found, None, cx).into_iter();
+        entries
+            .filter(|e| !e.secret)
+            .filter_map(|e| Some((e.name, e.recent.into_iter().next()?)))
+            // An empty text cannot be kept: in a configuration that means to ask.
+            .filter(|(_, value)| value.as_deref() != Some(""))
+            .collect()
+    }
+
     /// One entry per distinct parameter of the script, prefilled with what the run brings along,
     /// else with what was used last.
     fn entries_for(

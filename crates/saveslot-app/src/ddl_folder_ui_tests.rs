@@ -1282,6 +1282,20 @@ fn find_action_lists_only_what_works(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_console_on_a_folder_is_not_saved_as_a_run_configuration(cx: &mut TestAppContext) {
+    let (c, _dir) = open_folder(cx, &[("t.sql", EVERYTHING)], EngineKind::Postgres);
+    dispatch(cx, &c, "NewQueryTab");
+    assert_eq!(tab_count(cx, &c), 1);
+    dispatch(cx, &c, "SaveAsRunConfiguration");
+    assert!(!has_dialog(cx, &c));
+    dispatch(cx, &c, "EditRunConfigurations");
+    assert!(
+        has_dialog(cx, &c),
+        "those of other data sources can be edited"
+    );
+}
+
+#[gpui_kit::test]
 fn an_action_that_needs_a_server_does_nothing(cx: &mut TestAppContext) {
     let (c, _dir) = open_folder(cx, &[("t.sql", EVERYTHING)], EngineKind::Postgres);
     let ids = one_row_of_each_kind(cx, &c);

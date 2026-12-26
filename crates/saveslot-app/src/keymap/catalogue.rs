@@ -147,6 +147,16 @@ static COMMANDS: &[Command] = &[
         &[(Area::MainWindow, "Choose a run configuration")],
         "Run button in the title bar",
     ),
+    command(
+        "SaveAsRunConfiguration",
+        &[(Area::MainWindow, "Save this tab as a configuration")],
+        "Menu of the Run button in the title bar",
+    ),
+    command(
+        "EditRunConfigurations",
+        &[(Area::MainWindow, "Edit configurations")],
+        "Menu of the Run button in the title bar",
+    ),
     command("NavigateBack", &[(Area::MainWindow, "Back")], ""),
     command("NavigateForward", &[(Area::MainWindow, "Forward")], ""),
     command("PaletteUp", &[(Area::Search, "Previous result")], ""),
@@ -1299,6 +1309,7 @@ pub const NEEDS_SERVER: &[&str] = &[
     "ReadSchemaStructure",
     "ReadSchemaSources",
     "ResetSchemaLevel",
+    "SaveAsRunConfiguration",
 ];
 
 /// Actions that do their work without a server, from files, from the structure SaveSlot has read or
@@ -1367,6 +1378,7 @@ pub const WORKS_WITHOUT_SERVER: &[&str] = &[
     "SearchSources",
     "RunLastConfiguration",
     "ChooseRunConfiguration",
+    "EditRunConfigurations",
     "NavigateBack",
     "NavigateForward",
     "PaletteUp",

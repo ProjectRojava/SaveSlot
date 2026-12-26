@@ -210,7 +210,12 @@ fn run_configurations_have_no_keys_in_any_preset() {
         .flat_map(|p| Os::ALL.map(|os| (p, os)))
     {
         let all = action_entries(&table_on(preset, os));
-        for command in ["RunLastConfiguration", "ChooseRunConfiguration"] {
+        for command in [
+            "RunLastConfiguration",
+            "ChooseRunConfiguration",
+            "SaveAsRunConfiguration",
+            "EditRunConfigurations",
+        ] {
             let entry = all.iter().find(|a| a.action == command).unwrap();
             assert_eq!(entry.keys, Vec::<String>::new(), "{preset:?} {os:?}");
         }

@@ -54,6 +54,7 @@ use crate::query_tab::FileState;
 use crate::query_tab::RunScope;
 use crate::query_tab::{QueryEvent, QueryTab};
 use crate::routine_tab::{RoutineTab, RoutineTabEvent, RoutineTarget};
+use crate::run_config_dialog::Start;
 use crate::run_configs::{self, RunConfigs};
 use crate::schema_compare_tab::{SchemaCompareEvent, SchemaCompareTab};
 use crate::settings_view::open_settings_for;
@@ -3763,6 +3764,12 @@ impl Render for MainWindow {
             }))
             .on_action(cx.listener(|this, _: &ChooseRunConfiguration, window, cx| {
                 this.open_search(PaletteTab::Configurations, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SaveAsRunConfiguration, window, cx| {
+                this.save_as_configuration(window, cx);
+            }))
+            .on_action(cx.listener(|_, _: &EditRunConfigurations, window, cx| {
+                run_config::edit(Start::List, window, cx);
             }))
             .on_action(cx.listener(|this, _: &NavigateBack, _, cx| this.navigate(true, cx)))
             .on_action(cx.listener(|this, _: &NavigateForward, _, cx| this.navigate(false, cx)))

@@ -340,6 +340,11 @@ impl WorkspaceState {
             .map(|e| &e.profile)
     }
 
+    /// The id in the file of the data source the app knows as `profile`.
+    pub fn id_in_file(&self, profile: Uuid) -> Option<Uuid> {
+        self.entry(profile).map(|e| e.source)
+    }
+
     /// The data sources a mapping can name: id in the file, and name.
     pub fn choices(&self) -> Vec<(Uuid, String)> {
         self.entries

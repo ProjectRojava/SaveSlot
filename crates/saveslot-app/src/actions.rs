@@ -167,6 +167,8 @@ actions!(
         SearchSources,
         RunLastConfiguration,
         ChooseRunConfiguration,
+        SaveAsRunConfiguration,
+        EditRunConfigurations,
         NavigateBack,
         NavigateForward,
         PaletteUp,

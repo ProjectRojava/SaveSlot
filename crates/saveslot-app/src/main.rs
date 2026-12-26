@@ -146,10 +146,9 @@ mod review;
 mod routine_tab;
 #[cfg(test)]
 mod routine_ui_tests;
+mod run_config_dialog;
 #[cfg(test)]
 mod run_config_ui_tests;
-// The title bar and the dialog use the rest in the next commits; this fails to build then.
-#[cfg_attr(not(test), expect(dead_code))]
 mod run_configs;
 mod schema_compare_tab;
 #[cfg(test)]

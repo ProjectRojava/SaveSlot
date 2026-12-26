@@ -81,6 +81,7 @@ mod result_edit;
 pub use result_edit::EditStatus;
 mod schema;
 pub use params::ParamEntry;
+pub(crate) use params::patterns_for;
 
 /// Paints a subtle band behind the rows of the statement under the cursor.
 struct StatementBand {
@@ -217,7 +218,7 @@ pub struct Source {
 /// The statements of `text`, which starts at `offset` in the editor. They are framed as the server
 /// reads them (MySQL: its quotes, comments and `DELIMITER`), and a client `DELIMITER x` line is
 /// never sent.
-fn statements_in(
+pub(crate) fn statements_in(
     text: &str,
     offset: usize,
     dialect: saveslot_core::script::SqlDialect,
