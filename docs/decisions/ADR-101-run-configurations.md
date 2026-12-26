@@ -19,7 +19,8 @@ A shared configuration is written by somebody else and committed to a repository
 7. **No secrets.** A parameter whose name looks like a secret is never written, not even its name, and is asked for on each run. A value that looks like a key, or a URL with a password, is refused.
 8. **Two files of one form.** `.saveslot/run.toml`, and `run.toml` in the config folder, which follows ADR-096. Each change is made to one entry of the file as it is then: comments, unknown keys and a colleague's changes stay. An entry that was changed or deleted since it was opened is replaced only after a question.
 9. **Two keys for the data source,** `source` for one of the workspace and `connection` for one of this computer. An id in a committed file can be a copy of one of the user's own, and must not reach that connection.
-10. **A console is known by its connection and the number of its draft.** That number can go to a new console after a restart. So closing a console takes it out of its configurations: they stay in the list, broken, and cannot run another console. For the same reason the dialog does not let the data source of such a configuration be changed.
+10. **A console is known by its connection and the number of its draft.** A number is never given to a second console, so such a configuration cannot run another one, even when `run.toml` could not be changed as the console closed. Closing a console takes it out of its configurations, which stay in the list, broken. When the local database cannot be opened, the consoles are not known: their configurations are left as they are, and new consoles get the time as their number. The dialog does not let the data source of such a configuration be changed.
+11. **No run by accident.** The second click of a double click on the button does nothing. In search a configuration comes before the actions only when it fits what was typed clearly better, since choosing one runs a whole script.
 
 ## Found on the way
 

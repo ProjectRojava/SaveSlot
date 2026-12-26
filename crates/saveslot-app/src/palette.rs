@@ -265,7 +265,22 @@ impl SearchPalette {
             .collect()
     }
 
-    fn configuration_rows(&self, q: &str, limit: usize) -> Vec<ResultRow> {
+    /// Both, with their scores in common: choosing a configuration runs a whole script, so one
+    /// comes before the actions only when it fits clearly better than all of them.
+    fn runs_and_actions(&self, q: &str, runs: usize, actions: usize) -> Vec<ResultRow> {
+        let actions = self.action_rows(q, actions);
+        // One kind of match is at least this far from the next; less is only a longer title.
+        let clearly = actions.first().map(|(best, _)| best + 100);
+        let (mut rows, rest): (Vec<_>, Vec<_>) = self
+            .configuration_rows(q, runs)
+            .into_iter()
+            .partition(|(score, _)| clearly.is_none_or(|clearly| *score > clearly));
+        rows.extend(actions);
+        rows.extend(rest);
+        rows.into_iter().map(|(_, row)| row).collect()
+    }
+
+    fn configuration_rows(&self, q: &str, limit: usize) -> Vec<(i32, ResultRow)> {
         let mut found: Vec<(i32, String, Vec<Range<usize>>, &Listed)> = self
             .configurations
             .iter()
@@ -283,17 +298,20 @@ impl SearchPalette {
         found
             .into_iter()
             .take(limit)
-            .map(|(_, title, highlight, l)| ResultRow {
-                title,
-                detail: l.detail(),
-                tag: "Run",
-                highlight,
-                target: Target::RunConfiguration(Box::new(l.clone())),
+            .map(|(score, title, highlight, l)| {
+                let row = ResultRow {
+                    title,
+                    detail: l.detail(),
+                    tag: "Run",
+                    highlight,
+                    target: Target::RunConfiguration(Box::new(l.clone())),
+                };
+                (score, row)
             })
             .collect()
     }
 
-    fn action_rows(&self, q: &str, limit: usize) -> Vec<ResultRow> {
+    fn action_rows(&self, q: &str, limit: usize) -> Vec<(i32, ResultRow)> {
         let mut scored: Vec<(i32, &ActionEntry, Vec<Range<usize>>)> = self
             .actions
             .iter()
@@ -303,16 +321,19 @@ impl SearchPalette {
         scored
             .into_iter()
             .take(limit)
-            .map(|(_, a, h)| ResultRow {
-                title: a.title.clone(),
-                detail: if a.keys.is_empty() {
-                    a.where_.clone()
-                } else {
-                    a.keys.join("  ·  ")
-                },
-                tag: "Action",
-                highlight: h,
-                target: Target::Action(a.action),
+            .map(|(score, a, h)| {
+                let row = ResultRow {
+                    title: a.title.clone(),
+                    detail: if a.keys.is_empty() {
+                        a.where_.clone()
+                    } else {
+                        a.keys.join("  ·  ")
+                    },
+                    tag: "Action",
+                    highlight: h,
+                    target: Target::Action(a.action),
+                };
+                (score, row)
             })
             .collect()
     }
@@ -471,20 +492,18 @@ impl SearchPalette {
                 PaletteTab::Objects => self.object_rows(&q, 50),
                 PaletteTab::Files => self.file_rows(&q, 50, cx),
                 PaletteTab::Symbols => self.symbol_rows(&q, 50, true, cx),
-                PaletteTab::Actions => {
-                    let mut v = self.configuration_rows(&q, 10);
-                    v.extend(self.action_rows(&q, 50));
-                    v
+                PaletteTab::Actions => self.runs_and_actions(&q, 10, 50),
+                PaletteTab::Configurations => {
+                    let all = self.configuration_rows(&q, usize::MAX);
+                    all.into_iter().map(|(_, row)| row).collect()
                 }
-                PaletteTab::Configurations => self.configuration_rows(&q, usize::MAX),
                 PaletteTab::Settings => self.setting_rows(&q, 50),
                 PaletteTab::Sources => self.source_rows(&q, 50),
                 PaletteTab::All => {
                     let mut v = self.object_rows(&q, 8);
                     v.extend(self.file_rows(&q, 5, cx));
                     v.extend(self.symbol_rows(&q, 5, false, cx));
-                    v.extend(self.configuration_rows(&q, 5));
-                    v.extend(self.action_rows(&q, 5));
+                    v.extend(self.runs_and_actions(&q, 5, 5));
                     v.extend(self.setting_rows(&q, 3));
                     v
                 }

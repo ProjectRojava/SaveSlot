@@ -8,8 +8,8 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Styled as _, Window, div, px,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, Styled as _, Window, div, px,
 };
 use saveslot_core::run_config::{Place, Script, SourceRef};
 use saveslot_store::FileError;
@@ -229,9 +229,12 @@ impl MainWindow {
                     .tooltip(tip)
                     .child(Icon::new(IconName::Play).small().flex_shrink_0())
                     .child(div().min_w(px(0.)).max_w(room).truncate().child(name))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.run_last_configuration(window, cx)),
-                    ),
+                    .on_click(cx.listener(|this, click: &ClickEvent, window, cx| {
+                        // The second click of a double click is not a second run.
+                        if click.click_count() < 2 {
+                            this.run_last_configuration(window, cx);
+                        }
+                    })),
             )
             .child(with_menu(
                 Button::new("tb-run")
@@ -261,6 +264,11 @@ impl MainWindow {
             _ => None,
         };
         self.tabs.get(ix?)?.query_view().cloned()
+    }
+
+    pub(crate) fn title_of(&self, q: &Entity<QueryTab>) -> Option<String> {
+        let tab = self.tabs.iter().find(|t| t.query_view() == Some(q))?;
+        Some(tab.title.clone())
     }
 
     /// Open the dialog with a new configuration, filled in from the tab in front.

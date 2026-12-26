@@ -168,6 +168,38 @@ fn a_shared_entry_that_leaves_the_folder_is_left_out() {
 }
 
 #[test]
+fn a_value_that_is_no_text_is_read_as_it_is_written_and_kept() {
+    let values = "a = 1.50\nb = true\nc = 2026-12-26\nd = [1, 2]\n";
+    let text = entry(&format!(
+        "file = \"a.sql\"\nsource = \"{}\"\n[configuration.values]\n{values}",
+        Uuid::from_u128(2)
+    ));
+    let mut doc = RunConfigDoc::parse(&text, Place::Workspace).unwrap();
+    let mut c = doc.configs().0.remove(0);
+    let want = [("a", "1.50"), ("b", "true"), ("c", "2026-12-26")];
+    let want = want.map(|(n, v)| (n.to_string(), Some(v.to_string())));
+    assert_eq!(c.values, BTreeMap::from(want));
+    c.name = "Renamed".into();
+    doc.set(&c);
+    assert!(doc.to_text().ends_with(values), "{}", doc.to_text());
+}
+
+#[test]
+fn an_entry_that_cannot_be_read_keeps_its_id_to_itself() {
+    let id = "id = \"00000000-0000-0000-0000-000000000009\"";
+    let source = format!("source = \"{}\"", Uuid::from_u128(2));
+    let text = format!(
+        "format = 1\n[[configuration]]\n{id}\nname = \"Bad\"\n{source}\nfile = \"../a.sql\"\n\
+         [[configuration]]\n{id}\nname = \"Good\"\n{source}\nfile = \"a.sql\"\n"
+    );
+    // A change or a deletion by this id would hit the first one.
+    let (all, notes) = read(&text, Place::Workspace);
+    assert!(all.is_empty(), "{all:?}");
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[1].contains("the same id"), "{notes:?}");
+}
+
+#[test]
 fn a_personal_file_needs_its_full_path() {
     let rest = format!("file = \"a.sql\"\nsource = \"{}\"\n", Uuid::from_u128(2));
     assert!(read(&entry(&rest), Place::Computer).0.is_empty());

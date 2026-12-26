@@ -50,11 +50,11 @@ impl QueryTab {
         if self.run.is_some() || self.explaining {
             return self.refuse(t!("run-config-busy"), window, cx);
         }
-        let tx_open = self
-            .session
-            .as_ref()
-            .map_or(self.tx.is_open(), |s| s.tx_status().is_open());
-        if tx_open {
+        // Another console may share the session, and have ended the transaction or begun one.
+        if let Some(s) = &self.session {
+            self.tx = s.tx_status();
+        }
+        if self.tx_open() {
             return self.refuse(t!("run-config-open-transaction"), window, cx);
         }
         if self.refuse_elsewhere(window, cx) {
@@ -82,7 +82,10 @@ impl QueryTab {
         {
             self.db_select
                 .update(cx, |s, cx| s.set_selected_value(&database, window, cx));
-            self.rebind(database, window, cx);
+            self.rebind(database.clone(), window, cx);
+            if self.database != database {
+                return;
+            }
         }
         self.configured_schema = config.schema.clone();
         if let Some(schema) = self.mapped_schema(cx) {

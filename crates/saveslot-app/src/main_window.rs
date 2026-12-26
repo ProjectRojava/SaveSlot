@@ -1648,17 +1648,20 @@ impl MainWindow {
     /// Reopen the consoles (with their text and cursor) that were open when SaveSlot last ended,
     /// whether it quit, crashed or was killed.
     fn restore_consoles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let drafts = self.drafts.load(&self.profile_key(cx));
-        // An empty console was not kept, and its number is free for a new one.
+        let profile = self.profile_key(cx);
+        let drafts = self.drafts.load(&profile);
+        self.next_draft_slot = self.drafts.next_slot(&profile, drafts.as_deref());
+        // Not read, they may all be there still.
+        let Some(drafts) = drafts else {
+            return;
+        };
+        // An empty console was not kept.
         let kept: Vec<i64> = drafts.iter().map(|d| d.slot).collect();
         let id = self.conns.read(cx).profile.id;
         self.run_configs
             .update(cx, |c, cx| c.consoles_left(id, &kept, cx));
         if drafts.is_empty() {
             return;
-        }
-        for d in &drafts {
-            self.next_draft_slot = self.next_draft_slot.max(d.slot + 1);
         }
         for d in drafts {
             self.open_console(
@@ -2595,6 +2598,10 @@ impl MainWindow {
     ) {
         let slot = self.next_draft_slot;
         self.next_draft_slot += 1;
+        // Never given again: a run configuration may still name it.
+        if let Err(e) = self.drafts.note_slot(&self.profile_key(cx), slot) {
+            tracing::warn!(error = %e, "could not note a console's number");
+        }
         self.open_console(database, sql, Some(slot), None, window, cx);
     }
 

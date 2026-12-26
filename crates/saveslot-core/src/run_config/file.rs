@@ -77,11 +77,15 @@ impl RunConfigDoc {
     pub fn configs(&self) -> (Vec<RunConfig>, Vec<String>) {
         let mut out: Vec<RunConfig> = Vec::new();
         let mut notes = Vec::new();
+        // Also of those left out: a change goes to the first entry with an id.
+        let mut ids: Vec<Uuid> = Vec::new();
         for table in self.entries() {
             let name = text(table, "name").unwrap_or_else(|| "?".into());
+            let taken = id_of(table).is_some_and(|id| ids.contains(&id));
+            ids.extend(id_of(table));
             match read(table, self.place) {
                 Err(why) => notes.push(format!("{name}: left out, because {why}.")),
-                Ok(c) if out.iter().any(|o| o.id == c.id) => notes.push(format!(
+                Ok(_) if taken => notes.push(format!(
                     "{name}: left out, because another configuration has the same id."
                 )),
                 Ok(c) => {
@@ -253,8 +257,15 @@ fn read_value(item: &Item) -> Option<Option<String>> {
     if let Some(s) = item.as_str() {
         return (!s.is_empty()).then(|| Some(s.to_string()));
     }
-    if let Some(n) = item.as_integer() {
-        return Some(Some(n.to_string()));
+    let as_written = match item.as_value() {
+        Some(Value::Integer(n)) => Some(n.value().to_string()),
+        Some(Value::Float(n)) => Some(n.display_repr().into_owned()),
+        Some(Value::Boolean(b)) => Some(b.value().to_string()),
+        Some(Value::Datetime(d)) => Some(d.value().to_string()),
+        _ => None,
+    };
+    if as_written.is_some() {
+        return Some(as_written);
     }
     let null = item.as_table_like()?.get("null")?.as_bool()?;
     null.then_some(None)
@@ -343,6 +354,8 @@ fn write_values(t: &mut Table, c: &RunConfig) {
     };
     let gone: Vec<String> = all
         .iter()
+        // What cannot be read is not known to be unwanted.
+        .filter(|(name, item)| is_secret_name(name) || read_value(item).is_some())
         .map(|(name, _)| name.to_string())
         .filter(|name| c.values.get(name).is_none_or(|v| !kept(name, v)))
         .collect();

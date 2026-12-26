@@ -46,7 +46,7 @@ fn texts(cx: &mut TestAppContext, ws: &Entity<MainWindow>) -> Vec<(String, Strin
 
 fn saved(cx: &mut TestAppContext, profile: &ConnectionProfile) -> Vec<saveslot_store::Draft> {
     let db = cx.read(|cx| cx.global::<AppState>().db.clone());
-    DraftStore::new(db).load(&profile.id.to_string())
+    DraftStore::new(db).load(&profile.id.to_string()).unwrap()
 }
 
 #[gpui_kit::test]

@@ -133,7 +133,7 @@ fn workspace_root(cx: &App) -> Option<PathBuf> {
 }
 
 /// The data sources a script can run on: not the folders of DDL files.
-fn sources(cx: &App) -> Vec<Source> {
+fn sources(configs: &Entity<RunConfigs>, cx: &App) -> Vec<Source> {
     let mut all = Vec::new();
     if let Some(workspace) = workspace_state::current(cx) {
         let w = workspace.read(cx);
@@ -147,8 +147,7 @@ fn sources(cx: &App) -> Vec<Source> {
             }
         }
     }
-    let own = cx.global::<AppState>().store.load_connections().profiles;
-    for p in own.iter().filter(|p| p.ddl.is_none()) {
+    for p in configs.read(cx).own().iter().filter(|p| p.ddl.is_none()) {
         all.push(Source {
             of: SourceRef::Computer(p.id),
             name: source_name(p),
@@ -182,6 +181,7 @@ impl Form {
         before: Option<(Place, RunConfig)>,
         place: Place,
         config: RunConfig,
+        configs: &Entity<RunConfigs>,
         window: &mut Window,
         cx: &mut Context<RunConfigDialog>,
     ) -> Self {
@@ -190,7 +190,7 @@ impl Form {
             (Script::Inside(rel), Some(root)) => Script::File(root.join(rel.as_str())),
             (script, _) => script.clone(),
         };
-        let mut sources = sources(cx);
+        let mut sources = sources(configs, cx);
         let row = sources.iter().position(|s| s.of == config.source);
         let row = row.unwrap_or_else(|| {
             sources.push(Source {
@@ -345,7 +345,7 @@ impl RunConfigDialog {
             .cloned()
         };
         let form = match (entry, start) {
-            (Some(l), _) => Self::form_of(&l, window, cx),
+            (Some(l), _) => Self::form_of(&l, &configs, window, cx),
             (None, Start::New(config)) => Self::new_form(*config, &configs, window, cx),
             (None, _) => {
                 let blank = Self::blank(&main, cx);
@@ -365,9 +365,14 @@ impl RunConfigDialog {
         this
     }
 
-    fn form_of(l: &Listed, window: &mut Window, cx: &mut Context<Self>) -> Form {
+    fn form_of(
+        l: &Listed,
+        configs: &Entity<RunConfigs>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Form {
         let before = Some((l.place, l.config.clone()));
-        Form::new(before, l.place, l.config.clone(), window, cx)
+        Form::new(before, l.place, l.config.clone(), configs, window, cx)
     }
 
     /// One that is not in a file yet: with a name of its own, in the workspace if it fits there.
@@ -388,12 +393,12 @@ impl RunConfigDialog {
         if !config.name.is_empty() {
             config.name = free_name(&config.name, &names(configs, cx));
         }
-        Form::new(None, place, config, window, cx)
+        Form::new(None, place, config, configs, window, cx)
     }
 
     fn blank(main: &Entity<MainWindow>, cx: &App) -> RunConfig {
         let here = source_ref(main.read(cx).conns.read(cx).profile.id, cx);
-        let all = sources(cx);
+        let all = sources(&main.read(cx).run_configs, cx);
         // The window may be on a folder of DDL files, where nothing runs.
         let listed = all.iter().any(|s| s.of == here);
         let source = all.first().filter(|_| !listed).map_or(here, |s| s.of);
@@ -861,7 +866,10 @@ impl RunConfigDialog {
                 let inside = root.and_then(|root| inside(path, &root));
                 inside.map_or_else(|| path.display().to_string(), |rel| rel.as_str().into())
             }
-            Script::Console(slot) => t!("run-config-console", number = *slot),
+            Script::Console(_) => self
+                .open_tab(cx)
+                .and_then(|q| self.main.read(cx).title_of(&q))
+                .unwrap_or_else(|| t!("run-config-console")),
             Script::Inside(_) | Script::Gone => t!("run-config-nothing-chosen"),
         };
         let mut row = h_flex().gap(ui::space::SM).child(

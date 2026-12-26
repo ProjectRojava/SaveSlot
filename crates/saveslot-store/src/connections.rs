@@ -54,6 +54,18 @@ impl Store {
         self.config_dir.join("connections.toml")
     }
 
+    /// The profiles as the file has them now, for a look in passing: nothing is moved or reported.
+    /// `None` when it cannot be read.
+    pub fn read_connections(&self) -> Option<Vec<ConnectionProfile>> {
+        if self.newer_config_file(&FORMAT).is_some() {
+            return None;
+        }
+        match fs::read_to_string(self.connections_path()) {
+            Ok(text) => parse(&text).ok().map(|f| f.connections),
+            Err(e) => (e.kind() == std::io::ErrorKind::NotFound).then(Vec::new),
+        }
+    }
+
     /// Load profiles. A missing file is an empty list; a corrupt file is renamed to
     /// `.corrupt-<ts>`, a newer one left alone, and both reported through `notice`. Never fails.
     pub fn load_connections(&self) -> LoadedConnections {
@@ -334,6 +346,19 @@ mod tests {
         .unwrap();
         let notice = s.load_connections().notice.unwrap();
         assert!(notice.contains("missing field `host`"), "{notice}");
+    }
+
+    #[test]
+    fn looking_at_the_list_leaves_a_corrupt_file_where_it_is() {
+        let (_d, s) = store();
+        assert_eq!(s.read_connections(), Some(vec![]));
+        fs::create_dir_all(&s.config_dir).unwrap();
+        fs::write(s.connections_path(), "version = [oops").unwrap();
+        assert_eq!(s.read_connections(), None);
+        assert_eq!(
+            fs::read_to_string(s.connections_path()).unwrap(),
+            "version = [oops"
+        );
     }
 
     #[test]

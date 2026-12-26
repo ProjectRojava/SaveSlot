@@ -3,7 +3,6 @@
 //!
 //! Every change is made on the file as it is then, never on this list, which may be older.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{App, Context};
@@ -63,9 +62,8 @@ pub struct RunConfigs {
     /// What is wrong with each file, to be shown.
     notes: Vec<(Place, String)>,
     last: Option<(Place, Uuid)>,
-    /// Those whose console went while their file could not be written: its number may be used
-    /// again, and they must not run what is there then.
-    lost: HashSet<Uuid>,
+    /// The connections of this computer, as they could be read last.
+    own: Vec<ConnectionProfile>,
 }
 
 /// Where `path` is once `from` became `to`; `None` when it is not in `from`.
@@ -116,7 +114,7 @@ impl RunConfigs {
             listed: Vec::new(),
             notes: Vec::new(),
             last: None,
-            lost: HashSet::new(),
+            own: Vec::new(),
         };
         this.refresh(cx);
         this
@@ -124,7 +122,9 @@ impl RunConfigs {
 
     /// Reads both files again. Not to be called while drawing.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        let own = cx.global::<AppState>().store.load_connections().profiles;
+        if let Some(own) = cx.global::<AppState>().store.read_connections() {
+            self.own = own;
+        }
         let open = workspace_state::current(cx).map(|w| w.read(cx).open.doc.id());
         self.listed.clear();
         self.notes.clear();
@@ -132,14 +132,11 @@ impl RunConfigs {
             let loaded = load(place, cx);
             self.notes
                 .extend(loaded.notes.into_iter().map(|n| (place, n)));
-            for mut config in loaded.configs {
+            for config in loaded.configs {
                 if config.workspace.is_some() && config.workspace != open {
                     continue;
                 }
-                if self.lost.contains(&config.id) {
-                    config.script = Script::Gone;
-                }
-                self.listed.push(list(config, place, &own, cx));
+                self.listed.push(list(config, place, &self.own, cx));
             }
         }
         self.last = cx
@@ -156,6 +153,10 @@ impl RunConfigs {
                 Some((place, Uuid::parse_str(id).ok()?))
             });
         cx.notify();
+    }
+
+    pub(crate) fn own(&self) -> &[ConnectionProfile] {
+        &self.own
     }
 
     pub fn listed(&self) -> &[Listed] {
@@ -232,9 +233,6 @@ impl RunConfigs {
                 self.set_last(place, config.id, cx);
             }
         }
-        if outcome.is_ok() {
-            self.lost.remove(&config.id);
-        }
         self.refresh(cx);
         outcome
     }
@@ -299,7 +297,7 @@ impl RunConfigs {
         self.change_consoles(profile, cx, |s| (s == slot).then_some(Script::Gone));
     }
 
-    /// The consoles of `profile` that are not in `kept` are gone, and their numbers free.
+    /// The consoles of `profile` that are not in `kept` are gone.
     pub fn consoles_left(&mut self, profile: Uuid, kept: &[i64], cx: &mut Context<Self>) {
         self.change_consoles(profile, cx, |s| {
             (!kept.contains(&s)).then_some(Script::Gone)
@@ -312,7 +310,7 @@ impl RunConfigs {
         cx: &mut Context<Self>,
         becomes: impl Fn(i64) -> Option<Script>,
     ) {
-        let mut changed = Vec::new();
+        let mut changed = false;
         let written = change(Place::Computer, cx, |doc| {
             for mut c in doc.configs().0 {
                 if let Script::Console(slot) = c.script
@@ -322,15 +320,14 @@ impl RunConfigs {
                     c.script = script;
                     c.workspace = workspace_of(&c, cx);
                     doc.set(&c);
-                    changed.push(c.id);
+                    changed = true;
                 }
             }
         });
         if let Err(e) = written {
             tracing::warn!(error = %e, "could not take a console out of its run configurations");
-            self.lost.extend(changed.iter().copied());
         }
-        if !changed.is_empty() {
+        if changed {
             self.refresh(cx);
         }
     }

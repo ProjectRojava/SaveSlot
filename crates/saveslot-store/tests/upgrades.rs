@@ -93,7 +93,7 @@ fn files_of_every_release_open_with_nothing_lost() {
             "{release}"
         );
         assert_eq!(
-            DraftStore::new(db).load(PROFILE),
+            DraftStore::new(db).load(PROFILE).unwrap(),
             [Draft {
                 profile_id: PROFILE.into(),
                 slot: 1,

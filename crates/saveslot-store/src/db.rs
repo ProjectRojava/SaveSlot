@@ -166,6 +166,8 @@ pub(crate) fn format_version() -> i64 {
 
 pub struct LocalDb {
     conn: Mutex<Connection>,
+    /// In the place of a file that could not be used: what that holds is not known.
+    stands_in: bool,
 }
 
 fn now() -> i64 {
@@ -230,7 +232,7 @@ impl LocalDb {
     pub fn open(path: &Path) -> (Self, Option<String>) {
         if let Some(newer) = newer_database(path) {
             return (
-                Self::open_in_memory(),
+                Self::stand_in(),
                 Some(format!(
                     "{newer} History and drafts are kept in memory only for this session."
                 )),
@@ -259,7 +261,7 @@ impl LocalDb {
                         (Self::wrap(conn), Some(note))
                     }
                     Err(second) => (
-                        Self::open_in_memory(),
+                        Self::stand_in(),
                         Some(format!(
                             "The local database could not be opened ({first}; {second}). History and drafts are kept in memory only for this session."
                         )),
@@ -272,7 +274,20 @@ impl LocalDb {
     fn wrap(conn: Connection) -> Self {
         Self {
             conn: Mutex::new(conn),
+            stands_in: false,
         }
+    }
+
+    fn stand_in() -> Self {
+        Self {
+            stands_in: true,
+            ..Self::open_in_memory()
+        }
+    }
+
+    /// Whether this is an empty one in memory, because the file could not be used.
+    pub fn stands_in(&self) -> bool {
+        self.stands_in
     }
 
     fn move_aside(path: &Path) -> Option<PathBuf> {

@@ -11,7 +11,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - SaveSlot warns you when it cannot keep the text of your consoles and unsaved files for the next start. It asks before you quit or disconnect, so you can save the text first.
 - Settings has a **Keymap** page: choose shortcuts in the style of SaveSlot, DataGrip or VS Code, find a command by name or keys, and reset what you changed. F1 leads there too.
 - Settings → Keymap: change a shortcut by pressing the keys. SaveSlot tells you what else uses them and offers a way out. **Press keys** finds what a shortcut does.
-- **Run configurations:** save how you run a script (data source, database, schema, transaction mode and parameter values) and run it again with one click from the title bar or search. Keep it on this computer, or share it in the workspace. Passwords and tokens are never saved; SaveSlot asks for them on each run.
+- **Run configurations:** save how you run a script (data source, database, schema, transaction mode and parameter values), then run it again from the title bar or search. Keep it on this computer or share it in the workspace; passwords and tokens are never saved.
 
 ### Changed
 
