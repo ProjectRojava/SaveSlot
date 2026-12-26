@@ -94,23 +94,34 @@ fn release_name(text: &str) -> Option<String> {
 /// The local database at `path`, if its format is newer. One that cannot be read is damaged, not
 /// newer.
 pub(crate) fn newer_database(path: &Path) -> Option<NewerFile> {
+    let logged = has_log(path);
+    // Asked before SQLite, because the usual answer needs no more than this.
+    if !logged && header_version(path)? <= db::format_version() {
+        return None;
+    }
+    match open_to_read(path) {
+        Some(conn) => newer_connection(&conn, path),
+        None if logged => None,
+        None => Some(database(path, None)),
+    }
+}
+
+/// Whether the database at `path` has pages in a write-ahead log.
+fn has_log(path: &Path) -> bool {
     let mut log = path.as_os_str().to_owned();
     log.push("-wal");
-    // SQLite creates side files next to a database in WAL mode even to read it. Without a log
-    // the file is complete by itself, and can be read without them.
-    let conn = if fs::metadata(log).is_ok_and(|m| m.len() > 0) {
-        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?
+    fs::metadata(log).is_ok_and(|m| m.len() > 0)
+}
+
+/// Opens the database at `path` without changing it or the files of a program that has it open.
+/// SQLite creates side files next to a database in WAL mode even to read it. Without a log the
+/// file is complete by itself, and can be read without them.
+pub(crate) fn open_to_read(path: &Path) -> Option<Connection> {
+    if has_log(path) {
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()
     } else {
-        // Asked before SQLite, because the usual answer needs no more than this.
-        if header_version(path)? <= db::format_version() {
-            return None;
-        }
-        match open_immutable(path) {
-            Some(conn) => conn,
-            None => return Some(database(path, None)),
-        }
-    };
-    newer_connection(&conn, path)
+        open_immutable(path)
+    }
 }
 
 /// `conn`, open on the database at `path`, if its format is newer.

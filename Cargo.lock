@@ -8284,6 +8284,7 @@ dependencies = [
  "geo-types",
  "percent-encoding",
  "proptest",
+ "roxmltree 0.21.2",
  "rust_decimal",
  "saveslot-sql",
  "serde",

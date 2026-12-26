@@ -14,6 +14,7 @@ geo-traits.workspace = true
 geo-types.workspace = true
 wkb.workspace = true
 percent-encoding.workspace = true
+roxmltree = "0.21"
 rust_decimal.workspace = true
 saveslot-sql.workspace = true
 serde.workspace = true

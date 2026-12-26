@@ -95,6 +95,9 @@ mod history_ui_tests;
 mod history_view;
 mod i18n;
 mod import;
+mod import_connections_dialog;
+#[cfg(test)]
+mod import_connections_ui_tests;
 mod import_dialog;
 #[cfg(test)]
 mod import_ui_tests;

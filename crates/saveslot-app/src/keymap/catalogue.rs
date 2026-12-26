@@ -478,6 +478,11 @@ static COMMANDS: &[Command] = &[
         "button and folder context menu in the connection list",
     ),
     command(
+        "ImportConnections",
+        &[(Area::Connections, "Import connections")],
+        "Import… button of the connection list",
+    ),
+    command(
         "RenameFolder",
         &[(Area::Connections, "Rename the folder")],
         "folder context menu in the connection list",
@@ -1323,6 +1328,7 @@ pub const WORKS_WITHOUT_SERVER: &[&str] = &[
     "CopyConnectionString",
     "DeleteConnection",
     "NewFolder",
+    "ImportConnections",
     "RenameFolder",
     "DeleteFolder",
     "CycleFolderColor",

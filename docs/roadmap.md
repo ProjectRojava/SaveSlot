@@ -334,7 +334,7 @@ Each table lists features with an ID, the milestone that ships it, and notes. ID
 | CN-12 | Driver/session options: statement timeout, lock timeout, `application_name`, arbitrary session parameters | v0.2 | |
 | CN-13 | Schema/database visibility patterns ("show only `public`, `app_*`") | v0.3 | Drives introspection scope |
 | CN-14 | Introspection level per schema (§6.4) | v0.3 | |
-| CN-15 | Import data sources from DBeaver and DataGrip config files | v0.10 | One-way import; passwords not imported |
+| CN-15 | Import data sources from DBeaver, DataGrip and Beekeeper Studio | v0.10 | One-way import; passwords not imported |
 | CN-16 | Kerberos / GSSAPI | After v0.10 | `tokio-postgres` lacks GSSAPI; needs upstream work |
 | CN-17 | Production guard rails per environment tag: confirm unbounded DML, DDL, and `TRUNCATE`; optional "dry run in transaction then roll back" | v0.4 | **SaveSlot extra**; needs the parser |
 

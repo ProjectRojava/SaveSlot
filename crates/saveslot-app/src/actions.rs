@@ -20,6 +20,7 @@ actions!(
         CopyConnectionString,
         DeleteConnection,
         NewFolder,
+        ImportConnections,
         RenameFolder,
         DeleteFolder,
         CycleFolderColor,

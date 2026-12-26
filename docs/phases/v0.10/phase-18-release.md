@@ -37,7 +37,7 @@ Each has its own checklist, tests and acceptance criteria; together they finish 
 |---|---|---|---|
 | [17f](phase-17f-ddl-data-sources.md) | DDL folder data sources (SC-11) | M | the new data source kind in `connections.toml` and `workspace.toml` |
 | [17g](phase-17g-run-configurations.md) | Run configurations (RUN-9) | M | `run.toml` |
-| [17h](phase-17h-import-from-other-tools.md) | Import from DBeaver and DataGrip (CN-15) | M | — (the migration guides in 18.5 use it) |
+| [17h](phase-17h-import-from-other-tools.md) | Import from DBeaver, DataGrip and Beekeeper Studio (CN-15) | M | — (the migration guides in 18.5 use it) |
 | [17i](phase-17i-keymaps.md) | Keymap presets, `keymap.toml`, settings page (CU-2) | M | `keymap.toml`, the action names and their alias table |
 | [17j](phase-17j-themes.md) | High-contrast themes, live reload, OS appearance, token colours (CU-3) | S | the token colour settings |
 | [17k](phase-17k-external-tools-and-settings-export.md) | External tools, settings export and import (CU-5, CU-6); may slip | M | the external tool settings and the settings archive |

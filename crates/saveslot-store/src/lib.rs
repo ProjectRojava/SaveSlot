@@ -13,6 +13,7 @@ mod export_file;
 mod file_history;
 mod files;
 mod filters;
+mod foreign;
 mod fsutil;
 mod git;
 #[cfg(test)]
@@ -56,6 +57,7 @@ pub use files::{
     list_dir, move_to_trash, read_text, rename, save_all_or_none, save_text, scratch_dir,
 };
 pub use filters::{FilterHistory, MAX_FILTERS};
+pub use foreign::{ForeignError, ForeignFile, ForeignRoots, find_foreign, read_foreign};
 pub use fsutil::atomic_write;
 pub use git::{GitState, GitStatus, GitUnreadable, Head, git_status, head_text};
 pub use history::{DEFAULT_MAX_ENTRIES, HistoryEntry, HistoryQuery, HistoryStore, MAX_SQL_CHARS};

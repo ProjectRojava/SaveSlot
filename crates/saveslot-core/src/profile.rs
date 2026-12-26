@@ -549,7 +549,7 @@ fn default_timeout() -> u64 {
 }
 
 /// Query parameters that carry secrets (`sslpassword`, `passfile`, tokens, …): dropped, never stored.
-fn is_secret_key(k: &str) -> bool {
+pub(crate) fn is_secret_key(k: &str) -> bool {
     let k = k.to_ascii_lowercase();
     [
         "password", "passfile", "secret", "token", "apikey", "api_key",

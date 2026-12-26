@@ -22,6 +22,7 @@ pub mod filter;
 pub mod find;
 pub mod fk_nav;
 pub mod folders;
+pub mod foreign;
 pub mod geo;
 pub mod guard;
 pub mod history;

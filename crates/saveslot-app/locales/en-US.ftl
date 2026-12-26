@@ -178,6 +178,7 @@ connections-title = Connections
 connections-search = Search connections
 connections-new = New connection
 connections-new-folder = New folder
+connections-import = Import…
 connections-new-in-folder = New connection in this folder
 connections-folder-count = { $n ->
     [one] 1 connection
@@ -1112,3 +1113,74 @@ keymap-system = Your system may take { $keys } for itself. Then SaveSlot never s
 keymap-ask-last = { $command } would have no shortcut.
 keymap-ask-keep = Keep it
 keymap-ask-go-on = Go on
+
+# Importing connections of other tools
+import-connections-title = Import connections
+import-connections-from = Import from
+import-connections-choose-file = Choose file…
+import-connections-looking = Looking for connections…
+import-connections-name = Name
+import-connections-goes-to = Goes to
+import-connections-user = User
+import-connections-user-of = User for { $name }
+import-connections-notes = Notes
+import-connections-one-user = One user for all ticked connections without one
+import-connections-use-for-all = Use for all ticked
+import-connections-passwords = Passwords are not imported. SaveSlot asks when you connect.
+import-connections-go = { $n ->
+    [0] Import
+    [one] Import 1 connection
+   *[other] Import { $n } connections
+}
+import-connections-none-ticked = Tick the connections to import
+import-connections-need-user = { $n ->
+    [one] 1 connection needs a user
+   *[other] { $n } connections need a user
+}
+import-connections-nothing-found = No connections of DBeaver, DataGrip or Beekeeper Studio were found in their usual places. Choose the file yourself.
+import-connections-empty-file = There are no connections in this file.
+import-connections-credentials = This file holds DBeaver's passwords, so SaveSlot does not open it. Choose data-sources.json in the same folder.
+import-connections-encrypted = DBeaver encrypted this project, so SaveSlot cannot read it.
+import-connections-not-recognised = No connections of DBeaver, DataGrip or Beekeeper Studio are in this file.
+import-connections-damaged = This file is damaged, so SaveSlot cannot read it.
+import-connections-too-large = This file is too large to read.
+import-connections-unreadable = Could not read the file: { $why }
+import-connections-failed = Nothing was imported: { $why }
+import-connections-done = { $n ->
+    [one] 1 connection was imported
+   *[other] { $n } connections were imported
+}
+import-connections-left-out = This was left out or changed:
+import-connections-not-imported = { $name } (not imported)
+import-connections-copy = Copy report
+import-connections-close = Close
+import-connections-production = Production
+import-connections-staging = Staging
+import-connections-ssh = Uses an SSH tunnel, which SaveSlot does not have. Without it, this may reach a different database.
+import-connections-tunnel = Uses a tunnel or proxy SaveSlot does not have. Without it, this may reach a different database.
+import-connections-settings-unknown = DataGrip keeps its SSH and TLS settings in dataSources.local.xml, which was not found or does not have them. With an SSH tunnel, this may reach a different database.
+import-connections-have = You already have it as "{ $name }"
+import-connections-same = Goes to the same database as "{ $name }" in this list
+import-connections-not-shareable = Uses a client certificate, or another setting a workspace cannot share. Save it on this computer instead.
+import-connections-engine = SaveSlot does not support { $name }
+import-connections-no-engine = SaveSlot does not know its type of database
+import-connections-no-address = Its address is missing or cannot be read
+import-connections-bad-port = Its port is not a number from 1 to 65535
+import-connections-several-hosts = Has several hosts; SaveSlot connects to one
+import-connections-variable = Its address has a variable that only the other tool can fill in
+import-connections-socket = Uses a socket file, which works for MySQL and MariaDB only
+import-connections-tls-mode = Has a TLS mode SaveSlot does not know
+import-connections-missing-profile = Its network profile is not in this file
+import-connections-cloud = Belongs to a cloud workspace of Beekeeper Studio
+import-connections-missing-file = A file it needs was not found: { $path }
+import-connections-note-proxy-user = The user of the proxy was not carried over
+import-connections-note-tls-host = TLS now checks the name of the host as well
+import-connections-note-key-store = Its certificates are in a key store or pasted in. Save them as files and choose them.
+import-connections-note-key-format = Its client key is not a PEM file, so the client certificate was left out
+import-connections-note-half-certificate = It has only one of client certificate and key, so both were left out
+import-connections-note-sign-in = Its way to sign in was not carried over. SaveSlot asks for a password.
+import-connections-note-startup = Start-up SQL was not carried over
+import-connections-note-commands = Shell commands were not carried over
+import-connections-note-folder = Its folder was shortened
+import-connections-note-parameters = Parameters not carried over: { $names }
+import-connections-note-other-parameters = Other parameters were not carried over

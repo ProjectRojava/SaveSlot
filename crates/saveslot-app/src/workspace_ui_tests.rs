@@ -6,6 +6,7 @@ use std::path::Path;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
+use saveslot_core::foreign::{Found, first_choices, read_dbeaver};
 use saveslot_core::{ConnectionProfile, DdlSettings, EngineKind, EnvTag, Secret};
 
 use crate::app_view::AppView;
@@ -397,4 +398,124 @@ fn a_ddl_folder_reached_through_a_link_to_the_workspace_can_be_shared(cx: &mut T
         .unwrap();
     let text = file_text(dir.path());
     assert!(text.contains("path = \"db\""), "{text}");
+}
+
+/// Connections another tool has, on the hosts `names`.
+fn found(names: &[&str]) -> Vec<Found> {
+    let connections: serde_json::Map<_, _> = names
+        .iter()
+        .map(|name| {
+            let connection = serde_json::json!({
+                "name": name, "driver": "postgres-jdbc", "folder": "Imported",
+                "configuration": { "host": name, "database": "d", "user": "u", "type": "prod" },
+            });
+            (name.to_string(), connection)
+        })
+        .collect();
+    read_dbeaver(&serde_json::json!({ "connections": connections }).to_string()).unwrap()
+}
+
+impl App {
+    fn import(
+        &self,
+        cx: &mut TestAppContext,
+        found: &[Found],
+        in_workspace: bool,
+    ) -> Result<usize, String> {
+        let choices = first_choices(found);
+        self.manager
+            .update(cx, |m, cx| m.import(found, &choices, in_workspace, cx))
+    }
+
+    fn selected(&self, cx: &mut TestAppContext) -> Option<String> {
+        self.manager
+            .read_with(cx, |m, _| m.selected_profile().map(|p| p.name.clone()))
+    }
+}
+
+fn own(name: &str) -> (String, bool) {
+    (name.into(), false)
+}
+
+fn shared(name: &str) -> (String, bool) {
+    (name.into(), true)
+}
+
+#[gpui_kit::test]
+fn an_import_is_written_once_and_selected(cx: &mut TestAppContext) {
+    let app = app(cx, &[own_profile("Mine")]);
+    assert_eq!(app.import(cx, &found(&["A", "B"]), false), Ok(2));
+    assert_eq!(app.names(cx), [own("A"), own("B"), own("Mine")]);
+    assert_eq!(app.selected(cx).as_deref(), Some("A"));
+    let saved = app.store.load_connections().profiles;
+    let names: Vec<_> = saved.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["A", "B", "Mine"]);
+    assert_eq!(saved[0].folder.as_deref(), Some("Imported"));
+    assert_eq!(saved[0].color, EnvTag::Prod);
+    assert_eq!(app.import(cx, &found(&["A", "B"]), false), Ok(0));
+    assert_eq!(app.names(cx).len(), 3);
+}
+
+#[gpui_kit::test]
+fn a_failed_import_changes_nothing(cx: &mut TestAppContext) {
+    let app = app(cx, &[own_profile("Mine")]);
+    let file = app.store.config_dir.join("connections.toml");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    fs::write(file.join("x"), "").unwrap();
+    assert!(app.import(cx, &found(&["A"]), false).is_err());
+    assert_eq!(app.names(cx), [own("Mine")]);
+    assert_eq!(app.selected(cx).as_deref(), Some("Mine"));
+}
+
+#[gpui_kit::test]
+fn an_import_into_the_workspace_is_read_back(cx: &mut TestAppContext) {
+    let dir = folder(&[own_profile("Theirs")]);
+    let app = app(cx, &[own_profile("Mine")]);
+    app.open_folder(cx, dir.path());
+    assert_eq!(app.import(cx, &found(&["A", "B"]), true), Ok(2));
+    let all = [shared("A"), shared("B"), own("Mine"), shared("Theirs")];
+    assert_eq!(app.names(cx), all);
+    assert_eq!(app.selected(cx).as_deref(), Some("A"));
+    assert_eq!(app.profile(cx, "A").color, EnvTag::Prod);
+    assert_eq!(app.store.load_connections().profiles.len(), 1);
+    app.close_folder(cx);
+    app.open_folder(cx, dir.path());
+    assert_eq!(app.names(cx), all);
+}
+
+#[gpui_kit::test]
+fn a_failed_workspace_import_changes_nothing(cx: &mut TestAppContext) {
+    let dir = folder(&[own_profile("Theirs")]);
+    let app = app(cx, &[]);
+    app.open_folder(cx, dir.path());
+    let file = dir.path().join(".saveslot/workspace.toml");
+    let aside = dir.path().join("aside.toml");
+    fs::rename(&file, &aside).unwrap();
+    fs::create_dir(&file).unwrap();
+    fs::write(file.join("x"), "").unwrap();
+    assert!(app.import(cx, &found(&["A"]), true).is_err());
+    assert_eq!(app.names(cx), [shared("Theirs")]);
+    fs::remove_dir_all(&file).unwrap();
+    fs::rename(&aside, &file).unwrap();
+    // Nothing of the failed one is left to be written with the next.
+    assert_eq!(app.import(cx, &found(&["B"]), true), Ok(1));
+    assert_eq!(app.names(cx), [shared("B"), shared("Theirs")]);
+}
+
+#[gpui_kit::test]
+fn a_list_that_changed_is_judged_again(cx: &mut TestAppContext) {
+    let dir = folder(&[]);
+    let app = app(cx, &[]);
+    app.open_folder(cx, dir.path());
+    let found = found(&["A", "B"]);
+    // Saved while the preview was open.
+    let mut same = found[0].profile.clone();
+    same.name = "Same".into();
+    app.save(cx, same, None, false).unwrap();
+    assert_eq!(app.import(cx, &found, false), Ok(1));
+    assert_eq!(app.names(cx), [own("B"), own("Same")]);
+    app.close_folder(cx);
+    assert!(app.import(cx, &found, true).is_err());
+    assert_eq!(app.names(cx), [own("B"), own("Same")]);
 }

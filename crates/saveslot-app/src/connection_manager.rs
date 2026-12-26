@@ -19,9 +19,10 @@ use gpui_kit::component::{Icon, Sizable as _, StyledExt as _, WindowExt as _, h_
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div, px,
 };
 use saveslot_core::folders::{self, Row};
+use saveslot_core::foreign::{Choice, Found, chosen};
 use saveslot_core::timing::ActionTag;
 use saveslot_core::{ConnectionProfile, CoreError, EnvTag, FolderMeta, Secret};
 use saveslot_pg::SessionHandle;
@@ -31,6 +32,7 @@ use crate::actions::*;
 use crate::connect::{describe_failure, success_summary};
 use crate::connection_form::{ConnectionForm, FormEvent};
 use crate::i18n::t;
+use crate::import_connections_dialog::{self, ImportConnectionsDialog};
 use crate::keymap::{CTX_CONNECTION_MANAGER, context_of};
 use crate::profile_connections::test_folder;
 use crate::state::AppState;
@@ -86,6 +88,8 @@ pub struct ConnectionManager {
     /// The form, while its dialog is open.
     form: Option<Entity<ConnectionForm>>,
     form_sub: Option<Subscription>,
+    /// The import, while its dialog is open.
+    importing: Option<WeakEntity<ImportConnectionsDialog>>,
     /// Name of the profile being connected to (spinner + Cancel).
     pub connecting: Option<String>,
     connect_task: Option<Task<()>>,
@@ -127,6 +131,7 @@ impl ConnectionManager {
             selected: None,
             form: None,
             form_sub: None,
+            importing: None,
             connecting: None,
             connect_task: None,
             resolve_task: None,
@@ -178,12 +183,7 @@ impl ConnectionManager {
     }
 
     fn persist(&mut self, cx: &mut Context<Self>) {
-        let own: Vec<ConnectionProfile> = self
-            .profiles
-            .iter()
-            .filter(|p| !self.shared.contains(&p.id))
-            .cloned()
-            .collect();
+        let own: Vec<ConnectionProfile> = self.saved_in(false).into_iter().cloned().collect();
         if let Err(e) = cx
             .global::<AppState>()
             .store
@@ -329,6 +329,33 @@ impl ConnectionManager {
                 .footer(footer)
         });
         cx.notify();
+    }
+
+    pub fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_import_from(saveslot_store::ForeignRoots::system(), window, cx);
+    }
+
+    /// Import connections of the tools that keep theirs below `roots`.
+    pub fn open_import_from(
+        &mut self,
+        roots: Option<saveslot_store::ForeignRoots>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .importing
+            .as_ref()
+            .is_some_and(|d| d.upgrade().is_some())
+        {
+            return;
+        }
+        let dialog = import_connections_dialog::open(cx.entity(), roots, window, cx);
+        self.importing = Some(dialog.downgrade());
+    }
+
+    #[cfg(test)]
+    pub fn importing_for_test(&self) -> Option<Entity<ImportConnectionsDialog>> {
+        self.importing.as_ref()?.upgrade()
     }
 
     pub fn new_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -530,6 +557,55 @@ impl ConnectionManager {
         Ok(())
     }
 
+    /// Saves the chosen ones of `found` in one go, and says how many. They are judged against the
+    /// list as it is now, which may have changed since they were shown. The list changes only
+    /// once they are saved.
+    pub fn import(
+        &mut self,
+        found: &[Found],
+        choices: &[Choice],
+        in_workspace: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<usize, String> {
+        let workspace = match in_workspace {
+            true => Some(workspace_state::current(cx).ok_or("No folder is open.")?),
+            false => None,
+        };
+        let new = chosen(found, choices, &self.saved_in(in_workspace), in_workspace);
+        let count = new.len();
+        if count == 0 {
+            return Ok(0);
+        }
+        let first = if let Some(workspace) = workspace {
+            let ids = workspace.update(cx, |w, _| w.add_sources(&new))?;
+            self.load_workspace(cx);
+            ids.first().copied()
+        } else {
+            let mut own = new.clone();
+            own.extend(self.saved_in(false).into_iter().cloned());
+            cx.global::<AppState>()
+                .store
+                .save_connections(&own, &self.folders)
+                .map_err(|e| e.to_string())?;
+            let first = new.first().map(|p| p.id);
+            self.profiles.splice(0..0, new);
+            first
+        };
+        if let Some(id) = first {
+            self.select_profile(id, cx);
+        }
+        cx.notify();
+        Ok(count)
+    }
+
+    /// The connections kept in the workspace, or the user's own.
+    pub fn saved_in(&self, in_workspace: bool) -> Vec<&ConnectionProfile> {
+        self.profiles
+            .iter()
+            .filter(|p| self.shared.contains(&p.id) == in_workspace)
+            .collect()
+    }
+
     // ---- list actions ----------------------------------------------------------------------
 
     /// The saved connection, other than `profile` itself, that reaches the same target.
@@ -540,11 +616,9 @@ impl ConnectionManager {
         profile: &ConnectionProfile,
         in_workspace: bool,
     ) -> Option<&ConnectionProfile> {
-        self.profiles.iter().find(|p| {
-            p.id != profile.id
-                && self.shared.contains(&p.id) == in_workspace
-                && p.same_target(profile)
-        })
+        self.saved_in(in_workspace)
+            .into_iter()
+            .find(|p| p.id != profile.id && p.same_target(profile))
     }
 
     /// Open New connection prefilled from the selected one. It is not saved as is: saving is
@@ -1225,6 +1299,11 @@ impl Render for ConnectionManager {
                         .label(t!("connections-new-folder"))
                         .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx)))
                         .into_any_element(),
+                    Button::new("empty-import")
+                        .icon(IconName::Download)
+                        .label(t!("connections-import"))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_import(window, cx)))
+                        .into_any_element(),
                 ],
                 cx,
             )
@@ -1310,6 +1389,13 @@ impl Render for ConnectionManager {
                     t!("connections-new-folder"),
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx))),
+            )
+            .child(
+                Button::new("import-connections")
+                    .small()
+                    .outline()
+                    .label(t!("connections-import"))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_import(window, cx))),
             )
             .child(
                 // Connect, in the details panel, is this screen's primary action (ADR-032).
@@ -1439,6 +1525,9 @@ impl Render for ConnectionManager {
                 this.copy_connection_string(window, cx)
             }))
             .on_action(cx.listener(|this, _: &NewFolder, window, cx| this.new_folder(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &ImportConnections, window, cx| this.open_import(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &RenameFolder, window, cx| {
                 this.rename_selected_folder(window, cx)
             }))

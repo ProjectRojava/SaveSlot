@@ -147,13 +147,8 @@ impl WorkspaceState {
         self.entries.iter().find(|e| e.profile.id == id)
     }
 
-    /// Writes the data source known as `profile.id` (a new one when there is none) and returns it
-    /// as it is known from now on: pointing it elsewhere changes its id.
-    pub fn save_source(
-        &mut self,
-        store: &Store,
-        profile: &ConnectionProfile,
-    ) -> Result<ConnectionProfile, String> {
+    /// `profile` as the workspace file has it: paths inside the folder are relative to it.
+    fn for_file(&self, profile: &ConnectionProfile) -> Result<ConnectionProfile, String> {
         let refused = not_shareable(profile);
         if !refused.is_empty() {
             let what = refused
@@ -164,14 +159,7 @@ impl WorkspaceState {
                  computer instead."
             ));
         }
-        let old = self.entry(profile.id);
-        let source = old.map_or(profile.id, |e| e.source);
-        let tag_before = old.map_or(EnvTag::None, |e| e.profile.color);
         let mut file = profile.clone();
-        file.id = source;
-        // A password source a committed file may not name stays on this computer.
-        let own = (!shareable_source(&file.auth_source))
-            .then(|| std::mem::replace(&mut file.auth_source, AuthSource::Keychain));
         if let Some(db) = &mut file.sqlite
             && let Ok(inside) = db.path.strip_prefix(&self.open.root)
         {
@@ -185,6 +173,47 @@ impl WorkspaceState {
                 return Err(outside.into());
             }
         }
+        Ok(file)
+    }
+
+    /// Adds new data sources in one write, or none of them, and returns their ids as they are
+    /// known from now on.
+    pub fn add_sources(&mut self, profiles: &[ConnectionProfile]) -> Result<Vec<Uuid>, String> {
+        let files: Vec<ConnectionProfile> = profiles
+            .iter()
+            .map(|p| self.for_file(p))
+            .collect::<Result<_, _>>()?;
+        let before = self.open.doc.clone();
+        for file in &files {
+            self.open.doc.set_source(file);
+        }
+        if let Err(e) = self.open.save() {
+            self.open.doc = before;
+            return Err(e.to_string());
+        }
+        self.reload();
+        Ok(files
+            .iter()
+            .filter_map(|file| self.entries.iter().find(|e| e.source == file.id))
+            .map(|e| e.profile.id)
+            .collect())
+    }
+
+    /// Writes the data source known as `profile.id` (a new one when there is none) and returns it
+    /// as it is known from now on: pointing it elsewhere changes its id.
+    pub fn save_source(
+        &mut self,
+        store: &Store,
+        profile: &ConnectionProfile,
+    ) -> Result<ConnectionProfile, String> {
+        let old = self.entry(profile.id);
+        let source = old.map_or(profile.id, |e| e.source);
+        let tag_before = old.map_or(EnvTag::None, |e| e.profile.color);
+        let mut file = self.for_file(profile)?;
+        file.id = source;
+        // A password source a committed file may not name stays on this computer.
+        let own = (!shareable_source(&file.auth_source))
+            .then(|| std::mem::replace(&mut file.auth_source, AuthSource::Keychain));
         let before = self.open.doc.clone();
         self.open.doc.set_source(&file);
         if let Err(e) = self.open.save() {

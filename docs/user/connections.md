@@ -26,6 +26,25 @@ Double-click a row (or press Enter, or **Connect** in the panel beside the list)
 
 A connection list never holds two entries for the same target: the same user on the same host, port, database and route, or the same SQLite file. Saving one (new, copied or edited) that matches another is refused with a message naming the existing connection; change the address or user, or edit the existing one instead. Name, folder, environment and session settings do not make a connection different. *Copy connection string* (also a button in the panel) copies a `postgresql://` URL with `<password>` where the password goes; the saved password is never copied. It is not offered for SQLite files. While SaveSlot connects, a bar above the list shows *Connecting to…* with signal bars filling beside the slots; **Cancel** or Esc stops the attempt.
 
+## Importing connections from another tool
+
+**Import…** (toolbar) brings over connections from **DBeaver**, **DataGrip** and **Beekeeper Studio**. SaveSlot looks in the usual places and lists what it finds. **Choose file…** reads a file from somewhere else: `data-sources.json` (DBeaver), `dataSources.xml` (DataGrip) or `app.db` (Beekeeper Studio). Nothing is saved before you press **Import**, and the files of the other tool are never changed.
+
+Each row shows where the connection goes and what does not come along. Tick the ones you want. With a workspace open, choose whether to save them on this computer or in the workspace.
+
+- **Passwords are not imported.** SaveSlot asks for each on the first connect.
+- **DBeaver keeps user names encrypted together with the passwords,** so SaveSlot does not read them. Type them in the list, or type one and press **Use for all ticked**.
+- **Connections with an SSH tunnel are not ticked at first.** SaveSlot has no SSH tunnels. Without one, the same address may be a different database, for example one on your own computer. The same goes for other tunnels, and for driver settings that connect in another way, such as a Cloud SQL socket factory.
+- **DataGrip keeps SSH and TLS settings in a second file,** `dataSources.local.xml`, which is usually not in Git. If it is not beside the file you chose, SaveSlot cannot know these settings, says so and does not tick the connections.
+- A connection you already have cannot be imported again. A name that is taken gets a number.
+- TLS is never less strict than what SaveSlot reads in the files, including the driver properties. Where the other tool had it off, SaveSlot uses `prefer`.
+- Folders, read-only and colours come along. DBeaver's type *Production* becomes the Prod environment and *Test* becomes Staging. DBeaver gives every connection the type *Development*, so SaveSlot leaves that out.
+- Start-up SQL, shell commands, the user of a proxy and other driver parameters do not come along.
+
+If something was left out, SaveSlot lists it after the import, and **Copy report** copies the list.
+
+Only PostgreSQL, CockroachDB, TimescaleDB, MySQL, MariaDB and SQLite connections can be imported. Projects that DBeaver encrypts as a whole, and Beekeeper Studio's cloud workspaces, cannot.
+
 ## Folders
 
 Group connections in folders. Type a path in the *Folder* field (`Prod/EU`; up to 8 levels), or right-click a connection → **Move to folder…**. The *Folder* field lists the folders you already have: typing narrows the list, Down shows them all, and the arrow button at the end of the field opens the full list for the mouse. A path that does not exist yet creates the folder.
