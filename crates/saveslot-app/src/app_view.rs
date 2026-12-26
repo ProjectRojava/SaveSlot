@@ -15,7 +15,7 @@ use saveslot_store::WindowState;
 use crate::actions::*;
 use crate::connection_manager::{ConnectionManager, ManagerEvent};
 use crate::i18n::t;
-use crate::keymap::Keymap;
+use crate::keymap::{self, Keymap};
 use crate::main_window::{MainWindow, MainWindowEvent};
 use crate::notify::{Notice, Severity, notify};
 use crate::profile_connections::{ProfileConnections, ProfileEvent};
@@ -79,10 +79,19 @@ impl AppView {
         });
         // With the focus nowhere, keys would reach neither the shortcuts nor their handlers.
         let lost = cx.on_focus_lost(window, |_, window, cx| {
+            // In a dialog this is the dialog, or a part of it that is still there.
+            let around = window.focus_lost_restore_target(cx);
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(FOCUS_GRACE).await;
                 this.update_in(cx, |v, window, cx| {
                     if window.context_stack().is_empty() {
+                        if window.has_active_dialog(cx) {
+                            // Never what is behind it.
+                            if let Some(around) = around {
+                                window.focus(&around, cx);
+                            }
+                            return;
+                        }
                         let handle = match (&v.screen, &v.main_window) {
                             (Screen::MainWindow, Some(ws)) => ws.read(cx).focus_handle(cx),
                             (Screen::Connections, _) => v.connections.read(cx).focus_handle(cx),
@@ -97,6 +106,7 @@ impl AppView {
         });
         // macOS takes the keys of a menu item from the keymap at the moment the menus are set.
         let keys = cx.observe_global::<Keymap>(|this, cx| this.set_menus(cx));
+        let [second_step, wait] = keymap::watch_two_steps(window, cx);
         let connections = cx.new(|cx| ConnectionManager::new(window, cx));
         let sub = cx.subscribe_in(&connections, window, Self::on_manager_event);
         let manager_focus = connections.read(cx).focus_handle(cx);
@@ -108,7 +118,7 @@ impl AppView {
             focus,
             splash_timer: None,
             reopen: None,
-            _subs: vec![sub, lost, keys],
+            _subs: vec![sub, lost, keys, second_step, wait],
             main_subs: Vec::new(),
         }
     }

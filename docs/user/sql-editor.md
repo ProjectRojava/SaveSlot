@@ -37,14 +37,14 @@ The editor reads your script as you type (after a short pause) and checks it aga
 - **Quick fixes:** Alt+Enter (or Ctrl/Cmd+.) lists what can be done at the cursor: fix the finding, qualify an ambiguous column, add an alias, create a missing table or column (opens the table form), try a write inside a `BEGIN … ROLLBACK`, or suppress the inspection for this statement or file. A fix is applied together and nothing runs by itself.
 - **Problems:** the **Problems** tab next to Output lists every underline, grouped by its id (`syntax`, `null-comparison`, …) with the worst group first; click one to jump to it.
 - **Structure:** the **Structure** tab lists the statements of the script with their with-queries and subqueries, and marks the one the cursor is in; click to jump.
-- **Folding:** multi-line statements, with-queries, subqueries, `$$ … $$` bodies and block comments can be folded from the gutter. Ctrl/Cmd+Alt+Shift+[ folds everything, Ctrl/Cmd+Alt+Shift+] unfolds it.
+- **Folding:** multi-line statements, with-queries, subqueries, `$$ … $$` bodies and block comments can be folded from the gutter. Ctrl/Cmd+Alt+{ folds everything, Ctrl/Cmd+Alt+} unfolds it.
 - **Editing commands:**
 
   | Keys | What it does |
   |---|---|
   | Alt+Up / Alt+Down | extend the selection to the enclosing clause, statement and finally the script; shrink it again |
   | Ctrl/Cmd+Alt+/ | comment or uncomment the lines |
-  | Ctrl/Cmd+Shift+/ | wrap the selection in `/* … */`, or unwrap it |
+  | Ctrl/Cmd+? (Shift+/ on a US keyboard) | wrap the selection in `/* … */`, or unwrap it |
   | Ctrl/Cmd+D | duplicate the line or selection |
   | Ctrl/Cmd+Alt+Shift+Up / Down | move the statement up or down |
   | Ctrl/Cmd+Shift+J | join lines |

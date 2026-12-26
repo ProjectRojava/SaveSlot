@@ -6,6 +6,7 @@
 //! without a context would count as the innermost, so "everywhere" is bound to the window's root.
 
 mod catalogue;
+mod two_steps;
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -22,6 +23,9 @@ use crate::i18n::t;
 pub use catalogue::{CATALOGUE, ONLY_WITHOUT_SERVER, TEXT_COMMANDS, needs_server};
 #[cfg(test)]
 pub use catalogue::{DATA_ACTIONS, DATAGRIP_EQUIVALENTS, NEEDS_SERVER, WORKS_WITHOUT_SERVER};
+#[cfg(test)]
+pub use two_steps::WAIT;
+pub use two_steps::watch as watch_two_steps;
 
 /// The outermost view of every window, of GPUI Kit.
 const CTX_ROOT: &str = "Root";

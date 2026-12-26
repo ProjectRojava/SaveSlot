@@ -41,6 +41,9 @@ const FIXED_IN_TEXT: &[&str] = &[
     "right",
 ];
 
+/// The keys of a US keyboard that type a sign with Shift, each followed by that sign.
+const SHIFTED: &str = "1!2@3#4$5%6^7&8*9(0)-_=+[{]}\\|;:'\",<.>/?`~";
+
 /// Shift pressed by itself. Only Shift twice is a shortcut.
 const SHIFT: &str = "shift";
 
@@ -107,7 +110,28 @@ impl Press {
             return Err(KeysProblem::UnknownKey(key.to_owned()));
         }
         press.key = key.to_ascii_lowercase();
+        press.type_the_sign();
         Ok(press)
+    }
+
+    /// The systems report the sign that Shift makes, and no Shift: Ctrl+Shift+/ arrives as Ctrl+?.
+    /// So that is the one spelling.
+    fn type_the_sign(&mut self) {
+        let mut chars = self.key.chars();
+        let (Some(key), None) = (chars.next(), chars.next()) else {
+            return;
+        };
+        if !self.shift || key.is_alphabetic() {
+            return;
+        }
+        let mut pairs = SHIFTED
+            .chars()
+            .step_by(2)
+            .zip(SHIFTED.chars().skip(1).step_by(2));
+        if let Some((_, sign)) = pairs.find(|(plain, _)| *plain == key) {
+            self.key = sign.to_string();
+        }
+        self.shift = false;
     }
 
     /// No modifier, or only Shift.

@@ -19,6 +19,28 @@ fn keys_are_one_spelling_whatever_way_they_are_written() {
     assert_eq!(p("cmd-shift-alt-e", Os::MacOs).gpui(), "alt-shift-cmd-e");
 }
 
+/// Every system reports the sign that Shift makes, without Shift.
+#[test]
+fn a_sign_with_shift_is_the_sign_it_types() {
+    for os in Os::ALL {
+        for (text, typed) in [
+            ("ctrl-shift--", "ctrl-_"),
+            ("ctrl-shift-/", "ctrl-?"),
+            ("alt-shift-[", "alt-{"),
+            ("ctrl-shift-1", "ctrl-!"),
+            ("ctrl-shift-?", "ctrl-?"),
+            ("ctrl-k shift-=", "ctrl-k +"),
+        ] {
+            assert_eq!(p(text, os), p(typed, os), "{text}");
+            assert_eq!(p(text, os).gpui(), typed);
+        }
+        // Letters and named keys keep it.
+        for text in ["ctrl-shift-e", "shift-tab", "shift-f3", "ctrl-shift-space"] {
+            assert_eq!(p(text, os).gpui(), text);
+        }
+    }
+}
+
 #[test]
 fn files_name_the_main_modifier_so_that_another_system_can_read_them() {
     assert_eq!(p("cmd-e", Os::MacOs).for_file(Os::MacOs), "secondary-e");
@@ -59,7 +81,7 @@ fn keys_are_shown_as_people_read_them() {
         assert_eq!(p(text, Os::Linux).to_string(), shown);
     }
     let steps = p("ctrl-shift-= ctrl-+", Os::Linux).caps();
-    assert_eq!(steps, [vec!["Ctrl", "Shift", "="], vec!["Ctrl", "+"]]);
+    assert_eq!(steps, [vec!["Ctrl", "+"], vec!["Ctrl", "+"]]);
 }
 
 #[test]
@@ -74,11 +96,21 @@ fn keys_that_move_or_edit_are_fixed_in_text() {
     ] {
         assert!(p(t, Os::Linux).is_fixed_in_text(), "{t}");
         assert!(Area::Text.refusal(&p(t, Os::Linux)).is_some(), "{t}");
-        assert!(Area::SqlEditor.refusal(&p(t, Os::Linux)).is_none(), "{t}");
+        assert!(Area::SqlEditor.refusal(&p(t, Os::Linux)).is_some(), "{t}");
+        assert!(Area::DataGrid.refusal(&p(t, Os::Linux)).is_none(), "{t}");
     }
     for t in ["ctrl-enter", "alt-left", "f5", "insert"] {
         assert!(!p(t, Os::Linux).is_fixed_in_text(), "{t}");
         assert!(Area::Text.refusal(&p(t, Os::Linux)).is_none(), "{t}");
+    }
+    // What a text field hands on, and the area around it uses.
+    for (area, t) in [
+        (Area::SqlEditor, "escape"),
+        (Area::CellEditor, "shift-tab"),
+        (Area::FindBar, "shift-enter"),
+        (Area::Search, "down"),
+    ] {
+        assert!(area.refusal(&p(t, Os::Linux)).is_none(), "{t}");
     }
     assert!(Area::SqlEditor.refusal(&p("a", Os::Linux)).is_some());
     assert!(Area::DataGrid.refusal(&p("a", Os::Linux)).is_none());

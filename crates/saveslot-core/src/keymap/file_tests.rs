@@ -99,6 +99,22 @@ fn a_shortcut_that_stays_keeps_its_spelling() {
 }
 
 #[test]
+fn a_change_keeps_what_this_system_cannot_use() {
+    // Cmd+E on macOS; the same as the first one here.
+    let old = text_with_head("[sql-editor]\nRun = [\"ctrl-e\", \"hyper-q\", \"secondary-e\"]\n");
+    let mut f = read_on(&old, Os::Linux);
+    f.entries[0].keys.push(keys("f7"));
+    let new = write_on(&old, &f, Os::Linux);
+    assert_eq!(
+        changed(&old, &new),
+        [r#"Run = ["ctrl-e", "secondary-e", "f7", "hyper-q"]"#]
+    );
+    f.entries[0].keys.remove(0);
+    let new = write_on(&new, &f, Os::Linux);
+    assert!(new.contains(r#"Run = ["f7", "hyper-q"]"#), "{new}");
+}
+
+#[test]
 fn an_entry_that_is_gone_is_removed_for_this_system() {
     let text = "[main-window]\nBack = [\"f1\"]\nCloseTab = []\n\n[macos.main-window]\nBack = [\"f2\"]\n\n[linux.main-window]\nBack = [\"f3\"]\n";
     let mut f = read_on(text, Os::MacOs);

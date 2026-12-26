@@ -106,7 +106,10 @@ impl Area {
             Some(format!(
                 "{keys} types a character here, so it cannot be a shortcut"
             ))
-        } else if self == Self::Text && keys.is_fixed_in_text() {
+        } else if self.is_typing()
+            && keys.is_fixed_in_text()
+            && !self.gets_from_text().contains(&keys.gpui().as_str())
+        {
             Some(format!("{keys} always does the same in a text field"))
         } else {
             None
@@ -125,6 +128,18 @@ impl Area {
                 | Self::Search
                 | Self::Text
         )
+    }
+
+    /// The fixed keys of a text field that it hands on to this area, because the area has a use for
+    /// them.
+    const fn gets_from_text(self) -> &'static [&'static str] {
+        match self {
+            Self::SqlEditor | Self::FilterBar => &["escape"],
+            Self::CellEditor => &["escape", "tab", "shift-tab"],
+            Self::FindBar => &["escape", "shift-enter"],
+            Self::Search => &["up", "down", "tab", "shift-tab"],
+            _ => &[],
+        }
     }
 
     /// Every area this one can lie in.

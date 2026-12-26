@@ -18,11 +18,11 @@ NavigateForward = ["alt-right"]
 
 [linux.main-window]
 NavigateBack = ["ctrl-alt--"]
-NavigateForward = ["ctrl-shift--"]
+NavigateForward = ["ctrl-_"]
 
 [macos.main-window]
 NavigateBack = ["ctrl--"]
-NavigateForward = ["ctrl-shift--"]
+NavigateForward = ["ctrl-_"]
 
 [explorer]
 FindUsages = ["shift-f12"]

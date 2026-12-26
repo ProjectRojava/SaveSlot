@@ -19,10 +19,10 @@ use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, Modifiers, MouseButton, MouseDownEvent,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, Window, div, px,
+    AnyElement, AnyView, App, AppContext as _, Context, DispatchPhase, Div, Entity, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, Modifiers, MouseButton,
+    MouseDownEvent, ParentElement as _, Render, ScrollEvent, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, canvas, div, px,
 };
 use saveslot_core::{History, RelationRef};
 use saveslot_model::{ObjectId, relation_kind_of};
@@ -1478,6 +1478,24 @@ impl MainWindow {
                     cx.stop_propagation();
                 }
             }));
+    }
+
+    /// The same for scrolling sideways with Shift. A grid keeps the event to itself, so it is
+    /// caught on its way in.
+    fn watch_shift_scrolls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.weak_entity();
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                window.on_mouse_event(move |ev: &ScrollEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && ev.modifiers == Modifiers::shift() {
+                        this.update(cx, |this, _| this.shift_click = true).ok();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
     }
 
     #[cfg(test)]
@@ -3658,6 +3676,7 @@ impl Render for MainWindow {
             .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| {
                 this.shift_click = ev.modifiers == Modifiers::shift();
             }))
+            .child(self.watch_shift_scrolls(cx))
             .on_action(cx.listener(|this, _: &FocusSidebarFilter, window, cx| {
                 this.show_side(false, window, cx);
                 this.sidebar.update(cx, |s, cx| s.focus_filter(window, cx));

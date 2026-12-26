@@ -8,7 +8,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Entity, Focusable as _, InputEvent as _, KeyContext,
     KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseUpEvent, TestAppContext, point, px,
+    MouseUpEvent, ScrollDelta, ScrollEvent, TestAppContext, point, px,
 };
 use saveslot_core::CellInput;
 use saveslot_core::keymap::{Area, Entry, KeymapFile, Keys, Os, Preset};
@@ -640,6 +640,58 @@ fn every_text_shortcut_of_the_library_is_known(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui_kit::test]
+fn scrolling_twice_with_shift_held_is_not_shift_twice(cx: &mut TestAppContext) {
+    let (window, _ws, q) = fake_main_window(cx);
+    focus_editor(cx, window, &q);
+    for _ in 0..2 {
+        shift(cx, window, true);
+        cx.update_window(window, |_, w, cx| {
+            let event = ScrollEvent {
+                position: point(px(500.), px(300.)),
+                delta: ScrollDelta::Lines(point(0., -3.)),
+                modifiers: Modifiers::shift(),
+                ..Default::default()
+            };
+            w.dispatch_event(event.to_platform_input(), cx);
+        })
+        .unwrap();
+        shift(cx, window, false);
+    }
+    assert!(!dialog_open(cx, window));
+}
+
+/// The window behind a dialog must not get its keys.
+#[gpui_kit::test]
+fn a_lost_focus_stays_in_the_open_dialog(cx: &mut TestAppContext) {
+    let e = editing(cx, "");
+    let b = e.edit(cx, "JoinLines", Area::SqlEditor);
+    tap(cx, e.window, "shift-tab enter");
+    assert_eq!(
+        e.keys(cx, "JoinLines", Area::SqlEditor),
+        Vec::<String>::new()
+    );
+    cx.executor().advance_clock(crate::app_view::FOCUS_GRACE);
+    draw(cx, e.window);
+    // Enter goes on with the box.
+    tap(cx, e.window, "enter");
+    assert_eq!(choices(cx, &b), ["Cancel"]);
+    e.choose(cx, &b, "Cancel");
+    // And when what had the focus is gone, for whatever reason.
+    cx.update_window(e.window, |_, w, cx| w.blur(cx)).unwrap();
+    draw(cx, e.window);
+    cx.executor().advance_clock(crate::app_view::FOCUS_GRACE);
+    draw(cx, e.window);
+    assert!(!nesting(cx, e.window).contains(&Area::MainWindow));
+    // Escape closes the box, and then Settings.
+    for open in [true, false] {
+        tap(cx, e.window, "escape");
+        cx.executor().advance_clock(crate::app_view::FOCUS_GRACE);
+        draw(cx, e.window);
+        assert_eq!(dialog_open(cx, e.window), open);
+    }
+}
+
 /// What had the focus can go away, and then no shortcut would reach the app.
 #[gpui_kit::test]
 fn shortcuts_work_after_the_focus_is_lost(cx: &mut TestAppContext) {
@@ -790,12 +842,57 @@ fn a_first_step_without_a_second_changes_nothing(cx: &mut TestAppContext) {
     );
     set_text(cx, window, &q, "select 1", 8);
     focus_editor(cx, window, &q);
-    // No shortcut starts with these two; the second has none of its own.
-    cx.simulate_keystrokes(window, "secondary-k secondary-u");
-    assert_eq!(q.read_with(cx, |q, cx| q.text(cx)), "select 1");
+    let text = |cx: &mut TestAppContext| q.read_with(cx, |q, cx| q.text(cx));
+    // No shortcut starts with these two. The second would undo, cut, delete or write by itself.
+    cx.simulate_keystrokes(window, "shift-left");
+    for second in ["secondary-u", "secondary-x", "backspace", "x", "escape"] {
+        cx.simulate_keystrokes(window, "secondary-k");
+        cx.simulate_keystrokes(window, second);
+        draw(cx, window);
+        assert_eq!(text(cx), "select 1", "{second}");
+    }
+    // A held key repeats, and is not the second step.
+    cx.simulate_keystrokes(window, "secondary-k secondary-k secondary-k");
+    assert_eq!(ran(cx, window, "secondary-s"), ["ShowShortcuts"]);
+    cx.update_window(window, |_, w, cx| w.close_all_dialogs(cx))
+        .unwrap();
+    focus_editor(cx, window, &q);
+    cx.simulate_keystrokes(window, "right");
     cx.simulate_input(window, "a");
-    assert_eq!(q.read_with(cx, |q, cx| q.text(cx)), "select 1a");
-    assert!(!dialog_open(cx, window));
+    assert_eq!(text(cx), "select 1a");
+}
+
+#[gpui_kit::test]
+fn a_first_step_does_not_wait_for_ever(cx: &mut TestAppContext) {
+    let (window, _ws, q) = fake_main_window(cx);
+    install(
+        cx,
+        &KeymapFile {
+            preset: Preset::VsCode,
+            ..KeymapFile::default()
+        },
+    );
+    focus_editor(cx, window, &q);
+    cx.simulate_keystrokes(window, "secondary-k");
+    cx.executor().advance_clock(keymap::WAIT / 2);
+    assert_eq!(ran(cx, window, "secondary-s"), ["ShowShortcuts"]);
+    cx.update_window(window, |_, w, cx| w.close_all_dialogs(cx))
+        .unwrap();
+    focus_editor(cx, window, &q);
+    cx.simulate_keystrokes(window, "secondary-k");
+    cx.executor().advance_clock(keymap::WAIT);
+    cx.run_until_parked();
+    assert_eq!(ran(cx, window, "secondary-s"), ["SaveFile"]);
+}
+
+/// The systems report the sign that is typed, not the key with Shift.
+#[gpui_kit::test]
+fn shortcuts_with_shift_and_a_sign_work_as_the_systems_report_them(cx: &mut TestAppContext) {
+    let (window, _ws, q) = fake_main_window(cx);
+    focus_editor(cx, window, &q);
+    assert_eq!(ran(cx, window, "secondary-?"), ["ToggleBlockComment"]);
+    assert_eq!(ran(cx, window, "secondary-alt-{"), ["FoldAll"]);
+    assert_eq!(ran(cx, window, "secondary-alt-}"), ["UnfoldAll"]);
 }
 
 /// One key press may open the review, but nothing is written without it.
@@ -1335,6 +1432,101 @@ fn a_key_used_further_in_is_a_note_that_can_be_solved(cx: &mut TestAppContext) {
     e.choose(cx, &b, "Also remove it from Join lines");
     assert!(has(cx, "NewQueryTab", Area::MainWindow));
     assert!(!has(cx, "JoinLines", Area::SqlEditor));
+}
+
+#[gpui_kit::test]
+fn a_key_taken_from_further_out_is_a_note_and_marked_in_the_list(cx: &mut TestAppContext) {
+    let e = editing(cx, "");
+    let b = e.edit(cx, "MoveToLineStart", Area::Text);
+    e.record(cx, &b, "secondary-enter");
+    let what =
+        format!("SQL editor: {MAIN}+Enter is Run statement. Here this command takes its place.");
+    assert!(notes(cx, &b).contains(&what), "{}", notes(cx, &b));
+    e.choose(cx, &b, &format!("Use {MAIN}+Enter"));
+    let lines = lines(cx, &e.page);
+    let line = lines.iter().find(|l| l.starts_with("Run the statement"));
+    let there = format!("Typing in any text field: {MAIN}+Enter is Move to line start there.");
+    assert!(line.unwrap().contains(&there), "{line:?}");
+    // No shipped shortcut is marked.
+    e.page.update(cx, |p, cx| p.reset_all(cx));
+    let lines = self::lines(cx, &e.page);
+    assert!(!lines.iter().any(|l| l.contains(" there.")), "{lines:#?}");
+}
+
+#[gpui_kit::test]
+fn two_own_shortcuts_on_one_key_are_settled_on_the_page(cx: &mut TestAppContext) {
+    let file = "[sql-editor]\nFormatSql = [\"f9\"]\nJoinLines = [\"f8\", \"f9\"]";
+    let e = editing(cx, file);
+    let marked = |cx: &mut TestAppContext| {
+        let lines = lines(cx, &e.page);
+        lines.iter().filter(|l| l.contains("[conflict]")).count()
+    };
+    assert_eq!(marked(cx), 2, "both are marked");
+    let b = e.edit(cx, "FormatSql", Area::SqlEditor);
+    assert!(notes(cx, &b).contains("F9 is also set for Join lines."));
+    assert_eq!(
+        choices(cx, &b),
+        ["Add shortcut", "Remove F9 from Join lines"]
+    );
+    let b = e.edit(cx, "JoinLines", Area::SqlEditor);
+    assert!(notes(cx, &b).contains("F9 is Format sql in SQL editor."));
+    assert_eq!(
+        choices(cx, &b),
+        [
+            "Add shortcut",
+            "Take it from Format sql",
+            "Remove F9 from Join lines"
+        ]
+    );
+    e.choose(cx, &b, "Take it from Format sql");
+    assert_eq!(e.keys(cx, "JoinLines", Area::SqlEditor), ["F8", "F9"]);
+    assert_eq!(
+        e.keys(cx, "FormatSql", Area::SqlEditor),
+        Vec::<String>::new()
+    );
+    assert_eq!(marked(cx), 0);
+    assert_eq!(choices(cx, &b), ["Add shortcut"]);
+}
+
+#[gpui_kit::test]
+fn a_file_damaged_by_hand_keeps_the_shortcuts_in_use(cx: &mut TestAppContext) {
+    let e = editing(cx, "[sql-editor]\nJoinLines = [\"ctrl-alt-p\"]");
+    let window = e.window;
+    e.save(cx);
+    write_keymap(cx, "version = 1\n[sql-editor\nJoinLines = [\"f7\"]\n");
+    let settings = cx
+        .update_window(window, |_, w, cx| crate::keymap_page::open_keymap(w, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let said = cx.update(crate::notify::said_for_test).join("\n");
+    assert!(said.contains("kept as keymap.toml.corrupt-"), "{said}");
+    assert_eq!(first_keys(cx, "JoinLines", Area::SqlEditor), "Ctrl+Alt+P");
+    // Saving writes them down again.
+    let page = page(cx, &settings);
+    assert_eq!(page.read_with(cx, |p, _| p.changed()), 1);
+    save(cx, window, &settings);
+    let text = std::fs::read_to_string(keymap_file(cx)).unwrap();
+    assert!(
+        text.contains("ctrl-alt-p") || text.contains("secondary-alt-p"),
+        "{text}"
+    );
+}
+
+#[gpui_kit::test]
+fn another_page_ends_the_listening(cx: &mut TestAppContext) {
+    let e = editing(cx, "");
+    cx.update_window(e.window, |_, w, cx| {
+        e.page.update(cx, |p, cx| p.search_by_keys(w, cx))
+    })
+    .unwrap();
+    e.settings.update(cx, |s, cx| {
+        s.show_page_for_test(crate::settings_view::Page::Advanced, cx)
+    });
+    draw(cx, e.window);
+    cx.simulate_keystrokes(e.window, "ctrl-alt-p");
+    e.pause(cx);
+    let all = lines(cx, &e.page).len();
+    assert!(all > 100, "nothing was searched for: {all}");
 }
 
 #[gpui_kit::test]

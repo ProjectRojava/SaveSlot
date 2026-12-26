@@ -23,6 +23,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Fixed
 
+- macOS and Linux: Cmd/Ctrl+Shift+/ for a block comment and the shortcuts that fold and unfold everything work.
 - Workspaces: saving a second data source no longer damages the workspace file.
 - PostgreSQL: loading a schema no longer fails when someone drops a table at that moment.
 - CockroachDB: loading a schema no longer fails when someone drops a function at that moment.

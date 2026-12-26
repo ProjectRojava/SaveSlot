@@ -136,17 +136,40 @@ impl Table {
         let mut found = Vec::new();
         for keys in &row.keys {
             for inner in &self.rows {
-                let pair = (row.command.name, inner.command.name);
                 if inner.area.outer().contains(&area)
                     && inner.keys.contains(keys)
-                    && pair.0 != pair.1
-                    && !self.catalogue.meant.contains(&pair)
+                    && self.is_surprise(row, inner)
                 {
                     found.push((keys.clone(), inner));
                 }
             }
         }
         found
+    }
+
+    /// The commands of outer areas whose keys this one takes, without the pairs that are meant so.
+    pub fn hides(&self, command: &str, area: Area) -> Vec<(Keys, &Row)> {
+        let Some(row) = self.row(command, area) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for keys in &row.keys {
+            for outer in &self.rows {
+                if area.outer().contains(&outer.area)
+                    && outer.keys.contains(keys)
+                    && self.is_surprise(outer, row)
+                {
+                    found.push((keys.clone(), outer));
+                }
+            }
+        }
+        found
+    }
+
+    /// Whether nobody expects the inner command to take a key of the outer one.
+    fn is_surprise(&self, outer: &Row, inner: &Row) -> bool {
+        let pair = (outer.command.name, inner.command.name);
+        pair.0 != pair.1 && !self.catalogue.meant.contains(&pair)
     }
 }
 

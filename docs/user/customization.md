@@ -25,10 +25,16 @@ If the keys are taken, the box says by what:
 
 - **In the same area**, take the keys from the other command or choose others. One key cannot do two things in one place.
 - **In an area further in**, you can keep both. The inner one wins while you are there. You can also remove it there.
+- **In an area further out**, your command takes the keys while you are here. The list then says so next to the other command.
 - If a shortcut is also the first step of a longer one, it waits a moment before it runs.
-- SaveSlot asks before you remove the last shortcut of Undo, Redo, Cut, Copy, Paste or Select all.
+
+After the first step of a shortcut with two, a key that completes none does nothing. The second step may take five seconds.
+
+SaveSlot asks before you remove the last shortcut of Undo, Redo, Cut, Copy, Paste or Select all.
 
 A letter, digit, sign or Space without Ctrl, Cmd or Alt types text, so it cannot be a shortcut where you type. In text fields, Enter, Escape, Tab, Backspace, Delete, the arrows, Home, End, Page Up and Page Down always do the same. The list shows them as *Fixed*.
+
+Shift and a sign key count as the sign they type: Ctrl+Shift+/ is shown as Ctrl+?. On keyboards with other signs, press the shortcut to see how it is written.
 
 Some keys never reach SaveSlot because your system uses them, such as Cmd+Tab and Cmd+Space on macOS or Alt+F4 on Windows and Linux.
 
@@ -63,6 +69,8 @@ NavigateBack = ["ctrl-["]
 - The areas are `everywhere`, `connections`, `main-window`, `explorer`, `sql-editor`, `data-grid`, `cell-editor`, `filter-bar`, `find-bar`, `comparison`, `problems`, `search` and `text`.
 - SaveSlot reads the file when it starts and when you open Settings. Saving in Settings keeps your comments and what you added by hand.
 - An unknown command, area or key has no effect. It stays in the file, and **Settings → Keymap** lists it with the reason.
+- If two lines give the same shortcut to two commands in one area, the first one has it. Both are marked as a *conflict*. Click one of them to settle it.
+- If the file cannot be read at all, SaveSlot tells you and keeps it under another name. When that happens as you open Settings, the shortcuts in use stay, and **Save** writes them to a new file.
 
 Shortcuts from the `[keybindings]` section of `settings.toml` (SaveSlot 0.9 and older) move to this file by themselves. Each then works only in the area of its command.
 
@@ -125,7 +133,7 @@ These have no command in SaveSlot, so their keys do nothing: delete line, move a
 | Search everywhere | Ctrl/Cmd+K or Shift Shift | Shift Shift | Ctrl/Cmd+P |
 | Search in view, routine and trigger sources | Ctrl/Cmd+Shift+F | same | same |
 | Back | Ctrl+Alt+Left, macOS Cmd+[ | same | Alt+Left, macOS Ctrl+-, Linux Ctrl+Alt+- |
-| Forward | Ctrl+Alt+Right, macOS Cmd+] | same | Alt+Right, macOS Ctrl+Shift+-, Linux Ctrl+Shift+- |
+| Forward | Ctrl+Alt+Right, macOS Cmd+] | same | Alt+Right, macOS Ctrl+_, Linux Ctrl+_ |
 
 ### Schema tree
 
@@ -161,7 +169,7 @@ These have no command in SaveSlot, so their keys do nothing: delete line, move a
 | Extend the selection to the enclosing clause or statement | Alt+Up | Ctrl+W, macOS Alt+Up | Alt+Shift+Right, macOS Ctrl+Cmd+Shift+Right |
 | Shrink the selection again | Alt+Down | Ctrl+Shift+W, macOS Alt+Down | Alt+Shift+Left, macOS Ctrl+Cmd+Shift+Left |
 | Comment or uncomment the lines | Ctrl/Cmd+Alt+/ | Ctrl/Cmd+/ | Ctrl/Cmd+/ |
-| Wrap the selection in a block comment, or unwrap it | Ctrl/Cmd+Shift+/ | Ctrl+Shift+/, macOS Cmd+Alt+/ | Alt+Shift+A, Linux Ctrl+Shift+A |
+| Wrap the selection in a block comment, or unwrap it | Ctrl/Cmd+? | Ctrl+?, macOS Cmd+Alt+/ | Alt+Shift+A, Linux Ctrl+Shift+A |
 | Duplicate the line or selection | Ctrl/Cmd+D | same | Alt+Shift+Down, Linux Ctrl+Alt+Shift+Down |
 | Move the statement up | Ctrl/Cmd+Alt+Shift+Up | Ctrl/Cmd+Shift+Up | Alt+Up |
 | Move the statement down | Ctrl/Cmd+Alt+Shift+Down | Ctrl/Cmd+Shift+Down | Alt+Down |
@@ -170,8 +178,8 @@ These have no command in SaveSlot, so their keys do nothing: delete line, move a
 | Upper-case the selection or word | Ctrl/Cmd+Alt+Shift+U | same | same |
 | Lower-case the selection or word | Ctrl/Cmd+Alt+Shift+L | same | same |
 | Go to the declaration of the name | Ctrl/Cmd+B | same | F12 |
-| Fold all statements and subqueries | Ctrl/Cmd+Alt+Shift+[ | same | Ctrl/Cmd+K Ctrl/Cmd+0 |
-| Unfold everything | Ctrl/Cmd+Alt+Shift+] | same | Ctrl/Cmd+K Ctrl/Cmd+J |
+| Fold all statements and subqueries | Ctrl/Cmd+Alt+{ | same | Ctrl/Cmd+K Ctrl/Cmd+0 |
+| Unfold everything | Ctrl/Cmd+Alt+} | same | Ctrl/Cmd+K Ctrl/Cmd+J |
 | Show completions | Ctrl/Cmd+Space | Ctrl+Space | Ctrl+Space |
 | Cancel the running query | Esc | same | same |
 | Show quick fixes and code actions | Alt+Enter or Ctrl/Cmd+. | same | Ctrl/Cmd+. |

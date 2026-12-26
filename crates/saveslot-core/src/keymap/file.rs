@@ -321,17 +321,34 @@ fn put(table: &mut dyn TableLike, entry: &Entry, os: Os, catalogue: &Catalogue) 
     let old = spellings(table, entry.command, catalogue)
         .next()
         .and_then(|name| table.get(&name).and_then(Item::as_value).cloned());
-    let before = old.as_ref().and_then(Value::as_array);
+    let before: Vec<&Value> = old
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .collect();
     let mut list = Array::new();
     for keys in &entry.keys {
-        // As the user wrote it, if it was there: `ctrl` and `secondary` differ on another system.
-        let spelled = before
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .find(|t| Keys::parse(t, os).as_ref() == Ok(keys));
-        list.push(spelled.map_or_else(|| keys.for_file(os), str::to_owned));
+        // As the user wrote it, if it was there, and if twice, twice: `ctrl` and `secondary` are
+        // one here and two on another system.
+        let mut spelled = before
+            .iter()
+            .filter(|v| read_keys(v, entry.area, os).as_ref() == Ok(keys))
+            .peekable();
+        if spelled.peek().is_none() {
+            list.push(keys.for_file(os));
+        }
+        for value in spelled {
+            list.push((*value).clone());
+        }
     }
+    // What has no effect here is still the user's.
+    for value in before {
+        if read_keys(value, entry.area, os).is_err() {
+            list.push(value.clone());
+        }
+    }
+    list.fmt();
     let mut value = Value::Array(list);
     if let Some(old) = &old {
         *value.decor_mut() = old.decor().clone();

@@ -9,8 +9,8 @@ use gpui_kit::{
 };
 use saveslot_core::keymap::{Area, Conflict, KeymapFile, Keys, Os, Row, Table, set, take};
 
-use super::KeymapPage;
 use super::record::{Recorded, Recorder};
+use super::{KeymapPage, inner_area_note};
 use crate::i18n::t;
 use crate::keymap::{CTX_SETTINGS, area_title, humanize, table_of};
 use crate::ui;
@@ -116,9 +116,74 @@ impl ShortcutBox {
             .find(|r| r.area == self.area && r.keys.contains(keys))
     }
 
+    /// The keys that this command and another entry of the file both want here, with the command
+    /// that has them and the one that does not.
+    fn clashes(&self, cx: &App) -> Vec<(Keys, &'static str, &'static str)> {
+        let all = self.page.read(cx).table().conflicts().iter();
+        all.filter_map(|c| match c {
+            Conflict::Same {
+                keys,
+                area,
+                winner,
+                loser,
+            } if *area == self.area && [*winner, *loser].contains(&self.command) => {
+                Some((keys.clone(), *winner, *loser))
+            }
+            _ => None,
+        })
+        .collect()
+    }
+
+    /// The two ways out of each clash: the keys go to this command, or the other entry loses them.
+    fn ways_out(&self, cx: &App) -> Vec<(String, Choice)> {
+        let page = self.page.read(cx);
+        let mut all = Vec::new();
+        for (keys, winner, loser) in self.clashes(cx) {
+            if loser == self.command {
+                let mut next = page.draft().clone();
+                take(
+                    &mut next.entries,
+                    page.table(),
+                    &keys,
+                    (winner, self.area),
+                    (loser, self.area),
+                );
+                let label = t!("keymap-take", command = humanize(winner));
+                all.push((label, Choice::Change(next)));
+            }
+            if let Some(row) = page.table().row(loser, self.area) {
+                let mut next = page.draft().clone();
+                let left = row.keys.clone();
+                set(&mut next.entries, page.table(), loser, self.area, left);
+                let label = t!(
+                    "keymap-remove-from",
+                    keys = keys.to_string(),
+                    command = humanize(loser)
+                );
+                all.push((label, Choice::Change(next)));
+            }
+        }
+        all
+    }
+
     pub fn notes(&self, cx: &App) -> Vec<String> {
         let keys = match &self.step {
-            Step::Rest => return Vec::new(),
+            Step::Rest => {
+                let clashes = self.clashes(cx).into_iter();
+                return clashes
+                    .map(|(keys, winner, loser)| {
+                        if loser == self.command {
+                            same_area_note(&keys, winner, self.area)
+                        } else {
+                            t!(
+                                "keymap-also-set",
+                                keys = keys.to_string(),
+                                command = humanize(loser)
+                            )
+                        }
+                    })
+                    .collect();
+            }
             Step::Listening { recorder, .. } => {
                 let so_far = recorder.read(cx).so_far();
                 return vec![so_far.map_or_else(
@@ -147,23 +212,23 @@ impl ShortcutBox {
             notes.push(if row.command.name == self.command {
                 t!("keymap-has-it", keys = text.as_str())
             } else {
-                t!(
-                    "keymap-same-area",
-                    keys = text.as_str(),
-                    command = humanize(row.command.name),
-                    area = area_title(row.area)
-                )
+                same_area_note(keys, row.command.name, row.area)
             });
             return notes;
         }
         let after = table_of(&self.with(keys, cx));
         for (_, inner) in self.further_in(&after, keys) {
-            notes.push(t!(
-                "keymap-inner-area",
-                keys = text.as_str(),
-                command = humanize(inner.command.name),
-                area = area_title(inner.area)
-            ));
+            notes.push(inner_area_note(keys, inner));
+        }
+        for (taken, outer) in after.hides(self.command, self.area) {
+            if taken == *keys {
+                notes.push(t!(
+                    "keymap-outer-area",
+                    keys = text.as_str(),
+                    command = humanize(outer.command.name),
+                    area = area_title(outer.area)
+                ));
+            }
         }
         for conflict in after.conflicts() {
             if let Conflict::Waits { short, long } = conflict
@@ -191,7 +256,11 @@ impl ShortcutBox {
         let cancel = (t!("settings-cancel"), Choice::Rest);
         let other = (t!("keymap-other-keys"), Choice::Listen);
         let keys = match &self.step {
-            Step::Rest => return vec![(t!("keymap-add"), Choice::Listen)],
+            Step::Rest => {
+                let mut all = vec![(t!("keymap-add"), Choice::Listen)];
+                all.extend(self.ways_out(cx));
+                return all;
+            }
             Step::Listening { .. } => return vec![cancel],
             Step::Ask(next, _) => {
                 return vec![
@@ -318,6 +387,15 @@ impl ShortcutBox {
     }
 }
 
+fn same_area_note(keys: &Keys, command: &str, area: Area) -> String {
+    t!(
+        "keymap-same-area",
+        keys = keys.to_string(),
+        command = humanize(command),
+        area = area_title(area)
+    )
+}
+
 impl Render for ShortcutBox {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let keys = self.row(cx).map(|r| r.keys.clone()).unwrap_or_default();
@@ -339,7 +417,13 @@ impl Render for ShortcutBox {
                                 label,
                             )
                             .xsmall()
-                            .on_click(cx.listener(move |this, _, _, cx| this.remove(&keys, cx))),
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.remove(&keys, cx);
+                                    // This button is gone.
+                                    window.focus(&this.first, cx);
+                                },
+                            )),
                         )
                 }));
         let notes = self.notes(cx);

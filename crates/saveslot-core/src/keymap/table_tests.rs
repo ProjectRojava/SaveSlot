@@ -108,6 +108,28 @@ fn an_inner_area_hides_an_outer_one_but_not_the_other_way_round() {
 }
 
 #[test]
+fn a_command_knows_whose_keys_it_takes_further_out() {
+    let t = build(
+        &[
+            entry(Area::MainWindow, "Find", &["ctrl-f"]),
+            entry(Area::MainWindow, "Back", &["f5"]),
+            entry(Area::SqlEditor, "Run", &["f5"]),
+            entry(Area::Text, "FindInText", &["ctrl-f", "f5"]),
+        ],
+        &[],
+        &[],
+    );
+    let names = |command, area| -> Vec<&str> {
+        let found = t.hides(command, area);
+        found.iter().map(|(_, r)| r.command.name).collect()
+    };
+    // Find and its twin in a text field are meant so.
+    assert_eq!(names("FindInText", Area::Text), ["Back", "Run"]);
+    assert_eq!(names("Run", Area::SqlEditor), ["Back"]);
+    assert!(names("Back", Area::MainWindow).is_empty());
+}
+
+#[test]
 fn a_command_does_not_hide_itself() {
     let base = [
         entry(Area::SqlEditor, "Docs", &["f1"]),

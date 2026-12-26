@@ -27,6 +27,7 @@ use saveslot_store::StoreError;
 
 use crate::i18n::t;
 use crate::keymap::{self, CATALOGUE, area_title, humanize, table_of};
+use crate::notify::{Notice, Severity, notify};
 use crate::settings_view::{Page, SettingsView};
 use crate::state::AppState;
 use crate::ui;
@@ -77,9 +78,17 @@ impl KeymapPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = cx.global::<AppState>().store.clone();
         let loaded = store.load_keymap(Os::current(), &CATALOGUE);
-        if loaded.file != *keymap::file(cx) {
-            keymap::install(&loaded.file, cx);
-        }
+        let draft = if let Some(why) = &loaded.notice {
+            // The shortcuts in use stay, as changes that a save would write down again.
+            let title = t!("keymap-notice-title");
+            notify(window, cx, Notice::new(Severity::Warning, title, why));
+            keymap::file(cx).clone()
+        } else {
+            if loaded.file != *keymap::file(cx) {
+                keymap::install(&loaded.file, cx);
+            }
+            loaded.file.clone()
+        };
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("keymap-search")));
         let sub = cx.subscribe(&search, |this: &mut Self, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -87,8 +96,8 @@ impl KeymapPage {
             }
         });
         let mut this = Self {
-            table: table_of(&loaded.file),
-            draft: loaded.file.clone(),
+            table: table_of(&draft),
+            draft,
             base: loaded.file,
             notice: loaded.notice,
             search,
@@ -149,6 +158,11 @@ impl KeymapPage {
         });
         self.pressing = Some((recorder, sub));
         cx.notify();
+    }
+
+    /// Gives the keys back when the page is left.
+    pub fn stop_listening(&mut self) {
+        self.pressing = None;
     }
 
     pub fn clear_keys(&mut self, cx: &mut Context<Self>) {
@@ -296,17 +310,17 @@ impl KeymapPage {
         self.set_draft(draft, cx);
     }
 
-    /// Whether another entry of the file has one of the command's keys in the same area.
+    /// Whether the command and another entry of the file want the same keys in the same area.
     fn in_conflict(&self, row: &Row) -> bool {
         self.table.conflicts().iter().any(|c| {
-            matches!(c, Conflict::Same { area, loser, .. }
-                if *area == row.area && *loser == row.command.name)
+            matches!(c, Conflict::Same { area, winner, loser, .. }
+                if *area == row.area && [*winner, *loser].contains(&row.command.name))
         })
     }
 
     fn conflicts(&self) -> usize {
-        let rows = self.table.rows().iter();
-        rows.filter(|r| self.in_conflict(r)).count()
+        let all = self.table.conflicts().iter();
+        all.filter(|c| matches!(c, Conflict::Same { .. })).count()
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -325,14 +339,19 @@ impl KeymapPage {
         cx.notify();
     }
 
-    /// What the line says besides the keys: which command has a key it would have.
-    fn note(row: &Row) -> Option<String> {
-        let (keys, winner) = row.lost.first()?;
-        Some(t!(
-            "keymap-taken",
-            keys = keys.to_string(),
-            command = humanize(winner)
-        ))
+    /// What the line says besides the keys: which command has a key it would have, or takes one
+    /// of its keys further in.
+    fn note(&self, row: &Row) -> Option<String> {
+        if let Some((keys, winner)) = row.lost.first() {
+            return Some(t!(
+                "keymap-taken",
+                keys = keys.to_string(),
+                command = humanize(winner)
+            ));
+        }
+        let hidden = self.table.hidden_by(row.command.name, row.area);
+        let (keys, inner) = hidden.first()?;
+        Some(inner_area_note(keys, inner))
     }
 
     fn render_line(&self, ix: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -397,7 +416,7 @@ impl KeymapPage {
                             .truncate()
                             .text_size(ui::text::SM)
                             .text_color(muted)
-                            .children(Self::note(row)),
+                            .children(self.note(row)),
                     )
                     .when(self.in_conflict(row), |d| {
                         d.child(ui::badge(t!("keymap-conflict"), cx.theme().warning, cx))
@@ -456,12 +475,29 @@ impl KeymapPage {
                 Line::Command(ix) => {
                     let row = &self.table.rows()[*ix];
                     let keys: Vec<String> = row.keys.iter().map(ToString::to_string).collect();
-                    let note = Self::note(row).map_or_else(String::new, |n| format!(" ({n})"));
-                    format!("{}: {}{note}", title(row), keys.join(", "))
+                    let note = self
+                        .note(row)
+                        .map_or_else(String::new, |n| format!(" ({n})"));
+                    let mark = if self.in_conflict(row) {
+                        " [conflict]"
+                    } else {
+                        ""
+                    };
+                    format!("{}: {}{note}{mark}", title(row), keys.join(", "))
                 }
             })
             .collect()
     }
+}
+
+/// That a command of an inner area has the keys while one is there.
+fn inner_area_note(keys: &Keys, inner: &Row) -> String {
+    t!(
+        "keymap-inner-area",
+        keys = keys.to_string(),
+        command = humanize(inner.command.name),
+        area = area_title(inner.area)
+    )
 }
 
 /// What the row does, in the words of the shortcut overview.

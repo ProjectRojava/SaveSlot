@@ -896,6 +896,7 @@ impl SettingsView {
     fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
         self.modified_only = false;
+        self.keymap.update(cx, |k, _| k.stop_listening());
         self.scroll_to_top();
         cx.notify();
     }
