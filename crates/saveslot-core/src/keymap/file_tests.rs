@@ -141,7 +141,7 @@ Open = ["f25"]
             "[sql-editor] RunStatment: there is no such command",
             "[sql-editor] Run: there is no modifier `hyper`",
             "[sql-editor] RunAll: this has to be a list of shortcuts, such as [\"f9\"]",
-            "[sql-editor] History: `x` types a character here, so it cannot be a shortcut",
+            "[sql-editor] History: X types a character here, so it cannot be a shortcut",
             "[sql-editor] Back: this command does not work in this area",
             "[grid]: there is no such area",
             "[explorer] DropThis: this command cannot have a shortcut",

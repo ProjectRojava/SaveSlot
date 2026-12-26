@@ -817,7 +817,6 @@ fn compare_schema_chosen_with_enter_in_find_action_opens_the_comparison(cx: &mut
         &[("t.sql", "CREATE TABLE t (id integer);")],
         EngineKind::Postgres,
     );
-    cx.update(crate::keymap::bind_keys);
     let row = rows(cx, &c)
         .into_iter()
         .find(|r| r.label == "public")

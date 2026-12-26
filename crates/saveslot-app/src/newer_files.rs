@@ -9,7 +9,7 @@ use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Root, Sizable as _, StyledExt as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Context, InteractiveElement as _, IntoElement, Menu, MenuItem,
+    AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement, Menu, MenuItem,
     ParentElement as _, Render, SharedString, Styled as _, TitlebarOptions, Window, WindowBounds,
     WindowOptions, div, px, size,
 };
@@ -98,6 +98,8 @@ fn what_to_do(files: &[NewerFile]) -> String {
 
 struct NewerFilesView {
     files: Vec<NewerFile>,
+    /// Quit is a shortcut like any other, and needs the focus somewhere in the window.
+    focus: FocusHandle,
     /// The test platform ignores `quit`.
     #[cfg(test)]
     quit_requested: bool,
@@ -111,8 +113,11 @@ impl NewerFilesView {
             let _ = me.update(cx, |v, cx| v.quit(cx));
             true
         });
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         Self {
             files,
+            focus,
             #[cfg(test)]
             quit_requested: false,
         }
@@ -173,6 +178,7 @@ impl Render for NewerFilesView {
             .label(t!("newer-files-quit"))
             .on_click(cx.listener(|v, _, _, cx| v.quit(cx)));
         v_flex()
+            .track_focus(&self.focus)
             .size_full()
             .bg(background)
             .text_color(cx.theme().foreground)
@@ -313,6 +319,19 @@ mod tests {
         assert!(!view.read_with(&cx, |v, _| v.quit_requested));
         cx.simulate_click(button.center(), gpui_kit::Modifiers::default());
         assert!(view.read_with(&cx, |v, _| v.quit_requested));
+    }
+
+    #[gpui_kit::test]
+    fn the_quit_shortcut_ends_the_app(cx: &mut TestAppContext) {
+        let quit = std::rc::Rc::new(std::cell::Cell::new(false));
+        let asked = quit.clone();
+        let (_view, mut cx) = open(cx);
+        cx.update(|_, cx| {
+            keymap::bind_keys(cx);
+            cx.on_action(move |_: &Quit, _| asked.set(true));
+        });
+        cx.simulate_keystrokes("secondary-q");
+        assert!(quit.get());
     }
 
     #[gpui_kit::test]

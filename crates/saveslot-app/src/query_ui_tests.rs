@@ -916,8 +916,6 @@ fn the_tab_key_reaches_the_template_expansion_from_the_focused_editor(cx: &mut T
     let Some((c, q)) = real_query(cx, "SAVESLOT_TEST_PG_URL") else {
         return;
     };
-    // The app's own bindings are what put `tab` on the expansion.
-    cx.update(crate::keymap::bind_keys);
     set_text(cx, c.window, &q, "sel", 3);
     cx.update_window(c.window, |_, w, cx| {
         let focus = gpui_kit::Focusable::focus_handle(q.read(cx), cx);

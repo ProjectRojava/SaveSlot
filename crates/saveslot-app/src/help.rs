@@ -1,9 +1,7 @@
 //! The shortcut overlay and the About dialog.
 
-use gpui_kit::component::button::ButtonVariants as _;
-use std::collections::BTreeMap;
-
 use gpui_kit::component::button::Button;
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
@@ -12,33 +10,31 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
-use crate::keymap::{Binding, DEFAULT_BINDINGS, context_title, display_keys};
+use saveslot_core::keymap::{Area, Table};
+
+use crate::keymap::{area_title, display_keys, table};
 use crate::state::AppState;
 use crate::ui;
 
-/// Default bindings grouped by context, in table order. The overlay is built from the same table
-/// that registers the keys, so it cannot drift from what actually works.
-pub fn grouped(bindings: &[Binding]) -> Vec<(&'static str, Vec<(String, &'static str)>)> {
-    let mut order: Vec<&'static str> = Vec::new();
-    let mut map: BTreeMap<&'static str, Vec<(String, &'static str)>> = BTreeMap::new();
-    for b in bindings {
-        let title = context_title(b.context);
-        if !order.contains(&title) {
-            order.push(title);
-        }
-        let list = map.entry(title).or_default();
-        // The same action on two chords is one row: "Enter / F2".
-        match list.iter_mut().find(|(_, h)| *h == b.help) {
-            Some((keys, _)) => {
-                keys.push_str(" / ");
-                keys.push_str(&display_keys(b.keys));
-            }
-            None => list.push((display_keys(b.keys), b.help)),
-        }
-    }
-    order
+/// The shortcuts in use grouped by area. The overlay is built from the same table that registers the
+/// keys, so it cannot drift from what actually works.
+pub fn grouped(table: &Table) -> Vec<(&'static str, Vec<(String, &'static str)>)> {
+    Area::ALL
         .into_iter()
-        .filter_map(|t| map.remove(t).map(|v| (t, v)))
+        .filter_map(|area| {
+            let rows: Vec<(String, &'static str)> = table
+                .rows()
+                .iter()
+                .filter(|r| r.area == area && !r.keys.is_empty())
+                .filter_map(|r| {
+                    let (_, help) = r.command.places.iter().find(|(a, _)| *a == area)?;
+                    // Several shortcuts are one row: "Enter / F2".
+                    let keys: Vec<String> = r.keys.iter().map(ToString::to_string).collect();
+                    Some((keys.join(" / "), *help))
+                })
+                .collect();
+            (!rows.is_empty()).then(|| (area_title(area), rows))
+        })
         .collect()
 }
 
@@ -137,7 +133,7 @@ fn section_card((title, rows): &Section, cx: &App) -> Stateful<Div> {
 }
 
 pub fn open_shortcuts(window: &mut Window, cx: &mut App) {
-    let mut sections: Vec<Section> = grouped(DEFAULT_BINDINGS)
+    let mut sections: Vec<Section> = grouped(table(cx))
         .into_iter()
         .map(|(title, rows)| {
             let rows = rows
@@ -250,23 +246,21 @@ pub fn open_about(window: &mut Window, cx: &mut gpui_kit::App) {
 
 #[cfg(test)]
 mod tests {
+    use saveslot_core::keymap::KeymapFile;
+
     use super::*;
+    use crate::keymap::table_of;
 
     #[test]
-    fn every_default_binding_appears_in_the_overlay() {
-        let groups = grouped(DEFAULT_BINDINGS);
-        let shown: usize = groups
+    fn every_shortcut_appears_in_the_overlay() {
+        let table = table_of(&KeymapFile::default());
+        let shown: usize = grouped(&table)
             .iter()
-            .map(|(_, rows)| {
-                rows.iter()
-                    .map(|(k, _)| k.matches(" / ").count() + 1)
-                    .sum::<usize>()
-            })
+            .flat_map(|(_, rows)| rows)
+            .map(|(k, _)| k.matches(" / ").count() + 1)
             .sum();
-        assert_eq!(shown, DEFAULT_BINDINGS.len());
-        for b in DEFAULT_BINDINGS {
-            assert!(!b.help.is_empty(), "{} needs help text", b.action);
-        }
+        let all: usize = table.rows().iter().map(|r| r.keys.len()).sum();
+        assert_eq!(shown, all);
     }
 
     #[test]
@@ -285,7 +279,7 @@ mod tests {
 
     #[test]
     fn two_chords_for_one_action_share_a_row() {
-        let rows = &grouped(DEFAULT_BINDINGS)
+        let rows = &grouped(&table_of(&KeymapFile::default()))
             .into_iter()
             .find(|(t, _)| *t == "Data grid")
             .unwrap()

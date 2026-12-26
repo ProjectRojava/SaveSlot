@@ -33,7 +33,6 @@ actions!(
         Reconnect,
         BackToConnections,
         ToggleTheme,
-        ShowTestNotification,
         ForcePanic,
         FocusSidebarFilter,
         NewQueryTab,

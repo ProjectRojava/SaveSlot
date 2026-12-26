@@ -24,6 +24,23 @@ const NAMED: &[&str] = &[
     "right",
 ];
 
+/// Keys that stay what they are in a text field, with or without Shift.
+const FIXED_IN_TEXT: &[&str] = &[
+    "enter",
+    "escape",
+    "tab",
+    "backspace",
+    "delete",
+    "home",
+    "end",
+    "pageup",
+    "pagedown",
+    "up",
+    "down",
+    "left",
+    "right",
+];
+
 /// Shift pressed by itself. Only Shift twice is a shortcut.
 const SHIFT: &str = "shift";
 
@@ -93,6 +110,38 @@ impl Press {
         Ok(press)
     }
 
+    /// No modifier, or only Shift.
+    fn is_plain(&self) -> bool {
+        !(self.ctrl || self.alt || self.cmd || self.function)
+    }
+
+    fn caps(&self) -> Vec<String> {
+        let modifiers = [
+            (self.ctrl, "Ctrl"),
+            (self.cmd, "Cmd"),
+            (self.alt, "Alt"),
+            (self.shift, "Shift"),
+            (self.function, "Fn"),
+        ];
+        let mut caps: Vec<String> = modifiers
+            .into_iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, name)| name.to_owned())
+            .collect();
+        caps.push(match self.key.as_str() {
+            "pageup" => "PageUp".to_owned(),
+            "pagedown" => "PageDown".to_owned(),
+            key => {
+                let mut chars = key.chars();
+                chars
+                    .next()
+                    .map(|first| first.to_uppercase().chain(chars).collect())
+                    .unwrap_or_default()
+            }
+        });
+        caps
+    }
+
     fn write(&self, out: &mut String, secondary: Option<Os>) {
         let mac = secondary == Some(Os::MacOs);
         for (on, name) in [
@@ -157,12 +206,23 @@ impl Keys {
         self.text(Some(os))
     }
 
+    /// The key caps of each step.
+    pub fn caps(&self) -> Vec<Vec<String>> {
+        self.0.iter().map(Press::caps).collect()
+    }
+
+    /// Whether the first press moves the cursor or edits in every text field.
+    pub fn is_fixed_in_text(&self) -> bool {
+        self.0
+            .first()
+            .is_some_and(|p| p.is_plain() && FIXED_IN_TEXT.contains(&p.key.as_str()))
+    }
+
     /// Whether the first press writes a character into a text field.
     pub fn types_text(&self) -> bool {
-        self.0.first().is_some_and(|p| {
-            !(p.ctrl || p.alt || p.cmd || p.function)
-                && (p.key == "space" || p.key.chars().count() == 1)
-        })
+        self.0
+            .first()
+            .is_some_and(|p| p.is_plain() && (p.key == "space" || p.key.chars().count() == 1))
     }
 
     /// Whether these are the first step of `other`, so that they would have to wait for it.
@@ -171,9 +231,16 @@ impl Keys {
     }
 }
 
+/// As people read them: `Ctrl+Shift+E`, `Ctrl+K Ctrl+S`.
 impl fmt::Display for Keys {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.gpui())
+        for (i, step) in self.caps().iter().enumerate() {
+            if i > 0 {
+                f.write_str(" ")?;
+            }
+            f.write_str(&step.join("+"))?;
+        }
+        Ok(())
     }
 }
 

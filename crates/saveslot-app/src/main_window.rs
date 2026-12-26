@@ -20,7 +20,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, ModifiersChangedEvent, MouseButton,
+    Focusable, InteractiveElement as _, IntoElement, Modifiers, MouseButton, MouseDownEvent,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, Window, div, px,
 };
@@ -211,9 +211,10 @@ pub struct MainWindow {
     nav: History<u64>,
     /// Objects chosen in the palette or opened from the explorer, newest first.
     recent: Vec<ObjectId>,
-    last_shift: Option<std::time::Instant>,
     /// The last data search, kept so its results are still there after opening a hit.
     data_search: Option<Entity<crate::data_search_view::DataSearchView>>,
+    /// The mouse was used while only Shift was down, so letting go of it is not a press of Shift.
+    shift_click: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -623,9 +624,10 @@ impl MainWindow {
             last_title: String::new(),
             nav: History::default(),
             recent: Vec::new(),
-            last_shift: None,
+            shift_click: false,
             _subs: subs,
         };
+        this.watch_shift_clicks(window, cx);
         this.sync_database_list(window, cx);
         this.restore_consoles(window, cx);
         this.restore_files(window, cx);
@@ -1462,28 +1464,20 @@ impl MainWindow {
         }
     }
 
-    /// Two presses of Shift within 400 ms open Search Everywhere.
-    fn shift_pressed(
-        &mut self,
-        ev: &ModifiersChangedEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let m = ev.modifiers;
-        let only_shift = m.shift && !m.control && !m.alt && !m.platform && !m.function;
-        if !only_shift {
-            if m.modified() {
-                self.last_shift = None;
-            }
-            return;
-        }
-        let now = std::time::Instant::now();
-        match self.last_shift.take() {
-            Some(t) if now.duration_since(t) < std::time::Duration::from_millis(400) => {
-                self.open_search(PaletteTab::All, window, cx);
-            }
-            _ => self.last_shift = Some(now),
-        }
+    /// Shift twice is a shortcut, and GPUI takes selecting with Shift and a click for a press of
+    /// Shift: two such selections would open the search.
+    fn watch_shift_clicks(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let (here, this) = (window.window_handle(), cx.weak_entity());
+        self._subs
+            .push(cx.intercept_keystrokes(move |ev, window, cx| {
+                if window.window_handle() != here {
+                    return;
+                }
+                let clicked = this.update(cx, |this, _| std::mem::take(&mut this.shift_click));
+                if ev.keystroke.key == "shift" && clicked.unwrap_or_default() {
+                    cx.stop_propagation();
+                }
+            }));
     }
 
     #[cfg(test)]
@@ -3661,8 +3655,8 @@ impl Render for MainWindow {
             }))
             .on_action(cx.listener(|this, _: &NavigateBack, _, cx| this.navigate(true, cx)))
             .on_action(cx.listener(|this, _: &NavigateForward, _, cx| this.navigate(false, cx)))
-            .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, window, cx| {
-                this.shift_pressed(ev, window, cx)
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                this.shift_click = ev.modifiers == Modifiers::shift();
             }))
             .on_action(cx.listener(|this, _: &FocusSidebarFilter, window, cx| {
                 this.show_side(false, window, cx);

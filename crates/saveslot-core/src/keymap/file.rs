@@ -196,10 +196,8 @@ const NOT_A_LIST: &str = "this has to be a list of shortcuts, such as [\"f9\"]";
 fn read_keys(value: &Value, area: Area, os: Os) -> Result<Keys, String> {
     let text = value.as_str().ok_or(NOT_A_LIST)?;
     let keys = Keys::parse(text, os).map_err(|e| e.to_string())?;
-    if keys.types_text() && area.is_typing() {
-        return Err(format!(
-            "`{text}` types a character here, so it cannot be a shortcut"
-        ));
+    if let Some(why) = area.refusal(&keys) {
+        return Err(why);
     }
     Ok(keys)
 }

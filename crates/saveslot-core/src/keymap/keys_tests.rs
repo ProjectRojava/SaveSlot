@@ -1,7 +1,7 @@
 use proptest::prelude::*;
 
 use super::*;
-use crate::keymap::Os;
+use crate::keymap::{Area, Os};
 
 fn p(text: &str, os: Os) -> Keys {
     Keys::parse(text, os).unwrap_or_else(|e| panic!("{text}: {e}"))
@@ -42,6 +42,46 @@ fn keys_that_type_and_keys_that_start_others_are_known() {
     assert!(p("ctrl-k").starts(&p("ctrl-k ctrl-s")));
     assert!(!p("ctrl-k").starts(&p("ctrl-k")));
     assert!(!p("ctrl-k ctrl-s").starts(&p("ctrl-k")));
+}
+
+#[test]
+fn keys_are_shown_as_people_read_them() {
+    for (text, shown) in [
+        ("ctrl-shift-e", "Ctrl+Shift+E"),
+        ("cmd-shift-a", "Cmd+Shift+A"),
+        ("ctrl-pageup", "Ctrl+PageUp"),
+        ("escape", "Escape"),
+        ("f5", "F5"),
+        ("ctrl--", "Ctrl+-"),
+        ("ctrl-k ctrl-s", "Ctrl+K Ctrl+S"),
+        ("shift shift", "Shift Shift"),
+    ] {
+        assert_eq!(p(text, Os::Linux).to_string(), shown);
+    }
+    let steps = p("ctrl-shift-= ctrl-+", Os::Linux).caps();
+    assert_eq!(steps, [vec!["Ctrl", "Shift", "="], vec!["Ctrl", "+"]]);
+}
+
+#[test]
+fn keys_that_move_or_edit_are_fixed_in_text() {
+    for t in [
+        "enter",
+        "shift-enter",
+        "home",
+        "shift-left",
+        "tab",
+        "delete",
+    ] {
+        assert!(p(t, Os::Linux).is_fixed_in_text(), "{t}");
+        assert!(Area::Text.refusal(&p(t, Os::Linux)).is_some(), "{t}");
+        assert!(Area::SqlEditor.refusal(&p(t, Os::Linux)).is_none(), "{t}");
+    }
+    for t in ["ctrl-enter", "alt-left", "f5", "insert"] {
+        assert!(!p(t, Os::Linux).is_fixed_in_text(), "{t}");
+        assert!(Area::Text.refusal(&p(t, Os::Linux)).is_none(), "{t}");
+    }
+    assert!(Area::SqlEditor.refusal(&p("a", Os::Linux)).is_some());
+    assert!(Area::DataGrid.refusal(&p("a", Os::Linux)).is_none());
 }
 
 #[test]

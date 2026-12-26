@@ -100,9 +100,22 @@ impl Area {
         Self::ALL.into_iter().find(|a| a.name() == name)
     }
 
+    /// Why `keys` cannot be a shortcut here, if they cannot.
+    pub fn refusal(self, keys: &Keys) -> Option<String> {
+        if self.is_typing() && keys.types_text() {
+            Some(format!(
+                "{keys} types a character here, so it cannot be a shortcut"
+            ))
+        } else if self == Self::Text && keys.is_fixed_in_text() {
+            Some(format!("{keys} always does the same in a text field"))
+        } else {
+            None
+        }
+    }
+
     /// Whether the cursor is in a text field whenever this area has the focus, so that a key that
     /// types a character could never be a shortcut there.
-    pub const fn is_typing(self) -> bool {
+    const fn is_typing(self) -> bool {
         matches!(
             self,
             Self::SqlEditor
@@ -119,12 +132,13 @@ impl Area {
         match self {
             Self::Everywhere => &[],
             Self::Connections | Self::MainWindow | Self::Search => &[Self::Everywhere],
-            Self::Explorer | Self::SqlEditor | Self::Comparison | Self::Problems => {
+            Self::Explorer | Self::SqlEditor | Self::Problems => {
                 &[Self::MainWindow, Self::Everywhere]
             }
             // The results of a console are a grid inside the editor's tab.
             Self::DataGrid => &[Self::SqlEditor, Self::MainWindow, Self::Everywhere],
-            Self::CellEditor | Self::FilterBar | Self::FindBar => &[
+            // Two results are compared in a tab among the results.
+            Self::CellEditor | Self::FilterBar | Self::FindBar | Self::Comparison => &[
                 Self::DataGrid,
                 Self::SqlEditor,
                 Self::MainWindow,

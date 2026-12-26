@@ -16,6 +16,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - SaveSlot 0.9 cannot open model snapshots saved by this version. This version still opens those saved with 0.9.
 - Schema compare: a file of a DDL folder that cannot be read is now listed, and the rest are compared. Links are listed too, and `.git` is left out.
 - Find action: some commands have clearer names, such as "Show file history" and "Toggle query history".
+- Shortcuts: on macOS, Replace is now Cmd+Alt+F. On Windows and Linux, query history is now Ctrl+Alt+H, and Replace keeps Ctrl+H.
 
 ### Fixed
 
@@ -57,11 +58,14 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Search: an action that you choose with Enter now runs.
 - Screen readers now read every field name in forms and dialogs, and every row of lists such as sessions, jobs and search results. Before, they could miss all but the first. The connection list and the explorer are not read yet.
 - CockroachDB: stopping a statement no longer sometimes stops the next one too, for example a filter applied right after stopping a slow sort.
+- Shortcuts in the SQL editor: "Go to file" now works there, and on macOS also Back, Forward and "Search sources".
+- Selecting twice with Shift and a click no longer opens the search.
+- Shortcuts keep working when the part of the window you were in goes away.
 
 ### Internal
 
 - Design and build plan for keymaps (`docs/superpowers/specs/2026-12-26-keymaps-design.md`).
-- Keymaps: areas, commands, key sequences, the file form and the table of shortcuts in `saveslot-core::keymap`.
+- Keymaps: areas, commands, key sequences, the file form and the table of shortcuts in `saveslot-core::keymap`. The app makes all its shortcuts from that table, and tests compare it with what GPUI runs.
 - The code passes clippy on Windows again: an import that only a Unix test uses is now Unix-only.
 - Docs: what schema compare does not name with `INHERITS` and partitions, a CockroachDB table with indexes inside, and what changing a shared DDL folder does.
 - ADR-099: a CockroachDB cancel can arrive after its connection closed. Tests use a relay that delivers it late.

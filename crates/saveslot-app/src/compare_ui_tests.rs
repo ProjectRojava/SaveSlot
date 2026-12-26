@@ -41,6 +41,19 @@ fn compare(
         .expect("the comparison opened as a result tab")
 }
 
+/// Two results of a SQLite console and their comparison, which is the open result.
+pub(crate) fn open_diff(
+    cx: &mut TestAppContext,
+    dir: &std::path::Path,
+) -> (Connected, Entity<crate::diff_view::DiffView>) {
+    let c = sqlite(cx, dir);
+    let q = new_query(cx, c.window, &c.ws, Some("select 1 as x; select 2 as x"));
+    run(cx, c.window, &q, RunScope::All);
+    finished(cx, &q);
+    let v = compare(cx, &c, &q, DiffMatch::Position);
+    (c, v)
+}
+
 /// The right halves of the first `lines` lines start at one place, whatever is on them.
 pub(crate) fn assert_halves_line_up(
     cx: &mut TestAppContext,

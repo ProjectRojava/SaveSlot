@@ -52,6 +52,10 @@ pub struct AppView {
     main_subs: Vec<Subscription>,
 }
 
+/// How long the focus may be nowhere before the app takes it: a closing dialog gives it back to
+/// what had it, but only after its animation and only if nothing else took it.
+pub(crate) const FOCUS_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+
 impl AppView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
@@ -72,6 +76,24 @@ impl AppView {
             me.update(cx, |v, cx| v.guard_quit(window, cx))
                 .unwrap_or(true)
         });
+        // With the focus nowhere, keys would reach neither the shortcuts nor their handlers.
+        let lost = cx.on_focus_lost(window, |_, window, cx| {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(FOCUS_GRACE).await;
+                this.update_in(cx, |v, window, cx| {
+                    if window.context_stack().is_empty() {
+                        let handle = match (&v.screen, &v.main_window) {
+                            (Screen::MainWindow, Some(ws)) => ws.read(cx).focus_handle(cx),
+                            (Screen::Connections, _) => v.connections.read(cx).focus_handle(cx),
+                            _ => v.focus.clone(),
+                        };
+                        window.focus(&handle, cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        });
         let connections = cx.new(|cx| ConnectionManager::new(window, cx));
         let sub = cx.subscribe_in(&connections, window, Self::on_manager_event);
         let manager_focus = connections.read(cx).focus_handle(cx);
@@ -83,7 +105,7 @@ impl AppView {
             focus,
             splash_timer: None,
             reopen: None,
-            _subs: vec![sub],
+            _subs: vec![sub, lost],
             main_subs: Vec::new(),
         }
     }
@@ -609,17 +631,6 @@ impl Render for AppView {
             .on_action(cx.listener(|v, _: &CloseWorkspace, window, cx| v.close_folder(window, cx)))
             .on_action(cx.listener(|_, _: &OpenSettings, window, cx| {
                 crate::settings_view::open_settings(window, cx);
-            }))
-            .on_action(cx.listener(|_, _: &ShowTestNotification, window, cx| {
-                notify(
-                    window,
-                    cx,
-                    Notice::new(
-                        Severity::Info,
-                        "Hello from SaveSlot",
-                        "This is a test notification.",
-                    ),
-                );
             }))
             .on_action(cx.listener(|_, _: &ForcePanic, _, _| {
                 // Debug-only hook to exercise the crash handler; release builds ignore the action.

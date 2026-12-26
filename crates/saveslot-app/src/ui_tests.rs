@@ -40,6 +40,7 @@ pub(crate) fn setup(cx: &mut TestAppContext) -> Store {
             workspace: None,
         });
         crate::op_log::install(&runtime, cx);
+        crate::keymap::bind_keys(cx);
     });
     store
 }
@@ -724,8 +725,6 @@ fn pasting_a_rejected_url_says_why_at_once(cx: &mut TestAppContext) {
 fn pressing_enter_in_the_url_box_does_not_connect_the_selected_profile(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
     let _store = setup(cx);
-    // The app's own bindings (Enter → Connect) are what the bug needs.
-    cx.update(crate::keymap::bind_keys);
     let (window, view) = open(cx);
     let conns = view.read_with(cx, |v, _| v.connections.clone());
     let mut p = ConnectionProfile::new("previous");

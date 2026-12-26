@@ -132,11 +132,9 @@ fn best<T>(mut found: Vec<(i32, &str, T)>, limit: usize) -> Vec<(i32, &str, T)> 
     found
 }
 
-/// Actions that are not for people: developer demos and the palette's own keys.
+/// The palette's own keys do nothing once it is closed.
 fn offered(a: &ActionEntry) -> bool {
     !a.action.starts_with("Palette")
-        && !a.where_.contains("developer")
-        && !matches!(a.action, "ShowTestNotification" | "ForcePanic")
 }
 
 pub struct SearchPalette {
@@ -169,7 +167,7 @@ impl SearchPalette {
             (SearchIndex::build(models), c.runs_statements())
         };
         let overrides = cx.global::<AppState>().settings.user.keybindings.clone();
-        let actions: Vec<ActionEntry> = action_entries(&overrides)
+        let actions: Vec<ActionEntry> = action_entries(crate::keymap::table(cx), &overrides)
             .into_iter()
             .filter(offered)
             .filter(|a| {

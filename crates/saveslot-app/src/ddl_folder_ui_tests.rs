@@ -2565,7 +2565,6 @@ fn the_problems_list_works_by_keyboard_and_keeps_its_row(cx: &mut TestAppContext
     let text = "CREATE TABLE t (id int);\nCREATE AGGREGATE one (int) (sfunc = f, stype = int);\nCREATE AGGREGATE two (int) (sfunc = f, stype = int);\n";
     let (c, dir) = open_folder(cx, &[("a.sql", text)], EngineKind::Postgres);
     quiet(cx, &c.conns);
-    cx.update(crate::keymap::bind_keys);
     show_problems(cx, &c);
     let selected =
         |cx: &mut TestAppContext| problems(cx, &c).read_with(cx, |p, _| p.selected_for_test());

@@ -103,6 +103,8 @@ mod inspector;
 mod jobs_tab;
 mod keymap;
 #[cfg(test)]
+mod keymap_ui_tests;
+#[cfg(test)]
 mod language_ui_tests;
 mod logging;
 mod main_window;
