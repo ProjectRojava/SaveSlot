@@ -16,6 +16,7 @@ use saveslot_pg::SessionHandle;
 use uuid::Uuid;
 
 use crate::files_ui_tests::{Files, files_app, project};
+use crate::keymap_ui_tests::say_yes;
 use crate::main_window::MainWindow;
 use crate::main_window::run_config::{MenuRow, menu_rows};
 use crate::mapping_ui_tests::{add_source, map};
@@ -1665,7 +1666,7 @@ fn the_wrong_connection_runs_nothing_before_and_after_the_switch(cx: &mut TestAp
     let there = |t: &str| all.iter().any(|a| a.contains(t));
     assert!(there("Report runs on stock"), "{all:?}");
     assert!(there("Switch to stock") && there("Cancel"), "{all:?}");
-    f.key(cx, "enter");
+    say_yes(cx, f.window);
     arrive(cx, &mut f, &other);
     crate::ui_tests::wait_for(cx, "the file is open", |cx| f.tabs(cx) > 0);
     assert!(!f.dialog(cx), "asked once is enough");
@@ -1697,7 +1698,7 @@ fn switching_still_asks_about_unsaved_work(cx: &mut TestAppContext) {
     assert!(q.read_with(cx, |q, _| q.tx_open()));
     press(cx, &f, &l, 1);
     assert!(f.dialog(cx));
-    f.key(cx, "enter");
+    say_yes(cx, f.window);
     assert!(f.dialog(cx), "the transaction is asked about");
     f.key(cx, "escape");
     assert!(q.read_with(cx, |q, _| q.tx_open()));
@@ -1716,7 +1717,7 @@ fn another_connection_forgets_what_was_waiting(cx: &mut TestAppContext) {
     let l = only(cx, &f);
     press(cx, &f, &l, 1);
     assert!(f.dialog(cx));
-    f.key(cx, "enter");
+    say_yes(cx, f.window);
     let rt = cx.update(|cx| cx.global::<AppState>().runtime.clone());
     for profile in [ConnectionProfile::new("another"), profile] {
         let fake = SessionHandle::fake(&rt);
@@ -2443,7 +2444,7 @@ fn delete_asks_first(cx: &mut TestAppContext) {
     f.key(cx, "escape");
     assert_eq!(listed(cx, &f).len(), 2);
     click(cx, &f, "run-config-remove");
-    f.key(cx, "enter");
+    say_yes(cx, f.window);
     assert_eq!(only(cx, &f).config.id, b.id);
     assert!(f.dialog(cx), "the list stays open");
     assert_eq!(now(cx, &d).1, b, "and shows another one");
@@ -2492,7 +2493,7 @@ fn somebody_elses_change_asks_before_it_is_replaced(cx: &mut TestAppContext) {
     assert!(f.dialog(cx), "back to what was typed");
     assert_eq!(now(cx, &d).1.name, "Mine");
     click(cx, &f, "run-config-save");
-    f.key(cx, "enter");
+    say_yes(cx, f.window);
     assert!(!f.dialog(cx));
     assert_eq!(only(cx, &f).config.name, "Mine");
 
@@ -2502,7 +2503,7 @@ fn somebody_elses_change_asks_before_it_is_replaced(cx: &mut TestAppContext) {
     fs::write(&path, "format = 1\n").unwrap();
     click(cx, &f, "run-config-save");
     assert!(listed(cx, &f).is_empty());
-    f.key(cx, "enter");
+    say_yes(cx, f.window);
     assert_eq!(only(cx, &f).config.name, "Again");
 }
 
@@ -2549,7 +2550,7 @@ fn leaving_a_changed_one_asks(cx: &mut TestAppContext) {
     f.key(cx, "escape");
     assert_eq!(now(cx, &d).1.name, "Changed");
     click(cx, &f, "run-config-1");
-    f.key(cx, "enter");
+    say_yes(cx, f.window);
     assert_eq!(now(cx, &d).1, b);
 
     // Closing: by key, and by the button.
@@ -2561,7 +2562,7 @@ fn leaving_a_changed_one_asks(cx: &mut TestAppContext) {
     assert_eq!(now(cx, &d).1.name, "Changed");
     click(cx, &f, "run-config-cancel");
     assert!(sees(cx, &f, "Discard your changes?"));
-    f.key(cx, "enter");
+    say_yes(cx, f.window);
     assert!(!f.dialog(cx));
     assert_eq!(listed(cx, &f)[1].config, b);
 }
@@ -2690,7 +2691,7 @@ fn enter_presses_the_button_that_has_the_focus(cx: &mut TestAppContext) {
     crate::keymap_ui_tests::tap(cx, f.window, "enter");
     assert!(f.dialog(cx), "it asks first");
     assert_eq!(listed(cx, &f).len(), 1);
-    f.key(cx, "enter");
+    say_yes(cx, f.window);
     assert!(listed(cx, &f).is_empty());
     cx.update_window(f.window, |_, w, cx| w.close_all_dialogs(cx))
         .unwrap();
@@ -2788,7 +2789,7 @@ fn a_broken_one_can_be_edited_from_what_it_says(cx: &mut TestAppContext) {
     let l = only(cx, &f);
     press(cx, &f, &l, 1);
     assert!(sees(cx, &f, "Report cannot run"));
-    f.key(cx, "enter");
+    say_yes(cx, f.window);
     assert!(sees(cx, &f, "Run configurations") && sees(cx, &f, "gone.sql"));
 }
 

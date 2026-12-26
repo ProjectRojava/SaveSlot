@@ -10,6 +10,7 @@ use saveslot_store::{MemorySecretStore, SecretStore as _, Store};
 
 use crate::actions::ToggleTheme;
 use crate::app_view::{AppView, Screen};
+use crate::keymap_ui_tests::say_yes;
 use crate::state::{AppState, Settings};
 use crate::theme;
 
@@ -909,7 +910,7 @@ fn closing_a_connection_form_with_edits_asks_before_discarding(cx: &mut TestAppC
 
     cx.simulate_keystrokes(window, "escape");
     frame(cx);
-    cx.simulate_keystrokes(window, "enter");
+    say_yes(cx, window);
     cx.run_until_parked();
     assert!(conns.read_with(cx, |m, _| m.form().is_none()), "discarded");
     assert!(

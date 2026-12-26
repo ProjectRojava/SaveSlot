@@ -21,6 +21,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Schema compare: a file of a DDL folder that cannot be read is now listed, and the rest are compared. Links are listed too, and `.git` is left out.
 - Find action: some commands have clearer names, such as "Show file history" and "Toggle query history".
 - Your own shortcuts are now in `keymap.toml`, and SaveSlot moves the ones you have there. Each now works only where its command does, so it no longer takes a key away from typing.
+- Questions such as "Discard your changes?": Enter now presses the button that has the focus, which is Cancel at first. Press Tab, then Enter, to confirm.
 - Shortcuts: on macOS, Replace is now Cmd+Alt+F. On Windows and Linux, query history is now Ctrl+Alt+H, and Replace keeps Ctrl+H.
 
 ### Fixed

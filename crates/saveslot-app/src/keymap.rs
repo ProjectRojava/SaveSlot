@@ -91,6 +91,8 @@ const EXPAND_TEMPLATE: (&str, &str, &str) =
 /// dialog would take Enter for its default button, which is not the one that has the focus.
 pub const CTX_SETTINGS: &str = "Settings";
 const ENTER_PRESSES_THE_BUTTON: (&str, &str, &str) = ("enter", "zed::NoAction", CTX_SETTINGS);
+/// The same for Cancel and OK of a question, a context of the vendored library (ADR-013).
+const ENTER_ANSWERS: (&str, &str, &str) = ("enter", "zed::NoAction", "AlertDialogButtons");
 
 pub struct Keymap {
     /// The shortcuts of the UI library as it registered them.
@@ -229,7 +231,7 @@ pub fn install(file: &KeymapFile, cx: &mut App) {
             );
         }
     }
-    for (keys, action, context) in [EXPAND_TEMPLATE, ENTER_PRESSES_THE_BUTTON] {
+    for (keys, action, context) in [EXPAND_TEMPLATE, ENTER_PRESSES_THE_BUTTON, ENTER_ANSWERS] {
         add(keys, action, context);
     }
     cx.clear_key_bindings();

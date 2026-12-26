@@ -16,6 +16,7 @@ The changes, each marked with a `SaveSlot patch (ADR-013)` comment (Apache-2.0 r
 
 - `src/window_border.rs`: `SHADOW_SIZE = 0` on every platform.
 - `src/kbd.rs` (2026-12-26, with keymaps): a hint shows every step of a shortcut such as `Ctrl+K Ctrl+S`, not only the first, and `Kbd::text` is public for our tests.
+- `src/dialog/alert_dialog.rs` (2026-12-26): Cancel and OK of a question sit in a key context, `AlertDialogButtons`. The library binds Enter to OK in the whole dialog, so Enter deleted or discarded while Cancel had the focus. Our keymap gives Enter back to the focused button there. Enter in a text field of a question still means OK.
 
 The window is opaque again (default `window_background`): with no margin, transparency is not needed, and an opaque window keeps subpixel text antialiasing.
 
@@ -25,4 +26,4 @@ The window is opaque again (default `window_background`): with no margin, transp
 - `vendor/` is excluded from the workspace, so clippy and the workspace tests do not run on it. `cargo deny` accepts it (path dependency).
 
 ## Revisit when
-Upstream makes the shadow size configurable on `Root`, or the white margin is explained and fixed upstream. Then delete `vendor/` and the `[patch]` section, if upstream also shows every step of a shortcut.
+Upstream makes the shadow size configurable on `Root`, or the white margin is explained and fixed upstream. Then delete `vendor/` and the `[patch]` section, if upstream also shows every step of a shortcut and lets Enter press the focused button of a question.

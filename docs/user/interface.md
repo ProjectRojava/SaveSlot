@@ -48,6 +48,10 @@ Under the editor, the results strip holds one tab per result, then **Output**, *
 
 A table tab has **Data**, **Structure**, **DDL** and **Info** tabs. In Data, the filter box takes a `WHERE` condition; the clock button shows recent filters. The second row adds and deletes rows and, once you have edits, shows how many are pending with **Discard** and **Review & apply**. The footer shows the total rows, how many are loaded and being fetched, the rows on screen and the time of the last fetch, and has buttons to count rows exactly and show hidden columns. See [Data viewer](data-viewer.md) and [Editing data](editing-data.md).
 
+## Questions
+
+Before it deletes, discards or disconnects, SaveSlot asks. **Cancel** has the focus, so Enter cancels, as Escape does. To confirm with the keyboard, press Tab and then Enter. In a question with a text field, Enter in the field confirms.
+
 ## Size and colours
 
 Settings → General picks the theme for light and dark mode, the pastel hue and the interface scale (100–200 %). The interface is sized for a dense desktop tool (14 px text at 100 %); raise the scale if you prefer larger text.

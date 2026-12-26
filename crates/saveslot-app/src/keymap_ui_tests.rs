@@ -1,6 +1,6 @@
 //! UI tests of the keymap: that GPUI does what the table says, in the places people work.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -1304,6 +1304,51 @@ impl Editing {
     }
 }
 
+/// A question with Cancel and OK, and how often each was chosen.
+fn question(cx: &mut TestAppContext, window: AnyWindowHandle) -> Rc<Cell<(u32, u32)>> {
+    let chosen = Rc::new(Cell::new((0, 0)));
+    let (ok, cancel) = (chosen.clone(), chosen.clone());
+    cx.update_window(window, |_, w, cx| {
+        w.open_alert_dialog(cx, move |alert, _, _| {
+            let (ok, cancel) = (ok.clone(), cancel.clone());
+            alert
+                .title("Delete it?")
+                .show_cancel(true)
+                .on_ok(move |_, _, _| {
+                    ok.set((ok.get().0 + 1, ok.get().1));
+                    true
+                })
+                .on_cancel(move |_, _, _| {
+                    cancel.set((cancel.get().0, cancel.get().1 + 1));
+                    true
+                })
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    draw(cx, window);
+    chosen
+}
+
+#[gpui_kit::test]
+fn enter_in_a_question_presses_the_button_that_has_the_focus(cx: &mut TestAppContext) {
+    let (window, _ws, _q) = fake_main_window(cx);
+    // Cancel has the focus when it opens.
+    let chosen = question(cx, window);
+    tap(cx, window, "enter");
+    assert_eq!(chosen.get(), (0, 1));
+    assert!(!dialog_open(cx, window));
+
+    let chosen = question(cx, window);
+    tap(cx, window, "tab enter");
+    assert_eq!(chosen.get(), (1, 0));
+    assert!(!dialog_open(cx, window));
+
+    let chosen = question(cx, window);
+    tap(cx, window, "escape");
+    assert_eq!(chosen.get(), (0, 1));
+}
+
 /// Presses keys and lets them go, as a button needs it.
 pub(crate) fn tap(cx: &mut TestAppContext, window: AnyWindowHandle, keys: &str) {
     let os = cx.read(|cx| cx.platform_info().os);
@@ -1316,6 +1361,13 @@ pub(crate) fn tap(cx: &mut TestAppContext, window: AnyWindowHandle, keys: &str) 
         .unwrap();
         draw(cx, window);
     }
+}
+
+/// Answers a question with its second button: the first, Cancel, has the focus.
+pub(crate) fn say_yes(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    draw(cx, window);
+    tap(cx, window, "tab enter");
+    cx.run_until_parked();
 }
 
 fn choices(cx: &mut TestAppContext, b: &Entity<ShortcutBox>) -> Vec<String> {

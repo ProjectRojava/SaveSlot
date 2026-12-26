@@ -14,6 +14,7 @@ use saveslot_pg::SessionHandle;
 use uuid::Uuid;
 
 use crate::files_ui_tests::{Files, files_app};
+use crate::keymap_ui_tests::say_yes;
 use crate::query_tab::{QueryTab, RunScope};
 use crate::state::AppState;
 use crate::workspace_state;
@@ -281,7 +282,7 @@ fn switching_to_the_mapped_source_reopens_the_file(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     assert!(f.dialog(cx), "disconnecting is asked first");
-    f.key(cx, "enter");
+    say_yes(cx, f.window);
     f.view.read_with(cx, |v, cx| {
         assert!(v.main_window.is_none());
         assert_eq!(

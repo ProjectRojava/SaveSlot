@@ -9,6 +9,7 @@ use saveslot_store::{HistorySnapshot, SnapshotReason};
 
 use crate::files_ui_tests::{Files, files_app};
 use crate::history_view::{HistoryView, file_key, history};
+use crate::keymap_ui_tests::say_yes;
 use crate::query_tab::{QueryTab, RunScope};
 use crate::sidebar::SidebarEvent;
 use crate::state::AppState;
@@ -196,7 +197,7 @@ fn a_console_keeps_history_on_run_and_when_it_is_closed(cx: &mut TestAppContext)
     assert!(key.starts_with("console:"), "{key}");
     f.type_text(cx, &q, "select 'closing';");
     f.close_active(cx);
-    f.key(cx, "enter");
+    say_yes(cx, f.window);
     assert_eq!(f.tabs(cx), 0);
     assert_eq!(
         kept(cx, &key),
