@@ -84,6 +84,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Run configurations: the model, the file form and the rules for shared ones in `saveslot-core::run_config`, the two `run.toml` files, the list with what is wrong with each entry, a tab that runs with their settings, the way there from the main window, the title bar menu, search entries and commands, and the edit dialog. Tests run one on a second machine and compare a run with one by hand on every server.
 - Design and build plan for importing connections from DBeaver, DataGrip and Beekeeper Studio (`docs/superpowers/specs/2026-12-26-import-connections-design.md`).
 - ADR-102: how connections of other tools are imported. `saveslot-core::foreign` reads the formats, `saveslot-store::foreign` finds the files. `saveslot-core` now depends on `roxmltree`, which was already built.
+- Windows: a test of the DataGrip import compares paths as paths.
 - Git ignores the `.DS_Store` files that Finder writes on macOS.
 - Run button in the title bar: a double-click no longer also resizes the window.
 - Run configurations dialog: Enter presses the button that has the focus. The dialog took it for Save, so **Cancel** saved and **Save and run** did not run.

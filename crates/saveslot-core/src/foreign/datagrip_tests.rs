@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use proptest::prelude::*;
 
 use super::super::{Caution, Note, Refusal, State};
@@ -247,7 +249,8 @@ fn paths_with_a_variable_are_filled_in() {
             .remove(0)
     };
     let home = file("jdbc:sqlite:$USER_HOME$/a.db", &places());
-    assert_eq!(home.address, "/home/me/a.db");
+    // As paths: Windows puts its own separator between the folder and the rest.
+    assert_eq!(Path::new(&home.address), Path::new("/home/me/a.db"));
     let in_project = "jdbc:sqlite:$PROJECT_DIR$/a.db";
     assert_eq!(
         file(in_project, &places()).state,
@@ -257,7 +260,8 @@ fn paths_with_a_variable_are_filled_in() {
         project: Some("/code/shop".into()),
         ..places()
     };
-    assert_eq!(file(in_project, &project).address, "/code/shop/a.db");
+    let in_project = file(in_project, &project).address;
+    assert_eq!(Path::new(&in_project), Path::new("/code/shop/a.db"));
     let other = file("jdbc:sqlite:$APPLICATION_HOME_DIR$/a.db", &project);
     assert_eq!(other.state, State::Refused(Refusal::Variable));
 }
