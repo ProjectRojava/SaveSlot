@@ -6,8 +6,9 @@ use saveslot_model::{
 };
 
 use super::{DdlError, Generator};
+use crate::applied::{behind_foreign_key, has_index_for};
 use crate::ddl::{backing, check_expression, column_of, table_of};
-use crate::diff::{AlterOp, Change, ColumnChange, constraints, plain_indexes};
+use crate::diff::{AlterOp, Change, ChangeKind, ColumnChange, Subject, constraints, plain_indexes};
 use crate::names::{prefixed, unquoted};
 
 /// The clauses of every change to one table, and where in the script its statement goes.
@@ -300,6 +301,12 @@ impl Generator<'_> {
             // A foreign key has a statement of its own: it must come after the keys it points at
             // exist and before they are dropped, which is the order the diff gives these changes.
             if let Some(clause) = self.foreign_key_clause(key, op, &name)? {
+                if let AlterOp::AddConstraint(n) = op
+                    && self.index_gives_way(key, n)?
+                    && let Some(drop) = self.drop_index_in_the_way(key, n)?
+                {
+                    self.pending_alter(key, &name).clauses.push(drop);
+                }
                 self.emit(
                     &format!("ALTER TABLE {qualified} {clause}"),
                     &name,
@@ -312,20 +319,7 @@ impl Generator<'_> {
         if clauses.is_empty() {
             return Ok(());
         }
-        let at = match self.pending.iter().position(|p| p.key == *key) {
-            Some(at) => at,
-            None => {
-                self.w.out.push(SchemaStatement::new(String::new(), &name));
-                self.pending.push(PendingAlter {
-                    key: key.clone(),
-                    slot: self.w.out.len() - 1,
-                    clauses: Vec::new(),
-                    destructive: Vec::new(),
-                });
-                self.pending.len() - 1
-            }
-        };
-        let pending = &mut self.pending[at];
+        let pending = self.pending_alter(key, &name);
         pending.clauses.append(&mut clauses);
         if let Some(why) = &change.destructive
             && !pending.destructive.contains(why)
@@ -335,11 +329,31 @@ impl Generator<'_> {
         Ok(())
     }
 
+    /// The collected `ALTER TABLE` of the table, with a place held for it from now on.
+    fn pending_alter(&mut self, key: &ObjectKey, name: &str) -> &mut PendingAlter {
+        let at = match self.pending.iter().position(|p| p.key == *key) {
+            Some(at) => at,
+            None => {
+                self.w.out.push(SchemaStatement::new(String::new(), name));
+                self.pending.push(PendingAlter {
+                    key: key.clone(),
+                    slot: self.w.out.len() - 1,
+                    clauses: Vec::new(),
+                    destructive: Vec::new(),
+                });
+                self.pending.len() - 1
+            }
+        };
+        &mut self.pending[at]
+    }
+
     /// Writes each table's collected clauses into the place held for it, drops the places that
     /// stayed empty.
-    pub(super) fn finish_alters(&mut self) {
+    pub(super) fn finish_alters(&mut self, changes: &[Change]) -> Result<(), DdlError> {
         let pending = std::mem::take(&mut self.pending);
         for mut p in pending {
+            let mut indexes = self.foreign_key_indexes(&p.key, changes)?;
+            p.clauses.append(&mut indexes);
             p.clauses.sort_by_key(|(rank, _)| *rank);
             let Ok(qualified) = self.w.qualified(&p.key.schema, &p.key.name) else {
                 continue;
@@ -358,6 +372,93 @@ impl Generator<'_> {
             }
         }
         self.w.out.retain(|s| !s.sql.is_empty());
+        Ok(())
+    }
+
+    /// An index for each foreign key that stays on the table and loses the last one it can use.
+    /// The servers refuse the `ALTER TABLE` that drops that one unless the same statement brings
+    /// another (1553, or errno 150 where MariaDB copies the table). The comparison has no change
+    /// for it: an index called like a foreign key is the one a server makes by itself.
+    fn foreign_key_indexes(
+        &self,
+        key: &ObjectKey,
+        changes: &[Change],
+    ) -> Result<Vec<(Rank, String)>, DdlError> {
+        let (old, new) = (table_of(self.left, key)?, table_of(self.right, key)?);
+        // One that is only taken off for a while gets its index when it comes back.
+        let taken_off = |name: &str| {
+            changes.iter().any(|c| {
+                matches!((&c.object, &c.kind), (Subject::Object(k), ChangeKind::Alter(ops))
+                    if k == key && ops.iter().any(
+                        |op| matches!(op, AlterOp::DropConstraint(n) if n == name)))
+            })
+        };
+        let mut added: Vec<&[String]> = Vec::new();
+        let mut out = Vec::new();
+        for c in &old.constraints {
+            if c.kind != ConstraintKind::ForeignKey
+                || taken_off(&c.name)
+                || !has_index_for(self.w.engine, old, &c.columns)
+                || has_index_for(self.w.engine, new, &c.columns)
+                || added.iter().any(|columns| columns.starts_with(&c.columns))
+            {
+                continue;
+            }
+            if new
+                .indexes
+                .iter()
+                .any(|i| i.name.eq_ignore_ascii_case(&c.name))
+            {
+                return Err(Self::unsupported(
+                    &format!("{}.{}", key.schema, key.name),
+                    format!(
+                        "the foreign key {} needs an index on {}, and its name is taken by an \
+                         index on something else. Keep the index it uses now.",
+                        c.name,
+                        c.columns.join(", ")
+                    ),
+                ));
+            }
+            added.push(&c.columns);
+            out.push((
+                Rank::AddIndex,
+                format!(
+                    "ADD KEY {} ({})",
+                    self.w.quote(&c.name)?,
+                    self.w.list(&c.columns)?
+                ),
+            ));
+        }
+        Ok(out)
+    }
+
+    /// `DROP INDEX`, when the table gets an index `name` while the one of a foreign key called like
+    /// it is there: that one outlives its foreign key, and the servers refuse a second index of the
+    /// name (1061). The comparison lists it as part of the foreign key, so no change drops it.
+    fn drop_index_in_the_way(
+        &self,
+        key: &ObjectKey,
+        name: &str,
+    ) -> Result<Option<(Rank, String)>, DdlError> {
+        // A new table has none.
+        let there = table_of(self.left, key).is_ok_and(|old| {
+            behind_foreign_key(old, name) && old.indexes.iter().any(|i| i.name == name)
+        });
+        Ok(if there {
+            let clause = format!("DROP INDEX {}", self.w.quote(name)?);
+            Some((Rank::DropIndex, clause))
+        } else {
+            None
+        })
+    }
+
+    /// Whether the table no longer has the index `name` it had, or has another one of that name.
+    fn index_gives_way(&self, key: &ObjectKey, name: &str) -> Result<bool, DdlError> {
+        let Ok(old) = table_of(self.left, key) else {
+            return Ok(false);
+        };
+        let named = |t: &TableBody| t.indexes.iter().find(|i| i.name == name).cloned();
+        Ok(named(old) != named(table_of(self.right, key)?))
     }
 
     /// `ADD CONSTRAINT … FOREIGN KEY …` or `DROP FOREIGN KEY …`, when `op` is one.
@@ -478,6 +579,7 @@ impl Generator<'_> {
                         object: format!("{name}.{index}"),
                     }
                 })?;
+                out.extend(self.drop_index_in_the_way(key, index)?);
                 out.push((Rank::AddIndex, format!("ADD {}", self.index_clause(t, i)?)));
             }
             AlterOp::DropIndex(index) => {

@@ -4,8 +4,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use saveslot_core::EngineKind;
 use saveslot_core::type_map::canonical_type;
+use saveslot_core::{EngineKind, IndexKey};
 use saveslot_model::{
     Body, Column, Constraint, ConstraintKind, DatabaseModel, Index, Object, ObjectKey, ObjectKind,
     SchemaModel, TableBody, TypeShape, ViewBody, mentions,
@@ -15,6 +15,7 @@ use crate::DdlError;
 use crate::diff::{
     AlterOp, Change, ChangeKind, ColumnChange, Side, Subject, attached_to, lost_with_parent,
 };
+use crate::names::unquoted;
 use crate::normalize::normalize_expression as norm;
 
 fn unsupported(object: &str, reason: String) -> DdlError {
@@ -393,10 +394,32 @@ fn index_behind(t: &TableBody, c: &Constraint) -> Option<usize> {
 
 /// Whether the index `name` is the one MySQL makes for a foreign key, called like it. A comparison
 /// counts it as part of the foreign key, so there is no change to tick for it.
-fn behind_foreign_key(t: &TableBody, name: &str) -> bool {
+pub(crate) fn behind_foreign_key(t: &TableBody, name: &str) -> bool {
     t.constraints
         .iter()
         .any(|c| c.kind == ConstraintKind::ForeignKey && c.name == name)
+}
+
+/// Whether MySQL or MariaDB can check a foreign key on `columns` with an index of `t`: they come
+/// first in it, whole and in this order. Only MariaDB also takes them descending.
+pub(crate) fn has_index_for(engine: EngineKind, t: &TableBody, columns: &[String]) -> bool {
+    let is_column = |k: &IndexKey, column: &String| {
+        (k.expr == *column || unquoted(&k.expr).as_ref() == Some(column))
+            && (engine == EngineKind::MariaDb || !k.descending)
+    };
+    let by_index = t.indexes.iter().any(|i| {
+        let method = i.method.to_ascii_uppercase();
+        !matches!(method.as_str(), "FULLTEXT" | "SPATIAL" | "RTREE")
+            && i.keys.len() >= columns.len()
+            && i.keys.iter().zip(columns).all(|(k, c)| is_column(k, c))
+    });
+    // A key read from a file has no index of its own.
+    by_index
+        || t.constraints.iter().any(|c| {
+            matches!(c.kind, ConstraintKind::PrimaryKey | ConstraintKind::Unique)
+                && index_behind(t, c).is_none()
+                && c.columns.starts_with(columns)
+        })
 }
 
 /// `old` with `ops` made to it, reading what is new from `new`. `object` names the table in an
@@ -513,6 +536,21 @@ pub(crate) fn table_with(
                 t.inherited = new.inherited.clone();
             }
             _ => {}
+        }
+    }
+    // The server makes an index of its name for a new foreign key that no other can serve. One that
+    // is left of an old foreign key of that name gives way to it.
+    for op in ops {
+        if engine.is_mysql_family()
+            && let AlterOp::AddConstraint(name) = op
+            && behind_foreign_key(old, name)
+            && let Some(c) = t.constraints.iter().find(|c| c.name == *name)
+            && c.kind == ConstraintKind::ForeignKey
+            && !has_index_for(engine, &t, &c.columns)
+        {
+            t.indexes.retain(|i| i.name != *name);
+            t.indexes
+                .extend(new.indexes.iter().find(|i| i.name == *name).cloned());
         }
     }
     // As the new side lists them, so that a table with every change made reads like it.

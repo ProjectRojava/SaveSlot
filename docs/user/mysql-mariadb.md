@@ -136,6 +136,8 @@ Three inspections are specific to these servers (see [Inspections](inspections.m
 
 Comparing two schemas of these servers treats `int(11)` and `int`, `INTEGER`, `bool` and `tinyint(1)`, and names the server makes up (`PRIMARY`, `t_ibfk_1`, `t_chk_1`) as the same thing. Not compared: the next `AUTO_INCREMENT` value. MariaDB sequences are listed but their options are not read yet.
 
+A foreign key needs an index on its columns. When a script drops the only one it can use, the same `ALTER TABLE` adds an index with the name of the foreign key, because the server would refuse the change otherwise.
+
 ## Known differences and gaps
 
 **Explorer**

@@ -323,6 +323,173 @@ fn an_index_the_server_made_for_a_foreign_key_is_no_difference() {
     assert!(sql(EngineKind::MySql, &with, &without).is_empty());
 }
 
+/// `qty` points at `id`, and `indexes` are there besides the primary key.
+fn with_foreign_key(indexes: &[Index]) -> DatabaseModel {
+    let mut t = base();
+    let mut fk = key("t_parent", ConstraintKind::ForeignKey, &["qty"]);
+    fk.foreign = Some(ForeignRef {
+        schema: "s".into(),
+        table: "t".into(),
+        columns: vec!["id".into()],
+        on_update: "RESTRICT".into(),
+        on_delete: "RESTRICT".into(),
+        match_full: false,
+    });
+    t.constraints.push(fk);
+    t.indexes.extend_from_slice(indexes);
+    with_table(t)
+}
+
+#[test]
+fn a_foreign_key_gets_its_own_index_when_the_only_one_behind_it_is_dropped() {
+    let old = with_foreign_key(&[index("t_qty", &["`qty`", "`name`"])]);
+    let own = index("t_parent", &["`qty`"]);
+    for engine in BOTH {
+        for (new, script) in [
+            // The server's own index, which the comparison does not list.
+            (
+                vec![own.clone()],
+                "ALTER TABLE `s`.`t` DROP INDEX `t_qty`, ADD KEY `t_parent` (`qty`)",
+            ),
+            // The old name on a column the foreign key has no use for.
+            (
+                vec![own.clone(), index("t_qty", &["`name`"])],
+                "ALTER TABLE `s`.`t` DROP INDEX `t_qty`, ADD KEY `t_qty` (`name`), \
+                 ADD KEY `t_parent` (`qty`)",
+            ),
+            // The first characters of a column are not the column.
+            (
+                vec![own.clone(), index("t_qty", &["`qty`(4)"])],
+                "ALTER TABLE `s`.`t` DROP INDEX `t_qty`, ADD KEY `t_qty` (`qty`(4)), \
+                 ADD KEY `t_parent` (`qty`)",
+            ),
+        ] {
+            assert_eq!(sql(engine, &old, &with_foreign_key(&new)), [script]);
+        }
+    }
+}
+
+#[test]
+fn a_foreign_key_gets_no_index_when_another_one_is_behind_it() {
+    let two = [index("t_a", &["`qty`"]), index("t_b", &["`qty`", "`name`"])];
+    let one = with_foreign_key(&two[..1]);
+    let other = with_foreign_key(&two[1..]);
+    for engine in BOTH {
+        assert_eq!(
+            sql(engine, &with_foreign_key(&two), &one),
+            ["ALTER TABLE `s`.`t` DROP INDEX `t_b`"]
+        );
+        assert_eq!(
+            sql(engine, &one, &other),
+            ["ALTER TABLE `s`.`t` DROP INDEX `t_a`, ADD KEY `t_b` (`qty`, `name`)"]
+        );
+    }
+}
+
+#[test]
+fn a_foreign_key_that_goes_too_gets_no_index() {
+    let old = with_foreign_key(&[index("t_qty", &["`qty`"])]);
+    for engine in BOTH {
+        assert_eq!(
+            sql(engine, &old, &with_table(base())),
+            [
+                "ALTER TABLE `s`.`t` DROP FOREIGN KEY `t_parent`",
+                "ALTER TABLE `s`.`t` DROP INDEX `t_qty`",
+            ]
+        );
+    }
+}
+
+/// MySQL has no use for a descending index behind a foreign key, MariaDB does.
+#[test]
+fn a_descending_index_is_behind_a_foreign_key_on_mariadb_only() {
+    let old = with_foreign_key(&[index("t_qty", &["`qty`"])]);
+    let mut descending = index("t_qty", &["`qty`"]);
+    descending.keys[0].descending = true;
+    let new = with_foreign_key(&[descending]);
+    let replaced = "ALTER TABLE `s`.`t` DROP INDEX `t_qty`, ADD KEY `t_qty` (`qty` DESC)";
+    assert_eq!(sql(EngineKind::MariaDb, &old, &new), [replaced]);
+    assert_eq!(
+        sql(EngineKind::MySql, &old, &new),
+        [format!("{replaced}, ADD KEY `t_parent` (`qty`)")]
+    );
+}
+
+#[test]
+fn an_index_a_foreign_key_needs_is_refused_when_its_name_is_taken() {
+    let taken = index("t_parent", &["`name`"]);
+    let old = with_foreign_key(&[index("t_qty", &["`qty`"]), taken.clone()]);
+    let new = with_foreign_key(&[taken]);
+    let refused = run(EngineKind::MySql, &old, &new, DdlOptions::default());
+    let error = refused.expect_err("nothing to write").to_string();
+    assert!(error.contains("t_parent needs an index on qty"), "{error}");
+}
+
+/// The foreign key `t_parent` on `column`, and `indexes` besides the primary key.
+fn with_foreign_key_on(column: &str, indexes: &[Index]) -> DatabaseModel {
+    let mut m = with_foreign_key(indexes);
+    for c in &mut table_of(&mut m).constraints {
+        if c.kind == ConstraintKind::ForeignKey {
+            c.columns = vec![column.to_owned()];
+        }
+    }
+    m
+}
+
+#[test]
+fn a_foreign_key_that_moves_takes_the_index_of_its_name_along() {
+    const DROP: &str = "ALTER TABLE `s`.`t` DROP FOREIGN KEY `t_parent`";
+    const ADD: &str = "ALTER TABLE `s`.`t` ADD CONSTRAINT `t_parent` FOREIGN KEY (`name`) \
+                       REFERENCES `s`.`t` (`id`) ON DELETE RESTRICT ON UPDATE RESTRICT";
+    let own = |column: &str| index("t_parent", &[column]);
+    let old = with_foreign_key(&[own("`qty`")]);
+    for engine in BOTH {
+        // Whether or not the new side was read from a server, which lists the index.
+        for new in [vec![own("`name`")], vec![]] {
+            assert_eq!(
+                sql(engine, &old, &with_foreign_key_on("name", &new)),
+                [DROP, "ALTER TABLE `s`.`t` DROP INDEX `t_parent`", ADD]
+            );
+        }
+        // The server makes none of that name when it can use another one.
+        assert_eq!(
+            sql(
+                engine,
+                &old,
+                &with_foreign_key_on("name", &[index("t_name", &["`name`"])])
+            ),
+            [DROP, "ALTER TABLE `s`.`t` ADD KEY `t_name` (`name`)", ADD]
+        );
+        // Nor when the old one will do.
+        let wide = with_foreign_key(&[index("t_parent", &["`name`", "`qty`"])]);
+        let script = sql(engine, &wide, &with_foreign_key_on("name", &[]));
+        assert!(script.iter().all(|s| !s.contains("INDEX")), "{script:?}");
+    }
+}
+
+#[test]
+fn an_index_that_takes_the_name_of_a_foreign_key_replaces_its_index() {
+    let old = with_foreign_key(&[index("t_parent", &["`qty`"])]);
+    // Also one that is the same as the old one: the comparison lists it as new.
+    for column in ["name", "qty"] {
+        let mut new = with_table(base());
+        table_of(&mut new)
+            .indexes
+            .push(index("t_parent", &[&format!("`{column}`")]));
+        for engine in BOTH {
+            assert_eq!(
+                sql(engine, &old, &new),
+                [
+                    "ALTER TABLE `s`.`t` DROP FOREIGN KEY `t_parent`".to_owned(),
+                    format!(
+                        "ALTER TABLE `s`.`t` DROP INDEX `t_parent`, ADD KEY `t_parent` (`{column}`)"
+                    ),
+                ]
+            );
+        }
+    }
+}
+
 #[test]
 fn a_foreign_key_that_says_no_action_is_the_default_restrict() {
     let mut a = base();
