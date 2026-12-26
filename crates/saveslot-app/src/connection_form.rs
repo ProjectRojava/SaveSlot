@@ -42,7 +42,7 @@ use crate::form_model::{
     schema_after_dialect_change,
 };
 use crate::i18n::t;
-use crate::theme::{env_color, is_dark};
+use crate::theme::env_color;
 use crate::ui;
 
 /// What the form asks its owner to do.
@@ -1164,7 +1164,7 @@ impl ConnectionForm {
                 .text_size(ui::text::MD)
                 .map(|el| {
                     if selected {
-                        el.bg(primary.opacity(0.14))
+                        el.bg(crate::theme::tint(primary, 0.14, cx))
                             .text_color(primary)
                             .font_semibold()
                     } else {
@@ -1362,7 +1362,6 @@ impl ConnectionForm {
 
     /// The environment as a row of chips: one click, and the colour is visible before saving.
     fn environment_chips(&self, cx: &mut Context<Self>) -> Div {
-        let dark = is_dark(cx);
         let chips = ENV_CHOICES.into_iter().enumerate().map(|(i, tag)| {
             let t = cx.theme();
             let selected = self.color == tag;
@@ -1384,13 +1383,14 @@ impl ConnectionForm {
                 .text_size(ui::text::MD)
                 .map(|el| {
                     if selected {
-                        el.border_color(primary).bg(primary.opacity(0.08))
+                        el.border_color(primary)
+                            .bg(crate::theme::tint(primary, 0.08, cx))
                     } else {
                         el.border_color(border).hover(move |s| s.bg(hover))
                     }
                 })
                 .children(
-                    env_color(tag, dark)
+                    env_color(tag, cx)
                         .map(|c| div().size(px(8.)).rounded_full().flex_shrink_0().bg(c)),
                 )
                 .child(label)

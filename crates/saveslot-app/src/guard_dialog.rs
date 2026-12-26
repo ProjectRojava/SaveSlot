@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use crate::query_tab::QueryTab;
-use crate::theme::{env_color, env_label, is_dark};
+use crate::theme::{env_color, env_label};
 
 /// Statements listed before "and N more".
 const SHOWN: usize = 6;
@@ -42,7 +42,7 @@ impl Render for GuardDialog {
             return v_flex().p_2().child(Label::new("Nothing is waiting."));
         };
         let can_dry_run = pending.can_dry_run;
-        let swatch = env_color(tag, is_dark(cx)).unwrap_or(muted);
+        let swatch = env_color(tag, cx).unwrap_or(muted);
         let mut list = v_flex().gap_1();
         for (i, f) in pending.findings.iter().take(SHOWN).enumerate() {
             list = list

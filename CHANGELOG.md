@@ -14,6 +14,9 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - **Run configurations:** save how you run a script (data source, database, schema, transaction mode and parameter values), then run it again from the title bar or search. Keep it on this computer or share it in the workspace; passwords and tokens are never saved.
 - **Import connections** from DBeaver, DataGrip and Beekeeper Studio. You see what was found and what does not come along before anything is saved. Passwords are never read; SaveSlot asks when you connect.
 - Run configurations made from a console keep their own copy of the script as a SQL file, so you can change or close the console. If that file is gone, SaveSlot offers to use another script, and it warns you before you move one to the trash.
+- Two themes with high contrast: SaveSlot High Contrast Light and SaveSlot High Contrast Dark.
+- Settings → Editor → **SQL colours**: choose your own colours for keywords, tables, strings and more, for dark and for light themes. They stay when you change the theme.
+- Your own theme files show as soon as you save them. If a file breaks, SaveSlot says what is wrong and keeps the last good version.
 
 ### Changed
 
@@ -25,6 +28,9 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Your own shortcuts are now in `keymap.toml`, and SaveSlot moves the ones you have there. Each now works only where its command does, so it no longer takes a key away from typing.
 - Questions such as "Discard your changes?": Enter now presses the button that has the focus, which is Cancel at first. Press Tab, then Enter, to confirm.
 - Shortcuts: on macOS, Replace is now Cmd+Alt+F. On Windows and Linux, query history is now Ctrl+Alt+H, and Replace keeps Ctrl+H.
+- Theme set to System: SaveSlot now changes between light and dark when your system does. Ctrl/Cmd+Alt+T lasts until then and is not remembered for the next start.
+- Saving Settings no longer undoes a switch with Ctrl/Cmd+Alt+T.
+- SaveSlot tells you when the theme you chose is missing.
 
 ### Fixed
 
@@ -75,6 +81,10 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Selecting twice with Shift and a click no longer opens the search.
 - Shortcuts keep working when the part of the window you were in goes away.
 - Hints, tooltips and the filter fields show the shortcuts that are really in use, on macOS with Cmd. A shortcut of two steps is shown whole.
+- Switching themes no longer leaves the SQL colours, fonts or shadows of the theme before.
+- Your own themes: buttons can be read when the theme names no colour for their text.
+- Your own themes: a theme without a name is now listed as a mistake instead of shown without one.
+- Settings shows long theme names on two lines instead of cutting them off.
 
 ### Internal
 
@@ -82,6 +92,8 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Design and build plan for run configurations that keep their own script (`docs/superpowers/specs/2026-12-26-run-configuration-scripts-design.md`).
 - Run configurations no longer name consoles (`Script::Console` is gone, ADR-101). An entry of a development build that does is listed without a script.
 - Run configurations: the model, the file form and the rules for shared ones in `saveslot-core::run_config`, the two `run.toml` files, the list with what is wrong with each entry, a tab that runs with their settings, the way there from the main window, the title bar menu, search entries and commands, and the edit dialog. Tests run one on a second machine and compare a run with one by hand on every server.
+- Design, build plan and decision (ADR-103) for high-contrast themes, live theme files and own SQL colours (`docs/superpowers/specs/2026-12-26-themes-design.md`).
+- Every tint, environment colour and folder colour comes from `theme::tint`, `theme::env_color` and `theme::folder_color`, and every faded border from `theme::edge`, which keep the high-contrast themes readable. Tests check their contrast.
 - Design and build plan for importing connections from DBeaver, DataGrip and Beekeeper Studio (`docs/superpowers/specs/2026-12-26-import-connections-design.md`).
 - ADR-102: how connections of other tools are imported. `saveslot-core::foreign` reads the formats, `saveslot-store::foreign` finds the files. `saveslot-core` now depends on `roxmltree`, which was already built.
 - Windows: a test of the DataGrip import compares paths as paths.

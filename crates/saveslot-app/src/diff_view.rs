@@ -251,7 +251,7 @@ impl DiffView {
                         .border_r_1()
                         .border_color(theme.border);
                     if changed.get(k).copied().unwrap_or(false) {
-                        cell = cell.bg(theme.warning.opacity(0.35));
+                        cell = cell.bg(crate::theme::tint(theme.warning, 0.35, cx));
                     }
                     cell = match c {
                         Some(c) => cell
@@ -312,9 +312,15 @@ fn style_of(class: TokenClass, changed: bool, cx: &App) -> Option<HighlightStyle
     };
     let mut style = name.and_then(|n| theme.highlight_theme.style.syntax.style(n));
     if changed {
-        style.get_or_insert_default().background_color = Some(theme.warning.opacity(0.35));
+        style.get_or_insert_default().background_color =
+            Some(crate::theme::tint(theme.warning, 0.35, cx));
     }
     style
+}
+
+#[cfg(test)]
+pub(crate) fn string_color_for_test(cx: &App) -> Option<gpui_kit::Hsla> {
+    style_of(TokenClass::String, false, cx)?.color
 }
 
 fn styled(line: &TextLine, cx: &App) -> StyledText {
@@ -341,10 +347,10 @@ fn look(change: RowChange, left: bool, cx: &App) -> (Option<gpui_kit::Hsla>, &'s
     let theme = cx.theme();
     match change {
         RowChange::Same => (None, ""),
-        RowChange::Changed if left => (Some(theme.danger.opacity(0.10)), "−"),
-        RowChange::Changed => (Some(theme.success.opacity(0.12)), "+"),
-        RowChange::Added => (Some(theme.success.opacity(0.20)), "+"),
-        RowChange::Removed => (Some(theme.danger.opacity(0.16)), "−"),
+        RowChange::Changed if left => (Some(crate::theme::tint(theme.danger, 0.10, cx)), "−"),
+        RowChange::Changed => (Some(crate::theme::tint(theme.success, 0.12, cx)), "+"),
+        RowChange::Added => (Some(crate::theme::tint(theme.success, 0.20, cx)), "+"),
+        RowChange::Removed => (Some(crate::theme::tint(theme.danger, 0.16, cx)), "−"),
     }
 }
 
@@ -449,17 +455,23 @@ fn cell_list(
                 let (left_bg, right_bg, mark, mark_color) = match l.change {
                     RowChange::Same => (None, None, "", theme.muted_foreground),
                     RowChange::Changed => (
-                        Some(theme.warning.opacity(0.10)),
-                        Some(theme.warning.opacity(0.10)),
+                        Some(crate::theme::tint(theme.warning, 0.10, cx)),
+                        Some(crate::theme::tint(theme.warning, 0.10, cx)),
                         "~",
                         theme.warning,
                     ),
-                    RowChange::Added => {
-                        (None, Some(theme.success.opacity(0.20)), "+", theme.success)
-                    }
-                    RowChange::Removed => {
-                        (Some(theme.danger.opacity(0.16)), None, "−", theme.danger)
-                    }
+                    RowChange::Added => (
+                        None,
+                        Some(crate::theme::tint(theme.success, 0.20, cx)),
+                        "+",
+                        theme.success,
+                    ),
+                    RowChange::Removed => (
+                        Some(crate::theme::tint(theme.danger, 0.16, cx)),
+                        None,
+                        "−",
+                        theme.danger,
+                    ),
                 };
                 h_flex()
                     .id(("diff-line", i))

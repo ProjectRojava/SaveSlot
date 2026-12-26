@@ -30,7 +30,7 @@ The editor reads your script as you type (after a short pause) and checks it aga
 - **Format:** Ctrl/Cmd+Alt+L formats the selection, or the whole script when nothing is selected, as one undo step. Style comes from `code-style.toml` in the config folder; see [Formatting](formatting.md).
 - **Query parameters:** see [Query parameters](query-parameters.md).
 
-- **Colours by meaning:** tables, views, columns, aliases, with-queries, functions, parameters and keywords get their own colours.
+- **Colours by meaning:** tables, views, columns, aliases, with-queries, functions, parameters and keywords get their own colours. You can [choose them yourself](settings.md#sql-colours).
 - **Hints:** the line under the editor shows the parameters of the function call you are typing (the current one stands out), or the column a value belongs to inside `INSERT … VALUES`. **Run options** (the sliders button in the toolbar) switches it off, and also holds the number of rows to fetch and *Stop on error*.
 - **Go to declaration:** Ctrl/Cmd+B, or Ctrl/Cmd+click, on an alias or with-query selects where it is defined; on a table or view it opens it and shows it in the explorer. Ctrl+Q shows what the name is.
 - **Inspections:** beyond errors, SaveSlot warns about code the server accepts but that is probably a mistake (a `DELETE` without `WHERE`, `= NULL`, a `NOT IN` over a nullable column, an unused alias, and more). See [Inspections](inspections.md) for the list and for turning each one up, down or off.

@@ -18,7 +18,7 @@ use crate::engine_icon::EngineIcon;
 use crate::i18n::t;
 use crate::keymap::context_of;
 use crate::state::AppState;
-use crate::theme::{env_color, is_dark};
+use crate::theme::env_color;
 use crate::ui;
 
 /// The details panel takes this share of the window, within the bounds below, so on a wide
@@ -176,7 +176,6 @@ impl ConnectionManager {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let dark = is_dark(cx);
         let (muted, border, fg) = (
             cx.theme().muted_foreground,
             cx.theme().border,
@@ -199,7 +198,7 @@ impl ConnectionManager {
         let last_used = age(now_secs(), st.last_used(p.id));
         let connecting = self.connecting.is_some();
 
-        let accent = env_color(shown, dark);
+        let accent = env_color(shown, cx);
         let header = h_flex()
             .gap(ui::space::MD)
             .items_start()
@@ -208,9 +207,9 @@ impl ConnectionManager {
                     .flex_shrink_0()
                     .size(px(44.))
                     .rounded(ui::RADIUS)
-                    .bg(accent.map_or(tile_bg, |c| c.opacity(0.16)))
+                    .bg(accent.map_or(tile_bg, |c| crate::theme::tint(c, 0.16, cx)))
                     .border_1()
-                    .border_color(accent.map_or(border, |c| c.opacity(0.5)))
+                    .border_color(accent.map_or(border, |c| crate::theme::edge(c, 0.5, cx)))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -236,7 +235,7 @@ impl ConnectionManager {
                             .flex_wrap()
                             .gap(ui::space::SM)
                             .child(ui::caption(server, cx))
-                            .children(env_badge(shown, dark, cx.theme().background, cx))
+                            .children(env_badge(shown, cx.theme().background, cx))
                             .children(
                                 // Nothing runs in a folder, so there is nothing to guard.
                                 (p.read_only && !is_folder)
@@ -267,9 +266,9 @@ impl ConnectionManager {
                 .px(ui::space::MD)
                 .py(ui::space::SM)
                 .rounded(ui::RADIUS)
-                .bg(color.opacity(0.08))
+                .bg(crate::theme::tint(color, 0.08, cx))
                 .border_1()
-                .border_color(color.opacity(0.3))
+                .border_color(crate::theme::edge(color, 0.3, cx))
                 .child(
                     Icon::new(icon)
                         .size_4()

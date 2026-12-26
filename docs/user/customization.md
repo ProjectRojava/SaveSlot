@@ -2,6 +2,8 @@
 
 SaveSlot comes with three keymaps: its own, and one each in the style of **DataGrip** and **VS Code**. You can change any single shortcut on top of the one you choose.
 
+For themes and the colours of SQL, see [Themes](settings.md#themes) and [SQL colours](settings.md#sql-colours).
+
 ## Choose a keymap
 
 1. Open **Settings → Keymap**. **F1 → Change shortcuts…** leads there too.

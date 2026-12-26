@@ -277,7 +277,7 @@ impl HistoryView {
         let (muted, hover, active) = (
             theme.muted_foreground,
             theme.list_hover,
-            theme.primary.opacity(0.2),
+            crate::theme::tint(theme.primary, 0.2, cx),
         );
         let id = entry.id;
         // In a folder's history, which file.

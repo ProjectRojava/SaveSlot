@@ -810,7 +810,7 @@ fn banner(cx: &gpui_kit::App) -> gpui_kit::Div {
         .gap(ui::space::SM)
         .px(ui::space::MD)
         .py(ui::space::XS)
-        .bg(warning.opacity(0.14))
+        .bg(crate::theme::tint(warning, 0.14, cx))
         .child(
             Icon::new(IconName::TriangleAlert)
                 .size_3p5()

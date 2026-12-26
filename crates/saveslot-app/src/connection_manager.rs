@@ -1574,13 +1574,16 @@ impl Render for ConnectionManager {
 }
 
 /// The environment tag as a coloured badge on a surface of colour `backdrop`; nothing for untagged.
-fn env_badge(
-    tag: EnvTag,
-    dark: bool,
-    backdrop: gpui_kit::Hsla,
-    cx: &gpui_kit::App,
-) -> Option<gpui_kit::Div> {
-    env_color(tag, dark).map(|c| ui::badge_on(env_label(tag), c, backdrop, cx))
+fn env_badge(tag: EnvTag, backdrop: gpui_kit::Hsla, cx: &gpui_kit::App) -> Option<gpui_kit::Div> {
+    env_color(tag, cx).map(|c| {
+        let badge = ui::badge_on(env_label(tag), c, backdrop, cx);
+        // A colour the user picked may not read as text where the theme promises that it does.
+        if matches!(tag, EnvTag::Custom(_)) && crate::theme::is_high_contrast(cx) {
+            badge.text_color(cx.theme().foreground)
+        } else {
+            badge
+        }
+    })
 }
 
 /// A full-width message strip above the list, tinted with `color`, without a leading mark.
@@ -1591,7 +1594,7 @@ fn strip(color: gpui_kit::Hsla, cx: &gpui_kit::App) -> gpui_kit::Div {
         .py(ui::space::SM)
         .border_b_1()
         .border_color(cx.theme().border)
-        .bg(color.opacity(0.08))
+        .bg(crate::theme::tint(color, 0.08, cx))
 }
 
 /// A [`strip`] that starts with an icon (failure, load notice).

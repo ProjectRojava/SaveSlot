@@ -2457,7 +2457,7 @@ fn tx_badge(
         div()
             .px_2()
             .py_px()
-            .bg(color.opacity(0.2))
+            .bg(crate::theme::tint(color, 0.2, cx))
             .child(Label::new(text).text_color(color))
             .into_any_element(),
     )

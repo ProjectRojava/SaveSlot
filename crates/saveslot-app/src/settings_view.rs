@@ -21,13 +21,16 @@ use gpui_kit::{
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, px,
 };
-use saveslot_store::{ThemeChoice, UserSettings};
+use saveslot_store::{SqlPart, ThemeChoice, UserSettings};
 
 use crate::i18n::t;
 use crate::keymap_page::KeymapPage;
 use crate::notify::{Notice, Severity, notify};
 use crate::state::AppState;
-use crate::theme;
+use crate::{theme, theme_watch, ui};
+
+mod sql_colors;
+use sql_colors::{SqlColors, part_label};
 
 const FONT_STEPS: [u32; 5] = [100, 125, 150, 175, 200];
 const LOG_LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
@@ -140,6 +143,8 @@ const fn action(
 
 // Labels of the action rows, matched in `control`.
 const THEME_FILES: &str = "Theme files";
+/// The key of the row whose parts the search looks at too.
+const SQL_COLORS: &str = "editor.colors";
 const CLEAR_HISTORY: &str = "Clear history";
 const FOLDERS: &str = "Configuration and logs";
 const SHORTCUTS: &str = "Keyboard shortcuts";
@@ -179,7 +184,7 @@ pub(crate) const SETTINGS: &[Setting] = &[
         Page::Appearance,
         "Theme",
         THEME_FILES,
-        "Add .json theme files to the themes folder, then reopen Settings to pick them.",
+        "Add .json theme files to the themes folder. Changes show as soon as you save a file.",
     ),
     row(
         "general.ui_font_percent",
@@ -236,6 +241,13 @@ pub(crate) const SETTINGS: &[Setting] = &[
         "Font",
         "Font ligatures",
         "Draw pairs such as != and => as one symbol, when the font has them.",
+    ),
+    row(
+        SQL_COLORS,
+        Page::Editor,
+        "SQL colours",
+        "SQL colours",
+        "Your colours replace the theme's wherever SaveSlot shows code, and stay when you change the theme.",
     ),
     row(
         "data.page_size",
@@ -411,15 +423,16 @@ impl Setting {
                 .any(|s| s.to_lowercase().contains(query))
             || self.key.is_some_and(|k| k.contains(query))
             || self.page.label().to_lowercase().contains(query)
+            || (self.key == Some(SQL_COLORS)
+                && SqlPart::ALL
+                    .iter()
+                    .any(|p| part_label(*p).to_lowercase().contains(query)))
     }
 }
 
 pub struct SettingsView {
     draft: UserSettings,
-    /// Theme names per mode (light, dark) and the theme files that could not be used, read when the
-    /// dialog opens so newly added files show up.
-    theme_names: [Vec<SharedString>; 2],
-    theme_problems: Vec<String>,
+    sql_colors: SqlColors,
     page_size: Entity<InputState>,
     max_rows: Entity<InputState>,
     null_text: Entity<InputState>,
@@ -478,9 +491,15 @@ fn number(
 impl SettingsView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let draft = cx.global::<AppState>().settings.user.clone();
-        let theme_problems = theme::reload_catalog(cx);
-        let catalog = cx.global::<theme::ThemeCatalog>();
-        let theme_names = [catalog.names(false), catalog.names(true)];
+        // A file that is a link to another folder changes without a report: look again now.
+        let read = cx.global::<AppState>().store.read_theme_files();
+        theme_watch::take(read, true, window, cx);
+        theme_watch::ensure(window, cx);
+        let mut subs = vec![
+            cx.observe_global_in::<theme::ThemeCatalog>(window, |this, window, cx| {
+                this.sync_colors(&[], window, cx)
+            }),
+        ];
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("settings-search")));
         let keymap = cx.new(|cx| KeymapPage::new(window, cx));
         let c = &draft.connections;
@@ -515,8 +534,7 @@ impl SettingsView {
                 1_440.,
                 1.,
             ),
-            theme_names,
-            theme_problems,
+            sql_colors: SqlColors::new(window, &mut subs, cx),
             page_size: number(
                 window,
                 cx,
@@ -610,10 +628,11 @@ impl SettingsView {
             page: Page::Appearance,
             modified_only: false,
             scroll: gpui_kit::ScrollHandle::new(),
-            _subs: Vec::new(),
+            _subs: subs,
             _tasks: Vec::new(),
             draft,
         };
+        this.sync_colors(&SqlPart::ALL, window, cx);
         this._subs
             .push(cx.observe(&this.keymap, |_, _, cx| cx.notify()));
         // Any typed change can alter the modified markers and the unsaved count.
@@ -829,8 +848,9 @@ impl SettingsView {
             );
             return;
         }
-        cx.global_mut::<AppState>().settings.user = new.clone();
-        apply(&new, window, cx);
+        let user = &mut cx.global_mut::<AppState>().settings.user;
+        let before = std::mem::replace(user, new.clone()).general.theme;
+        apply(&new, before, window, cx);
         if let Err(e) = self.keymap.update(cx, |k, cx| k.save(cx)) {
             let notice = Notice::new(Severity::Error, t!("keymap-not-saved"), e.to_string());
             notify(window, cx, notice);
@@ -865,7 +885,12 @@ impl SettingsView {
         }
         self.load_inputs(&d, window, cx);
         self.draft = d;
-        cx.notify();
+        let all: &[SqlPart] = if keys.contains(&SQL_COLORS) {
+            &SqlPart::ALL
+        } else {
+            &[]
+        };
+        self.sync_colors(all, window, cx);
     }
 
     fn reset(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -980,23 +1005,18 @@ impl SettingsView {
     }
 }
 
-/// Apply the settings that take effect without a restart.
-fn apply(s: &UserSettings, window: &mut Window, cx: &mut gpui_kit::App) {
+/// Apply the settings that take effect without a restart. `before` is the theme choice they replace.
+fn apply(s: &UserSettings, before: ThemeChoice, window: &mut Window, cx: &mut gpui_kit::App) {
     cx.set_reduce_motion(s.general.reduce_motion);
     // The label font is read at render time; the setting is already in `AppState` by now.
     cx.refresh_windows();
-    match s.general.theme {
-        ThemeChoice::Light | ThemeChoice::Dark => {
-            let dark = s.general.theme == ThemeChoice::Dark;
-            cx.global_mut::<AppState>().remember_dark(dark);
-            theme::set_dark(dark, cx);
-        }
-        ThemeChoice::System => {
-            // Forget the remembered toggle and follow the OS again.
-            cx.global_mut::<AppState>().settings.state.dark_mode = None;
-            theme::init_theme(window, None, cx);
-        }
+    if s.general.theme == ThemeChoice::System && before == ThemeChoice::System {
+        // Follows it already: a switch by the shortcut lasts until the system changes.
+        theme::set_dark(theme::is_dark(cx), cx);
+    } else {
+        theme::init_theme(window, theme::initial_dark(s.general.theme), cx);
     }
+    theme_watch::tell(window, cx);
 }
 
 /// A colour from a theme file (`#rrggbb[aa]`), or `fallback` when it is missing or unreadable.
@@ -1011,7 +1031,7 @@ fn segmented(
     labels: Vec<(SharedString, Option<IconName>)>,
     selected: usize,
     cx: &mut Context<SettingsView>,
-    on_pick: fn(&mut SettingsView, usize),
+    on_pick: fn(&mut SettingsView, usize, &mut Window, &mut Context<SettingsView>),
 ) -> ButtonGroup {
     let me = cx.entity().downgrade();
     // The chosen segment is filled; the outline style alone does not show a selection.
@@ -1028,10 +1048,10 @@ fn segmented(
                 b.outline()
             }
         }))
-        .on_click(move |picked: &Vec<usize>, _, cx| {
+        .on_click(move |picked: &Vec<usize>, window, cx| {
             if let Some(&i) = picked.first() {
                 me.update(cx, |v, cx| {
-                    on_pick(v, i);
+                    on_pick(v, i, window, cx);
                     cx.notify();
                 })
                 .ok();
@@ -1072,6 +1092,22 @@ impl SettingsView {
             .into_any_element()
     }
 
+    pub(crate) fn pick_theme(
+        &mut self,
+        dark: bool,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let general = &mut self.draft.general;
+        if dark {
+            general.dark_theme = name;
+        } else {
+            general.light_theme = name;
+        }
+        self.sync_colors(&[], window, cx);
+    }
+
     /// The themes of one mode as small previews: background, text and accent of each.
     fn theme_tiles(&self, dark: bool, cx: &mut Context<Self>) -> AnyElement {
         let current = if dark {
@@ -1091,7 +1127,8 @@ impl SettingsView {
             )
         };
         let (ring, muted) = (cx.theme().primary, cx.theme().muted_foreground);
-        let tiles: Vec<AnyElement> = self.theme_names[usize::from(dark)]
+        let names = cx.global::<theme::ThemeCatalog>().names(dark);
+        let tiles: Vec<AnyElement> = names
             .iter()
             .enumerate()
             .map(|(i, name)| {
@@ -1160,33 +1197,28 @@ impl SettingsView {
                             .items_center()
                             .px(px(2.))
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_xs()
-                                    .when(selected, |d| d.font_medium())
-                                    .when(!selected, |d| d.text_color(muted))
-                                    .child(name.clone()),
+                                div().flex_1().min_w_0().child(
+                                    ui::named_label(name.clone())
+                                        .line_clamp(2)
+                                        .text_xs()
+                                        .when(selected, |d| d.font_medium())
+                                        .when(!selected, |d| d.text_color(muted)),
+                                ),
                             )
                             .when(selected, |d| {
                                 d.child(Icon::new(IconName::Check).size_3().text_color(ring))
                             }),
                     )
                     .hover(|s| s.opacity(0.85))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if dark {
-                            this.draft.general.dark_theme = pick.clone();
-                        } else {
-                            this.draft.general.light_theme = pick.clone();
-                        }
-                        cx.notify();
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.pick_theme(dark, pick.clone(), window, cx);
                     }))
                     .into_any_element()
             })
             .collect();
         h_flex()
             .flex_wrap()
+            .items_start()
             .gap_x_3()
             .gap_y_3()
             .children(tiles)
@@ -1251,7 +1283,7 @@ impl SettingsView {
                         ],
                         selected,
                         cx,
-                        |v, i| {
+                        |v, i, _, _| {
                             v.draft.general.theme =
                                 [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark]
                                     [i.min(2)];
@@ -1277,7 +1309,7 @@ impl SettingsView {
                             .collect(),
                         selected,
                         cx,
-                        |v, i| {
+                        |v, i, _, _| {
                             if let Some(p) = FONT_STEPS.get(i) {
                                 v.draft.general.ui_font_percent = *p;
                             }
@@ -1314,6 +1346,7 @@ impl SettingsView {
                     d.editor.ligatures = v
                 }))
             }
+            (Some(SQL_COLORS), _) => (self.render_sql_colors(cx), true),
             (Some("data.page_size"), _) => line(Self::number_field(&self.page_size, "rows", cx)),
             (Some("data.null_text"), _) => line(Self::text_field(&self.null_text, 140.)),
             (Some("data.fk_open_in_new_tab"), _) => line(Self::switch(
@@ -1374,7 +1407,7 @@ impl SettingsView {
                             .collect(),
                         selected,
                         cx,
-                        |v, i| {
+                        |v, i, _, _| {
                             if let Some(l) = LOG_LEVELS.get(i) {
                                 v.draft.advanced.log_level = (*l).to_owned();
                             }
@@ -1426,11 +1459,7 @@ impl SettingsView {
             (None, THEME_FILES) => {
                 let themes_dir = cx.global::<AppState>().store.themes_dir();
                 let danger = cx.theme().danger;
-                let problems: Vec<String> = self
-                    .theme_problems
-                    .iter()
-                    .map(|p| format!("Not used: {p}"))
-                    .collect();
+                let problems = cx.global::<theme::ThemeCatalog>().problems.clone();
                 line(
                     v_flex()
                         .items_end()
@@ -1441,17 +1470,18 @@ impl SettingsView {
                                 .outline()
                                 .icon(IconName::FolderOpen)
                                 .label("Open themes folder")
-                                .on_click(move |_, _, cx| {
+                                .on_click(move |_, window, cx| {
                                     // The folder may not exist yet; revealing it is still the
                                     // useful thing.
                                     let _ = std::fs::create_dir_all(&themes_dir);
+                                    theme_watch::ensure(window, cx);
                                     cx.reveal_path(&themes_dir)
                                 }),
                         )
                         .children(
                             problems
                                 .into_iter()
-                                .map(|p| div().text_xs().text_color(danger).child(p)),
+                                .map(|p| ui::named_label(p).text_xs().text_color(danger)),
                         )
                         .into_any_element(),
                 )
@@ -1680,6 +1710,7 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sql_colors.find_focus(window, cx);
         let collected = self.collect(cx);
         let modified = collected.modified_keys();
         let unsaved = self.unsaved_keys(&collected, cx).len() + self.keymap.read(cx).changed();

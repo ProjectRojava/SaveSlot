@@ -441,7 +441,7 @@ impl KeymapPage {
             }
         };
         line.border_b_1()
-            .border_color(border.opacity(0.4))
+            .border_color(crate::theme::edge(border, 0.4, cx))
             .into_any_element()
     }
 

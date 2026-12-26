@@ -3308,8 +3308,7 @@ impl MainWindow {
         let (profile, info) = (c.profile.clone(), c.session.info().clone());
         // Without a server there is nothing that could be written to.
         let runs = c.runs_statements();
-        let dark = is_dark(cx);
-        let env = env_color(profile.color, dark);
+        let env = env_color(profile.color, cx);
         h_flex()
             .size_full()
             .gap(ui::space::SM)
@@ -3320,7 +3319,7 @@ impl MainWindow {
                         div()
                             .size(px(8.))
                             .rounded_full()
-                            .bg(env.unwrap_or(muted.opacity(0.5))),
+                            .bg(env.unwrap_or(crate::theme::edge(muted, 0.5, cx))),
                     )
                     .child(
                         Label::new(profile.name.clone())
@@ -3639,9 +3638,9 @@ impl Render for MainWindow {
                     .gap(ui::space::SM)
                     .px(ui::space::LG)
                     .py(ui::space::SM)
-                    .bg(danger.opacity(0.12))
+                    .bg(crate::theme::tint(danger, 0.12, cx))
                     .border_b_1()
-                    .border_color(danger.opacity(0.4))
+                    .border_color(crate::theme::edge(danger, 0.4, cx))
                     .child(if reconnecting {
                         crate::anim::art("reconnecting-art", crate::anim::Art::Connecting, 1)
                             .into_any_element()

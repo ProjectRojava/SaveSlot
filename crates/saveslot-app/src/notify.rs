@@ -63,13 +63,19 @@ pub fn notify(window: &mut Window, cx: &mut App, notice: Notice) {
         Severity::Error => Notification::error(message),
     }
     // The id is the text itself: the same notice shown twice is one notification, not a stack.
-    .id1::<NoticeKey>(SharedString::from(format!(
-        "{}\n{}",
-        notice.title, notice.body
-    )))
+    .id1::<NoticeKey>(id(&notice.title, &notice.body))
     .title(notice.title)
     .autohide(!notice.severity.sticky());
     window.push_notification(n, cx);
+}
+
+fn id(title: &str, body: &str) -> SharedString {
+    format!("{title}\n{body}").into()
+}
+
+/// Take a notice away whose reason is gone. Nothing happens if the user has closed it.
+pub fn dismiss(window: &mut Window, cx: &mut App, title: &str, body: &str) {
+    window.remove_notification1::<NoticeKey>(id(title, body), cx);
 }
 
 #[cfg(test)]

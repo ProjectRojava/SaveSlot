@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 use crate::newer::Format;
 use crate::{Store, StoreError, atomic_write};
 
+mod colors;
+pub use colors::{EditorColors, NotAColor, PartColors, Rgb, SqlPart};
+
 /// Version 2: the default theme moved from SaveSlot Pastel to SaveSlot Pixel (see `migrate`).
 pub const SETTINGS_VERSION: u32 = 2;
 pub(crate) const FORMAT: Format = Format {
@@ -23,7 +26,7 @@ pub(crate) const FORMAT: Format = Format {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeChoice {
-    /// The remembered light/dark toggle, else the operating system's appearance.
+    /// The operating system's mode, also when it changes. The shortcut switches until then.
     System,
     Light,
     #[default]
@@ -36,6 +39,9 @@ pub const PIXEL_DARK_THEME: &str = "SaveSlot Pixel Dark";
 /// The built-in SaveSlot Pastel themes, generated from `general.pastel_hue`.
 pub const PASTEL_LIGHT_THEME: &str = "SaveSlot Pastel Light";
 pub const PASTEL_DARK_THEME: &str = "SaveSlot Pastel Dark";
+/// The built-in high-contrast themes.
+pub const HIGH_CONTRAST_LIGHT_THEME: &str = "SaveSlot High Contrast Light";
+pub const HIGH_CONTRAST_DARK_THEME: &str = "SaveSlot High Contrast Dark";
 /// Built-in theme used in light mode unless `general.light_theme` names another.
 pub const DEFAULT_LIGHT_THEME: &str = PIXEL_LIGHT_THEME;
 /// Built-in theme used in dark mode unless `general.dark_theme` names another.
@@ -76,6 +82,8 @@ pub struct Editor {
     pub line_height_percent: u32,
     /// Combine glyph sequences such as `->` into ligatures (font permitting).
     pub ligatures: bool,
+    /// The user's own colours for SQL, on top of the theme's.
+    pub colors: EditorColors,
 }
 
 /// Keys `[parameters]` accepts.
@@ -205,6 +213,7 @@ impl Default for Editor {
             font_size: 13,
             line_height_percent: 150,
             ligatures: false,
+            colors: EditorColors::default(),
         }
     }
 }
@@ -566,10 +575,18 @@ impl Store {
                 merge_into(&mut doc, &settings);
                 doc
             }
-            _ => toml::to_string_pretty(&settings)
-                .map_err(|e| StoreError::Serialize(e.to_string()))?
-                .parse()
-                .map_err(|e: toml_edit::TomlError| StoreError::Serialize(e.to_string()))?,
+            _ => {
+                let mut doc: toml_edit::DocumentMut = toml::to_string_pretty(&settings)
+                    .map_err(|e| StoreError::Serialize(e.to_string()))?
+                    .parse()
+                    .map_err(|e: toml_edit::TomlError| StoreError::Serialize(e.to_string()))?;
+                // Written once more without the sections that would be empty.
+                if let Some(editor) = doc["editor"].as_table_mut() {
+                    editor.remove("colors");
+                    colors::merge(editor, &settings.editor.colors);
+                }
+                doc
+            }
         };
         doc["needs"] = toml_edit::value(FORMAT.needs);
         let text = doc.to_string();
@@ -613,6 +630,10 @@ fn merge_into(doc: &mut toml_edit::DocumentMut, settings: &UserSettings) {
             continue;
         };
         for (key, value) in inner {
+            if (section.as_str(), key.as_str()) == ("editor", "colors") {
+                colors::merge(table, &settings.editor.colors);
+                continue;
+            }
             let new = to_edit_value(&value);
             let same = table
                 .get(&key)
@@ -986,6 +1007,190 @@ mod tests {
         assert!(text.contains("# my notes"), "{text}");
         assert!(text.contains("page_size = 200 # small"), "{text}");
         assert!(s.load_settings().settings.keybindings.is_empty());
+    }
+
+    const COLORS: &str = "version = 2\n\n[editor]\nfont_size = 18\n\n[editor.colors.dark]\n# mine\nkeyword = \"#FF6B3D\" # warm\nstring = \"#4fd1c5\"\n";
+
+    #[test]
+    fn own_colours_round_trip() {
+        let (_d, s) = store();
+        let path = write_settings(&s, "[editor.colors.dark]\nstring = \"#4FD1C5\"\n");
+        let mut settings = s.load_settings().settings;
+        let teal = Rgb([0x4f, 0xd1, 0xc5]);
+        assert_eq!(settings.editor.colors.dark[&SqlPart::String], teal);
+        assert!(settings.editor.colors.light.is_empty());
+        for part in SqlPart::ALL {
+            settings.editor.colors.light.insert(part, teal);
+        }
+        s.save_settings(&settings).unwrap();
+        assert_eq!(s.load_settings().settings, settings);
+        let text = fs::read_to_string(path).unwrap();
+        assert!(text.contains("[editor.colors.light]"), "{text}");
+        assert!(text.contains("comment = \"#4fd1c5\""), "{text}");
+        assert!(!text.contains("colors = {"), "{text}");
+    }
+
+    #[test]
+    fn a_new_file_has_only_the_colours_there_are() {
+        let (_d, s) = store();
+        let mut settings = UserSettings::default();
+        s.save_settings(&settings).unwrap();
+        let text = || fs::read_to_string(s.config_dir.join("settings.toml")).unwrap();
+        assert!(!text().contains("colors"), "{}", text());
+        fs::remove_file(s.config_dir.join("settings.toml")).unwrap();
+        settings
+            .editor
+            .colors
+            .dark
+            .insert(SqlPart::Error, Rgb([1, 2, 3]));
+        s.save_settings(&settings).unwrap();
+        assert!(
+            text().contains("[editor.colors.dark]\nerror = \"#010203\""),
+            "{}",
+            text()
+        );
+        assert!(!text().contains("light]"), "{}", text());
+    }
+
+    #[test]
+    fn a_colour_that_cannot_be_read_costs_nothing_else() {
+        for wrong in [
+            "[editor.colors.dark]\nstring = 5",
+            "[editor.colors.dark]\nstrng = \"#ffffff\"",
+            "[editor.colors.dark]\nstring = \"#+12345\"",
+            "[editor.colors.dark]\nstring = \"#fff\"",
+            "[editor.colors]\ndark = 5",
+            "colors = \"red\"",
+        ] {
+            let (_d, s) = store();
+            let path = write_settings(
+                &s,
+                &format!("version = 2\n[editor]\nfont_size = 18\n{wrong}\n"),
+            );
+            let l = s.load_settings();
+            assert_eq!(l.settings.editor.font_size, 18, "{wrong}");
+            assert_eq!(l.settings.editor.colors, EditorColors::default(), "{wrong}");
+            assert_eq!(l.notice, None, "{wrong}");
+            s.save_settings(&l.settings).unwrap();
+            let text = fs::read_to_string(path).unwrap();
+            let entry = wrong.lines().last().unwrap();
+            assert!(text.contains(entry), "{wrong}: {text}");
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_read_stays_beside_a_new_colour() {
+        let (_d, s) = store();
+        let path = write_settings(
+            &s,
+            "version = 2\n[editor.colors.dark]\nstring = 5\nstrng = \"#ffffff\"\n",
+        );
+        let mut settings = s.load_settings().settings;
+        settings
+            .editor
+            .colors
+            .dark
+            .insert(SqlPart::Number, Rgb([0, 0, 255]));
+        s.save_settings(&settings).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        for entry in ["string = 5", "strng = \"#ffffff\"", "number = \"#0000ff\""] {
+            assert!(text.contains(entry), "{entry}: {text}");
+        }
+        // The user now sets the one that could not be read.
+        settings
+            .editor
+            .colors
+            .dark
+            .insert(SqlPart::String, Rgb([0, 0, 255]));
+        s.save_settings(&settings).unwrap();
+        assert_eq!(
+            s.load_settings().settings.editor.colors,
+            settings.editor.colors
+        );
+    }
+
+    #[test]
+    fn a_reset_colour_leaves_the_file() {
+        let (_d, s) = store();
+        let path = write_settings(&s, COLORS);
+        let mut settings = s.load_settings().settings;
+        settings.editor.colors.dark.remove(&SqlPart::String);
+        s.save_settings(&settings).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("4fd1c5"), "{text}");
+        assert!(
+            text.contains("# mine\nkeyword = \"#FF6B3D\" # warm"),
+            "{text}"
+        );
+        settings.editor.colors.dark.clear();
+        s.save_settings(&settings).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("colors"), "{text}");
+        assert!(text.contains("font_size = 18"), "{text}");
+    }
+
+    #[test]
+    fn a_changed_colour_keeps_its_comments() {
+        let (_d, s) = store();
+        let path = write_settings(&s, COLORS);
+        let mut settings = s.load_settings().settings;
+        settings
+            .editor
+            .colors
+            .dark
+            .insert(SqlPart::Keyword, Rgb([1, 2, 3]));
+        s.save_settings(&settings).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("# mine\nkeyword = \"#010203\" # warm"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn colours_in_one_line_stay_so() {
+        let (_d, s) = store();
+        let path = write_settings(
+            &s,
+            "version = 2\n[editor]\ncolors = { dark = { string = \"#ffffff\", number = \"#000000\" } }\n",
+        );
+        let mut settings = s.load_settings().settings;
+        settings.editor.colors.dark.remove(&SqlPart::Number);
+        settings
+            .editor
+            .colors
+            .light
+            .insert(SqlPart::Table, Rgb([1, 2, 3]));
+        s.save_settings(&settings).unwrap();
+        let text = fs::read_to_string(path).unwrap();
+        assert_eq!(s.load_settings().settings, settings, "{text}");
+        assert_eq!(s.load_settings().notice, None, "{text}");
+    }
+
+    #[test]
+    fn saving_without_a_change_keeps_the_text() {
+        let (_d, s) = store();
+        let path = write_settings(&s, COLORS);
+        // The first save adds the settings the file lacks.
+        s.save_settings(&s.load_settings().settings).unwrap();
+        let first = fs::read_to_string(&path).unwrap();
+        assert!(
+            first.contains(COLORS.split_once("[editor.colors").unwrap().1),
+            "{first}"
+        );
+        s.save_settings(&s.load_settings().settings).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), first);
+    }
+
+    #[test]
+    fn own_colours_count_as_one_setting() {
+        let mut s = UserSettings::default();
+        s.editor.colors.dark.insert(SqlPart::String, Rgb([1, 2, 3]));
+        s.editor.colors.light.insert(SqlPart::Table, Rgb([1, 2, 3]));
+        assert_eq!(s.modified_keys(), ["editor.colors"]);
+        assert_eq!(s.clone().sanitized(), s);
+        s.reset_key("editor.colors");
+        assert_eq!(s, UserSettings::default());
     }
 
     #[test]

@@ -197,8 +197,8 @@ pub fn destructive(cx: &App) -> ButtonVariant {
     ButtonVariant::Custom(
         ButtonCustomVariant::new(cx)
             .foreground(danger)
-            .hover(danger.opacity(0.15))
-            .active(danger.opacity(0.25)),
+            .hover(crate::theme::tint(danger, 0.15, cx))
+            .active(crate::theme::tint(danger, 0.25, cx)),
     )
 }
 
@@ -275,7 +275,7 @@ pub fn badge_on(text: impl Into<SharedString>, color: Hsla, backdrop: Hsla, cx: 
         .px(px(6.))
         .py(px(1.))
         .rounded(radius(cx))
-        .bg(color.opacity(0.18))
+        .bg(crate::theme::tint(color, 0.18, cx))
         .text_color(color)
         .text_size(text::XS)
         .child(text.into());

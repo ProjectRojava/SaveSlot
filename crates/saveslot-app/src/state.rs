@@ -51,10 +51,6 @@ impl AppState {
             .clamp(160.0, 700.0)
     }
 
-    pub fn remember_dark(&mut self, dark: bool) {
-        self.settings.state.dark_mode = Some(dark);
-    }
-
     pub fn touch_last_used(&mut self, id: Uuid) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

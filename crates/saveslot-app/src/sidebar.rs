@@ -43,6 +43,7 @@ use crate::object_dialog::ObjectTarget;
 use crate::profile_connections::{ModelPhase, ProfileConnections};
 use crate::state::AppState;
 use crate::tabs::SubView;
+use crate::theme::Shade;
 use crate::ui;
 use saveslot_schema::DraftKind;
 
@@ -1116,7 +1117,7 @@ enum Tone {
 }
 
 impl Tone {
-    fn color(self, theme: &gpui_kit::component::theme::Theme, dark: bool) -> gpui_kit::Hsla {
+    fn color(self, theme: &gpui_kit::component::theme::Theme, shade: Shade) -> gpui_kit::Hsla {
         let base = match self {
             Tone::Neutral => return theme.muted_foreground,
             Tone::Danger => return theme.danger,
@@ -1127,7 +1128,12 @@ impl Tone {
             Tone::Green => theme.green,
             Tone::Yellow => theme.yellow,
         };
-        icon_tint(base, dark)
+        match shade {
+            Shade::Light => icon_tint(base, false),
+            Shade::Dark => icon_tint(base, true),
+            // Chosen to be seen as they are.
+            Shade::HighLight | Shade::HighDark => base,
+        }
     }
 }
 
@@ -1475,8 +1481,8 @@ fn render_row(
     let indent = ROW_PAD + row.depth as f32 * INDENT;
     // The selection is tinted with the accent colour and marked with a bar at its left edge: a
     // theme's list colours can make it look the same as a hovered row.
-    let (hover_bg, active_bg) = (theme.list_hover, theme.primary.opacity(0.2));
-    let dark = crate::theme::is_dark(cx);
+    let (hover_bg, active_bg) = (theme.list_hover, crate::theme::tint(theme.primary, 0.2, cx));
+    let shade = Shade::of(cx);
     let mut el = h_flex()
         .id(gpui_kit::SharedString::from(row.id.clone()))
         .debug_selector(|| format!("row-{}", row.id))
@@ -1506,7 +1512,7 @@ fn render_row(
         });
     // Indent guides: one hairline per ancestor level, through the centre of its chevron, so the
     // eye can follow a long list back to its group and schema.
-    let guide = theme.border.opacity(0.7);
+    let guide = crate::theme::edge(theme.border, 0.7, cx);
     for level in 0..row.depth {
         el = el.child(
             div()
@@ -1546,7 +1552,7 @@ fn render_row(
         Icon::new(icon)
             .size(px(14.))
             .flex_shrink_0()
-            .text_color(tone.color(theme, dark))
+            .text_color(tone.color(theme, shade))
             .into_any_element()
     });
 
@@ -1565,7 +1571,7 @@ fn render_row(
                 (
                     r,
                     gpui_kit::HighlightStyle {
-                        background_color: Some(theme.warning.opacity(0.35)),
+                        background_color: Some(crate::theme::tint(theme.warning, 0.35, cx)),
                         ..Default::default()
                     },
                 )
@@ -2640,6 +2646,38 @@ mod tests {
             badge_tags(&NodeKind::Index, &[Badge::PrimaryKey]).collect::<Vec<_>>(),
             ["PK"]
         );
+    }
+
+    #[test]
+    fn icons_can_be_seen_on_high_contrast() {
+        use crate::theme::{contrast, high_contrast_for_test, over, tint_on};
+        for (shade, dark) in [(Shade::HighLight, false), (Shade::HighDark, true)] {
+            let theme = high_contrast_for_test(dark);
+            let grounds = [
+                theme.background,
+                theme.sidebar,
+                theme.list_hover,
+                tint_on(theme.background, theme.primary, 0.2, shade),
+            ];
+            for tone in [
+                Tone::Neutral,
+                Tone::Primary,
+                Tone::Blue,
+                Tone::Magenta,
+                Tone::Cyan,
+                Tone::Green,
+                Tone::Yellow,
+                Tone::Danger,
+            ] {
+                for ground in grounds {
+                    let r = contrast(
+                        over(tone.color(&theme, shade), ground),
+                        over(ground, ground),
+                    );
+                    assert!(r >= 3.0, "{tone:?} on {ground:?}, {shade:?}: {r:.2}");
+                }
+            }
+        }
     }
 
     #[test]

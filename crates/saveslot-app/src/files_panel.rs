@@ -522,7 +522,7 @@ impl FilesPanel {
         let (muted, hover, active) = (
             theme.muted_foreground,
             theme.list_hover,
-            theme.primary.opacity(0.2),
+            crate::theme::tint(theme.primary, 0.2, cx),
         );
         let selected = self.selected.as_deref() == Some(row.path.as_path());
         let state = self.git_mark(&row.path, cx);

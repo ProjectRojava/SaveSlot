@@ -20,9 +20,9 @@ use crate::main_window::{After, MainWindow, MainWindowEvent};
 use crate::notify::{Notice, Severity, notify};
 use crate::profile_connections::{ProfileConnections, ProfileEvent};
 use crate::state::AppState;
-use crate::theme;
 use crate::ui;
 use crate::workspace_state::WorkspaceState;
+use crate::{theme, theme_watch};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{StyledExt as _, TitleBar, WindowExt as _, h_flex, v_flex};
 
@@ -109,6 +109,11 @@ impl AppView {
         let [second_step, wait] = keymap::watch_two_steps(window, cx);
         let connections = cx.new(|cx| ConnectionManager::new(window, cx));
         let sub = cx.subscribe_in(&connections, window, Self::on_manager_event);
+        theme_watch::ensure(window, cx);
+        let system = cx.observe_window_appearance(window, |_, window, cx| {
+            theme::follow_system(window, cx);
+            theme_watch::tell(window, cx);
+        });
         let manager_focus = connections.read(cx).focus_handle(cx);
         window.focus(&manager_focus, cx);
         Self {
@@ -118,7 +123,7 @@ impl AppView {
             focus,
             splash_timer: None,
             reopen: None,
-            _subs: vec![sub, lost, keys, second_step, wait],
+            _subs: vec![sub, lost, keys, second_step, wait, system],
             main_subs: Vec::new(),
         }
     }
@@ -625,10 +630,10 @@ impl Render for AppView {
             }))
             .on_action(cx.listener(|_, _: &ToggleTheme, window, cx| {
                 let dark = theme::toggle(cx);
+                theme_watch::tell(window, cx);
                 let state = cx.global_mut::<AppState>();
-                state.remember_dark(dark);
                 // An explicit Light/Dark setting follows the toggle, or the next start would
-                // undo it; `System` keeps using the remembered toggle instead.
+                // undo it; with `System` it lasts until the system changes.
                 let general = &mut state.settings.user.general;
                 if general.theme != saveslot_store::ThemeChoice::System {
                     general.theme = if dark {

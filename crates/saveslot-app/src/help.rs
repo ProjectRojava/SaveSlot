@@ -132,7 +132,7 @@ fn section_card((title, rows): &Section, cx: &App) -> Stateful<Div> {
                 .px(ui::space::MD)
                 .py(px(5.))
                 .border_t_1()
-                .border_color(theme.border.opacity(0.5))
+                .border_color(crate::theme::edge(theme.border, 0.5, cx))
                 .child(
                     h_flex()
                         .min_w_0()

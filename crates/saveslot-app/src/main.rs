@@ -166,6 +166,8 @@ mod settings_ui_tests;
 mod settings_view;
 mod sidebar;
 mod source_tab;
+#[cfg(test)]
+mod sql_colors_ui_tests;
 mod state;
 mod structure;
 #[cfg(test)]
@@ -183,6 +185,9 @@ mod test_data_dialog;
 #[cfg(test)]
 mod test_data_ui_tests;
 mod theme;
+#[cfg(test)]
+mod theme_ui_tests;
+mod theme_watch;
 #[cfg(test)]
 mod tx_ui_tests;
 mod ui;
@@ -264,7 +269,6 @@ fn main() {
         tracing::warn!(error = %e, "could not import the filter history");
     }
     let window_state = saved.window.unwrap_or_default();
-    let saved_dark = saved.dark_mode;
 
     let app = gpui_kit::application().with_assets(assets::Assets);
     app.run(move |cx| {
@@ -308,7 +312,7 @@ fn main() {
         let window = gpui_kit::open_window(options, cx, move |window, cx| {
             theme::init_theme(
                 window,
-                theme::initial_dark(user_settings.general.theme, saved_dark),
+                theme::initial_dark(user_settings.general.theme),
                 cx,
             );
             theme::apply_ui_scale(cx, user_settings.general.ui_font_percent);

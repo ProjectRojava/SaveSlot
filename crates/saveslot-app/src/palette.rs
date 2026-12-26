@@ -565,7 +565,7 @@ impl SearchPalette {
 
 /// Each piece's id is where it starts in `text`.
 fn highlighted(text: &str, ranges: &[Range<usize>], cx: &App) -> gpui_kit::AnyElement {
-    let hl = cx.theme().warning.opacity(0.35);
+    let hl = crate::theme::tint(cx.theme().warning, 0.35, cx);
     let mut row = h_flex();
     let mut at = 0;
     for r in ranges {

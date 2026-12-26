@@ -75,8 +75,9 @@ pub use secrets::{
 };
 pub use settings::{
     Advanced, Connections, DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, DEFAULT_PASTEL_HUE, Data,
-    General, History, LoadedSettings, Map, PASTEL_DARK_THEME, PASTEL_LIGHT_THEME, PIXEL_DARK_THEME,
-    PIXEL_LIGHT_THEME, SETTINGS_VERSION, ThemeChoice, UserSettings,
+    EditorColors, General, HIGH_CONTRAST_DARK_THEME, HIGH_CONTRAST_LIGHT_THEME, History,
+    LoadedSettings, Map, NotAColor, PASTEL_DARK_THEME, PASTEL_LIGHT_THEME, PIXEL_DARK_THEME,
+    PIXEL_LIGHT_THEME, PartColors, Rgb, SETTINGS_VERSION, SqlPart, ThemeChoice, UserSettings,
 };
 pub use snapshots::{ModelSnapshots, SnapshotInfo};
 use std::path::{Path, PathBuf};
@@ -134,8 +135,6 @@ impl Default for WindowState {
 pub struct AppStateFile {
     #[serde(default)]
     pub window: Option<WindowState>,
-    #[serde(default)]
-    pub dark_mode: Option<bool>,
     /// Profile id -> unix seconds of the last successful connect (list sort order).
     #[serde(default)]
     pub last_used: std::collections::BTreeMap<String, u64>,
@@ -455,7 +454,6 @@ mod tests {
                 width: 3.0,
                 height: 4.0,
             }),
-            dark_mode: Some(true),
             last_used: Default::default(),
             last_server: [("id".to_owned(), "CockroachDB v26.4.0".to_owned())].into(),
             sidebar_width: Some(300.0),
@@ -467,6 +465,19 @@ mod tests {
         };
         s.save_state(&st).unwrap();
         assert_eq!(s.load_state(), st);
+    }
+
+    /// SaveSlot up to 0.9 kept the last switch between light and dark there.
+    #[test]
+    fn a_state_file_with_the_old_switch_is_read() {
+        let (_d, s) = store();
+        fs::create_dir_all(&s.config_dir).unwrap();
+        let file = s.config_dir.join("state.json");
+        fs::write(&file, r#"{"dark_mode":true,"sidebar_width":300.0}"#).unwrap();
+        let state = s.load_state();
+        assert_eq!(state.sidebar_width, Some(300.0));
+        s.save_state(&state).unwrap();
+        assert!(!fs::read_to_string(file).unwrap().contains("dark_mode"));
     }
 
     #[test]

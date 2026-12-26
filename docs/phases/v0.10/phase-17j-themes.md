@@ -8,6 +8,8 @@
 | **Unblocks** | — |
 | **Size** | S |
 
+Design: [Themes](../../superpowers/specs/2026-12-26-themes-design.md). Build plan: [Themes](../../superpowers/plans/2026-12-26-themes.md). Decision: [ADR-103](../../decisions/ADR-103-own-sql-colours-live-themes-and-high-contrast.md).
+
 ## Goal
 
 Finish what users need to make SaveSlot look like home, on top of the theme work that already exists (CU-3).

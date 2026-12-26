@@ -4,13 +4,14 @@ Open **Settings** from the toolbar, the application menu (macOS), or Ctrl/Cmd+`,
 
 | Setting | What it does | Applies |
 |---|---|---|
-| Theme | Dark (default), light, or System (follow the operating system) | immediately |
+| Theme | Dark (default), light, or System (follow the operating system, also while SaveSlot runs) | immediately |
 | Light theme / Dark theme | which theme is used in each mode | immediately |
 | SaveSlot Pastel hue | colour of the SaveSlot Pastel themes (preset swatches, or 0–359°) | immediately |
 | Interface size | 100–200 % | immediately (fixed-size labels don't scale) |
 | Reduce motion | Off (default). On: the loading, saving and other animations show as still pictures, and the splash screen is not played | immediately |
 | Splash screen | On (default): SaveSlot plays its splash for about 5 seconds when it starts; any key or click skips it | next start |
 | Editor font, size, line height, ligatures | the SQL editor's text (size scales with the interface size; empty font = default monospace) | immediately |
+| SQL colours | your own colours for keywords, tables, strings and more; see [SQL colours](#sql-colours) | immediately |
 | Rows per page | table viewer page size (50–5,000) | tabs opened afterwards |
 | Max rows in query results | default row cap (100–100,000) | query tabs opened afterwards |
 | NULL is shown as | text shown for NULL in grids | immediately |
@@ -43,10 +44,17 @@ Built-in themes:
 | | Light | Dark |
 |---|---|---|
 | SaveSlot | SaveSlot Pixel Light (the default), SaveSlot Pastel Light | SaveSlot Pixel Dark (the default), SaveSlot Pastel Dark |
+| High contrast | SaveSlot High Contrast Light | SaveSlot High Contrast Dark |
 | Classic | Solarized Light, Gruvbox Light, One Light, Catppuccin Latte, GitHub Light | Solarized Dark, Gruvbox Dark, One Dark, Catppuccin Mocha, GitHub Dark, Nord, Dracula, Tokyo Night |
 | Plain | Default Light | Default Dark |
 
 **SaveSlot Pastel hue** recolours both SaveSlot Pastel themes: buttons, selection and SQL keywords follow the hue, and in the light theme the background tint does too. SaveSlot Pastel Dark always has a black background with grey panels. Pick a swatch, or type any hue in degrees (0 red, 120 green, 250 lavender, the default). Red, amber and green keep their meaning (errors, warnings, success) whatever the hue. The classic themes are not affected.
+
+### High contrast
+
+**SaveSlot High Contrast Light** and **SaveSlot High Contrast Dark** are for when other themes are hard to read. Text has a contrast of at least 7:1 with its background, and borders and icons at least 3:1. Tints are weaker, a selected cell has a clear outline, and the status bar has no colour of its own. In the light theme SQL colours are all dark, so they look more alike than in other themes.
+
+A colour you picked for a connection yourself is shown as it is.
 
 ### SaveSlot Pixel
 
@@ -58,14 +66,58 @@ The SaveSlot Pixel themes are the default look: square controls, 2 px borders on
 - **Your own themes** cannot be pixel themes, and a theme file that reuses the name *SaveSlot Pixel Dark* or *SaveSlot Pixel Light* is listed as a conflict.
 - **Going back to an older SaveSlot:** 0.10 and later stop with an explanation and change nothing (see [Troubleshooting](troubleshooting.md#saveslot-cant-open-your-files)). For 0.7 or earlier: this version saves a newer settings file. The older version cannot read it, sets it aside (as `settings.toml.corrupt-` followed by a timestamp) and starts with default settings. Your settings are not lost: the set-aside file is in the same folder, but you would need to copy values back by hand.
 
-Ctrl/Cmd+Alt+T switches between light and dark. When Theme is set to Light or Dark, switching also changes that setting, so the app starts in the same mode next time.
+### Light and dark
+
+With Theme set to **System**, SaveSlot changes when your system does. Ctrl/Cmd+Alt+T switches between light and dark. With **System**, that lasts until your system changes or SaveSlot restarts. With **Light** or **Dark**, it changes the setting, so the app starts in the same mode next time.
+
+On Linux, some desktops do not report whether they are light or dark. SaveSlot is then light with **System**. Choose **Dark** if you want it dark.
 
 ### Your own themes
 1. In Settings → Appearance, click **Open themes folder** (`themes/` in the config folder).
-2. Add a theme file (`.json`). The format is the gpui-component theme format: a set with a `name` and a `themes` list. Each theme has a `name`, a `mode` (`light` or `dark`) and `colors`. The default theme in the [gpui-kit repository](https://github.com/longbridge/gpui-kit) (`default-theme.json`) is a good starting point. Keys a file leaves out keep the library defaults.
-3. Reopen Settings and pick the theme under **Light theme** or **Dark theme**. Each theme is shown as a small preview of its background, text and accent colours.
+2. Add a theme file (`.json`). The format is the gpui-component theme format: a set with a `name` and a `themes` list. Each theme has a `name`, a `mode` (`light` or `dark`) and `colors`. The default theme in the [gpui-kit repository](https://github.com/longbridge/gpui-kit) (`default-theme.json`) is a good starting point. Colours, fonts and shadows a file leaves out keep the library defaults. If it names no text colour for buttons, SaveSlot uses black or white where the theme's text could not be read on them.
+3. Pick the theme under **Light theme** or **Dark theme**. Each theme is shown as a small preview of its background, text and accent colours.
 
-A theme file cannot change corners: the SaveSlot Pixel themes are square, and every other theme, your own included, uses 4 px rounded corners. A file that cannot be read or parsed is listed in Settings, and so is a theme that reuses an existing name; the rest still load. If the theme named in `settings.toml` is missing, the built-in theme for that mode is used.
+Changes show as soon as you save the file, so you can keep it open beside SaveSlot. If a file breaks, SaveSlot says what is wrong and keeps the last good version until you mend the file or restart. If the theme you use is deleted, SaveSlot uses the built-in theme for that mode and returns to yours when the file is back.
+
+- If a file in the themes folder is a link to a file elsewhere, SaveSlot sees changes when you open Settings.
+- If you make the themes folder yourself while SaveSlot runs, open Settings once.
+
+A theme file cannot change corners: the SaveSlot Pixel themes are square, and every other theme, your own included, uses 4 px rounded corners. A file that cannot be read or parsed, or has a theme without a name, is listed in Settings, and so is a theme that reuses an existing name; the rest still load. If the theme named in `settings.toml` is missing, SaveSlot tells you and uses the built-in theme for that mode.
+
+## SQL colours
+
+**Settings → Editor → SQL colours** changes single colours of SQL. They replace the theme's wherever SaveSlot shows code, and stay when you change the theme.
+
+1. Choose **Dark themes** or **Light themes**. Each has colours of its own, because a colour that reads well on black often does not on white.
+2. Click a swatch to pick a colour, or type it like `#4fd1c5`. The preview shows it on the theme you chose for that mode.
+3. Click **Save**.
+
+The ↶ beside a colour gives back the theme's. **Reset all** does so for the kind of theme on display. If one of your colours is hard to read on the background, a line under the preview says which. Another line tells you when error messages, which have the colour of the error underline, would be hard to read. You can still use such a colour. Colours cannot be see-through: SaveSlot ignores the picker's *Alpha*.
+
+In `settings.toml` only the colours you changed are listed:
+
+```toml
+[editor.colors.dark]
+string = "#4fd1c5"
+
+[editor.colors.light]
+string = "#0f6b66"
+```
+
+| In the file | Colours |
+|---|---|
+| `keyword` | keywords |
+| `table` | tables and views, also `WITH` names |
+| `column` | columns, also keys in JSON |
+| `alias` | aliases |
+| `function` | functions |
+| `string` | strings |
+| `number` | numbers |
+| `comment` | comments |
+| `parameter` | parameters, also variables in PL/pgSQL |
+| `error` | the line under an error, and its message |
+
+A name or colour SaveSlot does not understand has no effect and stays in the file. The log names it.
 
 ## Keyboard shortcuts
 

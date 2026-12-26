@@ -62,8 +62,12 @@ fn env_title(tag: EnvTag) -> Option<&'static str> {
     }
 }
 
-/// Dark text on an environment colour: the colours are pastel (light) in both themes.
-fn ink_on(color: Hsla) -> Hsla {
+/// Text on an environment colour. Those are pastel (light) in both modes, so it is dark, except on
+/// high contrast.
+fn ink_on(color: Hsla, cx: &App) -> Hsla {
+    if crate::theme::is_high_contrast(cx) {
+        return crate::theme::black_or_white_on(color);
+    }
     hsla(color.h, 0.35, 0.12, 1.)
 }
 
@@ -100,6 +104,7 @@ fn pill(
     icon: IconName,
     text: impl Into<SharedString>,
     color: Hsla,
+    cx: &App,
 ) -> Stateful<Div> {
     h_flex()
         .id(id)
@@ -108,9 +113,9 @@ fn pill(
         .px(px(7.))
         .gap(px(5.))
         .rounded_full()
-        .bg(color.opacity(0.16))
+        .bg(crate::theme::tint(color, 0.16, cx))
         .border_1()
-        .border_color(color.opacity(0.35))
+        .border_color(crate::theme::edge(color, 0.35, cx))
         .text_color(color)
         .font_weight(FontWeight::MEDIUM)
         .child(Icon::new(icon).size_3())
@@ -214,9 +219,10 @@ impl MainWindow {
         // A DDL folder has no server whose health, sessions or operations could be shown.
         let runs = c.runs_statements();
         let network = info.capabilities.contains(Capabilities::NETWORK);
-        let env = env_color(profile.color, dark);
+        let env = env_color(profile.color, cx);
         // The environment has the block and the top edge; the database has the background.
         let (tinted, quiet) = brand_color(info.engine, dark)
+            .filter(|_| !crate::theme::is_high_contrast(cx))
             .map_or((bar, muted), |brand| brand_bar(brand, bar, muted, fg, dark));
 
         let mut left: Vec<AnyElement> = Vec::new();
@@ -242,7 +248,7 @@ impl MainWindow {
                     .px(px(10.))
                     .gap(px(6.))
                     .bg(color)
-                    .text_color(ink_on(color))
+                    .text_color(ink_on(color, cx))
                     .font_weight(FontWeight::SEMIBOLD)
                     // A custom colour shows the profile's name: data, not a label.
                     .when(named.is_none(), |el| ui::data_font(el, cx))
@@ -430,6 +436,7 @@ impl MainWindow {
                     IconName::ArrowRightLeft,
                     t!("status-transactions", count = open_tx.len()),
                     yellow,
+                    cx,
                 )
                 .cursor_pointer()
                 .tooltip(tip(t!("status-transactions-tip")))
@@ -462,6 +469,7 @@ impl MainWindow {
                     IconName::PencilLine,
                     t!("status-pending", count = total),
                     yellow,
+                    cx,
                 )
                 .cursor_pointer()
                 .tooltip(tip(t!("status-pending-tip")))
@@ -479,6 +487,7 @@ impl MainWindow {
                     IconName::Lock,
                     t!("main-window-read-only"),
                     quiet,
+                    cx,
                 )
                 .debug_selector(|| "status-read-only".into())
                 .tooltip(tip(t!("status-read-only-tip")))

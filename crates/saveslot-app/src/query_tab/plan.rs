@@ -638,7 +638,11 @@ impl QueryTab {
                         border
                     })
                     .rounded(px(4.))
-                    .bg(if hot >= 0.3 { warn.opacity(0.35) } else { bg })
+                    .bg(if hot >= 0.3 {
+                        crate::theme::tint(warn, 0.35, cx)
+                    } else {
+                        bg
+                    })
                     .text_size(ui::text::SM)
                     .cursor_pointer()
                     .overflow_hidden()
@@ -703,7 +707,7 @@ impl QueryTab {
                         border
                     })
                     .bg(if b.self_share >= 0.3 {
-                        warn.opacity(0.45)
+                        crate::theme::tint(warn, 0.45, cx)
                     } else {
                         bg
                     })
