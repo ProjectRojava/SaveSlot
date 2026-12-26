@@ -1483,9 +1483,7 @@ impl Render for DataTab {
             .on_action(cx.listener(|this, _: &ClearValueFilters, w, cx| {
                 this.update_value_filters(w, cx, |v| v.clear())
             }))
-            .on_action(
-                cx.listener(|this, _: &QuickFilterColumn, w, cx| this.open_quick_filter(w, cx)),
-            )
+            .on_action(cx.listener(|this, _: &FilterColumn, w, cx| this.open_quick_filter(w, cx)))
             .on_action(
                 cx.listener(|this, _: &GoToReferencedRow, w, cx| this.go_to_referenced_row(w, cx)),
             )

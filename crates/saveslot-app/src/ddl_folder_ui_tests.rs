@@ -1314,7 +1314,7 @@ fn an_action_that_needs_a_server_does_nothing(cx: &mut TestAppContext) {
         (&t, "DropObject"),
         (&t, "ModifyTable"),
         (&t, "EditComment"),
-        (&t, "SelectStarQuery"),
+        (&t, "NewSelectQuery"),
         (&t, "ExportRelation"),
         (&v, "ImportIntoTable"),
         (&v, "GenerateTestData"),

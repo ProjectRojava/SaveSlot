@@ -277,7 +277,7 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
     ),
     b(
         "ctrl-q",
-        "QuickDocumentation",
+        "ShowDocumentation",
         Some(CTX_SIDEBAR),
         "Quick documentation",
     ),
@@ -594,7 +594,7 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
     ),
     b(
         "ctrl-q",
-        "QuickDocumentation",
+        "ShowDocumentation",
         Some(CTX_SQL_EDITOR),
         "Quick documentation for the name",
     ),
@@ -636,10 +636,24 @@ pub const DEFAULT_BINDINGS: &[Binding] = &[
     ),
     b(
         m!("h"),
-        "ToggleHistory",
+        "ToggleQueryHistory",
         Some(CTX_SQL_EDITOR),
         "Show or hide the query history",
     ),
+];
+
+/// Names of actions that were renamed, with the name they have now. Shortcuts saved under the old
+/// one keep working, so an entry is never removed.
+pub const ALIASES: &[(&str, &str)] = &[
+    ("ToggleHistory", "ToggleQueryHistory"),
+    ("ShowHistory", "ShowFileHistory"),
+    ("DiffWithHead", "CompareWithHead"),
+    ("MaintenanceDialog", "RunMaintenance"),
+    ("CockroachJobDialog", "RunCockroachJob"),
+    ("VirtualKeys", "EditVirtualKeys"),
+    ("QuickDocumentation", "ShowDocumentation"),
+    ("QuickFilterColumn", "FilterColumn"),
+    ("SelectStarQuery", "NewSelectQuery"),
 ];
 
 /// Actions that are deliberately reachable only from a menu, a button or a dialog.
@@ -650,9 +664,9 @@ pub const DATA_ACTIONS: &[&str] = &["CopyAsTemplate"];
 
 pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("ShowProblems", "status bar of a DDL folder"),
-    ("DiffWithHead", "compare button of the editor toolbar"),
+    ("CompareWithHead", "compare button of the editor toolbar"),
     (
-        "ShowHistory",
+        "ShowFileHistory",
         "clock button of the editor toolbar and the Files window's context menu",
     ),
     (
@@ -709,7 +723,7 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("FilterIsNotNull", "grid context menu"),
     ("FilterInSelection", "grid context menu"),
     ("ClearValueFilters", "grid context menu"),
-    ("QuickFilterColumn", "grid context menu"),
+    ("FilterColumn", "grid context menu"),
     ("ShowReferencingRows", "grid context menu"),
     ("InspectCell", "grid context menu"),
     ("ToggleHiddenColumns", "status bar button"),
@@ -719,7 +733,7 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("OpenStructure", "tree context menu"),
     ("CopyName", "tree context menu"),
     ("CopyQualifiedName", "tree context menu"),
-    ("SelectStarQuery", "tree context menu"),
+    ("NewSelectQuery", "tree context menu"),
     ("ExportRelation", "tree context menu"),
     ("ExportSchemaTables", "tree context menu (schema)"),
     ("ImportIntoTable", "tree context menu (table)"),
@@ -735,9 +749,9 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("RunSqlScript", "tree context menu (database)"),
     ("SearchData", "tree context menu (database, schema)"),
     ("GenerateTestData", "tree context menu (table)"),
-    ("MaintenanceDialog", "tree context menu (table)"),
+    ("RunMaintenance", "tree context menu (table)"),
     ("EditGrants", "tree context menu (table, schema)"),
-    ("CockroachJobDialog", "tree context menu (table)"),
+    ("RunCockroachJob", "tree context menu (table)"),
     ("EditTemplates", "grid context menu and Export dialog"),
     ("ShowSource", "tree context menu"),
     ("CopyDdl", "tree context menu"),
@@ -751,7 +765,7 @@ pub const UNBOUND_ACTIONS: &[(&str, &str)] = &[
     ("CompareSchema", "tree context menu (schema)"),
     ("ShowDiagram", "tree context menu (schema, table)"),
     ("SaveSnapshot", "tree context menu (schema)"),
-    ("VirtualKeys", "tree context menu (table)"),
+    ("EditVirtualKeys", "tree context menu (table)"),
     ("EditSource", "tree context menu (function, trigger, rule)"),
     ("NewFunction", "tree context menu (schema)"),
     ("NewProcedure", "tree context menu (schema)"),
@@ -836,7 +850,7 @@ pub const NEEDS_SERVER: &[&str] = &[
     "FilterIsNotNull",
     "FilterInSelection",
     "ClearValueFilters",
-    "QuickFilterColumn",
+    "FilterColumn",
     "GoToReferencedRow",
     "ShowReferencingRows",
     "InspectCell",
@@ -864,7 +878,7 @@ pub const NEEDS_SERVER: &[&str] = &[
     "OpenData",
     "OpenStructure",
     "OpenInfo",
-    "SelectStarQuery",
+    "NewSelectQuery",
     "ExportRelation",
     "ExportSchemaTables",
     "ImportIntoTable",
@@ -877,9 +891,9 @@ pub const NEEDS_SERVER: &[&str] = &[
     "RunSqlScript",
     "SearchData",
     "GenerateTestData",
-    "MaintenanceDialog",
+    "RunMaintenance",
     "EditGrants",
-    "CockroachJobDialog",
+    "RunCockroachJob",
     "ManageRoles",
     "EditComment",
     "DropObject",
@@ -950,7 +964,7 @@ pub const WORKS_WITHOUT_SERVER: &[&str] = &[
     "UnfoldAll",
     "TriggerCompletion",
     "ShowCodeActions",
-    "ToggleHistory",
+    "ToggleQueryHistory",
     "NextDifference",
     "PreviousDifference",
     "Refresh",
@@ -962,7 +976,7 @@ pub const WORKS_WITHOUT_SERVER: &[&str] = &[
     "ShowSource",
     "CopyDdl",
     "ToggleFavorite",
-    "QuickDocumentation",
+    "ShowDocumentation",
     "GoToObject",
     "FindAction",
     "SearchEverywhere",
@@ -986,7 +1000,7 @@ pub const WORKS_WITHOUT_SERVER: &[&str] = &[
     "GenerateSql",
     "CompareSchema",
     "ShowDiagram",
-    "VirtualKeys",
+    "EditVirtualKeys",
     "SaveSnapshot",
     "ShowShortcuts",
     "OpenSettings",
@@ -995,8 +1009,8 @@ pub const WORKS_WITHOUT_SERVER: &[&str] = &[
     "ToggleFiles",
     "SaveFile",
     "SaveFileAs",
-    "ShowHistory",
-    "DiffWithHead",
+    "ShowFileHistory",
+    "CompareWithHead",
     "ShowAbout",
     "ReportBug",
     "CloseTab",
@@ -1189,8 +1203,12 @@ fn build(cx: &App, keys: &str, action: &str, context: Option<&str>) -> Result<Ke
     if let Some(p) = chord_problem(keys) {
         return Err(p);
     }
+    let name = ALIASES
+        .iter()
+        .find(|(old, _)| *old == action)
+        .map_or(action, |(_, new)| new);
     let act = cx
-        .build_action(&format!("saveslot::{action}"), None)
+        .build_action(&format!("saveslot::{name}"), None)
         .map_err(|_| format!("`{action}` is not an action"))?;
     let predicate = match context {
         Some(c) => Some(std::rc::Rc::new(

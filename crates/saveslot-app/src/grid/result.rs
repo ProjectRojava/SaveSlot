@@ -338,7 +338,7 @@ impl TableDelegate for ResultSetDelegate {
             .menu("Filter: starts with this value", Box::new(FilterStartsWith))
             .menu("Filter: is NULL", Box::new(FilterIsNull))
             .menu("Filter: is not NULL", Box::new(FilterIsNotNull))
-            .menu("Quick filter on this column…", Box::new(QuickFilterColumn));
+            .menu("Quick filter on this column…", Box::new(FilterColumn));
         if !self.filters.is_empty() {
             m = m.menu("Clear value filters", Box::new(ClearValueFilters));
         }

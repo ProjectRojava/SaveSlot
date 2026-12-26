@@ -89,6 +89,21 @@ fn every_action_says_whether_it_needs_a_server(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn an_old_action_name_still_binds(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(|cx| {
+        let old = [("ctrl-alt-q".to_owned(), "ToggleHistory".to_owned())].into();
+        assert_eq!(keymap::apply_overrides(cx, &old), Vec::<String>::new());
+        let km = cx.key_bindings();
+        let found = km
+            .borrow()
+            .bindings()
+            .any(|b| b.action().name() == "saveslot::ToggleQueryHistory");
+        assert!(found, "the new action is bound");
+    });
+}
+
+#[gpui_kit::test]
 fn keybinding_overrides_apply_and_bad_ones_are_reported(cx: &mut TestAppContext) {
     setup(cx);
     cx.update(|cx| {

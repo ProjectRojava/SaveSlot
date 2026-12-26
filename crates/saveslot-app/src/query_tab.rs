@@ -2738,7 +2738,7 @@ impl Render for QueryTab {
                     "history",
                     IconName::ClockArrowLeft,
                     t!("query-history"),
-                    &ToggleHistory,
+                    &ToggleQueryHistory,
                 )
                 .selected(self.show_history)
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -3295,9 +3295,9 @@ impl Render for QueryTab {
             .on_action(cx.listener(|this, _: &FilterIsNotNull, _, cx| {
                 this.filter_result_by_value(saveslot_core::ValueOp::IsNotNull, cx)
             }))
-            .on_action(cx.listener(|this, _: &QuickFilterColumn, w, cx| {
-                this.open_result_quick_filter(w, cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &FilterColumn, w, cx| this.open_result_quick_filter(w, cx)),
+            )
             .on_action(cx.listener(|this, _: &ClearValueFilters, _, cx| {
                 if let Some((tab, _, _)) = this.selected_cell {
                     this.change_result_filters(tab, cx, ResultSetDelegate::clear_value_filters);
@@ -3360,9 +3360,11 @@ impl Render for QueryTab {
             .key_context(CTX_SQL_EDITOR)
             .size_full()
             .on_action(cx.listener(|this, _: &SaveFile, w, cx| this.save_file(w, cx)))
-            .on_action(cx.listener(|this, _: &ShowHistory, _, cx| this.show_history(cx)))
+            .on_action(cx.listener(|this, _: &ShowFileHistory, _, cx| this.show_history(cx)))
             .on_action(
-                cx.listener(|this, _: &DiffWithHead, window, cx| this.diff_with_head(window, cx)),
+                cx.listener(|this, _: &CompareWithHead, window, cx| {
+                    this.diff_with_head(window, cx)
+                }),
             )
             .on_action(cx.listener(|this, _: &ToggleBookmark, _, cx| this.toggle_bookmark(cx)))
             .on_action(cx.listener(|this, _: &ToggleMnemonicBookmark, window, cx| {
@@ -3426,7 +3428,7 @@ impl Render for QueryTab {
             .on_action(cx.listener(|this, _: &FoldAll, _, cx| this.fold_all(cx)))
             .on_action(cx.listener(|this, _: &UnfoldAll, _, cx| this.unfold_all(cx)))
             .on_action(
-                cx.listener(|this, _: &QuickDocumentation, w, cx| this.quick_documentation(w, cx)),
+                cx.listener(|this, _: &ShowDocumentation, w, cx| this.quick_documentation(w, cx)),
             )
             .on_action(
                 cx.listener(|this, _: &TriggerCompletion, w, cx| this.trigger_completion(w, cx)),
@@ -3434,7 +3436,7 @@ impl Render for QueryTab {
             .on_action(
                 cx.listener(|this, _: &ShowCodeActions, w, cx| this.show_code_actions(w, cx)),
             )
-            .on_action(cx.listener(|this, _: &ToggleHistory, _, cx| {
+            .on_action(cx.listener(|this, _: &ToggleQueryHistory, _, cx| {
                 this.show_history = !this.show_history;
                 cx.notify();
             }))

@@ -1518,7 +1518,7 @@ impl TableDelegate for PagedTableDelegate {
                     "Filter: any of the selected values",
                     Box::new(FilterInSelection),
                 )
-                .menu("Quick filter on this column…", Box::new(QuickFilterColumn));
+                .menu("Quick filter on this column…", Box::new(FilterColumn));
         }
         if let Some(d) = self.description() {
             let focused = self

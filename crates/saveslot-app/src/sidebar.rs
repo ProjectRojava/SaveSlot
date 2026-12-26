@@ -1378,8 +1378,8 @@ pub(crate) fn ddl_menu_items(kind: MenuKind) -> &'static [(&'static str, &'stati
             ("Generate SQL…", "GenerateSql"),
             ("Copy DDL", "CopyDdl"),
             ("Dependencies", "ShowDependencies"),
-            ("Virtual keys and columns…", "VirtualKeys"),
-            ("Quick documentation", "QuickDocumentation"),
+            ("Virtual keys and columns…", "EditVirtualKeys"),
+            ("Quick documentation", "ShowDocumentation"),
             ("Copy name", "CopyName"),
             ("Copy qualified name", "CopyQualifiedName"),
             ("Add to or remove from favorites", "ToggleFavorite"),
@@ -1391,7 +1391,7 @@ pub(crate) fn ddl_menu_items(kind: MenuKind) -> &'static [(&'static str, &'stati
             ("Generate SQL…", "GenerateSql"),
             ("Copy DDL", "CopyDdl"),
             ("Dependencies", "ShowDependencies"),
-            ("Quick documentation", "QuickDocumentation"),
+            ("Quick documentation", "ShowDocumentation"),
             ("Copy name", "CopyName"),
             ("Add to or remove from favorites", "ToggleFavorite"),
             ("Add to or remove from bookmarks", "ToggleBookmark"),
@@ -1417,7 +1417,7 @@ fn can_modify(kind: ObjectKind, caps: Capabilities) -> bool {
 
 fn database_menu(mut menu: PopupMenu, caps: Capabilities, maintenance: bool) -> PopupMenu {
     if maintenance && caps.contains(Capabilities::MAINTENANCE) {
-        menu = menu.menu("Maintenance…", Box::new(MaintenanceDialog));
+        menu = menu.menu("Maintenance…", Box::new(RunMaintenance));
     }
     if caps.contains(Capabilities::USER_TYPES) {
         menu = menu.menu("New schema…", Box::new(NewSchema));
@@ -1762,7 +1762,7 @@ fn render_row(
                 .menu("Export tables…", Box::new(ExportSchemaTables))
                 .menu("Grants…", Box::new(EditGrants));
             let m = if maintains.schema {
-                m.menu("Maintenance…", Box::new(MaintenanceDialog))
+                m.menu("Maintenance…", Box::new(RunMaintenance))
             } else {
                 m
             };
@@ -1839,22 +1839,22 @@ fn render_row(
                 .menu("Generate SQL…", Box::new(GenerateSql))
                 .menu("Copy DDL", Box::new(CopyDdl))
                 .menu("Dependencies", Box::new(ShowDependencies))
-                .menu("Virtual keys and columns…", Box::new(VirtualKeys))
-                .menu("Quick documentation", Box::new(QuickDocumentation))
+                .menu("Virtual keys and columns…", Box::new(EditVirtualKeys))
+                .menu("Quick documentation", Box::new(ShowDocumentation))
                 .menu("Edit comment…", Box::new(EditComment))
                 .menu("Copy name", Box::new(CopyName))
                 .menu("Copy qualified name", Box::new(CopyQualifiedName))
-                .menu("SELECT * in new query tab", Box::new(SelectStarQuery))
+                .menu("SELECT * in new query tab", Box::new(NewSelectQuery))
                 .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
                 .menu("Add to or remove from bookmarks", Box::new(ToggleBookmark))
                 .menu("Export…", Box::new(ExportRelation))
                 .menu("Import data…", Box::new(ImportIntoTable))
                 .menu("Generate test data…", Box::new(GenerateTestData))
-                .menu("Maintenance…", Box::new(MaintenanceDialog))
+                .menu("Maintenance…", Box::new(RunMaintenance))
                 .menu("Grants…", Box::new(EditGrants))
                 .menu(
                     "Backup, restore, export, import…",
-                    Box::new(CockroachJobDialog),
+                    Box::new(RunCockroachJob),
                 )
                 .menu("Copy to…", Box::new(CopyRelationTo))
                 .menu("Drop…", Box::new(DropObject))
@@ -1863,7 +1863,7 @@ fn render_row(
         MenuKind::Index => {
             let m = menu.menu("Modify index…", Box::new(ModifyObject));
             let m = if maintains.index {
-                m.menu("Maintenance…", Box::new(MaintenanceDialog))
+                m.menu("Maintenance…", Box::new(RunMaintenance))
             } else {
                 m
             };
@@ -1879,7 +1879,7 @@ fn render_row(
         .menu("Generate SQL…", Box::new(GenerateSql))
         .menu("Copy DDL", Box::new(CopyDdl))
         .menu("Dependencies", Box::new(ShowDependencies))
-        .menu("Quick documentation", Box::new(QuickDocumentation))
+        .menu("Quick documentation", Box::new(ShowDocumentation))
         .menu("Edit comment…", Box::new(EditComment))
         .menu("Copy name", Box::new(CopyName))
         .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
@@ -1892,7 +1892,7 @@ fn render_row(
             .menu("Generate SQL…", Box::new(GenerateSql))
             .menu("Copy DDL", Box::new(CopyDdl))
             .menu("Dependencies", Box::new(ShowDependencies))
-            .menu("Quick documentation", Box::new(QuickDocumentation))
+            .menu("Quick documentation", Box::new(ShowDocumentation))
             .menu("Edit comment…", Box::new(EditComment))
             .menu("Copy name", Box::new(CopyName))
             .menu("Add to or remove from favorites", Box::new(ToggleFavorite))
@@ -1995,7 +1995,7 @@ impl Render for SchemaSidebar {
                     });
                 }
             }))
-            .on_action(cx.listener(|this, _: &CockroachJobDialog, _, cx| {
+            .on_action(cx.listener(|this, _: &RunCockroachJob, _, cx| {
                 if let Some(t) = this.selected_target() {
                     cx.emit(SidebarEvent::ClusterJob(t));
                 }
@@ -2030,7 +2030,7 @@ impl Render for SchemaSidebar {
                     cx.emit(SidebarEvent::EditGrants { database, schema, name: None });
                 }
             }))
-            .on_action(cx.listener(|this, _: &MaintenanceDialog, _, cx| {
+            .on_action(cx.listener(|this, _: &RunMaintenance, _, cx| {
                 use crate::maintenance_dialog::Origin;
                 let origin = if let Some(row) = this.selected_row().filter(|r| r.kind == NodeKind::Index)
                 {
@@ -2197,7 +2197,7 @@ impl Render for SchemaSidebar {
                     });
                 }
             }))
-            .on_action(cx.listener(|this, _: &SelectStarQuery, _, cx| {
+            .on_action(cx.listener(|this, _: &NewSelectQuery, _, cx| {
                 if let Some(t) = this.selected_target() {
                     cx.emit(SidebarEvent::SelectStar(t));
                 }
@@ -2318,14 +2318,14 @@ impl Render for SchemaSidebar {
                 }
             }))
             .on_action(
-                cx.listener(|this, _: &QuickDocumentation, _, cx| this.quick_documentation(cx)),
+                cx.listener(|this, _: &ShowDocumentation, _, cx| this.quick_documentation(cx)),
             )
             .on_action(cx.listener(|this, _: &ShowDependencies, _, cx| {
                 if let Some(o) = this.selected_object() {
                     cx.emit(SidebarEvent::ShowDependencies(o));
                 }
             }))
-            .on_action(cx.listener(|this, _: &VirtualKeys, _, cx| {
+            .on_action(cx.listener(|this, _: &EditVirtualKeys, _, cx| {
                 if let Some(o) = this.selected_object() {
                     cx.emit(SidebarEvent::VirtualKeys(o));
                 }
