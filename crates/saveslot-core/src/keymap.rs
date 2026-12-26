@@ -3,11 +3,13 @@
 
 mod file;
 mod keys;
+mod table;
 #[cfg(test)]
 mod test_catalogue;
 
 pub use file::{Entry, KeymapFile, NEEDS, Preset, Skipped, VERSION, read, write};
 pub use keys::{Keys, KeysProblem};
+pub use table::{Conflict, Row, Source, Table, set, take};
 
 /// The system a keymap is read for. Presets are checked for all of them on any one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
