@@ -61,6 +61,9 @@ use crate::ui;
 use saveslot_core::timing::ActionTag;
 
 mod compare;
+// Called from the main window in the next commit; this fails to build then.
+#[cfg_attr(not(test), expect(dead_code))]
+mod configured;
 mod file;
 pub use file::FileState;
 pub(crate) use file::leads_out;
@@ -213,6 +216,21 @@ pub struct Source {
     pub error: Option<DbError>,
 }
 
+/// The statements of `text`, which starts at `offset` in the editor. They are framed as the server
+/// reads them (MySQL: its quotes, comments and `DELIMITER`), and a client `DELIMITER x` line is
+/// never sent.
+fn statements_in(
+    text: &str,
+    offset: usize,
+    dialect: saveslot_core::script::SqlDialect,
+) -> Vec<(String, usize)> {
+    split_dialect(text, dialect)
+        .iter()
+        .filter(|s| s.delimiter.is_none())
+        .map(|s| (s.text(text).to_owned(), offset + s.byte_range.start))
+        .collect()
+}
+
 fn clock() -> SharedString {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -278,6 +296,11 @@ pub struct QueryTab {
     file: Option<file::FileBinding>,
     /// A mapped schema the console's session has not been told yet.
     schema_unset: bool,
+    /// The schema of the run configuration run last, until the user chooses another. It comes
+    /// before the file's own.
+    configured_schema: Option<String>,
+    /// The parameter values of the run that is starting.
+    given: Option<configured::Given>,
     /// Typed in since the last history snapshot, and when that was.
     edited: bool,
     edit_seen: SharedString,
@@ -510,6 +533,8 @@ impl QueryTab {
         let mut this = Self {
             file: None,
             schema_unset: false,
+            configured_schema: None,
+            given: None,
             edited: false,
             edit_seen: editor.read(cx).value(),
             marks: marks::Marks::default(),
@@ -721,33 +746,27 @@ impl QueryTab {
         let ed = self.editor.read(cx);
         let text = ed.value().to_string();
         let sel = ed.selected_range();
-        // Statements are framed as the server reads them (MySQL: its quotes, comments and
-        // `DELIMITER`), and a client `DELIMITER x` line is never sent.
         let dialect = self.conns.read(cx).session.info().sql_dialect();
-        let sent = |s: &&saveslot_core::sql::StatementSpan| s.delimiter.is_none();
         if !sel.is_empty()
             && sel.end <= text.len()
             && text.is_char_boundary(sel.start)
             && text.is_char_boundary(sel.end)
         {
-            let part = &text[sel.clone()];
-            return split_dialect(part, dialect)
-                .iter()
-                .filter(sent)
-                .map(|s| (s.text(part).to_owned(), sel.start + s.byte_range.start))
-                .collect();
+            return statements_in(&text[sel.clone()], sel.start, dialect);
         }
         match scope {
-            RunScope::All => split_dialect(&text, dialect)
-                .iter()
-                .filter(sent)
-                .map(|s| (s.text(&text).to_owned(), s.byte_range.start))
-                .collect(),
+            RunScope::All => self.all_statements(cx),
             RunScope::Statement => statement_at_dialect(&text, ed.cursor(), dialect)
                 .filter(|s| s.delimiter.is_none())
                 .map(|s| vec![(s.text(&text).to_owned(), s.byte_range.start)])
                 .unwrap_or_default(),
         }
+    }
+
+    /// The whole script, whatever is selected.
+    fn all_statements(&self, cx: &gpui_kit::App) -> Vec<(String, usize)> {
+        let dialect = self.conns.read(cx).session.info().sql_dialect();
+        statements_in(&self.text(cx), 0, dialect)
     }
 
     pub fn run(&mut self, scope: RunScope, window: &mut Window, cx: &mut Context<Self>) {

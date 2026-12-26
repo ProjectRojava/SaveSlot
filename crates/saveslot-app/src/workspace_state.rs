@@ -28,6 +28,8 @@ pub(crate) use index::Index;
 struct Entry {
     /// The id in the file, which mappings refer to.
     source: Uuid,
+    /// The tag in the file, which the user's own hides.
+    tag: EnvTag,
     profile: ConnectionProfile,
 }
 
@@ -108,10 +110,15 @@ impl WorkspaceState {
                 if let Some(own) = self.user.password_sources.get(&p.id) {
                     p.auth_source = own.clone();
                 }
-                if let Some(tag) = self.user.colors.get(&source) {
-                    p.color = *tag;
+                let tag = p.color;
+                if let Some(own) = self.user.colors.get(&source) {
+                    p.color = *own;
                 }
-                Some(Entry { source, profile: p })
+                Some(Entry {
+                    source,
+                    tag,
+                    profile: p,
+                })
             })
             .collect();
         self.notice = (!notes.is_empty()).then(|| notes.join("\n"));
@@ -123,6 +130,12 @@ impl WorkspaceState {
 
     pub fn source(&self, id: Uuid) -> Option<&ConnectionProfile> {
         self.sources().find(|p| p.id == id)
+    }
+
+    /// Whether the file or the user tags this data source production.
+    pub fn tagged_production(&self, id: Uuid) -> bool {
+        self.entry(id)
+            .is_some_and(|e| e.tag == EnvTag::Prod || e.profile.color == EnvTag::Prod)
     }
 
     /// The workspace folder, for one of its data sources.

@@ -5,18 +5,22 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gpui_kit::{AppContext as _, Entity, TestAppContext};
-use saveslot_core::ConnectionProfile;
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
 use saveslot_core::run_config::{Place, RunConfig, Script, SourceRef, Unfit};
+use saveslot_core::workspace::Mapping;
 use saveslot_core::workspace::RelPath;
+use saveslot_core::{ConnectionProfile, EnvTag, SqliteOpenMode, SqliteSettings, TxMode};
 use saveslot_pg::SessionHandle;
 use uuid::Uuid;
 
 use crate::files_ui_tests::{Files, files_app, project};
 use crate::main_window::MainWindow;
-use crate::mapping_ui_tests::add_source;
+use crate::mapping_ui_tests::{add_source, map};
+use crate::query_tab::{QueryTab, RunScope};
+use crate::query_ui_tests::{finished, new_query, set_text};
 use crate::run_configs::{Listed, RunConfigs, SaveError};
 use crate::state::AppState;
+use crate::ui_tests::connect_profile;
 use crate::workspace_state;
 
 fn root(dir: &tempfile::TempDir) -> PathBuf {
@@ -540,4 +544,545 @@ fn what_is_wrong_with_a_file_is_noted_with_its_place(cx: &mut TestAppContext) {
     assert!(notes[0].1.starts_with("No id: left out"), "{notes:?}");
     assert_eq!(notes[1].0, Place::Computer);
     assert!(notes[1].1.contains("cannot be read"), "{notes:?}");
+}
+
+// ---- a tab with a configuration's settings ------------------------------------------------------
+
+/// The file `path` in a tab, on a session that answers.
+fn file_tab(cx: &mut TestAppContext, f: &Files, path: &Path) -> Entity<QueryTab> {
+    let q = f.open_file(cx, path);
+    answer(cx, &q);
+    q
+}
+
+fn answer(cx: &mut TestAppContext, q: &Entity<QueryTab>) {
+    let rt = cx.update(|cx| cx.global::<AppState>().runtime.clone());
+    q.update(cx, |q, _| q.use_session_for_test(SessionHandle::fake(&rt)));
+}
+
+fn run_in(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    q: &Entity<QueryTab>,
+    place: Place,
+    c: &RunConfig,
+) {
+    cx.update_window(window, |_, w, cx| {
+        q.update(cx, |q, cx| q.run_configured(c, place, w, cx))
+    })
+    .unwrap();
+    finished(cx, q);
+}
+
+fn messages(cx: &mut TestAppContext, q: &Entity<QueryTab>) -> Vec<String> {
+    q.read_with(cx, |q, _| q.messages_for_test())
+}
+
+fn titles(cx: &mut TestAppContext, q: &Entity<QueryTab>) -> Vec<String> {
+    q.read_with(cx, |q, _| {
+        q.results.iter().map(|r| r.title.to_string()).collect()
+    })
+}
+
+fn said(cx: &mut TestAppContext, q: &Entity<QueryTab>, what: &str) -> usize {
+    messages(cx, q).iter().filter(|m| m.contains(what)).count()
+}
+
+/// Any configuration: what it runs is the tab it is given to.
+fn settings() -> RunConfig {
+    config("Any", inside("a.sql"), SourceRef::Workspace(Uuid::nil()))
+}
+
+fn with_values(values: &[(&str, Option<&str>)]) -> RunConfig {
+    let mut c = settings();
+    c.values = values
+        .iter()
+        .map(|(n, v)| (n.to_string(), v.map(str::to_string)))
+        .collect();
+    c
+}
+
+/// Name and value of each entry of the open parameter dialog.
+fn asked(cx: &mut TestAppContext, q: &Entity<QueryTab>) -> Vec<(String, String)> {
+    q.read_with(cx, |q, _| {
+        q.pending_params()
+            .map(|p| {
+                p.entries
+                    .iter()
+                    .map(|e| (e.name.clone(), e.value.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+fn owned(all: &[(&str, &str)]) -> Vec<(String, String)> {
+    all.iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
+}
+
+fn mapped_to(schema: &str) -> Mapping {
+    Mapping {
+        schema: Some(schema.into()),
+        ..Mapping::default()
+    }
+}
+
+/// A data source of the workspace that the file tags `file` and the user `user`, connected.
+fn tagged(cx: &mut TestAppContext, f: &mut Files, dir: &Path, file: EnvTag, user: EnvTag) -> Uuid {
+    let (shop, _) = add_source(cx, f, "shop");
+    let ws = cx.update(|cx| workspace_state::current(cx).unwrap());
+    let store = f.store.clone();
+    ws.update(cx, |w, _| {
+        let mut source = w.open.doc.sources().0.remove(0);
+        source.color = file;
+        w.open.doc.set_source(&source);
+        w.open.save().unwrap();
+        if user != file {
+            w.user.colors.insert(shop, user);
+        }
+        store.save_workspace_user(w.open.doc.id(), &w.user).unwrap();
+    });
+    cx.update_window(f.window, |_, w, cx| {
+        f.view
+            .update(cx, |v, cx| v.open_folder(dir.to_path_buf(), w, cx))
+    })
+    .unwrap();
+    let profile = cx.update(|cx| {
+        let w = workspace_state::current(cx).unwrap();
+        w.read(cx).source_in_file(shop).unwrap().clone()
+    });
+    assert_eq!(profile.color, user);
+    restart(cx, f, &profile);
+    shop
+}
+
+#[gpui_kit::test]
+fn a_run_is_the_same_as_by_hand(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = ConnectionProfile::sqlite(
+        "file",
+        SqliteSettings {
+            path: dir.path().join("phase17g.sqlite"),
+            open_mode: SqliteOpenMode::Create,
+            journal_mode: Default::default(),
+            foreign_keys: true,
+        },
+    );
+    let c = connect_profile(cx, profile, None, |_| {});
+    let sql = "drop table if exists phase17g_t; create table phase17g_t (a int); \
+               insert into phase17g_t values (1), (2); select a, :x as x from phase17g_t; \
+               select nothing; select 3";
+    let hand = new_query(cx, c.window, &c.ws, Some(sql));
+    cx.update_window(c.window, |_, w, cx| {
+        hand.update(cx, |q, cx| {
+            q.set_tx_mode(TxMode::Auto, cx);
+            q.stop_on_error = true;
+            q.run(RunScope::All, w, cx);
+            q.confirm_params(vec![Some("v".into())], w, cx);
+        })
+    })
+    .unwrap();
+    finished(cx, &hand);
+    let configured = new_query(cx, c.window, &c.ws, Some(sql));
+    let mut settings = with_values(&[("x", Some("v"))]);
+    settings.transactions = Some(TxMode::Auto);
+    run_in(cx, c.window, &configured, Place::Computer, &settings);
+
+    assert_eq!(titles(cx, &hand).len(), 5, "it stops at the one that fails");
+    assert_eq!(titles(cx, &configured), titles(cx, &hand));
+    let cell = |cx: &mut TestAppContext, q: &Entity<QueryTab>| {
+        q.read_with(cx, |q, cx| q.first_cell_for_test(cx))
+    };
+    assert_eq!(cell(cx, &configured), cell(cx, &hand));
+    // Times differ from run to run.
+    let lines = |cx: &mut TestAppContext, q: &Entity<QueryTab>| -> Vec<String> {
+        messages(cx, q)
+            .iter()
+            .map(|m| m.replace(|c: char| c.is_ascii_digit() || c == '.', ""))
+            .collect()
+    };
+    assert_eq!(lines(cx, &configured), lines(cx, &hand));
+    let history: Vec<_> = hand.read_with(cx, |q, cx| {
+        let entries = q.history_entries(cx);
+        entries
+            .into_iter()
+            .map(|e| {
+                (
+                    e.sql,
+                    e.outcome,
+                    e.rows,
+                    e.truncated,
+                    e.database,
+                    e.profile_id,
+                )
+            })
+            .collect()
+    });
+    assert_eq!(history.len(), 10, "five statements ran, twice");
+    assert_eq!(history[..5], history[5..]);
+}
+
+#[gpui_kit::test]
+fn the_settings_are_shown_on_the_tab_and_stay(cx: &mut TestAppContext) {
+    let dir = project();
+    let f = files_app(cx, Some(dir.path()));
+    let q = file_tab(cx, &f, &root(&dir).join("a.sql"));
+    let mut c = settings();
+    c.schema = Some("sales".into());
+    c.transactions = Some(TxMode::Manual);
+    c.stop_on_error = false;
+    run_in(cx, f.window, &q, Place::Workspace, &c);
+    q.read_with(cx, |q, _| {
+        assert_eq!(q.results.len(), 1);
+        assert_eq!(q.schema.as_deref(), Some("sales"));
+        assert_eq!(q.search_path_for_test(), ["sales"]);
+        assert_eq!((q.tx_mode, q.stop_on_error), (TxMode::Manual, false));
+    });
+    // "As the connection" is what a new tab starts with, not what was used before.
+    let other = file_tab(cx, &f, &root(&dir).join("b.sql"));
+    other.update(cx, |q, cx| q.set_tx_mode(TxMode::Manual, cx));
+    let mut c = settings();
+    c.database = Some("elsewhere".into());
+    run_in(cx, f.window, &other, Place::Workspace, &c);
+    other.read_with(cx, |q, _| {
+        assert_eq!(q.database, "elsewhere");
+        assert_eq!((q.tx_mode, q.stop_on_error), (TxMode::Auto, true));
+    });
+}
+
+#[gpui_kit::test]
+fn the_configurations_schema_wins_over_the_files(cx: &mut TestAppContext) {
+    let dir = project();
+    let f = files_app(cx, Some(dir.path()));
+    let a = root(&dir).join("a.sql");
+    map(cx, &f, &a, mapped_to("theirs"));
+    let q = file_tab(cx, &f, &a);
+    let mut c = settings();
+    c.schema = Some("ours".into());
+    run_in(cx, f.window, &q, Place::Workspace, &c);
+    assert_eq!(said(cx, &q, "Schema ours, from the run configuration."), 1);
+    assert_eq!(said(cx, &q, "Schema theirs"), 0);
+    // By hand it stays, and need not be set again.
+    crate::query_ui_tests::run(cx, f.window, &q, RunScope::All);
+    finished(cx, &q);
+    assert_eq!(
+        (said(cx, &q, "Schema ours"), said(cx, &q, "Schema theirs")),
+        (1, 0)
+    );
+}
+
+#[gpui_kit::test]
+fn without_a_schema_the_files_own_applies(cx: &mut TestAppContext) {
+    let dir = project();
+    let f = files_app(cx, Some(dir.path()));
+    let a = root(&dir).join("a.sql");
+    map(cx, &f, &a, mapped_to("theirs"));
+    let q = file_tab(cx, &f, &a);
+    let mut c = settings();
+    c.schema = Some("ours".into());
+    run_in(cx, f.window, &q, Place::Workspace, &c);
+    run_in(cx, f.window, &q, Place::Workspace, &settings());
+    assert_eq!(said(cx, &q, "Schema theirs, as the file is mapped."), 1);
+    assert_eq!(
+        q.read_with(cx, |q, _| q.schema.clone()).as_deref(),
+        Some("theirs")
+    );
+}
+
+#[gpui_kit::test]
+fn the_configurations_schema_ends_with_a_change_by_hand(cx: &mut TestAppContext) {
+    let dir = project();
+    let f = files_app(cx, Some(dir.path()));
+    let a = root(&dir).join("a.sql");
+    let q = file_tab(cx, &f, &a);
+    let mut c = settings();
+    c.schema = Some("ours".into());
+    let run_all = |cx: &mut TestAppContext| {
+        // A new session, to which every schema has to be told again.
+        answer(cx, &q);
+        crate::query_ui_tests::run(cx, f.window, &q, RunScope::All);
+        finished(cx, &q);
+    };
+    run_in(cx, f.window, &q, Place::Workspace, &c);
+    cx.update_window(f.window, |_, w, cx| {
+        q.update(cx, |q, cx| q.set_schema("chosen".into(), w, cx))
+    })
+    .unwrap();
+    finished(cx, &q);
+    run_all(cx);
+    assert_eq!(said(cx, &q, "Schema ours"), 1, "{:?}", messages(cx, &q));
+    assert_eq!(
+        q.read_with(cx, |q, _| q.schema.clone()).as_deref(),
+        Some("chosen")
+    );
+
+    run_in(cx, f.window, &q, Place::Workspace, &c);
+    map(cx, &f, &a, mapped_to("mapped"));
+    run_all(cx);
+    assert_eq!(
+        (said(cx, &q, "Schema ours"), said(cx, &q, "Schema mapped")),
+        (2, 1)
+    );
+    assert_eq!(
+        q.read_with(cx, |q, _| q.schema.clone()).as_deref(),
+        Some("mapped")
+    );
+}
+
+#[gpui_kit::test]
+fn with_every_value_there_is_no_question(cx: &mut TestAppContext) {
+    let dir = project();
+    let f = files_app(cx, Some(dir.path()));
+    let q = file_tab(cx, &f, &root(&dir).join("a.sql"));
+    set_text(cx, f.window, &q, "select :month, :region", 0);
+    let c = with_values(&[
+        ("month", Some("2026-12")),
+        ("region", None),
+        ("old", Some("x")),
+    ]);
+    run_in(cx, f.window, &q, Place::Workspace, &c);
+    assert!(asked(cx, &q).is_empty());
+    assert!(!f.dialog(cx));
+    assert_eq!(titles(cx, &q).len(), 1);
+    // The next run by hand asks, with these filled in as the last ones.
+    crate::query_ui_tests::run(cx, f.window, &q, RunScope::All);
+    assert_eq!(
+        asked(cx, &q),
+        owned(&[("month", "2026-12"), ("region", "")])
+    );
+}
+
+#[gpui_kit::test]
+fn a_missing_value_asks_with_the_others_filled_in(cx: &mut TestAppContext) {
+    let dir = project();
+    let f = files_app(cx, Some(dir.path()));
+    let q = file_tab(cx, &f, &root(&dir).join("a.sql"));
+    set_text(cx, f.window, &q, "select :month, :region", 0);
+    let used = with_values(&[("month", Some("last")), ("region", Some("north"))]);
+    run_in(cx, f.window, &q, Place::Workspace, &used);
+    let c = with_values(&[("month", Some("2026-12"))]);
+    save(
+        cx,
+        &f,
+        Place::Computer,
+        &with_values(&[("month", Some("2026-12"))]),
+    )
+    .ok();
+    let before = run_file(dir.path());
+    run_in(cx, f.window, &q, Place::Workspace, &c);
+    assert_eq!(
+        asked(cx, &q),
+        owned(&[("month", "2026-12"), ("region", "north")])
+    );
+    assert!(f.dialog(cx));
+    // What is typed is remembered for the tab, not written into the configuration.
+    cx.update_window(f.window, |_, w, cx| {
+        q.update(cx, |q, cx| {
+            q.confirm_params(vec![Some("typed".into()), Some("south".into())], w, cx)
+        })
+    })
+    .unwrap();
+    finished(cx, &q);
+    assert_eq!(run_file(dir.path()), before);
+    crate::query_ui_tests::run(cx, f.window, &q, RunScope::All);
+    assert_eq!(
+        asked(cx, &q),
+        owned(&[("month", "typed"), ("region", "south")])
+    );
+}
+
+#[gpui_kit::test]
+fn a_secret_is_asked_for_every_time(cx: &mut TestAppContext) {
+    let dir = project();
+    let f = files_app(cx, Some(dir.path()));
+    let q = file_tab(cx, &f, &root(&dir).join("a.sql"));
+    set_text(cx, f.window, &q, "select :month, :api_token", 0);
+    // As if somebody had got one past the file's check.
+    let c = with_values(&[("month", Some("12")), ("api_token", Some("hush"))]);
+    for _ in 0..2 {
+        run_in(cx, f.window, &q, Place::Computer, &c);
+        assert_eq!(asked(cx, &q), owned(&[("month", "12"), ("api_token", "")]));
+        cx.update_window(f.window, |_, w, cx| {
+            q.update(cx, |q, cx| {
+                q.confirm_params(vec![Some("12".into()), Some("typed".into())], w, cx)
+            })
+        })
+        .unwrap();
+        finished(cx, &q);
+    }
+}
+
+#[gpui_kit::test]
+fn a_shared_text_value_is_always_shown(cx: &mut TestAppContext) {
+    let dir = project();
+    let f = files_app(cx, Some(dir.path()));
+    let q = file_tab(cx, &f, &root(&dir).join("a.sql"));
+    set_text(cx, f.window, &q, "select * from ${table}", 0);
+    let c = with_values(&[("table", Some("orders; drop table orders"))]);
+    run_in(cx, f.window, &q, Place::Workspace, &c);
+    assert_eq!(
+        asked(cx, &q),
+        owned(&[("table", "orders; drop table orders")])
+    );
+    assert!(titles(cx, &q).is_empty(), "nothing has run");
+    // One of this computer is the user's own text.
+    run_in(
+        cx,
+        f.window,
+        &q,
+        Place::Computer,
+        &with_values(&[("table", Some("orders"))]),
+    );
+    assert!(asked(cx, &q).is_empty());
+    assert_eq!(titles(cx, &q).len(), 1);
+}
+
+/// What a refused run must leave alone.
+fn setting(
+    cx: &mut TestAppContext,
+    q: &Entity<QueryTab>,
+) -> impl PartialEq + std::fmt::Debug + use<> {
+    q.read_with(cx, |q, _| {
+        (
+            q.database.clone(),
+            q.schema.clone(),
+            q.tx_mode,
+            q.stop_on_error,
+        )
+    })
+}
+
+fn all_changed() -> RunConfig {
+    let mut c = settings();
+    c.database = Some("elsewhere".into());
+    c.schema = Some("ours".into());
+    c.transactions = Some(TxMode::Manual);
+    c.stop_on_error = false;
+    c
+}
+
+#[gpui_kit::test]
+fn an_open_transaction_or_a_running_statement_refuses_and_changes_nothing(cx: &mut TestAppContext) {
+    let dir = project();
+    let f = files_app(cx, Some(dir.path()));
+    let q = file_tab(cx, &f, &root(&dir).join("a.sql"));
+    let before = setting(cx, &q);
+    set_text(cx, f.window, &q, "begin", 0);
+    crate::query_ui_tests::run(cx, f.window, &q, RunScope::All);
+    finished(cx, &q);
+    run_in(cx, f.window, &q, Place::Computer, &all_changed());
+    assert_eq!(said(cx, &q, "open transaction"), 1);
+    assert_eq!(setting(cx, &q), before);
+    set_text(cx, f.window, &q, "rollback; select sleep 300", 0);
+    crate::query_ui_tests::run(cx, f.window, &q, RunScope::All);
+    assert!(q.read_with(cx, |q, _| q.is_running()));
+    run_in(cx, f.window, &q, Place::Computer, &all_changed());
+    assert_eq!(said(cx, &q, "still running in this tab"), 1);
+    assert_eq!(setting(cx, &q), before);
+}
+
+#[gpui_kit::test]
+fn a_file_for_another_data_source_refuses_and_changes_nothing(cx: &mut TestAppContext) {
+    let dir = project();
+    let f = files_app(cx, Some(dir.path()));
+    let (shop, _) = add_source(cx, &f, "shop");
+    let a = root(&dir).join("a.sql");
+    let mapping = Mapping {
+        source: Some(shop),
+        ..Mapping::default()
+    };
+    map(cx, &f, &a, mapping);
+    let q = file_tab(cx, &f, &a);
+    let before = setting(cx, &q);
+    run_in(cx, f.window, &q, Place::Workspace, &all_changed());
+    assert_eq!(said(cx, &q, "This file is mapped to shop"), 1);
+    assert_eq!(setting(cx, &q), before);
+    assert!(titles(cx, &q).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_shared_auto_commit_is_smart_on_production_and_says_so(cx: &mut TestAppContext) {
+    let why = "This connection is tagged production, so this shared configuration runs in Smart \
+               mode, not Auto-commit.";
+    let mut auto = settings();
+    auto.transactions = Some(TxMode::Auto);
+    for (file, user, tagged_prod) in [
+        (EnvTag::Prod, EnvTag::Prod, true),
+        (EnvTag::Prod, EnvTag::Dev, true),
+        (EnvTag::Dev, EnvTag::Prod, true),
+        (EnvTag::Dev, EnvTag::Dev, false),
+    ] {
+        let dir = project();
+        let mut f = files_app(cx, Some(dir.path()));
+        tagged(cx, &mut f, dir.path(), file, user);
+        let q = file_tab(cx, &f, &root(&dir).join("a.sql"));
+        run_in(cx, f.window, &q, Place::Workspace, &auto);
+        let mode = q.read_with(cx, |q, _| q.tx_mode);
+        let want = if tagged_prod {
+            TxMode::Smart
+        } else {
+            TxMode::Auto
+        };
+        assert_eq!(mode, want, "{file:?} {user:?}");
+        assert_eq!(said(cx, &q, why), usize::from(tagged_prod));
+        // The user's own choice is theirs.
+        run_in(cx, f.window, &q, Place::Computer, &auto);
+        assert_eq!(q.read_with(cx, |q, _| q.tx_mode), TxMode::Auto);
+        // As the connection is what a tab by hand would have.
+        run_in(cx, f.window, &q, Place::Workspace, &settings());
+        let by_hand = TxMode::default_for(user == EnvTag::Prod);
+        assert_eq!(q.read_with(cx, |q, _| q.tx_mode), by_hand);
+    }
+}
+
+#[gpui_kit::test]
+fn production_still_confirms_and_a_read_only_connection_still_refuses(cx: &mut TestAppContext) {
+    for read_only in [false, true] {
+        let mut profile = ConnectionProfile::new("guarded");
+        profile.color = EnvTag::Prod;
+        profile.read_only = read_only;
+        let (window, _main, q) = crate::query_ui_tests::fake_main_window_with(cx, profile);
+        set_text(cx, window, &q, "select 1; delete from ${table}", 0);
+        let mut c = with_values(&[("table", Some("t"))]);
+        c.transactions = Some(TxMode::Auto);
+        run_in(cx, window, &q, Place::Computer, &c);
+        assert!(titles(cx, &q).is_empty(), "nothing has run");
+        let held = q.read_with(cx, |q, _| {
+            let pending = q.pending_guard()?;
+            Some(
+                pending
+                    .findings
+                    .iter()
+                    .map(|f| f.sql.clone())
+                    .collect::<Vec<_>>(),
+            )
+        });
+        if read_only {
+            assert_eq!(held, None);
+            assert_eq!(said(cx, &q, "Statement 2:"), 1);
+        } else {
+            assert_eq!(held, Some(vec!["delete from t".to_string()]));
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn the_whole_script_runs_whatever_is_selected(cx: &mut TestAppContext) {
+    let dir = project();
+    let f = files_app(cx, Some(dir.path()));
+    let q = file_tab(cx, &f, &root(&dir).join("a.sql"));
+    set_text(cx, f.window, &q, "select 1; select 2; select 3", 0);
+    f.key(
+        cx,
+        "shift-right shift-right shift-right shift-right shift-right shift-right",
+    );
+    run_in(cx, f.window, &q, Place::Workspace, &settings());
+    assert_eq!(titles(cx, &q).len(), 3);
+    // An empty one has nothing to run, and says so without touching the tab.
+    let before = setting(cx, &q);
+    set_text(cx, f.window, &q, "-- nothing", 0);
+    run_in(cx, f.window, &q, Place::Workspace, &all_changed());
+    assert_eq!(setting(cx, &q), before);
 }

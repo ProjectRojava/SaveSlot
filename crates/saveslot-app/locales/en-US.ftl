@@ -855,6 +855,11 @@ run-config-file-outside = { $file } is outside the workspace.
 run-config-no-file = It names no file to run.
 run-config-console-gone = Its console was closed.
 run-config-source-gone = Its data source is not there any more.
+run-config-busy = A statement is still running in this tab. Nothing else has run.
+run-config-open-transaction = This tab has an open transaction. Commit it or roll it back, then run the configuration again. Nothing has run.
+run-config-no-schemas = The configuration asks for the schema { $schema }, which cannot be chosen on this data source. Nothing has run.
+run-config-schema-set = Schema { $schema }, from the run configuration.
+run-config-smart-on-production = This connection is tagged production, so this shared configuration runs in Smart mode, not Auto-commit.
 run-config-source-ddl = { $source } is a folder of DDL files, so nothing can run on it.
 
 mapping-title = Data source for { $name }

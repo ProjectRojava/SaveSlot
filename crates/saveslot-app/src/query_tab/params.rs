@@ -12,6 +12,7 @@ use saveslot_lang::{
 };
 use saveslot_store::ParamStore;
 
+use super::configured::Given;
 use super::*;
 
 /// One parameter of the script, as the dialog shows it.
@@ -112,6 +113,22 @@ impl PendingParams {
     }
 }
 
+impl Given {
+    /// A value for every entry, when there is nothing left to ask or to show.
+    fn answers(&self, entries: &[ParamEntry]) -> Option<Vec<Option<String>>> {
+        if self.show_text && entries.iter().any(|e| e.kind == ParamKind::Text) {
+            return None;
+        }
+        entries
+            .iter()
+            .map(|e| match e.secret {
+                true => None,
+                false => self.values.get(&e.name).cloned(),
+            })
+            .collect()
+    }
+}
+
 impl QueryTab {
     /// What the dialog shows, while one is pending.
     pub fn pending_params(&self) -> Option<&PendingParams> {
@@ -126,6 +143,7 @@ impl QueryTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let given = self.given.take();
         if self.run.is_some() || statements.is_empty() || self.refuse_elsewhere(window, cx) {
             return;
         }
@@ -166,8 +184,9 @@ impl QueryTab {
             self.guarded_run(statements, none, dry_run, window, cx);
             return;
         }
-        let entries = self.entries_for(&per_statement, cx);
+        let entries = self.entries_for(&per_statement, given.as_ref(), cx);
         let shown = entries.clone();
+        let answers = given.and_then(|g| g.answers(&entries));
         self.pending_params = Some(PendingParams {
             statements,
             dry_run,
@@ -176,12 +195,21 @@ impl QueryTab {
             per_statement,
             entries,
         });
+        if let Some(answers) = answers {
+            return self.confirm_params(answers, window, cx);
+        }
         crate::param_dialog::open(cx.entity(), &shown, window, cx);
         cx.notify();
     }
 
-    /// One entry per distinct parameter of the script, prefilled with what was used last.
-    fn entries_for(&self, per_statement: &[Vec<Param>], cx: &gpui_kit::App) -> Vec<ParamEntry> {
+    /// One entry per distinct parameter of the script, prefilled with what the run brings along,
+    /// else with what was used last.
+    fn entries_for(
+        &self,
+        per_statement: &[Vec<Param>],
+        given: Option<&Given>,
+        cx: &gpui_kit::App,
+    ) -> Vec<ParamEntry> {
         let store = ParamStore::new(cx.global::<AppState>().db.clone());
         let profile = self.conns.read(cx).profile.id.to_string();
         let mut entries: Vec<ParamEntry> = Vec::new();
@@ -205,6 +233,10 @@ impl QueryTab {
                 && !recent.contains(last)
             {
                 recent.insert(0, last.clone());
+            }
+            if !secret && let Some(value) = given.and_then(|g| g.values.get(&p.name)) {
+                recent.retain(|r| r != value);
+                recent.insert(0, value.clone());
             }
             let first = recent.first().cloned();
             entries.push(ParamEntry {

@@ -468,7 +468,7 @@ impl QueryTab {
 
     // ---- mapping ----------------------------------------------------------------------------
 
-    fn mapping(&self, cx: &gpui_kit::App) -> Option<Mapping> {
+    pub(super) fn mapping(&self, cx: &gpui_kit::App) -> Option<Mapping> {
         let file = self.file.as_ref()?;
         Some(
             workspace_state::current(cx)?
@@ -535,10 +535,12 @@ impl QueryTab {
         };
     }
 
-    /// The schema the file is mapped to, where the engine has schemas.
+    /// The schema of the run configuration, or the one the file is mapped to, where the engine has
+    /// schemas.
     pub(super) fn mapped_schema(&self, cx: &gpui_kit::App) -> Option<String> {
-        self.mapping(cx)?
-            .schema
+        self.configured_schema
+            .clone()
+            .or_else(|| self.mapping(cx)?.schema)
             .filter(|_| self.has_schemas(cx) && self.mapped_elsewhere(cx).is_none())
     }
 
@@ -559,6 +561,7 @@ impl QueryTab {
             }
             _ => return,
         }
+        self.configured_schema = None;
         // A DDL folder is one database, whatever a server's are called.
         if let Some(database) = mapping.database
             && database != self.database
@@ -571,13 +574,22 @@ impl QueryTab {
         if let Some(schema) = self.mapped_schema(cx)
             && self.schema.as_ref() != Some(&schema)
         {
-            self.schema = Some(schema.clone());
-            self.schema_select
-                .update(cx, |s, cx| s.set_selected_value(&schema, window, cx));
-            self.language.set_search_path(vec![schema]);
+            self.show_schema(schema, window, cx);
             self.schema_unset = true;
-            self.schedule_analysis(cx);
         }
+    }
+
+    pub(super) fn show_schema(
+        &mut self,
+        schema: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.schema = Some(schema.clone());
+        self.schema_select
+            .update(cx, |s, cx| s.set_selected_value(&schema, window, cx));
+        self.language.set_search_path(vec![schema]);
+        self.schedule_analysis(cx);
     }
 
     /// Nothing runs on a data source without a server.
@@ -625,7 +637,15 @@ impl QueryTab {
     pub(super) fn schema_was_set(&mut self, schema: &str) {
         // Inside a transaction a rollback would undo it: keep setting it until there is none.
         self.schema_unset = self.tx_open();
-        self.log(false, t!("mapping-schema-set", schema = schema.to_string()));
+        let schema = schema.to_string();
+        self.log(
+            false,
+            if self.configured_schema.is_some() {
+                t!("run-config-schema-set", schema = schema)
+            } else {
+                t!("mapping-schema-set", schema = schema)
+            },
+        );
     }
 
     /// Disconnect and connect to the data source the file is mapped to.

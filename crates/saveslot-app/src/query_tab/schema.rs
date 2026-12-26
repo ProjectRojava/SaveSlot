@@ -43,6 +43,7 @@ impl QueryTab {
         let Ok(quoted) = saveslot_core::sql::quote_ident(&schema) else {
             return;
         };
+        self.configured_schema = None;
         self.schema = Some(schema.clone());
         self.language.set_search_path(vec![schema]);
         self.schedule_analysis(cx);
