@@ -1,8 +1,10 @@
 //! DB-agnostic model, errors and driver traits. Must not depend on any UI or driver crate.
 
 pub mod aggregate;
+pub mod archive;
 pub mod bookmarks;
 pub mod bulk;
+mod careful;
 pub mod chart;
 pub mod column_format;
 pub mod copy;
@@ -17,6 +19,7 @@ pub mod engine;
 pub mod error;
 pub mod exec;
 pub mod export;
+pub mod external_tool;
 pub mod extract;
 pub mod filter;
 pub mod find;

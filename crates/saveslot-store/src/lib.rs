@@ -2,6 +2,7 @@
 
 use std::fs;
 
+mod archive;
 mod auth_source;
 mod bookmarks;
 mod connections;
@@ -34,10 +35,15 @@ mod script_files;
 mod secrets;
 mod settings;
 mod snapshots;
+mod tools;
 mod virtual_keys;
 mod watch;
 mod workspace;
 
+pub use archive::{
+    Careful, CarefulId, Change, ExportError, ImportError, Item, Judge, Merged, Preview,
+    ReadArchiveError, Report, SectionPreview, Setup, Ticks, compare, merged,
+};
 pub use auth_source::{
     AuthError, COMMAND_TIMEOUT, my_cnf_path, pgpass_path, read_my_cnf, resolve_external,
     resolve_with, run_command,
@@ -81,6 +87,7 @@ pub use settings::{
 };
 pub use snapshots::{ModelSnapshots, SnapshotInfo};
 use std::path::{Path, PathBuf};
+pub use tools::LoadedTools;
 pub use watch::Watcher;
 pub use workspace::{
     OpenWorkspace, WORKSPACE_DIR, WorkspaceError, WorkspaceUser, claiming_workspace, index_cache,

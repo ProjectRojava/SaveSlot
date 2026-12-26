@@ -8416,10 +8416,12 @@ dependencies = [
 name = "saveslot-store"
 version = "0.9.0"
 dependencies = [
+ "chrono",
  "directories",
  "gix",
  "keyring",
  "notify",
+ "proptest",
  "rusqlite",
  "saveslot-core",
  "saveslot-model",

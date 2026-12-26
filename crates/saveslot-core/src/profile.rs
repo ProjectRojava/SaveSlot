@@ -1,7 +1,7 @@
 //! Connection profiles: model, validation and `postgres://` URL parse/format.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
@@ -78,6 +78,16 @@ pub enum Transport {
 impl Transport {
     pub fn is_default(&self) -> bool {
         *self == Transport::Direct
+    }
+
+    /// Host and port of the proxy.
+    pub fn address(&self) -> Option<String> {
+        match self {
+            Transport::Direct => None,
+            Transport::Socks5 { host, port, .. } | Transport::HttpConnect { host, port, .. } => {
+                Some(format!("{host}:{port}"))
+            }
+        }
     }
 
     pub fn label(&self) -> &'static str {
@@ -558,6 +568,9 @@ pub(crate) fn is_secret_key(k: &str) -> bool {
     .any(|s| k.contains(s))
 }
 
+/// Whether a file or folder a profile names is there.
+type Exists = fn(&Path) -> bool;
+
 impl ConnectionProfile {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
@@ -679,7 +692,7 @@ impl ConnectionProfile {
         matches!(self.host.as_str(), "localhost" | "127.0.0.1" | "::1")
     }
 
-    fn validate_file(&self) -> Result<(), CoreError> {
+    fn validate_file(&self, exists: Exists) -> Result<(), CoreError> {
         let bad = |m: String| Err(CoreError::Invalid(m));
         let Some(s) = &self.sqlite else {
             return bad(format!(
@@ -690,7 +703,7 @@ impl ConnectionProfile {
         if s.path.as_os_str().is_empty() {
             return bad("choose a database file".into());
         }
-        if s.open_mode != SqliteOpenMode::Create && !s.path.is_file() {
+        if s.open_mode != SqliteOpenMode::Create && !exists(&s.path) {
             return bad(format!("database file not found: {}", s.path.display()));
         }
         if self.read_only && s.open_mode == SqliteOpenMode::Create {
@@ -699,13 +712,13 @@ impl ConnectionProfile {
         Ok(())
     }
 
-    fn validate_folder(&self, settings: &DdlSettings) -> Result<(), CoreError> {
+    fn validate_folder(&self, settings: &DdlSettings, exists: Exists) -> Result<(), CoreError> {
         let bad = |m: String| Err(CoreError::Invalid(m));
         if settings.path.as_os_str().is_empty() {
             return bad("choose a folder".into());
         }
         settings.check_full_path()?;
-        if !settings.path.is_dir() {
+        if !exists(&settings.path) {
             return bad(format!("folder not found: {}", settings.path.display()));
         }
         if settings.default_schema(self.engine).trim().is_empty() {
@@ -724,15 +737,50 @@ impl ConnectionProfile {
 
     /// Validate the profile. Checks that files exist when TLS needs them.
     pub fn validate(&self) -> Result<(), CoreError> {
+        let is_folder = self.ddl.is_some();
+        self.validate_with(if is_folder {
+            Path::is_dir
+        } else {
+            Path::is_file
+        })
+    }
+
+    /// [`Self::validate`] for a profile of another computer, whose files need not be here.
+    pub fn validate_form(&self) -> Result<(), CoreError> {
+        self.validate_with(|_| true)
+    }
+
+    /// The files and folders it names that are not on this computer.
+    pub fn missing_files(&self) -> Vec<&Path> {
+        if let Some(ddl) = &self.ddl {
+            return Some(ddl.path.as_path())
+                .filter(|p| !p.is_dir())
+                .into_iter()
+                .collect();
+        }
+        let file = self.sqlite.as_ref().map(|s| &s.path);
+        let tls = [
+            &self.tls.ca_path,
+            &self.tls.client_cert,
+            &self.tls.client_key,
+        ];
+        file.into_iter()
+            .chain(tls.into_iter().flatten())
+            .map(PathBuf::as_path)
+            .filter(|p| !p.is_file())
+            .collect()
+    }
+
+    fn validate_with(&self, exists: Exists) -> Result<(), CoreError> {
         let bad = |m: &str| Err(CoreError::Invalid(m.to_owned()));
         if self.name.trim().is_empty() {
             return bad("name must not be empty");
         }
         if let Some(settings) = &self.ddl {
-            return self.validate_folder(settings);
+            return self.validate_folder(settings, exists);
         }
         if !self.engine.is_networked() {
-            return self.validate_file();
+            return self.validate_file(exists);
         }
         if self.host.trim().is_empty() {
             return bad("host must not be empty");
@@ -771,7 +819,7 @@ impl ConnectionProfile {
         ] {
             if let Some(p) = path
                 && self.tls.mode != TlsMode::Disable
-                && !p.is_file()
+                && !exists(p)
             {
                 return Err(CoreError::Invalid(format!(
                     "{label} not found: {}",

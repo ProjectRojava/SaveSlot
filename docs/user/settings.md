@@ -26,7 +26,7 @@ Open **Settings** from the toolbar, the application menu (macOS), or Ctrl/Cmd+`,
 | Log level | `error` … `trace` | next start |
 | PostgreSQL client tools folder | the folder holding `pg_dump`, `pg_restore` and `psql`; empty searches `PATH` and the usual install places (see [Dump and restore](dump-restore.md)) | next dialog |
 
-The dialog has six pages, listed on the left: **Appearance**, **Editor**, **Data**, **Connections**, **History** and **Advanced**. Each setting has a short description under its name, and numbers show their unit with − and + buttons to step them.
+The dialog has eight pages, listed on the left: **Appearance**, **Editor**, **Data**, **Connections**, **History**, **Keymap**, **External tools** and **Advanced**. Each setting has a short description under its name, and numbers show their unit with − and + buttons to step them.
 
 - **Search** (top left) looks across every page, by name, description or key (`data.page_size`), and shows the matches grouped by page.
 - A dot next to a setting's name means it differs from the default. The ↶ button beside it puts that one setting back; **Reset page** puts back every setting on the page. The sidebar counts the changed settings on each page.
@@ -35,7 +35,7 @@ The dialog has six pages, listed on the left: **Appearance**, **Editor**, **Data
 
 Saving keeps your comments, key order and formatting in `settings.toml`; only changed values are rewritten.
 
-**History → Clear history…** deletes every saved statement after a confirmation. **Advanced** also has buttons for the configuration and log folders, the list of shortcuts and About.
+**History → Clear history…** deletes every saved statement after a confirmation. **Advanced** also has buttons for the configuration and log folders, the list of shortcuts and About. **Export settings…** and **Import settings…** there take your setup to another computer; see [Export and import settings](customization.md#export-and-import-settings).
 
 ## Themes
 
@@ -141,3 +141,13 @@ All of these are read the same way, from the config folder (a project-level fold
 | `inspections.toml` | Severity of each inspection, or `off` |
 | `templates/*.toml` | Live templates, `[[template]]` with `abbreviation`, `body` with `$NAME$` placeholders, `context`, `[template.variables.NAME]` |
 | `extractors/*.jinja` | Data extractors |
+
+## Other files in the config folder
+
+| File | What it holds |
+|---|---|
+| `keymap.toml` | [Shortcuts](customization.md#the-file-keymaptoml) you changed |
+| `tools.toml` | [External tools](customization.md#the-file-toolstoml) |
+| `themes/*.json` | [Your own themes](#your-own-themes) |
+| `connections.toml` | Your connections, without passwords |
+| `before-import/` | The files as they were before the last five [imports of settings](customization.md#import) |

@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
+use saveslot_core::external_tool::ExternalTool;
 use saveslot_core::keymap::{Catalogue, Os};
 use saveslot_core::run_config::{RunConfig, Script, SourceRef};
 use saveslot_core::virtual_schema::VirtualSchema;
@@ -12,7 +13,7 @@ use super::*;
 use crate::{DiagramState, LocalDb, Store, StoreError, UserSettings, WorkspaceUser};
 
 /// In the order they are listed.
-const FILES: [&str; 8] = [
+const FILES: [&str; 9] = [
     "settings.toml",
     "keymap.toml",
     "connections.toml",
@@ -20,6 +21,7 @@ const FILES: [&str; 8] = [
     "diagrams.toml",
     "workspaces.toml",
     "run.toml",
+    "tools.toml",
     "saveslot.db",
 ];
 
@@ -65,6 +67,14 @@ fn a_run_configuration() -> RunConfig {
     }
 }
 
+fn a_tool() -> ExternalTool {
+    ExternalTool {
+        name: "Lint".into(),
+        program: "lint".into(),
+        ..ExternalTool::default()
+    }
+}
+
 /// Every file, as this version saves it.
 fn save_all(s: &Store) {
     s.save_settings(&UserSettings::default()).unwrap();
@@ -77,6 +87,7 @@ fn save_all(s: &Store) {
         .unwrap();
     s.change_run_configs(|doc| doc.set(&a_run_configuration()))
         .unwrap();
+    s.change_tools(|doc| doc.set(None, &a_tool())).unwrap();
     let (db, note) = s.open_db();
     assert_eq!(note, None);
     db.kv_set("layout", "a").unwrap();
@@ -263,6 +274,7 @@ fn saving_over_a_file_that_became_newer_fails_and_changes_nothing() {
         s.save_diagram(Uuid::nil(), "all", &a_diagram()),
         s.save_workspace_user(Uuid::nil(), &WorkspaceUser::default()),
         s.change_run_configs(|doc| doc.remove(Uuid::nil())),
+        s.change_tools(|doc| doc.remove("Lint")),
         db.kv_set("layout", "b"),
     ];
     for (name, result) in FILES.into_iter().zip(results) {

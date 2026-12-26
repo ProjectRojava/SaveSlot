@@ -125,7 +125,8 @@ pub fn chosen(
         .collect()
 }
 
-fn free_name(name: &str, taken: &BTreeSet<String>) -> String {
+/// `name`, with a number if it is in `taken`, which is in small letters.
+pub(crate) fn free_name(name: &str, taken: &BTreeSet<String>) -> String {
     let is_free = |name: &String| !taken.contains(&name.to_lowercase());
     std::iter::once(name.to_owned())
         .chain((2u32..).map(|n| format!("{name} ({n})")))

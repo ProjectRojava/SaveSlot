@@ -49,6 +49,27 @@ fn parse(text: &str) -> Result<ConnectionsFile, toml::de::Error> {
     file.try_into()
 }
 
+/// The connections and folders of the file's `text`.
+pub(crate) fn parse_list(
+    text: &str,
+) -> Result<(Vec<ConnectionProfile>, Vec<FolderMeta>), toml::de::Error> {
+    parse(text).map(|f| (f.connections, f.folders))
+}
+
+/// The file's text with these connections and folders.
+pub(crate) fn text(
+    profiles: &[ConnectionProfile],
+    folders: &[FolderMeta],
+) -> Result<String, StoreError> {
+    let file = ConnectionsFile {
+        version: FORMAT.version,
+        needs: FORMAT.needs,
+        connections: profiles.iter().map(SavedProfile).collect(),
+        folders: folders.to_vec(),
+    };
+    toml::to_string_pretty(&file).map_err(|e| StoreError::Serialize(e.to_string()))
+}
+
 impl Store {
     fn connections_path(&self) -> std::path::PathBuf {
         self.config_dir.join("connections.toml")
@@ -128,14 +149,7 @@ impl Store {
         if let Some(newer) = self.newer_config_file(&FORMAT) {
             return Err(StoreError::Newer(newer));
         }
-        let file = ConnectionsFile {
-            version: FORMAT.version,
-            needs: FORMAT.needs,
-            connections: profiles.iter().map(SavedProfile).collect(),
-            folders: folders.to_vec(),
-        };
-        let text =
-            toml::to_string_pretty(&file).map_err(|e| StoreError::Serialize(e.to_string()))?;
+        let text = text(profiles, folders)?;
         atomic_write(&self.connections_path(), text.as_bytes(), true)?;
         Ok(())
     }

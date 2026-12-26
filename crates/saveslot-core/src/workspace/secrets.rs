@@ -10,9 +10,10 @@ pub struct SecretFound {
     pub what: &'static str,
 }
 
-const SECRET_WORDS: [&str; 8] = [
+const SECRET_WORDS: [&str; 9] = [
     "password",
     "passwd",
+    "pwd",
     "secret",
     "token",
     "api_key",
@@ -118,11 +119,11 @@ fn in_text(s: &str) -> Option<&'static str> {
     if access_key {
         return Some("a cloud access key");
     }
-    url_with_password(s).then_some("a URL with a password")
+    url_with_secret(s)
 }
 
-fn url_with_password(s: &str) -> bool {
-    s.match_indices("://").any(|(at, sep)| {
+fn url_with_secret(s: &str) -> Option<&'static str> {
+    s.match_indices("://").find_map(|(at, sep)| {
         let rest = s.get(at + sep.len()..).unwrap_or_default();
         let url = rest
             .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>'))
@@ -132,7 +133,19 @@ fn url_with_password(s: &str) -> bool {
         let userinfo = authority
             .rsplit_once('@')
             .is_some_and(|(user, _)| user.split_once(':').is_some_and(|(_, p)| !p.is_empty()));
-        userinfo || url.contains("?password=") || url.contains("&password=")
+        if userinfo {
+            return Some("a URL with a password");
+        }
+        let query = url.split_once('?')?.1.split('#').next()?;
+        let mut given = query.split('&').filter_map(|p| p.split_once('='));
+        given
+            .any(|(name, value)| {
+                let name = name.to_ascii_lowercase().replace('-', "_");
+                // `{key}` and `$KEY` stand for one.
+                let is_given = !value.is_empty() && !value.starts_with(['{', '$']);
+                is_given && (is_secret_name(&name) || matches!(&*name, "key" | "subscription_key"))
+            })
+            .then_some("a URL with a password or key")
     })
 }
 
@@ -151,6 +164,10 @@ mod tests {
             "private_key = \"x\"",
             "url = \"postgres://u:pw@host/db\"",
             "url = \"postgres://host/db?password=pw\"",
+            "url = \"https://tiles.example/{z}/{x}/{y}.png?apikey=abc\"",
+            "url = \"https://tiles.example/{z}/{x}/{y}.png?v=1&key=abc\"",
+            "url = \"https://tiles.example/{z}?access_token=abc\"",
+            "url = \"https://tiles.example/{z}?subscription-key=abc#x\"",
             "options = \"host=a password=b\"",
             "# postgres://u:pw@host",
             "k = \"AKIAABCDEFGHIJKLMNOP\"",
@@ -174,6 +191,7 @@ mod tests {
             "credential",
             "private_key",
             "DB_Password",
+            "my.pwd",
         ] {
             assert!(is_secret_name(name), "{name}");
             assert!(check_secrets("a.toml", &format!("{name} = 1")).is_err());
@@ -190,6 +208,8 @@ mod tests {
             "user = \"postgres\"",
             "url = \"postgres://user@host/db\"",
             "url = \"http://host:8080/a@b\"",
+            "url = \"https://tiles.example/{z}?style=dark&key=\"",
+            "url = \"https://tiles.example/{z}?key={key}&keyboard=1\"",
             "[mapping.\"reset_password.sql\"]\nschema = \"public\"",
             "note = \"AKIA is a prefix\"",
         ];

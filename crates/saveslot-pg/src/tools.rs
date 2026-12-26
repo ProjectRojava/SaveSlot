@@ -12,6 +12,7 @@
 //! own, named by `--defaults-file` (not `--defaults-extra-file`: the user's `~/.my.cnf` is read
 //! after that one and would replace the profile's password).
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -25,9 +26,10 @@ use saveslot_core::pg_tools::{
 use saveslot_core::{
     ConnectionProfile, CoreError, EngineKind, MySqlFlavor, Secret, nothing_runs_here,
 };
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::Instant;
 
 use crate::runtime::DriverRuntime;
 use crate::session::ProxyDial;
@@ -317,6 +319,11 @@ impl ToolProcess {
         self.events.recv().await
     }
 
+    /// What has come already, without waiting.
+    pub fn ready(&mut self) -> Option<ToolEvent> {
+        self.events.try_recv().ok()
+    }
+
     pub fn kill(&self) {
         self.kill.kill();
     }
@@ -345,12 +352,57 @@ impl ToolProcess {
     }
 }
 
+/// How long the output of a program that has ended is still read. One it left running can hold
+/// the output open for ever, or print for ever.
+const LINGER: Duration = Duration::from_secs(2);
+
+/// A program of the user's own (ADR-104). It gets no input and none of the variables a connection
+/// could be made with.
+#[derive(Debug, Clone)]
+pub struct Program {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub folder: PathBuf,
+    /// Keep standard output for the caller, up to this many bytes; one that writes more is
+    /// stopped. `None` reports it as lines.
+    pub keep: Option<usize>,
+}
+
+/// What [`run_program`] asks for beyond [`run_tool`].
+#[derive(Default)]
+struct Own {
+    folder: Option<PathBuf>,
+    linger: Option<Duration>,
+    limit: Option<usize>,
+}
+
 /// Start `cmd` on the driver runtime.
 pub async fn run_tool(rt: &DriverRuntime, cmd: ToolCommand) -> ToolProcess {
+    start(rt, cmd, Own::default()).await
+}
+
+/// Start a program of the user's own on the driver runtime.
+pub async fn run_program(rt: &DriverRuntime, p: Program) -> ToolProcess {
+    let cmd = ToolCommand {
+        program: p.program,
+        args: p.args,
+        connection: None,
+        capture_stdout: p.keep.is_some(),
+        script: None,
+    };
+    let own = Own {
+        folder: Some(p.folder),
+        linger: Some(LINGER),
+        limit: p.keep,
+    };
+    start(rt, cmd, own).await
+}
+
+async fn start(rt: &DriverRuntime, cmd: ToolCommand, own: Own) -> ToolProcess {
     let (events_tx, events) = mpsc::channel(256);
     let (kill_tx, kill_rx) = oneshot::channel();
     let (pid_tx, pid_rx) = oneshot::channel();
-    rt.spawn(supervise(cmd, events_tx, kill_rx, pid_tx));
+    rt.spawn(supervise(cmd, own, events_tx, kill_rx, pid_tx));
     let pid = pid_rx.await.ok().flatten();
     ToolProcess {
         events,
@@ -361,6 +413,7 @@ pub async fn run_tool(rt: &DriverRuntime, cmd: ToolCommand) -> ToolProcess {
 
 async fn supervise(
     cmd: ToolCommand,
+    own: Own,
     events: mpsc::Sender<ToolEvent>,
     kill: oneshot::Receiver<()>,
     pid: oneshot::Sender<Option<u32>>,
@@ -385,6 +438,22 @@ async fn supervise(
         }
     };
     let mut command = background_command(&cmd.program);
+    if let Some(folder) = &own.folder {
+        // Asked here: the error of starting it would blame the program.
+        if !tokio::fs::metadata(folder).await.is_ok_and(|m| m.is_dir()) {
+            let _ = pid.send(None);
+            let why = format!("the working folder {} does not exist", folder.display());
+            let _ = events.send(ToolEvent::Exit(fail(why))).await;
+            return;
+        }
+        command.current_dir(folder);
+        for k in mysql_tools::CLEARED_ENV {
+            command.env_remove(k);
+        }
+        if let Some(path) = longer_path(&cmd.program) {
+            command.env("PATH", path);
+        }
+    }
     let stdin = if cmd.script.is_some() {
         Stdio::piped()
     } else {
@@ -410,18 +479,20 @@ async fn supervise(
         }
     };
     let _ = pid.send(child.id());
+    let (full_tx, mut full) = oneshot::channel();
+    let (reading, read_on) = watch::channel(ReadOn::Always);
     let stderr = child
         .stderr
         .take()
-        .map(|e| tokio::spawn(lines(e, events.clone())));
+        .map(|e| tokio::spawn(lines(e, events.clone(), read_on.clone())));
     let stdout = child.stdout.take().map(|o| {
         if cmd.capture_stdout {
-            tokio::spawn(collect(o))
+            tokio::spawn(collect(o, own.limit, full_tx, read_on))
         } else {
             let tx = events.clone();
             tokio::spawn(async move {
-                lines(o, tx).await;
-                String::new()
+                lines(o, tx, read_on).await;
+                Some(String::new())
             })
         }
     });
@@ -465,6 +536,11 @@ async fn supervise(
             s = child.wait() => s.ok(),
             _ = &mut kill => {
                 let _ = child.kill().await;
+                stopped = true;
+                None
+            }
+            Ok(()) = &mut full => {
+                let _ = child.kill().await;
                 None
             }
         }
@@ -472,19 +548,35 @@ async fn supervise(
     if unsent && status.is_some_and(|s| s.success()) {
         failure = Some("the program ended before the whole script was sent".into());
     }
-    if let Some(h) = stderr {
-        let _ = h.await;
+    if let Some(linger) = own.linger {
+        let _ = reading.send(ReadOn::Until(Instant::now() + linger));
     }
-    let out = match stdout {
-        Some(h) => h.await.unwrap_or_default(),
-        None => String::new(),
+    let rest = async {
+        if let Some(h) = stderr {
+            let _ = h.await;
+        }
+        match stdout {
+            Some(h) => h.await.unwrap_or_default(),
+            None => Some(String::new()),
+        }
     };
+    tokio::pin!(rest);
+    let out = tokio::select! {
+        out = &mut rest => out,
+        _ = &mut kill, if !stopped => {
+            let _ = reading.send(ReadOn::No);
+            rest.await
+        }
+    };
+    if let (None, Some(limit)) = (&out, own.limit) {
+        failure = Some(format!("it wrote more than {} of output", size(limit)));
+    }
     // The pgpass file and the forwarder go now that nothing will connect any more.
     drop(prepared);
     let _ = events
         .send(ToolEvent::Exit(ToolExit {
             code: status.and_then(|s| s.code()),
-            stdout: out,
+            stdout: out.unwrap_or_default(),
             error: failure,
         }))
         .await;
@@ -529,7 +621,11 @@ async fn feed(script: Script, mut stdin: ChildStdin, events: mpsc::Sender<ToolEv
                 Err(e) => return Fed::Failed(format!("{name} could not be started: {e}"), stdin),
             };
             if let Some(err) = child.stderr.take() {
-                tokio::spawn(lines(err, events));
+                let (reading, read_on) = watch::channel(ReadOn::Always);
+                tokio::spawn(async move {
+                    lines(err, events, read_on).await;
+                    drop(reading);
+                });
             }
             let Some(out) = child.stdout.take() else {
                 return Fed::Failed(format!("{name} has no output"), stdin);
@@ -581,22 +677,173 @@ async fn feed(script: Script, mut stdin: ChildStdin, events: mpsc::Sender<ToolEv
     Fed::Complete
 }
 
-async fn lines<R: AsyncRead + Unpin>(r: R, tx: mpsc::Sender<ToolEvent>) {
-    let mut lines = BufReader::new(r).lines();
-    while let Ok(Some(l)) = lines.next_line().await {
-        if tx.send(ToolEvent::Line(l)).await.is_err() {
-            // Nobody listens any more: keep reading so the tool is not blocked on a full pipe.
-            continue;
+/// Whether a program's output is still read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadOn {
+    /// To its end.
+    Always,
+    /// The program has ended.
+    Until(Instant),
+    No,
+}
+
+/// The next part of the output; `None` at its end, or when it is not read any further.
+async fn part<'a, R: AsyncRead + Unpin>(
+    r: &mut R,
+    buffer: &'a mut [u8],
+    read_on: &mut watch::Receiver<ReadOn>,
+) -> Option<&'a [u8]> {
+    loop {
+        let now = *read_on.borrow_and_update();
+        let end = match now {
+            ReadOn::Always => None,
+            ReadOn::Until(end) if Instant::now() < end => Some(end),
+            ReadOn::Until(_) | ReadOn::No => return None,
+        };
+        tokio::select! {
+            n = r.read(buffer) => {
+                let n = n.ok().filter(|n| *n > 0)?;
+                return buffer.get(..n);
+            }
+            changed = read_on.changed() => changed.ok()?,
+            () = async {
+                match end {
+                    Some(end) => tokio::time::sleep_until(end).await,
+                    None => std::future::pending().await,
+                }
+            } => return None,
         }
     }
 }
 
-async fn collect<R: AsyncRead + Unpin>(r: R) -> String {
-    use tokio::io::AsyncReadExt;
+/// A line longer than this is reported in pieces.
+const LONGEST_LINE: usize = 64 * 1024;
+
+/// Reports the output line by line. Bytes that are not UTF-8 are replaced: stopping at them would
+/// leave the program waiting for somebody to read on.
+async fn lines<R: AsyncRead + Unpin>(
+    mut r: R,
+    tx: mpsc::Sender<ToolEvent>,
+    mut read_on: watch::Receiver<ReadOn>,
+) {
+    let mut buffer = vec![0; 16 * 1024];
+    let mut line: Vec<u8> = Vec::new();
+    while let Some(bytes) = part(&mut r, &mut buffer, &mut read_on).await {
+        for piece in bytes.split_inclusive(|b| *b == b'\n') {
+            line.extend_from_slice(piece);
+            let end = match line.as_slice() {
+                [.., b'\n'] => line.len(),
+                whole if whole.len() >= LONGEST_LINE => char_end(whole),
+                _ => continue,
+            };
+            let rest = line.split_off(end);
+            // Nobody may listen any more: reading on keeps the tool from waiting on a full pipe.
+            let _ = tx.send(ToolEvent::Line(line_text(&line))).await;
+            line = rest;
+        }
+    }
+    if !line.is_empty() {
+        let _ = tx.send(ToolEvent::Line(line_text(&line))).await;
+    }
+}
+
+/// The end of the last whole character of `bytes`.
+fn char_end(bytes: &[u8]) -> usize {
+    match std::str::from_utf8(bytes) {
+        Err(e) if e.error_len().is_none() && e.valid_up_to() > 0 => e.valid_up_to(),
+        _ => bytes.len(),
+    }
+}
+
+fn line_text(line: &[u8]) -> String {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    String::from_utf8_lossy(line).into_owned()
+}
+
+/// Keeps the output; `None` when it is more than `limit`, which `full` tells at once.
+async fn collect<R: AsyncRead + Unpin>(
+    mut r: R,
+    limit: Option<usize>,
+    full: oneshot::Sender<()>,
+    mut read_on: watch::Receiver<ReadOn>,
+) -> Option<String> {
+    let mut buffer = vec![0; 64 * 1024];
     let mut out = Vec::new();
-    let mut r = r;
-    let _ = r.read_to_end(&mut out).await;
-    String::from_utf8_lossy(&out).into_owned()
+    while let Some(bytes) = part(&mut r, &mut buffer, &mut read_on).await {
+        out.extend_from_slice(bytes);
+        if limit.is_some_and(|limit| out.len() > limit) {
+            let _ = full.send(());
+            return None;
+        }
+    }
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+fn size(bytes: usize) -> String {
+    match bytes >> 20 {
+        0 => format!("{bytes} bytes"),
+        mib => format!("{mib} MiB"),
+    }
+}
+
+/// Where a program is: `program` is a full path, or a name looked for in `path` and then in the
+/// usual places, since an app started from the desktop often has a short `PATH`. Entries that are
+/// not full paths are left out, so nothing in the current folder is ever taken for a program.
+/// Looks at files.
+pub fn find_program(program: &str, path: &[PathBuf]) -> Option<PathBuf> {
+    let program = Path::new(program.trim());
+    if program.is_absolute() {
+        return is_program(program).then(|| program.to_path_buf());
+    }
+    let name = program.file_name().filter(|n| *n == program.as_os_str())?;
+    let usual = USUAL_PLACES.map(PathBuf::from);
+    let endings: &[&str] = if cfg!(windows) && program.extension().is_none() {
+        &[".exe", ".cmd", ".bat"]
+    } else {
+        &[""]
+    };
+    search_dirs(None, path, &usual)
+        .into_iter()
+        .filter(|dir| dir.is_absolute())
+        .flat_map(|dir| {
+            endings.iter().map(move |ending| {
+                let mut file = name.to_os_string();
+                file.push(ending);
+                dir.join(file)
+            })
+        })
+        .find(|file| is_program(file))
+}
+
+#[cfg(windows)]
+const USUAL_PLACES: [&str; 0] = [];
+#[cfg(not(windows))]
+const USUAL_PLACES: [&str; 3] = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
+
+/// `PATH` with the folder of `program` and the usual places at its end: a script that was found
+/// there often needs its neighbours, such as `node`.
+fn longer_path(program: &Path) -> Option<OsString> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    let more = program.parent().map(Path::to_path_buf);
+    for dir in more.into_iter().chain(USUAL_PLACES.map(PathBuf::from)) {
+        if dir.is_absolute() && !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    std::env::join_paths(dirs).ok()
+}
+
+fn is_program(file: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(file) else {
+        return false;
+    };
+    #[cfg(unix)]
+    let runs = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
+    #[cfg(not(unix))]
+    let runs = true;
+    meta.is_file() && runs
 }
 
 /// The arguments and environment of one run, and what must live as long as it does.

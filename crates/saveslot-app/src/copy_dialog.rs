@@ -901,7 +901,7 @@ impl Render for CopyDialog {
                             .border_1()
                             .border_color(border)
                             .p_2()
-                            .font_family("monospace")
+                            .font_family(cx.theme().mono_font_family.clone())
                             .text_size(px(12.))
                             .child(text),
                     );

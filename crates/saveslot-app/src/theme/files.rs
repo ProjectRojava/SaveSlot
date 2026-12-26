@@ -106,6 +106,11 @@ impl ThemeFiles {
     }
 }
 
+/// Why a file with this text could not be used.
+pub(crate) fn check_file(text: &str) -> Result<(), String> {
+    parse(text).map(|_| ())
+}
+
 /// The themes of a file. One without any is a mistake, or half written: `{}` reads as an empty set.
 fn parse(text: &str) -> Result<Vec<Rc<ThemeConfig>>, String> {
     let set: ThemeSet = serde_json::from_str(text).map_err(|e| e.to_string())?;

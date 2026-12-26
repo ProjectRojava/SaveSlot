@@ -11,6 +11,9 @@ mod admin_tab;
 mod admin_ui_tests;
 mod anim;
 mod app_view;
+mod archive_dialogs;
+#[cfg(test)]
+mod archive_ui_tests;
 mod assets;
 #[cfg(test)]
 mod auth_ui_tests;
@@ -67,6 +70,9 @@ mod export;
 mod export_dialog;
 #[cfg(test)]
 mod export_ui_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod external_tool_ui_tests;
 mod extractors;
 mod files_panel;
 #[cfg(test)]
@@ -188,6 +194,9 @@ mod theme;
 #[cfg(test)]
 mod theme_ui_tests;
 mod theme_watch;
+mod tools_page;
+#[cfg(test)]
+mod tools_page_ui_tests;
 #[cfg(test)]
 mod tx_ui_tests;
 mod ui;

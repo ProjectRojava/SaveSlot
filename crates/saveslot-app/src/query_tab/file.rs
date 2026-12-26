@@ -56,7 +56,11 @@ pub struct FileBinding {
     applied: Option<Mapping>,
     /// A workspace other than the open one that binds this file to a data source.
     claimed: Option<String>,
+    /// What waits for the text to be saved.
+    then: Option<AfterSave>,
 }
+
+pub type AfterSave = Box<dyn FnOnce(&mut Window, &mut gpui_kit::App)>;
 
 /// Why a file does not run here.
 enum Block {
@@ -136,6 +140,7 @@ impl QueryTab {
             saving: false,
             applied: None,
             claimed: None,
+            then: None,
         });
         self.sync_file_dirty(cx);
         self.apply_mapping(window, cx);
@@ -297,13 +302,24 @@ impl QueryTab {
         }
     }
 
+    /// Save the file and run `then` once it is written. It is dropped when the save fails or the
+    /// user decides against it.
+    pub fn save_file_then(&mut self, then: AfterSave, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = &mut self.file else { return };
+        file.then = Some(then);
+        // A save on its way comes back to it.
+        if !file.saving {
+            self.save_file(window, cx);
+        }
+    }
+
     fn ask_to_overwrite(&mut self, gone: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self.file.as_ref().map(FileBinding::name) else {
             return;
         };
         let me = cx.entity();
         window.open_alert_dialog(cx, move |alert, _, _| {
-            let me = me.clone();
+            let (me, given_up) = (me.clone(), me.clone());
             let (title, body, ok) = if gone {
                 (
                     t!("file-recreate-title", name = name.clone()),
@@ -328,6 +344,10 @@ impl QueryTab {
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
                     me.update(cx, |q, cx| q.write_file(true, window, cx));
+                    true
+                })
+                .on_cancel(move |_, _, cx| {
+                    given_up.update(cx, |q, _| q.file.as_mut().map(|f| f.then.take()));
                     true
                 })
         });
@@ -391,6 +411,7 @@ impl QueryTab {
             return;
         };
         file.saving = false;
+        let then = file.then.take();
         match saved {
             None => self.file_failed(path, &t!("file-leads-out"), window, cx),
             Some(Ok(stamp)) => {
@@ -400,14 +421,23 @@ impl QueryTab {
                 self.snapshot(SnapshotReason::Save, cx);
                 cx.emit(QueryEvent::FileSaved(path.to_path_buf()));
                 cx.notify();
+                let clean = self.file.as_ref().map(FileBinding::state) == Some(FileState::Clean);
+                match then {
+                    Some(then) if clean => window.defer(cx, then),
+                    // Typed while it was being written: that text belongs to it too.
+                    Some(then) => self.save_file_then(then, window, cx),
+                    None => {}
+                }
             }
             Some(Err(FileError::Changed)) => {
                 file.on_disk = Disk::Changed;
+                file.then = then;
                 cx.notify();
                 self.ask_to_overwrite(false, window, cx);
             }
             Some(Err(FileError::Missing)) if file.on_disk != Disk::Gone => {
                 file.on_disk = Disk::Gone;
+                file.then = then;
                 cx.notify();
                 self.ask_to_overwrite(true, window, cx);
             }

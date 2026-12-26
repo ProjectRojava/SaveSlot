@@ -30,7 +30,7 @@ use crate::state::AppState;
 use crate::ui_tests::connect_profile;
 use crate::workspace_state;
 
-fn root(dir: &tempfile::TempDir) -> PathBuf {
+pub(crate) fn root(dir: &tempfile::TempDir) -> PathBuf {
     dir.path().canonicalize().unwrap()
 }
 
@@ -104,7 +104,7 @@ fn restart(cx: &mut TestAppContext, f: &mut Files, profile: &ConnectionProfile) 
     f.main = f.view.read_with(cx, |v, _| v.main_window.clone().unwrap());
 }
 
-fn new_console(cx: &mut TestAppContext, f: &Files) {
+pub(crate) fn new_console(cx: &mut TestAppContext, f: &Files) {
     cx.update_window(f.window, |_, w, cx| {
         f.main.update(cx, |m, cx| m.new_default_query_tab(w, cx))
     })
@@ -1253,7 +1253,7 @@ fn arrive(cx: &mut TestAppContext, f: &mut Files, profile: &ConnectionProfile) {
 }
 
 /// The app with the folder `dir` open, connected to its data source "shop".
-fn at_shop(cx: &mut TestAppContext, dir: &Path) -> (Files, SourceRef) {
+pub(crate) fn at_shop(cx: &mut TestAppContext, dir: &Path) -> (Files, SourceRef) {
     let mut f = files_app(cx, Some(dir));
     let (source, profile) = sqlite_source(cx, &f, dir, "shop");
     connect_to(cx, &mut f, &profile);
@@ -1584,7 +1584,8 @@ fn another_connection_forgets_what_was_waiting(cx: &mut TestAppContext) {
 // ---- the title bar, search and commands ----------------------------------------------------------
 
 /// Every text on screen, and what a screen reader says for what has none.
-fn shown(cx: &mut TestAppContext, f: &Files) -> Vec<String> {
+pub(crate) fn shown(cx: &mut TestAppContext, f: &Files) -> Vec<String> {
+    crate::ui_tests::assert_labels_have_their_own_ids(cx);
     cx.update_window(f.window, |_, w, cx| {
         w.render_frame(cx);
         use gpui_kit::base::test_support::{snapshots, texts};
@@ -1597,15 +1598,15 @@ fn shown(cx: &mut TestAppContext, f: &Files) -> Vec<String> {
     .unwrap()
 }
 
-fn sees(cx: &mut TestAppContext, f: &Files, text: &str) -> bool {
+pub(crate) fn sees(cx: &mut TestAppContext, f: &Files, text: &str) -> bool {
     shown(cx, f).iter().any(|t| t == text)
 }
 
-fn click(cx: &mut TestAppContext, f: &Files, name: &'static str) {
+pub(crate) fn click(cx: &mut TestAppContext, f: &Files, name: &'static str) {
     crate::ddl_folder_ui_tests::click(cx, f.window, name, gpui_kit::MouseButton::Left);
 }
 
-fn is_drawn(cx: &mut TestAppContext, f: &Files, name: &'static str) -> bool {
+pub(crate) fn is_drawn(cx: &mut TestAppContext, f: &Files, name: &'static str) -> bool {
     !crate::ddl_folder_ui_tests::drawn(cx, f.window, &[name]).is_empty()
 }
 
@@ -1624,7 +1625,12 @@ fn rows(cx: &mut TestAppContext, f: &Files) -> Vec<String> {
     })
 }
 
-fn palette(cx: &mut TestAppContext, f: &Files, tab: PaletteTab, q: &str) -> Vec<(String, Target)> {
+pub(crate) fn palette(
+    cx: &mut TestAppContext,
+    f: &Files,
+    tab: PaletteTab,
+    q: &str,
+) -> Vec<(String, Target)> {
     let p = cx
         .update_window(f.window, |_, w, cx| {
             f.main.update(cx, |m, cx| m.open_search(tab, w, cx))
@@ -1637,7 +1643,7 @@ fn palette(cx: &mut TestAppContext, f: &Files, tab: PaletteTab, q: &str) -> Vec<
     p.read_with(cx, |p, _| p.results_for_test())
 }
 
-fn dispatch(cx: &mut TestAppContext, f: &Files, action: impl gpui_kit::Action) {
+pub(crate) fn dispatch(cx: &mut TestAppContext, f: &Files, action: impl gpui_kit::Action) {
     cx.update_window(f.window, |_, w, cx| {
         let focus = f.main.read(cx).focus_handle(cx);
         w.focus(&focus, cx);

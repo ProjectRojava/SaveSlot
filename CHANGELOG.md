@@ -17,6 +17,8 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Two themes with high contrast: SaveSlot High Contrast Light and SaveSlot High Contrast Dark.
 - Settings → Editor → **SQL colours**: choose your own colours for keywords, tables, strings and more, for dark and for light themes. They stay when you change the theme.
 - Your own theme files show as soon as you save them. If a file breaks, SaveSlot says what is wrong and keeps the last good version.
+- **External tools:** run your own programs on the file, selection or data source in front of you, from search. Set them up in Settings → External tools.
+- **Export and import settings:** take your settings, shortcuts, themes, templates, tools and connections to another computer in one file, without passwords. An import shows what it would change and never deletes anything of yours.
 
 ### Changed
 
@@ -73,8 +75,11 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - CockroachDB: comparing with DDL files now reads `INT` and `INTEGER`, and arrays of them, as 8 bytes.
 - `INSERT` statements no longer show a false "Column is ambiguous" problem.
 - The "Column is ambiguous" problem now suggests a name that works in your query: the alias, if the table has one.
+- Dump and restore: a message with characters that are not valid text no longer stops the program halfway.
 - Side-by-side comparisons: the right side now lines up under its heading.
 - Search: an action that you choose with Enter now runs.
+- Workspaces and run configurations: a web address with a key in it, such as `?apikey=…`, is now refused like one with a password. A parameter with `pwd` in its name is no longer remembered.
+- Background Tasks: logs are shown in the code font, so their columns line up. The SQL preview when you copy a table is too.
 - Screen readers now read every field name in forms and dialogs, and every row of lists such as sessions, jobs and search results. Before, they could miss all but the first. The connection list and the explorer are not read yet.
 - CockroachDB: stopping a statement no longer sometimes stops the next one too, for example a filter applied right after stopping a slow sort.
 - Shortcuts in the SQL editor: "Go to file" now works there, and on macOS also Back, Forward and "Search sources".
@@ -88,7 +93,8 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Internal
 
-- Design and build plan for external tools and the settings archive (`docs/superpowers/specs/2026-12-26-external-tools-and-settings-archive-design.md`).
+- Design, build plan and decisions (ADR-104, ADR-105) for external tools and the settings archive (`docs/superpowers/specs/2026-12-26-external-tools-and-settings-archive-design.md`).
+- External tools and the archive are in `saveslot-core::external_tool` and `saveslot-core::archive`; `saveslot-store::archive` compares and writes. Workspaces and the archive share one list of what a foreign connection may not bring unseen (`saveslot-core::careful`).
 - Draft plan for v0.12: SSH tunnels, cloud sign-in and a live server overview (`docs/phases/v0.12/`).
 - Design and build plan for run configurations (`docs/superpowers/specs/2026-12-26-run-configurations-design.md`), the decision (ADR-101) and the user pages.
 - Design and build plan for run configurations that keep their own script (`docs/superpowers/specs/2026-12-26-run-configuration-scripts-design.md`).

@@ -204,7 +204,7 @@ fn the_user_docs_name_the_shortcuts_in_use() {
 }
 
 #[test]
-fn run_configurations_have_no_keys_in_any_preset() {
+fn run_configurations_tools_and_the_settings_archive_have_no_keys_in_any_preset() {
     for (preset, os) in Preset::ALL
         .into_iter()
         .flat_map(|p| Os::ALL.map(|os| (p, os)))
@@ -215,6 +215,10 @@ fn run_configurations_have_no_keys_in_any_preset() {
             "ChooseRunConfiguration",
             "SaveAsRunConfiguration",
             "EditRunConfigurations",
+            "RunExternalTool",
+            "EditExternalTools",
+            "ExportSettings",
+            "ImportSettings",
         ] {
             let entry = all.iter().find(|a| a.action == command).unwrap();
             assert_eq!(entry.keys, Vec::<String>::new(), "{preset:?} {os:?}");

@@ -176,6 +176,21 @@ impl ConnectionManager {
         cx.notify();
     }
 
+    /// Read the user's own connections again, after something else wrote them.
+    pub fn reload_own(&mut self, cx: &mut Context<Self>) {
+        let selected = self.selected_profile().map(|p| p.id);
+        let loaded = cx.global::<AppState>().store.load_connections();
+        self.profiles = loaded.profiles;
+        self.folders = loaded.folders;
+        self.load_notice = loaded.notice;
+        self.selected_folder = None;
+        self.shared.clear();
+        self.load_workspace(cx);
+        if let Some(id) = selected {
+            self.select_profile(id, cx);
+        }
+    }
+
     fn sort_by_last_used(&mut self, cx: &mut Context<Self>) {
         let st = cx.global::<AppState>();
         self.profiles
@@ -379,6 +394,11 @@ impl ConnectionManager {
     #[cfg(test)]
     pub fn form(&self) -> Option<Entity<ConnectionForm>> {
         self.form.clone()
+    }
+
+    /// Whether a new or saved connection is open in the form.
+    pub fn is_editing(&self) -> bool {
+        self.form.is_some()
     }
 
     /// Drop the form's state; the caller closes its dialog (or the dialog is already closing).

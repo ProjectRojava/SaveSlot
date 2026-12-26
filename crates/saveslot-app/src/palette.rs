@@ -18,8 +18,10 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
+use saveslot_core::external_tool::ExternalTool;
 use saveslot_lang::SymbolKind;
 use saveslot_model::{Boosts, ObjectId, SearchIndex, fuzzy_match};
+use saveslot_store::LoadedTools;
 
 use crate::actions::*;
 use crate::i18n::t;
@@ -41,6 +43,8 @@ pub enum PaletteTab {
     Sources,
     /// Run configurations alone, opened by its own command: not one of [`ALL`](Self::ALL).
     Configurations,
+    /// External tools alone, in the same way.
+    Tools,
 }
 
 impl PaletteTab {
@@ -64,6 +68,7 @@ impl PaletteTab {
             PaletteTab::Settings => "Settings",
             PaletteTab::Sources => "Sources",
             PaletteTab::Configurations => "Configurations",
+            PaletteTab::Tools => "External tools",
         }
     }
 
@@ -77,6 +82,7 @@ impl PaletteTab {
             PaletteTab::Settings => "Find setting",
             PaletteTab::Sources => "Search in view, routine and trigger sources",
             PaletteTab::Configurations => return t!("run-config-choose"),
+            PaletteTab::Tools => return t!("tools-choose"),
         }
         .to_owned()
     }
@@ -101,6 +107,13 @@ pub enum Target {
         offset: usize,
     },
     RunConfiguration(Box<Listed>),
+    ExternalTool(Box<ExternalTool>),
+}
+
+/// What runs a script or a program when it is chosen.
+pub struct ToRun {
+    pub configurations: Vec<Listed>,
+    pub tools: LoadedTools,
 }
 
 pub enum PaletteEvent {
@@ -151,7 +164,9 @@ pub struct SearchPalette {
     actions: Vec<ActionEntry>,
     favorites: HashSet<ObjectId>,
     recent: Vec<ObjectId>,
-    configurations: Vec<Listed>,
+    to_run: ToRun,
+    /// Something was chosen: a second press or click is not a second run.
+    chosen: bool,
     results: Vec<ResultRow>,
     selected: usize,
     /// Objects without source text in the index, shown beside source results.
@@ -166,7 +181,7 @@ impl SearchPalette {
         tab: PaletteTab,
         favorites: HashSet<ObjectId>,
         recent: Vec<ObjectId>,
-        configurations: Vec<Listed>,
+        to_run: ToRun,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -199,7 +214,8 @@ impl SearchPalette {
             actions,
             favorites,
             recent,
-            configurations,
+            to_run,
+            chosen: false,
             results: Vec::new(),
             selected: 0,
             note: None,
@@ -265,14 +281,14 @@ impl SearchPalette {
             .collect()
     }
 
-    /// Both, with their scores in common: choosing a configuration runs a whole script, so one
-    /// comes before the actions only when it fits clearly better than all of them.
+    /// All with their scores in common: choosing a configuration runs a whole script, and a tool a
+    /// program, so one comes before the actions only when it fits clearly better than all of them.
     fn runs_and_actions(&self, q: &str, runs: usize, actions: usize) -> Vec<ResultRow> {
         let actions = self.action_rows(q, actions);
         // One kind of match is at least this far from the next; less is only a longer title.
         let clearly = actions.first().map(|(best, _)| best + 100);
         let (mut rows, rest): (Vec<_>, Vec<_>) = self
-            .configuration_rows(q, runs)
+            .rows_to_run(q, runs, self.configurations().chain(self.tools()))
             .into_iter()
             .partition(|(score, _)| clearly.is_none_or(|clearly| *score > clearly));
         rows.extend(actions);
@@ -280,35 +296,46 @@ impl SearchPalette {
         rows.into_iter().map(|(_, row)| row).collect()
     }
 
-    fn configuration_rows(&self, q: &str, limit: usize) -> Vec<(i32, ResultRow)> {
-        let mut found: Vec<(i32, String, Vec<Range<usize>>, &Listed)> = self
-            .configurations
-            .iter()
-            .filter_map(|l| {
-                let title = t!("run-config-run-named", name = l.config.name.clone());
-                let (score, highlight) = if q.trim().is_empty() {
-                    (0, Vec::new())
-                } else {
-                    fuzzy_match(&title, q)?
-                };
-                Some((score, title, highlight, l))
+    fn configurations(&self) -> impl Iterator<Item = ResultRow> {
+        self.to_run.configurations.iter().map(|l| ResultRow {
+            title: t!("run-config-run-named", name = l.config.name.clone()),
+            detail: l.detail(),
+            tag: "Run",
+            highlight: Vec::new(),
+            target: Target::RunConfiguration(Box::new(l.clone())),
+        })
+    }
+
+    fn tools(&self) -> impl Iterator<Item = ResultRow> {
+        self.to_run.tools.tools.iter().map(|tool| ResultRow {
+            title: tool.name.clone(),
+            detail: t!("tools-one"),
+            tag: "Tool",
+            highlight: Vec::new(),
+            target: Target::ExternalTool(Box::new(tool.clone())),
+        })
+    }
+
+    /// The rows that fit `q`, the best first, with their scores.
+    fn rows_to_run(
+        &self,
+        q: &str,
+        limit: usize,
+        all: impl Iterator<Item = ResultRow>,
+    ) -> Vec<(i32, ResultRow)> {
+        let mut found: Vec<(i32, ResultRow)> = all
+            .filter_map(|mut row| {
+                if q.trim().is_empty() {
+                    return Some((0, row));
+                }
+                let (score, highlight) = fuzzy_match(&row.title, q)?;
+                row.highlight = highlight;
+                Some((score, row))
             })
             .collect();
-        found.sort_by_key(|(score, ..)| std::cmp::Reverse(*score));
+        found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        found.truncate(limit);
         found
-            .into_iter()
-            .take(limit)
-            .map(|(score, title, highlight, l)| {
-                let row = ResultRow {
-                    title,
-                    detail: l.detail(),
-                    tag: "Run",
-                    highlight,
-                    target: Target::RunConfiguration(Box::new(l.clone())),
-                };
-                (score, row)
-            })
-            .collect()
     }
 
     fn action_rows(&self, q: &str, limit: usize) -> Vec<(i32, ResultRow)> {
@@ -478,12 +505,23 @@ impl SearchPalette {
                 Some(_) => None,
             };
         }
-        if self.tab == PaletteTab::Configurations && self.configurations.is_empty() {
+        if self.tab == PaletteTab::Configurations && self.to_run.configurations.is_empty() {
             self.note = Some(t!("run-config-none"));
+        }
+        if self.tab == PaletteTab::Tools {
+            let LoadedTools { tools, notes } = &self.to_run.tools;
+            self.note = match (tools.is_empty(), notes.is_empty()) {
+                (_, false) => Some(notes.join("\n")),
+                (true, true) => Some(t!("tools-none-to-run")),
+                (false, true) => None,
+            };
         }
         let lists_all = matches!(
             self.tab,
-            PaletteTab::Objects | PaletteTab::Files | PaletteTab::Configurations
+            PaletteTab::Objects
+                | PaletteTab::Files
+                | PaletteTab::Configurations
+                | PaletteTab::Tools
         );
         self.results = if q.trim().is_empty() && !lists_all {
             Vec::new()
@@ -494,7 +532,11 @@ impl SearchPalette {
                 PaletteTab::Symbols => self.symbol_rows(&q, 50, true, cx),
                 PaletteTab::Actions => self.runs_and_actions(&q, 10, 50),
                 PaletteTab::Configurations => {
-                    let all = self.configuration_rows(&q, usize::MAX);
+                    let all = self.rows_to_run(&q, usize::MAX, self.configurations());
+                    all.into_iter().map(|(_, row)| row).collect()
+                }
+                PaletteTab::Tools => {
+                    let all = self.rows_to_run(&q, usize::MAX, self.tools());
                     all.into_iter().map(|(_, row)| row).collect()
                 }
                 PaletteTab::Settings => self.setting_rows(&q, 50),
@@ -532,7 +574,11 @@ impl SearchPalette {
     }
 
     fn choose(&mut self, cx: &mut Context<Self>) {
+        if self.chosen {
+            return;
+        }
         if let Some(r) = self.results.get(self.selected) {
+            self.chosen = true;
             cx.emit(PaletteEvent::Choose(r.target.clone()));
         }
     }
@@ -670,12 +716,12 @@ pub fn open_palette(
     tab: PaletteTab,
     favorites: HashSet<ObjectId>,
     recent: Vec<ObjectId>,
-    configurations: Vec<Listed>,
+    to_run: ToRun,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<SearchPalette> {
     let palette =
-        cx.new(|cx| SearchPalette::new(conns, tab, favorites, recent, configurations, window, cx));
+        cx.new(|cx| SearchPalette::new(conns, tab, favorites, recent, to_run, window, cx));
     let p = palette.clone();
     window.open_dialog(cx, move |d, _, _| {
         // Enter belongs to the search field. If the dialog also closed on it, the focus would not

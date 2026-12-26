@@ -23,10 +23,12 @@ use gpui_kit::{
 };
 use saveslot_store::{SqlPart, ThemeChoice, UserSettings};
 
+use crate::actions::{ExportSettings, ImportSettings};
 use crate::i18n::t;
 use crate::keymap_page::KeymapPage;
 use crate::notify::{Notice, Severity, notify};
 use crate::state::AppState;
+use crate::tools_page::ToolsPage;
 use crate::{theme, theme_watch, ui};
 
 mod sql_colors;
@@ -49,17 +51,19 @@ pub(crate) enum Page {
     Connections,
     History,
     Keymap,
+    Tools,
     Advanced,
 }
 
 impl Page {
-    const ALL: [Page; 7] = [
+    const ALL: [Page; 8] = [
         Page::Appearance,
         Page::Editor,
         Page::Data,
         Page::Connections,
         Page::History,
         Page::Keymap,
+        Page::Tools,
         Page::Advanced,
     ];
 
@@ -71,6 +75,7 @@ impl Page {
             Page::Connections => "settings-cat-connections",
             Page::History => "settings-cat-history",
             Page::Keymap => "settings-cat-keymap",
+            Page::Tools => "settings-cat-tools",
             Page::Advanced => "settings-cat-advanced",
         })
     }
@@ -83,7 +88,10 @@ impl Page {
             Page::Connections => "Sessions, timeouts and checks for every connection.",
             Page::History => "The statements SaveSlot remembers for you.",
             Page::Keymap => "Which keys run which command, and where.",
-            Page::Advanced => "Logging, external tools and where SaveSlot keeps its files.",
+            Page::Tools => {
+                "Your own programs, to run on the file, selection or data source in front of you."
+            }
+            Page::Advanced => "Logging, client tools and where SaveSlot keeps its files.",
         }
     }
 
@@ -95,6 +103,7 @@ impl Page {
             Page::Connections => IconName::Plug,
             Page::History => IconName::RotateCcwClock,
             Page::Keymap => IconName::Keyboard,
+            Page::Tools => IconName::Play,
             Page::Advanced => IconName::Wrench,
         }
     }
@@ -148,6 +157,8 @@ const SQL_COLORS: &str = "editor.colors";
 const CLEAR_HISTORY: &str = "Clear history";
 const FOLDERS: &str = "Configuration and logs";
 const SHORTCUTS: &str = "Keyboard shortcuts";
+const EXTERNAL_TOOLS: &str = "External tools";
+const ARCHIVE: &str = "Export and import";
 const ABOUT: &str = "About SaveSlot";
 
 /// Every row, in display order (grouped by page, then by group).
@@ -397,6 +408,12 @@ pub(crate) const SETTINGS: &[Setting] = &[
     ),
     action(
         Page::Advanced,
+        "Tools",
+        EXTERNAL_TOOLS,
+        "Run your own programs from the search. They are kept in tools.toml.",
+    ),
+    action(
+        Page::Advanced,
         "Files",
         FOLDERS,
         "settings.toml lives in the configuration folder.",
@@ -406,6 +423,12 @@ pub(crate) const SETTINGS: &[Setting] = &[
         "Files",
         SHORTCUTS,
         "Choose a keymap and change single shortcuts. They are kept in keymap.toml.",
+    ),
+    action(
+        Page::Advanced,
+        "Files",
+        ARCHIVE,
+        "Take your settings, files, tools and connections to another computer in one file, without passwords.",
     ),
     action(
         Page::Advanced,
@@ -456,6 +479,7 @@ pub struct SettingsView {
     tile_attribution: Entity<InputState>,
     search: Entity<InputState>,
     keymap: Entity<KeymapPage>,
+    tools: Entity<ToolsPage>,
     save_focus: gpui_kit::FocusHandle,
     page: Page,
     modified_only: bool,
@@ -502,6 +526,7 @@ impl SettingsView {
         ];
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("settings-search")));
         let keymap = cx.new(|cx| KeymapPage::new(window, cx));
+        let tools = cx.new(|cx| ToolsPage::new(window, cx));
         let c = &draft.connections;
         let mut this = Self {
             font_family: cx.new(|cx| {
@@ -624,6 +649,7 @@ impl SettingsView {
             tile_attribution: input(window, cx, draft.map.tile_attribution.clone()),
             search,
             keymap,
+            tools,
             save_focus: cx.focus_handle(),
             page: Page::Appearance,
             modified_only: false,
@@ -635,6 +661,8 @@ impl SettingsView {
         this.sync_colors(&SqlPart::ALL, window, cx);
         this._subs
             .push(cx.observe(&this.keymap, |_, _, cx| cx.notify()));
+        this._subs
+            .push(cx.observe(&this.tools, |_, _, cx| cx.notify()));
         // Any typed change can alter the modified markers and the unsaved count.
         let inputs = this.inputs().map(|(e, _)| e.clone());
         this._subs.push(cx.subscribe(
@@ -741,6 +769,12 @@ impl SettingsView {
         s.sanitized()
     }
 
+    fn unsaved(&self, collected: &UserSettings, cx: &gpui_kit::App) -> usize {
+        self.unsaved_keys(collected, cx).len()
+            + self.keymap.read(cx).changed()
+            + self.tools.read(cx).changed()
+    }
+
     /// Keys whose value differs from what is saved now.
     fn unsaved_keys(&self, collected: &UserSettings, cx: &gpui_kit::App) -> Vec<String> {
         let saved = cx.global::<AppState>().settings.user.flat();
@@ -801,6 +835,11 @@ impl SettingsView {
     }
 
     #[cfg(test)]
+    pub fn tools_for_test(&self) -> Entity<ToolsPage> {
+        self.tools.clone()
+    }
+
+    #[cfg(test)]
     pub fn save_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save(window, cx);
     }
@@ -838,6 +877,11 @@ impl SettingsView {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Looked at before anything is written.
+        if self.tools.update(cx, |t, cx| t.show_problem(window, cx)) {
+            self.search.update(cx, |s, cx| s.set_value("", window, cx));
+            return self.show_page(Page::Tools, cx);
+        }
         let new = self.collect(cx);
         let store = cx.global::<AppState>().store.clone();
         if let Err(e) = store.save_settings(&new) {
@@ -853,6 +897,11 @@ impl SettingsView {
         apply(&new, before, window, cx);
         if let Err(e) = self.keymap.update(cx, |k, cx| k.save(cx)) {
             let notice = Notice::new(Severity::Error, t!("keymap-not-saved"), e.to_string());
+            notify(window, cx, notice);
+            return;
+        }
+        if let Err(e) = self.tools.update(cx, |t, cx| t.save(cx)) {
+            let notice = Notice::new(Severity::Error, t!("tools-not-saved"), e.to_string());
             notify(window, cx, notice);
             return;
         }
@@ -977,6 +1026,21 @@ impl SettingsView {
         });
     }
 
+    /// Close Settings and run `action`, unless there are changes that would be lost or left out.
+    fn leave_for(
+        &mut self,
+        action: Box<dyn gpui_kit::Action>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.unsaved(&self.collect(cx), cx) > 0 {
+            let notice = Notice::new(Severity::Warning, t!("archive-save-first"), "");
+            return notify(window, cx, notice);
+        }
+        window.close_dialog(cx);
+        window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
+    }
+
     /// Choose the folder of the PostgreSQL client tools, or with `mysql` of MySQL's.
     fn browse_tools(&mut self, mysql: bool, window: &mut Window, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
@@ -1006,7 +1070,12 @@ impl SettingsView {
 }
 
 /// Apply the settings that take effect without a restart. `before` is the theme choice they replace.
-fn apply(s: &UserSettings, before: ThemeChoice, window: &mut Window, cx: &mut gpui_kit::App) {
+pub(crate) fn apply(
+    s: &UserSettings,
+    before: ThemeChoice,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) {
     cx.set_reduce_motion(s.general.reduce_motion);
     // The label font is read at render time; the setting is already in `AppState` by now.
     cx.refresh_windows();
@@ -1533,6 +1602,44 @@ impl SettingsView {
                     }))
                     .into_any_element(),
             ),
+            (None, EXTERNAL_TOOLS) => line(
+                Button::new("open-external-tools")
+                    .debug_selector(|| "open-external-tools".into())
+                    .small()
+                    .outline()
+                    .icon(IconName::Wrench)
+                    .label(t!("tools-edit"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.search.update(cx, |s, cx| s.set_value("", window, cx));
+                        this.show_page(Page::Tools, cx);
+                    }))
+                    .into_any_element(),
+            ),
+            (None, ARCHIVE) => line(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("export-settings")
+                            .debug_selector(|| "export-settings".into())
+                            .small()
+                            .outline()
+                            .label(t!("archive-export-settings"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.leave_for(Box::new(ExportSettings), window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("import-settings")
+                            .debug_selector(|| "import-settings".into())
+                            .small()
+                            .outline()
+                            .label(t!("archive-import-settings"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.leave_for(Box::new(ImportSettings), window, cx)
+                            })),
+                    )
+                    .into_any_element(),
+            ),
             (None, ABOUT) => line(
                 Button::new("about")
                     .small()
@@ -1713,7 +1820,7 @@ impl Render for SettingsView {
         self.sql_colors.find_focus(window, cx);
         let collected = self.collect(cx);
         let modified = collected.modified_keys();
-        let unsaved = self.unsaved_keys(&collected, cx).len() + self.keymap.read(cx).changed();
+        let unsaved = self.unsaved(&collected, cx);
         let searching = self.searching(cx);
         let shown = self.shown(cx);
         let page = self.page;
@@ -1912,6 +2019,12 @@ impl Render for SettingsView {
                             .min_h_0()
                             .child(self.keymap.clone())
                             .into_any_element()
+                    } else if page == Page::Tools && !searching {
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .child(self.tools.clone())
+                            .into_any_element()
                     } else {
                         div()
                             .id("settings-form")
@@ -1925,6 +2038,25 @@ impl Render for SettingsView {
                     .child(footer.bg(theme.background)),
             )
     }
+}
+
+/// What a key of `settings.toml` is called here; the key itself if it has no row.
+pub(crate) fn label_of(key: &str) -> String {
+    if let Some(color) = key.strip_prefix("editor.colors.")
+        && let Some((mode, part)) = color.split_once('.')
+        && let Some(part) = SqlPart::ALL.into_iter().find(|p| p.key() == part)
+    {
+        let part = part_label(part);
+        return match mode {
+            "dark" => t!("archive-color-dark", part = part),
+            _ => t!("archive-color-light", part = part),
+        };
+    }
+    if let Some(rule) = key.strip_prefix("guard.") {
+        return t!("archive-rule", rule = rule);
+    }
+    let row = SETTINGS.iter().find(|s| s.key == Some(key));
+    row.map_or(key, |s| s.label).to_string()
 }
 
 /// Open the settings dialog with `query` typed into its search box.

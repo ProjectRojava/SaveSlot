@@ -7,9 +7,10 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
+use saveslot_core::archive::release_name;
 
 use crate::{
-    Store, connections, db, diagrams, keymap, run_configs, settings, virtual_keys, workspace,
+    Store, connections, db, diagrams, keymap, run_configs, settings, tools, virtual_keys, workspace,
 };
 
 /// The format of a versioned file in the configuration folder.
@@ -56,6 +57,7 @@ impl Store {
             &diagrams::FORMAT,
             &workspace::USER_FORMAT,
             &run_configs::FORMAT,
+            &tools::FORMAT,
         ]
         .into_iter()
         .filter_map(|format| self.newer_config_file(format))
@@ -78,17 +80,6 @@ impl Store {
                 .and_then(release_name),
         })
     }
-}
-
-/// `text` if it looks like a release (`0.11.0`, `0.11.0-beta.1`). It is shown to the user, so
-/// anything else in its place is ignored.
-fn release_name(text: &str) -> Option<String> {
-    let release = text.len() <= 20
-        && text.starts_with(|c: char| c.is_ascii_digit())
-        && text
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'));
-    release.then(|| text.to_owned())
 }
 
 /// The local database at `path`, if its format is newer. One that cannot be read is damaged, not

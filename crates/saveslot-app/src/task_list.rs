@@ -165,9 +165,9 @@ impl Render for TaskList {
                         .p_2()
                         .border_1()
                         .border_color(cx.theme().border)
-                        .font_family("monospace")
+                        .font_family(cx.theme().mono_font_family.clone())
                         .text_size(px(11.))
-                        .child(t.log[from..].join("\n")),
+                        .child(crate::ui::named_label(t.log[from..].join("\n"))),
                 );
             }
         }
@@ -199,6 +199,21 @@ impl Render for TaskList {
 pub fn open_task_list(window: &mut Window, cx: &mut gpui_kit::App) {
     let manager = TaskManager::global(cx);
     let list = cx.new(|cx| TaskList::new(manager, cx));
+    open(list, window, cx);
+}
+
+/// The list with the log of the task `id` shown.
+pub fn open_task_log(id: u64, window: &mut Window, cx: &mut gpui_kit::App) {
+    let manager = TaskManager::global(cx);
+    let list = cx.new(|cx| {
+        let mut list = TaskList::new(manager, cx);
+        list.open_logs.insert(id);
+        list
+    });
+    open(list, window, cx);
+}
+
+fn open(list: Entity<TaskList>, window: &mut Window, cx: &mut gpui_kit::App) {
     window.open_dialog(cx, move |d, _, _| {
         d.title(t!("tasks-title"))
             .width(px(720.))

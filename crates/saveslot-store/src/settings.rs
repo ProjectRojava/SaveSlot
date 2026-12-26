@@ -568,28 +568,8 @@ impl Store {
         if let Some(newer) = self.newer_config_file(&FORMAT) {
             return Err(StoreError::Newer(newer));
         }
-        let settings = settings.clone().sanitized();
         let existing = fs::read_to_string(self.settings_path()).unwrap_or_default();
-        let mut doc = match existing.parse::<toml_edit::DocumentMut>() {
-            Ok(mut doc) if !existing.trim().is_empty() => {
-                merge_into(&mut doc, &settings);
-                doc
-            }
-            _ => {
-                let mut doc: toml_edit::DocumentMut = toml::to_string_pretty(&settings)
-                    .map_err(|e| StoreError::Serialize(e.to_string()))?
-                    .parse()
-                    .map_err(|e: toml_edit::TomlError| StoreError::Serialize(e.to_string()))?;
-                // Written once more without the sections that would be empty.
-                if let Some(editor) = doc["editor"].as_table_mut() {
-                    editor.remove("colors");
-                    colors::merge(editor, &settings.editor.colors);
-                }
-                doc
-            }
-        };
-        doc["needs"] = toml_edit::value(FORMAT.needs);
-        let text = doc.to_string();
+        let text = text(&existing, settings)?;
         atomic_write(&self.settings_path(), text.as_bytes(), true)?;
         Ok(())
     }
@@ -609,6 +589,83 @@ impl Store {
         }
         Ok(())
     }
+}
+
+/// The settings of a file's `text`.
+pub(crate) fn parse(text: &str) -> Result<UserSettings, toml::de::Error> {
+    let settings: UserSettings = toml::from_str(text)?;
+    let mut settings = settings.sanitized();
+    if let Ok(raw) = toml::from_str::<RawFile>(text) {
+        migrate(&mut settings, &raw);
+    }
+    Ok(settings)
+}
+
+/// The file's text with `settings`, keeping the comments, key order and formatting of `existing`:
+/// only values that changed are touched. If that cannot be used, a fresh one.
+pub(crate) fn text(existing: &str, settings: &UserSettings) -> Result<String, StoreError> {
+    let settings = settings.clone().sanitized();
+    let mut doc = match existing.parse::<toml_edit::DocumentMut>() {
+        Ok(mut doc) if !existing.trim().is_empty() => {
+            merge_into(&mut doc, &settings);
+            doc
+        }
+        _ => {
+            let mut doc: toml_edit::DocumentMut = toml::to_string_pretty(&settings)
+                .map_err(|e| StoreError::Serialize(e.to_string()))?
+                .parse()
+                .map_err(|e: toml_edit::TomlError| StoreError::Serialize(e.to_string()))?;
+            // Written once more without the sections that would be empty.
+            if let Some(editor) = doc["editor"].as_table_mut() {
+                editor.remove("colors");
+                colors::merge(editor, &settings.editor.colors);
+            }
+            doc
+        }
+    };
+    doc["needs"] = toml_edit::value(FORMAT.needs);
+    Ok(doc.to_string())
+}
+
+const COLORS: &str = "editor.colors";
+
+/// [`UserSettings::flat`] with each own colour by itself: `editor.colors.dark.string`.
+pub(crate) fn flat_with_colors(settings: &UserSettings) -> BTreeMap<String, toml::Value> {
+    let mut all = settings.flat();
+    if let Some(toml::Value::Table(modes)) = all.remove(COLORS) {
+        for (mode, colors) in modes {
+            for (part, color) in colors.as_table().into_iter().flatten() {
+                all.insert(format!("{COLORS}.{mode}.{part}"), color.clone());
+            }
+        }
+    }
+    all
+}
+
+/// `settings` with `value` for `key`, which is one of [`flat_with_colors`]. `None` if the value is
+/// of another kind.
+pub(crate) fn with(
+    settings: &UserSettings,
+    key: &str,
+    value: &toml::Value,
+) -> Option<UserSettings> {
+    let place: Vec<&str> = match key.strip_prefix(COLORS).and_then(|r| r.strip_prefix('.')) {
+        Some(color) => ["editor", "colors"]
+            .into_iter()
+            .chain(color.split('.'))
+            .collect(),
+        None => key.splitn(2, '.').collect(),
+    };
+    let (name, sections) = place.split_last()?;
+    let mut all = toml::Table::try_from(settings).ok()?;
+    let mut table = &mut all;
+    for section in sections {
+        let empty = || toml::Value::Table(toml::Table::new());
+        table = table.entry(*section).or_insert_with(empty).as_table_mut()?;
+    }
+    table.insert((*name).to_string(), value.clone());
+    let changed: UserSettings = all.try_into().ok()?;
+    Some(changed.sanitized())
 }
 
 /// Update `doc` to hold `settings`, replacing only values that differ.

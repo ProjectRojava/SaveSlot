@@ -14,6 +14,7 @@ use uuid::Uuid;
 pub(crate) use secrets::holds_secret;
 pub use secrets::{SecretFound, check_secrets, is_secret_name};
 
+use crate::careful::CarefulPart;
 use crate::profile::{
     AuthSource, ConnectionProfile, DdlSettings, SavedProfile, Transport, complete_saved_profile,
 };
@@ -162,28 +163,18 @@ fn sanitise(mut p: ConnectionProfile) -> (ConnectionProfile, Vec<String>) {
     let mut warnings = Vec::new();
     let name = p.name.clone();
     let mut warn = |what: &str| warnings.push(format!("{name}: {what} ignored in a workspace."));
-    if !p.session.startup_script.is_empty() {
-        p.session.startup_script.clear();
-        warn("the startup script is");
-    }
-    if !p.session.extra_sets.is_empty() {
-        p.session.extra_sets.clear();
-        warn("the extra SET lines are");
-    }
-    if !shareable_source(&p.auth_source) {
-        p.auth_source = AuthSource::Keychain;
-        warn("the password source is");
-    }
-    // A client certificate signs for whoever the file says to connect to.
-    if p.tls.client_cert.take().is_some() | p.tls.client_key.take().is_some() {
-        warn("the client certificate is");
-    }
-    // The server's `options` parameter can SET anything; only CockroachDB's cluster routing stays.
-    let routing_only = |v: &str| v.split_whitespace().all(|t| t.starts_with("--cluster="));
-    let before = p.options.len();
-    p.options.retain(|k, v| k == "options" && routing_only(v));
-    if p.options.len() != before {
-        warn("connection options are");
+    for part in CarefulPart::ALL {
+        if !part.is_in(&p) {
+            continue;
+        }
+        part.take_out(&mut p);
+        warn(match part {
+            CarefulPart::StartupScript => "the startup script is",
+            CarefulPart::SessionSets => "the extra SET lines are",
+            CarefulPart::PasswordSource => "the password source is",
+            CarefulPart::ClientCertificate => "the client certificate is",
+            CarefulPart::Options => "connection options are",
+        });
     }
     p.proxy_password = None;
     (p, warnings)
@@ -199,10 +190,7 @@ pub fn not_shareable(p: &ConnectionProfile) -> Vec<String> {
 
 /// Whether a committed file may name `source` as the password source.
 pub fn shareable_source(source: &AuthSource) -> bool {
-    matches!(
-        source,
-        AuthSource::Keychain | AuthSource::AskEveryTime | AuthSource::RememberUntilRestart
-    )
+    !source.is_external()
 }
 
 /// Whether a DDL folder, or one of the files it reads first, is named by a path that could leave
@@ -231,7 +219,7 @@ fn confine(mut p: ConnectionProfile) -> Result<ConnectionProfile, String> {
 }
 
 /// A table as a profile, unsanitised.
-fn read_source(t: &Table) -> Result<ConnectionProfile, String> {
+pub(crate) fn read_source(t: &Table) -> Result<ConnectionProfile, String> {
     let mut doc = DocumentMut::new();
     *doc.as_table_mut() = t.clone();
     let message = |e: toml::de::Error| e.message().to_string();

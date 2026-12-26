@@ -536,7 +536,7 @@ Each table lists features with an ID, the milestone that ships it, and notes. ID
 | CU-2 | Keymaps: SaveSlot default, IntelliJ/DataGrip-style, VS Code-style; user overrides; conflict detection | v0.10 | Action names are a stable API from v0.10 |
 | CU-3 | Themes: light/dark/high-contrast built in; user themes (GPUI Kit theme JSON); follow OS appearance | v0.10 | |
 | CU-4 | Editor fonts, ligatures, line height, UI scale | v0.2 | |
-| CU-5 | External tools: run a configured command with placeholders (`$FILE`, `$DATASOURCE_URL` without password, `$SELECTION`) | v0.10 | |
+| CU-5 | External tools: run a configured program with placeholders (`$FILE`, `$FILE_DIR`, `$SELECTION`, `$DATASOURCE_HOST`, `$DATASOURCE_PORT`, `$DATASOURCE_DB`, `$DATASOURCE_USER`; never the password) | v0.10 | |
 | CU-6 | Settings export/import (single file, secrets excluded) | v0.10 | |
 | CU-7 | Code style, inspection profiles, live templates, extractors stored per user or per workspace | v0.8 | |
 | CU-8 | WASM plugin API | After v0.10 | §14 |

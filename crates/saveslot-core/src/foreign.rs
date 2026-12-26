@@ -21,6 +21,7 @@ use crate::{ConnectionProfile, EngineKind, ServerFlavor, SqliteOpenMode, SqliteS
 pub use beekeeper::{BeekeeperFolder, BeekeeperRow, read_beekeeper};
 pub use datagrip::{Places, read_datagrip};
 pub use dbeaver::read_dbeaver;
+pub(crate) use review::free_name;
 pub use review::{Choice, Verdict, chosen, first_choices, review};
 use tls::TlsWanted;
 

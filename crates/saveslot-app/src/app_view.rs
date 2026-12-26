@@ -668,6 +668,16 @@ impl Render for AppView {
             .on_action(cx.listener(|_, _: &OpenSettings, window, cx| {
                 crate::settings_view::open_settings(window, cx);
             }))
+            .on_action(cx.listener(|_, _: &EditExternalTools, window, cx| {
+                use crate::settings_view::{Page, open_settings_page};
+                open_settings_page(Page::Tools, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExportSettings, window, cx| {
+                crate::archive_dialogs::start_export(&this.connections, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ImportSettings, window, cx| {
+                crate::archive_dialogs::start_import(&this.connections, window, cx);
+            }))
             .child(content)
     }
 }

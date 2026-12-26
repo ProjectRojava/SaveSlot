@@ -1,4 +1,6 @@
-# Customization: keymaps
+# Customization
+
+This page is about [keymaps](#choose-a-keymap), [external tools](#external-tools) and [taking your settings to another computer](#export-and-import-settings).
 
 SaveSlot comes with three keymaps: its own, and one each in the style of **DataGrip** and **VS Code**. You can change any single shortcut on top of the one you choose.
 
@@ -84,6 +86,101 @@ These have no command in SaveSlot, so their keys do nothing: delete line, move a
 - In the DataGrip keymap on macOS, **Review and apply** stays Cmd+S.
 
 **Review and apply** opens the review in every keymap. No shortcut writes to a database without it.
+
+## External tools
+
+Run a program of your own, such as a formatter, on the file, the selection or the data source in front of you.
+
+### Set one up
+
+1. Open **Settings → External tools** and click **+**.
+2. Give it a name and a program. The program is a full path, or a name that SaveSlot looks for in `PATH` and the usual folders. **Choose…** picks a file.
+3. Type the arguments, **one per line**. A line is one argument with all its spaces, so you need no quotes.
+4. Choose where the output goes: **Background Tasks** shows each line as it comes. **New console** opens a console with the text when the program is done. Nothing in it runs.
+5. Click **Save**.
+
+An example for [pgFormatter](https://github.com/darold/pgFormatter), which shows the formatted file in a new console:
+
+| Field | Value |
+|---|---|
+| Name | `Format with pgFormatter` |
+| Program | `pg_format` |
+| Arguments | `--keyword-case`<br>`2`<br>`$FILE` |
+| Output | New console |
+
+**Working folder** may stay empty. The program then starts in the folder of the file in front, else in the workspace, else in your home folder.
+
+### Placeholders
+
+| Placeholder | Becomes |
+|---|---|
+| `$FILE` | the full path of the file in front |
+| `$FILE_DIR` | its folder |
+| `$SELECTION` | the selected text, as one argument |
+| `$DATASOURCE_HOST` | the server |
+| `$DATASOURCE_PORT` | its port |
+| `$DATASOURCE_DB` | the database of the tab; for SQLite the path of the file |
+| `$DATASOURCE_USER` | the user |
+
+- A tool never gets the password. Let it ask, or let it read its own password file.
+- If a placeholder has no value, for example because nothing is selected, the program does not start and SaveSlot says why.
+- `${FILE}_old` is for text right behind a placeholder. `$$` is a dollar sign.
+- With a proxy, the server and port are the server's own. The tool does not use the proxy.
+
+### Run one
+
+Find it by name in **Search everywhere**, or run **Run external tool…** from Find Action. You can give that action a shortcut.
+
+- If the tool reads the file and it has unsaved changes, SaveSlot offers **Save and run**.
+- **Cancel** in Background Tasks ends the program. If that program started others, those may go on, but SaveSlot no longer shows what they print.
+- If the program changes the file, SaveSlot shows the new text.
+- There is no shell, so `|`, `>` and `*` are only text. Put them in a script and run that.
+- A new console takes up to 8 MiB.
+
+### The file `tools.toml`
+
+The tools are in the config folder:
+
+```toml
+version = 1
+
+[[tool]]
+name = "Format with pgFormatter"
+program = "pg_format"
+arguments = ["--keyword-case", "2", "$FILE"]
+output = "console"           # or "tasks"
+```
+
+`folder` is the working folder. An entry that cannot be used stays in the file, and the settings page says what is wrong with it. SaveSlot does not save an argument that looks like a password. A shared workspace cannot add tools.
+
+## Export and import settings
+
+Take your setup to another computer in one file, or give a colleague one to start from.
+
+### Export
+
+**Settings → Advanced → Export settings…** lists what goes into the file, with a tick for each part: settings, keyboard shortcuts, code style, inspections, live templates, extractors, themes, external tools and data sources.
+
+Passwords are never in the file. If SaveSlot finds something that looks like one, for example in a startup script or in the address of your map server, it writes nothing and says where it is. Remove it, or take the tick from that part.
+
+The file does name your servers, users and folders, so mind who gets it.
+
+Not in the file: query history, consoles, scratches, bookmarks, run configurations, the data sources of a workspace, and the folders of the PostgreSQL and MySQL programs.
+
+### Import
+
+**Settings → Advanced → Import settings…** shows what each part would add and change. Nothing changes until you click **Import**.
+
+- An import adds and updates. It never deletes anything of yours.
+- **Look at these first** lists what starts programs, runs SQL, reads passwords from elsewhere or allows more than now. Tick only what you know. A connection without its tick still comes in, asks for its password and has no script.
+- A connection you already have (same server, database and user) gets the new name, folder, colour, time limits and shown schemas. Its password, TLS, read-only and production tag stay. Its folder and colour stay too if your rules for risky statements ask for more there.
+- Every other connection is new and asks for its password when you connect. If it goes through a proxy, the preview says which one.
+- Themes, shortcuts and settings apply at once. An open connection changes when you connect again.
+- Shortcuts for other operating systems are left out and named.
+
+To undo an import, close SaveSlot and copy the files back from `before-import/` in the config folder. It keeps the files from before each of the last five imports. A file that an import added is not in there; delete that one by hand.
+
+A file from a newer SaveSlot cannot be imported. SaveSlot says which version it needs.
 
 ## All shortcuts
 

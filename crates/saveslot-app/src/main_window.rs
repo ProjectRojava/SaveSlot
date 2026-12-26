@@ -45,7 +45,7 @@ use crate::keymap::{CTX_MAIN_WINDOW, context_of};
 use crate::notify::{Notice, Severity, notify};
 use crate::object_dialog::ObjectTarget;
 use crate::palette::{
-    PaletteEvent, PaletteTab, SearchPalette, Target, close_palette, open_palette,
+    PaletteEvent, PaletteTab, SearchPalette, Target, ToRun, close_palette, open_palette,
 };
 use crate::profile_connections::{
     DatabaseChoice, Gone, ProfileConnections, ProfileEvent, report_file,
@@ -72,6 +72,7 @@ use gpui_kit::component::notification::Notification;
 use saveslot_model::ObjectKind;
 use std::path::PathBuf;
 
+mod external_tool;
 pub(crate) mod run_config;
 mod status_bar;
 
@@ -1562,16 +1563,12 @@ impl MainWindow {
             c.refresh(cx);
             c.listed().to_vec()
         });
-        let recent = self.recent.clone();
-        let palette = open_palette(
-            &self.conns,
-            tab,
-            favorites,
-            recent,
+        let to_run = ToRun {
             configurations,
-            window,
-            cx,
-        );
+            tools: cx.global::<AppState>().store.load_tools(),
+        };
+        let recent = self.recent.clone();
+        let palette = open_palette(&self.conns, tab, favorites, recent, to_run, window, cx);
         self._subs.push(cx.subscribe_in(
             &palette,
             window,
@@ -1600,6 +1597,12 @@ impl MainWindow {
                 // Once the palette is gone: this may ask something in a dialog of its own.
                 window.defer(cx, move |window, cx| {
                     me.update(cx, |w, cx| w.run_configuration(&chosen, window, cx))
+                });
+            }
+            Target::ExternalTool(tool) => {
+                let me = cx.entity();
+                window.defer(cx, move |window, cx| {
+                    me.update(cx, |w, cx| w.run_external_tool(&tool, window, cx))
                 });
             }
         }
@@ -3763,6 +3766,9 @@ impl Render for MainWindow {
             }))
             .on_action(cx.listener(|this, _: &ChooseRunConfiguration, window, cx| {
                 this.open_search(PaletteTab::Configurations, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RunExternalTool, window, cx| {
+                this.open_search(PaletteTab::Tools, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SaveAsRunConfiguration, window, cx| {
                 this.save_as_configuration(window, cx);
