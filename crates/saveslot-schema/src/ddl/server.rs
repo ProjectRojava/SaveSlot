@@ -16,7 +16,7 @@ use super::{
 };
 use crate::diff::{
     AlterOp, Change, ChangeKind, ColumnChange, Side, Subject, dropped_along, index_reads,
-    plain_indexes, uses_type,
+    may_have_heirs, plain_indexes, uses_type,
 };
 use crate::normalize::view_query;
 
@@ -905,8 +905,14 @@ impl Generator<'_> {
             }
             AlterOp::DropColumn(column) => {
                 let column = self.w.quote(column)?;
-                self.w
-                    .push_destructive(format!("{table} DROP COLUMN {column}"), &name, risk);
+                // Only what is ticked goes: a table that inherits the column keeps it (ADR-098).
+                let only = if !self.cockroach && may_have_heirs(self.left.model, key) {
+                    "ONLY "
+                } else {
+                    ""
+                };
+                let sql = format!("ALTER TABLE {only}{qualified} DROP COLUMN {column}");
+                self.w.push_destructive(sql, &name, risk);
             }
             AlterOp::AlterColumn {
                 name: column,

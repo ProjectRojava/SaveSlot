@@ -13,6 +13,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 ### Changed
 
 - SaveSlot 0.9 can no longer read connections saved by this version: it renames the file, which is kept, and starts with an empty list.
+- SaveSlot 0.9 cannot open model snapshots saved by this version. This version still opens those saved with 0.9.
 - Schema compare: a file of a DDL folder that cannot be read is now listed, and the rest are compared. Links are listed too, and `.git` is left out.
 
 ### Fixed
@@ -43,6 +44,8 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - SQLite: schema compare and the table dialog no longer drop a trigger that writes the name of its table or view in other capitals.
 - MySQL and MariaDB: schema compare no longer takes a unique key on the start of a column for one on the whole column.
 - Schema compare: choosing the other direction while a comparison runs now changes the script too.
+- PostgreSQL: schema compare now names the partitions in other schemas that are deleted, or lose a column, with their partitioned table.
+- PostgreSQL: dropping a column in schema compare or the table dialog no longer deletes it, with its data, from the tables that inherit from that table (`INHERITS`).
 - SQLite: comparing with DDL files now finds a table that an index, trigger, foreign key or `ALTER TABLE` writes in other capitals.
 - CockroachDB: comparing with DDL files now reads `INT` and `INTEGER`, and arrays of them, as 8 bytes.
 - `INSERT` statements no longer show a false "Column is ambiguous" problem.
@@ -52,6 +55,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 ### Internal
 
 - Docs: what schema compare does not name with `INHERITS` and partitions, a CockroachDB table with indexes inside, and what changing a shared DDL folder does.
+- The object model (version 7) holds what is below each PostgreSQL table in any schema, and version 6 is still read (ADR-098).
 - Tests for which workspace files are written over at format 2 and 3.
 - DDL folders, from the final review: files other than `.sql` do not cause a read, a folder shows its dialect's icon, and compare refuses a relative path and says what to do about another schema.
 - DDL folders, SQLite: only a table or view, not a trigger, gives a foreign key the spelling of its table.

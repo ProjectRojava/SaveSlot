@@ -249,6 +249,7 @@ async fn load(
             fingerprint: None,
             objects: Vec::new(),
             dependencies: Vec::new(),
+            below: None,
         }
     } else {
         ProfileConnections::read_table_schema(conns, cx, database, schema, &tag)

@@ -251,9 +251,17 @@ PostgreSQL deletes the triggers a partition has from its parent when the partiti
 ticked with the detach, and made again if the other side has them. If the other side does not have one, both start
 unticked.
 
-In PostgreSQL, dropping a column of a table that others inherit from (`INHERITS`) also deletes that column and its
-values in those tables, and a partition in another schema is dropped with its partitioned table. The script does not
-name them: look for such tables before you run it.
+A comparison is of one schema, but a PostgreSQL table can have partitions in other schemas. They are deleted with
+their partitioned table, and lose a column with it. The warning on that change names each of them.
+
+When other tables inherit from a table (`INHERITS`) and you drop one of its columns, those tables keep the column and
+its values. The warning names the ones in other schemas; one in the schema you compare has a change of its own if it
+should lose the column too. The table dialog does the same. Two things still reach the tables that inherit: a changed
+column type, whose warning names them if data can be lost, and a dropped check constraint, which goes from them without
+a warning.
+
+If the side you change is a folder of files or a snapshot saved with SaveSlot 0.9, SaveSlot does not know about tables
+in other schemas. The warning then says that they were not checked.
 
 **Left becomes right** and **Right becomes left** choose which side the script changes.
 
@@ -261,8 +269,8 @@ The script is never run for you: **Copy SQL**, **Open in console** (when the cha
 **Save to file…**. Read it first, and run it against the database you meant. A rename is only suggested: the
 script drops and creates unless you edit it.
 
-Snapshots stay until you delete them (choose one and press **Delete snapshot**). One saved by a version of
-SaveSlot with a different model format is shown as unreadable.
+Snapshots stay until you delete them (choose one and press **Delete snapshot**). Those saved with SaveSlot 0.9 can
+still be used. One saved by an older or a newer version with a different model format is shown as unreadable.
 
 ## Virtual foreign keys and columns
 

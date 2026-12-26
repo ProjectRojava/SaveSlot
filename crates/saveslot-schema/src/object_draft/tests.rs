@@ -47,6 +47,7 @@ fn schema() -> SchemaModel {
         fingerprint: None,
         objects: vec![table],
         dependencies: Vec::new(),
+        below: None,
     }
 }
 

@@ -4,8 +4,9 @@
 use saveslot_core::{EngineKind, IndexKey};
 use serde::{Deserialize, Serialize};
 
-/// Bump on every change to a serialized type; stored models of another version are discarded.
-pub const MODEL_VERSION: u32 = 6;
+/// Bump on every change to a serialized type. Stored models of version 6 are still read (ADR-098,
+/// `codec.rs`), and those of any other version are discarded.
+pub const MODEL_VERSION: u32 = 7;
 
 /// Stable identity of an object: the catalog and OID where the engine has them (a `pg_class` and
 /// a `pg_proc` row may share an OID number, so the catalog is part of the id), else the qualified
@@ -606,6 +607,18 @@ pub struct SchemaModel {
     pub objects: Vec<Object>,
     /// Edges whose `from` is an object of this schema.
     pub dependencies: Vec<Dependency>,
+    /// PostgreSQL: every table below one of this schema, at any depth and in any schema: its
+    /// partitions, and the tables that inherit from it (ADR-098). `None` when nobody looked: a
+    /// model of version 6, files, or below `Structure`. Last, so that version 6 is what comes
+    /// before it.
+    pub below: Option<Vec<TableLink>>,
+}
+
+/// `child` is a partition of `parent` or inherits from it. Both are `(schema, table)`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct TableLink {
+    pub parent: (String, String),
+    pub child: (String, String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -677,6 +690,7 @@ impl SchemaModel {
             fingerprint: None,
             objects: Vec::new(),
             dependencies: Vec::new(),
+            below: None,
         }
     }
 }

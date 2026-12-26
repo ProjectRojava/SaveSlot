@@ -127,6 +127,7 @@ fn model() -> DatabaseModel {
             fingerprint: None,
             objects: vec![t],
             dependencies: Vec::new(),
+            below: None,
         }],
         shared: Vec::new(),
     }

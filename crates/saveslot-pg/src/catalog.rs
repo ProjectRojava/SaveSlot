@@ -32,6 +32,7 @@ pub enum QueryId {
     ModelTableFlags,
     ModelTypes,
     ModelInherited,
+    ModelBelow,
     ModelRoutines,
     ModelSequences,
     ModelSources,
@@ -52,7 +53,7 @@ pub enum QueryId {
 }
 
 impl QueryId {
-    pub const ALL: [QueryId; 32] = [
+    pub const ALL: [QueryId; 33] = [
         QueryId::ListDatabases,
         QueryId::ListSchemas,
         QueryId::ListRelations,
@@ -73,6 +74,7 @@ impl QueryId {
         QueryId::ModelTableFlags,
         QueryId::ModelTypes,
         QueryId::ModelInherited,
+        QueryId::ModelBelow,
         QueryId::ModelRoutines,
         QueryId::ModelSequences,
         QueryId::ModelSources,
@@ -101,6 +103,7 @@ impl QueryId {
             | QueryId::ModelTableFlags
             | QueryId::ModelTypes
             | QueryId::ModelInherited
+            | QueryId::ModelBelow
             | QueryId::ModelSources
             | QueryId::ModelSequences
             | QueryId::ModelComments
@@ -162,6 +165,7 @@ pub fn pg_sql(id: QueryId) -> &'static str {
         QueryId::ModelTableFlags => include_str!("queries/pg/model_table_flags.sql"),
         QueryId::ModelTypes => include_str!("queries/pg/model_types.sql"),
         QueryId::ModelInherited => include_str!("queries/pg/model_inherited.sql"),
+        QueryId::ModelBelow => include_str!("queries/pg/model_below.sql"),
         QueryId::ModelRoutines => include_str!("queries/pg/model_routines.sql"),
         QueryId::ModelSources => include_str!("queries/pg/model_sources.sql"),
         QueryId::ModelSequences => include_str!("queries/pg/model_sequences.sql"),
@@ -204,6 +208,7 @@ pub fn crdb_sql(id: QueryId) -> Option<&'static str> {
         | QueryId::ModelTableFlags
         | QueryId::ModelTypes
         | QueryId::ModelInherited
+        | QueryId::ModelBelow
         | QueryId::ModelRoutines
         | QueryId::ModelSequences
         | QueryId::ModelRelationStats
@@ -244,7 +249,7 @@ mod tests {
 
     /// The model queries the table form runs, narrowed. Routines, types and the fingerprint are left
     /// out: they describe no relation.
-    const NARROWED: [QueryId; 12] = [
+    const NARROWED: [QueryId; 13] = [
         QueryId::ModelObjects,
         QueryId::ModelColumns,
         QueryId::ModelComments,
@@ -253,6 +258,7 @@ mod tests {
         QueryId::ModelPartitions,
         QueryId::ModelTableFlags,
         QueryId::ModelInherited,
+        QueryId::ModelBelow,
         QueryId::ModelSequences,
         QueryId::ModelDependencies,
         QueryId::ModelSources,

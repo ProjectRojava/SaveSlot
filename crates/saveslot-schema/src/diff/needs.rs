@@ -13,7 +13,7 @@ use saveslot_model::{
 use crate::applied::strict_type;
 
 use super::{
-    AlterOp, ChangeKind, ColumnChange, Plan, Side, Subject, code, generated_name, is_table,
+    AlterOp, ChangeKind, ColumnChange, Plan, Side, Subject, below, code, generated_name, is_table,
     is_view, table,
 };
 
@@ -374,6 +374,17 @@ pub(super) fn table_edges(
         for (column, &gone) in &ops.drop_column {
             let readers = dropped.iter().filter(|r| r.reads(name, column));
             out.extend(readers.map(|r| (r.at, gone)));
+        }
+        // A column that is inherited cannot be dropped until the parent's is.
+        if left.engine == EngineKind::Postgres {
+            for heir in below::heirs(left.model, name) {
+                let Some(its) = tables.get(heir) else {
+                    continue;
+                };
+                for (column, &gone) in &ops.drop_column {
+                    out.extend(its.drop_column.get(column).map(|&i| (gone, i)));
+                }
+            }
         }
         // PostgreSQL and CockroachDB refuse a new type while something reads the column.
         for (column, &(alter, changes)) in ops.alter_column.iter().filter(|_| server) {

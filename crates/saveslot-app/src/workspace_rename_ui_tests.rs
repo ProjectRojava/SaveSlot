@@ -67,6 +67,7 @@ fn model() -> DatabaseModel {
         fingerprint: None,
         objects,
         dependencies: Vec::new(),
+        below: None,
     };
     let mut view = Object::named(
         ObjectId::Oid {

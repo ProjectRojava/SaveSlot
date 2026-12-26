@@ -19,6 +19,7 @@ use crate::names::{aligned, folded};
 use crate::normalize::{normalize_expression as norm, normalize_view};
 use mysql::mysql_aware;
 
+mod below;
 mod code;
 mod halves;
 mod mysql;
@@ -26,6 +27,7 @@ mod needs;
 mod partitions;
 mod types;
 
+pub(crate) use below::may_have_heirs;
 pub(crate) use code::{attached_to, grant_set, is_routine};
 pub(crate) use halves::lost_with_parent;
 pub(crate) use needs::index_reads;
@@ -653,9 +655,10 @@ impl<'a> Compare<'a> {
         out
     }
 
-    /// `takes_null` is about `b`.
+    /// `on` is the table on the left, and `takes_null` is about `b`.
     fn column_risk(
         &self,
+        on: (&ObjectKey, &TableBody),
         a: &Column,
         b: &Column,
         takes_null: bool,
@@ -669,15 +672,19 @@ impl<'a> Compare<'a> {
             )
         {
             why.push(format!(
-                "changing {} from {} to {} can fail or lose data",
-                a.name, a.type_name, b.type_name
+                "changing {} from {} to {} can fail or lose data{}",
+                a.name,
+                a.type_name,
+                b.type_name,
+                self.also_in(on.0, on.1)
             ));
         }
         if changes.contains(&ColumnChange::Nullability) && !takes_null {
             why.push(format!("NOT NULL on {} fails if it holds NULLs", a.name));
         }
         if changes.contains(&ColumnChange::Generated) && b.generated.is_some() {
-            why.push(format!("the values of {} are replaced", a.name));
+            let also = self.also_in(on.0, on.1);
+            why.push(format!("the values of {} are replaced{also}", a.name));
         }
         (!why.is_empty()).then(|| why.join("; "))
     }
@@ -760,11 +767,12 @@ impl<'a> Compare<'a> {
                 self.drop_constraint(key, c);
             }
         }
+        let risk = self.drop_table_risk(key, t);
         self.plan.push(
             Phase::DropTable,
             Subject::Object(key.clone()),
             ChangeKind::Drop,
-            Some("the table and all its rows are deleted".into()),
+            Some(risk),
         );
     }
 
@@ -791,12 +799,9 @@ impl<'a> Compare<'a> {
         for c in visible(&a.columns).filter(|_| !stays) {
             if !visible(&b.columns).any(|d| d.name == c.name) {
                 self.reshaped.insert(relation.clone());
-                self.alter(
-                    Phase::AlterTable,
-                    key,
-                    AlterOp::DropColumn(c.name.clone()),
-                    Some(format!("column {} and its data are deleted", c.name)),
-                );
+                let risk = Some(self.drop_column_risk(key, a, &c.name));
+                let op = AlterOp::DropColumn(c.name.clone());
+                self.alter(Phase::AlterTable, key, op, risk);
             }
         }
         for d in visible(&b.columns).filter(|_| !stays) {
@@ -833,7 +838,7 @@ impl<'a> Compare<'a> {
                     {
                         self.reshaped.insert(relation.clone());
                     }
-                    let risk = self.column_risk(c, d, b.takes_null(d), &changes);
+                    let risk = self.column_risk((key, a), c, d, b.takes_null(d), &changes);
                     self.alter(
                         Phase::AlterTable,
                         key,

@@ -14,8 +14,8 @@ use saveslot_model::{
     Attribute, Body, Column, ColumnFamily, Constraint, ConstraintKind, Dependency, DependencyKind,
     DomainBody, ForeignRef, GeneratedColumn, GenericBody, Grant, Identity, Index, JobAction,
     JobInfo, Level, Object, ObjectId, ObjectKind, Partition, RelationStats, RoutineBody,
-    SchemaModel, SequenceBody, SequenceOptions, TableBody, TriggerBody, TypeBody, TypeShape,
-    ViewBody,
+    SchemaModel, SequenceBody, SequenceOptions, TableBody, TableLink, TriggerBody, TypeBody,
+    TypeShape, ViewBody,
 };
 
 use crate::catalog::{QueryId, narrowed};
@@ -345,7 +345,9 @@ impl SessionHandle {
                     b.type_part(r);
                 }
             }
-            // CockroachDB's partitions do not show in its catalog, so nothing is inherited.
+            // CockroachDB's partitions do not show in its catalog and it has no `INHERITS`, so
+            // nothing is inherited.
+            out.below = Some(Vec::new());
             if self.info().engine != EngineKind::Cockroach {
                 for r in &self
                     .model_query(QueryId::ModelInherited, &scope)
@@ -354,6 +356,8 @@ impl SessionHandle {
                 {
                     b.inherited(r);
                 }
+                let links = self.model_query(QueryId::ModelBelow, &scope).await?;
+                out.below = Some(links.rows.iter().filter_map(table_link).collect());
             }
             if let Scope::Schema(ns) = &scope {
                 let sources = if level >= Level::Sources {
@@ -698,6 +702,14 @@ impl SessionHandle {
             .and_then(|r| string(r, 0))
             .ok_or_else(|| CoreError::Invalid(format!("no schema named {schema}")))
     }
+}
+
+/// `parent schema, parent, child schema, child`.
+fn table_link(r: &Row) -> Option<TableLink> {
+    Some(TableLink {
+        parent: (string(r, 0)?, string(r, 1)?),
+        child: (string(r, 2)?, string(r, 3)?),
+    })
 }
 
 fn shared_object(r: &Row, now: u64) -> Option<Object> {

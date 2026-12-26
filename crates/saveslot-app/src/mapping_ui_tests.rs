@@ -150,6 +150,7 @@ fn two_schemas() -> DatabaseModel {
             fingerprint: None,
             objects: vec![t],
             dependencies: Vec::new(),
+            below: None,
         }
     };
     DatabaseModel {

@@ -78,6 +78,8 @@ fn object(name: &str, kind: ObjectKind, body: Body) -> Object {
 
 fn model(objects: Vec<Object>) -> DatabaseModel {
     let mut schema = SchemaModel::new("s", Level::Sources);
+    // As a server says it when nothing is.
+    schema.below = Some(Vec::new());
     schema.objects = objects;
     DatabaseModel {
         name: "db".into(),
