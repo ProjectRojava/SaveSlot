@@ -2618,6 +2618,22 @@ fn the_dialog_works_with_the_keyboard_alone(cx: &mut TestAppContext) {
     keys.simulate_input("Typed");
     assert_eq!(now(cx, &d).1.name, "Typed");
     // On through the page to the value and to Save.
+    tab_to_the_value(cx, &f, &d);
+    let mut keys = gpui_kit::VisualTestContext::from_window(f.window, cx);
+    keys.simulate_input("5");
+    // NULL, Cancel, Save.
+    for _ in 0..3 {
+        f.key(cx, "tab");
+    }
+    crate::keymap_ui_tests::tap(cx, f.window, "enter");
+    assert!(!f.dialog(cx));
+    let c = only(cx, &f).config;
+    assert_eq!(c.name, "Typed");
+    assert_eq!(c.values, with_values(&[("n", Some("5"))]).values);
+}
+
+/// Press Tab until the first value has the focus.
+fn tab_to_the_value(cx: &mut TestAppContext, f: &Files, d: &Entity<RunConfigDialog>) {
     let focused = |cx: &mut TestAppContext| {
         cx.update_window(f.window, |_, w, cx| {
             w.render_frame(cx);
@@ -2635,17 +2651,57 @@ fn the_dialog_works_with_the_keyboard_alone(cx: &mut TestAppContext) {
         steps += 1;
         assert!(steps < 20, "the value is never reached");
     }
-    let mut keys = gpui_kit::VisualTestContext::from_window(f.window, cx);
-    keys.simulate_input("5");
-    // NULL, Cancel, Save.
-    for _ in 0..3 {
-        f.key(cx, "tab");
-    }
+}
+
+#[gpui_kit::test]
+fn enter_presses_the_button_that_has_the_focus(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, source) = at_shop(cx, &root(&dir));
+    fs::write(dir.path().join("n.sql"), "select :n as n").unwrap();
+    let c = config("Report", inside("n.sql"), source);
+    let c = RunConfig {
+        values: with_values(&[("n", Some("5"))]).values,
+        ..c
+    };
+    save(cx, &f, Place::Workspace, &c).unwrap();
+    let edited = |cx: &mut TestAppContext, tabs: usize| {
+        let d = open(cx, &f, Start::Edit(Place::Workspace, c.id));
+        name_it(cx, &f, &d, "Typed");
+        crate::ui_tests::wait_for(cx, "the file is read", |cx| {
+            d.read_with(cx, |d, _| d.form.values.first().is_some_and(|v| v.used))
+        });
+        tab_to_the_value(cx, &f, &d);
+        for _ in 0..tabs {
+            f.key(cx, "tab");
+        }
+        crate::keymap_ui_tests::tap(cx, f.window, "enter");
+    };
+    // Cancel, after NULL: it asks, and nothing is written.
+    edited(cx, 2);
+    assert_eq!(only(cx, &f).config.name, "Report");
+    assert!(shown(cx, &f).iter().any(|t| t == "Discard your changes?"));
+    cx.update_window(f.window, |_, w, cx| w.close_all_dialogs(cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    // Delete, the last one before the name.
+    open(cx, &f, Start::Edit(Place::Workspace, c.id));
+    f.key(cx, "shift-tab");
+    crate::keymap_ui_tests::tap(cx, f.window, "enter");
+    assert!(f.dialog(cx), "it asks first");
+    assert_eq!(listed(cx, &f).len(), 1);
     f.key(cx, "enter");
-    assert!(!f.dialog(cx));
-    let c = only(cx, &f).config;
-    assert_eq!(c.name, "Typed");
-    assert_eq!(c.values, with_values(&[("n", Some("5"))]).values);
+    assert!(listed(cx, &f).is_empty());
+    cx.update_window(f.window, |_, w, cx| w.close_all_dialogs(cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    // Save and run, after Save.
+    save(cx, &f, Place::Workspace, &c).unwrap();
+    edited(cx, 4);
+    let q = ran(cx, &f);
+    assert_eq!(first_cell(cx, &q), "5");
+    assert_eq!(only(cx, &f).config.name, "Typed");
 }
 
 #[gpui_kit::test]

@@ -1305,7 +1305,7 @@ impl Editing {
 }
 
 /// Presses keys and lets them go, as a button needs it.
-fn tap(cx: &mut TestAppContext, window: AnyWindowHandle, keys: &str) {
+pub(crate) fn tap(cx: &mut TestAppContext, window: AnyWindowHandle, keys: &str) {
     let os = cx.read(|cx| cx.platform_info().os);
     for key in keys.split(' ') {
         cx.simulate_keystrokes(window, key);

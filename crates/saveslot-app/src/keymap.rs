@@ -87,8 +87,8 @@ pub const fn area_title(area: Area) -> &'static str {
 const EXPAND_TEMPLATE: (&str, &str, &str) =
     ("tab", "saveslot::ExpandTemplate", "SqlEditor > Input");
 
-/// The Settings window and the box for one shortcut. A dialog would take Enter for its default
-/// button, which is not the one that has the focus.
+/// The Settings window, the box for one shortcut and the buttons of the run configurations. A
+/// dialog would take Enter for its default button, which is not the one that has the focus.
 pub const CTX_SETTINGS: &str = "Settings";
 const ENTER_PRESSES_THE_BUTTON: (&str, &str, &str) = ("enter", "zed::NoAction", CTX_SETTINGS);
 

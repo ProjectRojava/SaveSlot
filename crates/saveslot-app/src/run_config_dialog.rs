@@ -25,6 +25,7 @@ use saveslot_lang::{ParamKind, SqlDialect, find_params, is_secret_name};
 use uuid::Uuid;
 
 use crate::i18n::t;
+use crate::keymap::CTX_SETTINGS;
 use crate::main_window::MainWindow;
 use crate::query_tab::{QueryEvent, QueryTab, patterns_for, statements_in};
 use crate::run_configs::{Listed, RunConfigs, SaveError, inside, source_name, source_ref};
@@ -826,6 +827,7 @@ impl RunConfigDialog {
             );
         }
         v_flex()
+            .key_context(CTX_SETTINGS)
             .w(px(LIST_WIDTH))
             .flex_shrink_0()
             .gap(ui::space::SM)
@@ -872,12 +874,11 @@ impl RunConfigDialog {
                 .unwrap_or_else(|| t!("run-config-console")),
             Script::Inside(_) | Script::Gone => t!("run-config-nothing-chosen"),
         };
-        let mut row = h_flex().gap(ui::space::SM).child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(ui::named_label(shown).truncate()),
-        );
+        let name = ui::named_label(shown).truncate();
+        let mut row = h_flex()
+            .key_context(CTX_SETTINGS)
+            .gap(ui::space::SM)
+            .child(div().flex_1().min_w_0().child(name));
         if self.console_to_save(cx).is_some() {
             row = row.child(
                 Button::new("run-config-as-file")
@@ -941,15 +942,14 @@ impl RunConfigDialog {
         );
         if !v.used {
             let name = v.name.clone();
-            row = row.child(
-                ui::icon_button(
-                    ("run-config-forget", ix),
-                    IconName::X,
-                    t!("run-config-value-remove"),
-                )
-                .debug_selector(move || format!("run-config-forget-{ix}"))
-                .on_click(cx.listener(move |this, _, _, cx| this.remove_value(&name, cx))),
-            );
+            let remove = ui::icon_button(
+                ("run-config-forget", ix),
+                IconName::X,
+                t!("run-config-value-remove"),
+            )
+            .debug_selector(move || format!("run-config-forget-{ix}"))
+            .on_click(cx.listener(move |this, _, _, cx| this.remove_value(&name, cx)));
+            row = row.child(div().key_context(CTX_SETTINGS).child(remove));
         }
         row.into_any_element()
     }
@@ -959,6 +959,7 @@ impl RunConfigDialog {
         let ready = self.unfit(cx).is_none();
         let error = self.error.clone();
         h_flex()
+            .key_context(CTX_SETTINGS)
             .w_full()
             .gap(ui::space::SM)
             .child(
