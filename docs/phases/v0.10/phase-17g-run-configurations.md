@@ -16,7 +16,7 @@ Named, shareable ways to run a script: which file or console, against which data
 
 - [ ] **Model:** name, target (file or console), data source, database and schema, parameter values (never secrets; the secret check applies), transaction mode, stop-on-error. Pure, round-trip tested.
 - [ ] **Storage:** `.saveslot/run.toml` inside a workspace; the config folder outside one (user scope).
-- [ ] **Run** from a toolbar dropdown, Search Everywhere and Find Action; a run goes through the existing script runner, guards and production confirmation, never around them.
+- [ ] **Run** from a toolbar dropdown, Search Everywhere and Find Action; a run goes through the existing script runner, guards and production confirmation, never around them. (Changed: it runs in the editor, not with the script runner; see [ADR-101](../../decisions/ADR-101-run-configurations.md).)
 - [ ] **Editor** dialog: create, duplicate, edit, delete; a configuration whose data source or file is missing says so and does not run.
 
 ## Tests

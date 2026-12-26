@@ -663,44 +663,38 @@ fn tagged(cx: &mut TestAppContext, f: &mut Files, dir: &Path, file: EnvTag, user
     shop
 }
 
-#[gpui_kit::test]
-fn a_run_is_the_same_as_by_hand(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let profile = ConnectionProfile::sqlite(
-        "file",
-        SqliteSettings {
-            path: dir.path().join("phase17g.sqlite"),
-            open_mode: SqliteOpenMode::Create,
-            journal_mode: Default::default(),
-            foreign_keys: true,
-        },
-    );
-    let c = connect_profile(cx, profile, None, |_| {});
-    let sql = "drop table if exists phase17g_t; create table phase17g_t (a int); \
-               insert into phase17g_t values (1), (2); select a, :x as x from phase17g_t; \
-               select nothing; select 3";
+/// Runs `sql` by hand, with `x` for its parameter, and then as a configuration says; both must
+/// leave the same behind. Returns the tab the configuration ran in and the results' titles.
+fn same_as_by_hand(
+    cx: &mut TestAppContext,
+    c: &crate::ui_tests::Connected,
+    sql: &str,
+    stop_on_error: bool,
+) -> (Entity<QueryTab>, Vec<String>) {
     let hand = new_query(cx, c.window, &c.ws, Some(sql));
+    // Newest first, with what ran on this connection before.
+    let ran = |cx: &mut TestAppContext| hand.read_with(cx, |q, cx| q.history_entries(cx).len());
+    let before = ran(cx);
     cx.update_window(c.window, |_, w, cx| {
         hand.update(cx, |q, cx| {
             q.set_tx_mode(TxMode::Auto, cx);
-            q.stop_on_error = true;
+            q.stop_on_error = stop_on_error;
             q.run(RunScope::All, w, cx);
             q.confirm_params(vec![Some("v".into())], w, cx);
         })
     })
     .unwrap();
     finished(cx, &hand);
+    let statements = ran(cx) - before;
     let configured = new_query(cx, c.window, &c.ws, Some(sql));
     let mut settings = with_values(&[("x", Some("v"))]);
     settings.transactions = Some(TxMode::Auto);
+    settings.stop_on_error = stop_on_error;
     run_in(cx, c.window, &configured, Place::Computer, &settings);
 
-    assert_eq!(titles(cx, &hand).len(), 5, "it stops at the one that fails");
-    assert_eq!(titles(cx, &configured), titles(cx, &hand));
-    let cell = |cx: &mut TestAppContext, q: &Entity<QueryTab>| {
-        q.read_with(cx, |q, cx| q.first_cell_for_test(cx))
-    };
-    assert_eq!(cell(cx, &configured), cell(cx, &hand));
+    let results = titles(cx, &hand);
+    assert_eq!(titles(cx, &configured), results);
+    assert_eq!(first_cell(cx, &configured), first_cell(cx, &hand));
     // Times differ from run to run.
     let lines = |cx: &mut TestAppContext, q: &Entity<QueryTab>| -> Vec<String> {
         messages(cx, q)
@@ -725,8 +719,98 @@ fn a_run_is_the_same_as_by_hand(cx: &mut TestAppContext) {
             })
             .collect()
     });
-    assert_eq!(history.len(), 10, "five statements ran, twice");
-    assert_eq!(history[..5], history[5..]);
+    assert!(statements > 0);
+    assert_eq!(history.len(), before + 2 * statements, "the same, twice");
+    assert_eq!(history[..statements], history[statements..2 * statements]);
+    (configured, results)
+}
+
+#[gpui_kit::test]
+fn a_run_is_the_same_as_by_hand(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = ConnectionProfile::sqlite(
+        "file",
+        SqliteSettings {
+            path: dir.path().join("phase17g.sqlite"),
+            open_mode: SqliteOpenMode::Create,
+            journal_mode: Default::default(),
+            foreign_keys: true,
+        },
+    );
+    let c = connect_profile(cx, profile, None, |_| {});
+    let sql = "drop table if exists phase17g_t; create table phase17g_t (a int); \
+               insert into phase17g_t values (1), (2); select a, :x as x from phase17g_t; \
+               select nothing; select 3";
+    let (_, results) = same_as_by_hand(cx, &c, sql, true);
+    assert_eq!(results.len(), 5, "it stops at the one that fails");
+}
+
+#[gpui_kit::test]
+fn a_run_is_the_same_as_by_hand_on_every_server(cx: &mut TestAppContext) {
+    for (var, table) in [
+        ("SAVESLOT_TEST_PG_URL", "phase17g_postgres"),
+        ("SAVESLOT_TEST_CRDB_URL", "phase17g_cockroachdb"),
+        ("SAVESLOT_TEST_MYSQL_URL", "phase17g_mysql"),
+        ("SAVESLOT_TEST_MARIADB_URL", "phase17g_mariadb"),
+    ] {
+        let Some(c) = crate::ui_tests::connect_main_window(cx, var) else {
+            continue;
+        };
+        // There in both runs: dropping one that is not there says so.
+        let setup = format!("create table if not exists {table} (a int)");
+        let first = new_query(cx, c.window, &c.ws, Some(&setup));
+        crate::query_ui_tests::run(cx, c.window, &first, RunScope::All);
+        finished(cx, &first);
+        let sql = format!(
+            "drop table if exists {table}; create table {table} (a int, b varchar(20)); \
+             insert into {table} values (1, :x); select phase17g_nothing; \
+             select a, b from {table}"
+        );
+        let (q, results) = same_as_by_hand(cx, &c, &sql, false);
+        assert_eq!(
+            results.len(),
+            5,
+            "{var}: it goes on after the one that fails"
+        );
+        let rows = |cx: &mut TestAppContext| {
+            let count = format!("select count(*) from {table}");
+            let other = new_query(cx, c.window, &c.ws, Some(&count));
+            crate::query_ui_tests::run(cx, c.window, &other, RunScope::All);
+            finished(cx, &other);
+            first_cell(cx, &other)
+        };
+        assert_eq!(rows(cx), "1", "{var}: committed as it ran");
+
+        // Manual: what is not committed is gone with the transaction.
+        set_text(
+            cx,
+            c.window,
+            &q,
+            &format!("insert into {table} values (2, 'w')"),
+            0,
+        );
+        let mut manual = settings();
+        manual.transactions = Some(TxMode::Manual);
+        for (commit, left) in [(false, "1"), (true, "2")] {
+            run_in(cx, c.window, &q, Place::Computer, &manual);
+            assert!(q.read_with(cx, |q, _| q.tx_open()), "{var}");
+            cx.update_window(c.window, |_, w, cx| {
+                q.update(cx, |q, cx| match commit {
+                    true => q.commit(w, cx),
+                    false => q.rollback(w, cx),
+                })
+            })
+            .unwrap();
+            crate::ui_tests::wait_for(cx, "the transaction ends", |cx| {
+                q.read_with(cx, |q, _| !q.tx_open() && !q.is_running())
+            });
+            assert_eq!(rows(cx), left, "{var}: commit {commit}");
+        }
+        set_text(cx, c.window, &q, &format!("drop table {table}"), 0);
+        manual.transactions = Some(TxMode::Auto);
+        run_in(cx, c.window, &q, Place::Computer, &manual);
+        assert_eq!(rows(cx), "", "{var}: the table is gone");
+    }
 }
 
 #[gpui_kit::test]
@@ -1206,6 +1290,11 @@ fn arrive(cx: &mut TestAppContext, f: &mut Files, profile: &ConnectionProfile) {
 fn at_shop(cx: &mut TestAppContext, dir: &Path) -> (Files, SourceRef) {
     let mut f = files_app(cx, Some(dir));
     let (source, profile) = sqlite_source(cx, &f, dir, "shop");
+    connect_to(cx, &mut f, &profile);
+    (f, source)
+}
+
+fn connect_to(cx: &mut TestAppContext, f: &mut Files, profile: &ConnectionProfile) {
     cx.update_window(f.window, |_, w, cx| {
         f.view.update(cx, |v, cx| v.close_main_window(w, cx))
     })
@@ -1213,11 +1302,10 @@ fn at_shop(cx: &mut TestAppContext, dir: &Path) -> (Files, SourceRef) {
     f.view
         .read_with(cx, |v, _| v.connections.clone())
         .update(cx, |m, cx| m.connect_with(profile.clone(), None, cx));
-    arrive(cx, &mut f, &profile);
+    arrive(cx, f, profile);
     // The first connection's "Connection lost" would lie over the title bar.
     cx.update_window(f.window, |_, w, cx| w.clear_notifications(cx))
         .unwrap();
-    (f, source)
 }
 
 /// Choose `l` in the menu `times` times at once.
@@ -2105,9 +2193,9 @@ fn a_file_that_cannot_be_read_says_so_and_keeps_the_values(cx: &mut TestAppConte
     save(cx, &f, Place::Workspace, &c).unwrap();
     fs::remove_file(dir.path().join("a.sql")).unwrap();
     let d = open(cx, &f, Start::Edit(Place::Workspace, c.id));
+    // "Runs" names it already.
     let all = shown(cx, &f);
-    let file = root(&dir).join("a.sql").display().to_string();
-    assert!(all.iter().any(|t| t.starts_with(&file)), "{all:?}");
+    assert!(sees(cx, &f, "The file was deleted or moved."), "{all:?}");
     assert_eq!(parameters(cx, &d), owned(&[("month", "saved")]));
     // Another file is chosen instead.
     act(cx, &f, &d, |d, w, cx| {
@@ -2459,6 +2547,26 @@ fn save_and_run_does_both(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_names_in_the_list_line_up_on_the_left(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, source) = at_shop(cx, &root(&dir));
+    for name in ["A", "A report with a longer name"] {
+        let c = config(name, inside("a.sql"), source);
+        save(cx, &f, Place::Workspace, &c).unwrap();
+    }
+    let new = config("New", inside("b.sql"), source);
+    open(cx, &f, Start::New(Box::new(new)));
+    let mut cx = gpui_kit::VisualTestContext::from_window(f.window, cx);
+    let name = [
+        "run-config-name-0",
+        "run-config-name-1",
+        "run-config-name-new",
+    ];
+    let left = name.map(|n| cx.debug_bounds(n).unwrap().left());
+    assert_eq!(left, [left[0]; 3]);
+}
+
+#[gpui_kit::test]
 fn a_broken_one_can_be_edited_from_what_it_says(cx: &mut TestAppContext) {
     let dir = project();
     let (f, source) = at_shop(cx, &root(&dir));
@@ -2497,4 +2605,58 @@ fn a_saved_tab_takes_the_values_its_script_asks_for_now(cx: &mut TestAppContext)
     restart(cx, &mut f, &profile);
     let d = from_tab(cx, &f);
     assert_eq!(now(cx, &d).1.values, kept);
+}
+
+#[gpui_kit::test]
+fn a_shared_one_runs_on_a_second_machine_and_brings_no_secret(
+    cx: &mut TestAppContext,
+    other: &mut TestAppContext,
+) {
+    let dir = project();
+    fs::write(dir.path().join("a.sql"), "select :n; select :api_token;").unwrap();
+    // Machine A: run by hand, with a token, and save what ran.
+    let (a, _) = at_shop(cx, &root(&dir));
+    let q = a.open_file(cx, &root(&dir).join("a.sql"));
+    crate::query_ui_tests::run(cx, a.window, &q, RunScope::All);
+    let answer = |cx: &mut TestAppContext, f: &Files, q: &Entity<QueryTab>, values: [&str; 2]| {
+        cx.update_window(f.window, |_, w, cx| {
+            w.close_dialog(cx);
+            q.update(cx, |q, cx| {
+                q.confirm_params(values.map(|v| Some(v.to_string())).into(), w, cx)
+            });
+        })
+        .unwrap();
+        finished(cx, q);
+    };
+    answer(cx, &a, &q, ["7", "hunter2-secret"]);
+    from_tab(cx, &a);
+    click(cx, &a, "run-config-save");
+    let on_a = only(cx, &a);
+    assert_eq!(on_a.place, Place::Workspace);
+
+    // Machine B: the same folder, its own settings.
+    let mut b = files_app(other, Some(dir.path()));
+    let on_b = only(other, &b);
+    assert_eq!((&on_b.config, &on_b.problem), (&on_a.config, &None));
+    connect_to(other, &mut b, on_b.profile.as_ref().unwrap());
+    let l = only(other, &b);
+    press(other, &b, &l, 1);
+    let q = b.tab(other);
+    let want = owned(&[("n", "7"), ("api_token", "")]);
+    assert_eq!(asked(other, &q), want, "only the token is missing");
+    answer(other, &b, &q, ["7", "other-secret"]);
+    assert_eq!(titles(other, &q).len(), 2);
+    assert_eq!(first_cell(other, &q), "7");
+
+    let files = crate::workspace_two_machines_ui_tests::files_under(dir.path());
+    assert!(files.iter().any(|f| f.ends_with(".saveslot/run.toml")));
+    for file in files {
+        let bytes = fs::read(&file).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("-secret"), "{}", file.display());
+        // Not committed: what this computer keeps of the script's text.
+        let local = file.starts_with(dir.path().join(".saveslot/local"));
+        let shared = file.starts_with(dir.path().join(".saveslot")) && !local;
+        assert!(!shared || !text.contains("api_token"), "{}", file.display());
+    }
 }

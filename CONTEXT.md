@@ -32,4 +32,5 @@ One word per concept, the same in code, UI text and docs. Decisions are in `docs
 - **Workspace data source**: a data source defined in the workspace and committed with it, never with a secret.
 - **Global data source**: one of the user's own, outside any workspace.
 - **Mapping**: which data source, database and schema a file or folder belongs to.
+- **Run configuration**: a named way to run a script: file or console, data source, database, schema, transaction mode, values. Its **place** is the workspace or this computer (ADR-101).
 - **Scratch**: a file kept in the config folder, belonging to no workspace.

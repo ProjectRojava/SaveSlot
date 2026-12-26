@@ -158,6 +158,16 @@ fn sources(cx: &App) -> Vec<Source> {
     all
 }
 
+/// As wide as its row: a button puts what is narrower in the middle.
+fn name_in_list(ix: String, name: String) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .debug_selector(move || format!("run-config-name-{ix}"))
+        .truncate()
+        .child(name)
+}
+
 fn text_of(input: &Entity<InputState>, cx: &App) -> Option<String> {
     let text = input.read(cx).value().trim().to_string();
     (!text.is_empty()).then_some(text)
@@ -478,7 +488,7 @@ impl RunConfigDialog {
             };
             let read = match read {
                 Ok(file) => Ok(file.text),
-                Err(e) => Err(format!("{}: {e}", path.display())),
+                Err(e) => Err(e.to_string()),
             };
             this.update_in(cx, |this, window, cx| this.found(read, window, cx))
                 .ok();
@@ -791,10 +801,9 @@ impl RunConfigDialog {
                 .ghost()
                 .small()
                 .w_full()
-                .justify_start()
                 .selected(shown == Some(at))
                 .accessibility_label(l.config.name.clone())
-                .child(div().truncate().child(l.config.name.clone()))
+                .child(name_in_list(ix.to_string(), l.config.name.clone()))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.go_to(Start::Edit(at.0, at.1), window, cx)
                 }));
@@ -806,9 +815,9 @@ impl RunConfigDialog {
         if self.form.before.is_none() {
             let new = Button::new("run-config-unsaved").ghost().small().w_full();
             list = list.child(
-                new.justify_start()
-                    .selected(true)
-                    .label(t!("run-config-new")),
+                new.selected(true)
+                    .accessibility_label(t!("run-config-new"))
+                    .child(name_in_list("new".to_owned(), t!("run-config-new"))),
             );
         }
         v_flex()

@@ -849,6 +849,7 @@ unkept-quit-body = { $why } Text in your consoles or unsaved files could not be 
 unkept-disconnect = { $why } Text in your consoles or unsaved files could not be kept, so disconnecting loses it. To keep it, cancel and save it to a file or copy it.
 
 run-config-no-workspace = No folder is open.
+run-config-none = There are no run configurations yet. Make one with the Run button in the title bar.
 run-config-not-moved = The run configurations were not updated
 run-config-file-gone = { $file } is not there any more.
 run-config-file-outside = { $file } is outside the workspace.
