@@ -151,7 +151,6 @@ fn a_shared_entry_that_leaves_the_folder_is_left_out() {
         format!("{source}file = \"/x.sql\"\n"),
         format!("{source}file = 'C:\\x.sql'\n"),
         format!("{source}file = \".\"\n"),
-        format!("{source}console = 1\n"),
         format!("{source}workspace = \"{}\"\n", Uuid::from_u128(3)),
         connection,
         "file = \"a.sql\"\n".to_string(),
@@ -270,9 +269,6 @@ fn what_a_configuration_may_not_hold() {
     let file = with(&|c| c.script = Script::File(full_path("a.sql")));
     assert_eq!(at(w, file.clone()), Err(Unfit::ScriptOutside));
     assert_eq!(at(c, file), Ok(()));
-    let console = with(&|c| c.script = Script::Console(1));
-    assert_eq!(at(w, console.clone()), Err(Unfit::ConsoleShared));
-    assert_eq!(at(c, console), Ok(()));
     let own = with(&|c| c.source = SourceRef::Computer(Uuid::from_u128(2)));
     assert_eq!(at(w, own), Err(Unfit::SourceNotShared));
     for value in [
@@ -288,6 +284,49 @@ fn what_a_configuration_may_not_hold() {
             assert_eq!(e, Unfit::SecretValue("url".into()));
             assert!(!e.to_string().contains(value));
         }
+    }
+}
+
+#[test]
+fn a_console_of_an_older_build_is_no_script() {
+    let source = format!("connection = \"{}\"\n", Uuid::from_u128(2));
+    let text = entry(&format!("# mine\nconsole = 3\nlater = 1\n{source}"));
+    let (all, notes) = read(&text, Place::Computer);
+    assert_eq!(notes, Vec::<String>::new());
+    assert_eq!(all[0].script, Script::Gone);
+    let mut now = all[0].clone();
+    now.script = Script::File(full_path("a.sql"));
+    let mut doc = RunConfigDoc::parse(&text, Place::Computer).unwrap();
+    doc.set(&now);
+    let text = doc.to_text();
+    assert!(!text.contains("console"), "{text}");
+    assert!(text.contains("later = 1"), "{text}");
+    assert_eq!(read(&text, Place::Computer).0, [now]);
+}
+
+#[test]
+fn a_name_becomes_file_names() {
+    let first = |name: &str| script_file_names(name).next().unwrap();
+    let some: Vec<String> = script_file_names("test_query").take(3).collect();
+    assert_eq!(
+        some,
+        ["test_query.sql", "test_query-2.sql", "test_query-3.sql"]
+    );
+    for (name, file) in [
+        ("Monthly report", "Monthly report.sql"),
+        ("a/b: c", "a-b- c.sql"),
+        (".hidden", "hidden.sql"),
+        (" ends. ", "ends.sql"),
+        ("report.sql", "report.sql"),
+        ("v1.2", "v1.2.sql"),
+        ("???", "script.sql"),
+        ("", "script.sql"),
+        ("con", "_con.sql"),
+        ("NUL.x", "_NUL.x.sql"),
+        ("lpt1", "_lpt1.sql"),
+        ("Отчёт", "Отчёт.sql"),
+    ] {
+        assert_eq!(first(name), file, "{name}");
     }
 }
 
@@ -313,7 +352,6 @@ prop_compose! {
         name in "[^ \\t\\r\\n\\pC\\pZ](\\PC{0,10}[^\\pC\\pZ])?",
         file in "[a-z]{1,8}(/[\\p{L} ]{1,6}[a-z])?\\.sql",
         kind in 0..4,
-        slot in any::<i64>(),
         database in proptest::option::of(some_text()),
         schema in proptest::option::of(some_text()),
         mode in proptest::sample::select(vec![
@@ -329,8 +367,7 @@ prop_compose! {
             id: Uuid::from_u128(id),
             name,
             script: match kind {
-                0 if personal => Script::Console(slot),
-                1 => Script::Gone,
+                0 => Script::Gone,
                 _ if personal => Script::File(full_path(&file)),
                 _ => Script::Inside(RelPath::new(&file).unwrap()),
             },
@@ -374,6 +411,17 @@ proptest! {
         doc.set(&c);
         let doc = RunConfigDoc::parse(&doc.to_text(), Place::Computer).unwrap();
         prop_assert_eq!(doc.configs().0, vec![c]);
+    }
+
+    #[test]
+    fn a_file_name_is_one_any_system_takes(name in "(\\PC|[./\\\\:*?\"<>|\t\n]){0,300}") {
+        for file in script_file_names(&name).take(2) {
+            prop_assert!(file.ends_with(".sql") && file.len() <= 255, "{}", file);
+            prop_assert!(!file.starts_with(['.', ' ']), "{}", file);
+            let bad = |c: char| c.is_control() || "/\\:*?\"<>|".contains(c);
+            prop_assert!(!file.contains(bad), "{}", file);
+            prop_assert!(RelPath::new(&file).is_some(), "{}", file);
+        }
     }
 
     #[test]

@@ -21,8 +21,8 @@ pub(super) struct Given {
 }
 
 impl QueryTab {
-    /// What this tab runs with now. Its name, a console's number and the data source are the main
-    /// window's to say.
+    /// What this tab runs with now. Its name, the data source and what becomes of a console's text
+    /// are the main window's to say.
     pub fn as_configuration(&self, source: SourceRef, cx: &gpui_kit::App) -> RunConfig {
         let file = self.file().map(|f| f.path.clone());
         RunConfig {

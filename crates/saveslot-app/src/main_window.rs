@@ -722,11 +722,18 @@ impl MainWindow {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let files = self.files.clone();
-        let body = if self.unsaved_under(&path, cx) {
+        let mut body = if self.unsaved_under(&path, cx) {
             t!("files-delete-unsaved")
         } else {
             t!("files-delete-body")
         };
+        let used = self.run_configs.update(cx, |all, cx| {
+            all.refresh(cx);
+            all.using(&path)
+        });
+        if let Some(broken) = run_config::will_break(&used) {
+            body = format!("{body} {broken}");
+        }
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (files, path) = (files.clone(), path.clone());
             alert
@@ -1297,18 +1304,12 @@ impl MainWindow {
             return;
         };
         let file = tab.query_view().and_then(|q| q.read(cx).file());
-        let path = file.map(|f| f.path.clone());
         if let Some(name) = file.map(|f| f.name()) {
             tab.title = name;
         }
         if let Some(slot) = tab.draft_slot.take() {
             let _ = self.drafts.delete(&profile, slot);
             self.saved_drafts.remove(&slot);
-            if let Some(path) = path {
-                let id = self.conns.read(cx).profile.id;
-                self.run_configs
-                    .update(cx, |c, cx| c.console_became_file(id, slot, &path, cx));
-            }
         }
         self.files.update(cx, |f, cx| f.reload(cx));
         cx.notify();
@@ -1655,11 +1656,6 @@ impl MainWindow {
         let Some(drafts) = drafts else {
             return;
         };
-        // An empty console was not kept.
-        let kept: Vec<i64> = drafts.iter().map(|d| d.slot).collect();
-        let id = self.conns.read(cx).profile.id;
-        self.run_configs
-            .update(cx, |c, cx| c.consoles_left(id, &kept, cx));
         if drafts.is_empty() {
             return;
         }
@@ -2950,9 +2946,6 @@ impl MainWindow {
             let _ = saveslot_store::ParamStore::new(cx.global::<AppState>().db.clone())
                 .forget(&self.profile_key(cx), slot);
             self.saved_drafts.remove(&slot);
-            let id = self.conns.read(cx).profile.id;
-            self.run_configs
-                .update(cx, |c, cx| c.console_closed(id, slot, cx));
         }
         // The tab's dedicated data session goes with it, and its detail split's.
         self.conns.update(cx, |c, cx| {

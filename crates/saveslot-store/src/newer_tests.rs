@@ -54,7 +54,7 @@ fn a_run_configuration() -> RunConfig {
     RunConfig {
         id: Uuid::nil(),
         name: "Report".into(),
-        script: Script::Console(1),
+        script: Script::File(std::env::temp_dir().join("a.sql")),
         source: SourceRef::Computer(Uuid::nil()),
         workspace: None,
         database: None,

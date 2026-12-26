@@ -208,7 +208,7 @@ mod tests {
             name: format!("c{n}"),
             script: match place {
                 Place::Workspace => Script::Inside(RelPath::new("a.sql").unwrap()),
-                Place::Computer => Script::Console(1),
+                Place::Computer => Script::File(std::env::temp_dir().join("a.sql")),
             },
             source: SourceRef::Workspace(Uuid::from_u128(100)),
             workspace: None,

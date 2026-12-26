@@ -12,6 +12,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Settings has a **Keymap** page: choose shortcuts in the style of SaveSlot, DataGrip or VS Code, find a command by name or keys, and reset what you changed. F1 leads there too.
 - Settings → Keymap: change a shortcut by pressing the keys. SaveSlot tells you what else uses them and offers a way out. **Press keys** finds what a shortcut does.
 - **Run configurations:** save how you run a script (data source, database, schema, transaction mode and parameter values), then run it again from the title bar or search. Keep it on this computer or share it in the workspace; passwords and tokens are never saved.
+- Run configurations made from a console keep their own copy of the script as a SQL file, so you can change or close the console. If that file is gone, SaveSlot offers to use another script, and it warns you before you move one to the trash.
 
 ### Changed
 
@@ -77,7 +78,8 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 ### Internal
 
 - Design and build plan for run configurations (`docs/superpowers/specs/2026-12-26-run-configurations-design.md`), the decision (ADR-101) and the user pages.
-- Design for run configurations that keep their own script (`docs/superpowers/specs/2026-12-26-run-configuration-scripts-design.md`).
+- Design and build plan for run configurations that keep their own script (`docs/superpowers/specs/2026-12-26-run-configuration-scripts-design.md`).
+- Run configurations no longer name consoles (`Script::Console` is gone, ADR-101). An entry of a development build that does is listed without a script.
 - Run configurations: the model, the file form and the rules for shared ones in `saveslot-core::run_config`, the two `run.toml` files, the list with what is wrong with each entry, a tab that runs with their settings, the way there from the main window, the title bar menu, search entries and commands, and the edit dialog. Tests run one on a second machine and compare a run with one by hand on every server.
 - Git ignores the `.DS_Store` files that Finder writes on macOS.
 - Run button in the title bar: a double-click no longer also resizes the window.

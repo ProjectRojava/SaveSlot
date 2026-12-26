@@ -4,6 +4,7 @@
 //! input, so a shared one may hold less, and can never make a run less safe. No I/O here.
 
 mod file;
+mod script_name;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -11,6 +12,7 @@ use std::path::PathBuf;
 use uuid::Uuid;
 
 pub use file::{RUN_CONFIG_NEEDS, RUN_CONFIG_VERSION, RunConfigDoc};
+pub use script_name::script_file_names;
 
 use crate::tx_mode::TxMode;
 use crate::workspace::{RelPath, holds_secret};
@@ -31,9 +33,7 @@ pub enum Script {
     Inside(RelPath),
     /// Any file, for one of this computer.
     File(PathBuf),
-    /// A console, by the number its draft has.
-    Console(i64),
-    /// Its console was closed.
+    /// None yet, or an entry that names none.
     Gone,
 }
 
@@ -74,8 +74,6 @@ pub enum Unfit {
     NoScript,
     #[error("Only a file inside the workspace can be shared.")]
     ScriptOutside,
-    #[error("A console stays on this computer. Save it as a file in the workspace to share it.")]
-    ConsoleShared,
     #[error("Only a data source of the workspace can be shared.")]
     SourceNotShared,
     #[error("The value of {0} looks like a password or key. Leave it empty to be asked each time.")]
@@ -98,7 +96,6 @@ impl RunConfig {
         match (&self.script, place) {
             (Script::Gone, _) => return Err(Unfit::NoScript),
             (Script::File(_), Place::Workspace) => return Err(Unfit::ScriptOutside),
-            (Script::Console(_), Place::Workspace) => return Err(Unfit::ConsoleShared),
             _ => {}
         }
         if place == Place::Workspace && matches!(self.source, SourceRef::Computer(_)) {

@@ -185,7 +185,7 @@ fn read(t: &Table, place: Place) -> Result<RunConfig, String> {
     let id = id_of(t).ok_or("it has no valid id")?;
     let name = text_at(t, "name")?.ok_or("it has no name")?;
     if place == Place::Workspace
-        && let Some(key) = ["connection", "console", "workspace"]
+        && let Some(key) = ["connection", "workspace"]
             .into_iter()
             .find(|k| t.contains_key(k))
     {
@@ -197,15 +197,9 @@ fn read(t: &Table, place: Place) -> Result<RunConfig, String> {
         (None, None) => return Err("it names no data source".into()),
         (Some(_), Some(_)) => return Err("it names two data sources".into()),
     };
-    let console = match t.get("console") {
-        None => None,
-        Some(item) => Some(item.as_integer().ok_or("`console` is not a number")?),
-    };
-    let script = match (text_at(t, "file")?, console) {
-        (Some(_), Some(_)) => return Err("it names a file and a console".into()),
-        (None, Some(slot)) => Script::Console(slot),
-        (None, None) => Script::Gone,
-        (Some(file), None) => match place {
+    let script = match text_at(t, "file")? {
+        None => Script::Gone,
+        Some(file) => match place {
             Place::Workspace => Script::Inside(
                 RelPath::new(&file)
                     .filter(|p| !p.as_str().is_empty())
@@ -300,11 +294,10 @@ fn write(t: &mut Table, c: &RunConfig) {
             .filter(|s| !s.is_empty())
             .map(|s| Value::from(s.to_string()))
     };
-    let (file, console) = match &c.script {
-        Script::Inside(path) => (Some(path.as_str().to_string()), None),
-        Script::File(path) => (Some(path.to_string_lossy().into_owned()), None),
-        Script::Console(slot) => (None, Some(*slot)),
-        Script::Gone => (None, None),
+    let file = match &c.script {
+        Script::Inside(path) => Some(path.as_str().to_string()),
+        Script::File(path) => Some(path.to_string_lossy().into_owned()),
+        Script::Gone => None,
     };
     let (source, connection) = match c.source {
         SourceRef::Workspace(s) => (Some(s), None),
@@ -316,7 +309,8 @@ fn write(t: &mut Table, c: &RunConfig) {
     }
     put(t, "name", Some(Value::from(c.name.trim().to_string())));
     put(t, "file", file.map(Value::from));
-    put(t, "console", console.map(Value::from));
+    // Builds before the release of 0.10 could name a console here.
+    put(t, "console", None);
     for (key, new) in [
         ("source", source),
         ("connection", connection),

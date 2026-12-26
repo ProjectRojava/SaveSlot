@@ -1,5 +1,8 @@
 # Run configurations
 
+> What this says about consoles was changed before the release: see
+> [A run configuration keeps its own script](2026-12-26-run-configuration-scripts-design.md).
+
 Phase 17g (RUN-9). Size: a project. It adds one new file in two places, a menu in the title bar, a
 dialog, and entries in Search everywhere.
 

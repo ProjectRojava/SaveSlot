@@ -28,6 +28,8 @@ pub struct Listed {
     pub path: Option<PathBuf>,
     /// Why it cannot run.
     pub problem: Option<String>,
+    /// The reason is that there is no script, which another one would repair.
+    pub script_missing: bool,
 }
 
 impl Listed {
@@ -46,6 +48,30 @@ pub(crate) fn source_name(profile: &ConnectionProfile) -> String {
     match profile.color {
         EnvTag::None | EnvTag::Custom(_) => profile.name.clone(),
         tag => format!("{} ({})", profile.name, env_label(tag)),
+    }
+}
+
+/// The text of a console, to become a file of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptCopy {
+    /// The name of its tab.
+    pub from: String,
+    pub text: String,
+}
+
+/// What a configuration can take from a tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TabScript {
+    File(PathBuf),
+    Copy(ScriptCopy),
+}
+
+/// `path` for people: the folder of scratch files is deep in the config folder.
+pub(crate) fn shown_path(path: &Path, cx: &App) -> String {
+    let scratches = saveslot_store::scratch_dir(&cx.global::<AppState>().store.config_dir);
+    match path.strip_prefix(&scratches) {
+        Ok(rest) => format!("{}/{}", t!("files-scratches"), rest.display()),
+        Err(_) => path.display().to_string(),
     }
 }
 
@@ -173,6 +199,17 @@ impl RunConfigs {
             .find(|l| l.place == place && l.config.id == id)
     }
 
+    /// The names of those whose script is `path`, or in it.
+    pub fn using(&self, path: &Path) -> Vec<String> {
+        // A chosen file is kept without the links on its way, and Files shows it with them.
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let path = real(path);
+        let all = self.listed.iter();
+        all.filter(|l| l.path.as_ref().is_some_and(|p| real(p).starts_with(&path)))
+            .map(|l| l.config.name.clone())
+            .collect()
+    }
+
     /// The one used last in this workspace, or without one, if it is still there.
     pub fn last(&self) -> Option<&Listed> {
         self.last.and_then(|(place, id)| self.find(place, id))
@@ -279,58 +316,6 @@ impl RunConfigs {
         self.refresh(cx);
         shared.and(own)
     }
-
-    /// The console with this number was saved as a file, which it is from now on.
-    pub fn console_became_file(
-        &mut self,
-        profile: Uuid,
-        slot: i64,
-        path: &Path,
-        cx: &mut Context<Self>,
-    ) {
-        self.change_consoles(profile, cx, |s| {
-            (s == slot).then(|| Script::File(path.to_path_buf()))
-        });
-    }
-
-    pub fn console_closed(&mut self, profile: Uuid, slot: i64, cx: &mut Context<Self>) {
-        self.change_consoles(profile, cx, |s| (s == slot).then_some(Script::Gone));
-    }
-
-    /// The consoles of `profile` that are not in `kept` are gone.
-    pub fn consoles_left(&mut self, profile: Uuid, kept: &[i64], cx: &mut Context<Self>) {
-        self.change_consoles(profile, cx, |s| {
-            (!kept.contains(&s)).then_some(Script::Gone)
-        });
-    }
-
-    fn change_consoles(
-        &mut self,
-        profile: Uuid,
-        cx: &mut Context<Self>,
-        becomes: impl Fn(i64) -> Option<Script>,
-    ) {
-        let mut changed = false;
-        let written = change(Place::Computer, cx, |doc| {
-            for mut c in doc.configs().0 {
-                if let Script::Console(slot) = c.script
-                    && let Some(script) = becomes(slot)
-                    && is_for(&c, profile, cx)
-                {
-                    c.script = script;
-                    c.workspace = workspace_of(&c, cx);
-                    doc.set(&c);
-                    changed = true;
-                }
-            }
-        });
-        if let Err(e) = written {
-            tracing::warn!(error = %e, "could not take a console out of its run configurations");
-        }
-        if changed {
-            self.refresh(cx);
-        }
-    }
 }
 
 /// How a configuration names the connection `profile`: by the workspace's file when it is there.
@@ -362,18 +347,6 @@ fn workspace_of(config: &RunConfig, cx: &App) -> Option<Uuid> {
     (file_inside || matches!(config.source, SourceRef::Workspace(_))).then_some(open)
 }
 
-/// Whether a personal configuration's data source is the connection `profile`.
-fn is_for(config: &RunConfig, profile: Uuid, cx: &App) -> bool {
-    match config.source {
-        SourceRef::Computer(id) => id == profile,
-        SourceRef::Workspace(id) => workspace_state::current(cx).is_some_and(|w| {
-            let w = w.read(cx);
-            config.workspace == Some(w.open.doc.id())
-                && w.source_in_file(id).is_some_and(|p| p.id == profile)
-        }),
-    }
-}
-
 fn list(config: RunConfig, place: Place, own: &[ConnectionProfile], cx: &App) -> Listed {
     let workspace = workspace_state::current(cx);
     let workspace = workspace.as_ref().map(|w| w.read(cx));
@@ -390,22 +363,17 @@ fn list(config: RunConfig, place: Place, own: &[ConnectionProfile], cx: &App) ->
             root.map(|root| root.join(rel.as_str())),
             rel.as_str().to_string(),
         ),
-        Script::File(path) => (Some(path.clone()), path.display().to_string()),
-        Script::Console(_) | Script::Gone => (None, String::new()),
+        Script::File(path) => (Some(path.clone()), shown_path(path, cx)),
+        Script::Gone => (None, String::new()),
     };
-    let problem = match (&profile, &path) {
-        _ if config.script == Script::Gone => Some(match place {
-            Place::Workspace => t!("run-config-no-file"),
-            Place::Computer => t!("run-config-console-gone"),
-        }),
-        (_, Some(path)) if root.is_some_and(|root| leads_out(path, root)) => {
-            Some(t!("run-config-file-outside", file = shown))
-        }
-        (_, Some(path)) if !path.is_file() => Some(t!("run-config-file-gone", file = shown)),
-        (None, _) => Some(t!("run-config-source-gone")),
-        (Some(p), _) if p.ddl.is_some() => {
-            Some(t!("run-config-source-ddl", source = p.name.clone()))
-        }
+    let outside = matches!((&path, root), (Some(path), Some(root)) if leads_out(path, root));
+    let script_missing = !outside && !path.as_ref().is_some_and(|path| path.is_file());
+    let problem = match &profile {
+        _ if outside => Some(t!("run-config-file-outside", file = shown)),
+        _ if script_missing && path.is_none() => Some(t!("run-config-no-file")),
+        _ if script_missing => Some(t!("run-config-file-gone", file = shown)),
+        None => Some(t!("run-config-source-gone")),
+        Some(p) if p.ddl.is_some() => Some(t!("run-config-source-ddl", source = p.name.clone())),
         _ => None,
     };
     Listed {
@@ -414,5 +382,6 @@ fn list(config: RunConfig, place: Place, own: &[ConnectionProfile], cx: &App) ->
         profile,
         path,
         problem,
+        script_missing,
     }
 }

@@ -56,7 +56,7 @@ pub(crate) fn files_app(cx: &mut TestAppContext, folder: Option<&Path>) -> Files
     }
 }
 
-fn fake_trash(path: &Path) -> Result<(), FileError> {
+pub(crate) fn fake_trash(path: &Path) -> Result<(), FileError> {
     Ok(fs::rename(path, path.with_extension("trashed"))?)
 }
 

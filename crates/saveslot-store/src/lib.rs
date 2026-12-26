@@ -52,8 +52,8 @@ pub use drafts::{Draft, DraftStore, MAX_DRAFT_CHARS, Recovery};
 pub use export_file::{ExportSink, default_export_dir};
 pub use file_history::{FileHistory, HistorySnapshot, SnapshotReason};
 pub use files::{
-    DirEntry, FileError, FileStamp, MAX_TEXT_FILE, TextFile, create_dir, create_file, list_dir,
-    move_to_trash, read_text, rename, save_all_or_none, save_text, scratch_dir,
+    DirEntry, FileError, FileStamp, MAX_TEXT_FILE, TextFile, create_dir, create_file, create_text,
+    list_dir, move_to_trash, read_text, rename, save_all_or_none, save_text, scratch_dir,
 };
 pub use filters::{FilterHistory, MAX_FILTERS};
 pub use fsutil::atomic_write;

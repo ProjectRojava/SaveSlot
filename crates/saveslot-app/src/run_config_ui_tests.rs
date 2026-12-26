@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::select::SelectEvent;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, Focusable as _, TestAppContext};
 use saveslot_core::run_config::{Place, RunConfig, Script, SourceRef, Unfit};
@@ -24,7 +25,7 @@ use crate::palette::{PaletteTab, Target};
 use crate::query_tab::{QueryTab, RunScope};
 use crate::query_ui_tests::{finished, new_query, set_text};
 use crate::run_config_dialog::{self, RunConfigDialog, Start};
-use crate::run_configs::{Listed, RunConfigs, SaveError};
+use crate::run_configs::{Listed, RunConfigs, SaveError, ScriptCopy, TabScript};
 use crate::state::AppState;
 use crate::ui_tests::connect_profile;
 use crate::workspace_state;
@@ -103,20 +104,34 @@ fn restart(cx: &mut TestAppContext, f: &mut Files, profile: &ConnectionProfile) 
     f.main = f.view.read_with(cx, |v, _| v.main_window.clone().unwrap());
 }
 
-fn new_console(cx: &mut TestAppContext, f: &Files) -> i64 {
+fn new_console(cx: &mut TestAppContext, f: &Files) {
     cx.update_window(f.window, |_, w, cx| {
         f.main.update(cx, |m, cx| m.new_default_query_tab(w, cx))
     })
     .unwrap();
+}
+
+/// A console with `text`, in front.
+fn typed_console(cx: &mut TestAppContext, f: &Files, text: &str) -> Entity<QueryTab> {
+    new_console(cx, f);
+    let q = f.tab(cx);
+    f.type_text(cx, &q, text);
+    q
+}
+
+/// The name of the tab in front.
+fn title(cx: &mut TestAppContext, f: &Files) -> String {
     f.main
-        .read_with(cx, |m, _| m.tabs[m.active.unwrap()].draft_slot.unwrap())
+        .read_with(cx, |m, _| m.tabs[m.active.unwrap()].title.clone())
+}
+
+fn scratch(f: &Files, name: &str) -> PathBuf {
+    saveslot_store::scratch_dir(&f.store.config_dir).join(name)
 }
 
 fn run_file(dir: &Path) -> String {
     fs::read_to_string(dir.join(".saveslot/run.toml")).unwrap_or_default()
 }
-
-const CLOSED: &str = "Its console was closed.";
 
 #[gpui_kit::test]
 fn each_problem_is_named(cx: &mut TestAppContext) {
@@ -299,147 +314,14 @@ fn renaming_a_file_or_its_folder_takes_its_configurations_along(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn closing_a_console_takes_it_out_of_its_configurations(cx: &mut TestAppContext) {
-    let mut f = files_app(cx, None);
-    let profile = own_connection(cx, &f);
-    let source = SourceRef::Computer(profile.id);
-    let (first, second) = (new_console(cx, &f), new_console(cx, &f));
-    save(
-        cx,
-        &f,
-        Place::Computer,
-        &config("One", Script::Console(first), source),
-    )
-    .unwrap();
-    save(
-        cx,
-        &f,
-        Place::Computer,
-        &config("Two", Script::Console(second), source),
-    )
-    .unwrap();
-    // The console of the same number on another connection is another console.
-    let other = config(
-        "Other",
-        Script::Console(first),
-        SourceRef::Computer(Uuid::new_v4()),
-    );
-    save(cx, &f, Place::Computer, &other).unwrap();
-    f.main.update(cx, |m, cx| m.close_tab(0, cx));
-    let scripts = |cx: &mut TestAppContext, f: &Files| -> Vec<Script> {
-        listed(cx, f).into_iter().map(|l| l.config.script).collect()
-    };
-    let want = [
-        Script::Gone,
-        Script::Console(second),
-        Script::Console(first),
-    ];
-    assert_eq!(scripts(cx, &f), want);
-    assert_eq!(listed(cx, &f)[0].problem.as_deref(), Some(CLOSED));
-    // The other console has text, so it is there again after a restart.
-    let q = f.tab(cx);
-    f.type_text(cx, &q, "select 1");
-    restart(cx, &mut f, &profile);
-    assert_eq!(scripts(cx, &f), want);
-}
-
-/// A configuration for a new console, with the console's number.
-fn console_config(cx: &mut TestAppContext, f: &Files, profile: &ConnectionProfile) -> i64 {
-    let slot = new_console(cx, f);
-    let source = SourceRef::Computer(profile.id);
-    let c = config("Old", Script::Console(slot), source);
-    save(cx, f, Place::Computer, &c).unwrap();
-    slot
-}
-
-#[gpui_kit::test]
-fn a_console_number_is_never_used_again(cx: &mut TestAppContext) {
-    let mut f = files_app(cx, None);
-    let profile = own_connection(cx, &f);
-    let slot = console_config(cx, &f, &profile);
-    // Closed while the file cannot be read, so the configuration still names it.
-    let file = f.store.config_dir.join("run.toml");
-    let text = fs::read_to_string(&file).unwrap();
-    fs::write(&file, "not = [toml").unwrap();
-    f.main.update(cx, |m, cx| m.close_tab(0, cx));
-    restart(cx, &mut f, &profile);
-    assert!(new_console(cx, &f) > slot);
-    fs::write(&file, text).unwrap();
-    let l = only(cx, &f);
-    press(cx, &f, &l, 1);
-    nothing_ran(cx, &f);
-    restart(cx, &mut f, &profile);
-    assert_eq!(problem(cx, &f), CLOSED);
-}
-
-#[gpui_kit::test]
-fn the_dialog_calls_a_console_what_its_tab_is_called(cx: &mut TestAppContext) {
-    let mut f = files_app(cx, None);
-    let profile = own_connection(cx, &f);
-    new_console(cx, &f);
-    // The empty one is gone, and the next is again the first of its window.
-    restart(cx, &mut f, &profile);
-    assert_eq!(console_config(cx, &f, &profile), 2);
-    let named = |cx: &mut TestAppContext| {
-        let all = shown(cx, &f);
-        all.iter().filter(|t| *t == "console 1").count()
-    };
-    let before = named(cx);
-    let id = only(cx, &f).config.id;
-    open(cx, &f, Start::Edit(Place::Computer, id));
-    assert!(named(cx) > before);
-}
-
-#[gpui_kit::test]
-fn consoles_that_could_not_be_read_keep_their_configurations(cx: &mut TestAppContext) {
-    let mut f = files_app(cx, None);
-    let profile = own_connection(cx, &f);
-    let slot = console_config(cx, &f, &profile);
-    let q = f.tab(cx);
-    f.type_text(cx, &q, "select 'kept'");
-    f.main.update(cx, |m, cx| m.save_drafts(cx));
-    // The local database cannot be opened this time: its folder is a file.
-    let no_folder = f.store.config_dir.join("a-file");
-    fs::write(&no_folder, "").unwrap();
-    let (none, said) = saveslot_store::LocalDb::open(&no_folder.join("saveslot.db"));
-    assert!(said.is_some());
-    let real = cx.update(|cx| {
-        let state = cx.global_mut::<AppState>();
-        std::mem::replace(&mut state.db, std::sync::Arc::new(none))
-    });
-    restart(cx, &mut f, &profile);
-    assert_eq!(only(cx, &f).config.script, Script::Console(slot));
-    assert_ne!(new_console(cx, &f), slot);
-    let l = only(cx, &f);
-    press(cx, &f, &l, 1);
-    nothing_ran(cx, &f);
-    cx.update(|cx| cx.global_mut::<AppState>().db = real);
-    restart(cx, &mut f, &profile);
-    let l = only(cx, &f);
-    assert_eq!((l.config.script, l.problem), (Script::Console(slot), None));
-}
-
-#[cfg(unix)]
-#[gpui_kit::test]
-fn a_closed_console_does_not_run_when_the_file_cannot_be_written(cx: &mut TestAppContext) {
-    let f = files_app(cx, None);
-    let profile = own_connection(cx, &f);
-    console_config(cx, &f, &profile);
-    let writable = locked(&f.store.config_dir);
-    f.main.update(cx, |m, cx| m.close_tab(0, cx));
-    new_console(cx, &f);
-    let l = only(cx, &f);
-    press(cx, &f, &l, 1);
-    nothing_ran(cx, &f);
-    assert!(notices(cx).iter().any(|n| n.contains(CLOSED)));
-    writable();
-}
-
-#[gpui_kit::test]
 fn a_list_of_connections_that_cannot_be_read_is_left_alone(cx: &mut TestAppContext) {
     let f = files_app(cx, None);
     let profile = own_connection(cx, &f);
-    console_config(cx, &f, &profile);
+    let script = f.store.config_dir.join("a.sql");
+    fs::write(&script, "select 1").unwrap();
+    let source = SourceRef::Computer(profile.id);
+    let c = config("Old", Script::File(script), source);
+    save(cx, &f, Place::Computer, &c).unwrap();
     fs::write(
         f.store.config_dir.join("connections.toml"),
         "version = [oops",
@@ -449,30 +331,6 @@ fn a_list_of_connections_that_cannot_be_read_is_left_alone(cx: &mut TestAppConte
     assert_eq!(l.problem, None, "what was read before still counts");
     let text = fs::read_to_string(f.store.config_dir.join("connections.toml")).unwrap();
     assert_eq!(text, "version = [oops");
-}
-
-#[gpui_kit::test]
-fn a_console_saved_as_a_file_takes_its_configurations_along(cx: &mut TestAppContext) {
-    let dir = project();
-    let f = files_app(cx, Some(dir.path()));
-    let profile = own_connection(cx, &f);
-    let slot = new_console(cx, &f);
-    let c = config(
-        "Kept",
-        Script::Console(slot),
-        SourceRef::Computer(profile.id),
-    );
-    save(cx, &f, Place::Computer, &c).unwrap();
-    let q = f.tab(cx);
-    f.type_text(cx, &q, "select 'kept';");
-    let target = root(&dir).join("kept.sql");
-    f.save(cx, &q);
-    cx.simulate_new_path_selection(|_| Some(target.clone()));
-    cx.run_until_parked();
-    let l = only(cx, &f);
-    assert_eq!((l.path, l.problem), (Some(target), None));
-    let ws = cx.update(|cx| workspace_state::current(cx).unwrap().read(cx).open.doc.id());
-    assert_eq!(l.config.workspace, Some(ws), "its file is in the workspace");
 }
 
 /// Makes a folder read-only; the result makes it writable again.
@@ -569,10 +427,11 @@ fn the_last_used_is_kept_per_workspace_and_over_a_restart(cx: &mut TestAppContex
     let (shop, _) = add_source(cx, &f, "shop");
     let shared = config("Shared", inside("a.sql"), SourceRef::Workspace(shop));
     save(cx, &f, Place::Workspace, &shared).unwrap();
-    let slot = new_console(cx, &f);
+    let script = f.store.config_dir.join("mine.sql");
+    fs::write(&script, "select 1").unwrap();
     let mine = config(
         "Mine",
-        Script::Console(slot),
+        Script::File(script),
         SourceRef::Computer(profile.id),
     );
     save(cx, &f, Place::Computer, &mine).unwrap();
@@ -1494,21 +1353,6 @@ fn an_open_tab_runs_its_unsaved_text(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_console_runs_in_its_own_tab(cx: &mut TestAppContext) {
-    let dir = project();
-    let (f, source) = at_shop(cx, &root(&dir));
-    let slot = new_console(cx, &f);
-    let q = f.tab(cx);
-    f.type_text(cx, &q, "select 'console'");
-    let c = config("Mine", Script::Console(slot), source);
-    save(cx, &f, Place::Computer, &c).unwrap();
-    f.open_file(cx, &root(&dir).join("a.sql"));
-    let l = only(cx, &f);
-    assert_eq!(run_listed(cx, &f, &l), q);
-    assert_eq!(first_cell(cx, &q), "console");
-}
-
-#[gpui_kit::test]
 fn a_file_changed_on_disk_runs_as_it_is_now(cx: &mut TestAppContext) {
     let dir = project();
     let (f, source) = at_shop(cx, &root(&dir));
@@ -1746,8 +1590,9 @@ fn shown(cx: &mut TestAppContext, f: &Files) -> Vec<String> {
         use gpui_kit::base::test_support::{snapshots, texts};
         let texts: Vec<String> = texts(w).iter().map(|t| t.text().to_owned()).collect();
         let labels = snapshots(w).into_iter();
-        let labels = labels.filter_map(|e| e.label().map(str::to_owned));
-        texts.into_iter().chain(labels).collect()
+        let labels =
+            labels.flat_map(|e| [e.label(), e.description()].map(|said| said.map(str::to_owned)));
+        texts.into_iter().chain(labels.flatten()).collect()
     })
     .unwrap()
 }
@@ -2098,9 +1943,12 @@ fn value_it(cx: &mut TestAppContext, f: &Files, d: &Entity<RunConfigDialog>, of:
 fn place_it(cx: &mut TestAppContext, f: &Files, d: &Entity<RunConfigDialog>, row: usize) {
     act(cx, f, d, |d, w, cx| {
         d.form.place.clone().unwrap().update(cx, |s, cx| {
-            s.set_selected_index(Some(gpui_kit::component::IndexPath::new(row)), w, cx)
+            s.set_selected_index(Some(gpui_kit::component::IndexPath::new(row)), w, cx);
+            // As when it is picked by hand.
+            cx.emit(SelectEvent::Confirm(s.selected_value().cloned()));
         })
     });
+    cx.run_until_parked();
 }
 
 fn unfit(cx: &mut TestAppContext, d: &Entity<RunConfigDialog>) -> Option<Unfit> {
@@ -2228,13 +2076,12 @@ fn a_new_one_goes_into_the_workspace_when_its_file_is_there(cx: &mut TestAppCont
     assert_eq!((place, c.script), (Place::Computer, Script::File(file)));
     f.key(cx, "escape");
     // A console, by the name of its tab.
-    let slot = new_console(cx, &f);
-    let title = f
-        .main
-        .read_with(cx, |m, _| m.tabs[m.active.unwrap()].title.clone());
+    typed_console(cx, &f, "select 3");
+    let title = title(cx, &f);
     let d = from_tab(cx, &f);
     let (place, c) = now(cx, &d);
-    assert_eq!((place, c.script), (Place::Computer, Script::Console(slot)));
+    let file = Script::File(scratch(&f, &format!("{title}.sql")));
+    assert_eq!((place, c.script), (Place::Computer, file));
     assert_eq!(c.name, title);
 }
 
@@ -2261,7 +2108,6 @@ fn each_reason_not_to_share_is_shown_before_saving(cx: &mut TestAppContext) {
     save(cx, &f, Place::Workspace, &taken).unwrap();
     let before = run_file(dir.path());
     let good = Script::File(root(&dir).join("b.sql"));
-    let slot = new_console(cx, &f);
     let cases = [
         ("", good.clone(), source, Unfit::NoName),
         ("Taken", good.clone(), source, Unfit::NameTaken),
@@ -2272,7 +2118,6 @@ fn each_reason_not_to_share_is_shown_before_saving(cx: &mut TestAppContext) {
             source,
             Unfit::ScriptOutside,
         ),
-        ("New", Script::Console(slot), source, Unfit::ConsoleShared),
         (
             "New",
             good.clone(),
@@ -2290,14 +2135,22 @@ fn each_reason_not_to_share_is_shown_before_saving(cx: &mut TestAppContext) {
         assert_eq!(run_file(dir.path()), before);
     };
     for (name, script, source, why) in cases {
-        let d = open(cx, &f, Start::New(Box::new(config("x", script, source))));
+        let d = open(
+            cx,
+            &f,
+            Start::New(Box::new(config("x", script, source)), None),
+        );
         name_it(cx, &f, &d, name);
         place_it(cx, &f, &d, 0);
         refused(cx, &d, why);
         cx.update_window(f.window, |_, w, cx| w.close_all_dialogs(cx))
             .unwrap();
     }
-    let d = open(cx, &f, Start::New(Box::new(config("New", good, source))));
+    let d = open(
+        cx,
+        &f,
+        Start::New(Box::new(config("New", good, source)), None),
+    );
     value_it(
         cx,
         &f,
@@ -2390,7 +2243,7 @@ fn null_and_nothing_are_different(cx: &mut TestAppContext) {
     let d = open(
         cx,
         &f,
-        Start::New(Box::new(config("Report", c.script, source))),
+        Start::New(Box::new(config("Report", c.script, source)), None),
     );
     click(cx, &f, "run-config-null-0");
     value_it(cx, &f, &d, "c", " 0 ");
@@ -2464,7 +2317,7 @@ fn a_file_for_another_data_source_is_warned_about(cx: &mut TestAppContext) {
         ..Mapping::default()
     };
     map(cx, &f, &root(&dir).join("a.sql"), set);
-    let start = |s| Start::New(Box::new(config("Report", inside("a.sql"), s)));
+    let start = |s| Start::New(Box::new(config("Report", inside("a.sql"), s)), None);
     let warning = "This file is set to stock, so it will not run here.";
     open(cx, &f, start(source));
     assert!(sees(cx, &f, warning));
@@ -2513,7 +2366,7 @@ fn a_failed_save_keeps_the_dialog_and_what_was_typed(cx: &mut TestAppContext) {
     let dir = project();
     let (f, source) = at_shop(cx, &root(&dir));
     let c = config("Report", inside("a.sql"), source);
-    let d = open(cx, &f, Start::New(Box::new(c)));
+    let d = open(cx, &f, Start::New(Box::new(c), None));
     name_it(cx, &f, &d, "Typed");
     let unlock = locked(&dir.path().join(".saveslot"));
     click(cx, &f, "run-config-save-run");
@@ -2577,12 +2430,12 @@ fn an_engine_without_schemas_has_no_schema_field(cx: &mut TestAppContext) {
         .unwrap();
     let mut c = config("Report", inside("a.sql"), source);
     c.schema = Some("sales".into());
-    let d = open(cx, &f, Start::New(Box::new(c.clone())));
+    let d = open(cx, &f, Start::New(Box::new(c.clone()), None));
     assert!(!sees(cx, &f, "Schema"));
     assert_eq!(now(cx, &d).1.schema, None, "it would refuse the run");
     f.key(cx, "escape");
     c.source = SourceRef::Computer(own.id);
-    let d = open(cx, &f, Start::New(Box::new(c)));
+    let d = open(cx, &f, Start::New(Box::new(c), None));
     assert!(sees(cx, &f, "Schema"));
     assert_eq!(now(cx, &d).1.schema.as_deref(), Some("sales"));
 }
@@ -2705,45 +2558,472 @@ fn enter_presses_the_button_that_has_the_focus(cx: &mut TestAppContext) {
     assert_eq!(only(cx, &f).config.name, "Typed");
 }
 
+fn text_of(cx: &mut TestAppContext, q: &Entity<QueryTab>) -> String {
+    q.read_with(cx, |q, cx| q.text(cx))
+}
+
+fn close_front(cx: &mut TestAppContext, f: &Files) {
+    f.main
+        .update(cx, |m, cx| m.close_tab(m.active.unwrap(), cx));
+}
+
 #[gpui_kit::test]
-fn save_as_file_first_is_offered_for_a_console_in_a_workspace(cx: &mut TestAppContext) {
+fn a_console_is_saved_as_a_file_of_its_own(cx: &mut TestAppContext) {
     let dir = project();
-    let (f, source) = at_shop(cx, &root(&dir));
-    let slot = new_console(cx, &f);
-    let q = f.tab(cx);
-    f.type_text(cx, &q, "select :n");
-    // One that is saved already, with the console in it.
-    let c = config("Report", Script::Console(slot), source);
-    save(cx, &f, Place::Computer, &c).unwrap();
-    let d = open(cx, &f, Start::Edit(Place::Computer, c.id));
-    name_it(cx, &f, &d, "Shared");
-    click(cx, &f, "run-config-as-file");
-    let to = root(&dir).join("new.sql");
-    cx.simulate_new_path_selection(|_| Some(to.clone()));
-    crate::ui_tests::wait_for(cx, "the console is a file", |cx| {
-        q.read_with(cx, |q, _| q.file().is_some())
-    });
-    cx.run_until_parked();
-    assert_eq!(now(cx, &d).1.script, Script::File(to));
+    let (f, _) = at_shop(cx, &root(&dir));
+    let console = typed_console(cx, &f, "select 'saved'");
+    let called = title(cx, &f);
+    let d = from_tab(cx, &f);
+    name_it(cx, &f, &d, "test_query");
+    let file = scratch(&f, "test_query.sql");
+    assert!(sees(cx, &f, "Scratches/test_query.sql"));
+    let copy = format!("A copy of {called}. Later changes there do not affect it.");
+    assert!(sees(cx, &f, &copy));
+    assert!(!file.exists(), "not before it is saved");
+    click(cx, &f, "run-config-save");
+    assert!(!f.dialog(cx));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "select 'saved'");
+    let l = only(cx, &f);
+    assert_eq!((l.path.as_ref(), &l.problem), (Some(&file), &None));
+
+    // The console is as it was, and may be used for something else.
+    assert_eq!((f.tab(cx), title(cx, &f)), (console.clone(), called));
+    assert!(console.read_with(cx, |q, _| q.file().is_none()));
+    set_text(cx, f.window, &console, "drop table t", 0);
+    let ran = run_listed(cx, &f, &l);
+    assert_ne!(ran, console);
+    assert_eq!(first_cell(cx, &ran), "saved");
+    assert_eq!(text_of(cx, &console), "drop table t");
+    assert!(console.read_with(cx, |q, _| q.results.is_empty()));
+
+    // Without either tab it still runs.
+    close_front(cx, &f);
+    close_front(cx, &f);
+    assert_eq!(f.tabs(cx), 0);
+    let l = only(cx, &f);
+    let ran = run_listed(cx, &f, &l);
+    assert_eq!(first_cell(cx, &ran), "saved");
+}
+
+#[gpui_kit::test]
+fn a_console_can_be_saved_and_run_and_shared(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, _) = at_shop(cx, &root(&dir));
+    typed_console(cx, &f, "select 'shared'");
+    let d = from_tab(cx, &f);
+    name_it(cx, &f, &d, "Report");
     place_it(cx, &f, &d, 0);
     assert_eq!(unfit(cx, &d), None);
-    click(cx, &f, "run-config-save");
-    assert!(!f.dialog(cx), "its own change is nobody else's");
+    click(cx, &f, "run-config-save-run");
+    let q = ran(cx, &f);
+    assert_eq!(first_cell(cx, &q), "shared");
+    let listed = f.main.read_with(cx, |m, cx| {
+        let files = m.files.read(cx);
+        files.rows().iter().any(|r| r.name == "Report.sql")
+    });
+    assert!(listed, "the Files window shows it");
     let l = only(cx, &f);
     assert_eq!(
         (l.place, l.config.script),
-        (Place::Workspace, inside("new.sql"))
+        (Place::Workspace, inside("Report.sql"))
+    );
+    assert_eq!(
+        q.read_with(cx, |q, _| q.file().map(|f| f.path.clone())),
+        Some(root(&dir).join("Report.sql"))
     );
 }
 
 #[gpui_kit::test]
-fn without_a_workspace_a_console_has_no_file_to_become(cx: &mut TestAppContext) {
+fn the_file_goes_where_the_configuration_goes(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, _) = at_shop(cx, &root(&dir));
+    typed_console(cx, &f, "select 1");
+    let d = from_tab(cx, &f);
+    let script = |cx: &mut TestAppContext| match d.read_with(cx, |d, _| d.form.script.clone()) {
+        Script::File(path) => path,
+        other => panic!("{other:?}"),
+    };
+    for name in ["One", "a/b"] {
+        name_it(cx, &f, &d, name);
+        let file = format!("{}.sql", name.replace('/', "-"));
+        place_it(cx, &f, &d, 0);
+        assert_eq!(script(cx), root(&dir).join(&file));
+        assert!(sees(cx, &f, &file));
+        place_it(cx, &f, &d, 1);
+        assert_eq!(script(cx), scratch(&f, &file));
+        assert!(sees(cx, &f, &format!("Scratches/{file}")));
+    }
+}
+
+#[gpui_kit::test]
+fn cancelling_writes_nothing(cx: &mut TestAppContext) {
     let f = files_app(cx, None);
     own_connection(cx, &f);
-    new_console(cx, &f);
-    from_tab(cx, &f);
-    assert!(is_drawn(cx, &f, "run-config-save"));
-    assert!(!is_drawn(cx, &f, "run-config-as-file"));
+    typed_console(cx, &f, "select 1");
+    let d = from_tab(cx, &f);
+    // Nothing was changed yet, so there is no question.
+    f.key(cx, "escape");
+    assert!(!f.dialog(cx));
+    drop(d);
+    let d = from_tab(cx, &f);
+    name_it(cx, &f, &d, "Other");
+    click(cx, &f, "run-config-cancel");
+    say_yes(cx, f.window);
+    assert!(!f.dialog(cx));
+    assert!(!scratch(&f, "").exists());
+    assert!(listed(cx, &f).is_empty());
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_failed_save_leaves_no_file(cx: &mut TestAppContext) {
+    let f = files_app(cx, None);
+    own_connection(cx, &f);
+    fs::create_dir_all(scratch(&f, "")).unwrap();
+    typed_console(cx, &f, "select 1");
+    let d = from_tab(cx, &f);
+    name_it(cx, &f, &d, "Report");
+    let file = scratch(&f, "Report.sql");
+    // The configuration cannot be written.
+    let writable = locked(&f.store.config_dir);
+    click(cx, &f, "run-config-save");
+    assert!(f.dialog(cx) && !file.exists());
+    writable();
+    // The script cannot.
+    let writable = locked(&scratch(&f, ""));
+    click(cx, &f, "run-config-save");
+    assert!(f.dialog(cx) && listed(cx, &f).is_empty());
+    let all = shown(cx, &f);
+    assert!(all.iter().any(|t| t.contains("Report.sql: ")), "{all:?}");
+    writable();
+    click(cx, &f, "run-config-save");
+    assert!(!f.dialog(cx) && file.exists());
+}
+
+#[gpui_kit::test]
+fn a_taken_file_name_gets_a_number(cx: &mut TestAppContext) {
+    let f = files_app(cx, None);
+    let profile = own_connection(cx, &f);
+    fs::create_dir_all(scratch(&f, "")).unwrap();
+    fs::write(scratch(&f, "R.sql"), "mine").unwrap();
+    // One that is broken must not find another script in its place.
+    let source = SourceRef::Computer(profile.id);
+    let broken = config("B", Script::File(scratch(&f, "R-2.sql")), source);
+    save(cx, &f, Place::Computer, &broken).unwrap();
+    typed_console(cx, &f, "select 1");
+    let d = from_tab(cx, &f);
+    name_it(cx, &f, &d, "R");
+    assert!(sees(cx, &f, "Scratches/R-3.sql"));
+    // Taken after it was shown.
+    fs::write(scratch(&f, "R-3.sql"), "theirs").unwrap();
+    click(cx, &f, "run-config-save");
+    let read = |n: &str| fs::read_to_string(scratch(&f, n)).unwrap();
+    assert_eq!(
+        ["R.sql", "R-3.sql", "R-4.sql"].map(read),
+        ["mine", "theirs", "select 1"]
+    );
+    let all = listed(cx, &f);
+    assert_eq!(all[1].path, Some(scratch(&f, "R-4.sql")));
+    assert!(all[0].problem.is_some());
+}
+
+#[gpui_kit::test]
+fn a_tab_on_a_file_that_is_gone_does_not_run_in_its_place(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, _) = at_shop(cx, &root(&dir));
+    let old = scratch(&f, "R.sql");
+    fs::create_dir_all(scratch(&f, "")).unwrap();
+    fs::write(&old, "select 'old'").unwrap();
+    let q = f.open_file(cx, &old);
+    f.type_text(cx, &q, "select 'older'");
+    fs::remove_file(&old).unwrap();
+    typed_console(cx, &f, "select 'new'");
+    let d = from_tab(cx, &f);
+    name_it(cx, &f, &d, "R");
+    click(cx, &f, "run-config-save-run");
+    let q = ran(cx, &f);
+    assert_eq!(first_cell(cx, &q), "new");
+    assert_eq!(only(cx, &f).path, Some(scratch(&f, "R-2.sql")));
+}
+
+#[gpui_kit::test]
+fn replacing_a_changed_one_makes_one_file(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, source) = at_shop(cx, &root(&dir));
+    let c = config("Report", inside("gone.sql"), source);
+    save(cx, &f, Place::Workspace, &c).unwrap();
+    typed_console(cx, &f, "select 1");
+    let d = open(cx, &f, Start::Edit(Place::Workspace, c.id));
+    let copy = ScriptCopy {
+        from: "console 1".into(),
+        text: "select 1".into(),
+    };
+    act(cx, &f, &d, |d, w, cx| {
+        d.use_script(TabScript::Copy(copy), w, cx)
+    });
+    let theirs = run_file(dir.path()).replace("Report", "Theirs");
+    fs::write(dir.path().join(".saveslot/run.toml"), theirs).unwrap();
+    click(cx, &f, "run-config-save");
+    assert!(!dir.path().join("Report.sql").exists());
+    say_yes(cx, f.window);
+    assert!(!f.dialog(cx));
+    assert!(dir.path().join("Report.sql").exists());
+    assert!(!dir.path().join("Report-2.sql").exists());
+    assert_eq!(only(cx, &f).config.script, inside("Report.sql"));
+}
+
+#[gpui_kit::test]
+fn a_folder_set_elsewhere_is_said_before_saving(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, _) = at_shop(cx, &root(&dir));
+    let (stock, _) = add_source(cx, &f, "stock");
+    let mapping = Mapping {
+        source: Some(stock),
+        ..Mapping::default()
+    };
+    map(cx, &f, &root(&dir), mapping);
+    typed_console(cx, &f, "select 1");
+    let d = from_tab(cx, &f);
+    let said = "This file is set to stock, so it will not run here.";
+    assert!(!sees(cx, &f, said));
+    place_it(cx, &f, &d, 0);
+    assert!(sees(cx, &f, said));
+}
+
+#[gpui_kit::test]
+fn an_empty_console_is_not_saved(cx: &mut TestAppContext) {
+    let f = files_app(cx, None);
+    own_connection(cx, &f);
+    typed_console(cx, &f, " ");
+    let called = title(cx, &f);
+    dispatch(cx, &f, crate::actions::SaveAsRunConfiguration);
+    assert!(!f.dialog(cx));
+    assert_eq!(
+        notices(cx).last(),
+        Some(&format!("{called} is empty. Type a script first."))
+    );
+}
+
+/// `Report`, whose file is gone, with settings of its own.
+fn broken_report(cx: &mut TestAppContext, f: &Files, source: SourceRef) -> Listed {
+    let mut c = config("Report", inside("gone.sql"), source);
+    c.transactions = Some(TxMode::Manual);
+    c.stop_on_error = false;
+    save(cx, f, Place::Workspace, &c).unwrap();
+    only(cx, f)
+}
+
+#[gpui_kit::test]
+fn a_missing_script_offers_the_tab_in_front_and_a_file(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, source) = at_shop(cx, &root(&dir));
+    typed_console(cx, &f, "select 'repaired'");
+    let called = title(cx, &f);
+    let l = broken_report(cx, &f, source);
+    let before = run_file(dir.path());
+    press(cx, &f, &l, 1);
+    let said = "gone.sql is not there any more. Choose another script, or put the file back.";
+    assert!(sees(cx, &f, said));
+    assert!(sees(cx, &f, &format!("Use the script in {called}")));
+
+    let mut drawn = gpui_kit::VisualTestContext::from_window(f.window, cx);
+    let buttons = [
+        "run-config-repair-edit",
+        "run-config-repair-file",
+        "run-config-repair-tab",
+    ]
+    .map(|b| drawn.debug_bounds(b).unwrap());
+    assert!(buttons.iter().all(|b| b.top() == buttons[0].top()));
+    assert!(buttons.windows(2).all(|b| b[0].right() < b[1].left()));
+
+    // By a file. The system's own question for one cannot be answered here.
+    assert!(is_drawn(cx, &f, "run-config-repair-file"));
+    click(cx, &f, "run-config-repair-edit");
+    let d = cx.update(|cx| cx.global::<run_config_dialog::OpenedForTest>().0.clone());
+    let chosen = root(&dir).join("b.sql");
+    act(cx, &f, &d, |d, w, cx| d.set_file(&chosen, w, cx));
+    assert_eq!(now(cx, &d).1.script, inside("b.sql"));
+    assert_eq!(run_file(dir.path()), before);
+    click(cx, &f, "run-config-cancel");
+    say_yes(cx, f.window);
+    assert!(!f.dialog(cx));
+
+    // By the tab.
+    press(cx, &f, &l, 1);
+    click(cx, &f, "run-config-repair-tab");
+    let d = cx.update(|cx| cx.global::<run_config_dialog::OpenedForTest>().0.clone());
+    let mut want = l.config.clone();
+    want.script = inside("Report.sql");
+    assert_eq!(now(cx, &d), (Place::Workspace, want.clone()));
+    assert_eq!(run_file(dir.path()), before, "nothing is saved unasked");
+    assert!(!dir.path().join("Report.sql").exists());
+    click(cx, &f, "run-config-save");
+    let l = only(cx, &f);
+    assert_eq!((&l.config, &l.problem), (&want, &None));
+    let q = run_listed(cx, &f, &l);
+    assert_eq!(first_cell(cx, &q), "repaired");
+}
+
+#[gpui_kit::test]
+fn a_configuration_of_an_older_builds_console_is_repaired(cx: &mut TestAppContext) {
+    let f = files_app(cx, None);
+    let profile = own_connection(cx, &f);
+    let id = Uuid::new_v4();
+    let entry = format!(
+        "version = 1\n[[configuration]]\nid = \"{id}\"\nname = \"test_query\"\nconsole = 1\nconnection = \"{}\"\n",
+        profile.id
+    );
+    let file = f.store.config_dir.join("run.toml");
+    fs::write(&file, entry).unwrap();
+    typed_console(cx, &f, "select 1");
+    let l = only(cx, &f);
+    press(cx, &f, &l, 1);
+    assert!(sees(cx, &f, "test_query cannot run"));
+    assert!(sees(
+        cx,
+        &f,
+        "It names no file to run. Choose a script for it."
+    ));
+    click(cx, &f, "run-config-repair-tab");
+    click(cx, &f, "run-config-save");
+    let l = only(cx, &f);
+    let path = scratch(&f, "test_query.sql");
+    assert_eq!((l.config.id, l.path, l.problem), (id, Some(path), None));
+    assert!(!fs::read_to_string(&file).unwrap().contains("console"));
+}
+
+#[gpui_kit::test]
+fn the_tab_in_front_is_offered_only_where_it_can_help(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, source) = at_shop(cx, &root(&dir));
+    let l = broken_report(cx, &f, source);
+    let offered = |cx: &mut TestAppContext, l: &Listed| {
+        press(cx, &f, l, 1);
+        assert!(is_drawn(cx, &f, "run-config-repair-file"));
+        let tab = is_drawn(cx, &f, "run-config-repair-tab");
+        f.key(cx, "escape");
+        assert!(!f.dialog(cx));
+        tab
+    };
+    assert!(!offered(cx, &l), "no tab");
+    typed_console(cx, &f, " ");
+    assert!(!offered(cx, &l), "an empty console");
+    // A file is used itself; one that is gone is copied.
+    f.open_file(cx, &root(&dir).join("a.sql"));
+    assert!(offered(cx, &l));
+    let front = |cx: &mut TestAppContext| {
+        f.main
+            .read_with(cx, |m, cx| m.script_in_front(source, cx).unwrap().1)
+    };
+    assert_eq!(front(cx), TabScript::File(root(&dir).join("a.sql")));
+    fs::remove_file(dir.path().join("a.sql")).unwrap();
+    let copy = ScriptCopy {
+        from: "a.sql".into(),
+        text: "select 1;".into(),
+    };
+    assert_eq!(front(cx), TabScript::Copy(copy));
+    // The tab is on this data source, and the configuration on another.
+    let (stock, _) = add_source(cx, &f, "stock");
+    let mut c = l.config.clone();
+    c.source = SourceRef::Workspace(stock);
+    configs(cx, &f)
+        .update(cx, |all, cx| all.delete(Place::Workspace, c.id, cx))
+        .unwrap();
+    save(cx, &f, Place::Workspace, &c).unwrap();
+    let l = only(cx, &f);
+    assert!(!offered(cx, &l), "another data source");
+}
+
+#[gpui_kit::test]
+fn other_reasons_offer_only_edit(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, _) = at_shop(cx, &root(&dir));
+    typed_console(cx, &f, "select 1");
+    let nowhere = SourceRef::Workspace(Uuid::new_v4());
+    save(
+        cx,
+        &f,
+        Place::Workspace,
+        &config("Report", inside("a.sql"), nowhere),
+    )
+    .unwrap();
+    let l = only(cx, &f);
+    press(cx, &f, &l, 1);
+    assert!(sees(cx, &f, "Its data source is not there any more."));
+    assert!(is_drawn(cx, &f, "run-config-repair-edit"));
+    assert!(!is_drawn(cx, &f, "run-config-repair-file"));
+    assert!(!is_drawn(cx, &f, "run-config-repair-tab"));
+}
+
+#[gpui_kit::test]
+fn the_dialog_offers_the_same_when_the_script_is_missing(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, source) = at_shop(cx, &root(&dir));
+    f.open_file(cx, &root(&dir).join("a.sql"));
+    // A new one has none yet.
+    let d = open(cx, &f, Start::List);
+    click(cx, &f, "run-config-use-tab");
+    assert_eq!(
+        d.read_with(cx, |d, _| d.form.script.clone()),
+        Script::File(root(&dir).join("a.sql"))
+    );
+    assert_eq!(now(cx, &d).1.name, "a");
+    assert!(!is_drawn(cx, &f, "run-config-use-tab"));
+    click(cx, &f, "run-config-save");
+    let whole = only(cx, &f);
+    open(cx, &f, Start::Edit(whole.place, whole.config.id));
+    assert!(!is_drawn(cx, &f, "run-config-use-tab"));
+    f.key(cx, "escape");
+    let gone = config("Gone", inside("gone.sql"), source);
+    save(cx, &f, Place::Workspace, &gone).unwrap();
+    open(cx, &f, Start::Edit(Place::Workspace, gone.id));
+    assert!(is_drawn(cx, &f, "run-config-use-tab"));
+}
+
+#[gpui_kit::test]
+fn the_trash_question_names_the_configurations(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, source) = at_shop(cx, &root(&dir));
+    let panel = f.main.read_with(cx, |m, _| m.files.clone());
+    panel.update(cx, |p, _| {
+        p.use_fake_trash_for_test(crate::files_ui_tests::fake_trash)
+    });
+    let said = |cx: &mut TestAppContext, path: &str, yes: bool| {
+        let path = root(&dir).join(path);
+        panel.update(cx, |p, cx| p.ask_to_delete(&path, cx));
+        cx.run_until_parked();
+        let all = shown(cx, &f);
+        match yes {
+            true => say_yes(cx, f.window),
+            false => f.key(cx, "escape"),
+        }
+        let all = all.into_iter();
+        all.filter(|t| t.contains("stop working"))
+            .collect::<Vec<_>>()
+    };
+    assert!(said(cx, "a.sql", false).is_empty());
+    save(
+        cx,
+        &f,
+        Place::Workspace,
+        &config("One", inside("a.sql"), source),
+    )
+    .unwrap();
+    for n in 1..=5 {
+        fs::write(dir.path().join(format!("sql/{n}.sql")), "select 1").unwrap();
+        let c = config(&format!("C{n}"), inside(&format!("sql/{n}.sql")), source);
+        save(cx, &f, Place::Workspace, &c).unwrap();
+    }
+    let one = said(cx, "a.sql", false);
+    assert!(one[0].ends_with("The run configuration One uses it and will stop working."));
+    let many = said(cx, "sql", false);
+    let want = "These run configurations use it and will stop working: C1, C2, C3 and 2 more.";
+    assert!(many[0].ends_with(want), "{many:?}");
+    said(cx, "a.sql", true);
+    assert_eq!(
+        listed(cx, &f)[0].problem.as_deref(),
+        Some("a.sql is not there any more.")
+    );
 }
 
 #[gpui_kit::test]
@@ -2769,7 +3049,7 @@ fn the_names_in_the_list_line_up_on_the_left(cx: &mut TestAppContext) {
         save(cx, &f, Place::Workspace, &c).unwrap();
     }
     let new = config("New", inside("b.sql"), source);
-    open(cx, &f, Start::New(Box::new(new)));
+    open(cx, &f, Start::New(Box::new(new), None));
     let mut cx = gpui_kit::VisualTestContext::from_window(f.window, cx);
     let name = [
         "run-config-name-0",

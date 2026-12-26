@@ -122,13 +122,19 @@ your guard rails, confirmations or other settings.
 
 ## Run configurations
 
-A run configuration keeps how you run a script under a name: the file or console, the data source,
+A run configuration keeps how you run a script under a name: the SQL file, the data source,
 database and schema, the transaction mode, whether to stop when a statement fails, and values for its
 [parameters](query-parameters.md).
 
 **To make one,** set up a tab the way you want it to run, then open the menu beside **Run** in the title
 bar and choose **Save this tab as a configuration…**. **Edit configurations…** lists them all, to
 change, duplicate or delete. Both are also in Find action.
+
+From a console, the configuration gets **its own copy of the script**: a SQL file with the
+configuration's name, in **Scratches** or, when you save it in this workspace, in the workspace folder.
+**Runs** shows which. The file is made when you press **Save** and never replaces another one. You can
+then change or close the console; the configuration is not affected. To change what it runs, open the
+file and edit it.
 
 **To run one,** choose it in that menu, or type its name in [Search everywhere](search-and-navigation.md).
 The button beside the menu runs the one you used last. SaveSlot opens the script's tab, applies the
@@ -144,10 +150,12 @@ confirmation on production work as always.
   even their name; you are asked on every run.
 - If you are connected to another data source, SaveSlot offers to switch. It then shows the script and
   runs nothing: press Run again when you are ready.
-- One that cannot run stays in the list and says why, for example because its file is gone. Renaming or
-  moving a file in the Files window takes its configurations along; another program's rename does not.
-- A console belongs to this computer and its connection. When you close it, its configurations stop
-  working. **Save as file first…** in the dialog turns it into a file that can be shared.
+- One that cannot run stays in the list and says why. If its file is gone, choose another with **Choose
+  file…**, or take the script of the tab in front with **Use the script in …**. Both show the change
+  in the dialog first; press **Save** to keep it.
+- Renaming or moving a file in the Files window takes its configurations along; another program's rename
+  does not. Before you move a file to the trash, SaveSlot names the configurations that use it.
+- Renaming a configuration does not rename its file, and deleting it leaves the file.
 
 What somebody else shared can never make a run less safe. On a connection tagged production,
 Auto-commit becomes Smart, and values that are pasted into the SQL (`${name}`) are shown before they run.

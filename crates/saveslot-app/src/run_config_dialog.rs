@@ -19,16 +19,20 @@ use gpui_kit::{
     ParentElement as _, PathPromptOptions, Render, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, Window, div, px,
 };
-use saveslot_core::run_config::{Place, RunConfig, Script, SourceRef, Unfit};
+use saveslot_core::run_config::{Place, RunConfig, Script, SourceRef, Unfit, script_file_names};
 use saveslot_core::{EngineKind, TxMode, dialect_for};
 use saveslot_lang::{ParamKind, SqlDialect, find_params, is_secret_name};
+use saveslot_store::FileError;
 use uuid::Uuid;
 
 use crate::i18n::t;
 use crate::keymap::CTX_SETTINGS;
 use crate::main_window::MainWindow;
-use crate::query_tab::{QueryEvent, QueryTab, patterns_for, statements_in};
-use crate::run_configs::{Listed, RunConfigs, SaveError, inside, source_name, source_ref};
+use crate::query_tab::{patterns_for, statements_in};
+use crate::run_configs::{
+    Listed, RunConfigs, SaveError, ScriptCopy, TabScript, inside, shown_path, source_name,
+    source_ref,
+};
 use crate::state::AppState;
 use crate::ui;
 use crate::workspace_state;
@@ -39,8 +43,8 @@ pub enum Start {
     /// The one used last, else the first, else a new one.
     List,
     Edit(Place, Uuid),
-    /// Not saved yet.
-    New(Box<RunConfig>),
+    /// Not saved yet; with a script that becomes a file when it is.
+    New(Box<RunConfig>, Option<ScriptCopy>),
 }
 
 type Choice = Entity<SelectState<Vec<String>>>;
@@ -90,6 +94,12 @@ pub(crate) struct Form {
     pub place: Option<Choice>,
     /// A file as its whole path, wherever it is.
     pub script: Script,
+    /// The text `script` gets when this is saved. Its path follows the name and the place.
+    copy: Option<ScriptCopy>,
+    /// What the path was chosen for.
+    planned: Option<(String, Place)>,
+    /// While there is no script to run: the tab in front, whose script can be used.
+    offer: Option<(String, TabScript)>,
     sources: Vec<Source>,
     pub source: Choice,
     pub database: Entity<InputState>,
@@ -110,7 +120,6 @@ pub struct RunConfigDialog {
     error: Option<String>,
     _read: Option<Task<()>>,
     _browse: Option<Task<()>>,
-    _bound: Option<Subscription>,
 }
 
 const WIDTH: f32 = 880.;
@@ -208,6 +217,7 @@ impl Form {
                 &c,
                 window,
                 |this, _, _: &SelectEvent<Vec<String>>, window, cx| {
+                    this.plan(cx);
                     // Another data source may write its parameters in another way.
                     this.read_script(window, cx);
                     cx.notify();
@@ -251,6 +261,7 @@ impl Form {
                 input: input(value.clone().unwrap_or_default(), cx),
             })
             .collect();
+        subs.push(cx.observe(&name, |this, _, cx| this.plan(cx)));
         Self {
             before,
             opened: None,
@@ -259,6 +270,9 @@ impl Form {
             name,
             place,
             script,
+            copy: None,
+            planned: None,
+            offer: None,
             sources,
             source,
             database,
@@ -284,12 +298,16 @@ impl Form {
         self.engine(cx).is_none_or(has)
     }
 
-    /// What Save would write, and where.
-    pub(crate) fn now(&self, cx: &App) -> Option<(Place, RunConfig)> {
-        let place = match &self.place {
+    fn saved_in(&self, cx: &App) -> Place {
+        match &self.place {
             Some(choice) if row_of(choice, cx) == 0 => Place::Workspace,
             _ => Place::Computer,
-        };
+        }
+    }
+
+    /// What Save would write, and where.
+    pub(crate) fn now(&self, cx: &App) -> Option<(Place, RunConfig)> {
+        let place = self.saved_in(cx);
         let script = match (&self.script, place, workspace_root(cx)) {
             (Script::File(path), Place::Workspace, Some(root)) => {
                 inside(path, &root).map_or_else(|| self.script.clone(), Script::Inside)
@@ -341,13 +359,16 @@ impl RunConfigDialog {
             match &start {
                 Start::Edit(place, id) => all.find(*place, *id),
                 Start::List => all.last().or(all.listed().first()),
-                Start::New(_) => None,
+                Start::New(..) => None,
             }
             .cloned()
         };
         let form = match (entry, start) {
             (Some(l), _) => Self::form_of(&l, &configs, window, cx),
-            (None, Start::New(config)) => Self::new_form(*config, &configs, window, cx),
+            (None, Start::New(config, copy)) => Form {
+                copy,
+                ..Self::new_form(*config, &configs, window, cx)
+            },
             (None, _) => {
                 let blank = Self::blank(&main, cx);
                 Self::new_form(blank, &configs, window, cx)
@@ -360,7 +381,6 @@ impl RunConfigDialog {
             error: None,
             _read: None,
             _browse: None,
-            _bound: None,
         };
         this.opened(window, cx);
         this
@@ -420,7 +440,7 @@ impl RunConfigDialog {
     /// Another form is there: what it says now is unchanged.
     fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
-        self._bound = None;
+        self.plan(cx);
         self.form.opened = self.form.now(cx);
         self.read_script(window, cx);
         cx.notify();
@@ -466,26 +486,102 @@ impl RunConfigDialog {
 
     // ---- the script and its parameters -------------------------------------------------------
 
-    fn open_tab(&self, cx: &App) -> Option<Entity<QueryTab>> {
-        let source = self.form.source(cx)?.of;
-        self.main.read(cx).script_tab(&self.form.script, source, cx)
+    /// Where a copied script of this name can go, the best first: to no file that is there, and to
+    /// none that an open tab or another configuration takes for its own.
+    fn free_paths<'a>(
+        &'a self,
+        name: &str,
+        place: Place,
+        cx: &'a App,
+    ) -> impl Iterator<Item = PathBuf> + use<'a> {
+        let dir = match (place, workspace_root(cx)) {
+            (Place::Workspace, Some(root)) => root,
+            _ => saveslot_store::scratch_dir(&cx.global::<AppState>().store.config_dir),
+        };
+        let paths = script_file_names(name).map(move |file| dir.join(file));
+        paths.filter(|path| {
+            let others = self.configs.read(cx).listed().iter();
+            let mut others = others.filter(|l| l.config.id != self.form.id);
+            path.symlink_metadata().is_err()
+                && self.main.read(cx).script_tab(path, cx).is_none()
+                && !others.any(|l| l.path.as_ref() == Some(path))
+        })
     }
 
-    /// Find the script's parameters: in its open tab, else in the file.
+    /// Choose the file of a copied script, once the name or the place is another one.
+    fn plan(&mut self, cx: &mut Context<Self>) {
+        if self.form.copy.is_none() {
+            return;
+        }
+        let name = text_of(&self.form.name, cx).unwrap_or_default();
+        let place = self.form.saved_in(cx);
+        let wanted = Some((name, place));
+        if self.form.planned == wanted {
+            return;
+        }
+        let name = wanted.as_ref().map_or("", |(name, _)| name);
+        let path = self.free_paths(name, place, cx).next();
+        self.form.script = path.map_or(Script::Gone, Script::File);
+        self.form.planned = wanted;
+        cx.notify();
+    }
+
+    /// Write a copied script to its file, which is given back.
+    fn write_copy(&self, cx: &App) -> Result<Option<PathBuf>, String> {
+        let Some(copy) = &self.form.copy else {
+            return Ok(None);
+        };
+        let name = text_of(&self.form.name, cx).unwrap_or_default();
+        for path in self.free_paths(&name, self.form.saved_in(cx), cx) {
+            match saveslot_store::create_text(&path, &copy.text) {
+                Ok(()) => return Ok(Some(path)),
+                // Somebody was faster: the next one.
+                Err(FileError::Exists) => {}
+                Err(e) => return Err(format!("{}: {e}", shown_path(&path, cx))),
+            }
+        }
+        Ok(None)
+    }
+
+    /// Run what a tab holds: its file, or a copy of its text.
+    pub(crate) fn use_script(
+        &mut self,
+        script: TabScript,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match script {
+            TabScript::File(path) => self.set_file(&path, window, cx),
+            TabScript::Copy(copy) => {
+                self.name_after(&copy.from, window, cx);
+                self.form.copy = Some(copy);
+                self.form.planned = None;
+                self.plan(cx);
+                self.read_script(window, cx);
+            }
+        }
+    }
+
+    /// Find the script's parameters: in what will be copied or its open tab, else in the file.
     fn read_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self._read = None;
-        let script = self.form.script.clone();
-        if let Some(q) = self.open_tab(cx) {
+        let missing = match &self.form.script {
+            Script::File(path) => self.form.copy.is_none() && !path.is_file(),
+            Script::Inside(_) | Script::Gone => true,
+        };
+        let source = self.form.source(cx).filter(|_| missing).map(|s| s.of);
+        self.form.offer = source.and_then(|of| self.main.read(cx).script_in_front(of, cx));
+        if let Some(copy) = &self.form.copy {
+            let text = copy.text.clone();
+            return self.found(Ok(text), window, cx);
+        }
+        let Script::File(path) = self.form.script.clone() else {
+            return self.found(Ok(String::new()), window, cx);
+        };
+        if let Some(q) = self.main.read(cx).script_tab(&path, cx) {
             let text = q.read(cx).text(cx);
             return self.found(Ok(text), window, cx);
         }
-        let path = match script {
-            Script::File(path) => path,
-            Script::Console(_) => {
-                return self.found(Err(t!("run-config-console-elsewhere")), window, cx);
-            }
-            Script::Inside(_) | Script::Gone => return self.found(Ok(String::new()), window, cx),
-        };
         self._read = Some(cx.spawn_in(window, async move |this, cx| {
             let read = {
                 let path = path.clone();
@@ -559,20 +655,26 @@ impl RunConfigDialog {
     }
 
     pub(crate) fn set_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.form.copy = None;
         self.form.script = Script::File(path.to_path_buf());
-        if text_of(&self.form.name, cx).is_none()
-            && let Some(stem) = path.file_stem()
-        {
-            let name = free_name(&stem.to_string_lossy(), &names(&self.configs, cx));
-            self.form
-                .name
-                .update(cx, |i, cx| i.set_value(name, window, cx));
+        if let Some(stem) = path.file_stem() {
+            self.name_after(&stem.to_string_lossy(), window, cx);
         }
         self.read_script(window, cx);
         cx.notify();
     }
 
-    fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Give one without a name the name of its script.
+    fn name_after(&mut self, script: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if text_of(&self.form.name, cx).is_none() {
+            let name = free_name(script, &names(&self.configs, cx));
+            self.form
+                .name
+                .update(cx, |i, cx| i.set_value(name, window, cx));
+        }
+    }
+
+    pub(crate) fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -591,62 +693,6 @@ impl RunConfigDialog {
             this.update_in(cx, |this, window, cx| this.set_file(&path, window, cx))
                 .ok();
         }));
-    }
-
-    /// The console's tab, when it can become a file of the open workspace.
-    pub(crate) fn console_to_save(&self, cx: &App) -> Option<Entity<QueryTab>> {
-        workspace_root(cx)?;
-        if !matches!(self.form.script, Script::Console(_)) {
-            return None;
-        }
-        self.open_tab(cx)
-    }
-
-    /// Ask where to, and go on with the file.
-    fn save_as_file_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(q) = self.console_to_save(cx) else {
-            return;
-        };
-        self.follow(&q, window, cx);
-        q.update(cx, |q, cx| q.save_file_as(window, cx));
-    }
-
-    /// Once the console `q` is a file, that is what runs.
-    pub(crate) fn follow(
-        &mut self,
-        q: &Entity<QueryTab>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self._bound = Some(
-            cx.subscribe_in(q, window, |this, q, ev: &QueryEvent, window, cx| {
-                if matches!(ev, QueryEvent::FileBound)
-                    && let Some(path) = q.read(cx).file().map(|f| f.path.clone())
-                {
-                    this._bound = None;
-                    this.console_became_file(&path, cx);
-                    this.set_file(&path, window, cx);
-                }
-            }),
-        );
-    }
-
-    /// The main window has put the file into the saved one already: that is not somebody else's
-    /// change.
-    fn console_became_file(&mut self, path: &Path, cx: &App) {
-        let Some((place, old)) = &mut self.form.before else {
-            return;
-        };
-        let now = self.configs.read(cx).find(*place, old.id);
-        if let Some(now) = now.filter(|l| l.config.script == Script::File(path.to_path_buf())) {
-            old.script = now.config.script.clone();
-            old.workspace = now.config.workspace;
-            self.form.workspace = now.config.workspace;
-            if let Some((_, opened)) = &mut self.form.opened {
-                opened.script = now.config.script.clone();
-                opened.workspace = now.config.workspace;
-            }
-        }
     }
 
     // ---- the list ----------------------------------------------------------------------------
@@ -675,7 +721,7 @@ impl RunConfigDialog {
 
     pub(crate) fn new_one(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let blank = Self::blank(&self.main, cx);
-        self.go_to(Start::New(Box::new(blank)), window, cx);
+        self.go_to(Start::New(Box::new(blank), None), window, cx);
     }
 
     /// A copy of what is shown, with a name and an id of its own.
@@ -686,7 +732,8 @@ impl RunConfigDialog {
         copy.id = Uuid::new_v4();
         copy.name = t!("run-config-copy", name = copy.name);
         copy.script = self.form.script.clone();
-        self.go_to(Start::New(Box::new(copy)), window, cx);
+        let script = self.form.copy.clone();
+        self.go_to(Start::New(Box::new(copy), script), window, cx);
     }
 
     pub(crate) fn ask_to_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -725,14 +772,34 @@ impl RunConfigDialog {
 
     /// Writes it and closes; with `run`, runs it then.
     pub(crate) fn save(&mut self, run: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(now) = self.form.now(cx).filter(|_| self.unfit(cx).is_none()) else {
+        if self.unfit(cx).is_some() {
+            return;
+        }
+        // First the script, so that no configuration is ever saved without one.
+        let written = match self.write_copy(cx) {
+            Ok(written) => written,
+            Err(why) => return self.failed(why, cx),
+        };
+        if let Some(path) = &written {
+            self.form.script = Script::File(path.clone());
+        }
+        let Some(now) = self.form.now(cx) else {
             return;
         };
         let (place, id) = (now.0, now.1.id);
         let before = self.form.before.clone();
         let configs = self.configs.clone();
-        match configs.update(cx, |c, cx| c.save(before, now, cx)) {
+        let saved = configs.update(cx, |c, cx| c.save(before, now, cx));
+        if let (Err(_), Some(path)) = (&saved, &written) {
+            // Best effort: it is a copy, and the text is still here for the next attempt.
+            let _ = std::fs::remove_file(path);
+        }
+        match saved {
             Ok(()) => {
+                if written.is_some() {
+                    let files = self.main.read(cx).files.clone();
+                    files.update(cx, |f, cx| f.reload(cx));
+                }
                 window.close_dialog(cx);
                 let saved = configs.read(cx).find(place, id).cloned();
                 if let Some(saved) = saved.filter(|_| run) {
@@ -866,12 +933,8 @@ impl RunConfigDialog {
             Script::File(path) => {
                 let root = workspace_root(cx);
                 let inside = root.and_then(|root| inside(path, &root));
-                inside.map_or_else(|| path.display().to_string(), |rel| rel.as_str().into())
+                inside.map_or_else(|| shown_path(path, cx), |rel| rel.as_str().into())
             }
-            Script::Console(_) => self
-                .open_tab(cx)
-                .and_then(|q| self.main.read(cx).title_of(&q))
-                .unwrap_or_else(|| t!("run-config-console")),
             Script::Inside(_) | Script::Gone => t!("run-config-nothing-chosen"),
         };
         let name = ui::named_label(shown).truncate();
@@ -879,13 +942,15 @@ impl RunConfigDialog {
             .key_context(CTX_SETTINGS)
             .gap(ui::space::SM)
             .child(div().flex_1().min_w_0().child(name));
-        if self.console_to_save(cx).is_some() {
+        if let Some((title, script)) = self.form.offer.clone() {
             row = row.child(
-                Button::new("run-config-as-file")
-                    .debug_selector(|| "run-config-as-file".into())
+                Button::new("run-config-use-tab")
+                    .debug_selector(|| "run-config-use-tab".into())
                     .small()
-                    .label(t!("run-config-save-as-file"))
-                    .on_click(cx.listener(|this, _, w, cx| this.save_as_file_first(w, cx))),
+                    .label(use_tab_label(&title))
+                    .on_click(
+                        cx.listener(move |this, _, w, cx| this.use_script(script.clone(), w, cx)),
+                    ),
             );
         }
         row.child(
@@ -999,6 +1064,16 @@ impl RunConfigDialog {
     }
 }
 
+/// Beside other buttons, so a long file name is cut.
+pub(crate) fn use_tab_label(title: &str) -> String {
+    const MAX: usize = 28;
+    let mut name: String = title.chars().take(MAX).collect();
+    if name.len() < title.len() {
+        name.push('…');
+    }
+    t!("run-config-use-tab", name = name)
+}
+
 fn names(configs: &Entity<RunConfigs>, cx: &App) -> Vec<String> {
     let all = configs.read(cx).listed().iter();
     all.map(|l| l.config.name.trim().to_string()).collect()
@@ -1078,13 +1153,15 @@ impl Render for RunConfigDialog {
             page = page.child(below(why.to_string(), warning));
         }
         page = page.child(field(t!("run-config-runs"), self.script_row(cx)));
+        if let Some(copy) = &form.copy {
+            let text = t!("run-config-copy-of", name = copy.from.clone());
+            page = page.child(below(text, muted));
+        }
         page = page.child(field(
             t!("run-config-source"),
-            // A console is one of its own data source; another one has other consoles.
             Select::new(&form.source)
                 .accessibility_label(t!("run-config-source"))
                 .small()
-                .disabled(matches!(form.script, Script::Console(_)))
                 .into_any_element(),
         ));
         if let Some(source) = self.set_elsewhere(cx) {

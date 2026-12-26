@@ -1,26 +1,29 @@
 //! From a run configuration to its run (ADR-101): is it still what the user chose, is this its
 //! data source, then its script in a tab. The first thing that fails says so, and nothing has run.
 
+use std::path::Path;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _,
     IntoElement as _, ParentElement as _, Styled as _, Window, div, px,
 };
 use saveslot_core::run_config::{Place, Script, SourceRef};
-use saveslot_store::FileError;
+use saveslot_store::{FileError, MAX_TEXT_FILE};
 use uuid::Uuid;
 
 use super::MainWindow;
 use crate::i18n::t;
 use crate::notify::{Notice, Severity, notify};
 use crate::query_tab::QueryTab;
-use crate::run_config_dialog::{self, Start};
-use crate::run_configs::{Listed, RunConfigs, source_name, source_ref};
+use crate::run_config_dialog::{self, Start, use_tab_label};
+use crate::run_configs::{Listed, RunConfigs, ScriptCopy, TabScript, source_name, source_ref};
 use crate::ui;
 
 /// What to show once the other data source is connected.
@@ -157,6 +160,76 @@ pub(super) fn edit(start: Start, window: &mut Window, cx: &mut Context<MainWindo
     });
 }
 
+/// What is said before the script of the configurations `used` is deleted.
+pub(super) fn will_break(used: &[String]) -> Option<String> {
+    const NAMED: usize = 3;
+    match used {
+        [] => None,
+        [one] => Some(t!("run-config-breaks-one", name = one.clone())),
+        all => {
+            let names = all.iter().take(NAMED).cloned().collect::<Vec<_>>();
+            let names = names.join(", ");
+            let more = all.len().saturating_sub(NAMED);
+            Some(match more {
+                0 => t!("run-config-breaks", names = names),
+                more => t!("run-config-breaks-more", names = names, count = more),
+            })
+        }
+    }
+}
+
+/// What can be done for a configuration that cannot run. Each shows it in the dialog, where nothing
+/// is saved unasked.
+#[derive(Clone)]
+enum Repair {
+    Edit,
+    ChooseFile,
+    Use(TabScript),
+}
+
+impl Repair {
+    fn start(
+        self,
+        main: Entity<MainWindow>,
+        (place, id): (Place, Uuid),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        // Once the question is gone, which would else close the new dialog.
+        window.defer(cx, move |window, cx| {
+            let d = run_config_dialog::open(main, Start::Edit(place, id), window, cx);
+            d.update(cx, |d, cx| match self {
+                Self::Edit => {}
+                Self::ChooseFile => d.browse(window, cx),
+                Self::Use(script) => d.use_script(script, window, cx),
+            });
+        });
+    }
+}
+
+/// Room for its four buttons in one row, unless a name is long.
+const REPAIR_WIDTH: f32 = 600.;
+
+/// What a configuration takes from the tab `q`; the error is why there is nothing to take.
+fn script_of(q: &Entity<QueryTab>, title: &str, cx: &App) -> Result<TabScript, String> {
+    let q = q.read(cx);
+    // One whose file is gone is copied: a configuration of that path could not run.
+    if let Some(file) = q.file().filter(|f| f.path.is_file()) {
+        return Ok(TabScript::File(file.path.clone()));
+    }
+    let text = q.text(cx);
+    if text.trim().is_empty() {
+        return Err(t!("run-config-empty-tab", name = title));
+    }
+    if text.len() as u64 > MAX_TEXT_FILE {
+        return Err(t!("run-config-too-large", file = title));
+    }
+    Ok(TabScript::Copy(ScriptCopy {
+        from: title.to_string(),
+        text,
+    }))
+}
+
 impl MainWindow {
     /// The title bar's button: runs the configuration used last, with the menu beside it. Without
     /// a last one it is the menu.
@@ -250,27 +323,12 @@ impl MainWindow {
             .into_any_element()
     }
 
-    /// The open tab `script` runs in, for a configuration of `source`.
-    pub(crate) fn script_tab(
-        &self,
-        script: &Script,
-        source: SourceRef,
-        cx: &App,
-    ) -> Option<Entity<QueryTab>> {
-        let ix = match script {
-            Script::File(path) => self.tab_of_file(path, cx),
-            // Another connection has its own console of this number.
-            Script::Console(slot) if source == source_ref(self.conns.read(cx).profile.id, cx) => {
-                self.tabs.iter().position(|t| t.draft_slot == Some(*slot))
-            }
-            _ => None,
-        };
-        self.tabs.get(ix?)?.query_view().cloned()
-    }
-
-    pub(crate) fn title_of(&self, q: &Entity<QueryTab>) -> Option<String> {
-        let tab = self.tabs.iter().find(|t| t.query_view() == Some(q))?;
-        Some(tab.title.clone())
+    /// The open tab of the script `path`.
+    pub(crate) fn script_tab(&self, path: &Path, cx: &App) -> Option<Entity<QueryTab>> {
+        self.tabs
+            .get(self.tab_of_file(path, cx)?)?
+            .query_view()
+            .cloned()
     }
 
     /// Open the dialog with a new configuration, filled in from the tab in front.
@@ -297,10 +355,15 @@ impl MainWindow {
             _ => None,
         }
         .unwrap_or_else(|| tab.title.clone());
-        if let Some(slot) = tab.draft_slot {
-            config.script = Script::Console(slot);
-        }
-        let start = Start::New(Box::new(config));
+        let copy = match script_of(q, &tab.title, cx) {
+            Ok(TabScript::Copy(copy)) => Some(copy),
+            Ok(TabScript::File(_)) => None,
+            Err(why) => {
+                let notice = Notice::new(Severity::Info, t!("run-config-no-tab"), why);
+                return notify(window, cx, notice);
+            }
+        };
+        let start = Start::New(Box::new(config), copy);
         edit(start, window, cx);
     }
 
@@ -342,27 +405,9 @@ impl MainWindow {
                 return self.configuration_did_not_run(why, window, cx);
             }
         };
-        let (None, Some(profile)) = (&now.problem, &now.profile) else {
-            let title = t!("run-config-cannot-run", name = name);
-            let why = now.problem.unwrap_or_default();
-            let me = cx.entity();
-            window.open_alert_dialog(cx, move |alert, _, _| {
-                let me = me.clone();
-                alert
-                    .title(title.clone())
-                    .description(why.clone())
-                    .ok_text(t!("run-config-edit"))
-                    .show_cancel(true)
-                    .on_ok(move |_, window, cx| {
-                        let me = me.clone();
-                        // Once this one is gone, which would else close the new one.
-                        window.defer(cx, move |window, cx| {
-                            run_config_dialog::open(me, Start::Edit(place, id), window, cx);
-                        });
-                        true
-                    })
-            });
-            return;
+        let (None, Some(profile), Some(path)) = (&now.problem, &now.profile, now.path.clone())
+        else {
+            return self.cannot_run(&now, window, cx);
         };
         let here = &self.conns.read(cx).profile;
         if profile.id != here.id {
@@ -371,9 +416,6 @@ impl MainWindow {
         }
         self.run_configs
             .update(cx, |all, cx| all.set_last(place, id, cx));
-        let Some(path) = now.path.clone() else {
-            return self.run_console(&now, window, cx);
-        };
         self.opening_configuration = true;
         cx.spawn_in(window, async move |this, cx| {
             let read = {
@@ -417,18 +459,74 @@ impl MainWindow {
         self.opening_configuration
     }
 
-    fn run_console(&mut self, chosen: &Listed, window: &mut Window, cx: &mut Context<Self>) {
-        match self.tab_of_console(chosen) {
-            Some(ix) => self.run_in_tab(ix, chosen, window, cx),
-            None => self.configuration_did_not_run(t!("run-config-console-gone"), window, cx),
+    /// Says why, and offers what can be done about it.
+    fn cannot_run(&self, broken: &Listed, window: &mut Window, cx: &mut Context<Self>) {
+        let title = t!("run-config-cannot-run", name = broken.config.name.clone());
+        let mut why = broken.problem.clone().unwrap_or_default();
+        let mut ways = vec![(
+            "run-config-repair-edit",
+            t!("run-config-edit"),
+            Repair::Edit,
+        )];
+        if broken.script_missing {
+            let hint = match broken.path {
+                Some(_) => t!("run-config-repair"),
+                None => t!("run-config-repair-none"),
+            };
+            why = format!("{why} {hint}");
+            let label = t!("run-config-choose-file");
+            ways.push(("run-config-repair-file", label, Repair::ChooseFile));
+            if let Some((name, script)) = self.script_in_front(broken.config.source, cx) {
+                let label = use_tab_label(&name);
+                ways.push(("run-config-repair-tab", label, Repair::Use(script)));
+            }
         }
+        let at = (broken.place, broken.config.id);
+        let me = cx.entity();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let last = ways.len() - 1;
+            let buttons = ways.iter().enumerate().map(|(ix, (id, label, repair))| {
+                let (id, repair, me) = (*id, repair.clone(), me.clone());
+                Button::new(id)
+                    .debug_selector(move || id.into())
+                    .label(label.clone())
+                    .when(ix == last, |b| b.primary())
+                    .on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        repair.clone().start(me.clone(), at, window, cx);
+                    })
+            });
+            let cancel = Button::new("run-config-repair-cancel")
+                .label(t!("run-config-cancel"))
+                .on_click(|_, window, cx| window.close_dialog(cx));
+            // The key context leaves Enter to the button that has the focus (ADR-013).
+            let footer = h_flex()
+                .key_context("AlertDialogButtons")
+                .flex_wrap()
+                .justify_end()
+                .gap(ui::space::SM)
+                .child(cancel)
+                .children(buttons);
+            alert
+                .width(px(REPAIR_WIDTH))
+                .title(title.clone())
+                .description(why.clone())
+                .footer(footer)
+        });
     }
 
-    fn tab_of_console(&self, chosen: &Listed) -> Option<usize> {
-        let Script::Console(slot) = chosen.config.script else {
+    /// The tab in front with what a configuration of `source` can take from it.
+    pub(crate) fn script_in_front(
+        &self,
+        source: SourceRef,
+        cx: &App,
+    ) -> Option<(String, TabScript)> {
+        if source != source_ref(self.conns.read(cx).profile.id, cx) {
             return None;
-        };
-        self.tabs.iter().position(|t| t.draft_slot == Some(slot))
+        }
+        let tab = self.tabs.get(self.active?)?;
+        let script = script_of(tab.query_view()?, &tab.title, cx).ok()?;
+        Some((tab.title.clone(), script))
     }
 
     fn run_in_tab(
@@ -503,13 +601,8 @@ impl MainWindow {
         };
         self.run_configs
             .update(cx, |all, cx| all.set_last(place, id, cx));
-        match &chosen.path {
-            Some(path) => self.open_file(path.clone(), window, cx),
-            None => {
-                if let Some(ix) = self.tab_of_console(&chosen) {
-                    self.select_tab(ix, cx);
-                }
-            }
+        if let Some(path) = &chosen.path {
+            self.open_file(path.clone(), window, cx);
         }
         let source = source_name(&self.conns.read(cx).profile);
         notify(
