@@ -13,7 +13,7 @@ Open a query tab with Ctrl/Cmd+T (or *SELECT * in new query tab* from the sideba
 - **Output:** the last tab lists every statement you ran, with the time (UTC), duration, rows and outcome, across runs. Click an entry to jump to its statement; for an error, to the failing position. The eraser button at the right end of the strip empties it.
 - **Schema:** on PostgreSQL and CockroachDB the toolbar has a schema selector; choosing one runs `SET search_path` for this console and the editor resolves unqualified names against it. SQLite has no such selector.
 - **Consoles** are named `console 1`, `console 2`, … and come back after a restart.
-- **History:** Ctrl/Cmd+H toggles the history list; see [Query history](query-history.md).
+- **History:** Ctrl+Alt+H (Cmd+H on macOS) toggles the history list; see [Query history](query-history.md).
 - Statements are split with SaveSlot's own lexer, so `;` inside strings, comments and `$$` bodies does not end a statement.
 - **Transactions:** each console has a mode (Auto-commit, Manual, Smart), an isolation level and savepoints; see [Transactions](transactions.md).
 - **History:** filter by result (any / succeeded / failed / cancelled) and by connection; search matches any part of the SQL. History is kept in `saveslot.db` and trimmed by count and (optionally) age.
@@ -27,7 +27,7 @@ The editor reads your script as you type (after a short pause) and checks it aga
 - **Underlines:** syntax errors, tables and columns that do not exist, and ambiguous columns are underlined; hover to read the message. A name SaveSlot has not loaded yet is never flagged. Query parameters (`:id`, `${var}`) are not flagged either.
 - **Completion:** keywords, schemas, tables, columns, functions and joins appear as you type an identifier or after `.`. Ctrl/Cmd+Space opens the list on demand. After `JOIN` it proposes the join from foreign keys.
 - **Hover:** shows what a table, view, column, alias or CTE is.
-- **Format:** Alt+L formats the selection, or the whole script when nothing is selected, as one undo step. Style comes from `code-style.toml` in the config folder; see [Formatting](formatting.md).
+- **Format:** Ctrl/Cmd+Alt+L formats the selection, or the whole script when nothing is selected, as one undo step. Style comes from `code-style.toml` in the config folder; see [Formatting](formatting.md).
 - **Query parameters:** see [Query parameters](query-parameters.md).
 
 - **Colours by meaning:** tables, views, columns, aliases, with-queries, functions, parameters and keywords get their own colours.

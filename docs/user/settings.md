@@ -69,14 +69,9 @@ A theme file cannot change corners: the SaveSlot Pixel themes are square, and ev
 
 ## Keyboard shortcuts
 
-Press **F1** (or Ctrl/Cmd+`/`) for the list of every shortcut, grouped by where it works. You can add your own in `settings.toml`:
+Press **F1** (or Ctrl/Cmd+`/`) for the list of every shortcut, grouped by where it works. Those you changed are marked.
 
-```toml
-[keybindings]
-"ctrl-alt-q" = "NewQueryTab"
-```
-
-The value is an action name as used by the shortcut list (`NewQueryTab`, `ToggleTheme`, `ExportData`, …). Entries with an unknown action or an invalid key are skipped and logged. Custom shortcuts work everywhere (they are not tied to a focus area).
+**Settings → Keymap** has keymaps in the style of DataGrip and VS Code, and changes single shortcuts. See [Keymaps](customization.md).
 
 `saveslot --perf` prints a timing summary (connect, tree load, describe, page fetch, query, export) when the app quits.
 

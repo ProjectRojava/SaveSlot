@@ -1,6 +1,6 @@
 # ADR-096: An older SaveSlot stops when a newer one saved its files
 
-- **Status:** Accepted (v0.10).
+- **Status:** Accepted (v0.10). `keymap.toml` (ADR-100) follows it too.
 
 ## Context
 

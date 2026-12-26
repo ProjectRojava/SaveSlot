@@ -28,6 +28,8 @@ Page size, row limit, session limit and history size apply to tabs and sessions 
 
 ## Shortcut table
 
+*Replaced by ADR-100.*
+
 `keymap::DEFAULT_BINDINGS` is the single source of truth for registering keys, the F1 overlay and the audits (no two actions on one chord in one context; every chord parses; every action is bound or listed in `UNBOUND_ACTIONS` with a reason; overlapping chords across contexts are an explicit, reviewed list).
 `[keybindings]` overrides in `settings.toml` are bound globally after the defaults; each chord is validated (`chord_problem`) because GPUI accepts any word as a key.
 

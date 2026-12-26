@@ -1,0 +1,285 @@
+# Customization: keymaps
+
+SaveSlot comes with three keymaps: its own, and one each in the style of **DataGrip** and **VS Code**. You can change any single shortcut on top of the one you choose.
+
+## Choose a keymap
+
+1. Open **Settings → Keymap**. **F1 → Change shortcuts…** leads there too.
+2. Pick **SaveSlot**, **DataGrip** or **VS Code**. The list shows its shortcuts at once.
+3. Click **Save**. The shortcuts work from then on, without a restart.
+
+Shortcuts you changed yourself stay when you pick another keymap.
+
+## Change a shortcut
+
+Click a command in the list, or choose it with the arrow keys and press Enter. A box shows its shortcuts.
+
+- **Add shortcut** waits for the keys. A shortcut has one step (Ctrl+D) or two (Ctrl+K Ctrl+S). SaveSlot takes it when you press a second step, or a second after the first. While it waits, every key is recorded, Escape and Enter included.
+- Then Enter accepts the shortcut and Escape cancels it.
+- The **×** beside a shortcut removes it.
+- The **↶** in the list puts one command back to what the keymap says. **Reset all** does so for every command.
+
+Nothing changes until you click **Save**.
+
+If the keys are taken, the box says by what:
+
+- **In the same area**, take the keys from the other command or choose others. One key cannot do two things in one place.
+- **In an area further in**, you can keep both. The inner one wins while you are there. You can also remove it there.
+- If a shortcut is also the first step of a longer one, it waits a moment before it runs.
+- SaveSlot asks before you remove the last shortcut of Undo, Redo, Cut, Copy, Paste or Select all.
+
+A letter, digit, sign or Space without Ctrl, Cmd or Alt types text, so it cannot be a shortcut where you type. In text fields, Enter, Escape, Tab, Backspace, Delete, the arrows, Home, End, Page Up and Page Down always do the same. The list shows them as *Fixed*.
+
+Some keys never reach SaveSlot because your system uses them, such as Cmd+Tab and Cmd+Space on macOS or Alt+F4 on Windows and Linux.
+
+## Find a shortcut
+
+- **Search** finds commands by name or by keys, such as `ctrl+k`.
+- **Press keys** waits for a shortcut and lists what it does, the innermost area first.
+- **Changed only** lists the shortcuts you changed.
+
+## Areas
+
+Each shortcut works in an area. The innermost area wins: in the SQL editor, a shortcut of the SQL editor comes before one of the main window, and that comes before one that works everywhere.
+
+## The file `keymap.toml`
+
+Your changes are in `keymap.toml` in the config folder (**Settings → Advanced** opens it). You can edit it by hand. It holds only what differs from the keymap you chose:
+
+```toml
+version = 1
+preset = "datagrip"          # saveslot, datagrip or vscode
+
+[sql-editor]
+RunStatement = ["secondary-enter", "f9"]
+DuplicateLine = []           # no shortcut
+
+[macos.main-window]          # only on macOS; also windows and linux
+NavigateBack = ["ctrl-["]
+```
+
+- A line lists **all** shortcuts of a command and takes the place of the ones in the keymap.
+- `secondary` is Cmd on macOS and Ctrl elsewhere, so the file works on both. The other modifiers are `ctrl`, `alt`, `shift` and `cmd`. Two steps are separated by a space: `"secondary-k secondary-s"`. `"shift shift"` is Shift twice.
+- The areas are `everywhere`, `connections`, `main-window`, `explorer`, `sql-editor`, `data-grid`, `cell-editor`, `filter-bar`, `find-bar`, `comparison`, `problems`, `search` and `text`.
+- SaveSlot reads the file when it starts and when you open Settings. Saving in Settings keeps your comments and what you added by hand.
+- An unknown command, area or key has no effect. It stays in the file, and **Settings → Keymap** lists it with the reason.
+
+Shortcuts from the `[keybindings]` section of `settings.toml` (SaveSlot 0.9 and older) move to this file by themselves. Each then works only in the area of its command.
+
+## What DataGrip and VS Code have and SaveSlot does not
+
+These have no command in SaveSlot, so their keys do nothing: delete line, move a single line, select the next occurrence, and next and previous tab.
+
+- In the DataGrip keymap, **Ctrl+Y** does nothing on Windows and Linux, because it deletes a line in DataGrip. Redo is Ctrl+Shift+Z.
+- In the DataGrip keymap on macOS, **Review and apply** stays Cmd+S.
+
+**Review and apply** opens the review in every keymap. No shortcut writes to a database without it.
+
+## All shortcuts
+
+*Ctrl/Cmd* is Cmd on macOS and Ctrl on Windows and Linux. *Same* means as in the SaveSlot keymap.
+
+<!-- shortcuts -->
+
+### Everywhere
+
+| | SaveSlot | DataGrip | VS Code |
+|---|---|---|---|
+| Quit SaveSlot | Ctrl/Cmd+Q | same | same |
+| Switch light / dark theme | Ctrl/Cmd+Alt+T | same | same |
+| Show keyboard shortcuts | F1 or Ctrl/Cmd+/ | F1, macOS none | Ctrl/Cmd+K Ctrl/Cmd+S |
+| Open settings | Ctrl/Cmd+, | Ctrl+Alt+S, macOS Cmd+, | same |
+
+### Connections
+
+| | SaveSlot | DataGrip | VS Code |
+|---|---|---|---|
+| New connection | Ctrl/Cmd+N | same | same |
+| Connect | Enter | same | same |
+| Edit connection | Ctrl/Cmd+E | same | same |
+| Duplicate connection | Ctrl/Cmd+D | same | same |
+| Copy connection string | Ctrl/Cmd+Shift+C | same | same |
+| Delete connection | Delete | same | same |
+| Cancel connecting | Esc | same | same |
+| Previous connection | Up | same | same |
+| Next connection | Down | same | same |
+
+### Main window
+
+| | SaveSlot | DataGrip | VS Code |
+|---|---|---|---|
+| Show the Files window | Alt+1 | same | Ctrl/Cmd+Shift+E |
+| Disconnect | Ctrl/Cmd+Shift+W | none, macOS Cmd+Shift+W | same |
+| Reconnect | Ctrl/Cmd+R | none | same |
+| Filter the schema tree | Ctrl/Cmd+F | same | same |
+| Refresh | F5 | Ctrl+F5, macOS F5 | same |
+| Close tab | Ctrl/Cmd+W | Ctrl+F4, macOS Cmd+W | Ctrl+F4 or Ctrl+W, macOS Cmd+W, Linux Ctrl+W |
+| Move tab left | Ctrl/Cmd+Shift+PageUp | same | same |
+| Move tab right | Ctrl/Cmd+Shift+PageDown | same | same |
+| New query tab | Ctrl/Cmd+T | same | Ctrl/Cmd+N |
+| Go to object | Ctrl/Cmd+N | Ctrl+N, macOS Cmd+O | Ctrl/Cmd+Shift+O |
+| Show bookmarks | Shift+F11 | Shift+F11, macOS Cmd+F3 | same |
+| Go to file | Ctrl/Cmd+Shift+N | Ctrl+Shift+N, macOS Cmd+Shift+O | same |
+| Go to symbol in the workspace's files | Ctrl/Cmd+Alt+Shift+N | Ctrl+Alt+Shift+N, macOS Cmd+Alt+O | Ctrl/Cmd+T |
+| Find action | Ctrl/Cmd+Shift+A | same | Ctrl/Cmd+Shift+P or F1 |
+| Search everywhere | Ctrl/Cmd+K or Shift Shift | Shift Shift | Ctrl/Cmd+P |
+| Search in view, routine and trigger sources | Ctrl/Cmd+Shift+F | same | same |
+| Back | Ctrl+Alt+Left, macOS Cmd+[ | same | Alt+Left, macOS Ctrl+-, Linux Ctrl+Alt+- |
+| Forward | Ctrl+Alt+Right, macOS Cmd+] | same | Alt+Right, macOS Ctrl+Shift+-, Linux Ctrl+Shift+- |
+
+### Schema tree
+
+| | SaveSlot | DataGrip | VS Code |
+|---|---|---|---|
+| Bookmark the object | F11 | F11, macOS F3 | same |
+| Previous item | Up | same | same |
+| Next item | Down | same | same |
+| Collapse / go to parent | Left | same | same |
+| Expand | Right | same | same |
+| Open the selected item | Enter | same | same |
+| Quick documentation | Ctrl+Q | Ctrl+Q, macOS F1 | Ctrl/Cmd+K Ctrl/Cmd+I |
+| Find usages and rename | Alt+F7 | same | Shift+F12 |
+| Generate SQL | none | Alt+Insert, macOS Cmd+N | same |
+| Modify the object | none | Ctrl+F6, macOS none | same |
+
+### SQL editor
+
+| | SaveSlot | DataGrip | VS Code |
+|---|---|---|---|
+| Save the file | Ctrl/Cmd+S | same | same |
+| Save as a new file | Ctrl/Cmd+Alt+S | none, macOS Cmd+Alt+S | Ctrl/Cmd+Shift+S |
+| Add or remove a bookmark | F11 | F11, macOS F3 | same |
+| Bookmark with a digit or letter | Ctrl/Cmd+F11 | Ctrl+F11, macOS Alt+F3 | same |
+| Quick documentation for the name | Ctrl+Q | Ctrl+Q, macOS F1 | Ctrl/Cmd+K Ctrl/Cmd+I |
+| Run the statement under the cursor | Ctrl/Cmd+Enter | same | same |
+| Run the subquery or WITH query under the cursor on its own | Ctrl/Cmd+Alt+I | same | same |
+| Run the whole script | Ctrl/Cmd+Shift+Enter | same | same |
+| Run in a transaction and roll it back (dry run) | Ctrl/Cmd+Alt+Shift+Enter | same | same |
+| Show the query plan of the statement without running it | Ctrl+Alt+E, macOS Ctrl+Cmd+Alt+E | none, macOS Ctrl+Cmd+Alt+E | same |
+| Run the statement and show the plan with real timings (writes are rolled back) | Ctrl+Alt+Shift+E, macOS Ctrl+Cmd+Alt+Shift+E | same | same |
+| Format the selection, or the whole script | Ctrl/Cmd+Alt+L | same | Alt+Shift+F, Linux Ctrl+Shift+I |
+| Extend the selection to the enclosing clause or statement | Alt+Up | Ctrl+W, macOS Alt+Up | Alt+Shift+Right, macOS Ctrl+Cmd+Shift+Right |
+| Shrink the selection again | Alt+Down | Ctrl+Shift+W, macOS Alt+Down | Alt+Shift+Left, macOS Ctrl+Cmd+Shift+Left |
+| Comment or uncomment the lines | Ctrl/Cmd+Alt+/ | Ctrl/Cmd+/ | Ctrl/Cmd+/ |
+| Wrap the selection in a block comment, or unwrap it | Ctrl/Cmd+Shift+/ | Ctrl+Shift+/, macOS Cmd+Alt+/ | Alt+Shift+A, Linux Ctrl+Shift+A |
+| Duplicate the line or selection | Ctrl/Cmd+D | same | Alt+Shift+Down, Linux Ctrl+Alt+Shift+Down |
+| Move the statement up | Ctrl/Cmd+Alt+Shift+Up | Ctrl/Cmd+Shift+Up | Alt+Up |
+| Move the statement down | Ctrl/Cmd+Alt+Shift+Down | Ctrl/Cmd+Shift+Down | Alt+Down |
+| Join lines | Ctrl/Cmd+Shift+J | Ctrl+Shift+J | same |
+| Toggle upper and lower case of the selection | Ctrl/Cmd+Shift+U | same | same |
+| Upper-case the selection or word | Ctrl/Cmd+Alt+Shift+U | same | same |
+| Lower-case the selection or word | Ctrl/Cmd+Alt+Shift+L | same | same |
+| Go to the declaration of the name | Ctrl/Cmd+B | same | F12 |
+| Fold all statements and subqueries | Ctrl/Cmd+Alt+Shift+[ | same | Ctrl/Cmd+K Ctrl/Cmd+0 |
+| Unfold everything | Ctrl/Cmd+Alt+Shift+] | same | Ctrl/Cmd+K Ctrl/Cmd+J |
+| Show completions | Ctrl/Cmd+Space | Ctrl+Space | Ctrl+Space |
+| Cancel the running query | Esc | same | same |
+| Show quick fixes and code actions | Alt+Enter or Ctrl/Cmd+. | same | Ctrl/Cmd+. |
+| Commit the open transaction | Ctrl/Cmd+Alt+Enter | same | same |
+| Show or hide the query history | Ctrl+Alt+H, macOS Cmd+H | Ctrl+Alt+E, macOS Cmd+H | same |
+
+### Data grid
+
+| | SaveSlot | DataGrip | VS Code |
+|---|---|---|---|
+| Go to the row a foreign-key cell references | Ctrl/Cmd+B | same | same |
+| Copy selection | Ctrl/Cmd+C | same | same |
+| Copy selection with headers | Ctrl/Cmd+Shift+C | same | same |
+| Extend selection up | Shift+Up | same | same |
+| Extend selection down | Shift+Down | same | same |
+| Extend selection left | Shift+Left | same | same |
+| Extend selection right | Shift+Right | same | same |
+| Edit the cell | Enter or F2 | same | same |
+| Edit the cell in the value editor | Shift+Enter | same | same |
+| Set the cell to NULL | Ctrl/Cmd+Shift+N | same | same |
+| Delete the row | Ctrl/Cmd+Delete | same | same |
+| Insert a row | Ctrl/Cmd+Insert | same | same |
+| Fill down: copy the top row of the selection into the rows below | Ctrl/Cmd+D | same | same |
+| Paste into the selected cells | Ctrl/Cmd+V | same | same |
+| Paste as new rows | Ctrl/Cmd+Shift+V | same | same |
+| Find in the loaded rows | Ctrl/Cmd+F | same | same |
+| Next match | F3 | F3, macOS Cmd+G | same |
+| Previous match | Shift+F3 | Shift+F3, macOS Cmd+Shift+G | same |
+| Review and apply changes | Ctrl/Cmd+S | Ctrl+Enter, macOS Cmd+S | same |
+| Cycle a boolean: true, false, NULL | Space | same | same |
+| Export the table | Ctrl/Cmd+Shift+E | same | same |
+
+### While editing a cell
+
+| | SaveSlot | DataGrip | VS Code |
+|---|---|---|---|
+| Cancel the edit | Esc | same | same |
+| Commit and edit the next cell | Tab | same | same |
+| Commit and edit the previous cell | Shift+Tab | same | same |
+
+### Filter bar
+
+| | SaveSlot | DataGrip | VS Code |
+|---|---|---|---|
+| Revert to the applied filter | Esc | same | same |
+
+### Find bar
+
+| | SaveSlot | DataGrip | VS Code |
+|---|---|---|---|
+| Previous match | Shift+Enter | same | same |
+| Close the find bar | Esc | same | same |
+
+### Comparison
+
+| | SaveSlot | DataGrip | VS Code |
+|---|---|---|---|
+| Next difference | F7 | same | same |
+| Previous difference | Shift+F7 | same | same |
+
+### Problems of a DDL folder
+
+| | SaveSlot | DataGrip | VS Code |
+|---|---|---|---|
+| Previous problem | Up | same | same |
+| Next problem | Down | same | same |
+| Open the file of the problem | Enter | same | same |
+
+### Search
+
+| | SaveSlot | DataGrip | VS Code |
+|---|---|---|---|
+| Previous result | Up | same | same |
+| Next result | Down | same | same |
+| Next tab | Tab | same | same |
+| Previous tab | Shift+Tab | same | same |
+
+### Typing in any text field
+
+| | SaveSlot | DataGrip | VS Code |
+|---|---|---|---|
+| Undo | Ctrl/Cmd+Z | same | same |
+| Redo | Ctrl+Y, macOS Cmd+Shift+Z | Ctrl/Cmd+Shift+Z | same |
+| Cut | Ctrl/Cmd+X | same | same |
+| Copy | Ctrl/Cmd+C | same | same |
+| Paste | Ctrl/Cmd+V | same | same |
+| Select all | Ctrl/Cmd+A | same | same |
+| Find | Ctrl/Cmd+F | same | same |
+| Replace | Ctrl+H, macOS Cmd+Alt+F | Ctrl/Cmd+R | same |
+| Indent | Ctrl+], macOS none | same | Ctrl/Cmd+] |
+| Outdent | Ctrl+[, macOS none | same | Ctrl/Cmd+[ |
+| Add a cursor above | Ctrl/Cmd+Alt+Up, Linux Alt+Shift+Up | same | same |
+| Add a cursor below | Ctrl/Cmd+Alt+Down, Linux Alt+Shift+Down | same | same |
+| Delete to the start of the line | none, macOS Cmd+Backspace | same | same |
+| Delete to the end of the line | none, macOS Cmd+Delete | same | same |
+| Delete the word before | Ctrl+Backspace, macOS Alt+Backspace | same | same |
+| Delete the word after | Ctrl+Delete, macOS Alt+Delete | same | same |
+| Go to the start of the line | none, macOS Cmd+Left or Ctrl+A | same | same |
+| Go to the end of the line | none, macOS Cmd+Right or Ctrl+E | same | same |
+| Go to the start of the text | Ctrl+Home, macOS Cmd+Up | same | same |
+| Go to the end of the text | Ctrl+End, macOS Cmd+Down | same | same |
+| Go to the word before | Ctrl+Left, macOS Alt+Left | same | same |
+| Go to the word after | Ctrl+Right, macOS Alt+Right | same | same |
+| Select to the start of the line | none, macOS Cmd+Shift+Left or Ctrl+Shift+A | same | same |
+| Select to the end of the line | none, macOS Cmd+Shift+Right or Ctrl+Shift+E | same | same |
+| Select to the start of the text | Ctrl+Shift+Home, macOS Cmd+Shift+Up | Ctrl+Shift+Home, macOS none | same |
+| Select to the end of the text | Ctrl+Shift+End, macOS Cmd+Shift+Down | Ctrl+Shift+End, macOS none | same |
+| Select to the word before | Ctrl+Shift+Left, macOS Alt+Shift+Left, Linux Ctrl+Shift+Left or Alt+Shift+Left | same | Ctrl+Shift+Left, macOS Alt+Shift+Left |
+| Select to the word after | Ctrl+Shift+Right, macOS Alt+Shift+Right, Linux Ctrl+Shift+Right or Alt+Shift+Right | same | Ctrl+Shift+Right, macOS Alt+Shift+Right |
+
+<!-- end of shortcuts -->

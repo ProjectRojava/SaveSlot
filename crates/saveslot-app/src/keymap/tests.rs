@@ -132,3 +132,73 @@ fn find_action_lists_every_action_once_with_its_keys() {
     assert!(!all.iter().any(|e| e.action == "Undo"));
     assert_eq!(humanize("OpenData"), "Open data");
 }
+
+/// The shortcuts of a command in one keymap (its tables for `Os::ALL`), in one cell.
+fn cell(tables: &[Table; 3], command: &str, area: Area) -> String {
+    let [mac, windows, linux] = tables.each_ref().map(|table| {
+        let row = table.row(command, area).unwrap();
+        let keys: Vec<String> = row.keys.iter().map(ToString::to_string).collect();
+        keys.join(" or ").replace('|', "\\|")
+    });
+    let say = |keys: &str| {
+        if keys.is_empty() {
+            "none".to_owned()
+        } else {
+            keys.to_owned()
+        }
+    };
+    let mut out = if mac == windows {
+        windows.clone()
+    } else if mac == windows.replace("Ctrl+", "Cmd+") {
+        windows.replace("Ctrl+", "Ctrl/Cmd+")
+    } else {
+        format!("{}, macOS {}", say(&windows), say(&mac))
+    };
+    if linux != windows {
+        out.push_str(&format!(", Linux {}", say(&linux)));
+    }
+    out
+}
+
+/// The tables of `docs/user/customization.md`.
+fn documented() -> String {
+    let all = Preset::ALL.map(|preset| Os::ALL.map(|os| table_on(preset, os)));
+    let mut out = String::new();
+    for area in Area::ALL {
+        let mut rows = String::new();
+        for row in all[0][0].rows().iter().filter(|r| r.area == area) {
+            let [ours, theirs @ ..] = all.each_ref().map(|t| cell(t, row.command.name, area));
+            if ours.is_empty() && theirs.iter().all(String::is_empty) {
+                continue;
+            }
+            let places = row.command.places;
+            let what = places.iter().find(|(a, _)| *a == area).unwrap().1;
+            let [datagrip, vscode] = theirs.map(|t| match t {
+                t if t == ours => "same".to_owned(),
+                t if t.is_empty() => "none".to_owned(),
+                t => t,
+            });
+            let ours = if ours.is_empty() { "none" } else { &ours };
+            rows.push_str(&format!("| {what} | {ours} | {datagrip} | {vscode} |\n"));
+        }
+        if !rows.is_empty() {
+            out.push_str(&format!(
+                "\n### {}\n\n| | SaveSlot | DataGrip | VS Code |\n|---|---|---|---|\n{rows}",
+                area_title(area)
+            ));
+        }
+    }
+    out
+}
+
+#[test]
+fn the_user_docs_name_the_shortcuts_in_use() {
+    let docs = include_str!("../../../../docs/user/customization.md").replace("\r\n", "\n");
+    let (_, rest) = docs.split_once("<!-- shortcuts -->\n").unwrap();
+    let (written, _) = rest.split_once("\n<!-- end of shortcuts -->").unwrap();
+    let right = documented();
+    assert!(
+        written == right,
+        "docs/user/customization.md should hold these tables:\n<<<{right}>>>"
+    );
+}

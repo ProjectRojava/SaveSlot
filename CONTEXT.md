@@ -23,6 +23,8 @@ One word per concept, the same in code, UI text and docs. Decisions are in `docs
 
 - **Console**: a query tab that is not a file. Its unsaved text is a **draft**.
 - **Main window**: the application window of a connected data source (code: `saveslot-app::main_window`).
+- **Keymap**: the shortcuts in use: a **preset** (SaveSlot, DataGrip or VS Code) with the user's changes on top (ADR-100).
+- **Area**: the place where a shortcut works, such as the SQL editor. The innermost area wins.
 
 ## Workspaces (ADR-085)
 
