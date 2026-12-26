@@ -369,6 +369,8 @@ fn line_frame(i: usize, current: bool, cx: &App) -> gpui_kit::Stateful<gpui_kit:
     let theme = cx.theme();
     h_flex()
         .id(("diff-line", i))
+        // Without it a line is as wide as its text, and the halves do not line up.
+        .w_full()
         .h(px(LINE_HEIGHT))
         .text_size(ui::text::SM)
         .font_family(theme.mono_font_family.clone())
@@ -397,7 +399,10 @@ fn text_list(
                         frame
                             .child(text_half(&diff.left, row.left, row.change, true, cx))
                             .child(div().w(px(1.)).h_full().bg(cx.theme().border))
-                            .child(text_half(&diff.right, row.right, row.change, false, cx)),
+                            .child(
+                                text_half(&diff.right, row.right, row.change, false, cx)
+                                    .debug_selector(move || format!("diff-right-{i}")),
+                            ),
                     );
                 }
                 let &(row, left) = content.unified.get(i)?;
@@ -457,6 +462,7 @@ fn cell_list(
                 };
                 h_flex()
                     .id(("diff-line", i))
+                    .w_full()
                     .h(px(LINE_HEIGHT))
                     .text_size(ui::text::SM)
                     .border_b_1()
@@ -478,12 +484,10 @@ fn cell_list(
                             .text_color(mark_color)
                             .child(mark),
                     )
-                    .child(DiffView::render_cells(
-                        l.right.as_ref(),
-                        &l.changed,
-                        right_bg,
-                        cx,
-                    ))
+                    .child(
+                        DiffView::render_cells(l.right.as_ref(), &l.changed, right_bg, cx)
+                            .debug_selector(move || format!("diff-right-{i}")),
+                    )
             })
             .collect()
     })

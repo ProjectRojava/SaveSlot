@@ -605,7 +605,12 @@ pub fn open_palette(
     let palette = cx.new(|cx| SearchPalette::new(conns, tab, favorites, recent, window, cx));
     let p = palette.clone();
     window.open_dialog(cx, move |d, _, _| {
-        d.title("Search").width(px(720.)).child(p.clone())
+        // Enter belongs to the search field. If the dialog also closed on it, the focus would not
+        // be back in time for the chosen action, which would then reach nothing.
+        d.title("Search")
+            .width(px(720.))
+            .on_ok(|_, _, _| false)
+            .child(p.clone())
     });
     palette.update(cx, |p, cx| p.focus_input(window, cx));
     palette

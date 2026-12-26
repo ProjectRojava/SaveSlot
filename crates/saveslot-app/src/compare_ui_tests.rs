@@ -1,7 +1,7 @@
 //! Phase 12k: comparing two query results in a console opens a comparison tab whose summary counts
 //! the differences and whose navigation steps through them. SQLite, so it always runs.
 
-use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, VisualTestContext};
 use saveslot_core::row_diff::{DiffMatch, DiffSummary};
 
 use crate::query_tab::{QueryTab, RunScope};
@@ -41,6 +41,24 @@ fn compare(
         .expect("the comparison opened as a result tab")
 }
 
+/// The right halves of the first `lines` lines start at one place, whatever is on them.
+pub(crate) fn assert_halves_line_up(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    lines: usize,
+) {
+    let mut cx = VisualTestContext::from_window(window, cx);
+    cx.update(|w, _| w.refresh());
+    cx.run_until_parked();
+    let starts: Vec<_> = (0..lines)
+        .map(|i| {
+            let name: &'static str = format!("diff-right-{i}").leak();
+            cx.debug_bounds(name).expect("the line is drawn").left()
+        })
+        .collect();
+    assert!(starts.iter().all(|s| *s == starts[0]), "{starts:?}");
+}
+
 #[gpui_kit::test]
 fn comparing_two_results_counts_and_steps_through_the_differences(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -64,6 +82,7 @@ fn comparing_two_results_counts_and_steps_through_the_differences(cx: &mut TestA
             duplicate_keys: 0
         }
     );
+    assert_halves_line_up(cx, c.window, 5);
     // Lines: 1 same, 2 removed, 3 changed, 4 same, 5 added. It opens on the first difference.
     assert_eq!(v.read_with(cx, |v, _| v.current_for_test()), Some(1));
     let step = |cx: &mut TestAppContext, forward: bool| {

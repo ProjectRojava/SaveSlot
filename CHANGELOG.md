@@ -45,6 +45,9 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Schema compare: choosing the other direction while a comparison runs now changes the script too.
 - SQLite: comparing with DDL files now finds a table that an index, trigger, foreign key or `ALTER TABLE` writes in other capitals.
 - CockroachDB: comparing with DDL files now reads `INT` and `INTEGER`, and arrays of them, as 8 bytes.
+- `INSERT` statements no longer show a false "Column is ambiguous" problem.
+- Side-by-side comparisons: the right side now lines up under its heading.
+- Search: an action that you choose with Enter now runs.
 
 ### Internal
 

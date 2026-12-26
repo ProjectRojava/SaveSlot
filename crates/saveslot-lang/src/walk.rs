@@ -380,13 +380,6 @@ impl<'a> Walker<'a> {
         let sid = self.new_scope(node_range(ins.syntax()), None);
         if let Some(t) = ins.target() {
             self.dml_target(&t, ins.alias(), sid);
-            let target = self.scopes[sid].sources.last().cloned();
-            if let Some(mut excluded) = target {
-                excluded.name = Some("excluded".to_owned());
-                excluded.name_key = Some("excluded".to_owned());
-                excluded.schema_key = None;
-                self.scopes[sid].sources.push(excluded);
-            }
         }
         if let Some(list) = ins.columns() {
             self.column_list_refs(&list, sid);
@@ -394,24 +387,63 @@ impl<'a> Walker<'a> {
         if let Some(q) = ins.source() {
             self.query(&q, None);
         }
-        if let Some(oc) = ins.on_conflict() {
-            for child in oc.syntax().children() {
-                match child.kind() {
-                    SyntaxKind::COLUMN_LIST => {
-                        if let Some(l) = ColumnList::cast(child) {
-                            self.column_list_refs(&l, sid);
-                        }
-                    }
-                    SyntaxKind::SET_CLAUSE => self.walk_children(&child, sid),
-                    _ => {
-                        self.expr(&child, sid);
-                    }
-                }
-            }
-        }
+        let excluded = ins
+            .on_conflict()
+            .and_then(|oc| self.on_conflict(oc.syntax(), sid));
         if let Some(r) = ins.returning() {
             self.walk_children(r.syntax(), sid);
         }
+        // Last, so that `RETURNING` does not see it and completion does.
+        self.scopes[sid].sources.extend(excluded);
+    }
+
+    /// Walks `ON CONFLICT` and returns `excluded` if there is a `DO UPDATE` that has it. The
+    /// server knows that name only in the new values and in the condition after them, so it is
+    /// not in the scope before or after.
+    fn on_conflict(&mut self, clause: &SyntaxNode, sid: usize) -> Option<Source> {
+        let mut excluded = None;
+        for child in clause.children() {
+            if child.kind() != SyntaxKind::SET_CLAUSE {
+                self.expr(&child, sid);
+                continue;
+            }
+            let items: Vec<_> = child.children().collect();
+            for target in items.iter().filter_map(|item| item.children().next()) {
+                self.expr(&target, sid);
+            }
+            excluded = self.excluded(sid);
+            self.scopes[sid].sources.extend(excluded.clone());
+            for item in &items {
+                for value in item.children().skip(1) {
+                    self.expr(&value, sid);
+                }
+            }
+        }
+        if excluded.is_some() {
+            self.scopes[sid].sources.pop();
+        }
+        excluded
+    }
+
+    /// The row an `INSERT` could not add, with the columns of its table.
+    fn excluded(&self, sid: usize) -> Option<Source> {
+        if matches!(self.dialect, Dialect::MySql(_)) {
+            return None;
+        }
+        let mut row = self.scopes[sid].sources.last()?.clone();
+        row.name = Some("excluded".to_owned());
+        row.name_key = row.name.clone();
+        row.schema_key = None;
+        row.decl = None;
+        // SQLite takes a bare name as the table's column; the others call it ambiguous.
+        if self.dialect == Dialect::Sqlite {
+            row.merged = row
+                .columns
+                .iter()
+                .map(|c| self.folding.model_key(&c.name))
+                .collect();
+        }
+        Some(row)
     }
 
     fn update(&mut self, upd: &saveslot_sql::ast::UpdateStmt) {

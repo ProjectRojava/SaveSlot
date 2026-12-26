@@ -1,18 +1,21 @@
 //! Schema compare (Phase 14o): a database against a folder of DDL files and against a saved
 //! snapshot. After the migration script runs, comparing again finds no differences.
 
-use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use gpui_kit::{AppContext as _, Entity, MouseButton, TestAppContext};
 use saveslot_core::{
     ConnectionProfile, DdlSettings, EngineKind, Secret, SqliteOpenMode, SqliteSettings,
 };
 
+use crate::compare_ui_tests::assert_halves_line_up;
 use crate::ddl_folder_ui_tests::{click, drawn, folder_profile, open_folder, write};
 use crate::main_window::TabView;
 use crate::schema_compare_tab::SchemaCompareTab;
 use crate::sidebar::SidebarEvent;
 use crate::state::AppState;
 use crate::table_dialog_ui_tests::run_sql;
-use crate::ui_tests::{Connected, connect_main_window, connect_profile, profile_from, wait_for};
+use crate::ui_tests::{
+    Connected, connect_main_window, connect_profile, profile_from, rows, wait_for,
+};
 
 type Result_ = Result<Vec<(String, bool)>, String>;
 
@@ -781,4 +784,54 @@ fn reading_stops_when_another_comparison_starts_or_the_tab_closes(cx: &mut TestA
     c.ws.update(cx, |ws, cx| ws.close_tab(0, cx));
     cx.run_until_parked();
     assert!(second.load(Ordering::Relaxed));
+}
+
+#[gpui_kit::test]
+fn the_right_side_of_a_diff_starts_at_the_same_place_on_every_line(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut settings = SqliteSettings::new(dir.path().join("phase17_lines.sqlite"));
+    settings.open_mode = SqliteOpenMode::Create;
+    let c = connect_profile(
+        cx,
+        ConnectionProfile::sqlite("phase17_lines", settings),
+        None,
+        |_| {},
+    );
+    let session = c.conns.read_with(cx, |p, _| p.session.clone());
+    let table = "CREATE TABLE phase17_t (n INTEGER, a_much_longer_name TEXT";
+    assert!(run_sql(cx, &session, &format!("{table})")));
+    let files = tempfile::tempdir().expect("tempdir");
+    std::fs::write(files.path().join("t.sql"), format!("{table}, m TEXT);")).expect("written");
+    let tab = open(cx, &c, "main");
+    tab.update(cx, |t, cx| t.set_folder_for_test(1, files.path(), cx));
+    assert_eq!(compare(cx, &tab).expect("compared").len(), 1);
+
+    assert_halves_line_up(cx, c.window, 3);
+}
+
+#[gpui_kit::test]
+fn compare_schema_chosen_with_enter_in_find_action_opens_the_comparison(cx: &mut TestAppContext) {
+    let (c, _dir) = open_folder(
+        cx,
+        &[("t.sql", "CREATE TABLE t (id integer);")],
+        EngineKind::Postgres,
+    );
+    cx.update(crate::keymap::bind_keys);
+    let row = rows(cx, &c)
+        .into_iter()
+        .find(|r| r.label == "public")
+        .expect("the schema's row");
+    let marker: &'static str = format!("row-{}", row.id).leak();
+    click(cx, c.window, marker, MouseButton::Left);
+    cx.simulate_keystrokes(c.window, "secondary-shift-a");
+    cx.simulate_input(c.window, "compare schema");
+    cx.simulate_keystrokes(c.window, "enter");
+    cx.run_until_parked();
+    c.ws.read_with(cx, |w, _| {
+        assert!(
+            matches!(w.tabs.first().map(|t| &t.view), Some(TabView::Compare(_))),
+            "no comparison"
+        )
+    });
 }
