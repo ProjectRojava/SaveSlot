@@ -1,8 +1,12 @@
 //! Keyboard shortcuts without any toolkit: the commands that can have one, the areas they work in,
 //! the keymap files and the one table made of them (ADR-100).
 
+mod file;
 mod keys;
+#[cfg(test)]
+mod test_catalogue;
 
+pub use file::{Entry, KeymapFile, NEEDS, Preset, Skipped, VERSION, read, write};
 pub use keys::{Keys, KeysProblem};
 
 /// The system a keymap is read for. Presets are checked for all of them on any one.
@@ -94,6 +98,20 @@ impl Area {
         Self::ALL.into_iter().find(|a| a.name() == name)
     }
 
+    /// Whether the cursor is in a text field whenever this area has the focus, so that a key that
+    /// types a character could never be a shortcut there.
+    pub const fn is_typing(self) -> bool {
+        matches!(
+            self,
+            Self::SqlEditor
+                | Self::CellEditor
+                | Self::FilterBar
+                | Self::FindBar
+                | Self::Search
+                | Self::Text
+        )
+    }
+
     /// Every area this one can lie in.
     pub const fn outer(self) -> &'static [Self] {
         match self {
@@ -147,6 +165,9 @@ pub struct Catalogue {
     pub commands: &'static [Command],
     /// Old name, new name.
     pub aliases: &'static [(&'static str, &'static str)],
+    /// Reviewed pairs, outer and inner command: that the inner one takes the key is what one
+    /// expects, so nobody is told about it.
+    pub meant: &'static [(&'static str, &'static str)],
 }
 
 impl Catalogue {
@@ -193,6 +214,7 @@ mod tests {
         let c = Catalogue {
             commands: COMMANDS,
             aliases: &[("Old", "New")],
+            meant: &[],
         };
         assert_eq!(c.find("Old").map(|c| c.name), Some("New"));
         assert_eq!(c.find("New").map(|c| c.name), Some("New"));
