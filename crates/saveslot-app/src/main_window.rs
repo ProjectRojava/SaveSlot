@@ -71,13 +71,18 @@ use gpui_kit::component::notification::Notification;
 use saveslot_model::ObjectKind;
 use std::path::PathBuf;
 
+// Called from the title bar in the next commit; this fails to build then.
+#[cfg_attr(not(test), expect(dead_code))]
+mod run_config;
 mod status_bar;
+
+pub use run_config::After;
 
 pub enum MainWindowEvent {
     /// The user disconnected; return to the connection manager.
     Closed,
-    /// Disconnected to connect to `profile` and open the file `path` there.
-    SwitchTo { profile: uuid::Uuid, path: PathBuf },
+    /// Disconnected to connect to `profile` and show `after` there.
+    SwitchTo { profile: uuid::Uuid, after: After },
 }
 
 impl EventEmitter<MainWindowEvent> for MainWindow {}
@@ -182,6 +187,8 @@ pub struct MainWindow {
     pub sidebar: Entity<SchemaSidebar>,
     pub files: Entity<FilesPanel>,
     pub run_configs: Entity<RunConfigs>,
+    /// The script of a run configuration is being read, to be run.
+    opening_configuration: bool,
     /// The left side shows the Files window instead of the database explorer.
     show_files: bool,
     pub tabs: Vec<MainTab>,
@@ -606,6 +613,7 @@ impl MainWindow {
             sidebar,
             files,
             run_configs,
+            opening_configuration: false,
             show_files: false,
             tabs: Vec::new(),
             active: None,
@@ -1117,27 +1125,7 @@ impl MainWindow {
                     this.select_tab(ix, cx);
                     return this.place_caret(ix, at, window, cx);
                 }
-                let kept = this
-                    .drafts
-                    .recoveries()
-                    .into_iter()
-                    .find(|r| r.path == path);
-                match (read, kept) {
-                    (read, Some(kept)) => this.open_recovered(kept, read, window, cx),
-                    (Ok(disk), None) => {
-                        let text = disk.text.clone();
-                        this.open_file_tab(path.clone(), text, disk, false, false, window, cx);
-                    }
-                    (Err(e), None) => notify(
-                        window,
-                        cx,
-                        Notice::new(
-                            Severity::Error,
-                            t!("file-not-opened"),
-                            format!("{}: {e}", path.display()),
-                        ),
-                    ),
-                }
+                this.open_read_file(path.clone(), read, window, cx);
                 if let Some(ix) = this.tab_of_file(&path, cx) {
                     this.place_caret(ix, at, window, cx);
                 }
@@ -1145,6 +1133,37 @@ impl MainWindow {
             .ok();
         })
         .detach();
+    }
+
+    /// A tab for the file `path`, just read, with its unsaved text if some was kept.
+    fn open_read_file(
+        &mut self,
+        path: PathBuf,
+        read: Result<saveslot_store::TextFile, saveslot_store::FileError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let kept = self
+            .drafts
+            .recoveries()
+            .into_iter()
+            .find(|r| r.path == path);
+        match (read, kept) {
+            (read, Some(kept)) => self.open_recovered(kept, read, window, cx),
+            (Ok(disk), None) => {
+                let text = disk.text.clone();
+                self.open_file_tab(path, text, disk, false, false, window, cx);
+            }
+            (Err(e), None) => notify(
+                window,
+                cx,
+                Notice::new(
+                    Severity::Error,
+                    t!("file-not-opened"),
+                    format!("{}: {e}", path.display()),
+                ),
+            ),
+        }
     }
 
     fn place_caret(
@@ -2600,9 +2619,12 @@ impl MainWindow {
                             this.show_history(key, window, cx);
                         }
                     }
-                    QueryEvent::SwitchSource { profile, path } => {
-                        this.disconnect_to(Some((*profile, path.clone())), window, cx)
-                    }
+                    QueryEvent::SwitchSource { profile, path } => this.disconnect_to(
+                        Some((*profile, After::File(path.clone()))),
+                        false,
+                        window,
+                        cx,
+                    ),
                     QueryEvent::DdlExecuted { database, schemas } => {
                         // The sidebar reloads the expanded stale nodes; collapsed ones load when opened.
                         this.conns
@@ -3111,13 +3133,15 @@ impl MainWindow {
     }
 
     pub fn disconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.disconnect_to(None, window, cx);
+        self.disconnect_to(None, false, window, cx);
     }
 
-    /// Disconnect, then connect to `next`'s data source and open its file.
+    /// Disconnect, then connect to `next`'s data source and show what is to be shown there. With
+    /// `agreed` the user has said yes to it, and is only asked about what would be lost.
     fn disconnect_to(
         &mut self,
-        next: Option<(uuid::Uuid, PathBuf)>,
+        next: Option<(uuid::Uuid, After)>,
+        agreed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3127,7 +3151,7 @@ impl MainWindow {
             return guard_result_changes(window, cx, n, move |window, cx| {
                 me.update(cx, |w, cx| {
                     w.discard_all_result_changes(cx);
-                    w.disconnect_to(next.clone(), window, cx);
+                    w.disconnect_to(next.clone(), agreed, window, cx);
                 });
             });
         }
@@ -3148,8 +3172,16 @@ impl MainWindow {
             .tabs
             .iter()
             .any(|t| t.query_view().is_some_and(|q| q.read(cx).tx_open()));
-        // Always asked: the button sits next to harmless view buttons and closes every tab.
         self.save_drafts(cx);
+        let nothing_to_lose = self.unkept().is_none()
+            && self.uncompiled(cx) == 0
+            && self.table_edits(cx) == 0
+            && !tx_open
+            && !self.conns.read(cx).busy();
+        if agreed && nothing_to_lose {
+            return self.do_disconnect(next, cx);
+        }
+        // Asked otherwise: the button sits next to harmless view buttons and closes every tab.
         let conns = self.conns.read(cx);
         let title = format!("Disconnect from {}?", conns.profile.name);
         let description = if let Some(why) = self.unkept() {
@@ -3187,12 +3219,12 @@ impl MainWindow {
         self.do_disconnect(None, cx);
     }
 
-    fn do_disconnect(&mut self, next: Option<(uuid::Uuid, PathBuf)>, cx: &mut Context<Self>) {
+    fn do_disconnect(&mut self, next: Option<(uuid::Uuid, After)>, cx: &mut Context<Self>) {
         self.save_drafts(cx);
         self.conns.update(cx, |c, _| c.close());
         cx.emit(match next {
             None => MainWindowEvent::Closed,
-            Some((profile, path)) => MainWindowEvent::SwitchTo { profile, path },
+            Some((profile, after)) => MainWindowEvent::SwitchTo { profile, after },
         });
     }
 }

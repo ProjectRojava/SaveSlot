@@ -1151,3 +1151,348 @@ fn the_whole_script_runs_whatever_is_selected(cx: &mut TestAppContext) {
     run_in(cx, f.window, &q, Place::Workspace, &all_changed());
     assert_eq!(setting(cx, &q), before);
 }
+
+// ---- from the main window ------------------------------------------------------------------------
+
+/// A data source of the workspace that is an SQLite file in `dir`, and answers.
+fn sqlite_source(
+    cx: &mut TestAppContext,
+    f: &Files,
+    dir: &Path,
+    name: &str,
+) -> (SourceRef, ConnectionProfile) {
+    let profile = ConnectionProfile::sqlite(
+        name,
+        SqliteSettings {
+            path: dir.join(format!("{name}.sqlite")),
+            open_mode: SqliteOpenMode::Create,
+            journal_mode: Default::default(),
+            foreign_keys: true,
+        },
+    );
+    let source = SourceRef::Workspace(profile.id);
+    let store = f.store.clone();
+    let saved = cx.update(|cx| {
+        workspace_state::current(cx)
+            .unwrap()
+            .update(cx, |w, _| w.save_source(&store, &profile))
+    });
+    f.view
+        .read_with(cx, |v, _| v.connections.clone())
+        .update(cx, |m, cx| m.load_workspace(cx));
+    (source, saved.unwrap())
+}
+
+/// Wait for a main window that is on `profile`.
+fn arrive(cx: &mut TestAppContext, f: &mut Files, profile: &ConnectionProfile) {
+    let view = f.view.clone();
+    let on = |cx: &mut TestAppContext| {
+        view.read_with(cx, |v, cx| {
+            let main = v.main_window.clone()?;
+            (main.read(cx).conns.read(cx).profile.id == profile.id).then_some(main)
+        })
+    };
+    crate::ui_tests::wait_for(cx, "the other main window", |cx| on(cx).is_some());
+    f.main = on(cx).unwrap();
+    cx.run_until_parked();
+}
+
+/// The app with the folder `dir` open, connected to its data source "shop".
+fn at_shop(cx: &mut TestAppContext, dir: &Path) -> (Files, SourceRef) {
+    let mut f = files_app(cx, Some(dir));
+    let (source, profile) = sqlite_source(cx, &f, dir, "shop");
+    cx.update_window(f.window, |_, w, cx| {
+        f.view.update(cx, |v, cx| v.close_main_window(w, cx))
+    })
+    .unwrap();
+    f.view
+        .read_with(cx, |v, _| v.connections.clone())
+        .update(cx, |m, cx| m.connect_with(profile.clone(), None, cx));
+    arrive(cx, &mut f, &profile);
+    (f, source)
+}
+
+/// Choose `l` in the menu `times` times at once.
+fn press(cx: &mut TestAppContext, f: &Files, l: &Listed, times: usize) {
+    cx.update_window(f.window, |_, w, cx| {
+        for _ in 0..times {
+            f.main.update(cx, |m, cx| m.run_configuration(l, w, cx));
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+/// Run `l` and wait for its tab.
+fn run_listed(cx: &mut TestAppContext, f: &Files, l: &Listed) -> Entity<QueryTab> {
+    press(cx, f, l, 1);
+    crate::ui_tests::wait_for(cx, "the file is read", |cx| {
+        f.main
+            .read_with(cx, |m, _| !m.opening_configuration_for_test())
+    });
+    let q = f.tab(cx);
+    finished(cx, &q);
+    q
+}
+
+fn first_cell(cx: &mut TestAppContext, q: &Entity<QueryTab>) -> String {
+    q.read_with(cx, |q, cx| q.first_cell_for_test(cx))
+        .unwrap_or_default()
+}
+
+fn notices(cx: &mut TestAppContext) -> Vec<String> {
+    cx.update(crate::notify::said_for_test)
+}
+
+/// Its script was not even opened.
+fn nothing_ran(cx: &mut TestAppContext, f: &Files) {
+    cx.run_until_parked();
+    f.main.read_with(cx, |m, cx| {
+        for q in m.tabs.iter().filter_map(|t| t.query_view()) {
+            let q = q.read(cx);
+            assert!(q.results.is_empty() && !q.is_running());
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn running_opens_the_file_and_runs_all_of_it(cx: &mut TestAppContext) {
+    let dir = project();
+    fs::write(dir.path().join("a.sql"), "select 41; select 42;").unwrap();
+    let (f, source) = at_shop(cx, &root(&dir));
+    let c = config("Report", inside("a.sql"), source);
+    save(cx, &f, Place::Workspace, &c).unwrap();
+    let l = only(cx, &f);
+    let tabs = f.tabs(cx);
+    let q = run_listed(cx, &f, &l);
+    assert_eq!(titles(cx, &q).len(), 2);
+    assert_eq!(f.tabs(cx), tabs + 1);
+    let last = configs(cx, &f).read_with(cx, |c, _| c.last().map(|l| l.config.id));
+    assert_eq!(last, Some(c.id));
+    // The same tab the next time.
+    run_listed(cx, &f, &l);
+    assert_eq!(f.tabs(cx), tabs + 1);
+}
+
+#[gpui_kit::test]
+fn an_open_tab_runs_its_unsaved_text(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, source) = at_shop(cx, &root(&dir));
+    let c = config("Report", inside("a.sql"), source);
+    save(cx, &f, Place::Workspace, &c).unwrap();
+    let l = only(cx, &f);
+    let q = f.open_file(cx, &root(&dir).join("a.sql"));
+    f.type_text(cx, &q, "select 'typed'");
+    let ran = run_listed(cx, &f, &l);
+    assert_eq!(ran, q);
+    assert_eq!(first_cell(cx, &q), "typed");
+    let disk = fs::read_to_string(dir.path().join("a.sql")).unwrap();
+    assert_eq!(disk, "select 1;", "running saves nothing");
+}
+
+#[gpui_kit::test]
+fn a_console_runs_in_its_own_tab(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, source) = at_shop(cx, &root(&dir));
+    let slot = new_console(cx, &f);
+    let q = f.tab(cx);
+    f.type_text(cx, &q, "select 'console'");
+    let c = config("Mine", Script::Console(slot), source);
+    save(cx, &f, Place::Computer, &c).unwrap();
+    f.open_file(cx, &root(&dir).join("a.sql"));
+    let l = only(cx, &f);
+    assert_eq!(run_listed(cx, &f, &l), q);
+    assert_eq!(first_cell(cx, &q), "console");
+}
+
+#[gpui_kit::test]
+fn a_file_changed_on_disk_runs_as_it_is_now(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, source) = at_shop(cx, &root(&dir));
+    let c = config("Report", inside("a.sql"), source);
+    save(cx, &f, Place::Workspace, &c).unwrap();
+    let l = only(cx, &f);
+    run_listed(cx, &f, &l);
+    fs::write(dir.path().join("a.sql"), "select 'pulled';").unwrap();
+    let q = run_listed(cx, &f, &l);
+    assert_eq!(first_cell(cx, &q), "pulled");
+}
+
+#[gpui_kit::test]
+fn pressing_run_twice_runs_once(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, source) = at_shop(cx, &root(&dir));
+    let c = config("Report", inside("a.sql"), source);
+    save(cx, &f, Place::Workspace, &c).unwrap();
+    let l = only(cx, &f);
+    let tabs = f.tabs(cx);
+    press(cx, &f, &l, 2);
+    let q = f.tab(cx);
+    finished(cx, &q);
+    assert_eq!(f.tabs(cx), tabs + 1);
+    assert_eq!(said(cx, &q, "[1] select 1"), 1);
+    assert_eq!(said(cx, &q, "still running"), 0);
+}
+
+#[gpui_kit::test]
+fn a_file_too_large_for_the_editor_names_the_other_way(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, source) = at_shop(cx, &root(&dir));
+    let c = config("Report", inside("a.sql"), source);
+    save(cx, &f, Place::Workspace, &c).unwrap();
+    let l = only(cx, &f);
+    let path = root(&dir).join("a.sql");
+    let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_len(saveslot_store::MAX_TEXT_FILE + 1).unwrap();
+    press(cx, &f, &l, 1);
+    crate::ui_tests::wait_for(cx, "the file is read", |cx| !notices(cx).is_empty());
+    let want = format!(
+        "{} is larger than 8 MiB. Use Run SQL script… for it.",
+        path.display()
+    );
+    assert_eq!(notices(cx).last(), Some(&want));
+    nothing_ran(cx, &f);
+    // It can be tried again.
+    fs::write(&path, "select 1;").unwrap();
+    let q = run_listed(cx, &f, &l);
+    assert_eq!(titles(cx, &q).len(), 1);
+}
+
+#[gpui_kit::test]
+fn one_that_changed_since_the_menu_opened_does_not_run(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, source) = at_shop(cx, &root(&dir));
+    let mut c = config("Report", inside("a.sql"), source);
+    save(cx, &f, Place::Workspace, &c).unwrap();
+    let old = only(cx, &f);
+    // A colleague's change arrives.
+    c.script = inside("b.sql");
+    let ws = cx.update(|cx| workspace_state::current(cx).unwrap());
+    let change = |cx: &mut TestAppContext,
+                  change: &dyn Fn(&mut saveslot_core::run_config::RunConfigDoc)| {
+        ws.read_with(cx, |w, _| w.open.change_run_configs(change).unwrap());
+    };
+    change(cx, &|doc| doc.set(&c));
+    press(cx, &f, &old, 1);
+    assert_eq!(
+        notices(cx).last().map(String::as_str),
+        Some("Report was changed. Look at it and run it again.")
+    );
+    nothing_ran(cx, &f);
+    let new = only(cx, &f);
+    let q = run_listed(cx, &f, &new);
+    assert_eq!(first_cell(cx, &q), "2");
+
+    change(cx, &|doc| {
+        doc.remove(c.id);
+    });
+    press(cx, &f, &new, 1);
+    assert_eq!(
+        notices(cx).last().map(String::as_str),
+        Some("Report is not there any more.")
+    );
+    assert_eq!(said(cx, &q, "[1] select 2"), 1);
+}
+
+#[gpui_kit::test]
+fn a_broken_one_says_why_and_runs_nothing(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, source) = at_shop(cx, &root(&dir));
+    let c = config("Report", inside("a.sql"), source);
+    save(cx, &f, Place::Workspace, &c).unwrap();
+    // Broken after the menu was drawn.
+    let l = only(cx, &f);
+    fs::remove_file(dir.path().join("a.sql")).unwrap();
+    press(cx, &f, &l, 1);
+    assert!(f.dialog(cx));
+    nothing_ran(cx, &f);
+}
+
+#[gpui_kit::test]
+fn the_wrong_connection_runs_nothing_before_and_after_the_switch(cx: &mut TestAppContext) {
+    let dir = project();
+    let (mut f, _) = at_shop(cx, &root(&dir));
+    let (source, other) = sqlite_source(cx, &f, &root(&dir), "stock");
+    let c = config("Report", inside("a.sql"), source);
+    save(cx, &f, Place::Workspace, &c).unwrap();
+    let l = only(cx, &f);
+    let shop = f.main.clone();
+    press(cx, &f, &l, 1);
+    assert!(f.dialog(cx));
+    nothing_ran(cx, &f);
+    f.key(cx, "escape");
+    let still = f.view.read_with(cx, |v, _| v.main_window.clone());
+    assert_eq!(still, Some(shop), "Cancel stays where it was");
+
+    press(cx, &f, &l, 1);
+    assert!(f.dialog(cx));
+    f.key(cx, "enter");
+    arrive(cx, &mut f, &other);
+    crate::ui_tests::wait_for(cx, "the file is open", |cx| f.tabs(cx) > 0);
+    assert!(!f.dialog(cx), "asked once is enough");
+    f.main.read_with(cx, |m, _| {
+        assert_eq!(m.tabs[m.active.unwrap()].title, "a.sql")
+    });
+    nothing_ran(cx, &f);
+    let last = configs(cx, &f).read_with(cx, |c, _| c.last().map(|l| l.config.id));
+    assert_eq!(last, Some(c.id));
+    assert_eq!(
+        notices(cx).last().map(String::as_str),
+        Some("Report has not run yet. Run it when you are ready.")
+    );
+}
+
+#[gpui_kit::test]
+fn switching_still_asks_about_unsaved_work(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, _) = at_shop(cx, &root(&dir));
+    let (source, _) = sqlite_source(cx, &f, &root(&dir), "stock");
+    let c = config("Report", inside("a.sql"), source);
+    save(cx, &f, Place::Workspace, &c).unwrap();
+    let l = only(cx, &f);
+    new_console(cx, &f);
+    let q = f.tab(cx);
+    set_text(cx, f.window, &q, "begin", 0);
+    crate::query_ui_tests::run(cx, f.window, &q, RunScope::All);
+    finished(cx, &q);
+    assert!(q.read_with(cx, |q, _| q.tx_open()));
+    press(cx, &f, &l, 1);
+    assert!(f.dialog(cx));
+    f.key(cx, "enter");
+    assert!(f.dialog(cx), "the transaction is asked about");
+    f.key(cx, "escape");
+    assert!(q.read_with(cx, |q, _| q.tx_open()));
+    f.view
+        .read_with(cx, |v, _| assert_eq!(v.main_window.as_ref(), Some(&f.main)));
+}
+
+#[gpui_kit::test]
+fn another_connection_forgets_what_was_waiting(cx: &mut TestAppContext) {
+    let dir = project();
+    let f = files_app(cx, Some(dir.path()));
+    // It cannot be reached, so the switch ends at the list of connections.
+    let (shop, profile) = add_source(cx, &f, "shop");
+    let c = config("Report", inside("a.sql"), SourceRef::Workspace(shop));
+    save(cx, &f, Place::Workspace, &c).unwrap();
+    let l = only(cx, &f);
+    press(cx, &f, &l, 1);
+    assert!(f.dialog(cx));
+    f.key(cx, "enter");
+    let rt = cx.update(|cx| cx.global::<AppState>().runtime.clone());
+    for profile in [ConnectionProfile::new("another"), profile] {
+        let fake = SessionHandle::fake(&rt);
+        cx.update_window(f.window, |_, w, cx| {
+            f.view.update(cx, |v, cx| {
+                v.open_main_window(profile.clone(), None, fake, w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let main = f.view.read_with(cx, |v, _| v.main_window.clone().unwrap());
+        assert_eq!(main.read_with(cx, |m, _| m.tabs.len()), 0);
+        cx.update_window(f.window, |_, w, cx| {
+            f.view.update(cx, |v, cx| v.close_main_window(w, cx))
+        })
+        .unwrap();
+    }
+}

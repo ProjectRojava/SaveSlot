@@ -61,8 +61,6 @@ use crate::ui;
 use saveslot_core::timing::ActionTag;
 
 mod compare;
-// Called from the main window in the next commit; this fails to build then.
-#[cfg_attr(not(test), expect(dead_code))]
 mod configured;
 mod file;
 pub use file::FileState;

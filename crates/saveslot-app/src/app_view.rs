@@ -16,7 +16,7 @@ use crate::actions::*;
 use crate::connection_manager::{ConnectionManager, ManagerEvent};
 use crate::i18n::t;
 use crate::keymap::{self, Keymap};
-use crate::main_window::{MainWindow, MainWindowEvent};
+use crate::main_window::{After, MainWindow, MainWindowEvent};
 use crate::notify::{Notice, Severity, notify};
 use crate::profile_connections::{ProfileConnections, ProfileEvent};
 use crate::state::AppState;
@@ -47,8 +47,8 @@ pub struct AppView {
     focus: FocusHandle,
     /// Ends the splash screen when it has played.
     splash_timer: Option<Task<()>>,
-    /// The file to open once the data source it was switched to is connected.
-    reopen: Option<(uuid::Uuid, std::path::PathBuf)>,
+    /// What to show once the data source it was switched to is connected.
+    reopen: Option<(uuid::Uuid, After)>,
     _subs: Vec<Subscription>,
     main_subs: Vec<Subscription>,
 }
@@ -348,9 +348,9 @@ impl AppView {
             window,
             |this, _, ev: &MainWindowEvent, window, cx| match ev {
                 MainWindowEvent::Closed => this.close_main_window(window, cx),
-                MainWindowEvent::SwitchTo { profile, path } => {
+                MainWindowEvent::SwitchTo { profile, after } => {
                     this.close_main_window(window, cx);
-                    this.reopen = Some((*profile, path.clone()));
+                    this.reopen = Some((*profile, after.clone()));
                     let profile = *profile;
                     this.connections.update(cx, |m, cx| {
                         if m.select_profile(profile, cx) {
@@ -389,11 +389,14 @@ impl AppView {
         );
         self.main_subs = vec![s1, s2];
         let restored = ws.read(cx).restored_consoles;
-        // Any other connection forgets the file that was waiting.
-        if let Some((wanted, path)) = self.reopen.take()
+        // Any other connection forgets what was waiting.
+        if let Some((wanted, after)) = self.reopen.take()
             && wanted == profile_id
         {
-            ws.update(cx, |ws, cx| ws.open_file(path, window, cx));
+            ws.update(cx, |ws, cx| match after {
+                After::File(path) => ws.open_file(path, window, cx),
+                After::Configuration(place, id) => ws.show_configuration(place, id, window, cx),
+            });
         }
         self.main_window = Some(ws);
         self.set_menus(cx);

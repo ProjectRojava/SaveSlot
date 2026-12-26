@@ -215,7 +215,7 @@ impl QueryTab {
         .detach();
     }
 
-    fn apply_disk(
+    pub(crate) fn apply_disk(
         &mut self,
         path: &Path,
         read: Result<TextFile, FileError>,

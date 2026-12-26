@@ -860,6 +860,15 @@ run-config-open-transaction = This tab has an open transaction. Commit it or rol
 run-config-no-schemas = The configuration asks for the schema { $schema }, which cannot be chosen on this data source. Nothing has run.
 run-config-schema-set = Schema { $schema }, from the run configuration.
 run-config-smart-on-production = This connection is tagged production, so this shared configuration runs in Smart mode, not Auto-commit.
+run-config-not-run = Nothing has run
+run-config-changed = { $name } was changed. Look at it and run it again.
+run-config-deleted = { $name } is not there any more.
+run-config-cannot-run = { $name } cannot run
+run-config-too-large = { $file } is larger than 8 MiB. Use Run SQL script… for it.
+run-config-elsewhere = { $name } runs on { $source }
+run-config-elsewhere-body = You are connected to { $current }. Nothing has run.
+run-config-switched = Connected to { $source }
+run-config-switched-body = { $name } has not run yet. Run it when you are ready.
 run-config-source-ddl = { $source } is a folder of DDL files, so nothing can run on it.
 
 mapping-title = Data source for { $name }
