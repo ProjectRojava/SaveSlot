@@ -15,6 +15,7 @@ use gpui_kit::{
     TestAppContext, VisualTestContext, Window,
 };
 use saveslot_core::timing::ActionTag;
+#[cfg(unix)]
 use saveslot_core::workspace::Mapping;
 use saveslot_core::{
     ConnectionProfile, DdlSettings, EngineKind, EnvTag, SqliteOpenMode, SqliteSettings,
