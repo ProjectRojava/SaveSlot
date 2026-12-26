@@ -230,7 +230,9 @@ impl MainWindow {
                     .child(Icon::new(IconName::Play).small().flex_shrink_0())
                     .child(div().min_w(px(0.)).max_w(room).truncate().child(name))
                     .on_click(cx.listener(|this, click: &ClickEvent, window, cx| {
-                        // The second click of a double click is not a second run.
+                        // The second click of a double click is not a second run, nor is it the
+                        // title bar's, which would resize the window.
+                        cx.stop_propagation();
                         if click.click_count() < 2 {
                             this.run_last_configuration(window, cx);
                         }

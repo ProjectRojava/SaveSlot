@@ -77,7 +77,9 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 ### Internal
 
 - Design and build plan for run configurations (`docs/superpowers/specs/2026-12-26-run-configurations-design.md`), the decision (ADR-101) and the user pages.
+- Design for run configurations that keep their own script (`docs/superpowers/specs/2026-12-26-run-configuration-scripts-design.md`).
 - Run configurations: the model, the file form and the rules for shared ones in `saveslot-core::run_config`, the two `run.toml` files, the list with what is wrong with each entry, a tab that runs with their settings, the way there from the main window, the title bar menu, search entries and commands, and the edit dialog. Tests run one on a second machine and compare a run with one by hand on every server.
+- Run button in the title bar: a double-click no longer also resizes the window.
 - Run configurations dialog: Enter presses the button that has the focus. The dialog took it for Save, so **Cancel** saved and **Save and run** did not run.
 - Design and build plan for keymaps (`docs/superpowers/specs/2026-12-26-keymaps-design.md`), the decision (ADR-100) and the user page (`docs/user/customization.md`), whose tables a test compares with the presets.
 - Keymaps: areas, commands, key sequences, the file form and the table of shortcuts in `saveslot-core::keymap`. The app makes all its shortcuts from that table, and tests compare it with what GPUI runs.

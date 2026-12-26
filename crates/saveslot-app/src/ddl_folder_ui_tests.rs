@@ -34,7 +34,6 @@ use crate::copy_dialog::CopySource;
 use crate::ddl_problems_tab::DdlProblemsTab;
 use crate::form_model::{DdlForm, FormValues};
 use crate::keymap::{DATA_ACTIONS, NEEDS_SERVER, needs_server};
-use crate::keymap_ui_tests::say_yes;
 use crate::main_window::TabView;
 use crate::palette::{PaletteTab, Target};
 use crate::profile_connections::{ModelPhase, ProfileConnections, ProfileEvent};
@@ -1541,7 +1540,7 @@ fn a_mapped_script_completes_and_does_not_run(cx: &mut TestAppContext) {
     );
     click(cx, c.window, "switch-source", MouseButton::Left);
     assert!(has_dialog(cx, &c), "disconnecting is asked first");
-    say_yes(cx, c.window);
+    crate::keymap_ui_tests::say_yes(cx, c.window);
 
     // The folder opens with the file.
     let c = connected(cx, NAME);
