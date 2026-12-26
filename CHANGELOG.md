@@ -10,6 +10,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - When a newer version of SaveSlot saved your files, SaveSlot now stops and tells you which version you need. It changes nothing.
 - SaveSlot warns you when it cannot keep the text of your consoles and unsaved files for the next start. It asks before you quit or disconnect, so you can save the text first.
 - Settings has a **Keymap** page: choose shortcuts in the style of SaveSlot, DataGrip or VS Code, find a command by name or keys, and reset what you changed. F1 leads there too.
+- Settings → Keymap: change a shortcut by pressing the keys. SaveSlot tells you what else uses them and offers a way out. **Press keys** finds what a shortcut does.
 
 ### Changed
 

@@ -1,28 +1,40 @@
 //! The Keymap page of the Settings window: finds, chooses and resets shortcuts. It changes a draft
 //! of the user's keymap; `save` puts what changed into the file as it is by then, and in use.
 
+mod record;
+mod shortcut_box;
+
 use std::ops::Range;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, Subscription, UniformListScrollHandle,
-    Window, div, px, uniform_list,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role,
+    ScrollStrategy, StatefulInteractiveElement as _, Styled as _, Subscription,
+    UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use saveslot_core::keymap::{
-    Area, Conflict, Entry, KeymapFile, Os, Preset, Row, Source, Table, set,
+    Area, Conflict, Entry, KeymapFile, Keys, Os, Preset, Row, Source, Table, set,
 };
 use saveslot_store::StoreError;
 
 use crate::i18n::t;
 use crate::keymap::{self, CATALOGUE, area_title, humanize, table_of};
+use crate::settings_view::{Page, SettingsView};
 use crate::state::AppState;
 use crate::ui;
+
+#[cfg(test)]
+pub(crate) use record::PAUSE;
+use record::{Recorded, Recorder};
+pub(crate) use shortcut_box::ShortcutBox;
 
 const ROW_HEIGHT: f32 = 32.;
 
@@ -48,7 +60,14 @@ pub struct KeymapPage {
     notice: Option<String>,
     search: Entity<InputState>,
     changed_only: bool,
+    /// Listens for the keys to search for.
+    pressing: Option<(Entity<Recorder>, Subscription)>,
+    /// Only what these keys run is listed.
+    pressed: Option<Keys>,
     lines: Vec<Line>,
+    /// The line that Enter opens.
+    chosen: usize,
+    list_focus: FocusHandle,
     scroll: UniformListScrollHandle,
     _subs: Vec<Subscription>,
 }
@@ -74,7 +93,11 @@ impl KeymapPage {
             notice: loaded.notice,
             search,
             changed_only: false,
+            pressing: None,
+            pressed: None,
             lines: Vec::new(),
+            chosen: 0,
+            list_focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
             _subs: vec![sub],
         };
@@ -84,6 +107,104 @@ impl KeymapPage {
 
     pub fn draft(&self) -> &KeymapFile {
         &self.draft
+    }
+
+    /// The shortcuts the draft makes.
+    pub fn table(&self) -> &Table {
+        &self.table
+    }
+
+    /// Opens the box with the shortcuts of a command.
+    pub fn edit(
+        &mut self,
+        command: &str,
+        area: Area,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<ShortcutBox>> {
+        let row = self.table.row(command, area)?;
+        let (command, name) = (row.command.name, title(row));
+        let page = cx.entity();
+        let view = cx.new(|cx| ShortcutBox::new(page, command, area, cx));
+        let shown = view.clone();
+        window.open_dialog(cx, move |d, _, _| {
+            d.title(name.clone()).w(px(460.)).child(shown.clone())
+        });
+        // The dialog has taken the focus, and gives it back to the list when it closes.
+        view.update(cx, |b, cx| b.focus(window, cx));
+        Some(view)
+    }
+
+    /// Listens for keys and then lists what they run; pressed again, it stops.
+    pub fn search_by_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pressing.take().is_some() {
+            cx.notify();
+            return;
+        }
+        let recorder = Recorder::start(cx);
+        let sub = cx.subscribe_in(&recorder, window, |this, _, ev: &Recorded, _, cx| {
+            this.pressing = None;
+            this.pressed = Some(ev.0.clone());
+            this.refresh(cx);
+        });
+        self.pressing = Some((recorder, sub));
+        cx.notify();
+    }
+
+    pub fn clear_keys(&mut self, cx: &mut Context<Self>) {
+        self.pressed = None;
+        self.refresh(cx);
+    }
+
+    fn released(&self, cx: &mut Context<Self>) {
+        if let Some((recorder, _)) = &self.pressing {
+            recorder.update(cx, |r, _| r.released());
+        }
+    }
+
+    pub fn list_focused(&self, window: &Window) -> bool {
+        self.list_focus.is_focused(window)
+    }
+
+    fn chosen_row(&self) -> Option<&Row> {
+        match self.lines.get(self.chosen)? {
+            Line::Command(ix) => self.table.rows().get(*ix),
+            _ => None,
+        }
+    }
+
+    /// Chooses the next line with a command, `by` lines on or back.
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let mut ix = self.chosen;
+        while let Some(next) = ix.checked_add_signed(by).filter(|i| *i < self.lines.len()) {
+            ix = next;
+            if matches!(self.lines[ix], Line::Command(_)) {
+                self.chosen = ix;
+                self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+                cx.notify();
+                return;
+            }
+        }
+    }
+
+    fn open_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = self.chosen_row() {
+            let (command, area) = (row.command.name, row.area);
+            self.edit(command, area, window, cx);
+        }
+    }
+
+    fn list_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.list_focused(window) {
+            return;
+        }
+        match ev.keystroke.key.as_str() {
+            "up" => self.step(-1, cx),
+            "down" => self.step(1, cx),
+            "enter" | "space" => self.open_chosen(window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
     }
 
     /// How many things a save would change.
@@ -190,7 +311,17 @@ impl KeymapPage {
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value().trim().to_lowercase();
-        self.lines = lines(&self.table, &self.draft, &query, self.changed_only);
+        self.lines = match &self.pressed {
+            Some(keys) => lines_for(&self.table, keys),
+            None => lines(&self.table, &self.draft, &query, self.changed_only),
+        };
+        if !matches!(self.lines.get(self.chosen), Some(Line::Command(_))) {
+            let first = self
+                .lines
+                .iter()
+                .position(|l| matches!(l, Line::Command(_)));
+            self.chosen = first.unwrap_or(0);
+        }
         cx.notify();
     }
 
@@ -204,7 +335,8 @@ impl KeymapPage {
         ))
     }
 
-    fn render_line(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_line(&self, ix: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let chosen = ix == self.chosen && self.list_focused(window);
         let theme = cx.theme();
         let (muted, border) = (theme.muted_foreground, theme.border);
         let line = h_flex()
@@ -238,7 +370,20 @@ impl KeymapPage {
                     keys.join("   ")
                 };
                 let changed = row.source == Source::User;
-                line.child(command(title(row)))
+                let label = format!("{}, {}: {keys}", title(row), area_title(area));
+                line.role(Role::ListItem)
+                    .aria_label(label)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(cx.theme().list_hover))
+                    .when(chosen, |d| {
+                        d.bg(cx.theme().list_active).aria_active_descendant()
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.chosen = ix;
+                        window.focus(&this.list_focus, cx);
+                        this.open_chosen(window, cx);
+                    }))
+                    .child(command(title(row)))
                     .child(
                         div()
                             .flex_shrink_0()
@@ -265,9 +410,13 @@ impl KeymapPage {
                                 t!("keymap-reset", command = humanize(name)),
                             )
                             .xsmall()
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.reset(name, area, cx)),
-                            ),
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    // The line under it would open.
+                                    cx.stop_propagation();
+                                    this.reset(name, area, cx)
+                                },
+                            )),
                         )
                     })
             }
@@ -288,6 +437,11 @@ impl KeymapPage {
     pub fn changed_only_for_test(&mut self, on: bool, cx: &mut Context<Self>) {
         self.changed_only = on;
         self.refresh(cx);
+    }
+
+    #[cfg(test)]
+    pub fn chosen_for_test(&self) -> Option<(&'static str, Area)> {
+        self.chosen_row().map(|r| (r.command.name, r.area))
     }
 
     /// Each line as text: command, keys, note.
@@ -318,6 +472,19 @@ fn title(row: &Row) -> String {
         || humanize(row.command.name),
         |(_, help)| (*help).to_owned(),
     )
+}
+
+/// What the keys run, each under its area, the innermost first.
+fn lines_for(table: &Table, keys: &Keys) -> Vec<Line> {
+    let mut out = Vec::new();
+    for found in table.runs(keys) {
+        let place = table.rows().iter().position(|r| std::ptr::eq(r, found));
+        if let Some(ix) = place {
+            out.push(Line::Head(area_title(found.area).to_owned()));
+            out.push(Line::Command(ix));
+        }
+    }
+    out
 }
 
 /// The list for a search: what the file has wrong, then the areas with their commands.
@@ -405,6 +572,28 @@ impl Render for KeymapPage {
                     .child(Input::new(&self.search).small().cleanable(true)),
             )
             .child(
+                Button::new("keymap-press")
+                    .small()
+                    .outline()
+                    .icon(gpui_kit::assets::IconName::Keyboard)
+                    .label(match (&self.pressing, &self.pressed) {
+                        (Some((recorder, _)), _) => recorder
+                            .read(cx)
+                            .so_far()
+                            .unwrap_or_else(|| t!("keymap-listening")),
+                        (None, Some(keys)) => keys.to_string(),
+                        (None, None) => t!("keymap-press"),
+                    })
+                    .selected(self.pressing.is_some() || self.pressed.is_some())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.pressed.is_some() {
+                            this.clear_keys(cx);
+                        } else {
+                            this.search_by_keys(window, cx);
+                        }
+                    })),
+            )
+            .child(
                 Switch::new("keymap-changed-only")
                     .checked(self.changed_only)
                     .label(t!("keymap-changed-only"))
@@ -425,14 +614,18 @@ impl Render for KeymapPage {
         let list = uniform_list(
             "keymap-list",
             count,
-            cx.processor(|this, range: Range<usize>, _, cx| {
-                range.map(|ix| this.render_line(ix, cx)).collect::<Vec<_>>()
+            cx.processor(|this, range: Range<usize>, window, cx| {
+                range
+                    .map(|ix| this.render_line(ix, window, cx))
+                    .collect::<Vec<_>>()
             }),
         )
         .track_scroll(&self.scroll)
         .size_full();
         v_flex()
             .size_full()
+            .capture_key_up(cx.listener(|this, _, _, cx| this.released(cx)))
+            .on_modifiers_changed(cx.listener(|this, _, _, cx| this.released(cx)))
             .px_6()
             .pb_4()
             .gap(ui::space::MD)
@@ -441,6 +634,11 @@ impl Render for KeymapPage {
             .children(self.notice.clone().map(|n| ui::caption(n, cx)))
             .child(
                 div()
+                    .id("keymap-commands")
+                    .role(Role::List)
+                    .aria_label(t!("settings-cat-keymap"))
+                    .track_focus(&self.list_focus)
+                    .on_key_down(cx.listener(Self::list_key))
                     .flex_1()
                     .min_h_0()
                     .border_1()
@@ -456,6 +654,6 @@ impl Render for KeymapPage {
 }
 
 /// Opens Settings on the Keymap page.
-pub fn open_keymap(window: &mut Window, cx: &mut App) {
-    crate::settings_view::open_settings_page(crate::settings_view::Page::Keymap, window, cx);
+pub fn open_keymap(window: &mut Window, cx: &mut App) -> Entity<SettingsView> {
+    crate::settings_view::open_settings_page(Page::Keymap, window, cx)
 }

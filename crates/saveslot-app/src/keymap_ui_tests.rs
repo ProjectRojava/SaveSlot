@@ -7,8 +7,8 @@ use std::rc::Rc;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Entity, Focusable as _, InputEvent as _, KeyContext,
-    Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseUpEvent,
-    TestAppContext, point, px,
+    KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+    MouseUpEvent, TestAppContext, point, px,
 };
 use saveslot_core::CellInput;
 use saveslot_core::keymap::{Area, Entry, KeymapFile, Keys, Os, Preset};
@@ -16,7 +16,7 @@ use saveslot_core::keymap::{Area, Entry, KeymapFile, Keys, Os, Preset};
 use crate::data_ui_tests::frame;
 use crate::edit_ui_tests::{open_sqlite_table, sel};
 use crate::keymap::{self, CATALOGUE, TEXT_COMMANDS, context};
-use crate::keymap_page::KeymapPage;
+use crate::keymap_page::{KeymapPage, PAUSE, ShortcutBox};
 use crate::query_tab::QueryTab;
 use crate::query_ui_tests::{fake_main_window, new_query, set_text};
 use crate::settings_view::SettingsView;
@@ -1083,4 +1083,435 @@ fn a_failed_save_says_why_and_keeps_the_draft(cx: &mut TestAppContext) {
     assert_eq!(first_keys(cx, "FormatSql", Area::SqlEditor), old);
     let text = std::fs::read_to_string(keymap_file(cx)).unwrap();
     assert_eq!(text, "version = 1\n[sql-editor\n");
+}
+
+struct Editing {
+    window: AnyWindowHandle,
+    settings: Entity<SettingsView>,
+    page: Entity<KeymapPage>,
+    q: Entity<QueryTab>,
+}
+
+/// Settings on the Keymap page, in a window with a console.
+fn editing(cx: &mut TestAppContext, file: &str) -> Editing {
+    let (window, _ws, q) = fake_main_window(cx);
+    if !file.is_empty() {
+        write_keymap(cx, &format!("version = 1\n{file}\n"));
+    }
+    let settings = cx
+        .update_window(window, |_, w, cx| crate::keymap_page::open_keymap(w, cx))
+        .unwrap();
+    let page = page(cx, &settings);
+    draw(cx, window);
+    Editing {
+        window,
+        settings,
+        page,
+        q,
+    }
+}
+
+impl Editing {
+    fn edit(&self, cx: &mut TestAppContext, command: &str, area: Area) -> Entity<ShortcutBox> {
+        let opened = cx
+            .update_window(self.window, |_, w, cx| {
+                self.page.update(cx, |p, cx| p.edit(command, area, w, cx))
+            })
+            .unwrap();
+        draw(cx, self.window);
+        opened.expect("the command can be changed")
+    }
+
+    /// Listens and presses, up to the moment the keys are taken as they are.
+    fn record(&self, cx: &mut TestAppContext, b: &Entity<ShortcutBox>, keys: &str) {
+        self.choose(cx, b, "Add shortcut");
+        cx.simulate_keystrokes(self.window, keys);
+        self.pause(cx);
+    }
+
+    fn pause(&self, cx: &mut TestAppContext) {
+        cx.executor().advance_clock(PAUSE);
+        cx.run_until_parked();
+        draw(cx, self.window);
+    }
+
+    fn choose(&self, cx: &mut TestAppContext, b: &Entity<ShortcutBox>, label: &str) {
+        let all = choices(cx, b);
+        let ix = all.iter().position(|c| c == label);
+        let ix = ix.unwrap_or_else(|| panic!("{label} is not among {all:?}"));
+        cx.update_window(self.window, |_, w, cx| {
+            b.update(cx, |b, cx| b.choose(ix, w, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+        draw(cx, self.window);
+    }
+
+    fn save(&self, cx: &mut TestAppContext) {
+        save(cx, self.window, &self.settings);
+        cx.update_window(self.window, |_, w, cx| w.close_all_dialogs(cx))
+            .unwrap();
+        cx.run_until_parked();
+        draw(cx, self.window);
+    }
+
+    fn keys(&self, cx: &mut TestAppContext, command: &str, area: Area) -> Vec<String> {
+        self.page.read_with(cx, |p, _| {
+            let keys = &p.table().row(command, area).unwrap().keys;
+            keys.iter().map(ToString::to_string).collect()
+        })
+    }
+}
+
+/// Presses keys and lets them go, as a button needs it.
+fn tap(cx: &mut TestAppContext, window: AnyWindowHandle, keys: &str) {
+    let os = cx.read(|cx| cx.platform_info().os);
+    for key in keys.split(' ') {
+        cx.simulate_keystrokes(window, key);
+        let keystroke = Keystroke::parse_with_os(key, os).unwrap();
+        cx.update_window(window, |_, w, cx| {
+            w.dispatch_event(KeyUpEvent { keystroke }.to_platform_input(), cx);
+        })
+        .unwrap();
+        draw(cx, window);
+    }
+}
+
+fn choices(cx: &mut TestAppContext, b: &Entity<ShortcutBox>) -> Vec<String> {
+    b.read_with(cx, |b, cx| {
+        b.choices(cx).into_iter().map(|(label, _)| label).collect()
+    })
+}
+
+fn notes(cx: &mut TestAppContext, b: &Entity<ShortcutBox>) -> String {
+    b.read_with(cx, |b, cx| b.notes(cx).join("\n"))
+}
+
+const MAIN: &str = if cfg!(target_os = "macos") {
+    "Cmd"
+} else {
+    "Ctrl"
+};
+
+#[gpui_kit::test]
+fn a_new_shortcut_works_without_a_restart(cx: &mut TestAppContext) {
+    let e = editing(cx, "");
+    let b = e.edit(cx, "JoinLines", Area::SqlEditor);
+    e.record(cx, &b, "ctrl-alt-p");
+    e.choose(cx, &b, "Use Ctrl+Alt+P");
+    assert!(
+        e.keys(cx, "JoinLines", Area::SqlEditor)
+            .contains(&"Ctrl+Alt+P".to_owned())
+    );
+    e.save(cx);
+    focus_editor(cx, e.window, &e.q);
+    assert_eq!(ran(cx, e.window, "ctrl-alt-p"), ["JoinLines"]);
+}
+
+#[gpui_kit::test]
+fn listening_takes_every_key(cx: &mut TestAppContext) {
+    let e = editing(cx, "");
+    let b = e.edit(cx, "JoinLines", Area::SqlEditor);
+    let recorded = |cx: &mut TestAppContext| b.read_with(cx, |b, _| b.recorded_for_test());
+    // Keys that would close, accept or quit are only recorded.
+    for (keys, text) in [
+        ("secondary-w", format!("{MAIN}+W")),
+        ("secondary-q", format!("{MAIN}+Q")),
+        ("secondary-,", format!("{MAIN}+,")),
+        ("escape", "Esc".to_owned()),
+        ("enter", "Enter".to_owned()),
+        ("tab", "Tab".to_owned()),
+    ] {
+        e.record(cx, &b, keys);
+        assert_eq!(recorded(cx), Some(text), "{keys}");
+        assert!(dialog_open(cx, e.window));
+        e.choose(cx, &b, "Cancel");
+    }
+    // Two steps are complete at once, one after a pause.
+    e.choose(cx, &b, "Add shortcut");
+    cx.simulate_keystrokes(e.window, "ctrl-k");
+    assert_eq!(recorded(cx), None);
+    cx.simulate_keystrokes(e.window, "ctrl-y");
+    assert_eq!(recorded(cx).as_deref(), Some("Ctrl+K Ctrl+Y"));
+    draw(cx, e.window);
+    // Enter accepts.
+    tap(cx, e.window, "enter");
+    assert_eq!(recorded(cx), None);
+    assert!(
+        e.keys(cx, "JoinLines", Area::SqlEditor)
+            .contains(&"Ctrl+K Ctrl+Y".to_owned())
+    );
+    // Escape cancels what was recorded, and only then closes the box.
+    e.record(cx, &b, "ctrl-alt-p");
+    cx.simulate_keystrokes(e.window, "escape");
+    draw(cx, e.window);
+    assert_eq!(recorded(cx), None);
+    assert_eq!(choices(cx, &b), ["Add shortcut"]);
+    assert!(
+        !e.keys(cx, "JoinLines", Area::SqlEditor)
+            .contains(&"Ctrl+Alt+P".to_owned())
+    );
+    // Shift twice is a shortcut, one modifier alone is not.
+    e.choose(cx, &b, "Add shortcut");
+    tap_shift(cx, e.window);
+    e.pause(cx);
+    assert_eq!(choices(cx, &b), ["Cancel"], "it still listens");
+    tap_shift(cx, e.window);
+    tap_shift(cx, e.window);
+    assert_eq!(recorded(cx).as_deref(), Some("Shift Shift"));
+}
+
+/// A key that is held down repeats; that is not a second step.
+#[gpui_kit::test]
+fn a_held_key_is_one_step(cx: &mut TestAppContext) {
+    let e = editing(cx, "");
+    let b = e.edit(cx, "JoinLines", Area::SqlEditor);
+    e.record(cx, &b, "ctrl-alt-p ctrl-alt-p ctrl-alt-p");
+    let recorded = b.read_with(cx, |b, _| b.recorded_for_test());
+    assert_eq!(recorded.as_deref(), Some("Ctrl+Alt+P"));
+}
+
+#[gpui_kit::test]
+fn closing_the_page_while_listening_gives_the_keys_back(cx: &mut TestAppContext) {
+    let e = editing(cx, "");
+    let b = e.edit(cx, "JoinLines", Area::SqlEditor);
+    e.choose(cx, &b, "Add shortcut");
+    let (window, q) = (e.window, e.q.clone());
+    drop((b, e));
+    cx.update_window(window, |_, w, cx| w.close_all_dialogs(cx))
+        .unwrap();
+    cx.run_until_parked();
+    draw(cx, window);
+    focus_editor(cx, window, &q);
+    assert_eq!(ran(cx, window, "secondary-d"), ["DuplicateLine"]);
+}
+
+#[gpui_kit::test]
+fn a_taken_key_offers_two_ways_and_saves_neither_twice(cx: &mut TestAppContext) {
+    let e = editing(cx, "");
+    let b = e.edit(cx, "JoinLines", Area::SqlEditor);
+    e.record(cx, &b, "secondary-d");
+    let what = format!("{MAIN}+D is Duplicate line in SQL editor.");
+    assert!(notes(cx, &b).contains(&what), "{}", notes(cx, &b));
+    assert_eq!(
+        choices(cx, &b),
+        ["Choose other keys", "Take it from Duplicate line", "Cancel"]
+    );
+    e.choose(cx, &b, "Take it from Duplicate line");
+    let d = format!("{MAIN}+D");
+    assert!(e.keys(cx, "JoinLines", Area::SqlEditor).contains(&d));
+    assert!(!e.keys(cx, "DuplicateLine", Area::SqlEditor).contains(&d));
+    let clash = e.page.read_with(cx, |p, _| p.table().conflicts().len());
+    assert_eq!(clash, 0);
+    e.save(cx);
+    focus_editor(cx, e.window, &e.q);
+    assert_eq!(ran(cx, e.window, "secondary-d"), ["JoinLines"]);
+}
+
+#[gpui_kit::test]
+fn a_key_used_further_in_is_a_note_that_can_be_solved(cx: &mut TestAppContext) {
+    let e = editing(cx, "[sql-editor]\nJoinLines = [\"ctrl-alt-p\"]");
+    let b = e.edit(cx, "NewQueryTab", Area::MainWindow);
+    e.record(cx, &b, "ctrl-alt-p");
+    let what = "SQL editor: Ctrl+Alt+P is Join lines there.";
+    assert!(notes(cx, &b).contains(what), "{}", notes(cx, &b));
+    let all = [
+        "Use Ctrl+Alt+P",
+        "Also remove it from Join lines",
+        "Choose other keys",
+        "Cancel",
+    ];
+    assert_eq!(choices(cx, &b), all);
+    // Both may stay: the editor's comes first.
+    e.choose(cx, &b, "Use Ctrl+Alt+P");
+    let has = |cx: &mut TestAppContext, command: &str, area: Area| {
+        e.keys(cx, command, area).contains(&"Ctrl+Alt+P".to_owned())
+    };
+    assert!(has(cx, "NewQueryTab", Area::MainWindow));
+    assert!(has(cx, "JoinLines", Area::SqlEditor));
+    let p = Keys::parse("ctrl-alt-p", Os::current()).unwrap();
+    b.update(cx, |b, cx| b.remove(&p, cx));
+    e.record(cx, &b, "ctrl-alt-p");
+    e.choose(cx, &b, "Also remove it from Join lines");
+    assert!(has(cx, "NewQueryTab", Area::MainWindow));
+    assert!(!has(cx, "JoinLines", Area::SqlEditor));
+}
+
+#[gpui_kit::test]
+fn the_last_key_of_undo_is_not_taken_without_asking(cx: &mut TestAppContext) {
+    let e = editing(cx, "");
+    for command in ["Undo", "Redo", "Cut", "Copy", "Paste", "SelectAll"] {
+        // One key left, so that it is the last one.
+        let row = cx.update(|cx| keymap::table(cx).row(command, Area::Text).unwrap().clone());
+        let title = row.command.places[0].1;
+        let last = row.keys[0].clone();
+        let b = e.edit(cx, command, Area::Text);
+        for keys in &row.keys[1..] {
+            b.update(cx, |b, cx| b.remove(keys, cx));
+        }
+        let key = last.to_string();
+        // Removing it, and taking it for another command, both ask.
+        b.update(cx, |b, cx| b.remove(&last, cx));
+        assert_eq!(e.keys(cx, command, Area::Text).join(" "), key, "{command}");
+        assert!(notes(cx, &b).contains(&format!("{title} would have no shortcut")));
+        e.choose(cx, &b, "Keep it");
+
+        let b = e.edit(cx, "NewQueryTab", Area::MainWindow);
+        e.record(cx, &b, &last.gpui());
+        e.choose(cx, &b, &format!("Also remove it from {title}"));
+        assert_eq!(e.keys(cx, command, Area::Text).join(" "), key, "{command}");
+        assert!(notes(cx, &b).contains(&format!("{title} would have no shortcut")));
+        e.choose(cx, &b, "Go on");
+        assert_eq!(e.keys(cx, command, Area::Text), Vec::<String>::new());
+        assert!(e.keys(cx, "NewQueryTab", Area::MainWindow).contains(&key));
+        e.page.update(cx, |p, cx| p.reset_all(cx));
+    }
+}
+
+#[gpui_kit::test]
+fn keys_that_type_are_refused_in_the_editor_with_the_reason(cx: &mut TestAppContext) {
+    let e = editing(cx, "");
+    let b = e.edit(cx, "JoinLines", Area::SqlEditor);
+    e.record(cx, &b, "x");
+    assert!(
+        notes(cx, &b).contains("X types a character here"),
+        "{}",
+        notes(cx, &b)
+    );
+    assert_eq!(choices(cx, &b), ["Choose other keys", "Cancel"]);
+}
+
+#[gpui_kit::test]
+fn a_first_step_that_has_to_wait_gets_a_note(cx: &mut TestAppContext) {
+    let e = editing(cx, "[sql-editor]\nFormatSql = [\"ctrl-alt-p ctrl-alt-f\"]");
+    let b = e.edit(cx, "JoinLines", Area::SqlEditor);
+    e.record(cx, &b, "ctrl-alt-p");
+    let what = "Ctrl+Alt+P waits a moment, because Ctrl+Alt+P Ctrl+Alt+F starts with it.";
+    assert!(notes(cx, &b).contains(what), "{}", notes(cx, &b));
+    assert_eq!(choices(cx, &b)[0], "Use Ctrl+Alt+P");
+}
+
+#[gpui_kit::test]
+fn press_keys_lists_what_they_run_innermost_first(cx: &mut TestAppContext) {
+    let e = editing(
+        cx,
+        "[main-window]\nNewQueryTab = [\"ctrl-alt-p\"]\n[sql-editor]\nJoinLines = [\"ctrl-alt-p\"]",
+    );
+    cx.update_window(e.window, |_, w, cx| {
+        e.page.update(cx, |p, cx| p.search_by_keys(w, cx))
+    })
+    .unwrap();
+    cx.simulate_keystrokes(e.window, "ctrl-alt-p");
+    e.pause(cx);
+    let found = lines(cx, &e.page);
+    assert_eq!(found.len(), 4, "{found:?}");
+    assert_eq!(
+        (found[0].as_str(), found[2].as_str()),
+        ("# SQL editor", "# Main window")
+    );
+    assert!(found[1].starts_with("Join"), "{found:?}");
+    e.page.update(cx, |p, cx| p.clear_keys(cx));
+    assert!(lines(cx, &e.page).len() > 100);
+}
+
+#[gpui_kit::test]
+fn a_key_the_system_takes_gets_a_note(cx: &mut TestAppContext) {
+    let e = editing(cx, "");
+    let b = e.edit(cx, "NewQueryTab", Area::MainWindow);
+    let keys = if cfg!(target_os = "macos") {
+        "cmd-space"
+    } else {
+        "alt-f4"
+    };
+    e.record(cx, &b, keys);
+    assert!(notes(cx, &b).contains("may take"), "{}", notes(cx, &b));
+}
+
+#[gpui_kit::test]
+fn settings_open_without_any_shortcut(cx: &mut TestAppContext) {
+    let e = editing(cx, "");
+    let row = cx.update(|cx| {
+        let row = keymap::table(cx).row("OpenSettings", Area::Everywhere);
+        row.unwrap().clone()
+    });
+    let b = e.edit(cx, "OpenSettings", Area::Everywhere);
+    for keys in &row.keys {
+        b.update(cx, |b, cx| b.remove(keys, cx));
+    }
+    e.save(cx);
+    focus_editor(cx, e.window, &e.q);
+    assert_eq!(ran(cx, e.window, &row.keys[0].gpui()), Vec::<String>::new());
+    assert!(!dialog_open(cx, e.window));
+    let menus = cx.update(|cx| cx.get_menus()).unwrap();
+    let listed = menus.iter().flat_map(|m| &m.items).any(|i| {
+        matches!(i, gpui_kit::OwnedMenuItem::Action { action, .. }
+            if action.name() == "saveslot::OpenSettings")
+    });
+    assert!(listed);
+    // What the menu and the title bar's button send.
+    cx.update_window(e.window, |_, w, cx| {
+        w.dispatch_action(Box::new(crate::actions::OpenSettings), cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(dialog_open(cx, e.window));
+}
+
+/// Without a mouse: choose DataGrip, open the first command, close it, and save.
+#[gpui_kit::test]
+fn the_page_works_by_keyboard(cx: &mut TestAppContext) {
+    let e = editing(cx, "");
+    let press = |cx: &mut TestAppContext, keys: &str| tap(cx, e.window, keys);
+    let mut tabs = 0;
+    let in_list = |cx: &mut TestAppContext| {
+        cx.update_window(e.window, |_, w, cx| e.page.read(cx).list_focused(w))
+            .unwrap()
+    };
+    while !in_list(cx) {
+        press(cx, "tab");
+        tabs += 1;
+        assert!(tabs < 60, "Tab never reaches the list");
+    }
+    // Back over Changed only, Press keys, the search and VS Code.
+    press(
+        cx,
+        "shift-tab shift-tab shift-tab shift-tab shift-tab enter",
+    );
+    let preset = e.page.read_with(cx, |p, _| p.draft().preset);
+    assert_eq!(preset, Preset::DataGrip);
+    press(cx, "tab tab tab tab tab");
+    assert!(in_list(cx));
+    let chosen = |cx: &mut TestAppContext| e.page.read_with(cx, |p, _| p.chosen_for_test());
+    let first = chosen(cx);
+    press(cx, "down");
+    let (command, area) = chosen(cx).unwrap();
+    assert_ne!(first, Some((command, area)));
+    // Enter opens the box, starts to listen, and accepts.
+    press(cx, "enter");
+    press(cx, "enter");
+    press(cx, "ctrl-alt-p");
+    e.pause(cx);
+    press(cx, "enter");
+    let keys = e.keys(cx, command, area);
+    assert!(
+        keys.contains(&"Ctrl+Alt+P".to_owned()),
+        "{command}: {keys:?}"
+    );
+    press(cx, "escape");
+    assert!(dialog_open(cx, e.window), "only the box closes");
+    let in_use = |cx: &mut TestAppContext| cx.update(|cx| keymap::file(cx).preset);
+    assert!(in_list(cx), "the focus is back in the list");
+    while in_use(cx) != Preset::DataGrip {
+        press(cx, "tab");
+        tabs += 1;
+        assert!(tabs < 90, "Tab never reaches Save");
+        if cx
+            .update_window(e.window, |_, w, cx| {
+                e.settings.read(cx).save_focused_for_test(w)
+            })
+            .unwrap()
+        {
+            press(cx, "enter");
+        }
+    }
 }

@@ -83,6 +83,11 @@ pub const fn area_title(area: Area) -> &'static str {
 const EXPAND_TEMPLATE: (&str, &str, &str) =
     ("tab", "saveslot::ExpandTemplate", "SqlEditor > Input");
 
+/// The Settings window and the box for one shortcut. A dialog would take Enter for its default
+/// button, which is not the one that has the focus.
+pub const CTX_SETTINGS: &str = "Settings";
+const ENTER_PRESSES_THE_BUTTON: (&str, &str, &str) = ("enter", "zed::NoAction", CTX_SETTINGS);
+
 pub struct Keymap {
     /// The shortcuts of the UI library as it registered them.
     library: Vec<KeyBinding>,
@@ -220,8 +225,9 @@ pub fn install(file: &KeymapFile, cx: &mut App) {
             );
         }
     }
-    let (keys, action, context) = EXPAND_TEMPLATE;
-    add(keys, action, context);
+    for (keys, action, context) in [EXPAND_TEMPLATE, ENTER_PRESSES_THE_BUTTON] {
+        add(keys, action, context);
+    }
     cx.clear_key_bindings();
     cx.bind_keys(all);
     cx.set_global(Keymap {

@@ -443,6 +443,7 @@ pub struct SettingsView {
     tile_attribution: Entity<InputState>,
     search: Entity<InputState>,
     keymap: Entity<KeymapPage>,
+    save_focus: gpui_kit::FocusHandle,
     page: Page,
     modified_only: bool,
     /// The form's scroll position; a new page or search starts at the top.
@@ -605,6 +606,7 @@ impl SettingsView {
             tile_attribution: input(window, cx, draft.map.tile_attribution.clone()),
             search,
             keymap,
+            save_focus: cx.focus_handle(),
             page: Page::Appearance,
             modified_only: false,
             scroll: gpui_kit::ScrollHandle::new(),
@@ -767,6 +769,11 @@ impl SettingsView {
         };
         let t = text.to_owned();
         e.update(cx, |s, cx| s.set_value(t, window, cx));
+    }
+
+    #[cfg(test)]
+    pub fn save_focused_for_test(&self, window: &Window) -> bool {
+        self.save_focus.is_focused(window)
     }
 
     #[cfg(test)]
@@ -1844,6 +1851,7 @@ impl Render for SettingsView {
             .child(
                 Button::new("settings-save")
                     .primary()
+                    .track_focus(&self.save_focus)
                     .label(t!("settings-save"))
                     .disabled(unsaved == 0)
                     .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
@@ -1853,6 +1861,7 @@ impl Render for SettingsView {
         let sidebar = self.render_sidebar(searching, &modified, cx);
         h_flex()
             .id("settings")
+            .key_context(crate::keymap::CTX_SETTINGS)
             .w_full()
             .h(px(DIALOG_HEIGHT))
             .max_h(max_h)
@@ -1896,10 +1905,15 @@ pub fn open_settings_for(query: &str, window: &mut Window, cx: &mut gpui_kit::Ap
     open(view, window, cx);
 }
 
-pub fn open_settings_page(page: Page, window: &mut Window, cx: &mut gpui_kit::App) {
+pub fn open_settings_page(
+    page: Page,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) -> Entity<SettingsView> {
     let view = cx.new(|cx| SettingsView::new(window, cx));
     view.update(cx, |v, cx| v.show_page(page, cx));
-    open(view, window, cx);
+    open(view.clone(), window, cx);
+    view
 }
 
 pub fn open_settings(window: &mut Window, cx: &mut gpui_kit::App) {

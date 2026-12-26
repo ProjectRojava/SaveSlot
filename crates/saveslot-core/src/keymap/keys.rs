@@ -226,6 +226,17 @@ impl Keys {
             .is_some_and(|p| p.is_plain() && (p.key == "space" || p.key.chars().count() == 1))
     }
 
+    /// Whether the system usually keeps these keys to itself, so that no app sees them.
+    pub fn is_taken_by_system(&self, os: Os) -> bool {
+        let known: &[&str] = match os {
+            Os::MacOs => &["cmd-tab", "cmd-shift-tab", "cmd-space"],
+            Os::Windows | Os::Linux => &["alt-tab", "alt-shift-tab", "alt-f4", "ctrl-alt-delete"],
+        };
+        known
+            .iter()
+            .any(|k| Self::parse(k, os).is_ok_and(|k| k.0.first() == self.0.first()))
+    }
+
     /// Whether these are the first step of `other`, so that they would have to wait for it.
     pub fn starts(&self, other: &Self) -> bool {
         self.0.len() < other.0.len() && other.0.starts_with(&self.0)

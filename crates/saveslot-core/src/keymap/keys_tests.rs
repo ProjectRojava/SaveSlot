@@ -147,3 +147,18 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn keys_the_system_takes_for_itself_are_known() {
+    let taken = |text: &str, os: Os| Keys::parse(text, os).unwrap().is_taken_by_system(os);
+    for text in ["cmd-tab", "cmd-space"] {
+        assert!(taken(text, Os::MacOs), "{text}");
+        assert!(!taken(text, Os::Linux), "{text}");
+    }
+    for text in ["alt-tab", "alt-f4", "ctrl-alt-delete"] {
+        assert!(taken(text, Os::Windows), "{text}");
+        assert!(taken(text, Os::Linux), "{text}");
+        assert!(!taken(text, Os::MacOs), "{text}");
+    }
+    assert!(!taken("ctrl-k", Os::Windows));
+}
