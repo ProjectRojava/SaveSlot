@@ -51,9 +51,10 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - SQLite: comparing with DDL files now finds a table that an index, trigger, foreign key or `ALTER TABLE` writes in other capitals.
 - CockroachDB: comparing with DDL files now reads `INT` and `INTEGER`, and arrays of them, as 8 bytes.
 - `INSERT` statements no longer show a false "Column is ambiguous" problem.
+- The "Column is ambiguous" problem now suggests a name that works in your query: the alias, if the table has one.
 - Side-by-side comparisons: the right side now lines up under its heading.
 - Search: an action that you choose with Enter now runs.
-- Screen readers now read every field name and list row in forms, dialogs and lists. Before, they could miss all but the first.
+- Screen readers now read every field name in forms and dialogs, and every row of lists such as sessions, jobs and search results. Before, they could miss all but the first. The connection list and the explorer are not read yet.
 - CockroachDB: stopping a statement no longer sometimes stops the next one too, for example a filter applied right after stopping a slow sort.
 
 ### Internal

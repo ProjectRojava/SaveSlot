@@ -1846,7 +1846,11 @@ impl<'a> Walker<'a> {
     }
 }
 
-fn column_resolved(kind: &SourceKind, source: Option<String>, c: &ColumnInfo) -> Resolved {
+pub(crate) fn column_resolved(
+    kind: &SourceKind,
+    source: Option<String>,
+    c: &ColumnInfo,
+) -> Resolved {
     match kind {
         SourceKind::Object(id) => Resolved::Column {
             owner: ColumnOwner::Object(id.clone()),
