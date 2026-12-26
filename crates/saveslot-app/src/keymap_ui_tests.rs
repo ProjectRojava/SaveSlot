@@ -16,8 +16,10 @@ use saveslot_core::keymap::{Area, Entry, KeymapFile, Keys, Os, Preset};
 use crate::data_ui_tests::frame;
 use crate::edit_ui_tests::{open_sqlite_table, sel};
 use crate::keymap::{self, CATALOGUE, TEXT_COMMANDS, context};
+use crate::keymap_page::KeymapPage;
 use crate::query_tab::QueryTab;
 use crate::query_ui_tests::{fake_main_window, new_query, set_text};
+use crate::settings_view::SettingsView;
 use crate::ui_tests::{open, setup};
 
 /// Every way the areas are found inside each other, outermost first.
@@ -844,4 +846,241 @@ fn no_preset_applies_without_the_review(cx: &mut TestAppContext) {
         });
         assert_eq!(unchanged, Some(1), "{preset:?}: nothing is written");
     }
+}
+
+fn settings(cx: &mut TestAppContext, window: AnyWindowHandle) -> Entity<SettingsView> {
+    cx.update_window(window, |_, w, cx| cx.new(|cx| SettingsView::new(w, cx)))
+        .unwrap()
+}
+
+fn page(cx: &mut TestAppContext, settings: &Entity<SettingsView>) -> Entity<KeymapPage> {
+    settings.read_with(cx, |s, _| s.keymap_for_test())
+}
+
+fn save(cx: &mut TestAppContext, window: AnyWindowHandle, settings: &Entity<SettingsView>) {
+    cx.update_window(window, |_, w, cx| {
+        settings.update(cx, |s, cx| s.save_for_test(w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn lines(cx: &mut TestAppContext, page: &Entity<KeymapPage>) -> Vec<String> {
+    page.read_with(cx, |p, _| p.lines_for_test())
+}
+
+fn keymap_file(cx: &mut TestAppContext) -> std::path::PathBuf {
+    cx.update(|cx| cx.global::<crate::state::AppState>().store.keymap_path())
+}
+
+fn write_keymap(cx: &mut TestAppContext, text: &str) {
+    let path = keymap_file(cx);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// The first shortcut of a command in use.
+fn first_keys(cx: &mut TestAppContext, command: &str, area: Area) -> String {
+    cx.update(|cx| {
+        let row = keymap::table(cx).row(command, area).unwrap();
+        row.keys
+            .first()
+            .map(ToString::to_string)
+            .unwrap_or_default()
+    })
+}
+
+#[gpui_kit::test]
+fn the_page_lists_commands_by_area_with_their_keys(cx: &mut TestAppContext) {
+    let (window, _ws, _q) = fake_main_window(cx);
+    // F9 goes to another command, so Run statement is left without one of its keys.
+    write_keymap(
+        cx,
+        "version = 1\n[sql-editor]\nRunStatement = [\"f9\"]\nFormatSql = [\"f9\"]\n",
+    );
+    let settings = settings(cx, window);
+    let page = page(cx, &settings);
+    let lines = lines(cx, &page);
+    let heads: Vec<&str> = lines.iter().filter_map(|l| l.strip_prefix("# ")).collect();
+    let areas: Vec<&str> = Area::ALL.map(keymap::area_title).to_vec();
+    assert_eq!(heads, areas);
+    let taken: Vec<&String> = lines.iter().filter(|l| l.contains("(F9 is ")).collect();
+    assert_eq!(taken.len(), 1, "{lines:#?}");
+    assert!(
+        taken[0].contains(": (") || taken[0].contains(":  ("),
+        "{}",
+        taken[0]
+    );
+    let fixed = lines.iter().filter(|l| l.ends_with("[fixed]")).count();
+    assert_eq!(fixed, 4);
+    // It draws.
+    cx.update_window(window, |_, w, cx| {
+        crate::keymap_page::open_keymap(w, cx);
+    })
+    .unwrap();
+    draw(cx, window);
+    assert!(dialog_open(cx, window));
+}
+
+#[gpui_kit::test]
+fn search_finds_by_name_and_by_changed_only(cx: &mut TestAppContext) {
+    let (window, _ws, _q) = fake_main_window(cx);
+    write_keymap(
+        cx,
+        "version = 1\n[sql-editor]\nFormatSql = [\"ctrl-alt-p\"]\n",
+    );
+    let settings = settings(cx, window);
+    let page = page(cx, &settings);
+    let search = |cx: &mut TestAppContext, text: &str| {
+        cx.update_window(window, |_, w, cx| {
+            page.update(cx, |p, cx| p.search_for_test(text, w, cx))
+        })
+        .unwrap();
+        lines(cx, &page)
+    };
+    let by_name = search(cx, "FORMAT sql");
+    assert_eq!(by_name.len(), 2, "{by_name:?}");
+    assert_eq!(by_name[0], "# SQL editor");
+    assert!(by_name[1].ends_with(": Ctrl+Alt+P"), "{by_name:?}");
+    assert_eq!(search(cx, "ctrl+alt+p"), by_name);
+    assert_eq!(search(cx, "no such command"), Vec::<String>::new());
+    search(cx, "");
+    page.update(cx, |p, cx| p.changed_only_for_test(true, cx));
+    assert_eq!(lines(cx, &page), by_name);
+}
+
+#[gpui_kit::test]
+fn another_preset_shows_at_once_and_works_after_save(cx: &mut TestAppContext) {
+    let (window, _ws, q) = fake_main_window(cx);
+    let store = cx.update(|cx| cx.global::<crate::state::AppState>().store.clone());
+    let settings = settings(cx, window);
+    let page = page(cx, &settings);
+    let before = lines(cx, &page);
+    let old = first_keys(cx, "MoveStatementUp", Area::SqlEditor);
+    page.update(cx, |p, cx| p.choose_preset(Preset::DataGrip, cx));
+    assert_ne!(lines(cx, &page), before);
+    assert_eq!(page.read_with(cx, |p, _| p.changed()), 1);
+    assert_eq!(first_keys(cx, "MoveStatementUp", Area::SqlEditor), old);
+
+    // The menus show the keys that were in use when they were set.
+    cx.update(|cx| cx.set_menus(Vec::new()));
+    save(cx, window, &settings);
+    assert!(!cx.update(|cx| cx.get_menus()).unwrap().is_empty());
+    assert_eq!(page.read_with(cx, |p, _| p.changed()), 0);
+    let new = first_keys(cx, "MoveStatementUp", Area::SqlEditor);
+    assert_ne!(new, old);
+    focus_editor(cx, window, &q);
+    assert_eq!(
+        ran(cx, window, "secondary-shift-up"),
+        ["MoveStatementUp"],
+        "{new}"
+    );
+    let help = cx.update(|cx| {
+        crate::help::grouped(keymap::table(cx))
+            .iter()
+            .flat_map(|(_, rows)| rows.iter().map(|r| format!("{:?}", r.keys)))
+            .collect::<Vec<_>>()
+    });
+    let caps = Keys::parse(&new.to_lowercase().replace('+', "-"), Os::current()).unwrap();
+    let shown = format!("{:?}", caps.caps());
+    assert!(help.iter().any(|k| k.contains(&shown)), "{shown}: {help:?}");
+    let loaded = store.load_keymap(Os::current(), &CATALOGUE);
+    assert_eq!(loaded.file.preset, Preset::DataGrip);
+}
+
+#[gpui_kit::test]
+fn own_changes_stay_when_the_preset_changes(cx: &mut TestAppContext) {
+    let (window, _ws, _q) = fake_main_window(cx);
+    write_keymap(
+        cx,
+        "version = 1\n[sql-editor]\nFormatSql = [\"ctrl-alt-p\"]\n",
+    );
+    let settings = settings(cx, window);
+    let page = page(cx, &settings);
+    for preset in [Preset::VsCode, Preset::DataGrip] {
+        page.update(cx, |p, cx| p.choose_preset(preset, cx));
+        save(cx, window, &settings);
+        assert_eq!(first_keys(cx, "FormatSql", Area::SqlEditor), "Ctrl+Alt+P");
+    }
+}
+
+#[gpui_kit::test]
+fn reset_brings_back_one_command_or_all(cx: &mut TestAppContext) {
+    let (window, _ws, _q) = fake_main_window(cx);
+    let shipped = first_keys(cx, "FormatSql", Area::SqlEditor);
+    write_keymap(
+        cx,
+        "version = 1\n[sql-editor]\nFormatSql = [\"ctrl-alt-p\"]\nRunAll = [\"ctrl-alt-q\"]\nJoinLines = []\n",
+    );
+    let settings = settings(cx, window);
+    let page = page(cx, &settings);
+    assert_eq!(first_keys(cx, "FormatSql", Area::SqlEditor), "Ctrl+Alt+P");
+    page.update(cx, |p, cx| p.reset("FormatSql", Area::SqlEditor, cx));
+    assert_eq!(page.read_with(cx, |p, _| p.changed()), 1);
+    save(cx, window, &settings);
+    assert_eq!(first_keys(cx, "FormatSql", Area::SqlEditor), shipped);
+    assert_eq!(first_keys(cx, "RunAll", Area::SqlEditor), "Ctrl+Alt+Q");
+    page.update(cx, |p, cx| p.reset_all(cx));
+    assert_eq!(page.read_with(cx, |p, _| p.changed()), 2);
+    save(cx, window, &settings);
+    assert_ne!(first_keys(cx, "RunAll", Area::SqlEditor), "Ctrl+Alt+Q");
+    let text = std::fs::read_to_string(keymap_file(cx)).unwrap();
+    assert!(!text.contains("RunAll"), "{text}");
+    assert!(!text.contains("JoinLines"), "{text}");
+    assert_ne!(first_keys(cx, "JoinLines", Area::SqlEditor), "");
+}
+
+#[gpui_kit::test]
+fn what_the_file_has_wrong_is_listed_with_the_reason(cx: &mut TestAppContext) {
+    let (window, _ws, _q) = fake_main_window(cx);
+    write_keymap(cx, "version = 1\n[sql-editor]\nRunStatment = [\"f5\"]\n");
+    let settings = settings(cx, window);
+    let page = page(cx, &settings);
+    let lines = lines(cx, &page);
+    let problems: Vec<&String> = lines.iter().filter(|l| l.starts_with("! ")).collect();
+    assert_eq!(problems.len(), 1, "{lines:#?}");
+    assert!(problems[0].contains("RunStatment: "), "{problems:?}");
+}
+
+#[gpui_kit::test]
+fn edits_made_in_the_file_meanwhile_are_not_lost(cx: &mut TestAppContext) {
+    let (window, _ws, _q) = fake_main_window(cx);
+    let settings = settings(cx, window);
+    let page = page(cx, &settings);
+    write_keymap(
+        cx,
+        "version = 1\n[sql-editor]\nFormatSql = [\"ctrl-alt-p\"]\n",
+    );
+    page.update(cx, |p, cx| p.choose_preset(Preset::VsCode, cx));
+    save(cx, window, &settings);
+    assert_eq!(first_keys(cx, "FormatSql", Area::SqlEditor), "Ctrl+Alt+P");
+    let text = std::fs::read_to_string(keymap_file(cx)).unwrap();
+    assert!(
+        text.contains("vs-code") || text.contains("vscode"),
+        "{text}"
+    );
+    assert!(text.contains("ctrl-alt-p"), "{text}");
+}
+
+#[gpui_kit::test]
+fn a_failed_save_says_why_and_keeps_the_draft(cx: &mut TestAppContext) {
+    let (window, _ws, _q) = fake_main_window(cx);
+    cx.update_window(window, |_, w, cx| crate::keymap_page::open_keymap(w, cx))
+        .unwrap();
+    let settings = settings(cx, window);
+    let page = page(cx, &settings);
+    page.update(cx, |p, cx| p.choose_preset(Preset::VsCode, cx));
+    let old = first_keys(cx, "FormatSql", Area::SqlEditor);
+    write_keymap(cx, "version = 1\n[sql-editor\n");
+    save(cx, window, &settings);
+    assert!(dialog_open(cx, window), "Settings stay open");
+    let said = cx.update(crate::notify::said_for_test).join("\n");
+    assert!(said.contains("keymap.toml cannot be read"), "{said}");
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.changed(), 1);
+        assert_eq!(p.draft().preset, Preset::VsCode);
+    });
+    assert_eq!(first_keys(cx, "FormatSql", Area::SqlEditor), old);
+    let text = std::fs::read_to_string(keymap_file(cx)).unwrap();
+    assert_eq!(text, "version = 1\n[sql-editor\n");
 }

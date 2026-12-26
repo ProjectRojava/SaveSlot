@@ -102,6 +102,7 @@ mod info_tab;
 mod inspector;
 mod jobs_tab;
 mod keymap;
+mod keymap_page;
 #[cfg(test)]
 mod keymap_ui_tests;
 #[cfg(test)]

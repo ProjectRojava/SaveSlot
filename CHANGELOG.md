@@ -9,6 +9,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - DDL folders: open a folder of `.sql` files as a data source to browse it, write SQL against it and compare it with a database. Nothing in it runs.
 - When a newer version of SaveSlot saved your files, SaveSlot now stops and tells you which version you need. It changes nothing.
 - SaveSlot warns you when it cannot keep the text of your consoles and unsaved files for the next start. It asks before you quit or disconnect, so you can save the text first.
+- Settings has a **Keymap** page: choose shortcuts in the style of SaveSlot, DataGrip or VS Code, find a command by name or keys, and reset what you changed. F1 leads there too.
 
 ### Changed
 
@@ -69,7 +70,6 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Design and build plan for keymaps (`docs/superpowers/specs/2026-12-26-keymaps-design.md`).
 - Keymaps: areas, commands, key sequences, the file form and the table of shortcuts in `saveslot-core::keymap`. The app makes all its shortcuts from that table, and tests compare it with what GPUI runs.
 - Vendored `Kbd` shows every step of a shortcut (ADR-013).
-- Keymaps in the style of DataGrip and VS Code, not yet offered in Settings.
 - The code passes clippy on Windows again: an import that only a Unix test uses is now Unix-only.
 - Docs: what schema compare does not name with `INHERITS` and partitions, a CockroachDB table with indexes inside, and what changing a shared DDL folder does.
 - ADR-099: a CockroachDB cancel can arrive after its connection closed. Tests use a relay that delivers it late.

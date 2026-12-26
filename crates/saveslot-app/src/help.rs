@@ -182,6 +182,17 @@ pub fn open_shortcuts(window: &mut Window, cx: &mut App) {
                             .child(column(right)),
                     ),
             )
+            .child(
+                h_flex().pt(ui::space::MD).justify_end().child(
+                    Button::new("shortcuts-change")
+                        .small()
+                        .label(t!("keymap-change"))
+                        .on_click(|_, window, cx| {
+                            window.close_dialog(cx);
+                            crate::keymap_page::open_keymap(window, cx);
+                        }),
+                ),
+            )
     });
 }
 

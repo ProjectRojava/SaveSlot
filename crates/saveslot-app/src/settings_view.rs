@@ -24,6 +24,7 @@ use gpui_kit::{
 use saveslot_store::{ThemeChoice, UserSettings};
 
 use crate::i18n::t;
+use crate::keymap_page::KeymapPage;
 use crate::notify::{Notice, Severity, notify};
 use crate::state::AppState;
 use crate::theme;
@@ -44,16 +45,18 @@ pub(crate) enum Page {
     Data,
     Connections,
     History,
+    Keymap,
     Advanced,
 }
 
 impl Page {
-    const ALL: [Page; 6] = [
+    const ALL: [Page; 7] = [
         Page::Appearance,
         Page::Editor,
         Page::Data,
         Page::Connections,
         Page::History,
+        Page::Keymap,
         Page::Advanced,
     ];
 
@@ -64,6 +67,7 @@ impl Page {
             Page::Data => "settings-cat-data",
             Page::Connections => "settings-cat-connections",
             Page::History => "settings-cat-history",
+            Page::Keymap => "settings-cat-keymap",
             Page::Advanced => "settings-cat-advanced",
         })
     }
@@ -75,6 +79,7 @@ impl Page {
             Page::Data => "How table data and query results are fetched and shown.",
             Page::Connections => "Sessions, timeouts and checks for every connection.",
             Page::History => "The statements SaveSlot remembers for you.",
+            Page::Keymap => "Which keys run which command, and where.",
             Page::Advanced => "Logging, external tools and where SaveSlot keeps its files.",
         }
     }
@@ -86,6 +91,7 @@ impl Page {
             Page::Data => IconName::Table,
             Page::Connections => IconName::Plug,
             Page::History => IconName::RotateCcwClock,
+            Page::Keymap => IconName::Keyboard,
             Page::Advanced => IconName::Wrench,
         }
     }
@@ -387,7 +393,7 @@ pub(crate) const SETTINGS: &[Setting] = &[
         Page::Advanced,
         "Files",
         SHORTCUTS,
-        "Your own shortcuts are in keymap.toml, in the configuration folder.",
+        "Choose a keymap and change single shortcuts. They are kept in keymap.toml.",
     ),
     action(
         Page::Advanced,
@@ -436,6 +442,7 @@ pub struct SettingsView {
     mysql_tools_dir: Entity<InputState>,
     tile_attribution: Entity<InputState>,
     search: Entity<InputState>,
+    keymap: Entity<KeymapPage>,
     page: Page,
     modified_only: bool,
     /// The form's scroll position; a new page or search starts at the top.
@@ -474,6 +481,7 @@ impl SettingsView {
         let catalog = cx.global::<theme::ThemeCatalog>();
         let theme_names = [catalog.names(false), catalog.names(true)];
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("settings-search")));
+        let keymap = cx.new(|cx| KeymapPage::new(window, cx));
         let c = &draft.connections;
         let mut this = Self {
             font_family: cx.new(|cx| {
@@ -596,6 +604,7 @@ impl SettingsView {
             }),
             tile_attribution: input(window, cx, draft.map.tile_attribution.clone()),
             search,
+            keymap,
             page: Page::Appearance,
             modified_only: false,
             scroll: gpui_kit::ScrollHandle::new(),
@@ -603,6 +612,8 @@ impl SettingsView {
             _tasks: Vec::new(),
             draft,
         };
+        this._subs
+            .push(cx.observe(&this.keymap, |_, _, cx| cx.notify()));
         // Any typed change can alter the modified markers and the unsaved count.
         let inputs = this.inputs().map(|(e, _)| e.clone());
         this._subs.push(cx.subscribe(
@@ -759,6 +770,11 @@ impl SettingsView {
     }
 
     #[cfg(test)]
+    pub fn keymap_for_test(&self) -> Entity<KeymapPage> {
+        self.keymap.clone()
+    }
+
+    #[cfg(test)]
     pub fn save_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save(window, cx);
     }
@@ -808,6 +824,11 @@ impl SettingsView {
         }
         cx.global_mut::<AppState>().settings.user = new.clone();
         apply(&new, window, cx);
+        if let Err(e) = self.keymap.update(cx, |k, cx| k.save(cx)) {
+            let notice = Notice::new(Severity::Error, t!("keymap-not-saved"), e.to_string());
+            notify(window, cx, notice);
+            return;
+        }
         window.close_dialog(cx);
         notify(
             window,
@@ -1463,12 +1484,15 @@ impl SettingsView {
                 )
             }
             (None, SHORTCUTS) => line(
-                Button::new("show-shortcuts")
+                Button::new("change-shortcuts")
                     .small()
                     .outline()
                     .icon(IconName::Keyboard)
-                    .label("Show shortcuts")
-                    .on_click(|_, window, cx| crate::help::open_shortcuts(window, cx))
+                    .label(t!("keymap-change"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.search.update(cx, |s, cx| s.set_value("", window, cx));
+                        this.show_page(Page::Keymap, cx);
+                    }))
                     .into_any_element(),
             ),
             (None, ABOUT) => line(
@@ -1551,7 +1575,11 @@ impl SettingsView {
             theme.sidebar_accent_foreground,
             theme.sidebar_accent.opacity(0.6),
         );
+        let own_keys = self.keymap.read(cx).draft().entries.len();
         let count = |p: Page| {
+            if p == Page::Keymap {
+                return own_keys;
+            }
             SETTINGS
                 .iter()
                 .filter(|s| s.page == p)
@@ -1646,7 +1674,7 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let collected = self.collect(cx);
         let modified = collected.modified_keys();
-        let unsaved = self.unsaved_keys(&collected, cx).len();
+        let unsaved = self.unsaved_keys(&collected, cx).len() + self.keymap.read(cx).changed();
         let searching = self.searching(cx);
         let shown = self.shown(cx);
         let page = self.page;
@@ -1837,15 +1865,22 @@ impl Render for SettingsView {
                     .h_full()
                     .bg(theme.secondary.opacity(0.35))
                     .child(header)
-                    .child(
+                    .child(if page == Page::Keymap && !searching {
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .child(self.keymap.clone())
+                            .into_any_element()
+                    } else {
                         div()
                             .id("settings-form")
                             .track_scroll(&self.scroll)
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .child(body),
-                    )
+                            .child(body)
+                            .into_any_element()
+                    })
                     .child(footer.bg(theme.background)),
             )
     }
@@ -1858,6 +1893,12 @@ pub fn open_settings_for(query: &str, window: &mut Window, cx: &mut gpui_kit::Ap
     view.update(cx, |v, cx| {
         v.search.update(cx, |s, cx| s.set_value(q, window, cx));
     });
+    open(view, window, cx);
+}
+
+pub fn open_settings_page(page: Page, window: &mut Window, cx: &mut gpui_kit::App) {
+    let view = cx.new(|cx| SettingsView::new(window, cx));
+    view.update(cx, |v, cx| v.show_page(page, cx));
     open(view, window, cx);
 }
 

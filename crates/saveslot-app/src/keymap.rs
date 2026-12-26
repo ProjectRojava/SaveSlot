@@ -86,6 +86,8 @@ const EXPAND_TEMPLATE: (&str, &str, &str) =
 pub struct Keymap {
     /// The shortcuts of the UI library as it registered them.
     library: Vec<KeyBinding>,
+    /// The user's keymap that made the table.
+    file: KeymapFile,
     table: Table,
 }
 
@@ -222,12 +224,21 @@ pub fn install(file: &KeymapFile, cx: &mut App) {
     add(keys, action, context);
     cx.clear_key_bindings();
     cx.bind_keys(all);
-    cx.set_global(Keymap { library, table });
+    cx.set_global(Keymap {
+        library,
+        file: file.clone(),
+        table,
+    });
 }
 
 /// Installs the SaveSlot keymap, for a window that opens before the user's file is known.
 pub fn bind_keys(cx: &mut App) {
     install(&KeymapFile::default(), cx);
+}
+
+/// The user's keymap in use.
+pub fn file(cx: &App) -> &KeymapFile {
+    &cx.global::<Keymap>().file
 }
 
 /// The shortcuts in use.

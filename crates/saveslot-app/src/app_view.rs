@@ -15,6 +15,7 @@ use saveslot_store::WindowState;
 use crate::actions::*;
 use crate::connection_manager::{ConnectionManager, ManagerEvent};
 use crate::i18n::t;
+use crate::keymap::Keymap;
 use crate::main_window::{MainWindow, MainWindowEvent};
 use crate::notify::{Notice, Severity, notify};
 use crate::profile_connections::{ProfileConnections, ProfileEvent};
@@ -94,6 +95,8 @@ impl AppView {
             })
             .detach();
         });
+        // macOS takes the keys of a menu item from the keymap at the moment the menus are set.
+        let keys = cx.observe_global::<Keymap>(|this, cx| this.set_menus(cx));
         let connections = cx.new(|cx| ConnectionManager::new(window, cx));
         let sub = cx.subscribe_in(&connections, window, Self::on_manager_event);
         let manager_focus = connections.read(cx).focus_handle(cx);
@@ -105,7 +108,7 @@ impl AppView {
             focus,
             splash_timer: None,
             reopen: None,
-            _subs: vec![sub, lost],
+            _subs: vec![sub, lost, keys],
             main_subs: Vec::new(),
         }
     }
@@ -329,7 +332,6 @@ impl AppView {
         if let Some(tag) = action {
             conns.update(cx, |c, _| c.adopt_action(tag));
         }
-        cx.set_menus(crate::menus(conns.read(cx).runs_statements()));
         let ws = cx.new(|cx| MainWindow::new(conns.clone(), window, cx));
         let s1 = cx.subscribe_in(
             &ws,
@@ -384,6 +386,7 @@ impl AppView {
             ws.update(cx, |ws, cx| ws.open_file(path, window, cx));
         }
         self.main_window = Some(ws);
+        self.set_menus(cx);
         self.screen = Screen::MainWindow;
         if restored > 0 {
             notify(
@@ -523,13 +526,22 @@ impl AppView {
 
     pub fn close_main_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.main_window = None;
+        self.set_menus(cx);
         self.main_subs.clear();
-        cx.set_menus(crate::menus(true));
         self.screen = Screen::Connections;
         window.set_window_title("SaveSlot");
         let f = self.connections.read(cx).focus_handle(cx);
         window.focus(&f, cx);
         cx.notify();
+    }
+
+    /// The menu bar for what is open, with the keys in use.
+    fn set_menus(&self, cx: &mut Context<Self>) {
+        let runs = self
+            .main_window
+            .as_ref()
+            .is_none_or(|w| w.read(cx).conns.read(cx).runs_statements());
+        cx.set_menus(crate::menus(runs));
     }
 
     fn current_view(&self) -> AnyView {

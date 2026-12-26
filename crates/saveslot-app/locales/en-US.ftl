@@ -171,6 +171,7 @@ settings-cat-editor = Editor
 settings-cat-data = Data
 settings-cat-connections = Connections
 settings-cat-history = History
+settings-cat-keymap = Keymap
 settings-cat-advanced = Advanced
 
 connections-title = Connections
@@ -987,3 +988,27 @@ shortcuts-changed = changed
 keymap-notice-title = Shortcuts
 keymap-not-moved = Your own shortcuts could not be moved to keymap.toml: { $why } They work until you quit, and SaveSlot tries again at the next start.
 keymap-not-all-moved = Your own shortcuts are in keymap.toml now. These could not be moved: { $list }
+
+# Keymap page (keymap_page.rs)
+keymap-change = Change shortcuts…
+keymap-search = Search by name or keys
+keymap-changed-only = Changed only
+keymap-reset-all = Reset all
+keymap-reset = Reset the shortcuts of { $command }
+keymap-count-changed = { $count } changed
+keymap-count-conflicts = { $count ->
+    [one] { $count } conflict
+   *[other] { $count } conflicts
+ }
+keymap-changed = changed
+keymap-conflict = conflict
+keymap-fixed = Fixed
+keymap-none = none
+keymap-taken = { $keys } is { $command }
+keymap-problems = Not used from keymap.toml
+keymap-not-saved = Shortcuts were not saved
+keymap-fixed-move = Move the cursor and select
+keymap-fixed-move-keys = Arrows, Home, End, Page Up, Page Down, also with Shift
+keymap-fixed-delete = Delete a character or the selection
+keymap-fixed-accept = Accept or start a new line, and cancel
+keymap-fixed-tab = Indent, or go to the next field
