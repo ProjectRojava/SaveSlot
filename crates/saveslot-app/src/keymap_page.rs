@@ -6,18 +6,18 @@ mod shortcut_box;
 
 use std::ops::Range;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{
-    Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, HighlightStyle,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role,
-    ScrollStrategy, StatefulInteractiveElement as _, Styled as _, Subscription,
+    ScrollStrategy, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
     UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use saveslot_core::keymap::{
@@ -37,7 +37,9 @@ pub(crate) use record::PAUSE;
 use record::{Recorded, Recorder};
 pub(crate) use shortcut_box::ShortcutBox;
 
-const ROW_HEIGHT: f32 = 32.;
+const ROW_HEIGHT: f32 = 36.;
+/// Of the column with the commands; the shortcuts start after it.
+const COMMAND_WIDTH: f32 = 270.;
 
 /// One line of the list. All are of one height, because only those in view are drawn.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,7 +139,7 @@ impl KeymapPage {
         let view = cx.new(|cx| ShortcutBox::new(page, command, area, cx));
         let shown = view.clone();
         window.open_dialog(cx, move |d, _, _| {
-            d.title(name.clone()).w(px(460.)).child(shown.clone())
+            d.title(name.clone()).w(px(500.)).child(shown.clone())
         });
         // The dialog has taken the focus, and gives it back to the list when it closes.
         view.update(cx, |b, cx| b.focus(window, cx));
@@ -324,7 +326,7 @@ impl KeymapPage {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let query = self.search.read(cx).value().trim().to_lowercase();
+        let query = self.query(cx);
         self.lines = match &self.pressed {
             Some(keys) => lines_for(&self.table, keys),
             None => lines(&self.table, &self.draft, &query, self.changed_only),
@@ -366,12 +368,19 @@ impl KeymapPage {
             .gap(ui::space::MD)
             .items_center()
             .text_size(ui::text::MD);
-        let command = |name: String| div().w(px(280.)).flex_shrink_0().truncate().child(name);
+        let query = self.query(cx);
+        let command = |name: String| {
+            div()
+                .w(px(COMMAND_WIDTH))
+                .flex_shrink_0()
+                .truncate()
+                .child(marked(name, &query, cx))
+        };
         let line = match self.lines.get(ix) {
             None => line,
-            Some(Line::Head(title)) => {
-                line.child(ui::caption(title.clone(), cx).font_weight(FontWeight::SEMIBOLD))
-            }
+            Some(Line::Head(title)) => line
+                .bg(cx.theme().popover)
+                .child(ui::named_label(title.clone()).font_weight(FontWeight::SEMIBOLD)),
             Some(Line::Problem(text)) => line.child(div().truncate().child(text.clone())),
             Some(Line::Fixed(what, keys)) => line
                 .child(command(what.clone()))
@@ -383,13 +392,28 @@ impl KeymapPage {
                 };
                 let (name, area) = (row.command.name, row.area);
                 let keys: Vec<String> = row.keys.iter().map(ToString::to_string).collect();
-                let keys = if keys.is_empty() {
-                    t!("keymap-none")
-                } else {
-                    keys.join("   ")
+                let spoken = match keys.is_empty() {
+                    true => t!("keymap-none"),
+                    false => keys.join(", "),
+                };
+                let shown = match row.keys.is_empty() {
+                    true => h_flex().child(ui::caption(t!("keymap-none"), cx)),
+                    false => shortcuts(&row.keys, cx),
                 };
                 let changed = row.source == Source::User;
-                let label = format!("{}, {}: {keys}", title(row), area_title(area));
+                let note = div()
+                    .id(("keymap-note", ix))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(ui::text::SM)
+                    .text_color(muted)
+                    .when_some(self.note(row), |el, note| {
+                        let full = note.clone();
+                        el.child(note)
+                            .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                    });
+                let label = format!("{}, {}: {spoken}", title(row), area_title(area));
                 line.role(Role::ListItem)
                     .aria_label(label)
                     .cursor_pointer()
@@ -403,45 +427,94 @@ impl KeymapPage {
                         this.open_chosen(window, cx);
                     }))
                     .child(command(title(row)))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .when(row.keys.is_empty(), |d| d.text_color(muted))
-                            .child(keys),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(ui::text::SM)
-                            .text_color(muted)
-                            .children(self.note(row)),
-                    )
+                    .child(shown)
+                    .child(note)
                     .when(self.in_conflict(row), |d| {
                         d.child(ui::badge(t!("keymap-conflict"), cx.theme().warning, cx))
                     })
                     .when(changed, |d| {
-                        d.child(ui::caption(t!("keymap-changed"), cx)).child(
-                            ui::icon_button(
-                                ("keymap-reset", ix),
-                                gpui_kit::assets::IconName::Undo2,
-                                t!("keymap-reset", command = humanize(name)),
+                        d.child(ui::badge(t!("keymap-changed"), cx.theme().primary, cx))
+                            .child(
+                                ui::icon_button(
+                                    ("keymap-reset", ix),
+                                    IconName::Undo2,
+                                    t!("keymap-reset", command = humanize(name)),
+                                )
+                                .xsmall()
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        // The line under it would open.
+                                        cx.stop_propagation();
+                                        this.reset(name, area, cx)
+                                    },
+                                )),
                             )
-                            .xsmall()
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    // The line under it would open.
-                                    cx.stop_propagation();
-                                    this.reset(name, area, cx)
-                                },
-                            )),
-                        )
                     })
+                    // The whole line opens the box; this says so.
+                    .child(
+                        Icon::new(IconName::Pencil)
+                            .size_3()
+                            .flex_shrink_0()
+                            .text_color(muted),
+                    )
             }
         };
         line.border_b_1()
             .border_color(crate::theme::edge(border, 0.4, cx))
+            .into_any_element()
+    }
+
+    fn query(&self, cx: &App) -> String {
+        self.search.read(cx).value().trim().to_lowercase()
+    }
+
+    /// What the list is of, once it is not of everything.
+    fn found(&self, cx: &App) -> Option<String> {
+        let query = self.search.read(cx).value().trim().to_owned();
+        let is_command = |l: &&Line| matches!(l, Line::Command(_) | Line::Fixed(..));
+        let count = self.lines.iter().filter(is_command).count();
+        match &self.pressed {
+            Some(keys) => Some(t!(
+                "keymap-found-keys",
+                count = count,
+                keys = keys.to_string()
+            )),
+            None if !query.is_empty() => Some(t!("keymap-found", count = count, query = query)),
+            None => None,
+        }
+    }
+
+    /// The search: a field for words, or in its place the keys that are pressed.
+    fn search_field(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (primary, muted) = (theme.primary, theme.muted_foreground);
+        let (keys, prompt) = match (&self.pressing, &self.pressed) {
+            (Some((recorder, _)), _) => {
+                (recorder.read(cx).so_far(), Some(t!("keymap-press-prompt")))
+            }
+            (None, Some(keys)) => (Some(keys.clone()), None),
+            (None, None) => {
+                return Input::new(&self.search)
+                    .small()
+                    .cleanable(true)
+                    .prefix(Icon::new(IconName::Search).size_3().text_color(muted))
+                    .into_any_element();
+            }
+        };
+        let prompt = prompt.filter(|_| keys.is_none());
+        h_flex()
+            .debug_selector(|| "keymap-pressed".into())
+            .w_full()
+            .h(px(26.))
+            .px(ui::space::SM)
+            .gap(ui::space::SM)
+            .border_1()
+            .border_color(primary)
+            .rounded(ui::radius(cx))
+            .bg(cx.theme().background)
+            .child(Icon::new(IconName::Keyboard).size_4().text_color(primary))
+            .children(keys.map(|keys| ui::key_caps(&keys, cx)))
+            .children(prompt.map(|p| ui::caption(p, cx)))
             .into_any_element()
     }
 
@@ -488,6 +561,34 @@ impl KeymapPage {
             })
             .collect()
     }
+}
+
+/// The shortcuts of one command, as key caps.
+fn shortcuts(all: &[Keys], cx: &App) -> gpui_kit::Div {
+    let all = all.iter().enumerate();
+    h_flex()
+        .flex_shrink_0()
+        .gap(ui::space::SM)
+        .children(all.map(|(i, keys)| {
+            h_flex()
+                .gap(ui::space::SM)
+                .when(i > 0, |el| el.child(ui::caption(t!("keymap-or"), cx)))
+                .child(ui::key_caps(keys, cx))
+        }))
+}
+
+/// `text` with the place that `query` (in small letters) was found at made to stand out.
+fn marked(text: String, query: &str, cx: &App) -> StyledText {
+    // Only ASCII changes its case here, so that the place is one in `text` too.
+    let place = (!query.is_empty())
+        .then(|| text.to_ascii_lowercase().find(query))
+        .flatten();
+    let mark = HighlightStyle {
+        background_color: Some(crate::theme::tint(cx.theme().primary, 0.30, cx)),
+        ..HighlightStyle::default()
+    };
+    let marks = place.map(|start| (start..start + query.len(), mark));
+    StyledText::new(text).with_highlights(marks)
 }
 
 /// That a command of an inner area has the keys while one is there.
@@ -587,40 +688,46 @@ impl Render for KeymapPage {
         if conflicts > 0 {
             counts.push(t!("keymap-count-conflicts", count = conflicts));
         }
+        let presets = Preset::ALL.map(|preset| {
+            ui::segment(
+                ("keymap-preset", preset as usize),
+                preset_title(preset),
+                self.draft.preset == preset,
+                cx,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.choose_preset(preset, cx)))
+        });
         let presets = h_flex()
-            .gap(ui::space::XS)
-            .children(Preset::ALL.map(|preset| {
-                Button::new(("keymap-preset", preset as usize))
+            .gap(ui::space::MD)
+            .child(ui::named_label(t!("keymap-preset")))
+            .child(ui::segments(presets, cx))
+            .child(ui::spacer())
+            .child(ui::caption(counts.join(" · "), cx))
+            .child(
+                Button::new("keymap-reset-all")
                     .small()
                     .outline()
-                    .label(preset_title(preset))
-                    .selected(self.draft.preset == preset)
-                    .on_click(cx.listener(move |this, _, _, cx| this.choose_preset(preset, cx)))
-            }))
-            .child(div().flex_1())
-            .child(ui::caption(counts.join(" · "), cx));
+                    .label(t!("keymap-reset-all"))
+                    .disabled(!self.has_own())
+                    .on_click(cx.listener(|this, _, _, cx| this.reset_all(cx))),
+            );
+        let by_keys = self.pressing.is_some() || self.pressed.is_some();
         let tools = h_flex()
             .gap(ui::space::MD)
             .items_center()
-            .child(
-                div()
-                    .flex_1()
-                    .child(Input::new(&self.search).small().cleanable(true)),
-            )
+            .child(div().flex_1().min_w_0().child(self.search_field(cx)))
             .child(
                 Button::new("keymap-press")
                     .small()
                     .outline()
-                    .icon(gpui_kit::assets::IconName::Keyboard)
-                    .label(match (&self.pressing, &self.pressed) {
-                        (Some((recorder, _)), _) => recorder
-                            .read(cx)
-                            .so_far()
-                            .unwrap_or_else(|| t!("keymap-listening")),
-                        (None, Some(keys)) => keys.to_string(),
-                        (None, None) => t!("keymap-press"),
+                    .icon(match by_keys {
+                        true => IconName::X,
+                        false => IconName::Keyboard,
                     })
-                    .selected(self.pressing.is_some() || self.pressed.is_some())
+                    .label(match by_keys {
+                        true => t!("keymap-press-stop"),
+                        false => t!("keymap-press"),
+                    })
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.pressed.is_some() {
                             this.clear_keys(cx);
@@ -637,15 +744,17 @@ impl Render for KeymapPage {
                         this.changed_only = *on;
                         this.refresh(cx);
                     })),
-            )
-            .child(
-                Button::new("keymap-reset-all")
-                    .small()
-                    .ghost()
-                    .label(t!("keymap-reset-all"))
-                    .disabled(!self.has_own())
-                    .on_click(cx.listener(|this, _, _, cx| this.reset_all(cx))),
             );
+        let columns = ui::panel_head(cx)
+            .gap(ui::space::MD)
+            .child(
+                div()
+                    .w(px(COMMAND_WIDTH))
+                    .flex_shrink_0()
+                    .child(t!("keymap-column-command")),
+            )
+            .child(div().flex_1().child(t!("keymap-column-keys")))
+            .children(self.found(cx));
         let count = self.lines.len();
         let list = uniform_list(
             "keymap-list",
@@ -669,7 +778,7 @@ impl Render for KeymapPage {
             .child(tools)
             .children(self.notice.clone().map(|n| ui::caption(n, cx)))
             .child(
-                div()
+                ui::panel(cx)
                     .id("keymap-commands")
                     .role(Role::List)
                     .aria_label(t!("settings-cat-keymap"))
@@ -677,13 +786,17 @@ impl Render for KeymapPage {
                     .on_key_down(cx.listener(Self::list_key))
                     .flex_1()
                     .min_h_0()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .rounded(ui::radius(cx))
                     .bg(cx.theme().background)
-                    .map(|d| match count {
-                        0 => d.p(ui::space::LG).child(t!("settings-nothing-found")),
-                        _ => d.child(list),
+                    .child(columns)
+                    .child(match count {
+                        0 => ui::empty_state(
+                            t!("keymap-nothing"),
+                            t!("keymap-nothing-hint"),
+                            Vec::new(),
+                            cx,
+                        )
+                        .into_any_element(),
+                        _ => div().flex_1().min_h_0().child(list).into_any_element(),
                     }),
             )
     }

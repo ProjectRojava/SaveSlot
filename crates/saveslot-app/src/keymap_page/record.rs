@@ -44,11 +44,9 @@ impl Recorder {
         })
     }
 
-    /// What was pressed so far, as people read it.
-    pub fn so_far(&self) -> Option<String> {
-        Keys::parse(&self.presses.join(" "), Os::current())
-            .ok()
-            .map(|k| k.to_string())
+    /// What was pressed so far.
+    pub fn so_far(&self) -> Option<Keys> {
+        Keys::parse(&self.presses.join(" "), Os::current()).ok()
     }
 
     /// A key or modifier went up. macOS does not report a key that goes up while Cmd is down, but

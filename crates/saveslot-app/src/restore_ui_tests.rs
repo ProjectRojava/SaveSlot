@@ -228,6 +228,10 @@ fn text_that_cannot_be_kept_is_said_once_and_asked_about_before_quitting(cx: &mu
             .unwrap()
     };
     assert!(asks(cx));
+    // It takes a moment to slide out.
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(notices(cx, window), before, "the question says it");
     cx.update_window(window, |_, w, cx| w.close_dialog(cx))
         .unwrap();
     cx.run_until_parked();

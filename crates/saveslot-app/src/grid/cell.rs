@@ -146,6 +146,18 @@ pub(crate) fn cell_frame(edit: &EditState, in_range: bool, cx: &App) -> Div {
             .border_1()
             .border_color(theme.danger),
     };
+    // A tint that text reads on is too faint to be noticed there.
+    let edge = match edit {
+        EditState::Modified => Some(theme.warning),
+        EditState::Inserted => Some(theme.success),
+        EditState::Deleted => Some(theme.danger),
+        EditState::Normal | EditState::Error(_) => None,
+    };
+    if let Some(color) = edge
+        && crate::theme::is_high_contrast(cx)
+    {
+        el = el.border_1().border_color(color);
+    }
     if in_range {
         el = if crate::theme::is_pixel(cx) || crate::theme::is_high_contrast(cx) {
             el.border_2().border_color(theme.primary)

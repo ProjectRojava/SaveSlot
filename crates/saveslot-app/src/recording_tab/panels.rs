@@ -21,11 +21,26 @@ const INDENT: f32 = 12.;
 const STACK_PART: f32 = 0.35;
 
 impl RecordingTab {
-    fn heading(text: String, cx: &App) -> Div {
+    /// In place of a list or a table: why there is none.
+    fn note(text: String, cx: &App) -> Div {
         div()
-            .px(ui::space::SM)
-            .py(ui::space::XS)
+            .px(ui::space::MD)
+            .py(ui::space::SM)
             .child(ui::caption(text, cx))
+    }
+
+    /// The name of a part of the tab, above it.
+    pub(super) fn band(icon: IconName, text: String, count: Option<usize>, cx: &App) -> Div {
+        let muted = cx.theme().muted_foreground;
+        ui::panel_head(cx)
+            .text_color(cx.theme().foreground)
+            .child(Icon::new(icon).size_3p5().text_color(muted))
+            .child(
+                ui::named_label(text)
+                    .font_semibold()
+                    .text_size(ui::text::SM),
+            )
+            .children(count.and_then(|n| ui::count(n, cx)))
     }
 
     /// `list` in the place it fills, with the keys that scroll it.
@@ -70,11 +85,17 @@ impl RecordingTab {
 
     pub(super) fn side(&self, r: &Recording, cx: &mut Context<Self>) -> Div {
         let border = cx.theme().border;
+        let calls = r.moments.get(self.at).map_or(0, |m| m.stack.len());
         v_flex()
             .size_full()
             .border_l_1()
             .border_color(border)
-            .child(Self::heading(t!("recording-variables"), cx))
+            .child(Self::band(
+                IconName::Braces,
+                t!("recording-variables"),
+                Some(self.variables.len()),
+                cx,
+            ))
             .child(
                 Self::scrolls(
                     "recording-variables",
@@ -89,9 +110,7 @@ impl RecordingTab {
                 .min_h_0(),
             )
             .child(
-                Self::heading(t!("recording-calls"), cx)
-                    .border_t_1()
-                    .border_color(border),
+                Self::band(IconName::Layers, t!("recording-calls"), Some(calls), cx).border_t_1(),
             )
             .child(self.calls(r, cx))
     }
@@ -104,17 +123,16 @@ impl RecordingTab {
             .min_h_0()
             .track_scroll(&self.variables_area.handle())
             .overflow_y_scroll()
-            .px(ui::space::SM)
             .children(
                 self.as_of
-                    .map(|line| ui::caption(t!("recording-as-of", line = line), cx)),
+                    .map(|line| Self::note(t!("recording-as-of", line = line), cx)),
             );
         if self.variables.is_empty() {
             let why = match self.starting {
                 true => t!("recording-at-declare"),
                 false => t!("recording-no-variables"),
             };
-            return list.child(ui::caption(why, cx));
+            return list.child(Self::note(why, cx));
         }
         let rows: Vec<_> = self
             .variables
@@ -125,12 +143,13 @@ impl RecordingTab {
         list.children(rows)
     }
 
-    fn value(text: Option<&str>, muted: gpui_kit::Hsla, cx: &App) -> Div {
+    /// A record takes one line: its fields can be opened below it.
+    fn value(text: Option<&str>, is_record: bool, muted: gpui_kit::Hsla, cx: &App) -> Div {
         let shown = match text {
             Some(text) => ui::named_label(text.to_owned()),
-            None => ui::named_label("NULL").text_color(muted),
+            None => ui::named_label("NULL").text_color(muted).italic(),
         };
-        ui::data_font(div().flex_1().min_w_0(), cx).child(shown)
+        ui::data_font(div().flex_1().min_w_0(), cx).child(shown.when(is_record, |el| el.truncate()))
     }
 
     fn variable(
@@ -179,7 +198,7 @@ impl RecordingTab {
                     // Under the name, a little further in; the values stay in one column.
                     .child(div().w(px(TOGGLE + INDENT)).flex_shrink_0())
                     .child(name(field, NAME - INDENT, cx).text_color(muted))
-                    .child(Self::value(value.as_deref(), muted, cx))
+                    .child(Self::value(value.as_deref(), false, muted, cx))
             });
         let dot = v.changed.then(|| {
             h_flex()
@@ -190,7 +209,11 @@ impl RecordingTab {
         });
         v_flex()
             .id(("variable", i))
-            .py(px(2.))
+            .px(ui::space::SM)
+            .py(px(4.))
+            .gap(px(2.))
+            .border_b_1()
+            .border_color(crate::theme::edge(cx.theme().border, 0.5, cx))
             .when(v.changed, |el| el.bg(cx.theme().accent.opacity(0.12)))
             .child(
                 h_flex()
@@ -198,7 +221,12 @@ impl RecordingTab {
                     .gap(ui::space::XS)
                     .child(div().w(px(TOGGLE)).flex_shrink_0().children(toggle))
                     .child(name(&v.name, NAME, cx))
-                    .child(Self::value(v.text.as_deref(), muted, cx))
+                    .child(Self::value(
+                        v.text.as_deref(),
+                        !v.fields.is_empty(),
+                        muted,
+                        cx,
+                    ))
                     .children(dot),
             )
             .children(fields)
@@ -252,12 +280,16 @@ impl RecordingTab {
     }
 
     pub(super) fn below(&self, r: &Recording, cx: &mut Context<Self>) -> Div {
-        let tab = |id: &'static str, label: String, below: Below, cx: &mut Context<Self>| {
-            Button::new(id)
-                .small()
-                .ghost()
-                .label(label)
-                .selected(self.below == below)
+        let tab = |id: &'static str, icon, label: String, below: Below, cx: &mut Context<Self>| {
+            let ring = cx.theme().ring;
+            ui::strip_tab(id, icon, label, self.below == below, cx)
+                .debug_selector(move || id.to_owned())
+                .role(Role::Tab)
+                .aria_selected(self.below == below)
+                .tab_index(0)
+                .border_1()
+                .border_color(cx.theme().transparent)
+                .focus_visible(|s| s.border_color(ring))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.below = below;
                     cx.notify();
@@ -266,7 +298,7 @@ impl RecordingTab {
         let messages = t!("recording-messages", count = r.messages.len());
         let body = match self.below {
             Below::Messages if r.messages.is_empty() => {
-                Self::heading(t!("recording-no-messages"), cx).into_any_element()
+                Self::note(t!("recording-no-messages"), cx).into_any_element()
             }
             Below::Messages => {
                 let list = uniform_list(
@@ -296,12 +328,20 @@ impl RecordingTab {
             .border_color(cx.theme().border)
             .child(
                 h_flex()
-                    .px(ui::space::XS)
-                    .py(ui::space::XS)
-                    .gap(ui::space::XS)
-                    .child(tab("recording-messages-tab", messages, Below::Messages, cx))
+                    .flex_shrink_0()
+                    .h(ui::TAB_HEIGHT)
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(tab(
+                        "recording-messages-tab",
+                        IconName::ScrollText,
+                        messages,
+                        Below::Messages,
+                        cx,
+                    ))
                     .child(tab(
                         "recording-result-tab",
+                        IconName::Table,
                         t!("recording-result"),
                         Below::Result,
                         cx,
@@ -325,8 +365,44 @@ impl RecordingTab {
         let m = r.messages.get(i)?;
         let first = m.text.lines().next().unwrap_or_default();
         let full: SharedString = m.text.clone().into();
-        let line = format!("{}: {first}", m.severity);
         let to = m.after.unwrap_or(0);
+        // Moment n is before step n runs, so what that step sends is still to come.
+        let is_later =
+            m.after.is_some_and(|after| after >= self.at) && self.at + 1 < r.moments.len();
+        let mut line = format!("{}: {first}", m.severity);
+        if is_later {
+            line = format!("{line}, {}", t!("recording-message-later"));
+        }
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let color = match m.severity.as_str() {
+            "WARNING" => theme.warning,
+            _ => theme.info,
+        };
+        let shown = h_flex()
+            .w_full()
+            .gap(ui::space::SM)
+            .debug_selector(|| "recording-row".to_owned())
+            .child(
+                div()
+                    .w(px(64.))
+                    .flex_shrink_0()
+                    .text_color(muted)
+                    .child(t!("recording-message-step", step = to + 1)),
+            )
+            .child(ui::badge(
+                m.severity.clone(),
+                if is_later { muted } else { color },
+                cx,
+            ))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .when(is_later, |el| el.text_color(muted))
+                    .child(first.to_owned()),
+            )
+            .children(is_later.then(|| ui::badge(t!("recording-message-later"), muted, cx)));
         Some(
             div()
                 .id(("recording-message-row", i))
@@ -336,8 +412,8 @@ impl RecordingTab {
                         .small()
                         .ghost()
                         .w_full()
-                        .accessibility_label(line.clone())
-                        .child(Self::from_the_left(line))
+                        .accessibility_label(line)
+                        .child(shown)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.go(Some(to), window, cx);
                         })),
@@ -353,9 +429,9 @@ impl RecordingTab {
     fn result(&self, r: &Recording, cx: &mut Context<Self>) -> AnyElement {
         match (&self.result, &r.end) {
             (Some(table), RunEnd::Finished(StatementOutcome::Rows(rows))) => {
-                let more = rows.truncated.then(|| {
-                    Self::heading(t!("recording-first-rows", count = rows.rows.len()), cx)
-                });
+                let more = rows
+                    .truncated
+                    .then(|| Self::note(t!("recording-first-rows", count = rows.rows.len()), cx));
                 v_flex()
                     .size_full()
                     .children(more)
@@ -374,9 +450,9 @@ impl RecordingTab {
                     tag = tag.clone(),
                     count = *rows_affected
                 );
-                Self::heading(said, cx).into_any_element()
+                Self::note(said, cx).into_any_element()
             }
-            _ => Self::heading(t!("recording-no-result"), cx).into_any_element(),
+            _ => Self::note(t!("recording-no-result"), cx).into_any_element(),
         }
     }
 }

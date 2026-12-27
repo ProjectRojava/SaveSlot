@@ -2165,6 +2165,10 @@ fn each_reason_not_to_share_is_shown_before_saving(cx: &mut TestAppContext) {
         "postgres://ada:hunter2@example.com/shop",
     );
     refused(cx, &d, Unfit::SecretValue("link".into()));
+    // The warning is below the value it is about, not at the top of the form.
+    let mut drawn = gpui_kit::VisualTestContext::from_window(f.window, cx);
+    let mut top = |of| drawn.debug_bounds(of).unwrap().top();
+    assert!(top("run-config-unfit") > top("run-config-null-0"));
     value_it(cx, &f, &d, "link", "https://example.com");
     assert_eq!(unfit(cx, &d), None);
     click(cx, &f, "run-config-save");

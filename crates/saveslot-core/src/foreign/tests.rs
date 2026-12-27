@@ -11,6 +11,24 @@ fn parse(url: &str, engine: EngineKind) -> Result<Address, Refusal> {
 }
 
 #[test]
+fn a_driver_of_another_tool_is_called_by_its_database() {
+    for (driver, name) in [
+        ("oracle_thin", "Oracle"),
+        ("oracle", "Oracle"),
+        ("postgres-redshift-jdbc", "Amazon Redshift"),
+        ("sqlserver", "SQL Server"),
+        ("mssql_jdbc_ms_new", "SQL Server"),
+        ("mongo", "MongoDB"),
+        ("redis", "Redis"),
+        ("h2_embedded", "H2"),
+        // One that is not known keeps its name.
+        ("acme_thin", "acme_thin"),
+    ] {
+        assert_eq!(database_name(driver), name);
+    }
+}
+
+#[test]
 fn a_jdbc_url_is_read() {
     for (engine, url, host, port, database) in [
         (

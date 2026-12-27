@@ -296,12 +296,10 @@ async fn follow(
             m.log(id, shortened(run.shown.clone()), cx);
             id
         });
-        if run.output == ToolOutput::Tasks {
-            open_task_log(id, window, cx);
-        }
-        (id, manager, cx.global::<AppState>().runtime.clone())
+        let log = (run.output == ToolOutput::Tasks).then(|| open_task_log(id, window, cx));
+        (id, log, manager, cx.global::<AppState>().runtime.clone())
     });
-    let Ok((id, manager, runtime)) = begun else {
+    let Ok((id, log, manager, runtime)) = begun else {
         return;
     };
     let command = Program {
@@ -375,7 +373,9 @@ async fn follow(
         state = TaskState::Failed(t!("tools-no-window"));
     }
     manager.update(cx, |m, cx| m.finish(id, state, cx));
-    if let Some(notice) = notice {
+    // While its log is on screen, that says how it ended.
+    let is_shown = log.is_some_and(|log| log.upgrade().is_some());
+    if let Some(notice) = notice.filter(|_| !is_shown) {
         cx.update(|window, cx| {
             let notice = match notice.severity {
                 Severity::Error => {

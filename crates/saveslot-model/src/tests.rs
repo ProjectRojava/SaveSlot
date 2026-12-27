@@ -1008,6 +1008,30 @@ mod search {
         assert!(fuzzy_match("ab", "abc").is_none());
     }
 
+    /// Letters that are only scattered over a name do not find it: each word they are in is one
+    /// they begin.
+    #[test]
+    fn letters_in_order_have_to_begin_the_words_they_are_in() {
+        for (name, query) in [
+            ("Filter is not null", "lint"),
+            ("Toggle breakpoint", "lint"),
+            ("Line height", "lint"),
+            ("MySQL and MariaDB client tools folder", "lint"),
+        ] {
+            assert_eq!(fuzzy_match(name, query), None, "{query} vs {name}");
+        }
+        for (name, query) in [
+            ("users", "usr"),
+            ("customer_name", "custnm"),
+            ("Format SQL", "frmt sql"),
+            ("reports/daily.sql", "repdaily"),
+            // The first word that begins with it is not the one that goes on.
+            ("old_order_items", "ordit"),
+        ] {
+            assert!(fuzzy_match(name, query).is_some(), "{query} vs {name}");
+        }
+    }
+
     #[test]
     fn exact_beats_prefix_beats_segments_beats_fuzzy() {
         let ix = index_of(&[

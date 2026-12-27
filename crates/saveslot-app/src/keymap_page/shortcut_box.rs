@@ -1,11 +1,14 @@
 //! The box with the shortcuts of one command: adds one by pressing it, and settles what else has it.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::Cancel;
-use gpui_kit::component::{Sizable as _, h_flex, v_flex};
+use gpui_kit::component::theme::ActiveTheme as _;
+use gpui_kit::component::{Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, Window, div,
+    AnyElement, App, Context, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, Subscription, Window, px,
 };
 use saveslot_core::keymap::{Area, Conflict, KeymapFile, Keys, Os, Row, Table, set, take};
 
@@ -13,6 +16,7 @@ use super::record::{Recorded, Recorder};
 use super::{KeymapPage, inner_area_note};
 use crate::i18n::t;
 use crate::keymap::{CTX_SETTINGS, area_title, humanize, table_of};
+use crate::notify::Severity;
 use crate::ui;
 
 /// Text commands that people cannot do without: their last shortcut goes only after a question.
@@ -188,7 +192,7 @@ impl ShortcutBox {
                 let so_far = recorder.read(cx).so_far();
                 return vec![so_far.map_or_else(
                     || t!("keymap-listening"),
-                    |keys| t!("keymap-listening-more", keys = keys),
+                    |keys| t!("keymap-listening-more", keys = keys.to_string()),
                 )];
             }
             Step::Ask(_, names) => {
@@ -242,6 +246,56 @@ impl ShortcutBox {
             }
         }
         notes
+    }
+
+    /// What the notes come down to.
+    fn verdict(&self, cx: &App) -> String {
+        match &self.step {
+            Step::Ask(..) => t!("keymap-verdict-last"),
+            Step::Recorded(keys) if self.area.refusal(keys).is_some() => {
+                t!("keymap-verdict-refused")
+            }
+            Step::Recorded(keys) if self.holder(keys, cx).is_some() => t!("keymap-verdict-taken"),
+            Step::Recorded(_) => t!("keymap-verdict-note"),
+            Step::Rest | Step::Listening { .. } => t!("keymap-verdict-clash"),
+        }
+    }
+
+    /// Where the pressed keys show, while a shortcut is added.
+    fn pressed(&self, cx: &App) -> Option<Div> {
+        let (keys, hint) = match &self.step {
+            Step::Listening { recorder, .. } => match recorder.read(cx).so_far() {
+                None => (None, t!("keymap-listening-hint")),
+                Some(keys) => (Some(keys), t!("keymap-listening-next")),
+            },
+            Step::Recorded(keys) => (Some(keys.clone()), String::new()),
+            Step::Rest | Step::Ask(..) => return None,
+        };
+        let theme = cx.theme();
+        let is_listening = matches!(self.step, Step::Listening { .. });
+        let (primary, border) = (theme.primary, theme.border);
+        let shown = match &keys {
+            Some(keys) => ui::key_caps(keys, cx),
+            None => h_flex()
+                .gap(ui::space::SM)
+                .child(Icon::new(IconName::Keyboard).size_5().text_color(primary))
+                .child(ui::named_label(t!("keymap-listening-title")).font_semibold()),
+        };
+        Some(
+            v_flex()
+                .w_full()
+                .min_h(px(88.))
+                .p(ui::space::MD)
+                .gap(ui::space::SM)
+                .items_center()
+                .justify_center()
+                .border_1()
+                .border_color(if is_listening { primary } else { border })
+                .rounded(ui::radius(cx))
+                .bg(crate::theme::tint(primary, 0.06, cx))
+                .child(shown)
+                .when(!hint.is_empty(), |el| el.child(ui::caption(hint, cx))),
+        )
     }
 
     /// The commands of inner areas that would take these keys from the command.
@@ -399,51 +453,60 @@ fn same_area_note(keys: &Keys, command: &str, area: Area) -> String {
 impl Render for ShortcutBox {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let keys = self.row(cx).map(|r| r.keys.clone()).unwrap_or_default();
-        let none = keys.is_empty().then(|| ui::caption(t!("keymap-none"), cx));
-        let list =
-            v_flex()
-                .gap(ui::space::XS)
-                .children(none)
-                .children(keys.into_iter().enumerate().map(|(ix, keys)| {
-                    let label = t!("keymap-remove", keys = keys.to_string());
-                    h_flex()
-                        .gap(ui::space::MD)
-                        .items_center()
-                        .child(div().flex_1().child(ui::named_label(keys.to_string())))
-                        .child(
-                            ui::icon_button(
-                                ("keymap-remove", ix),
-                                gpui_kit::assets::IconName::X,
-                                label,
-                            )
-                            .xsmall()
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.remove(&keys, cx);
-                                    // This button is gone.
-                                    window.focus(&this.first, cx);
-                                },
-                            )),
-                        )
-                }));
-        let notes = self.notes(cx);
-        let recorded = match &self.step {
-            Step::Recorded(keys) => Some(ui::named_label(keys.to_string())),
-            _ => None,
+        let rows: Vec<AnyElement> = if keys.is_empty() {
+            vec![ui::caption(t!("keymap-none"), cx).into_any_element()]
+        } else {
+            let row = |(ix, keys): (usize, Keys)| {
+                let label = t!("keymap-remove", keys = keys.to_string());
+                let remove = Button::new(("keymap-remove", ix))
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::Trash)
+                    .label(t!("keymap-remove-short"))
+                    .accessibility_label(label);
+                h_flex()
+                    .gap(ui::space::MD)
+                    .child(ui::key_caps(&keys, cx))
+                    .child(ui::spacer())
+                    .child(remove.on_click(cx.listener(move |this, _, window, cx| {
+                        this.remove(&keys, cx);
+                        // This button is gone.
+                        window.focus(&this.first, cx);
+                    })))
+                    .into_any_element()
+            };
+            keys.into_iter().enumerate().map(row).collect()
         };
-        let choices = self.choices(cx).into_iter().enumerate();
-        let buttons = h_flex()
-            .gap(ui::space::SM)
-            .flex_wrap()
-            .children(choices.map(|(ix, (label, _))| {
+        let list = ui::panel(cx)
+            .child(ui::panel_head(cx).child(ui::named_label(t!("keymap-current"))))
+            .children(ui::rows(rows, cx));
+        // While it listens, the box for the keys says what to do.
+        let notes = match self.step {
+            Step::Listening { .. } => Vec::new(),
+            _ => self.notes(cx),
+        };
+        let notes = (!notes.is_empty()).then(|| {
+            let verdict = self.verdict(cx);
+            ui::message(Severity::Warning, verdict, Some(notes.join("\n")), cx)
+        });
+        let is_listening = matches!(self.step, Step::Listening { .. });
+        let mut buttons: Vec<Button> = self
+            .choices(cx)
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (label, _))| {
                 let button = Button::new(("keymap-choice", ix)).small().label(label);
-                let button = if ix == 0 {
-                    button.primary().track_focus(&self.first)
-                } else {
-                    button.outline()
+                let button = match ix {
+                    // To stop is not what people are here for.
+                    0 if is_listening => button.outline().track_focus(&self.first),
+                    0 => button.primary().track_focus(&self.first),
+                    _ => button.outline(),
                 };
                 button.on_click(cx.listener(move |this, _, window, cx| this.choose(ix, window, cx)))
-            }));
+            })
+            .collect();
+        // The main one is at the end, where dialogs have it.
+        buttons.reverse();
         v_flex()
             .key_context(CTX_SETTINGS)
             .gap(ui::space::MD)
@@ -454,10 +517,18 @@ impl Render for ShortcutBox {
             }))
             .capture_key_up(cx.listener(|this, _, _, cx| this.released(cx)))
             .on_modifiers_changed(cx.listener(|this, _, _, cx| this.released(cx)))
-            .child(ui::caption(area_title(self.area), cx))
+            .child(ui::caption(
+                t!("keymap-works-in", area = area_title(self.area)),
+                cx,
+            ))
             .child(list)
-            .children(recorded)
-            .children(notes.into_iter().map(ui::named_label))
-            .child(buttons)
+            .children(self.pressed(cx))
+            .children(notes)
+            .child(
+                ui::dialog_footer(cx)
+                    .flex_wrap()
+                    .justify_end()
+                    .children(buttons),
+            )
     }
 }

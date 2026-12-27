@@ -398,6 +398,29 @@ fn a_failed_program_opens_no_console_and_says_so(cx: &mut TestAppContext) {
     assert!(sees(cx, &f, &t.log.join("\n")));
 }
 
+/// Its log is on screen, and says how it ended.
+#[gpui_kit::test]
+fn a_failure_is_not_said_again_while_its_log_is_open(cx: &mut TestAppContext) {
+    let dir = project();
+    let (f, _) = at_shop(cx, &root(&dir));
+    let fails = tool(&root(&dir), "exit 3", &[]);
+    start(cx, &f, &fails);
+    ended(cx);
+    assert!(sees(cx, &f, "Failed: exit code 3"));
+    let failed = |cx: &mut TestAppContext| {
+        let titles = cx.update(titles_for_test);
+        titles.iter().filter(|t| t.contains("failed with")).count()
+    };
+    assert_eq!(failed(cx), 0);
+
+    // Closed before it ended.
+    let slow = tool(&root(&dir), "sleep 0.3; exit 3", &[]);
+    start(cx, &f, &slow);
+    close_dialogs(cx, &f);
+    ended(cx);
+    assert_eq!(failed(cx), 1);
+}
+
 #[gpui_kit::test]
 fn cancel_stops_the_program(cx: &mut TestAppContext) {
     let dir = project();

@@ -24,9 +24,9 @@ use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
-    ScrollStrategy, StatefulInteractiveElement as _, Styled as _, Subscription,
-    UniformListScrollHandle, Window, div, px, uniform_list,
+    Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
+    Render, ScrollStrategy, StatefulInteractiveElement as _, Styled as _, Subscription,
+    UniformListScrollHandle, Window, canvas, div, px, uniform_list,
 };
 use saveslot_core::{Capabilities, RelationRef, dialect_for, format_size, group_digits};
 use saveslot_model::{
@@ -248,14 +248,28 @@ pub struct SchemaSidebar {
     /// Quick documentation of the selected object (`Ctrl+Q`).
     quick: Option<QuickPanel>,
     filter: Entity<InputState>,
+    filter_width: Option<Pixels>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
 
-fn filter_placeholder(cx: &App) -> String {
+/// Of the filter's box, what its icon and padding take.
+const FILTER_EDGES: f32 = 34.;
+
+/// The longest hint that fits in the filter's box, which is as wide as `box_width` says: a narrow
+/// explorer would cut a longer one off inside a word.
+fn filter_placeholder(box_width: Option<Pixels>, window: &Window, cx: &App) -> String {
     let label = t!("sidebar-filter-placeholder");
-    with_keys(label, "FocusSidebarFilter", Area::MainWindow, cx)
+    let full = with_keys(label.clone(), "FocusSidebarFilter", Area::MainWindow, cx);
+    let Some(room) = box_width.map(|w| w - px(FILTER_EDGES)) else {
+        return full;
+    };
+    let fits = |text: &String| ui::text_width(text, ui::text::MD, window, cx) <= room;
+    [full, label]
+        .into_iter()
+        .find(fits)
+        .unwrap_or_else(|| t!("sidebar-filter-short"))
 }
 
 impl SchemaSidebar {
@@ -269,12 +283,9 @@ impl SchemaSidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(filter_placeholder(cx)));
-        let s3 = cx.observe_global_in::<Keymap>(window, |this, window, cx| {
-            let text = filter_placeholder(cx);
-            this.filter
-                .update(cx, |f, cx| f.set_placeholder(text, window, cx));
-        });
+        let hint = filter_placeholder(None, window, cx);
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
+        let s3 = cx.observe_global_in::<Keymap>(window, Self::show_filter_hint);
         let s1 = cx.subscribe(&filter, |this: &mut Self, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.rebuild(cx);
@@ -296,12 +307,38 @@ impl SchemaSidebar {
             all_databases,
             quick: None,
             filter,
+            filter_width: None,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             _subs: vec![s1, s2, s3],
         };
         this.bootstrap(cx);
         this
+    }
+
+    fn show_filter_hint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = filter_placeholder(self.filter_width, window, cx);
+        self.filter
+            .update(cx, |f, cx| f.set_placeholder(text, window, cx));
+    }
+
+    /// Follows the width of the filter's box, which only the layout knows.
+    fn watch_filter_width(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.weak_entity();
+        canvas(
+            move |bounds, window, cx| {
+                this.update(cx, |this, cx| {
+                    if this.filter_width != Some(bounds.size.width) {
+                        this.filter_width = Some(bounds.size.width);
+                        this.show_filter_hint(window, cx);
+                    }
+                })
+                .ok();
+            },
+            |_, (), _, _| (),
+        )
+        .absolute()
+        .size_full()
     }
 
     /// Initial state: the default database expanded and its model loading; the first group of its
@@ -1171,7 +1208,7 @@ fn group_icon(group: Group) -> IconName {
     }
 }
 
-fn object_icon(kind: ObjectKind) -> IconName {
+pub(crate) fn object_icon(kind: ObjectKind) -> IconName {
     match kind {
         ObjectKind::Table | ObjectKind::VirtualTable => IconName::Table,
         ObjectKind::PartitionedTable => IconName::Table2,
@@ -2378,12 +2415,18 @@ impl Render for SchemaSidebar {
                     .bg(theme_sidebar)
                     .border_color(border)
                     .child(
-                        div().flex_1().min_w_0().mr(ui::space::XS).child(
-                            Input::new(&self.filter)
-                                .small()
-                                .cleanable(true)
-                                .prefix(Icon::new(IconName::Search).size_3().text_color(muted)),
-                        ),
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .mr(ui::space::XS)
+                            .child(
+                                Input::new(&self.filter)
+                                    .small()
+                                    .cleanable(true)
+                                    .prefix(Icon::new(IconName::Search).size_3().text_color(muted)),
+                            )
+                            .child(self.watch_filter_width(cx)),
                     )
                     .child(self.view_menu(cx))
                     .child(

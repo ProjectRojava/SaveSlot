@@ -12,7 +12,8 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{
-    Disableable as _, IndexPath, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    Disableable as _, IndexPath, Selectable as _, Sizable as _, StyledExt as _, WindowExt as _,
+    h_flex, v_flex,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement,
@@ -1128,6 +1129,13 @@ impl Render for RunConfigDialog {
             (theme.muted_foreground, theme.warning, theme.border)
         };
         let form = &self.form;
+        let unfit = self.unfit(cx);
+        // Each reason goes below the field that is wrong.
+        let wrong = |at: fn(&Unfit) -> bool| {
+            unfit.as_ref().filter(|why| at(why)).map(|why| {
+                below(why.to_string(), warning).debug_selector(|| "run-config-unfit".into())
+            })
+        };
         let mut page = v_flex()
             .id("run-config-page")
             .flex_1()
@@ -1141,6 +1149,7 @@ impl Render for RunConfigDialog {
                 .small()
                 .into_any_element(),
         ));
+        page = page.children(wrong(|w| matches!(w, Unfit::NoName | Unfit::NameTaken)));
         let place = match &form.place {
             Some(place) => Select::new(place)
                 .accessibility_label(t!("run-config-save-in"))
@@ -1149,10 +1158,11 @@ impl Render for RunConfigDialog {
             None => Label::new(t!("run-config-computer")).into_any_element(),
         };
         page = page.child(field(t!("run-config-save-in"), place));
-        if let Some(why) = self.unfit(cx) {
-            page = page.child(below(why.to_string(), warning));
-        }
+        page = page.children(wrong(|w| {
+            matches!(w, Unfit::ScriptOutside | Unfit::SourceNotShared)
+        }));
         page = page.child(field(t!("run-config-runs"), self.script_row(cx)));
+        page = page.children(wrong(|w| matches!(w, Unfit::NoScript)));
         if let Some(copy) = &form.copy {
             let text = t!("run-config-copy-of", name = copy.from.clone());
             page = page.child(below(text, muted));
@@ -1204,13 +1214,17 @@ impl Render for RunConfigDialog {
                 .into_any_element(),
         ));
         if !form.values.is_empty() || form.unread.is_some() {
-            page = page.child(Label::new(t!("run-config-parameters")));
+            let title = ui::named_label(t!("run-config-parameters"));
+            page = page.child(div().pt(ui::space::SM).child(title.font_semibold()));
         }
         if let Some(why) = &form.unread {
             page = page.child(ui::named_label(why.clone()).text_color(warning));
         }
         for (ix, v) in form.values.iter().enumerate() {
             page = page.child(self.value_row(ix, v, cx));
+            if matches!(&unfit, Some(Unfit::SecretValue(name)) if *name == v.name) {
+                page = page.children(wrong(|w| matches!(w, Unfit::SecretValue(_))));
+            }
         }
         h_flex()
             .items_start()

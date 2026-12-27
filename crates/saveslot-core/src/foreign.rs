@@ -109,6 +109,40 @@ pub enum Unreadable {
     Damaged,
 }
 
+/// What people call the database of a driver that SaveSlot has no engine for. The other tools name
+/// their drivers for themselves, such as `oracle_thin`.
+pub fn database_name(driver: &str) -> String {
+    const KNOWN: [(&str, &str); 24] = [
+        ("redshift", "Amazon Redshift"),
+        ("oracle", "Oracle"),
+        ("sqlserver", "SQL Server"),
+        ("mssql", "SQL Server"),
+        ("azure", "Azure SQL"),
+        ("mongo", "MongoDB"),
+        ("redis", "Redis"),
+        ("cassandra", "Cassandra"),
+        ("clickhouse", "ClickHouse"),
+        ("snowflake", "Snowflake"),
+        ("bigquery", "BigQuery"),
+        ("db2", "Db2"),
+        ("duckdb", "DuckDB"),
+        ("firebird", "Firebird"),
+        ("greenplum", "Greenplum"),
+        ("vertica", "Vertica"),
+        ("teradata", "Teradata"),
+        ("sybase", "Sybase"),
+        ("trino", "Trino"),
+        ("presto", "Presto"),
+        ("hive", "Apache Hive"),
+        ("libsql", "libSQL"),
+        ("dynamo", "DynamoDB"),
+        ("h2", "H2"),
+    ];
+    let small = driver.to_ascii_lowercase();
+    let known = KNOWN.iter().find(|(part, _)| small.contains(part));
+    known.map_or_else(|| driver.to_owned(), |(_, name)| (*name).to_owned())
+}
+
 /// What a driver of another tool connects to. CockroachDB is reached as PostgreSQL.
 #[derive(Debug, Clone, Copy)]
 struct Target {

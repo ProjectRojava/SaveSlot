@@ -30,7 +30,7 @@ A connection list never holds two entries for the same target: the same user on 
 
 **Import…** (toolbar) brings over connections from **DBeaver**, **DataGrip** and **Beekeeper Studio**. SaveSlot looks in the usual places and lists what it finds. **Choose file…** reads a file from somewhere else: `data-sources.json` (DBeaver), `dataSources.xml` (DataGrip) or `app.db` (Beekeeper Studio). Nothing is saved before you press **Import**, and the files of the other tool are never changed.
 
-Each row shows where the connection goes and what does not come along. Tick the ones you want. With a workspace open, choose whether to save them on this computer or in the workspace.
+Each row shows where the connection goes, whether it can be imported, and what does not come along. Tick the ones you want. With a workspace open, choose whether to save them on this computer or in the workspace.
 
 - **Passwords are not imported.** SaveSlot asks for each on the first connect.
 - **DBeaver keeps user names encrypted together with the passwords,** so SaveSlot does not read them. Type them in the list, or type one and press **Use for all ticked**.

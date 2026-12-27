@@ -11,8 +11,8 @@ use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Styled as _, Window, div, px,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Styled as _, Window, div, px, relative,
 };
 use saveslot_core::run_config::{Place, Script, SourceRef};
 use saveslot_store::{FileError, MAX_TEXT_FILE};
@@ -72,11 +72,23 @@ pub(crate) fn menu_rows(all: &RunConfigs, runs: bool) -> Vec<MenuRow> {
 /// Wide enough for a reason; a longer text goes on below or ends with an ellipsis.
 const MENU_WIDTH: f32 = 380.;
 
-fn command_item(label: String, name: &'static str) -> PopupMenuItem {
+/// The icon of a line, in a column of its own beside the first line of its text.
+fn line_icon(icon: IconName, color: Hsla) -> impl IntoElement {
+    div()
+        .flex_shrink_0()
+        .pt(px(3.))
+        .child(Icon::new(icon).size_3p5().text_color(color))
+}
+
+fn command_item(label: String, icon: IconName, name: &'static str) -> PopupMenuItem {
     let shown = label.clone();
-    PopupMenuItem::element(move |_, _| {
-        div()
+    PopupMenuItem::element(move |_, cx| {
+        h_flex()
+            .items_start()
+            .py(px(4.))
+            .gap(ui::space::SM)
             .debug_selector(move || name.into())
+            .child(line_icon(icon, cx.theme().muted_foreground))
             .child(shown.clone())
     })
     .accessibility_label(label)
@@ -100,46 +112,62 @@ fn menu_item(ix: usize, row: MenuRow, main: Entity<MainWindow>) -> PopupMenuItem
         }
         MenuRow::SaveTab => {
             let label = t!("run-config-save-tab");
-            command_item(label, "run-config-save-tab").on_click(move |_, window, cx| {
-                let main = main.clone();
-                window.defer(cx, move |window, cx| {
-                    main.update(cx, |w, cx| w.save_as_configuration(window, cx))
-                });
-            })
+            command_item(label, IconName::Plus, "run-config-save-tab").on_click(
+                move |_, window, cx| {
+                    let main = main.clone();
+                    window.defer(cx, move |window, cx| {
+                        main.update(cx, |w, cx| w.save_as_configuration(window, cx))
+                    });
+                },
+            )
         }
         MenuRow::Edit => {
             let label = t!("run-config-edit-all");
-            command_item(label, "run-config-edit-all").on_click(move |_, window, cx| {
-                let main = main.clone();
-                window.defer(cx, move |window, cx| {
-                    run_config_dialog::open(main, Start::List, window, cx);
-                });
-            })
+            command_item(label, IconName::SlidersHorizontal, "run-config-edit-all").on_click(
+                move |_, window, cx| {
+                    let main = main.clone();
+                    window.defer(cx, move |window, cx| {
+                        run_config_dialog::open(main, Start::List, window, cx);
+                    });
+                },
+            )
         }
         MenuRow::Entry(l) => {
             let spoken = format!("{}, {}", l.config.name, l.detail());
-            let icon = if l.problem.is_some() {
-                IconName::TriangleAlert
-            } else {
-                IconName::Play
-            };
             let shown = l.clone();
             PopupMenuItem::element(move |_, cx| {
                 let theme = cx.theme();
-                let color = if shown.problem.is_some() {
-                    theme.warning
-                } else {
-                    theme.muted_foreground
+                let (icon, color) = match shown.problem {
+                    Some(_) => (IconName::TriangleAlert, theme.warning),
+                    None => (IconName::Play, theme.primary),
                 };
-                let detail = Label::new(shown.detail()).text_size(ui::text::SM);
-                v_flex()
+                let small = |text: String, color| {
+                    Label::new(text).text_size(ui::text::SM).text_color(color)
+                };
+                let source = shown.problem.is_none().then(|| {
+                    let source = small(shown.source_name(), theme.muted_foreground);
+                    div().max_w(relative(0.45)).truncate().child(source)
+                });
+                let problem = shown
+                    .problem
+                    .clone()
+                    .map(|why| div().whitespace_normal().child(small(why, color)));
+                h_flex()
                     .w(px(MENU_WIDTH))
-                    .py(px(2.))
+                    .items_start()
+                    .py(px(4.))
+                    .gap(ui::space::SM)
                     .debug_selector(move || format!("run-config-entry-{ix}"))
-                    .child(div().truncate().child(shown.config.name.clone()))
-                    .child(div().whitespace_normal().child(detail.text_color(color)))
+                    .child(line_icon(icon, color))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().child(shown.config.name.clone()))
+                            .children(problem),
+                    )
+                    .children(source)
             })
-            .icon(icon)
             .accessibility_label(spoken)
             .on_click(move |_, window, cx| {
                 let (main, l) = (main.clone(), l.clone());
@@ -232,12 +260,16 @@ fn script_of(q: &Entity<QueryTab>, title: &str, cx: &App) -> Result<TabScript, S
 
 impl MainWindow {
     /// The title bar's button: runs the configuration used last, with the menu beside it. Without
-    /// a last one it is the menu.
+    /// a last one it is the menu, and where nothing runs and there is nothing to choose, nothing.
     pub(super) fn run_configuration_button(
         &self,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
+        let configs = self.run_configs.read(cx);
+        if configs.listed().is_empty() && !self.conns.read(cx).runs_statements() {
+            return None;
+        }
         let main = cx.entity();
         let (for_menu, for_refresh) = (main.clone(), self.run_configs.clone());
         let with_menu = move |button: Button| {
@@ -252,7 +284,8 @@ impl MainWindow {
                         let mut commands = false;
                         for (ix, row) in rows.into_iter().enumerate() {
                             let command = matches!(row, MenuRow::SaveTab | MenuRow::Edit);
-                            if command && !commands && ix > 0 {
+                            let group = matches!(row, MenuRow::Heading(_));
+                            if (group || (command && !commands)) && ix > 0 {
                                 menu = menu.separator();
                             }
                             commands = command;
@@ -270,7 +303,7 @@ impl MainWindow {
                 })
         };
         let Some(last) = self.run_configs.read(cx).last().cloned() else {
-            return with_menu(
+            let button = with_menu(
                 Button::new("tb-run")
                     .debug_selector(|| "title-run-menu".into())
                     .ghost()
@@ -279,8 +312,8 @@ impl MainWindow {
                     .label(t!("run-config-run"))
                     .dropdown_caret(true)
                     .tooltip(t!("run-config-choose")),
-            )
-            .into_any_element();
+            );
+            return Some(button.into_any_element());
         };
         // The bar does not shrink its content: what is left beside the rest of it, for the name.
         let room = (window.viewport_size().width - px(760.)).clamp(px(40.), px(180.));
@@ -290,7 +323,7 @@ impl MainWindow {
             name = name.clone(),
             source = last.source_name()
         );
-        h_flex()
+        let buttons = h_flex()
             .min_w(px(0.))
             .child(
                 Button::new("tb-run-last")
@@ -319,8 +352,8 @@ impl MainWindow {
                     .icon(IconName::ChevronDown)
                     .accessibility_label(t!("run-config-choose"))
                     .tooltip(t!("run-config-choose")),
-            ))
-            .into_any_element()
+            ));
+        Some(buttons.into_any_element())
     }
 
     /// The open tab of the script `path`.

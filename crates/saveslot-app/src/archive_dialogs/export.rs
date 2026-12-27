@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement,
@@ -15,7 +15,9 @@ use gpui_kit::{
 use saveslot_core::archive::Section;
 use saveslot_store::{ExportError, default_export_dir};
 
-use super::{WIDTH, left_out_lines, read_setup, scroll_height, section_name};
+use super::{
+    WIDTH, assurance, left_out_lines, read_setup, scroll_height, section_mark, section_name,
+};
 use crate::i18n::t;
 use crate::keymap::CTX_SETTINGS;
 use crate::notify::{Notice, Severity, notify};
@@ -138,23 +140,17 @@ impl ExportDialog {
 
     fn row(&self, section: Section, count: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let name = section_name(section);
-        let said = match count {
-            0 => t!("archive-nothing-own"),
-            n => t!("archive-items", n = n),
-        };
+        let said = t!("archive-items", n = count);
         let ix = section as usize;
         h_flex()
             // Rows say the same of their section.
             .id(("archive-export-row", ix))
-            .gap(ui::space::SM)
-            .py(ui::space::XS)
+            .gap(ui::space::MD)
             .child(
                 Checkbox::new(("archive-export", ix))
                     .debug_selector(move || format!("archive-export-{ix}"))
                     .accessibility_label(format!("{name}, {said}"))
-                    .label(name)
                     .checked(self.ticked.contains(&section))
-                    .disabled(count == 0)
                     .on_click(cx.listener(move |this, on: &bool, _, cx| {
                         match on {
                             true => this.ticked.insert(section),
@@ -163,20 +159,36 @@ impl ExportDialog {
                         cx.notify();
                     })),
             )
+            .child(section_mark(section, cx))
+            .child(ui::named_label(name))
             .child(ui::spacer())
             .child(ui::caption(said, cx))
     }
 
+    /// The parts that would have no row of their own to tick, in one sentence.
+    fn nothing_own(&self) -> Option<String> {
+        let empty = self.counts.iter().filter(|(_, n)| **n == 0);
+        let mut names: Vec<String> = empty.map(|(s, _)| section_name(*s)).collect();
+        let last = names.pop()?;
+        let names = match names.is_empty() {
+            true => last,
+            false => t!("archive-list", first = names.join(", "), last = last),
+        };
+        Some(t!("archive-nothing-own", names = names))
+    }
+
     fn footer(&self, cx: &mut Context<Self>) -> Div {
-        h_flex()
+        let all = self.counts.values().filter(|n| **n > 0).count();
+        let chosen = t!("archive-chosen", n = self.ticked.len(), all = all);
+        ui::dialog_footer(cx)
             // Enter presses the button that has the focus.
             .key_context(CTX_SETTINGS)
-            .w_full()
-            .gap(ui::space::SM)
+            .children((all > 0).then(|| ui::caption(chosen, cx)))
             .child(ui::spacer())
             .child(
                 Button::new("archive-export-cancel")
                     .small()
+                    .outline()
                     .label(t!("connections-cancel"))
                     .on_click(|_, window, cx| window.close_dialog(cx)),
             )
@@ -194,27 +206,29 @@ impl ExportDialog {
 
 impl Render for ExportDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let danger = cx.theme().danger;
         let rows: Vec<Stateful<Div>> = self
             .counts
             .clone()
             .into_iter()
+            .filter(|(_, count)| *count > 0)
             .map(|(section, count)| self.row(section, count, cx))
             .collect();
+        let rows =
+            (!rows.is_empty()).then(|| ui::panel(cx).flex_shrink_0().children(ui::rows(rows, cx)));
         let problems = left_out_lines(&self.problems, cx);
+        let failed = self.failed.clone().map(|why| {
+            ui::message(
+                Severity::Error,
+                t!("archive-nothing-exported"),
+                Some(why),
+                cx,
+            )
+        });
         v_flex()
             .key_context(CTX_SETTINGS)
             .gap(ui::space::MD)
-            .children(self.failed.clone().map(|why| {
-                v_flex()
-                    .p(ui::space::MD)
-                    .gap(ui::space::XS)
-                    .rounded(ui::radius(cx))
-                    .border_1()
-                    .border_color(danger)
-                    .child(ui::named_label(t!("archive-nothing-exported")).text_color(danger))
-                    .child(ui::named_label(why))
-            }))
+            .child(ui::caption(t!("archive-choose"), cx))
+            .children(failed)
             .children(
                 self.counts
                     .is_empty()
@@ -226,10 +240,12 @@ impl Render for ExportDialog {
                     .track_focus(&self.start)
                     .max_h(scroll_height(window))
                     .overflow_y_scroll()
+                    .gap(ui::space::MD)
                     .children(rows)
+                    .children(self.nothing_own().map(|text| ui::caption(text, cx)))
                     .children(problems),
             )
-            .child(ui::caption(t!("archive-holds"), cx))
+            .child(assurance(IconName::Lock, t!("archive-holds"), cx))
     }
 }
 
@@ -243,7 +259,7 @@ pub(super) fn open(window: &mut Window, cx: &mut App) -> Entity<ExportDialog> {
             // Only its buttons act.
             .on_ok(|_, _, _| false)
             .child(content.clone())
-            .children(footer.map(|f| f.pt(ui::space::MD)))
+            .children(footer.map(|f| f.mt(ui::space::MD)))
     });
     view
 }

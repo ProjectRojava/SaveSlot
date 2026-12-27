@@ -14,6 +14,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use futures_channel::oneshot;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{
     Editor, EditorState, InputHitArea, LineDecoration, LineDecorationProvider, Position,
@@ -21,8 +22,8 @@ use gpui_kit::component::input::{
 use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{
-    Disableable as _, IconName, Sizable as _, h_flex, h_resizable, resizable_panel, v_flex,
-    v_resizable,
+    Disableable as _, Icon, Sizable as _, StyledExt as _, h_flex, h_resizable, resizable_panel,
+    v_flex, v_resizable,
 };
 use gpui_kit::{
     Action, AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, EventEmitter,
@@ -41,6 +42,7 @@ use crate::actions::*;
 use crate::grid::{ResultSetDelegate, error_text};
 use crate::i18n::t;
 use crate::keymap::CTX_RECORDING;
+use crate::notify::Severity;
 use crate::profile_connections::{ProfileConnections, unix_now};
 use crate::record_dialog::{Filled, RecordStart};
 use crate::routine_tab::RoutineTab;
@@ -669,12 +671,29 @@ impl RecordingTab {
             .child(ui::separator(cx))
             .child(self.again_button(cx))
             .child(ui::spacer())
-            .child(ui::named_label(self.position(r)))
+            .child(ui::named_label(self.position(r)).font_semibold())
+    }
+
+    /// How far the replay is, as a line below the toolbar.
+    fn progress(&self, r: &Recording, cx: &App) -> Div {
+        let part = (self.at + 1) as f32 / r.moments.len().max(1) as f32;
+        div()
+            .flex_shrink_0()
+            .w_full()
+            .h(px(3.))
+            .bg(cx.theme().muted)
+            .child(
+                div()
+                    .h_full()
+                    .w(gpui_kit::relative(part))
+                    .bg(cx.theme().primary),
+            )
     }
 
     fn again_button(&self, cx: &mut Context<Self>) -> Button {
         Button::new("recording-again")
             .small()
+            .icon(IconName::RefreshCw)
             .label(t!("recording-again"))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(RecordingEvent::Again)))
     }
@@ -734,12 +753,7 @@ impl RecordingTab {
         });
         v_flex()
             .size_full()
-            .child(
-                div()
-                    .px(ui::space::SM)
-                    .py(ui::space::XS)
-                    .child(ui::caption(name, cx)),
-            )
+            .child(Self::band(IconName::SquareFunction, name, None, cx))
             .child(
                 div()
                     .flex_1()
@@ -752,19 +766,24 @@ impl RecordingTab {
     }
 
     fn replay(&self, r: &Recording, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (danger, warning, border) = (theme.danger, theme.warning, theme.border);
-        let notes = Self::end_note(r).into_iter().map(|(bad, text)| {
-            div()
-                .px(ui::space::MD)
-                .py(ui::space::SM)
-                .border_b_1()
-                .border_color(border)
-                .child(ui::named_label(text).text_color(if bad { danger } else { warning }))
-        });
+        let notes: Vec<Div> = Self::end_note(r)
+            .into_iter()
+            .map(|(bad, text)| {
+                let severity = if bad {
+                    Severity::Error
+                } else {
+                    Severity::Warning
+                };
+                div()
+                    .flex_shrink_0()
+                    .p(ui::space::SM)
+                    .child(ui::message(severity, text, None, cx))
+            })
+            .collect();
         v_flex()
             .size_full()
             .child(self.toolbar(r, cx))
+            .child(self.progress(r, cx))
             .children(notes)
             .child(
                 div().flex_1().min_h_0().child(

@@ -622,7 +622,7 @@ impl QueryTab {
         self.schedule_analysis(cx);
     }
 
-    /// Nothing runs on a data source without a server.
+    /// Nothing runs on a data source without a server. Output has said so since the tab was opened.
     pub(super) fn refuse_without_server(
         &mut self,
         window: &mut Window,
@@ -631,7 +631,7 @@ impl QueryTab {
         let Some(why) = self.conns.read(cx).refusal() else {
             return false;
         };
-        self.refuse(why, window, cx);
+        self.say_not_run(why, window, cx);
         true
     }
 

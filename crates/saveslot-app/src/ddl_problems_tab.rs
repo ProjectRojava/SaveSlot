@@ -5,14 +5,13 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
+    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
     div, px, uniform_list,
@@ -22,8 +21,13 @@ use saveslot_schema::{Report, ReportKind};
 use crate::actions::{NextProblem, OpenProblem, PreviousProblem};
 use crate::i18n::t;
 use crate::keymap::CTX_PROBLEMS;
+use crate::notify::Severity;
 use crate::profile_connections::{ModelPhase, ProfileConnections};
 use crate::ui;
+
+/// Room for the message and, below it, the statement.
+const ROW_HEIGHT: f32 = 48.;
+const PLACE_WIDTH: f32 = 200.;
 
 pub enum ProblemsEvent {
     /// Show `line` (from 1) of the file at `path`, which is inside the folder by name only.
@@ -212,15 +216,62 @@ impl DdlProblemsTab {
         self.selected
     }
 
+    /// What the list is about, how to use it, and whether the skipped statements are in it.
+    fn header(&self, cx: &mut Context<Self>) -> Div {
+        let of = |kind| self.reports.iter().filter(|r| r.kind == kind).count();
+        let is_read = self.conns.read(cx).folder_root().is_some();
+        let (severity, title) = match of(ReportKind::Unsupported) {
+            _ if !is_read => (Severity::Info, t!("ddl-problems-title")),
+            0 => (Severity::Success, t!("ddl-problems-zero")),
+            n => (Severity::Warning, t!("ddl-problems-count", count = n)),
+        };
+        let (icon, color) = ui::severity_look(severity, cx);
+        h_flex()
+            .flex_shrink_0()
+            .px(ui::space::LG)
+            .py(ui::space::MD)
+            .gap(ui::space::MD)
+            .border_b(ui::border_width(cx))
+            .border_color(cx.theme().border)
+            .child(Icon::new(icon).size_5().flex_shrink_0().text_color(color))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(
+                        ui::named_label(title)
+                            .text_size(ui::text::LG)
+                            .font_semibold(),
+                    )
+                    .children(
+                        (!self.rows.is_empty()).then(|| ui::caption(t!("ddl-problems-hint"), cx)),
+                    ),
+            )
+            .child(
+                div().debug_selector(|| "show-skipped".into()).child(
+                    Switch::new("show-skipped")
+                        .small()
+                        .label(t!(
+                            "ddl-problems-show-skipped",
+                            count = of(ReportKind::Skipped)
+                        ))
+                        .checked(self.show_skipped)
+                        .on_click(cx.listener(|this, v: &bool, _, cx| this.show_skipped(*v, cx))),
+                ),
+            )
+    }
+
     fn row(&self, row: usize, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let r = self.report(row)?;
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let (selected, hover) = (theme.list_active, theme.list_hover);
+        let line = crate::theme::edge(theme.border, 0.6, cx);
         // The word and the icon tell the two apart; the colour only helps.
         let (icon, color) = match r.kind {
-            ReportKind::Unsupported => (IconName::TriangleAlert, theme.warning),
-            ReportKind::Skipped => (IconName::Info, muted),
+            ReportKind::Unsupported => ui::severity_look(Severity::Warning, cx),
+            ReportKind::Skipped => ui::severity_look(Severity::Info, cx),
         };
         let place = place(r);
         let full: SharedString = [&place, &r.message, &r.statement]
@@ -230,30 +281,45 @@ impl DdlProblemsTab {
             .collect::<Vec<_>>()
             .join("\n")
             .into();
-        let cell = || div().min_w_0().truncate();
+        // A report about a whole file has no statement: then its one line is in the middle.
+        let statement = (!r.statement.is_empty()).then(|| {
+            ui::data_font(div().truncate(), cx)
+                .font_family(theme.mono_font_family.clone())
+                .text_size(ui::text::SM)
+                .text_color(muted)
+                .child(r.statement.clone())
+        });
         Some(
             h_flex()
                 .id(("problem", row))
                 .debug_selector(move || format!("problem-row-{row}"))
                 .w_full()
-                .h(px(24.))
-                .px(ui::space::SM)
-                .gap(ui::space::SM)
+                .h(px(ROW_HEIGHT))
+                .px(ui::space::LG)
+                .gap(ui::space::MD)
+                .border_b_1()
+                .border_color(line)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
                 .when(self.selected == Some(row), |el| el.bg(selected))
+                .child(Icon::new(icon).size_4().flex_shrink_0().text_color(color))
                 .child(
-                    h_flex()
-                        .w(px(90.))
-                        .flex_shrink_0()
-                        .gap(px(5.))
-                        .child(Icon::new(icon).size_3().text_color(color))
-                        .child(kind_label(r.kind)),
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(div().truncate().child(r.message.clone()))
+                        .children(statement),
                 )
-                .child(ui::data_font(cell().w(px(200.)).flex_shrink_0(), cx).child(place))
-                .child(cell().flex_1().child(r.message.clone()))
+                .child(ui::badge(kind_label(r.kind), color, cx))
                 .child(
-                    ui::data_font(cell().flex_1().text_color(muted), cx).child(r.statement.clone()),
+                    div()
+                        .w(px(PLACE_WIDTH))
+                        .flex_shrink_0()
+                        .truncate()
+                        .text_right()
+                        .text_size(ui::text::SM)
+                        .child(place),
                 )
                 .tooltip(move |window, cx| {
                     let full = full.clone();
@@ -272,24 +338,10 @@ impl DdlProblemsTab {
 
 impl Render for DdlProblemsTab {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let unread = self.conns.read(cx).unread_count();
-        let header = ui::toolbar(cx)
-            .px(ui::space::SM)
-            .gap(ui::space::SM)
-            .children((unread > 0).then(|| t!("ddl-folder-unread", count = unread)))
-            .child(ui::spacer())
-            .child(
-                div().debug_selector(|| "show-skipped".into()).child(
-                    Switch::new("show-skipped")
-                        .small()
-                        .label(t!("ddl-problems-show-skipped"))
-                        .checked(self.show_skipped)
-                        .on_click(cx.listener(|this, v: &bool, _, cx| this.show_skipped(*v, cx))),
-                ),
-            );
+        let header = self.header(cx);
         let body = match self.message(cx) {
             Some(message) => div()
-                .p(ui::space::MD)
+                .p(ui::space::LG)
                 .text_color(cx.theme().muted_foreground)
                 .child(message)
                 .into_any_element(),

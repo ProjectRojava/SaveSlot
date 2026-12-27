@@ -1573,9 +1573,20 @@ fn a_mapped_script_completes_and_does_not_run(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     assert_eq!(last_said(cx).as_deref(), Some(REFUSAL));
+    // The notice says why, so Output does not say it again.
     let log = q.read_with(cx, |q, _| q.messages_for_test().join("\n"));
     assert!(!log.contains("Schema public"), "{log}");
+    assert_eq!(log, crate::i18n::t!("ddl-folder-ready"));
     assert_eq!(sessions(cx, &c), count);
+}
+
+#[gpui_kit::test]
+fn the_title_bar_offers_to_run_only_where_something_can(cx: &mut TestAppContext) {
+    let (sqlite, _file) = open_sqlite(cx);
+    let menu = ["title-run-menu"];
+    assert_eq!(drawn(cx, sqlite.window, &menu), menu);
+    let (c, _dir) = open_folder(cx, &[("t.sql", T)], EngineKind::Postgres);
+    assert_eq!(drawn(cx, c.window, &menu), [""; 0]);
 }
 
 #[gpui_kit::test]

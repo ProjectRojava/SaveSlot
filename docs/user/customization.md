@@ -44,8 +44,8 @@ Some keys never reach SaveSlot because your system uses them, such as Cmd+Tab an
 
 ## Find a shortcut
 
-- **Search** finds commands by name or by keys, such as `ctrl+k`.
-- **Press keys** waits for a shortcut and lists what it does, the innermost area first.
+- **Search** finds commands by name, such as `format`, or by keys, such as `ctrl+k`.
+- **Find by pressing keys** waits for a shortcut and lists what it runs, the innermost area first. **Search by name** goes back.
 - **Changed only** lists the shortcuts you changed.
 
 ## Areas
@@ -133,6 +133,7 @@ Find it by name in **Search everywhere**, or run **Run external tool…** from F
 
 - If the tool reads the file and it has unsaved changes, SaveSlot offers **Save and run**.
 - **Cancel** in Background Tasks ends the program. If that program started others, those may go on, but SaveSlot no longer shows what they print.
+- If the program fails, Background Tasks says so. A notice says it too when you have closed that window.
 - If the program changes the file, SaveSlot shows the new text.
 - There is no shell, so `|`, `>` and `*` are only text. Put them in a script and run that.
 - A new console takes up to 8 MiB.
@@ -159,7 +160,7 @@ Take your setup to another computer in one file, or give a colleague one to star
 
 ### Export
 
-**Settings → Advanced → Export settings…** lists what goes into the file, with a tick for each part: settings, keyboard shortcuts, code style, inspections, live templates, extractors, themes, external tools and data sources.
+**Settings → Advanced → Export settings…** lists what goes into the file, with a tick for each part: settings, keyboard shortcuts, code style, inspections, live templates, extractors, themes, external tools and data sources. A part in which you have nothing of your own is named below the list.
 
 Passwords are never in the file. If SaveSlot finds something that looks like one, for example in a startup script or in the address of your map server, it writes nothing and says where it is. Remove it, or take the tick from that part.
 
@@ -180,7 +181,7 @@ Not in the file: query history, consoles, scratches, bookmarks, run configuratio
 
 To undo an import, close SaveSlot and copy the files back from `before-import/` in the config folder. It keeps the files from before each of the last five imports. A file that an import added is not in there; delete that one by hand.
 
-A file from a newer SaveSlot cannot be imported. SaveSlot says which version it needs.
+A file from a newer SaveSlot cannot be imported. SaveSlot says which version it needs, and you can choose another file.
 
 ## All shortcuts
 

@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -12,35 +13,57 @@ use gpui_kit::component::searchable_list::SearchableListItem;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{
-    Disableable as _, IndexPath, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    Disableable as _, Icon, IndexPath, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    px,
 };
 use saveslot_core::EnvTag;
 use saveslot_core::foreign::{
-    Caution, Choice, Found, Note, Refusal, State, Tool, Verdict, first_choices, review,
+    Caution, Choice, Found, Note, Refusal, State, Tool, Verdict, database_name, first_choices,
+    review,
 };
 use saveslot_store::{ForeignError, ForeignFile, ForeignRoots, find_foreign, read_foreign};
 
 use crate::connection_manager::ConnectionManager;
+use crate::engine_icon::EngineIcon;
 use crate::i18n::t;
 use crate::keymap::CTX_SETTINGS;
+use crate::notify::Severity;
 use crate::ui;
 use crate::workspace_state;
 
 const WIDTH: f32 = 920.;
-/// Room for about ten rows; more scroll.
-const LIST_HEIGHT: f32 = 360.;
+/// Room for about eight rows; more scroll.
+const LIST_HEIGHT: f32 = 400.;
 const MIN_LIST_HEIGHT: f32 = 90.;
 /// What the dialog needs above and below the list, with every line it can have.
-const AROUND_LIST: f32 = 330.;
-const TICK_WIDTH: f32 = 24.;
-const NAME_WIDTH: f32 = 170.;
-const ADDRESS_WIDTH: f32 = 220.;
-const USER_WIDTH: f32 = 140.;
+const AROUND_LIST: f32 = 360.;
+const TICK_WIDTH: f32 = 16.;
+const NAME_WIDTH: f32 = 300.;
+const USER_WIDTH: f32 = 150.;
+
+/// Something that did not come along: a whole connection, or a part of an imported one.
+struct LeftOut {
+    name: String,
+    imported: bool,
+    why: Vec<String>,
+}
+
+impl LeftOut {
+    /// As lines of the report that is copied.
+    fn lines(&self) -> impl Iterator<Item = String> {
+        let name = match self.imported {
+            true => self.name.clone(),
+            false => t!("import-connections-not-imported", name = self.name.clone()),
+        };
+        self.why.iter().map(move |why| format!("{name}: {why}"))
+    }
+}
 
 /// A file in the choice of places.
 #[derive(Clone)]
@@ -95,7 +118,7 @@ pub struct ImportConnectionsDialog {
     /// Why the file chosen last was not read, or why nothing was saved.
     problem: Option<String>,
     /// After the import: how many there were, and what was left out.
-    report: Option<(usize, Vec<String>)>,
+    report: Option<(usize, Vec<LeftOut>)>,
     /// Replaced by the next file, which stops it, so an earlier file never arrives later.
     reading: Option<Task<()>>,
     browse: Option<Task<()>>,
@@ -415,24 +438,30 @@ impl ImportConnectionsDialog {
         cx.notify();
     }
 
-    /// A line for everything that does not come along. A row the user unticked is not in it.
-    fn left_out(&self) -> Vec<String> {
-        let mut lines = Vec::new();
+    /// Everything that does not come along. A row the user unticked is not in it.
+    fn left_out(&self) -> Vec<LeftOut> {
+        let mut all = Vec::new();
         for (ix, found) in self.found.iter().enumerate() {
-            let name = &found.profile.name;
-            if self.is_ticked(ix) {
+            let imported = self.is_ticked(ix);
+            let why: Vec<String> = if imported {
                 let caution = match &found.state {
                     State::Unticked(why) => Some(caution_text(*why)),
                     _ => None,
                 };
-                let notes = caution.into_iter().chain(found.notes.iter().map(note_text));
-                lines.extend(notes.map(|note| format!("{name}: {note}")));
-            } else if let Some(why) = self.why_not(ix) {
-                let name = t!("import-connections-not-imported", name = name.clone());
-                lines.push(format!("{name}: {why}"));
+                let notes = found.notes.iter().map(note_text);
+                caution.into_iter().chain(notes).collect()
+            } else {
+                self.why_not(ix).into_iter().collect()
+            };
+            if !why.is_empty() {
+                all.push(LeftOut {
+                    name: found.profile.name.clone(),
+                    imported,
+                    why,
+                });
             }
         }
-        lines
+        all
     }
 
     /// Why the row is not imported, unless it is only the user who does not want it.
@@ -457,11 +486,6 @@ impl ImportConnectionsDialog {
         let Some(found) = self.found.get(ix) else {
             return Vec::new();
         };
-        let tag = match found.profile.color {
-            EnvTag::Prod => Some(t!("import-connections-production")),
-            EnvTag::Staging => Some(t!("import-connections-staging")),
-            _ => None,
-        };
         let caution = match &found.state {
             State::Unticked(why) => Some(caution_text(*why)),
             _ => None,
@@ -470,117 +494,167 @@ impl ImportConnectionsDialog {
         let why = self.why_not(ix).filter(|why| Some(why) != caution.as_ref());
         why.into_iter()
             .chain(caution)
-            .chain(tag)
             .chain(found.notes.iter().map(note_text))
             .collect()
     }
 
+    /// How it stands with a row, in a word or two.
+    fn status(&self, ix: usize, cx: &App) -> Option<(String, Hsla)> {
+        let theme = cx.theme();
+        let (found, verdict) = (self.found.get(ix)?, self.verdicts.get(ix)?);
+        Some(match (&found.state, verdict) {
+            (State::Refused(_), _) => (t!("import-connections-cannot"), theme.danger),
+            (_, Verdict::Have(_) | Verdict::SameAs(_)) => {
+                (t!("import-connections-known"), theme.muted_foreground)
+            }
+            (_, Verdict::NotShareable(_)) => (t!("import-connections-cannot"), theme.danger),
+            (_, Verdict::NeedsUser) if self.is_ticked(ix) => {
+                (t!("import-connections-needs-user"), theme.warning)
+            }
+            (State::Unticked(_), _) => (t!("import-connections-check"), theme.warning),
+            _ => (t!("import-connections-ready"), theme.success),
+        })
+    }
+
     fn row(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (found, row) = (self.found.get(ix)?, self.rows.get(ix)?);
-        let muted = cx.theme().muted_foreground;
+        let theme = cx.theme();
+        let (muted, danger, warning) = (theme.muted_foreground, theme.danger, theme.warning);
         let can_tick = self.can_tick(ix);
         let notes = self.notes(ix);
         let name = found.profile.name.clone();
+        let tag = match found.profile.color {
+            EnvTag::Prod => Some((t!("import-connections-production"), danger)),
+            EnvTag::Staging => Some((t!("import-connections-staging"), warning)),
+            _ => None,
+        };
         // The notes are read out with the row they belong to.
         let said = [name.clone(), found.address.clone()]
             .into_iter()
+            .chain(tag.iter().map(|(tag, _)| tag.clone()))
             .chain(notes.iter().cloned())
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join(", ");
-        let cell = |id: &'static str, text: String, width: f32| {
-            let label = Label::new(text.clone()).id((id, ix)).truncate();
-            div()
-                .id((id, ix + self.found.len()))
-                .w(px(width))
+        let is_refused = matches!(found.state, State::Refused(_));
+        let icon = match is_refused {
+            true => Icon::new(IconName::Database)
+                .size_5()
                 .flex_shrink_0()
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx)
-                })
-                .child(if can_tick {
-                    label
-                } else {
-                    label.text_color(muted)
-                })
+                .text_color(muted)
+                .into_any_element(),
+            false => EngineIcon::new(found.profile.engine, px(20.)).into_any_element(),
         };
-        let user: AnyElement =
-            if found.profile.is_networked() && !matches!(found.state, State::Refused(_)) {
-                Input::new(&row.user)
-                    .id(("import-connections-user", ix))
-                    .aria_label(t!("import-connections-user-of", name = name.clone()))
-                    .small()
-                    .into_any_element()
-            } else {
-                Label::new("–")
-                    .id(("import-connections-no-user", ix))
-                    .text_color(muted)
-                    .into_any_element()
-            };
+        let full: SharedString = match found.address.is_empty() {
+            true => name.clone().into(),
+            false => format!("{name}\n{}", found.address).into(),
+        };
+        let what = v_flex()
+            .flex_1()
+            .min_w_0()
+            .child(
+                h_flex()
+                    .gap(ui::space::SM)
+                    .child(
+                        Label::new(name.clone())
+                            .id(("import-connections-name", ix))
+                            .truncate()
+                            .when(!can_tick, |el| el.text_color(muted)),
+                    )
+                    .children(tag.map(|(tag, color)| ui::badge(tag, color, cx))),
+            )
+            .child(
+                Label::new(found.address.clone())
+                    .id(("import-connections-address", ix))
+                    .truncate()
+                    .text_size(ui::text::SM)
+                    .text_color(muted),
+            );
+        let user: AnyElement = if found.profile.is_networked() && !is_refused {
+            Input::new(&row.user)
+                .id(("import-connections-user", ix))
+                .aria_label(t!("import-connections-user-of", name = name))
+                .small()
+                .into_any_element()
+        } else {
+            Label::new("–")
+                .id(("import-connections-no-user", ix))
+                .text_color(muted)
+                .into_any_element()
+        };
+        let status = self.status(ix, cx);
+        let notes = notes.into_iter().enumerate().map(|(n, note)| {
+            Label::new(note)
+                .id(SharedString::from(format!(
+                    "import-connections-note-{ix}-{n}"
+                )))
+                .text_size(ui::text::SM)
+                .text_color(muted)
+        });
         Some(
             h_flex()
                 .items_start()
-                .gap(ui::space::SM)
-                .py(ui::space::XS)
+                .gap(ui::space::MD)
                 .child(
-                    div().w(px(TICK_WIDTH)).flex_shrink_0().child(
-                        Checkbox::new(("import-connections-tick", ix))
-                            .accessibility_label(said)
-                            .checked(self.is_ticked(ix))
-                            .disabled(!can_tick)
-                            .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                                if let Some(row) = this.rows.get_mut(ix) {
-                                    row.ticked = *on;
-                                }
-                                this.judge(cx);
-                            })),
-                    ),
+                    Checkbox::new(("import-connections-tick", ix))
+                        .mt(px(3.))
+                        .accessibility_label(said)
+                        .checked(self.is_ticked(ix))
+                        .disabled(!can_tick)
+                        .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                            if let Some(row) = this.rows.get_mut(ix) {
+                                row.ticked = *on;
+                            }
+                            this.judge(cx);
+                        })),
                 )
-                .child(cell("import-connections-name", name, NAME_WIDTH))
-                .child(cell(
-                    "import-connections-address",
-                    found.address.clone(),
-                    ADDRESS_WIDTH,
-                ))
+                .child(
+                    h_flex()
+                        .id(("import-connections-what", ix))
+                        .items_start()
+                        .w(px(NAME_WIDTH))
+                        .flex_shrink_0()
+                        .gap(ui::space::SM)
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(full.clone())
+                                .build(window, cx)
+                        })
+                        .child(icon)
+                        .child(what),
+                )
                 .child(div().w(px(USER_WIDTH)).flex_shrink_0().child(user))
                 .child(
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .children(notes.into_iter().enumerate().map(|(n, note)| {
-                            Label::new(note)
-                                .id(SharedString::from(format!(
-                                    "import-connections-note-{ix}-{n}"
-                                )))
-                                .text_size(ui::text::SM)
-                                .text_color(muted)
-                        })),
+                        .items_start()
+                        .gap(ui::space::XS)
+                        .pt(px(3.))
+                        .children(status.map(|(status, color)| ui::badge(status, color, cx)))
+                        .children(notes),
                 )
                 .into_any_element(),
         )
     }
 
     fn header(&self, cx: &Context<Self>) -> Div {
-        let muted = cx.theme().muted_foreground;
-        let column = |text: SharedString, width: f32| {
-            div().w(px(width)).flex_shrink_0().child(
-                ui::named_label(text)
-                    .text_size(ui::text::SM)
-                    .text_color(muted),
-            )
-        };
-        h_flex()
-            .gap(ui::space::SM)
-            .pb(ui::space::XS)
-            .border_b_1()
-            .border_color(cx.theme().border)
+        let column = |text: String| ui::named_label(text);
+        ui::panel_head(cx)
+            .gap(ui::space::MD)
             .child(div().w(px(TICK_WIDTH)).flex_shrink_0())
-            .child(column(t!("import-connections-name").into(), NAME_WIDTH))
-            .child(column(
-                t!("import-connections-goes-to").into(),
-                ADDRESS_WIDTH,
-            ))
-            .child(column(t!("import-connections-user").into(), USER_WIDTH))
-            .child(ui::caption(t!("import-connections-notes"), cx))
+            .child(
+                div()
+                    .w(px(NAME_WIDTH))
+                    .flex_shrink_0()
+                    .child(column(t!("import-connections-name"))),
+            )
+            .child(
+                div()
+                    .w(px(USER_WIDTH))
+                    .flex_shrink_0()
+                    .child(column(t!("import-connections-user"))),
+            )
+            .child(column(t!("import-connections-status")))
     }
 
     fn save_in(&self, chosen: bool, cx: &mut Context<Self>) -> Div {
@@ -591,17 +665,21 @@ impl ImportConnectionsDialog {
         h_flex()
             .gap(ui::space::SM)
             .child(ui::caption(t!("connections-form-save-in"), cx))
-            .children(places.map(|(shared, label)| {
-                Button::new(("import-connections-save-in", usize::from(shared)))
-                    .small()
-                    .outline()
-                    .selected(chosen == shared)
-                    .label(label)
+            .child(ui::segments(
+                places.map(|(shared, label)| {
+                    ui::segment(
+                        ("import-connections-save-in", usize::from(shared)),
+                        label,
+                        chosen == shared,
+                        cx,
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.in_workspace = Some(shared);
                         this.judge(cx);
                     }))
-            }))
+                }),
+                cx,
+            ))
     }
 
     /// One user for all, while any row came without one. It stays when all have theirs, so that
@@ -619,7 +697,13 @@ impl ImportConnectionsDialog {
         let off = without == 0 || self.user_for_all.read(cx).value().trim().is_empty();
         Some(
             h_flex()
+                .flex_shrink_0()
+                .px(ui::space::MD)
+                .py(ui::space::SM)
                 .gap(ui::space::SM)
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().popover)
                 .child(Label::new(t!("import-connections-one-user")).id("import-connections-one"))
                 .child(
                     div().w(px(USER_WIDTH)).child(
@@ -632,6 +716,7 @@ impl ImportConnectionsDialog {
                 .child(
                     Button::new("import-connections-use-for-all")
                         .small()
+                        .outline()
                         .label(t!("import-connections-use-for-all"))
                         .disabled(off)
                         .on_click(cx.listener(|this, _, w, cx| this.use_for_all(w, cx))),
@@ -639,32 +724,91 @@ impl ImportConnectionsDialog {
         )
     }
 
-    fn preview(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let danger = cx.theme().danger;
-        let from = h_flex()
-            .gap(ui::space::SM)
-            .children(self.place.as_ref().map(|place| {
-                div().w(px(380.)).child(
-                    Select::new(&place.state)
-                        .accessibility_label(t!("import-connections-from"))
-                        .small(),
+    /// Nothing was found in the usual places, and no file is chosen yet.
+    fn is_empty_handed(&self) -> bool {
+        self.looking.is_none() && self.places.is_empty()
+    }
+
+    fn file_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("import-connections-file")
+            .small()
+            .icon(IconName::FolderOpen)
+            .label(t!("import-connections-choose-file"))
+            .on_click(cx.listener(|this, _, w, cx| this.choose_file(w, cx)))
+    }
+
+    /// In place of the list: which file of which program can be chosen.
+    fn start(&self, cx: &mut Context<Self>) -> Div {
+        let files = [
+            (Tool::DBeaver, "data-sources.json"),
+            (Tool::DataGrip, "dataSources.xml"),
+            (Tool::BeekeeperStudio, "app.db"),
+        ];
+        let mono = cx.theme().mono_font_family.clone();
+        let rows = files.into_iter().enumerate().map(|(n, (tool, file))| {
+            h_flex()
+                .gap(ui::space::MD)
+                .child(
+                    div().w(px(NAME_WIDTH)).child(
+                        Label::new(tool_name(tool))
+                            .id(("import-connections-tool", n))
+                            .font_semibold(),
+                    ),
                 )
-            }))
+                .child(
+                    Label::new(file)
+                        .id(("import-connections-tool-file", n))
+                        .font_family(mono.clone())
+                        .text_size(ui::text::SM),
+                )
+        });
+        let rows: Vec<Div> = rows.collect();
+        v_flex()
+            .gap(ui::space::MD)
+            .child(ui::message(
+                Severity::Info,
+                t!("import-connections-nothing-found"),
+                Some(t!("import-connections-nothing-found-hint")),
+                cx,
+            ))
             .child(
-                Button::new("import-connections-file")
-                    .small()
-                    .outline()
-                    .label(t!("import-connections-choose-file"))
-                    .on_click(cx.listener(|this, _, w, cx| this.choose_file(w, cx))),
-            );
+                ui::panel(cx)
+                    .child(
+                        ui::panel_head(cx)
+                            .gap(ui::space::MD)
+                            .child(
+                                div()
+                                    .w(px(NAME_WIDTH))
+                                    .child(ui::named_label(t!("import-connections-program"))),
+                            )
+                            .child(ui::named_label(t!("import-connections-its-file"))),
+                    )
+                    .children(ui::rows(rows, cx)),
+            )
+    }
+
+    fn preview(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let from = (!self.is_empty_handed()).then(|| {
+            h_flex()
+                .flex_wrap()
+                .gap(ui::space::SM)
+                .child(ui::caption(t!("import-connections-from"), cx))
+                .children(self.place.as_ref().map(|place| {
+                    div().w(px(300.)).child(
+                        Select::new(&place.state)
+                            .accessibility_label(t!("import-connections-from"))
+                            .small(),
+                    )
+                }))
+                .child(self.file_button(cx).outline())
+                .child(ui::spacer())
+                .children(self.in_workspace.map(|shared| self.save_in(shared, cx)))
+        });
         let list: Option<AnyElement> = if self.looking.is_some() && self.found.is_empty() {
             Some(ui::loading_inline(t!("import-connections-looking"), cx).into_any_element())
         } else if self.places.is_empty() {
-            Some(
-                Label::new(t!("import-connections-nothing-found"))
-                    .id("import-connections-nothing-found")
-                    .into_any_element(),
-            )
+            Some(self.start(cx).into_any_element())
         } else if self.found.is_empty() {
             None
         } else {
@@ -672,30 +816,92 @@ impl ImportConnectionsDialog {
                 .filter_map(|ix| self.row(ix, cx))
                 .collect();
             Some(
-                v_flex()
+                ui::panel(cx)
                     .child(self.header(cx))
                     .child(
                         v_flex()
                             .id("import-connections-list")
                             .max_h(list_height(window))
                             .overflow_y_scroll()
-                            .children(rows),
+                            .children(ui::rows(rows, cx)),
                     )
+                    .children(self.user_bar(cx))
                     .into_any_element(),
             )
         };
+        let problem = self.problem.clone();
         v_flex()
             .gap(ui::space::MD)
-            .child(from)
-            .children(self.in_workspace.map(|shared| self.save_in(shared, cx)))
-            .children(self.problem.clone().map(|why| {
-                Label::new(why)
-                    .id("import-connections-problem")
-                    .text_color(danger)
-            }))
+            .children(from)
+            .children(problem.map(|why| ui::message(Severity::Error, why, None, cx)))
             .children(list)
-            .children(self.user_bar(cx))
-            .child(ui::caption(t!("import-connections-passwords"), cx))
+            .child(
+                h_flex()
+                    .gap(ui::space::SM)
+                    .child(Icon::new(IconName::Lock).size_3p5().text_color(muted))
+                    .child(ui::caption(t!("import-connections-passwords"), cx)),
+            )
+    }
+
+    /// What became of the import.
+    fn reported(&self, count: usize, all: &[LeftOut], window: &Window, cx: &App) -> Div {
+        let group = |imported: bool, title: String| {
+            let rows: Vec<Div> = all
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.imported == imported)
+                .map(|(n, l)| {
+                    let why = l.why.iter().enumerate().map(|(k, why)| {
+                        Label::new(why.clone()).id(SharedString::from(format!(
+                            "import-connections-why-{n}-{k}"
+                        )))
+                    });
+                    h_flex()
+                        .items_start()
+                        .gap(ui::space::MD)
+                        .child(
+                            div().w(px(220.)).flex_shrink_0().child(
+                                Label::new(l.name.clone())
+                                    .id(("import-connections-line", n))
+                                    .truncate()
+                                    .font_semibold(),
+                            ),
+                        )
+                        .child(v_flex().flex_1().min_w_0().children(why))
+                })
+                .collect();
+            (!rows.is_empty()).then(|| {
+                let id = ("import-connections-group", usize::from(imported));
+                let count = ui::count(rows.len(), cx);
+                let title = Label::new(title).id(id).font_semibold();
+                ui::panel(cx)
+                    .flex_shrink_0()
+                    .child(
+                        ui::panel_head(cx)
+                            .text_color(cx.theme().foreground)
+                            .child(title)
+                            .children(count),
+                    )
+                    .children(ui::rows(rows, cx))
+            })
+        };
+        v_flex()
+            .gap(ui::space::MD)
+            .child(ui::message(
+                Severity::Success,
+                t!("import-connections-done", n = count),
+                Some(t!("import-connections-passwords")),
+                cx,
+            ))
+            .child(
+                v_flex()
+                    .id("import-connections-report")
+                    .max_h(list_height(window))
+                    .overflow_y_scroll()
+                    .gap(ui::space::MD)
+                    .children(group(false, t!("import-connections-group-out")))
+                    .children(group(true, t!("import-connections-group-changed"))),
+            )
     }
 
     fn footer(&self, cx: &mut Context<Self>) -> Div {
@@ -705,12 +911,15 @@ impl ImportConnectionsDialog {
             .w_full()
             .gap(ui::space::SM);
         if let Some((_, left_out)) = &self.report {
-            let text = left_out.join("\n");
+            let lines: Vec<String> = left_out.iter().flat_map(LeftOut::lines).collect();
+            let text = lines.join("\n");
             return bar
                 .child(ui::spacer())
                 .child(
                     Button::new("import-connections-copy")
                         .small()
+                        .outline()
+                        .icon(IconName::Copy)
                         .label(t!("import-connections-copy"))
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
@@ -741,10 +950,14 @@ impl ImportConnectionsDialog {
             Button::new("import-connections-cancel")
                 .debug_selector(|| "import-connections-cancel".into())
                 .small()
+                .outline()
                 .label(t!("connections-cancel"))
                 .on_click(|_, window, cx| window.close_dialog(cx)),
         )
-        .child(
+        // Without a list there is nothing to import, only a file to choose.
+        .child(if self.is_empty_handed() {
+            self.file_button(cx).primary()
+        } else {
             Button::new("import-connections-go")
                 .debug_selector(|| "import-connections-go".into())
                 .small()
@@ -752,8 +965,8 @@ impl ImportConnectionsDialog {
                 .label(t!("import-connections-go", n = ticked))
                 // While a file is read, the list is still that of the one before.
                 .disabled(ticked == 0 || without_user > 0 || self.reading.is_some())
-                .on_click(cx.listener(|this, _, w, cx| this.import(w, cx))),
-        )
+                .on_click(cx.listener(|this, _, w, cx| this.import(w, cx)))
+        })
     }
 }
 
@@ -761,20 +974,7 @@ impl Render for ImportConnectionsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = match &self.report {
             None => self.preview(window, cx),
-            Some((count, left_out)) => v_flex()
-                .gap(ui::space::MD)
-                .child(Label::new(t!("import-connections-done", n = *count)).id("done"))
-                .child(ui::caption(t!("import-connections-left-out"), cx))
-                .child(
-                    v_flex()
-                        .id("import-connections-report")
-                        .max_h(list_height(window))
-                        .overflow_y_scroll()
-                        .gap(ui::space::XS)
-                        .children(left_out.iter().enumerate().map(|(n, line)| {
-                            Label::new(line.clone()).id(("import-connections-line", n))
-                        })),
-                ),
+            Some((count, left_out)) => self.reported(*count, left_out, window, cx),
         };
         page.key_context(CTX_SETTINGS)
     }
@@ -842,7 +1042,7 @@ fn note_text(note: &Note) -> String {
 fn refusal_text(why: &Refusal) -> String {
     match why {
         Refusal::Engine(name) if name.is_empty() => t!("import-connections-no-engine"),
-        Refusal::Engine(name) => t!("import-connections-engine", name = name.clone()),
+        Refusal::Engine(name) => t!("import-connections-engine", name = database_name(name)),
         Refusal::NoAddress => t!("import-connections-no-address"),
         Refusal::BadPort => t!("import-connections-bad-port"),
         Refusal::SeveralHosts => t!("import-connections-several-hosts"),

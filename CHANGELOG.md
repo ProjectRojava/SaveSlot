@@ -34,6 +34,9 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Theme set to System: SaveSlot now changes between light and dark when your system does. Ctrl/Cmd+Alt+T lasts until then and is not remembered for the next start.
 - Saving Settings no longer undoes a switch with Ctrl/Cmd+Alt+T.
 - SaveSlot tells you when the theme you chose is missing.
+- Schema compare is easier to read: it says which side the script changes, groups the changes by kind of object, and shows a view that is dropped and made again as one line.
+- The tabs of the search window stand out from the results and have icons.
+- The page without connections names MySQL and MariaDB too.
 
 ### Fixed
 
@@ -93,9 +96,14 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Your own themes: a theme without a name is now listed as a mistake instead of shown without one.
 - Settings shows long theme names on two lines instead of cutting them off.
 - When SaveSlot cannot save a settings file, for example because the disk is full, it no longer leaves an empty `.tmp` file behind.
+- Search no longer lists long names that only happen to have your letters somewhere: they now have to start at the beginning of a word.
+- Comparing two texts: long lines now wrap instead of running out of the window.
+- The hint in the explorer's filter field is no longer cut off when the explorer is narrow.
+- Background Tasks: the button beside a task is no longer cut off on the right.
 
 ### Internal
 
+- Reworked after a look at every v0.10 screen: problems of a DDL folder, the Keymap page and its box, the **Run** menu, connection import, settings export and import, recorded runs, edited cells in high contrast and the quit question. `ui.rs` has the shared pieces: `panel`, `rows`, `message`, `segments`, `key_caps`.
 - Recorded runs: the decision (ADR-106), the copy in `saveslot-lang::recording`, the stepping in `saveslot-core::recording`, the run in `saveslot-pg::record`. The weekly check runs them on PostgreSQL 14 to 18.
 - Small points from the reviews of phases 17k and 17l: exact text in an import's "Look at these first", unknown keys inside a connection are named, Windows finds tools with a dot in their name and has tests that run one, breakpoints beside blank lines, scrolling a recording's lists by keyboard, and a speed test for long routines.
 - Design and build plan for recording a PL/pgSQL run and stepping through it, instead of a debugger that needs a server extension (`docs/superpowers/specs/2026-12-27-routine-recording-design.md`, `docs/superpowers/plans/2026-12-27-routine-recording.md`).

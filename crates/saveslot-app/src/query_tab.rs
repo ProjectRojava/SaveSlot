@@ -607,7 +607,9 @@ impl QueryTab {
                 this.refresh_schema_items(window, cx);
             }));
         this.refresh_schema_items(window, cx);
-        let ready = this.conns.read(cx).refusal().unwrap_or_else(|| {
+        let ready = if !this.conns.read(cx).runs_statements() {
+            t!("ddl-folder-ready")
+        } else {
             let mut text = t!("query-ready");
             if let Some(keys) = shown("RunStatement", Area::SqlEditor, cx) {
                 text = format!("{text} {}", t!("query-ready-statement", keys = keys));
@@ -616,7 +618,7 @@ impl QueryTab {
                 text = format!("{text} {}", t!("query-ready-all", keys = keys));
             }
             text
-        });
+        };
         this.log(false, ready);
         this
     }
@@ -972,6 +974,10 @@ impl QueryTab {
     fn refuse(&mut self, why: String, window: &mut Window, cx: &mut Context<Self>) {
         self.log(true, why.clone());
         self.active = None;
+        self.say_not_run(why, window, cx);
+    }
+
+    fn say_not_run(&self, why: String, window: &mut Window, cx: &mut Context<Self>) {
         notify(window, cx, UiNotice::new(Severity::Warning, "Not run", why));
         cx.notify();
     }

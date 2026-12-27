@@ -42,7 +42,7 @@ pub use diff::{
 };
 pub use draft::{DraftColumn, DraftError, NewPartition, TableDraft, new_constraint, new_index};
 pub use grants_editor::{Cell as GrantCell, GrantKind, GrantsEditor, account_sql, privileges_for};
-pub use migration::{Migration, describe as describe_change, migration_text};
+pub use migration::{Entry, Migration, Presence, describe as describe_change, migration_text};
 pub use normalize::normalize_expression;
 pub use object_draft::{
     DraftContext, DraftKind, FieldValue, FormField, MYSQL_PASSWORD_MASK, ObjectDraft,

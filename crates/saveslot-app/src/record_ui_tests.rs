@@ -1022,8 +1022,11 @@ END $$",
     assert_eq!(tab.read_with(cx, |t, _| t.failed_line_for_test()), Some(4));
     // Its own message, which leads to where it was sent.
     case.sees(cx, "NOTICE: before");
+    // It is sent by the step that comes next.
+    case.sees(cx, "later");
     case.press(cx, "f7");
     assert_eq!(at(cx, &tab), 1);
+    case.sees_not(cx, "later");
     case.click(cx, ("recording-message", 0_usize));
     assert_eq!(at(cx, &tab), 0);
     case.drop_schema(cx);
@@ -1159,6 +1162,12 @@ fn record_again_is_filled_in_and_asks_on_production(cx: &mut TestAppContext) {
     let second = last_recording(cx, &case).expect("a recording");
     assert_ne!(second, tab);
     case.wait(cx, &second);
+    let titles: Vec<String> = case.c.ws.read_with(cx, |w, _| {
+        let recordings = w.tabs.iter();
+        let recordings = recordings.filter(|t| matches!(t.view, TabView::Recording(_)));
+        recordings.map(|t| t.title.clone()).collect()
+    });
+    assert_eq!(titles, ["total (recording)", "total (recording 2)"]);
     let recording = second
         .read_with(cx, |t, _| t.recording_for_test())
         .expect("one");
@@ -1236,10 +1245,16 @@ fn the_result_is_shown_and_copied(cx: &mut TestAppContext) {
         return;
     };
     // Without messages the result is in front.
-    assert!(is_on(cx, &case, "recording-result-tab"));
-    case.click(cx, "recording-messages-tab");
+    case.sees(cx, "Sort by total");
+    let tab_at = |cx: &mut TestAppContext, name: &'static str| {
+        crate::ddl_folder_ui_tests::click(cx, case.c.window, name, gpui_kit::MouseButton::Left);
+    };
+    tab_at(cx, "recording-messages-tab");
     case.sees(cx, "The run sent no messages.");
-    case.click(cx, "recording-result-tab");
+    case.sees_not(cx, "Sort by total");
+    // The other one with the keyboard.
+    case.press(cx, "tab");
+    case.press(cx, "enter");
     case.sees(cx, "Sort by total");
     let table = tab
         .read_with(cx, |t, _| t.result_for_test())

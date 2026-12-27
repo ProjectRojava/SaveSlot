@@ -25,7 +25,7 @@ In the data grid, the values of a foreign-key column (a virtual foreign key's to
 
 ## Objects
 
-Type part of a name. The best match is the one that is exactly your text, then names that start with it, then names where a word starts with it, then names that contain it, then names that contain your letters in order (`ordit` finds `order_items`). Favorites and objects you opened recently come first among equally good matches. Matching letters are highlighted.
+Type part of a name. The best match is the one that is exactly your text, then names that start with it, then names where a word starts with it, then names that contain it, then names that contain your letters in order, starting at the beginning of a word (`ordit` finds `order_items`). Favorites and objects you opened recently come first among equally good matches. Matching letters are highlighted.
 
 - `kind:view report` limits the result to one kind (`kind:` accepts the same words as the explorer filter).
 - `sales.orders` limits it to the schema `sales`.

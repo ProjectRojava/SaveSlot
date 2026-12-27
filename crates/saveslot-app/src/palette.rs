@@ -7,12 +7,12 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui_kit::component::Selectable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
@@ -30,6 +30,7 @@ use crate::profile_connections::ProfileConnections;
 use crate::run_configs::Listed;
 use crate::settings_view::{SETTINGS, Setting};
 use crate::sidebar::ObjectRef;
+use crate::ui;
 use crate::workspace_state::Index;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +70,20 @@ impl PaletteTab {
             PaletteTab::Sources => "Sources",
             PaletteTab::Configurations => "Configurations",
             PaletteTab::Tools => "External tools",
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            PaletteTab::All => IconName::Search,
+            PaletteTab::Objects => IconName::Table,
+            PaletteTab::Files => IconName::FileCode,
+            PaletteTab::Symbols => IconName::Braces,
+            PaletteTab::Actions => IconName::Zap,
+            PaletteTab::Settings => IconName::Settings,
+            PaletteTab::Sources => IconName::ScrollText,
+            PaletteTab::Configurations => IconName::Play,
+            PaletteTab::Tools => IconName::Wrench,
         }
     }
 
@@ -646,43 +661,58 @@ impl Focusable for SearchPalette {
 
 impl Render for SearchPalette {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (muted, accent, border) = {
+        let (muted, chosen, hover, band, border) = {
             let t = cx.theme();
-            (t.muted_foreground, t.accent, t.border)
+            (
+                t.muted_foreground,
+                t.list_active,
+                t.list_hover,
+                t.secondary,
+                t.border,
+            )
         };
         let tabs = PaletteTab::ALL.iter().map(|t| {
             let t = *t;
-            let b = Button::new(SharedString::from(format!("palette-{}", t.label())))
-                .small()
-                .label(t.label());
-            let b = b.ghost().selected(t == self.tab);
-            b.on_click(cx.listener(move |this, _, window, cx| this.set_tab(t, window, cx)))
+            let id = SharedString::from(format!("palette-{}", t.label()));
+            ui::strip_tab(id, t.icon(), t.label(), t == self.tab, cx)
+                .role(gpui_kit::Role::Tab)
+                .aria_label(t.label())
+                .aria_selected(t == self.tab)
+                .on_click(cx.listener(move |this, _, window, cx| this.set_tab(t, window, cx)))
         });
+        // A band of its own: these say where to look, the lines below are what was found.
+        let tabs = h_flex()
+            .h(ui::TAB_HEIGHT)
+            .border_1()
+            .border_color(border)
+            .bg(band)
+            .children(tabs);
         let mut list = v_flex()
             .id("palette-results")
             .max_h(px(380.))
             .overflow_y_scroll();
         for (i, r) in self.results.iter().enumerate() {
-            let mut row = h_flex()
+            let row = h_flex()
                 .id(SharedString::from(format!("palette-row-{i}")))
-                .gap_2()
-                .px_2()
+                .gap(ui::space::SM)
+                .px(ui::space::MD)
                 .h(px(30.))
                 .cursor_pointer()
-                .child(div().w(px(56.)).child(Label::new(r.tag).text_color(muted)))
+                .map(|el| match i == self.selected {
+                    true => el.bg(chosen),
+                    false => el.hover(move |s| s.bg(hover)),
+                })
+                .child(div().w(px(56.)).child(ui::caption(r.tag, cx)))
                 .child(
                     div()
                         .flex_1()
                         .child(highlighted(&r.title, &r.highlight, cx)),
                 )
-                .child(Label::new(r.detail.clone()).text_color(muted))
+                .child(ui::caption(r.detail.clone(), cx))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.selected = i;
                     this.choose(cx);
                 }));
-            if i == self.selected {
-                row = row.bg(accent);
-            }
             list = list.child(row);
         }
         let empty = self.results.is_empty();
@@ -701,8 +731,8 @@ impl Render for SearchPalette {
             .gap_2()
             .p_2()
             .child(Input::new(&self.input))
-            .child(h_flex().gap_1().children(tabs))
-            .child(div().border_t_1().border_color(border).child(list))
+            .child(tabs)
+            .child(list)
             .children(
                 (empty && !query_empty).then(|| Label::new("Nothing matches.").text_color(muted)),
             )

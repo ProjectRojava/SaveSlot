@@ -6,9 +6,10 @@ mod import;
 
 use std::path::Path;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{WindowExt as _, v_flex};
+use gpui_kit::component::{Icon, WindowExt as _, h_flex};
 use gpui_kit::{
     App, Div, Entity, ParentElement as _, PathPromptOptions, Pixels, SharedString, Styled as _,
     Window, px,
@@ -32,11 +33,11 @@ pub(crate) use import::ImportDialog;
 
 const WIDTH: f32 = 760.;
 /// What a dialog needs above and below the part that scrolls.
-const AROUND: f32 = 240.;
+const AROUND: f32 = 290.;
 
 /// The part that scrolls gives way in a small window, so that the buttons stay in it.
 fn scroll_height(window: &Window) -> Pixels {
-    (window.viewport_size().height - px(AROUND)).clamp(px(90.), px(520.))
+    (window.viewport_size().height - px(AROUND)).clamp(px(90.), px(640.))
 }
 
 fn read_setup(store: &Store) -> Setup {
@@ -64,18 +65,53 @@ fn line(id: String, text: String) -> Label {
         .id(SharedString::from(id))
 }
 
+fn section_icon(section: Section) -> IconName {
+    match section {
+        Section::Settings => IconName::Settings,
+        Section::Keymap => IconName::Keyboard,
+        Section::CodeStyle => IconName::CaseSensitive,
+        Section::Inspections => IconName::ShieldCheck,
+        Section::Templates => IconName::Braces,
+        Section::Extractors => IconName::FileSpreadsheet,
+        Section::Themes => IconName::Palette,
+        Section::Tools => IconName::Wrench,
+        Section::DataSources => IconName::Database,
+    }
+}
+
+/// The icon of a part, as large in every list of parts.
+fn section_mark(section: Section, cx: &App) -> Icon {
+    Icon::new(section_icon(section))
+        .size_4()
+        .flex_shrink_0()
+        .text_color(cx.theme().muted_foreground)
+}
+
+/// A reason as a sentence of its own: the crates below word it to stand after a name.
+fn sentence(why: &str) -> String {
+    let mut letters = why.chars();
+    let first = letters.next().map(char::to_uppercase);
+    first.into_iter().flatten().chain(letters).collect()
+}
+
+/// A promise about the file or the import, with an icon.
+fn assurance(icon: IconName, text: String, cx: &App) -> Div {
+    let muted = cx.theme().muted_foreground;
+    h_flex()
+        .gap(ui::space::SM)
+        .child(Icon::new(icon).size_3p5().text_color(muted))
+        .child(ui::caption(text, cx))
+}
+
 /// Whole sentences about what does not come along, under one heading.
 fn left_out_lines(why: &[String], cx: &App) -> Option<Div> {
-    let muted = cx.theme().muted_foreground;
     let lines = why.iter().enumerate();
-    let lines =
-        lines.map(|(n, why)| line(format!("archive-note-{n}"), why.clone()).text_color(muted));
+    let lines = lines.map(|(n, why)| line(format!("archive-note-{n}"), why.clone()));
     (!why.is_empty()).then(|| {
-        v_flex()
-            .pt(ui::space::SM)
-            .gap(ui::space::XS)
-            .child(ui::named_label(t!("archive-does-not-come-along")).text_size(ui::text::SM))
-            .children(lines)
+        ui::panel(cx)
+            .flex_shrink_0()
+            .child(ui::panel_head(cx).child(ui::named_label(t!("archive-does-not-come-along"))))
+            .children(ui::rows(lines, cx))
     })
 }
 

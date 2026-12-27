@@ -87,7 +87,7 @@ impl Page {
             Page::Data => "How table data and query results are fetched and shown.",
             Page::Connections => "Sessions, timeouts and checks for every connection.",
             Page::History => "The statements SaveSlot remembers for you.",
-            Page::Keymap => "Which keys run which command, and where.",
+            Page::Keymap => "Find a command and click it to change its shortcut.",
             Page::Tools => {
                 "Your own programs, to run on the file, selection or data source in front of you."
             }

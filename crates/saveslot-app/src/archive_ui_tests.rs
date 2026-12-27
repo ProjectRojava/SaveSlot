@@ -168,7 +168,11 @@ fn everything_there_is_goes_into_an_export(cx: &mut TestAppContext) {
     c.fill();
     dispatch(cx, &c.f, ExportSettings);
     assert!(c.sees(cx, "Settings, 1 item"));
-    assert!(c.sees(cx, "Themes, nothing of your own"));
+    // What the user has nothing of is said once, and has no tick.
+    let nothing = "You have nothing of your own in Shortcuts, Inspections, Live templates, \
+                   Extractors, Themes and External tools.";
+    assert!(c.sees(cx, nothing));
+    assert!(!is_drawn(cx, &c.f, "archive-export-6"));
     let path = c.export_to(cx);
     assert!(!c.has_dialog(cx));
     assert_eq!(last_title(cx), "Settings exported");
@@ -240,7 +244,8 @@ fn the_preview_changes_nothing(cx: &mut TestAppContext) {
     let path = exported(&c);
     let before = c.files();
     c.import(cx, &path);
-    assert!(c.sees(cx, "saveslot-settings.toml · made by SaveSlot 0.9.0"));
+    assert!(c.sees(cx, "saveslot-settings.toml"));
+    assert!(c.sees(cx, "Made by SaveSlot 0.9.0"));
     assert!(c.sees(cx, "Nothing of yours is deleted."));
     c.click(cx, "archive-tick-all");
     c.click(cx, "archive-close");
@@ -271,6 +276,7 @@ fn sections_are_ticked_and_careful_things_are_not(cx: &mut TestAppContext) {
     // What changes is shown with the names of the Settings window.
     assert!(c.sees(cx, "Rows per page"));
     assert!(c.sees(cx, "200 → 1000"));
+    assert!(c.sees(cx, "Indent size"));
     c.click(cx, "archive-tick-all");
     assert_eq!(ticks(cx).careful.len(), 3);
     // Without its connection, where a password comes from has no place.
@@ -308,14 +314,21 @@ fn ticked_sections_are_imported_and_the_rest_stays(cx: &mut TestAppContext) {
     c.click(cx, "archive-careful-1");
     c.click(cx, "archive-import-go");
     assert!(c.sees(cx, "Settings imported"));
-    assert!(c.sees(cx, "Settings: 2 changed"));
-    assert!(c.sees(cx, "Data sources: 1 added"));
-    assert!(c.sees(cx, "External tools: 1 added"));
-    let left =
-        "Shop: left out, where its password comes from was not ticked, so SaveSlot asks for it";
-    assert!(c.sees(cx, left));
-    let left = "Rules for risky statements: left out, the rules that allow more were not ticked";
-    assert!(c.sees(cx, left));
+    for text in [
+        "Imported",
+        "Settings",
+        "2 changed",
+        "Data sources",
+        "External tools",
+        "1 added",
+        "Left out",
+        "Shop",
+        "Where its password comes from was not ticked, so SaveSlot asks for it",
+        "Rules for risky statements",
+        "The rules that allow more were not ticked",
+    ] {
+        assert!(c.sees(cx, text), "{text}");
+    }
 
     let style = fs::read_to_string(c.config("code-style.toml")).unwrap();
     assert_eq!(style, "indent_size = 2\n");
@@ -467,9 +480,13 @@ fn an_archive_of_a_newer_saveslot_says_which_version_it_needs(cx: &mut TestAppCo
     )
     .unwrap();
     c.import(cx, &path);
-    let why = "This file cannot be imported: a newer SaveSlot made this file; \
-               it needs SaveSlot 0.99.0 or newer.";
-    assert!(c.sees(cx, why));
+    assert!(c.sees(cx, "This file needs a newer SaveSlot"));
+    let why = format!(
+        "It needs SaveSlot 0.99.0 or newer, and this is {}. Update SaveSlot, then import the file \
+         again.",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(c.sees(cx, &why));
     assert!(!is_drawn(cx, &c.f, "archive-import-go"));
     c.click(cx, "archive-close");
     assert!(!c.has_dialog(cx));
@@ -505,6 +522,21 @@ fn it_is_refused_with_unsaved_settings(cx: &mut TestAppContext) {
     c.click(cx, "export-settings");
     assert!(is_drawn(cx, &c.f, "archive-export-go"));
     assert!(!is_drawn(cx, &c.f, "export-settings"));
+}
+
+#[gpui_kit::test]
+fn after_a_file_that_is_refused_another_can_be_chosen(cx: &mut TestAppContext) {
+    let c = case(cx);
+    let good = exported(&c);
+    let bad = c.dir.path().join("notes.toml");
+    fs::write(&bad, "hello").unwrap();
+    c.import(cx, &bad);
+    assert!(c.sees(cx, "This file cannot be imported"));
+    c.click(cx, "archive-other-file");
+    cx.simulate_path_prompt_response(move |_| Some(vec![good]));
+    cx.run_until_parked();
+    assert!(c.sees(cx, "saveslot-settings.toml"));
+    assert!(is_drawn(cx, &c.f, "archive-import-go"));
 }
 
 #[gpui_kit::test]

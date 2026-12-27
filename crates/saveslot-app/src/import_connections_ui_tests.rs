@@ -249,7 +249,7 @@ fn import_lists_what_was_found(cx: &mut TestAppContext) {
         "Production",
         "Uses an SSH tunnel, which SaveSlot does not have. Without it, this may reach a different database.",
         "You already have it as \"Mine\"",
-        "oracle_thin",
+        "SaveSlot does not support Oracle",
         "Passwords are not imported. SaveSlot asks when you connect.",
         "Import 1 connection",
         "User for Billing",
@@ -500,14 +500,19 @@ fn after_the_import_the_report_names_what_was_left_out(cx: &mut TestAppContext) 
     i.click(cx, GO);
     assert_eq!(i.saved(), ["A u", "C u"]);
     i.sees(cx, "2 connections were imported");
+    for text in [
+        "Not imported",
+        "SaveSlot does not support Oracle",
+        "Imported with changes",
+        "Start-up SQL was not carried over",
+    ] {
+        i.sees(cx, text);
+    }
     let expected = [
         "A: Start-up SQL was not carried over",
         "B (not imported): Uses an SSH tunnel, which SaveSlot does not have. Without it, this may reach a different database.",
-        "Warehouse (not imported): SaveSlot does not support oracle_thin",
+        "Warehouse (not imported): SaveSlot does not support Oracle",
     ];
-    for line in expected {
-        i.sees(cx, line);
-    }
     i.click(cx, "import-connections-copy");
     let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
     assert_eq!(copied, expected.join("\n"));
@@ -522,7 +527,8 @@ fn a_tunnel_ticked_anyway_is_in_the_report(cx: &mut TestAppContext) {
     i.click(cx, tick(0));
     i.click(cx, GO);
     assert_eq!(i.saved(), ["B u"]);
-    i.sees(cx, "B: Uses an SSH tunnel");
+    i.sees(cx, "Imported with changes");
+    i.sees(cx, "Uses an SSH tunnel");
 }
 
 #[gpui_kit::test]
@@ -613,7 +619,13 @@ fn labels_do_not_share_an_id(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn with_nothing_found_a_file_can_be_chosen(cx: &mut TestAppContext) {
     let i = preview(cx, &[], &[]);
-    i.sees(cx, "No connections of DBeaver, DataGrip or Beekeeper Studio were found in their usual places. Choose the file yourself.");
+    for text in [
+        "No connections of another program were found",
+        "DBeaver",
+        "data-sources.json",
+    ] {
+        i.sees(cx, text);
+    }
     let path = i.write("x.json", &file(&[connection("A", "a", user("u"))]));
     i.choose(cx, &path);
     i.sees(cx, "a:5432/d");

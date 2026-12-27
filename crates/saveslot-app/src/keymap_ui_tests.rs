@@ -749,6 +749,8 @@ fn closing_a_dialog_gives_the_focus_back_to_the_editor(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn texts_follow_a_changed_shortcut(cx: &mut TestAppContext) {
     let (window, ws, _q) = fake_main_window(cx);
+    ws.update(cx, |w, cx| w.set_sidebar_width_for_test(600., cx));
+    draw(cx, window);
     let placeholder = |cx: &mut TestAppContext| {
         let sidebar = ws.read_with(cx, |w, _| w.sidebar.clone());
         let filter = sidebar.read_with(cx, |s, _| s.filter_for_test());
@@ -783,6 +785,23 @@ fn texts_follow_a_changed_shortcut(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(placeholder(cx), "Filter objects");
     assert_eq!(ready(cx), "Ready. F5 runs the statement under the cursor.");
+}
+
+/// The hint of the explorer's filter is cut to what fits, at a word.
+#[gpui_kit::test]
+fn a_narrow_explorer_has_a_short_filter_hint(cx: &mut TestAppContext) {
+    let (window, ws, _q) = fake_main_window(cx);
+    let sidebar = ws.read_with(cx, |w, _| w.sidebar.clone());
+    let mut hint_at = |width: f32| {
+        ws.update(cx, |w, cx| w.set_sidebar_width_for_test(width, cx));
+        draw(cx, window);
+        draw(cx, window);
+        let filter = sidebar.read_with(cx, |s, _| s.filter_for_test());
+        filter.read_with(cx, |f, _| f.presentation().placeholder().to_string())
+    };
+    assert!(hint_at(600.).starts_with("Filter objects ("));
+    assert_eq!(hint_at(160.), "Filter");
+    assert!(hint_at(600.).starts_with("Filter objects ("));
 }
 
 #[gpui_kit::test]

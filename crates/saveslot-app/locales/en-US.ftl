@@ -225,7 +225,7 @@ connections-details = Details
 connections-hide-details = Hide details
 connections-read-only = Read-only
 connections-empty-title = No connections yet
-connections-empty-body = Add a PostgreSQL, CockroachDB or SQLite connection. You can paste a postgresql:// URL into the form.
+connections-empty-body = Add a PostgreSQL, CockroachDB, MySQL, MariaDB or SQLite connection. You can paste its URL into the form.
 connections-no-match-title = No matching connections
 connections-no-match-body = Nothing is called or points at “{ $query }”.
 connections-new-subfolder = New subfolder…
@@ -574,6 +574,7 @@ sidebar-rls-tip = Row-level security is on: queries see only the rows its polici
 sidebar-lock-tip = Rows cannot be edited here: no primary key or non-null unique constraint, or it is a view.
 sidebar-retry = Retry
 sidebar-filter-placeholder = Filter objects
+sidebar-filter-short = Filter
 sidebar-view-options = View options
 sidebar-show = Show
 sidebar-show-all-databases = All databases of the server
@@ -1028,11 +1029,21 @@ ddl-folder-not-one = { $name } is not a folder of DDL files.
 ddl-folder-outside-workspace = { $folder } leads outside the workspace, so it is not read.
 ddl-folder-not-read = The folder was not read
 ddl-folder-kept = { $why } The last structure stays. If it does not update once this is fixed, refresh.
+ddl-folder-ready = SQL here is checked against the files. To run it, connect to a server.
 ddl-folder-nothing-to-open = Nothing to open
 needs-server = This needs a server
 ddl-folder-no-place = No file defines { $name }.
 ddl-problems-title = Problems
-ddl-problems-show-skipped = Show skipped
+ddl-problems-zero = No problems
+ddl-problems-count = { $count ->
+    [one] 1 problem in this folder
+   *[other] { $count } problems in this folder
+}
+ddl-problems-hint = What was not read is missing from the explorer. Click a line to open its file there.
+ddl-problems-show-skipped = { $count ->
+    [0] Show skipped
+   *[other] Show skipped ({ $count })
+}
 ddl-problems-not-read = Not read
 ddl-problems-skipped = Skipped
 ddl-problems-none = Everything in this folder was read.
@@ -1043,6 +1054,51 @@ ddl-problems-only-skipped = { $count ->
 ddl-problems-outside = { $file } leads outside the folder, so it is not opened.
 ddl-problems-not-a-file = { $file } is not a file, so it is not opened.
 status-problems-tip = Show what could not be read
+compare-left = Left
+compare-right = Right
+compare-kind-database = Database
+compare-kind-snapshot = Snapshot
+compare-kind-files = DDL files
+compare-delete-snapshot = Delete snapshot
+compare-choose-folder = Choose folder…
+compare-no-folder = No folder chosen
+compare-script-makes = The script makes
+compare-left-to-right = left like right
+compare-right-to-left = right like left
+compare-also = Compare also
+compare-owners = Owners
+compare-grants = Grants
+compare-reading = Reading…
+compare-reading-schema = Reading { $name }…
+compare-start = Nothing compared yet
+compare-start-hint = Choose what is on the left and on the right, then press Compare. Nothing is changed: you get the differences and a script to look at.
+compare-count = { $count ->
+    [0] No differences
+    [one] 1 difference
+   *[other] { $count } differences
+}
+compare-all-kinds = all
+compare-destructive-only = Destructive only
+compare-show-equal = Show equal objects
+compare-destructive = Destructive: { $why }
+compare-only-left = Only on the left
+compare-only-right = Only on the right
+compare-different = Different
+compare-equal = Equal
+compare-will-drop = dropped
+compare-will-create = created
+compare-will-change = changed
+compare-no-differences = The two sides are the same
+compare-no-differences-hint = There is nothing for a script to change.
+compare-unread = { $count ->
+    [one] 1 statement or file was not read, so the differences below may be wrong
+   *[other] { $count } statements or files were not read, so the differences below may be wrong
+}
+compare-script = Migration script
+compare-script-count = { $ticked } of { $count } differences ticked
+compare-copy = Copy SQL
+compare-open-console = Open in console
+compare-save = Save to file…
 compare-source = DDL source
 compare-source-label = DDL source { $name }
 compare-source-choose = { $side ->
@@ -1156,7 +1212,21 @@ tools-added-meanwhile = tools.toml has another tool named { $name } now. Give th
 
 # Keymap page (keymap_page.rs)
 keymap-change = Change shortcuts…
-keymap-search = Search by name or keys
+keymap-search = Search for a command, for example “format”
+keymap-preset = Shortcuts as in
+keymap-column-command = Command
+keymap-column-keys = Shortcut
+keymap-or = or
+keymap-found = { $count ->
+    [one] 1 command has “{ $query }”
+   *[other] { $count } commands have “{ $query }”
+}
+keymap-found-keys = { $count ->
+    [one] { $keys } runs 1 command
+   *[other] { $keys } runs { $count } commands
+}
+keymap-nothing = No command found
+keymap-nothing-hint = Try another word for what you want to do, or press the keys to see what they run.
 keymap-changed-only = Changed only
 keymap-reset-all = Reset all
 keymap-reset = Reset the shortcuts of { $command }
@@ -1168,7 +1238,7 @@ keymap-count-conflicts = { $count ->
 keymap-changed = changed
 keymap-conflict = conflict
 keymap-fixed = Fixed
-keymap-none = none
+keymap-none = No shortcut
 keymap-taken = { $keys } is { $command }
 keymap-problems = Not used from keymap.toml
 keymap-not-saved = Shortcuts were not saved
@@ -1177,11 +1247,24 @@ keymap-fixed-move-keys = Arrows, Home, End, Page Up, Page Down, also with Shift
 keymap-fixed-delete = Delete a character or the selection
 keymap-fixed-accept = Accept or start a new line, and cancel
 keymap-fixed-tab = Indent, or go to the next field
-keymap-press = Press keys
+keymap-press = Find by pressing keys
+keymap-press-prompt = Press the shortcut you want to look up
+keymap-press-stop = Search by name
 keymap-listening = Press the keys. A second step is possible.
+keymap-listening-title = Press the new shortcut
+keymap-listening-hint = Hold the keys down together.
+keymap-listening-next = Press another key for a second step, or wait a moment.
 keymap-listening-more = { $keys }, then another key or a short wait.
 keymap-add = Add shortcut
 keymap-remove = Remove { $keys }
+keymap-remove-short = Remove
+keymap-current = Shortcuts of this command
+keymap-works-in = Works in: { $area }
+keymap-verdict-last = This is its last shortcut
+keymap-verdict-refused = This shortcut cannot be used
+keymap-verdict-taken = This shortcut is taken
+keymap-verdict-note = Before you use it
+keymap-verdict-clash = Two commands want the same shortcut
 keymap-use = Use { $keys }
 keymap-use-and-remove = Also remove it from { $command }
 keymap-other-keys = Choose other keys
@@ -1203,11 +1286,17 @@ import-connections-title = Import connections
 import-connections-from = Import from
 import-connections-choose-file = Choose file…
 import-connections-looking = Looking for connections…
-import-connections-name = Name
-import-connections-goes-to = Goes to
+import-connections-name = Connection
 import-connections-user = User
 import-connections-user-of = User for { $name }
-import-connections-notes = Notes
+import-connections-status = Status
+import-connections-ready = Ready
+import-connections-needs-user = Needs a user
+import-connections-check = Check first
+import-connections-known = Already there
+import-connections-cannot = Not possible
+import-connections-program = Program
+import-connections-its-file = File to choose
 import-connections-one-user = One user for all ticked connections without one
 import-connections-use-for-all = Use for all ticked
 import-connections-passwords = Passwords are not imported. SaveSlot asks when you connect.
@@ -1221,7 +1310,8 @@ import-connections-need-user = { $n ->
     [one] 1 connection needs a user
    *[other] { $n } connections need a user
 }
-import-connections-nothing-found = No connections of DBeaver, DataGrip or Beekeeper Studio were found in their usual places. Choose the file yourself.
+import-connections-nothing-found = No connections of another program were found
+import-connections-nothing-found-hint = SaveSlot looked where DBeaver, DataGrip and Beekeeper Studio usually keep them. If yours are elsewhere, choose their file.
 import-connections-empty-file = There are no connections in this file.
 import-connections-credentials = This file holds DBeaver's passwords, so SaveSlot does not open it. Choose data-sources.json in the same folder.
 import-connections-encrypted = DBeaver encrypted this project, so SaveSlot cannot read it.
@@ -1234,7 +1324,8 @@ import-connections-done = { $n ->
     [one] 1 connection was imported
    *[other] { $n } connections were imported
 }
-import-connections-left-out = This was left out or changed:
+import-connections-group-out = Not imported
+import-connections-group-changed = Imported with changes
 import-connections-not-imported = { $name } (not imported)
 import-connections-copy = Copy report
 import-connections-close = Close
@@ -1287,15 +1378,17 @@ archive-data-sources = Data sources
 archive-reading = Reading…
 archive-open-folder = Open folder
 archive-close = Close
-archive-does-not-come-along = This does not come along:
-archive-left-out-item = { $name }: left out, { $why }
+archive-does-not-come-along = This does not come along
 archive-export-title = Export settings
 archive-export-go = Export…
 archive-items = { $n ->
     [one] 1 item
    *[other] { $n } items
 }
-archive-nothing-own = nothing of your own
+archive-choose = Choose what goes into the file.
+archive-chosen = { $n } of { $all } parts chosen
+archive-nothing-own = You have nothing of your own in { $names }.
+archive-list = { $first } and { $last }
 archive-holds = The file holds names of servers, users and folders, but no passwords.
 archive-exported = Settings exported
 archive-nothing-exported = Nothing was exported
@@ -1303,8 +1396,14 @@ archive-secret = { $item } looks like it holds { $what }. Remove it there, or un
 archive-not-exported = The file could not be written: { $why }.
 archive-import-title = Import settings
 archive-import-go = Import
-archive-from = { $file } · made by SaveSlot { $version }
-archive-not-read = This file cannot be imported: { $why }.
+archive-other-file = Choose another file…
+archive-made-by = Made by SaveSlot { $version }
+archive-not-read = This file cannot be imported
+archive-newer = This file needs a newer SaveSlot
+archive-newer-needs = It needs SaveSlot { $needs } or newer, and this is { $version }. Update SaveSlot, then import the file again.
+archive-newer-update = This is SaveSlot { $version }. Update SaveSlot, then import the file again.
+archive-item-new = New
+archive-item-changed = Changed
 archive-new = { $n } new
 archive-changes = { $n ->
     [one] 1 change
@@ -1312,7 +1411,9 @@ archive-changes = { $n ->
 }
 archive-same = { $n } the same
 archive-left-out = { $n } left out
+archive-left-out-title = Left out
 archive-have-all = nothing to import: you have all { $n }
+archive-taken-over = Imported
 archive-show = Show
 archive-show-of = Show { $name }
 archive-hide = Hide
@@ -1380,6 +1481,7 @@ record-nothing-open = Nothing to record
 record-nothing-open-hint = Open a PL/pgSQL function or procedure of a PostgreSQL connection first.
 action-read-routines = Find what { $target } calls
 recording-title = { $name } (recording)
+recording-title-again = { $name } (recording { $n })
 recording-running = Recording… { $count ->
     [one] 1 step
    *[other] { $count } steps
@@ -1421,6 +1523,8 @@ recording-calls = Call stack
 recording-call = { $name }, line { $line }
 recording-call-starts = { $name }, setting up its variables
 recording-messages = Messages ({ $count })
+recording-message-step = Step { $step }
+recording-message-later = later
 recording-no-messages = The run sent no messages.
 recording-result = Result
 recording-no-result = The run has no result.

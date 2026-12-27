@@ -179,7 +179,7 @@ SaveSlot follows the files. A saved change to a `.sql` file shows up within abou
 
 ### What is not read
 
-Click **not read** in the status bar, or choose **Show problems** in **Find action**, to open the **Problems** tab. Each row has the file, the line, the reason and the start of the statement. Click a row to open it. A row without a place in a file does not open, such as a reference to a table that no file defines.
+Click **not read** in the status bar, or choose **Show problems** in **Find action**, to open the **Problems** tab. Above the list is the number of problems. Each row has the reason, the start of the statement below it, and the file and line on the right. Click a row to open it. A row without a place in a file does not open, such as a reference to a table that no file defines.
 
 - **Not read** means the structure shown lacks something a file says. These are counted. Examples: a kind of statement SaveSlot does not know, a file that is not UTF-8, a link, or a reference to a table that no file defines. [Comparing schemas](#comparing-schemas) lists more.
 - **Skipped** covers data, settings and transaction statements. Turn on **Show skipped** to see them.
@@ -219,8 +219,10 @@ On MySQL and MariaDB the database is the schema, so a DDL source written for the
 database `shop_dev`. Choose **DDL files** and the same folder instead: names written without a schema are then read as
 `shop_dev`. The files are read in name order, so the source's **Read first** does not apply.
 
-Schemas are compared by name. Press **Compare**. The list shows what is only on the left, only on the right and
-different; click a line to see the object's definition on both sides. **Show equal objects** lists the rest.
+Schemas are compared by name. **The script makes** says which side the script changes: *left like right* or *right
+like left*. Press **Compare**. The list shows what the script drops, creates and changes, by kind of object; an object
+that is dropped and made again is one line. Click a line to see the object's definition on both sides, above the
+script. **Show equal objects** lists the rest.
 **Owners** and **Grants** take effect the next time you press **Compare**.
 
 Files are not run. SaveSlot reads the `CREATE`, `ALTER`, `DROP`, `COMMENT` and `GRANT` statements in them.

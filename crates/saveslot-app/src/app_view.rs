@@ -137,6 +137,7 @@ impl AppView {
         // Whatever the user answers below, the consoles' text is kept for the next start.
         ws.update(cx, |w, cx| w.save_drafts(cx));
         if let Some(why) = ws.read(cx).unkept().map(str::to_owned) {
+            ws.update(cx, |w, cx| w.dismiss_unkept(window, cx));
             let me = cx.entity();
             window.open_alert_dialog(cx, move |alert, _, _| {
                 let me = me.clone();

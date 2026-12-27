@@ -5,36 +5,40 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{
-    Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
+    Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
 };
-use saveslot_core::archive::{Archive, CarefulPart, Section};
+use saveslot_core::archive::{Archive, ArchiveError, CarefulPart, Section};
 use saveslot_core::text_diff::diff_text;
 use saveslot_store::{
-    Careful, CarefulId, Change, ImportError, Item, Preview, Report, SectionPreview, Setup, Ticks,
-    compare, merged,
+    Careful, CarefulId, Change, ImportError, Item, Preview, ReadArchiveError, Report,
+    SectionPreview, Setup, Ticks, compare, merged,
 };
 
 use super::{
-    WIDTH, judge, left_out_lines, line, read_setup, scroll_height, section_name, setup_changed,
+    WIDTH, assurance, judge, left_out_lines, line, read_setup, scroll_height, section_mark,
+    section_name, sentence, setup_changed,
 };
 use crate::connection_manager::ConnectionManager;
 use crate::diff_view::DiffView;
 use crate::history_view::editor_form;
 use crate::i18n::t;
 use crate::keymap::CTX_SETTINGS;
+use crate::notify::Severity;
 use crate::settings_view::label_of;
 use crate::state::AppState;
-use crate::ui;
+use crate::{theme, ui};
 
 /// A part with so few items shows them at once.
 const FEW: usize = 3;
@@ -53,8 +57,11 @@ pub(crate) struct ImportDialog {
 
 enum State {
     Reading,
-    /// Why the file cannot be used.
-    Refused(String),
+    /// Why the file cannot be used, and what to do.
+    Refused {
+        title: String,
+        why: String,
+    },
     Shown(Box<Shown>),
     Done {
         report: Report,
@@ -142,6 +149,21 @@ fn with_items(preview: &Preview) -> impl Iterator<Item = Section> {
     sections.filter(|s| !s.items.is_empty()).map(|s| s.section)
 }
 
+/// One line about something of a part: its name, what happens to it, and the particulars.
+fn item_row(name: Label, what: Option<(String, Hsla)>, detail: impl IntoElement, cx: &App) -> Div {
+    h_flex()
+        .items_start()
+        .gap(ui::space::SM)
+        .child(div().w(px(200.)).flex_shrink_0().child(name))
+        .children(what.map(|(text, color)| {
+            div()
+                .w(px(74.))
+                .flex_shrink_0()
+                .child(h_flex().child(ui::badge(text, color, cx)))
+        }))
+        .child(div().flex_1().min_w_0().child(detail))
+}
+
 impl ImportDialog {
     fn new(
         manager: Entity<ConnectionManager>,
@@ -149,16 +171,29 @@ impl ImportDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut this = Self {
+            manager,
+            file: String::new(),
+            state: State::Reading,
+            working: None,
+            start: cx.focus_handle(),
+        };
+        this.read(path, window, cx);
+        this
+    }
+
+    fn read(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let store = cx.global::<AppState>().store.clone();
         let file = path.file_name().unwrap_or_default().to_string_lossy();
-        let file = file.into_owned();
-        let reading = cx.spawn_in(window, async move |this, cx| {
+        self.file = file.into_owned();
+        self.state = State::Reading;
+        self.working = Some(cx.spawn_in(window, async move |this, cx| {
             let read = cx
                 .background_spawn(async move {
-                    let (archive, notes) = store.read_archive(&path).map_err(|e| e.to_string())?;
+                    let (archive, notes) = store.read_archive(&path)?;
                     let setup = read_setup(&store);
                     let preview = compare(&archive, &setup, &judge);
-                    Ok::<_, String>(Shown::new(Arc::new(archive), notes, setup, preview))
+                    Ok::<_, ReadArchiveError>(Shown::new(Arc::new(archive), notes, setup, preview))
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
@@ -166,19 +201,31 @@ impl ImportDialog {
                 window.focus(&this.start, cx);
                 this.state = match read {
                     Ok(shown) => State::Shown(Box::new(shown)),
-                    Err(why) => State::Refused(why),
+                    Err(e) => refused(&e),
                 };
                 cx.notify();
             })
             .ok();
+        }));
+        cx.notify();
+    }
+
+    /// After a file that cannot be used.
+    fn choose_another(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
         });
-        Self {
-            manager,
-            file,
-            state: State::Reading,
-            working: Some(reading),
-            start: cx.focus_handle(),
-        }
+        self.working = Some(cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(mut paths))) = picked.await
+                && let Some(path) = paths.pop()
+            {
+                this.update_in(cx, |this, window, cx| this.read(path, window, cx))
+                    .ok();
+            }
+        }));
     }
 
     fn shown_mut(&mut self) -> Option<&mut Shown> {
@@ -345,18 +392,25 @@ impl ImportDialog {
         let ix = section as usize;
         let is_open = shown.open.contains(&section);
         let has_more = !part.items.is_empty() || !part.left_out.is_empty();
+        let is_off = part.items.is_empty();
+        let muted = cx.theme().muted_foreground;
         let head = h_flex()
-            .gap(ui::space::SM)
+            .gap(ui::space::MD)
             .child(
                 Checkbox::new(("archive-section", ix))
                     .debug_selector(move || format!("archive-section-{ix}"))
                     .accessibility_label(format!("{name}, {said}"))
-                    .label(name.clone())
                     .checked(shown.ticks.sections.contains(&section))
-                    .disabled(part.items.is_empty())
+                    .disabled(is_off)
                     .on_click(cx.listener(move |this, on: &bool, _, cx| {
                         this.tick_section(section, *on, cx)
                     })),
+            )
+            .child(section_mark(section, cx))
+            .child(
+                ui::named_label(name.clone())
+                    .font_semibold()
+                    .when(is_off, |el| el.text_color(muted)),
             )
             .child(ui::caption(said, cx).id(("archive-said", ix)))
             .child(ui::spacer())
@@ -387,100 +441,80 @@ impl ImportDialog {
                 .enumerate()
                 .map(|(n, item)| self.item(section, n, item, cx))
                 .collect();
-            let left = part.left_out.iter().enumerate();
-            let muted = cx.theme().muted_foreground;
-            let left = left.map(|(n, (what, why))| {
-                line(
-                    format!("archive-left-{ix}-{n}"),
-                    t!(
-                        "archive-left-out-item",
-                        name = label_of(what),
-                        why = why.clone()
-                    ),
+            let left = part.left_out.iter().enumerate().map(|(n, (what, why))| {
+                let id = |of: &str| format!("archive-left-{of}-{ix}-{n}");
+                let title = item_title(section, what);
+                item_row(
+                    line(id("name"), title).text_color(muted),
+                    Some((t!("archive-left-out-title"), muted)),
+                    line(id("why"), sentence(why)).text_color(muted),
+                    cx,
                 )
-                .text_color(muted)
             });
             v_flex()
-                .pl(ui::space::XL)
+                // Below the name of the part.
+                .pl(px(64.))
                 .gap(ui::space::XS)
                 .children(items)
                 .children(left)
         });
-        Some(
-            v_flex()
-                .gap(ui::space::XS)
-                .py(ui::space::XS)
-                .child(head)
-                .children(details),
-        )
+        Some(v_flex().gap(ui::space::SM).child(head).children(details))
     }
 
     fn item(&self, section: Section, n: usize, item: &Item, cx: &mut Context<Self>) -> Div {
         let muted = cx.theme().muted_foreground;
         let ix = section as usize;
         let id = |what: &str| format!("archive-{what}-{ix}-{n}");
-        let title = match section {
-            Section::Settings => label_of(&item.title),
-            _ => item.title.clone(),
-        };
+        let title = item_title(section, &item.title);
         let value = |v: &str| match (section, v) {
             (_, "") => t!("archive-empty"),
             (Section::Settings, "true") => t!("archive-on"),
             (Section::Settings, "false") => t!("archive-off"),
             (_, v) => v.to_string(),
         };
-        let row = h_flex().items_start().gap(ui::space::SM);
-        let name = |text: String| {
-            let name = line(id("item"), text);
-            div().w(px(230.)).flex_shrink_0().child(name)
+        let theme = cx.theme();
+        let new = Some((t!("archive-item-new"), theme.success));
+        let changed = Some((t!("archive-item-changed"), theme.warning));
+        let name = line(id("item"), title.clone());
+        let detail = |text: String| line(id("detail"), text);
+        let shown = match &item.change {
+            Change::New(what) => {
+                let what = match (section, what.as_str()) {
+                    (Section::Templates | Section::Extractors | Section::Themes, "") => {
+                        String::new()
+                    }
+                    (_, what) => value(what),
+                };
+                item_row(name, new, detail(what), cx)
+            }
+            Change::Value { from, to } => {
+                let text = format!("{} → {}", value(from), value(to));
+                item_row(name, changed, detail(text), cx)
+            }
+            Change::Fields(changes) => {
+                let fields = changes.iter().enumerate().map(|(k, c)| {
+                    let text = format!("{}: {} → {}", c.field, value(&c.from), value(&c.to));
+                    line(id(&format!("field-{k}")), text)
+                });
+                item_row(name, changed, v_flex().children(fields), cx)
+            }
+            Change::Text { from, to } => {
+                let (from, to) = (from.clone(), to.clone());
+                let spoken = title.clone();
+                let compare = Button::new(SharedString::from(id("compare")))
+                    .debug_selector(move || format!("archive-compare-{ix}-{n}"))
+                    .xsmall()
+                    .outline()
+                    .label(t!("archive-compare"))
+                    .accessibility_label(t!("archive-compare-of", name = spoken))
+                    .disabled(self.working.is_some())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let texts = (from.clone(), to.clone());
+                        this.compare_texts(title.clone(), texts.0, texts.1, window, cx)
+                    }));
+                item_row(name, changed, h_flex().child(compare), cx)
+            }
         };
-        let detail = |text: String| {
-            let detail = line(id("detail"), text).text_color(muted);
-            div().flex_1().min_w_0().child(detail)
-        };
-        let shown =
-            match &item.change {
-                Change::New(what) => {
-                    let what = match (section, what.as_str()) {
-                        (Section::Templates | Section::Extractors | Section::Themes, "") => {
-                            String::new()
-                        }
-                        (_, what) => value(what),
-                    };
-                    row.child(name(format!("+ {title}"))).child(detail(what))
-                }
-                Change::Value { from, to } => {
-                    row.child(name(title))
-                        .child(detail(format!("{} → {}", value(from), value(to))))
-                }
-                Change::Fields(changes) => {
-                    row.child(name(title))
-                        .child(v_flex().flex_1().min_w_0().children(
-                            changes.iter().enumerate().map(|(k, c)| {
-                                let text =
-                                    format!("{}: {} → {}", c.field, value(&c.from), value(&c.to));
-                                line(id(&format!("field-{k}")), text).text_color(muted)
-                            }),
-                        ))
-                }
-                Change::Text { from, to } => {
-                    let (from, to) = (from.clone(), to.clone());
-                    let (heading, spoken) = (title.clone(), title.clone());
-                    row.child(name(title)).child(
-                        Button::new(SharedString::from(id("compare")))
-                            .debug_selector(move || format!("archive-compare-{ix}-{n}"))
-                            .xsmall()
-                            .outline()
-                            .label(t!("archive-compare"))
-                            .accessibility_label(t!("archive-compare-of", name = spoken))
-                            .disabled(self.working.is_some())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let texts = (from.clone(), to.clone());
-                                this.compare_texts(heading.clone(), texts.0, texts.1, window, cx)
-                            })),
-                    )
-                }
-            };
         let note = item.note.clone();
         v_flex()
             .child(shown)
@@ -498,34 +532,43 @@ impl ImportDialog {
             .enumerate()
             .map(|(n, c)| self.careful_row(shown, n, c, cx))
             .collect();
+        let warning = cx.theme().warning;
+        let head = ui::panel_head(cx)
+            .items_start()
+            .border_color(theme::edge(warning, 0.6, cx))
+            .bg(theme::tint(warning, 0.10, cx))
+            .text_color(cx.theme().foreground)
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .size_4()
+                    .mt(px(2.))
+                    .flex_shrink_0()
+                    .text_color(warning),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(ui::named_label(t!("archive-careful")).font_semibold())
+                    .child(ui::caption(t!("archive-careful-hint"), cx)),
+            )
+            .child(
+                Button::new("archive-tick-all")
+                    .debug_selector(|| "archive-tick-all".into())
+                    .xsmall()
+                    .outline()
+                    .label(match every {
+                        true => t!("archive-tick-none"),
+                        false => t!("archive-tick-all"),
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| this.tick_all_careful(!every, cx))),
+            );
         Some(
-            v_flex()
-                .p(ui::space::MD)
-                .gap(ui::space::SM)
-                .rounded(ui::radius(cx))
-                .border_1()
-                .border_color(cx.theme().warning)
-                .child(
-                    h_flex()
-                        .gap(ui::space::SM)
-                        .child(ui::named_label(t!("archive-careful")).font_semibold())
-                        .child(ui::spacer())
-                        .child(
-                            Button::new("archive-tick-all")
-                                .debug_selector(|| "archive-tick-all".into())
-                                .xsmall()
-                                .outline()
-                                .label(match every {
-                                    true => t!("archive-tick-none"),
-                                    false => t!("archive-tick-all"),
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.tick_all_careful(!every, cx)
-                                })),
-                        ),
-                )
-                .child(ui::caption(t!("archive-careful-hint"), cx))
-                .children(rows),
+            ui::panel(cx)
+                .flex_shrink_0()
+                .border_color(theme::edge(warning, 0.6, cx))
+                .child(head)
+                .children(ui::rows(rows, cx)),
         )
     }
 
@@ -555,6 +598,10 @@ impl ImportDialog {
                 v_flex()
                     .id(("archive-script", n))
                     .ml(ui::space::XL)
+                    .px(ui::space::SM)
+                    .py(ui::space::XS)
+                    .rounded(ui::radius(cx))
+                    .bg(cx.theme().muted)
                     .max_h(px(SCRIPT_HEIGHT))
                     .overflow_y_scroll()
                     .children(lines),
@@ -570,87 +617,117 @@ impl ImportDialog {
             .collect();
         let careful = self.careful(shown, cx);
         let made_by = &shown.archive.made_by;
-        let from = match made_by.is_empty() {
-            true => self.file.clone(),
-            false => t!(
-                "archive-from",
-                file = self.file.clone(),
-                version = made_by.clone()
-            ),
-        };
+        let made_by =
+            (!made_by.is_empty()).then(|| t!("archive-made-by", version = made_by.clone()));
+        let sections = (!sections.is_empty()).then(|| {
+            ui::panel(cx)
+                .flex_shrink_0()
+                .children(ui::rows(sections, cx))
+        });
         let nothing = shown.preview.careful.is_empty() && with_items(&shown.preview).count() == 0;
         let notes = left_out_lines(&shown.notes, cx);
-        let warning = cx.theme().warning;
         let said = shown.said.clone();
         v_flex()
             .gap(ui::space::MD)
-            .child(ui::caption(from, cx))
-            .children(said.map(|said| Label::new(said).id("archive-said-last").text_color(warning)))
-            .children(nothing.then(|| Label::new(t!("archive-nothing-new")).id("archive-nothing")))
+            .child(self.source(made_by, cx))
+            .children(said.map(|said| ui::message(Severity::Warning, said, None, cx)))
+            .children(
+                nothing.then(|| ui::message(Severity::Info, t!("archive-nothing-new"), None, cx)),
+            )
             .child(
                 v_flex()
                     .id("archive-preview")
                     .track_focus(&self.start)
                     .max_h(scroll_height(window))
                     .overflow_y_scroll()
-                    .gap(ui::space::SM)
+                    .gap(ui::space::MD)
                     .children(sections)
                     .children(careful)
                     .children(notes),
             )
-            .child(ui::caption(t!("archive-nothing-deleted"), cx))
+            .child(assurance(
+                IconName::ShieldCheck,
+                t!("archive-nothing-deleted"),
+                cx,
+            ))
+    }
+
+    /// The file all of this is about.
+    fn source(&self, made_by: Option<String>, cx: &App) -> Div {
+        h_flex()
+            .gap(ui::space::SM)
+            .child(
+                Icon::new(IconName::FileText)
+                    .size_4()
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .child(
+                Label::new(self.file.clone())
+                    .id("archive-file")
+                    .font_semibold(),
+            )
+            .children(made_by.map(|text| ui::caption(text, cx)))
     }
 
     fn done(&self, report: &Report, window: &Window, cx: &Context<Self>) -> Div {
         let muted = cx.theme().muted_foreground;
-        let sections = report.sections.iter().enumerate();
-        let sections = sections.map(|(n, (section, new, changed))| {
+        let sections = report.sections.iter().map(|(section, new, changed)| {
             let counts = [(*new, "archive-added"), (*changed, "archive-changed")];
             let counts = counts.into_iter().filter(|(n, _)| *n > 0);
             let counts: Vec<String> = counts.map(|(n, key)| t!(key, n = n)).collect();
-            let text = format!("{}: {}", section_name(*section), counts.join(" · "));
-            line(format!("archive-done-{n}"), text)
+            let (name, counts) = (section_name(*section), counts.join(" · "));
+            let id = format!("archive-done-{}", *section as usize);
+            h_flex()
+                .gap(ui::space::MD)
+                .child(section_mark(*section, cx))
+                .child(line(id, name))
+                .child(ui::spacer())
+                .child(ui::caption(counts, cx).id(("archive-done-count", *section as usize)))
         });
+        let sections: Vec<Div> = sections.collect();
         let left = report.left_out.iter().enumerate();
         let left = left.map(|(n, (what, why))| {
-            line(
-                format!("archive-done-left-{n}"),
-                t!(
-                    "archive-left-out-item",
-                    name = label_of(what),
-                    why = why.clone()
-                ),
+            let id = |of: &str| format!("archive-done-left-{of}-{n}");
+            item_row(
+                line(id("name"), label_of(what)),
+                None,
+                line(id("why"), sentence(why)).text_color(muted),
+                cx,
             )
-            .text_color(muted)
         });
-        let nothing = report.sections.is_empty();
-        v_flex()
-            .gap(ui::space::MD)
-            .child(
-                Label::new(match nothing {
-                    true => t!("archive-done-nothing"),
-                    false => t!("archive-done"),
-                })
-                .id("archive-done"),
-            )
-            .child(
-                v_flex()
-                    .id("archive-report")
-                    .max_h(scroll_height(window))
-                    .overflow_y_scroll()
-                    .gap(ui::space::XS)
-                    .children(sections)
-                    .children(left),
-            )
-            .children((!nothing).then(|| ui::caption(t!("archive-done-hint"), cx)))
+        let left: Vec<Div> = left.collect();
+        let group = |title: String, rows: Vec<Div>| {
+            (!rows.is_empty()).then(|| {
+                ui::panel(cx)
+                    .flex_shrink_0()
+                    .child(ui::panel_head(cx).child(ui::named_label(title)))
+                    .children(ui::rows(rows, cx))
+            })
+        };
+        let message = match sections.is_empty() {
+            true => ui::message(Severity::Info, t!("archive-done-nothing"), None, cx),
+            false => ui::message(
+                Severity::Success,
+                t!("archive-done"),
+                Some(t!("archive-done-hint")),
+                cx,
+            ),
+        };
+        v_flex().gap(ui::space::MD).child(message).child(
+            v_flex()
+                .id("archive-report")
+                .max_h(scroll_height(window))
+                .overflow_y_scroll()
+                .gap(ui::space::MD)
+                .children(group(t!("archive-taken-over"), sections))
+                .children(group(t!("archive-left-out-title"), left)),
+        )
     }
 
     fn footer(&self, cx: &mut Context<Self>) -> Div {
-        let bar = h_flex()
+        let bar = ui::dialog_footer(cx)
             // Enter presses the button that has the focus.
             .key_context(CTX_SETTINGS)
-            .w_full()
-            .gap(ui::space::SM)
             .child(ui::spacer());
         let close = |label: String| {
             Button::new("archive-close")
@@ -660,14 +737,25 @@ impl ImportDialog {
                 .on_click(|_, window, cx| window.close_dialog(cx))
         };
         match &self.state {
-            State::Reading => bar.child(close(t!("connections-cancel"))),
-            State::Refused(_) => bar.child(close(t!("archive-close")).primary()),
+            State::Reading => bar.child(close(t!("connections-cancel")).outline()),
+            State::Refused { .. } => bar
+                .child(
+                    Button::new("archive-other-file")
+                        .debug_selector(|| "archive-other-file".into())
+                        .small()
+                        .outline()
+                        .icon(IconName::FolderOpen)
+                        .label(t!("archive-other-file"))
+                        .on_click(cx.listener(|this, _, w, cx| this.choose_another(w, cx))),
+                )
+                .child(close(t!("archive-close")).primary()),
             State::Done { copies, .. } => bar
                 .children(copies.clone().map(|folder| {
                     Button::new("archive-copies")
                         .debug_selector(|| "archive-copies".into())
                         .small()
                         .outline()
+                        .icon(IconName::FolderOpen)
                         .label(t!("archive-open-folder"))
                         .on_click(move |_, _, cx| cx.reveal_path(&folder))
                 }))
@@ -675,7 +763,7 @@ impl ImportDialog {
             State::Shown(shown) => {
                 let ticks = shown.ticks();
                 let nothing = ticks.sections.is_empty() && ticks.careful.is_empty();
-                bar.child(close(t!("connections-cancel"))).child(
+                bar.child(close(t!("connections-cancel")).outline()).child(
                     Button::new("archive-import-go")
                         .debug_selector(|| "archive-import-go".into())
                         .small()
@@ -694,6 +782,38 @@ impl ImportDialog {
             State::Shown(shown) => Some(shown.ticks()),
             _ => None,
         }
+    }
+}
+
+fn refused(error: &ReadArchiveError) -> State {
+    let version = env!("CARGO_PKG_VERSION");
+    match error {
+        ReadArchiveError::Archive(ArchiveError::Newer { needs }) => State::Refused {
+            title: t!("archive-newer"),
+            why: match needs {
+                Some(needs) => {
+                    t!(
+                        "archive-newer-needs",
+                        needs = needs.clone(),
+                        version = version
+                    )
+                }
+                None => t!("archive-newer-update", version = version),
+            },
+        },
+        e => State::Refused {
+            title: t!("archive-not-read"),
+            why: format!("{}.", sentence(&e.to_string())),
+        },
+    }
+}
+
+/// What an item is called: by the Settings window if it is there, and in words, not by its key.
+fn item_title(section: Section, title: &str) -> String {
+    match section {
+        Section::Settings => label_of(title),
+        Section::CodeStyle => sentence(&title.replace('_', " ")),
+        _ => title.to_owned(),
     }
 }
 
@@ -716,10 +836,15 @@ impl Render for ImportDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page: AnyElement = match &self.state {
             State::Reading => ui::loading_inline(t!("archive-reading"), cx).into_any_element(),
-            State::Refused(why) => v_flex()
+            State::Refused { title, why } => v_flex()
                 .gap(ui::space::MD)
-                .child(ui::caption(self.file.clone(), cx))
-                .child(Label::new(t!("archive-not-read", why = why.clone())).id("archive-refused"))
+                .child(self.source(None, cx))
+                .child(ui::message(
+                    Severity::Warning,
+                    title.clone(),
+                    Some(why.clone()),
+                    cx,
+                ))
                 .into_any_element(),
             State::Shown(shown) => self.preview(shown, window, cx).into_any_element(),
             State::Done { report, .. } => self.done(report, window, cx).into_any_element(),
@@ -743,7 +868,7 @@ pub(super) fn open(
             // Only its buttons act: Enter elsewhere must not import.
             .on_ok(|_, _, _| false)
             .child(content.clone())
-            .children(footer.map(|f| f.pt(ui::space::MD)))
+            .children(footer.map(|f| f.mt(ui::space::MD)))
     });
     view
 }

@@ -15,6 +15,27 @@ pub struct Migration {
     ticked: Vec<bool>,
 }
 
+/// Where the object of an [`Entry`] is before the script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presence {
+    /// Only on the side that is changed.
+    Dropped,
+    /// Only on the side that is matched.
+    Created,
+    Different,
+}
+
+/// What a list of the changes shows as one: a single change, or the two halves of something that
+/// is dropped and created again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// The indexes of its changes. They are only ticked together.
+    pub changes: Vec<usize>,
+    pub presence: Presence,
+    /// What differs, in words; nothing where only one side has the object.
+    pub what: String,
+}
+
 impl Migration {
     /// Destructive changes start unticked, and so does what needs one of them.
     pub fn new(changes: Vec<Change>) -> Self {
@@ -32,6 +53,48 @@ impl Migration {
 
     pub fn changes(&self) -> &[Change] {
         &self.changes
+    }
+
+    /// The changes as a list for people, in order.
+    pub fn entries(&self) -> Vec<Entry> {
+        let has = |object: &Subject, kind: &ChangeKind| {
+            self.changes
+                .iter()
+                .any(|c| c.object == *object && c.kind == *kind)
+        };
+        let mut entries: Vec<Entry> = Vec::new();
+        for (i, change) in self.changes.iter().enumerate() {
+            let half = entries.iter_mut().find(|e| {
+                e.changes.iter().any(|&k| {
+                    change.together.contains(&k) && self.changes[k].object == change.object
+                })
+            });
+            if let Some(entry) = half {
+                entry.changes.push(i);
+                entry.presence = Presence::Different;
+                entry.what = "dropped and created again".to_owned();
+                continue;
+            }
+            let (presence, what) = match &change.kind {
+                ChangeKind::Drop => (Presence::Dropped, String::new()),
+                ChangeKind::Create => (Presence::Created, String::new()),
+                ChangeKind::Alter(ops) => {
+                    let is_new = has(&change.object, &ChangeKind::Create)
+                        && !has(&change.object, &ChangeKind::Drop);
+                    let presence = match is_new {
+                        true => Presence::Created,
+                        false => Presence::Different,
+                    };
+                    (presence, describe_ops(ops))
+                }
+            };
+            entries.push(Entry {
+                changes: vec![i],
+                presence,
+                what,
+            });
+        }
+        entries
     }
 
     pub fn is_ticked(&self, i: usize) -> bool {
@@ -158,11 +221,13 @@ pub fn describe(change: &Change) -> String {
     match &change.kind {
         ChangeKind::Create => format!("Create {what}"),
         ChangeKind::Drop => format!("Drop {what}"),
-        ChangeKind::Alter(ops) => {
-            let ops: Vec<String> = ops.iter().map(describe_op).collect();
-            format!("Change {what}: {}", ops.join(", "))
-        }
+        ChangeKind::Alter(ops) => format!("Change {what}: {}", describe_ops(ops)),
     }
+}
+
+fn describe_ops(ops: &[AlterOp]) -> String {
+    let ops: Vec<String> = ops.iter().map(describe_op).collect();
+    ops.join(", ")
 }
 
 fn describe_op(op: &AlterOp) -> String {
@@ -302,6 +367,40 @@ mod tests {
         let ticked = m.ticked_changes();
         assert_eq!(ticked.len(), 2);
         assert_eq!(ticked[1].depends_on, [0]);
+    }
+
+    #[test]
+    fn what_is_dropped_and_made_again_is_one_entry() {
+        let named = |name: &str, kind: ChangeKind| Change {
+            kind,
+            object: Subject::Schema(name.into()),
+            ..change(false, &[])
+        };
+        let mut changes = vec![
+            named("seen", ChangeKind::Drop),
+            named("gone", ChangeKind::Drop),
+            named("new", ChangeKind::Create),
+            named("seen", ChangeKind::Create),
+            named("orders", ChangeKind::Alter(vec![AlterOp::Comment])),
+            named("new", ChangeKind::Alter(vec![AlterOp::Comment])),
+        ];
+        changes[0].together = vec![3];
+        changes[3].together = vec![0];
+        let m = Migration::new(changes);
+        let entries = m.entries();
+        let of = |group: Presence| -> Vec<&[usize]> {
+            let all = entries.iter().filter(|e| e.presence == group);
+            all.map(|e| e.changes.as_slice()).collect()
+        };
+        assert_eq!(of(Presence::Dropped), [[1]]);
+        // What is added to something new is on the same side as it.
+        assert_eq!(of(Presence::Created), [[2], [5]]);
+        assert_eq!(of(Presence::Different), [&[0, 3][..], &[4]]);
+        let what: Vec<&str> = entries.iter().map(|e| e.what.as_str()).collect();
+        assert_eq!(
+            what,
+            ["dropped and created again", "", "", "comment", "comment"]
+        );
     }
 
     #[test]

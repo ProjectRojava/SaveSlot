@@ -56,7 +56,7 @@ everything at the end. The function on the server stays as it is.
 | **Out** | the next step of the caller |
 | **Back** | the step before |
 | **Next breakpoint**, **Previous breakpoint** | the next or previous line with a breakpoint |
-| **Record again** | the start dialog, filled in as before |
+| **Record again** | the start dialog, filled in as before. The new run opens in a tab of its own, with a number |
 
 The keys are in [All shortcuts](customization.md#all-shortcuts), under Recording. Click in the margin to set or
 remove a breakpoint. A breakpoint on the way also stops **Over** and **Out**. Beside a line without a statement, a
@@ -64,6 +64,9 @@ click sets the breakpoint of the next statement.
 
 Tab goes to the variables, the call stack and the messages; the arrow keys, Page Up, Page Down,
 Home and End scroll them.
+
+**Messages** lists what the run sent, each with its step. One marked *later* is sent after the step you are at. Click a
+message to go to its step.
 
 **Variables** shows the values before the line runs, and marks what changed since the step before. Values
 are cut at 1,000 characters. In **Call stack**, choose a caller to see its line and variables. If the function

@@ -1462,6 +1462,14 @@ impl MainWindow {
         unkept
     }
 
+    /// The notice about text that is not kept goes when a question is about to say the same.
+    pub fn dismiss_unkept(&self, window: &mut Window, cx: &mut App) {
+        if let Some(why) = self.unkept() {
+            let body = t!("unkept-body", why = why);
+            crate::notify::dismiss(window, cx, &t!("unkept-title"), &body);
+        }
+    }
+
     /// Log it once, not every two seconds.
     fn warn_unkept(&self, e: &saveslot_store::StoreError) {
         if self.unkept.is_none() {
@@ -1793,6 +1801,13 @@ impl MainWindow {
                 }
             }
         }));
+    }
+
+    #[cfg(test)]
+    pub fn set_sidebar_width_for_test(&mut self, w: f32, cx: &mut Context<Self>) {
+        self.remember_sidebar_width(w, cx);
+        self.panel_state = cx.new(|_| ResizableState::default());
+        cx.notify();
     }
 
     fn remember_sidebar_width(&mut self, w: f32, cx: &mut Context<Self>) {
@@ -2338,10 +2353,21 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let title = t!("recording-title", name = origin.start.name.clone());
+        let title = self.recording_title(&origin.start.name);
         let conns = self.conns.clone();
         let view = cx.new(|cx| RecordingTab::new(origin, request, conns, window, cx));
         self.show_recording(title, view, window, cx);
+    }
+
+    /// With a number when a tab has the name already: two runs side by side are told apart by it.
+    fn recording_title(&self, name: &str) -> String {
+        let mut title = t!("recording-title", name = name);
+        let mut n = 1;
+        while self.tabs.iter().any(|t| t.title == title) {
+            n += 1;
+            title = t!("recording-title-again", name = name, n = n);
+        }
+        title
     }
 
     pub(crate) fn show_recording(
@@ -3340,6 +3366,7 @@ impl MainWindow {
         if agreed && nothing_to_lose {
             return self.do_disconnect(next, cx);
         }
+        self.dismiss_unkept(window, cx);
         // Asked otherwise: the button sits next to harmless view buttons and closes every tab.
         let conns = self.conns.read(cx);
         let title = format!("Disconnect from {}?", conns.profile.name);
@@ -3484,7 +3511,7 @@ impl MainWindow {
                     .child(Select::new(&self.db_select).small()),
             )
             .child(ui::spacer())
-            .child(self.run_configuration_button(window, cx))
+            .children(self.run_configuration_button(window, cx))
             .child(
                 ui::action_button(
                     "tb-search",

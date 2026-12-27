@@ -11,7 +11,8 @@ use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    Render, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
+    px,
 };
 use saveslot_core::tasks::TaskState;
 
@@ -54,6 +55,8 @@ impl Render for TaskList {
             .id("task-list")
             .gap_2()
             .w_full()
+            // Room for the outline of a button that has the focus, which the list would cut off.
+            .p(px(4.))
             .max_h(px(420.))
             .overflow_y_scroll();
         if manager.tasks().is_empty() {
@@ -189,7 +192,6 @@ impl Render for TaskList {
                         .small()
                         .primary()
                         .label(t!("tasks-close"))
-                        .with_variant(crate::ui::destructive(cx))
                         .on_click(|_, window, cx| window.close_dialog(cx)),
                 ),
         )
@@ -202,15 +204,17 @@ pub fn open_task_list(window: &mut Window, cx: &mut gpui_kit::App) {
     open(list, window, cx);
 }
 
-/// The list with the log of the task `id` shown.
-pub fn open_task_log(id: u64, window: &mut Window, cx: &mut gpui_kit::App) {
+/// The list with the log of the task `id` shown. What is returned is gone once it is closed.
+pub fn open_task_log(id: u64, window: &mut Window, cx: &mut gpui_kit::App) -> WeakEntity<TaskList> {
     let manager = TaskManager::global(cx);
     let list = cx.new(|cx| {
         let mut list = TaskList::new(manager, cx);
         list.open_logs.insert(id);
         list
     });
+    let shown = list.downgrade();
     open(list, window, cx);
+    shown
 }
 
 fn open(list: Entity<TaskList>, window: &mut Window, cx: &mut gpui_kit::App) {

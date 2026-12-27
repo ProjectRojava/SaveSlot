@@ -6,19 +6,23 @@
 //! Sizes are in rems where text is involved, so the interface scale setting (which sets the rem
 //! size) applies to them; hairlines and fixed chrome heights are pixels.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::button::{ButtonCustomVariant, ButtonVariant};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Selectable as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Action, AnyElement, App, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, SharedString, Stateful, Styled as _, Window, div, px, rems,
+    ParentElement as _, Pixels, Rems, SharedString, Stateful, Styled as _, Window, div, px, rems,
 };
+
+use saveslot_core::keymap::Keys;
 
 use crate::anim::{self, Art};
 use crate::keymap::context_of;
+use crate::notify::Severity;
 
 /// Family name of the bundled pixel font (Departure Mono, OFL 1.1).
 pub const PIXEL_FONT: &str = "Departure Mono";
@@ -43,6 +47,22 @@ pub fn label_font<E: gpui_kit::Styled>(el: E, cx: &App) -> E {
     } else {
         el
     }
+}
+
+/// How wide one line of `text` is in the UI font.
+pub fn text_width(text: &str, size: Rems, window: &Window, cx: &App) -> Pixels {
+    let mut style = window.text_style();
+    style.font_family = cx.theme().font_family.clone();
+    let run = style.to_run(text.len());
+    window
+        .text_system()
+        .shape_line(
+            text.to_owned().into(),
+            size.to_pixels(window.rem_size()),
+            &[run],
+            None,
+        )
+        .width
 }
 
 /// Names and values from the user or the server, and sentences, in the UI font even inside a
@@ -280,6 +300,160 @@ pub fn badge_on(text: impl Into<SharedString>, color: Hsla, backdrop: Hsla, cx: 
         .text_size(text::XS)
         .child(text.into());
     notch(label_font(el, cx), backdrop, cx)
+}
+
+/// The outline of a list or a form inside a dialog or a page. Its rows come from [`rows`].
+pub fn panel(cx: &App) -> Div {
+    v_flex()
+        .border_1()
+        .border_color(cx.theme().border)
+        .rounded(radius(cx))
+        .overflow_hidden()
+}
+
+/// The band at the top of a [`panel`]: the names of its columns, or what its rows are.
+pub fn panel_head(cx: &App) -> Div {
+    h_flex()
+        .flex_shrink_0()
+        .px(space::MD)
+        .py(px(6.))
+        .gap(space::SM)
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().popover)
+        .text_size(text::SM)
+        .text_color(cx.theme().muted_foreground)
+}
+
+/// The rows of a [`panel`], with a hairline between them.
+pub fn rows(rows: impl IntoIterator<Item = impl IntoElement>, cx: &App) -> Vec<Div> {
+    let line = crate::theme::edge(cx.theme().border, 0.6, cx);
+    let rows = rows.into_iter().enumerate();
+    rows.map(|(i, row)| {
+        let row = div().px(space::MD).py(space::SM).child(row);
+        row.when(i > 0, |el| el.border_t_1().border_color(line))
+    })
+    .collect()
+}
+
+/// The buttons at the end of a dialog, below a hairline. What is put in first, before a
+/// [`spacer`], says something about them.
+pub fn dialog_footer(cx: &App) -> Div {
+    h_flex()
+        .w_full()
+        .pt(space::MD)
+        .gap(space::SM)
+        .border_t_1()
+        .border_color(cx.theme().border)
+}
+
+/// The icon and colour of what a message says.
+pub fn severity_look(severity: Severity, cx: &App) -> (IconName, Hsla) {
+    let theme = cx.theme();
+    match severity {
+        Severity::Info => (IconName::Info, theme.muted_foreground),
+        Severity::Success => (IconName::CircleCheck, theme.success),
+        Severity::Warning => (IconName::TriangleAlert, theme.warning),
+        Severity::Error => (IconName::CircleX, theme.danger),
+    }
+}
+
+/// A message inside a dialog or a page: what happened, and below it what that means or what to do.
+#[track_caller]
+pub fn message(
+    severity: Severity,
+    title: impl Into<SharedString>,
+    body: Option<String>,
+    cx: &App,
+) -> Div {
+    let (icon, color) = severity_look(severity, cx);
+    let title = named_label(title).font_semibold();
+    let body = body.map(|body| named_label(body).text_size(text::MD));
+    h_flex()
+        .items_start()
+        .px(space::MD)
+        .py(space::SM)
+        .gap(space::SM)
+        .rounded(radius(cx))
+        .border_1()
+        .border_color(crate::theme::edge(color, 0.6, cx))
+        .bg(crate::theme::tint(color, 0.10, cx))
+        .child(
+            div()
+                .flex_shrink_0()
+                .pt(px(2.))
+                .child(Icon::new(icon).size_4().text_color(color)),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .child(title)
+                .children(body),
+        )
+}
+
+/// One choice of a [`segments`] control.
+pub fn segment(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    cx: &App,
+) -> Button {
+    let button = Button::new(id).small().label(label).selected(selected);
+    if !selected {
+        return button.ghost();
+    }
+    let on = crate::theme::tint(cx.theme().primary, 0.28, cx);
+    button.with_variant(ButtonVariant::Custom(
+        ButtonCustomVariant::new(cx)
+            .color(on)
+            .foreground(cx.theme().foreground)
+            .hover(on)
+            .active(on),
+    ))
+}
+
+/// Choices of which one is always taken, side by side in one frame, so that the taken one stands
+/// out from the others.
+pub fn segments(choices: impl IntoIterator<Item = impl IntoElement>, cx: &App) -> Div {
+    let border = cx.theme().border;
+    let choices = choices.into_iter().enumerate();
+    h_flex()
+        .flex_shrink_0()
+        .border_1()
+        .border_color(border)
+        .rounded(radius(cx))
+        .overflow_hidden()
+        .children(choices.map(|(i, choice)| {
+            let choice = div().child(choice);
+            choice.when(i > 0, |el| el.border_l_1().border_color(border))
+        }))
+}
+
+/// A shortcut as the keys to press: a cap for each, and a wider gap between two steps.
+pub fn key_caps(keys: &Keys, cx: &App) -> Div {
+    let theme = cx.theme();
+    let (border, ground) = (theme.border, theme.secondary);
+    let cap = move |key: String| {
+        div()
+            .px(px(6.))
+            .py(px(1.))
+            .min_w(px(22.))
+            .text_center()
+            .border_1()
+            .border_color(border)
+            .rounded(px(3.))
+            .bg(ground)
+            .text_size(text::SM)
+            .child(key)
+    };
+    let steps = keys.caps().into_iter();
+    h_flex()
+        .flex_shrink_0()
+        .gap(space::MD)
+        .children(steps.map(|step| h_flex().gap(px(3.)).children(step.into_iter().map(cap))))
 }
 
 /// A count shown after a tab label ("Problems 3"); nothing when zero.
