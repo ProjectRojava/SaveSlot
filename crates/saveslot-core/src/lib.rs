@@ -47,6 +47,7 @@ pub mod pg_tools;
 pub mod pgpass;
 pub mod plan;
 pub mod profile;
+pub mod recording;
 pub mod report;
 pub mod result_edit;
 pub mod routine;

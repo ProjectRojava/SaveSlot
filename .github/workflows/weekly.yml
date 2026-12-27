@@ -1,7 +1,7 @@
 name: Weekly
 # The slow checks that do not run on every PR: the 10M-row export measurement (memory must stay flat)
 # and many random schema pairs, once per PostgreSQL and CockroachDB version; every MySQL and MariaDB
-# version; and fuzzing. A pair takes many seconds on CockroachDB, so it gets fewer.
+# version; recorded PL/pgSQL runs on every PostgreSQL version; and fuzzing. A pair takes many seconds on CockroachDB, so it gets fewer.
 on:
   schedule:
     - cron: "17 3 * * 1"
@@ -40,6 +40,32 @@ jobs:
         env:
           SAVESLOT_DDL_PAIRS: "1000"
         run: cargo test --locked -p saveslot-conformance --test ddl_property -- --nocapture
+
+  recording:
+    name: recorded runs, PostgreSQL ${{ matrix.pg }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # 14 is the oldest version SaveSlot supports.
+        pg: ["14", "15", "16", "17", "18"]
+    services:
+      postgres:
+        image: postgres:${{ matrix.pg }}
+        env:
+          POSTGRES_USER: saveslot
+          POSTGRES_PASSWORD: saveslot
+          POSTGRES_DB: saveslot
+        ports: ["54320:5432"]
+        options: >-
+          --health-cmd "pg_isready -U saveslot" --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      SAVESLOT_TEST_PG_URL: postgresql://saveslot:saveslot@localhost:54320/saveslot
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked -p saveslot-conformance --test record
 
   cockroach:
     name: slow tests, CockroachDB ${{ matrix.crdb }}

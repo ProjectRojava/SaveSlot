@@ -19,6 +19,7 @@ mod objects;
 pub use admin::scram_verifier;
 pub use objects::RoleInfo;
 mod pipeline;
+pub mod record;
 mod runtime;
 mod schema_run;
 pub mod search;

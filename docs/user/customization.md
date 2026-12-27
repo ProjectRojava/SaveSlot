@@ -70,7 +70,7 @@ NavigateBack = ["ctrl-["]
 
 - A line lists **all** shortcuts of a command and takes the place of the ones in the keymap.
 - `secondary` is Cmd on macOS and Ctrl elsewhere, so the file works on both. The other modifiers are `ctrl`, `alt`, `shift` and `cmd`. Two steps are separated by a space: `"secondary-k secondary-s"`. `"shift shift"` is Shift twice.
-- The areas are `everywhere`, `connections`, `main-window`, `explorer`, `sql-editor`, `data-grid`, `cell-editor`, `filter-bar`, `find-bar`, `comparison`, `problems`, `search` and `text`.
+- The areas are `everywhere`, `connections`, `main-window`, `explorer`, `sql-editor`, `data-grid`, `cell-editor`, `filter-bar`, `find-bar`, `comparison`, `problems`, `recording`, `search` and `text`.
 - SaveSlot reads the file when it starts and when you open Settings. Saving in Settings keeps your comments and what you added by hand.
 - An unknown command, area or key has no effect. It stays in the file, and **Settings → Keymap** lists it with the reason.
 - If two lines give the same shortcut to two commands in one area, the first one has it. Both are marked as a *conflict*. Click one of them to settle it.
@@ -346,6 +346,19 @@ A file from a newer SaveSlot cannot be imported. SaveSlot says which version it 
 | Previous problem | Up | same | same |
 | Next problem | Down | same | same |
 | Open the file of the problem | Enter | same | same |
+
+### Recording
+
+| | SaveSlot | DataGrip | VS Code |
+|---|---|---|---|
+| Step back | Shift+F7 | same | same |
+| Step over | F8 | same | same |
+| Step into | F7 | same | same |
+| Step out | Shift+F8 | same | same |
+| Go to the next breakpoint | F9 | same | same |
+| Go to the previous breakpoint | Shift+F9 | same | same |
+| Set or remove a breakpoint | Ctrl/Cmd+F8 | same | same |
+| Copy selected cells of the result | Ctrl/Cmd+C | same | same |
 
 ### Search
 

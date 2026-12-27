@@ -158,6 +158,11 @@ static COMMANDS: &[Command] = &[
         "Menu of the Run button in the title bar",
     ),
     command(
+        "RecordRun",
+        &[(Area::MainWindow, "Record a run of the open routine")],
+        "Toolbar of the routine editor",
+    ),
+    command(
         "RunExternalTool",
         &[(Area::MainWindow, "Run external tool")],
         "Search everywhere",
@@ -221,6 +226,46 @@ static COMMANDS: &[Command] = &[
         "",
     ),
     command(
+        "StepBack",
+        &[(Area::Recording, "Step back")],
+        "Toolbar of a recording",
+    ),
+    command(
+        "StepOver",
+        &[(Area::Recording, "Step over")],
+        "Toolbar of a recording",
+    ),
+    command(
+        "StepInto",
+        &[(Area::Recording, "Step into")],
+        "Toolbar of a recording",
+    ),
+    command(
+        "StepOut",
+        &[(Area::Recording, "Step out")],
+        "Toolbar of a recording",
+    ),
+    command(
+        "NextBreakpoint",
+        &[(Area::Recording, "Go to the next breakpoint")],
+        "Toolbar of a recording",
+    ),
+    command(
+        "PreviousBreakpoint",
+        &[(Area::Recording, "Go to the previous breakpoint")],
+        "Toolbar of a recording",
+    ),
+    command(
+        "ToggleBreakpoint",
+        &[(Area::Recording, "Set or remove a breakpoint")],
+        "Click in the margin of a recording",
+    ),
+    command(
+        "RecordAgain",
+        &[(Area::Recording, "Record again")],
+        "Toolbar of a recording",
+    ),
+    command(
         "GoToReferencedRow",
         &[(
             Area::DataGrid,
@@ -228,7 +273,14 @@ static COMMANDS: &[Command] = &[
         )],
         "",
     ),
-    command("CopySelection", &[(Area::DataGrid, "Copy selection")], ""),
+    command(
+        "CopySelection",
+        &[
+            (Area::DataGrid, "Copy selection"),
+            (Area::Recording, "Copy selected cells of the result"),
+        ],
+        "",
+    ),
     command(
         "CopyWithHeaders",
         &[(Area::DataGrid, "Copy selection with headers")],
@@ -1212,6 +1264,9 @@ pub const DATA_ACTIONS: &[&str] = &["CopyAsTemplate"];
 /// Actions that need a server: a data source that only has files (no
 /// [`Capabilities::RUNS_STATEMENTS`](saveslot_core::Capabilities)) neither lists nor does them.
 pub const NEEDS_SERVER: &[&str] = &[
+    // Recorded runs.
+    "RecordRun",
+    "RecordAgain",
     // Rows and cells.
     "CopySelection",
     "EditCell",
@@ -1405,6 +1460,14 @@ pub const WORKS_WITHOUT_SERVER: &[&str] = &[
     "RunLastConfiguration",
     "ChooseRunConfiguration",
     "EditRunConfigurations",
+    // A recording is replayed from memory.
+    "StepBack",
+    "StepOver",
+    "StepInto",
+    "StepOut",
+    "NextBreakpoint",
+    "PreviousBreakpoint",
+    "ToggleBreakpoint",
     "RunExternalTool",
     "EditExternalTools",
     "ExportSettings",

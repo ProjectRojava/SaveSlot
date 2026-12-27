@@ -7,7 +7,7 @@
 | **Unblocks** | — |
 | **Size** | M, plus 17f–17l |
 | **Roadmap refs** | [§9 Performance budgets](../../roadmap.md#9-performance-budgets-for-v010), [§10 Quality](../../roadmap.md#10-quality-and-testing-strategy), [§11 Release engineering](../../roadmap.md#11-release-engineering-and-distribution), [§12 Milestones](../../roadmap.md#12-milestones) |
-| **Feature IDs** | SC-11, RUN-9, CN-15, CU-2, CU-3, CU-5, CU-6 and DBG-1 (stretch), through 17f–17l; none after the freeze |
+| **Feature IDs** | SC-11, RUN-9, CN-15, CU-2, CU-3, CU-5, CU-6 and DBG-1, through 17f–17l; none after the freeze |
 
 ## Goal
 
@@ -41,7 +41,7 @@ Each has its own checklist, tests and acceptance criteria; together they finish 
 | [17i](phase-17i-keymaps.md) | Keymap presets, `keymap.toml`, settings page (CU-2) | M | `keymap.toml`, the action names and their alias table |
 | [17j](phase-17j-themes.md) | High-contrast themes, live reload, OS appearance, token colours (CU-3) | S | the token colour settings |
 | [17k](phase-17k-external-tools-and-settings-export.md) | External tools, settings export and import (CU-5, CU-6); may slip | M | the external tool settings and the settings archive |
-| [17l](phase-17l-plpgsql-debugger.md) | PL/pgSQL debugger (DBG-1); stretch, only if spike S25 is go | L | — |
+| [17l](phase-17l-plpgsql-debugger.md) | Recording and replaying PL/pgSQL runs (DBG-1) | L | the shortcut names of the recording tab |
 
 ### 18.1 Freeze and RC cycle
 

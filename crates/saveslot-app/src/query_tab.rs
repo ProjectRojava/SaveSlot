@@ -1807,16 +1807,7 @@ impl QueryTab {
         let ResultBody::Rows { table, .. } = &self.results.get(self.active?)?.body else {
             return None;
         };
-        let d = table.read(cx).delegate();
-        let range = d.selection().range().filter(|r| r.cell_count() > 1)?;
-        // Rows past the end (the range was dragged below the grid) are left out.
-        let first_col = *range.col_range().start();
-        let rows: Vec<Vec<Option<String>>> = range
-            .row_range()
-            .filter(|r| d.raw(*r, first_col).is_some())
-            .map(|r| range.col_range().map(|c| d.raw(r, c).flatten()).collect())
-            .collect();
-        Some(saveslot_core::format_tsv(None, &rows))
+        table.read(cx).delegate().range_text()
     }
 
     fn record_history(

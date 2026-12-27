@@ -57,12 +57,13 @@ pub enum Area {
     FindBar,
     Comparison,
     Problems,
+    Recording,
     Search,
     Text,
 }
 
 impl Area {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Everywhere,
         Self::Connections,
         Self::MainWindow,
@@ -74,6 +75,7 @@ impl Area {
         Self::FindBar,
         Self::Comparison,
         Self::Problems,
+        Self::Recording,
         Self::Search,
         Self::Text,
     ];
@@ -91,6 +93,7 @@ impl Area {
             Self::FindBar => "find-bar",
             Self::Comparison => "comparison",
             Self::Problems => "problems",
+            Self::Recording => "recording",
             Self::Search => "search",
             Self::Text => "text",
         }
@@ -147,7 +150,7 @@ impl Area {
         match self {
             Self::Everywhere => &[],
             Self::Connections | Self::MainWindow | Self::Search => &[Self::Everywhere],
-            Self::Explorer | Self::SqlEditor | Self::Problems => {
+            Self::Explorer | Self::SqlEditor | Self::Problems | Self::Recording => {
                 &[Self::MainWindow, Self::Everywhere]
             }
             // The results of a console are a grid inside the editor's tab.
@@ -168,6 +171,7 @@ impl Area {
                 Self::Explorer,
                 Self::Comparison,
                 Self::Problems,
+                Self::Recording,
                 Self::Search,
                 Self::Connections,
                 Self::MainWindow,

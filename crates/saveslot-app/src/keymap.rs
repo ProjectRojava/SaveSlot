@@ -42,6 +42,7 @@ pub const CTX_PALETTE: &str = "SearchPalette";
 pub const CTX_FIND_BAR: &str = "FindBar";
 pub const CTX_DIFF_VIEW: &str = "DiffView";
 pub const CTX_PROBLEMS: &str = "Problems";
+pub const CTX_RECORDING: &str = "Recording";
 
 /// The key context of an area.
 pub const fn context(area: Area) -> &'static str {
@@ -57,6 +58,7 @@ pub const fn context(area: Area) -> &'static str {
         Area::FindBar => CTX_FIND_BAR,
         Area::Comparison => CTX_DIFF_VIEW,
         Area::Problems => CTX_PROBLEMS,
+        Area::Recording => CTX_RECORDING,
         Area::Search => CTX_PALETTE,
         Area::Text => CTX_INPUT,
     }
@@ -76,6 +78,7 @@ pub const fn area_title(area: Area) -> &'static str {
         Area::FindBar => "Find bar",
         Area::Comparison => "Comparison",
         Area::Problems => "Problems of a DDL folder",
+        Area::Recording => "Recording",
         Area::Search => "Search",
         Area::Text => "Typing in any text field",
     }

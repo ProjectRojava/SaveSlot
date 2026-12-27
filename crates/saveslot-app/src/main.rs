@@ -145,6 +145,10 @@ mod profile_connections;
 mod query_tab;
 #[cfg(test)]
 mod query_ui_tests;
+mod record_dialog;
+#[cfg(test)]
+mod record_ui_tests;
+mod recording_tab;
 mod rename_dialog;
 mod resources;
 #[cfg(test)]

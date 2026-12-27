@@ -306,13 +306,76 @@ impl Canceller {
     }
 }
 
+/// A connection that is set up and ready.
+pub(crate) struct Opened {
+    pub client: Client,
+    pub cancel: Canceller,
+    pub info: ServerInfo,
+    /// Drives the connection. It ends by itself once the client is dropped and nothing runs.
+    pub connection: JoinHandle<()>,
+}
+
+/// Connect, run session init and detect the engine.
+async fn open(
+    profile: &ConnectionProfile,
+    password: Option<Secret>,
+    state_tx: Arc<watch::Sender<SessionState>>,
+    on_message: impl FnMut(&tokio_postgres::error::DbError) + Send + 'static,
+) -> Result<Opened, CoreError> {
+    let (client, cancel, tls_state, connection) =
+        raw_connect(profile, password, state_tx, on_message).await?;
+    init_session(&client, profile)
+        .await
+        .map_err(as_connect_error)?;
+    let info = detect_info(&client, tls_state, profile.read_only)
+        .await
+        .map_err(as_connect_error)?;
+    Ok(Opened {
+        client,
+        cancel,
+        info,
+        connection,
+    })
+}
+
+/// A connection like a session's, without the session: for a run that watches its messages.
+pub(crate) async fn open_alone(
+    profile: &ConnectionProfile,
+    password: Option<Secret>,
+    on_message: impl FnMut(&tokio_postgres::error::DbError) + Send + 'static,
+) -> Result<Opened, CoreError> {
+    let state = Arc::new(watch::channel(SessionState::Idle).0);
+    in_time(profile, open(profile, password, state, on_message)).await
+}
+
+/// Give up after the profile's connect timeout.
+async fn in_time<T>(
+    profile: &ConnectionProfile,
+    connect: impl Future<Output = Result<T, CoreError>>,
+) -> Result<T, CoreError> {
+    let timeout = profile.connect_timeout();
+    tokio::time::timeout(timeout, connect)
+        .await
+        .unwrap_or_else(|_| {
+            Err(CoreError::Connect {
+                kind: ConnectErrorKind::Timeout,
+                details: format!(
+                    "no response from {}:{} within {}s",
+                    profile.host,
+                    profile.port,
+                    timeout.as_secs()
+                ),
+            })
+        })
+}
+
 /// Connect, spawn the connection task and return the client with its wire canceller.
 async fn raw_connect(
     profile: &ConnectionProfile,
     password: Option<Secret>,
     state_tx: Arc<watch::Sender<SessionState>>,
-    notices: NoticeQueue,
-) -> Result<(Client, Canceller, TlsState), CoreError> {
+    on_message: impl FnMut(&tokio_postgres::error::DbError) + Send + 'static,
+) -> Result<(Client, Canceller, TlsState, JoinHandle<()>), CoreError> {
     profile.validate()?;
     let mut cfg = tokio_postgres::Config::new();
     cfg.host(&profile.host)
@@ -338,24 +401,24 @@ async fn raw_connect(
         TlsMode::Disable => None,
         _ => Some(RustlsConnector::new(client_config(&profile.tls)?)),
     };
-    let (client, route) = match (ProxyDial::from_profile(profile), &tls) {
+    let (client, route, connection) = match (ProxyDial::from_profile(profile), &tls) {
         (None, None) => {
             let (c, conn, route) = addresses::connect(&cfg, profile, NoTls).await?;
-            spawn_connection(conn, state_tx, notices);
-            (c, route)
+            let task = spawn_connection(conn, state_tx, on_message);
+            (c, route, task)
         }
         (None, Some(connector)) => {
             let (c, conn, route) = addresses::connect(&cfg, profile, connector.clone()).await?;
-            spawn_connection(conn, state_tx, notices);
-            (c, route)
+            let task = spawn_connection(conn, state_tx, on_message);
+            (c, route, task)
         }
         (Some(d), None) => {
             let (c, conn) = cfg
                 .connect_raw(d.dial().await?, NoTls)
                 .await
                 .map_err(|e| connect_error(&e))?;
-            spawn_connection(conn, state_tx, notices);
-            (c, CancelRoute::Proxy(d))
+            let task = spawn_connection(conn, state_tx, on_message);
+            (c, CancelRoute::Proxy(d), task)
         }
         (Some(d), Some(connector)) => {
             let stream = d.dial().await?;
@@ -368,8 +431,8 @@ async fn raw_connect(
                 .connect_raw(stream, connect)
                 .await
                 .map_err(|e| connect_error(&e))?;
-            spawn_connection(conn, state_tx, notices);
-            (c, CancelRoute::Proxy(d))
+            let task = spawn_connection(conn, state_tx, on_message);
+            (c, CancelRoute::Proxy(d), task)
         }
     };
     let tls_state = match &tls {
@@ -384,7 +447,7 @@ async fn raw_connect(
         tls,
         late: None,
     }));
-    Ok((client, cancel, tls_state))
+    Ok((client, cancel, tls_state, connection))
 }
 
 /// Receiving end of [`SessionHandle::stream`]. Dropping it cancels the statement.
@@ -536,19 +599,7 @@ impl SessionHandle {
         profile: ConnectionProfile,
         password: Option<Secret>,
     ) -> Result<Self, CoreError> {
-        let timeout = profile.connect_timeout();
-        match tokio::time::timeout(timeout, Self::connect_untimed(&profile, password)).await {
-            Ok(r) => r,
-            Err(_) => Err(CoreError::Connect {
-                kind: ConnectErrorKind::Timeout,
-                details: format!(
-                    "no response from {}:{} within {}s",
-                    profile.host,
-                    profile.port,
-                    timeout.as_secs()
-                ),
-            }),
-        }
+        in_time(&profile, Self::connect_untimed(&profile, password)).await
     }
 
     async fn connect_untimed(
@@ -558,17 +609,26 @@ impl SessionHandle {
         let notices: NoticeQueue = Arc::new(Mutex::new(Vec::new()));
         let (st_tx, state_rx) = watch::channel(SessionState::Idle);
         let state_tx = Arc::new(st_tx);
-        let (client, mut cancel, tls_state) =
-            raw_connect(profile, password.clone(), state_tx.clone(), notices.clone()).await?;
-
-        init_session(&client, profile)
-            .await
-            .map_err(as_connect_error)?;
-        let info = Arc::new(
-            detect_info(&client, tls_state, profile.read_only)
-                .await
-                .map_err(as_connect_error)?,
-        );
+        let queue = notices.clone();
+        // For the result of the statement they belong to.
+        let on_message = move |n: &tokio_postgres::error::DbError| {
+            let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
+            if q.len() < 1_000 {
+                q.push(saveslot_core::Notice {
+                    severity: n.severity().to_owned(),
+                    code: Some(n.code().code().to_owned()),
+                    message: n.message().to_owned(),
+                    detail: n.detail().map(str::to_owned),
+                });
+            }
+        };
+        let Opened {
+            client,
+            mut cancel,
+            info,
+            ..
+        } = open(profile, password, state_tx.clone(), on_message).await?;
+        let info = Arc::new(info);
 
         let (tx, mut rx) = mpsc::channel::<Envelope>(16);
         let tx_status = Arc::new(AtomicU8::new(0));
@@ -1403,26 +1463,17 @@ fn set_live_state(state: &watch::Sender<SessionState>, next: SessionState) {
 fn spawn_connection<S, T>(
     mut conn: tokio_postgres::Connection<S, T>,
     state: Arc<watch::Sender<SessionState>>,
-    notices: NoticeQueue,
-) where
+    mut on_message: impl FnMut(&tokio_postgres::error::DbError) + Send + 'static,
+) -> JoinHandle<()>
+where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     tokio::spawn(async move {
-        // Drive the connection and keep server notices for the next statement result.
+        // Drive the connection. A message is handed on before the result of its statement.
         loop {
             match std::future::poll_fn(|cx| conn.poll_message(cx)).await {
-                Some(Ok(tokio_postgres::AsyncMessage::Notice(n))) => {
-                    let mut q = notices.lock().unwrap_or_else(|e| e.into_inner());
-                    if q.len() < 1_000 {
-                        q.push(saveslot_core::Notice {
-                            severity: n.severity().to_owned(),
-                            code: Some(n.code().code().to_owned()),
-                            message: n.message().to_owned(),
-                            detail: n.detail().map(str::to_owned),
-                        });
-                    }
-                }
+                Some(Ok(tokio_postgres::AsyncMessage::Notice(n))) => on_message(&n),
                 Some(Ok(_)) => {}
                 Some(Err(e)) => {
                     tracing::warn!(error = %e, "connection ended");
@@ -1432,7 +1483,7 @@ fn spawn_connection<S, T>(
             }
         }
         let _ = state.send(SessionState::Broken);
-    });
+    })
 }
 
 /// During connect, a server error such as "database does not exist" (CockroachDB reports it on the
@@ -1592,7 +1643,10 @@ pub fn parse_pg_version(s: &str) -> String {
     s.split_whitespace().nth(1).unwrap_or("unknown").to_owned()
 }
 
-async fn text_rows(client: &Client, sql: &str) -> Result<Vec<Vec<Option<String>>>, CoreError> {
+pub(crate) async fn text_rows(
+    client: &Client,
+    sql: &str,
+) -> Result<Vec<Vec<Option<String>>>, CoreError> {
     let msgs = client.simple_query(sql).await.map_err(|e| to_core(&e))?;
     Ok(msgs
         .into_iter()
@@ -1605,7 +1659,7 @@ async fn text_rows(client: &Client, sql: &str) -> Result<Vec<Vec<Option<String>>
         .collect())
 }
 
-async fn run_params(
+pub(crate) async fn run_params(
     client: &Client,
     sql: &str,
     params: &[String],

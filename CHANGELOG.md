@@ -19,6 +19,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Your own theme files show as soon as you save them. If a file breaks, SaveSlot says what is wrong and keeps the last good version.
 - **External tools:** run your own programs on the file, selection or data source in front of you, from search. Set them up in Settings → External tools.
 - **Export and import settings:** take your settings, shortcuts, themes, templates, tools and connections to another computer in one file, without passwords. An import shows what it would change and never deletes anything of yours.
+- **Record a PL/pgSQL run (PostgreSQL):** run a function once, then step through it forwards and backwards with breakpoints, variables and the call stack. Nothing to install on the server, and everything the run did is undone.
 
 ### Changed
 
@@ -36,6 +37,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Fixed
 
+- PostgreSQL: the routine editor no longer underlines a function as wrong because of a `#variable_conflict` line, or because of a text in its settings or in a parameter's default.
 - MySQL and MariaDB: choosing a schema in the SQL editor works, and a file mapped to a schema runs in it. Before, SaveSlot said it was set, but the file ran in the old one.
 - SQLite: the SQL editor no longer shows a schema list, which did nothing but fail.
 - A file mapped to a schema does not run when that schema cannot be set. SaveSlot shows why.
@@ -93,6 +95,8 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Internal
 
+- Recorded runs: the decision (ADR-106), the copy in `saveslot-lang::recording`, the stepping in `saveslot-core::recording`, the run in `saveslot-pg::record`. The weekly check runs them on PostgreSQL 14 to 18.
+- Design and build plan for recording a PL/pgSQL run and stepping through it, instead of a debugger that needs a server extension (`docs/superpowers/specs/2026-12-27-routine-recording-design.md`, `docs/superpowers/plans/2026-12-27-routine-recording.md`).
 - Design, build plan and decisions (ADR-104, ADR-105) for external tools and the settings archive (`docs/superpowers/specs/2026-12-26-external-tools-and-settings-archive-design.md`).
 - External tools and the archive are in `saveslot-core::external_tool` and `saveslot-core::archive`; `saveslot-store::archive` compares and writes. Workspaces and the archive share one list of what a foreign connection may not bring unseen (`saveslot-core::careful`).
 - Draft plan for v0.12: SSH tunnels, cloud sign-in and a live server overview (`docs/phases/v0.12/`).

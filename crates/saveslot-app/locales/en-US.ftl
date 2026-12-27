@@ -1347,3 +1347,85 @@ archive-done-nothing = Nothing was imported
 archive-added = { $n } added
 archive-changed = { $n } changed
 archive-done-hint = An open connection keeps what it has until it connects again.
+
+## Recording a PL/pgSQL run (Phase 17l)
+
+record-run = Record run…
+record-title = Record a run of { $name }
+record-go = Record
+record-statement = Statement to run
+record-empty = Write the statement that calls or fires it.
+record-more-than-one = Only one statement can be recorded.
+record-transaction-command = Transaction commands cannot be recorded: the run is undone at the end.
+record-not-in-transaction = This statement cannot be recorded, because it does not run in a transaction.
+record-no-pasted = A parameter in braces is pasted as text. Write the value into the statement instead.
+record-null = { $name } is NULL
+record-routines = Routines to record
+record-reading = Looking for the routines it calls…
+record-list-failed = The routines could not be read: { $why }
+record-more = It reaches more than { $most } routines. The others run, but are stepped over.
+record-not-plpgsql = It is not in PL/pgSQL.
+record-not-understood = Line { $line } is not understood, so it cannot be recorded.
+record-ends-transaction = Line { $line } ends the transaction, so it cannot be recorded.
+record-not-owner = Belongs to { $owner }
+record-no-create = You may not create in schema { $schema }
+record-undone = Everything the run does in the database is undone. Sequence numbers it uses stay used, and so does anything done outside the database.
+record-logged = This server writes the values to its log.
+record-production = This is a production connection. The run is undone, but it holds its locks until it ends.
+record-guard-asks = Your guard rules ask before schema changes. The run is undone, but it holds its locks until it ends.
+record-confirm = Record on this connection
+record-read-only = This connection is read-only.
+record-blocked = Your guard rules do not allow schema changes here.
+record-nothing-open = Nothing to record
+record-nothing-open-hint = Open a PL/pgSQL function or procedure of a PostgreSQL connection first.
+action-read-routines = Find what { $target } calls
+recording-title = { $name } (recording)
+recording-running = Recording… { $count ->
+    [one] 1 step
+   *[other] { $count } steps
+}
+recording-cancel = Cancel
+recording-cancelling = Cancelling and undoing the run…
+recording-nothing-ran = Nothing was run
+recording-not-connected = The connection for the recording could not be opened: { $why }
+recording-old-strings = This server reads backslashes in plain strings the old way (standard_conforming_strings is off), so a run cannot be recorded.
+recording-refused = The server refused the copy of { $name }: { $why }
+recording-back = Back
+recording-over = Over
+recording-into = Into
+recording-out = Out
+recording-previous = Previous breakpoint
+recording-next = Next breakpoint
+recording-again = Record again
+recording-position = Step { $step } of { $count }, line { $line } of { $name }
+recording-at-start = Step { $step } of { $count }, { $name }
+recording-at-caller = Step { $step } of { $count }. Shown: the caller, line { $line } of { $name }
+recording-source = Source of { $name }
+recording-too-many-steps = Stopped after { $count } steps.
+recording-too-large = Stopped after { $mb } MB of values.
+recording-cancelled = You cancelled the run. These are the steps up to there.
+recording-connection-lost = The connection was lost. The server undoes the run by itself. { $why }
+recording-failed = The run failed: { $why }
+recording-failed-at = The run failed at line { $line } of { $name }: { $why }
+recording-ends-transaction = The function called a procedure that ends the transaction. That cannot be recorded.
+recording-not-entered = The run ended without entering the function.
+recording-variables = Variables
+recording-no-variables = It has no variables here.
+recording-at-declare = Setting up its variables
+recording-as-of = As of line { $line }
+recording-changed = changed
+recording-cut = cut after { $chars } characters
+recording-open-record = Show the fields of { $name }
+recording-close-record = Hide the fields of { $name }
+recording-calls = Call stack
+recording-call = { $name }, line { $line }
+recording-call-starts = { $name }, setting up its variables
+recording-messages = Messages ({ $count })
+recording-no-messages = The run sent no messages.
+recording-result = Result
+recording-no-result = The run has no result.
+recording-first-rows = The first { $count } rows
+recording-command = { $tag }, { $count ->
+    [one] 1 row
+   *[other] { $count } rows
+}

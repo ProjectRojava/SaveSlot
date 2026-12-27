@@ -48,6 +48,13 @@ const NESTINGS: &[&[Area]] = &[
         Area::SqlEditor,
         Area::DataGrid,
     ],
+    &[Area::Everywhere, Area::MainWindow, Area::Recording],
+    &[
+        Area::Everywhere,
+        Area::MainWindow,
+        Area::Recording,
+        Area::Text,
+    ],
     &[Area::Everywhere, Area::MainWindow, Area::DataGrid],
     &[
         Area::Everywhere,
@@ -290,6 +297,12 @@ fn tour(cx: &mut TestAppContext) -> Seen {
         c.ws.update(cx, |ws, cx| ws.open_problems(w, cx))
     })
     .unwrap();
+    see(cx, c.window, &mut seen);
+    let recording = crate::record_ui_tests::open_made_up(cx, &c);
+    see(cx, c.window, &mut seen);
+    let source = recording.read_with(cx, |r, _| r.editor_for_test().unwrap());
+    let handle = source.read_with(cx, |e, cx| e.focus_handle(cx));
+    focus(cx, c.window, handle);
     see(cx, c.window, &mut seen);
     let dir = tempfile::tempdir().unwrap();
     let (c, diff) = crate::compare_ui_tests::open_diff(cx, dir.path());

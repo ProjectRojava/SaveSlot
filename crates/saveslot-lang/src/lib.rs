@@ -30,6 +30,7 @@ mod literal;
 mod names;
 mod params;
 mod plpgsql;
+mod recording;
 mod refactor;
 mod result_shape;
 mod routines;
@@ -75,6 +76,7 @@ pub use params::{
     BoundStatement, Param, ParamError, ParamKind, ParamPatterns, bind, find_params, infer_types,
     mask_params, param_ranges,
 };
+pub use recording::{NotRecordable, Recordable, reached, recordable};
 pub use refactor::{
     Entry as RefactorEntry, Outcome as RefactorOutcome, Refusal, RenameKind, RenameTarget,
     available as refactorings, collapse_to_star, expand_star, extract_to_cte, inline_cte,
@@ -128,6 +130,8 @@ mod params_tests;
 mod perf_gates;
 #[cfg(test)]
 mod plpgsql_tests;
+#[cfg(test)]
+mod recording_tests;
 #[cfg(test)]
 mod refactor_tests;
 #[cfg(test)]

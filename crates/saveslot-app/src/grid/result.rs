@@ -42,6 +42,8 @@ pub struct ResultSetDelegate {
     selection: Selection,
     /// Set when the result can be edited (Phase 12j).
     edit: Option<ResultEditing>,
+    /// The menu of a cell only copies: where the result is shown has no filters and no inspector.
+    copy_only: bool,
 }
 
 impl ResultSetDelegate {
@@ -75,6 +77,14 @@ impl ResultSetDelegate {
             filters: Vec::new(),
             selection: Selection::default(),
             edit: None,
+            copy_only: false,
+        }
+    }
+
+    pub fn copy_only(self) -> Self {
+        Self {
+            copy_only: true,
+            ..self
         }
     }
 
@@ -272,6 +282,24 @@ impl ResultSetDelegate {
         &self.rs
     }
 
+    /// The selected cells as tab-separated text; none for a single cell.
+    pub fn range_text(&self) -> Option<String> {
+        let range = self.selection.range().filter(|r| r.cell_count() > 1)?;
+        // Rows past the end (the range was dragged below the grid) are left out.
+        let first_col = *range.col_range().start();
+        let rows: Vec<Vec<Option<String>>> = range
+            .row_range()
+            .filter(|r| self.raw(*r, first_col).is_some())
+            .map(|r| {
+                range
+                    .col_range()
+                    .map(|c| self.raw(r, c).flatten())
+                    .collect()
+            })
+            .collect();
+        Some(saveslot_core::format_tsv(None, &rows))
+    }
+
     pub fn raw(&self, row: usize, col: usize) -> Option<Option<String>> {
         let src = *self.order.get(row)?;
         Some(self.rs.rows.get(src)?.get(col)?.as_str().map(str::to_owned))
@@ -319,6 +347,9 @@ impl TableDelegate for ResultSetDelegate {
         _: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
         let mut m = menu;
+        if self.copy_only {
+            return m.menu("Copy", Box::new(CopySelection));
+        }
         if self.edit.is_some() {
             m = m
                 .menu("Edit cell…", Box::new(EditCell))

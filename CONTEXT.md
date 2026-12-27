@@ -22,6 +22,9 @@ One word per concept, the same in code, UI text and docs. Decisions are in `docs
 ## Work
 
 - **Console**: a query tab that is not a file. Its unsaved text is a **draft**.
+- **Recording**: what one run of a PL/pgSQL routine did, step by step, made to be replayed. The run itself is undone (ADR-106).
+- **Step**: one statement about to run, or the end of a routine, with the variables at that moment.
+- **Recorded copy**: the routine with a report in front of every statement. It exists only inside the run's transaction.
 - **Main window**: the application window of a connected data source (code: `saveslot-app::main_window`).
 - **Keymap**: the shortcuts in use: a **preset** (SaveSlot, DataGrip or VS Code) with the user's changes on top (ADR-100).
 - **Area**: the place where a shortcut works, such as the SQL editor. The innermost area wins.

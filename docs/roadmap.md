@@ -57,7 +57,7 @@ Where SaveSlot deliberately *exceeds* DataGrip (production guard rails, server a
 - **Engine count parity.** SQL Server, Oracle, ClickHouse, DuckDB, Redshift, Snowflake, BigQuery, and NoSQL stores (MongoDB, Redis, Cassandra) come after v0.10 (§14).
 - **A full version-control client.** SaveSlot shows Git status in the file tree and change markers in the editor gutter. Commits, branches, and merges stay in the user's Git tool.
 - **A general plugin API.** v0.10 has *declarative* extension points (extractor templates, live templates, external tools, themes, keymaps). A WASM plugin API is after v0.10.
-- **Routine debugging on Tier 2 engines.** The PL/pgSQL debugger is a v0.10 stretch goal for PostgreSQL only (DBG-1).
+- **Routine debugging on Tier 2 engines.** Recording and replaying a PL/pgSQL run is for PostgreSQL only (DBG-1, v0.10).
 - **Team or cloud features.** No shared server, accounts, or settings-sync service. Settings export/import to a file is supported.
 - **Localization.** UI strings are externalized (Fluent) from v0.2 so translation is possible later, but v0.10 ships English only.
 - **An AI assistant.** Parked and not scheduled (§7.14, §14); the plan is kept in [Parked: AI assistant](phases/later/ai-assistant.md).
@@ -78,7 +78,7 @@ Where SaveSlot deliberately *exceeds* DataGrip (production guard rails, server a
 | Visual explain | Yes | MySQL/MariaDB `EXPLAIN FORMAT=JSON`; SQLite `EXPLAIN QUERY PLAN` |
 | Roles and grants | Yes | MySQL/MariaDB only |
 | Server activity, locks, cancel/kill | Yes | MySQL/MariaDB only |
-| Routine debugger | PostgreSQL (stretch) | No |
+| Recorded routine runs | PostgreSQL | No |
 
 **PostgreSQL-compatible services** (Neon, Supabase, Amazon RDS/Aurora PostgreSQL, Google Cloud SQL and AlloyDB, Azure Database for PostgreSQL, YugabyteDB YSQL, Timescale) connect through the PostgreSQL driver. The ones with cloud IAM auth get dedicated auth options (CN-9). Compatibility is "best effort, bugs fixed" except RDS/Aurora, Cloud SQL, and Azure, which join the CI matrix (§10).
 
@@ -98,7 +98,7 @@ Where SaveSlot deliberately *exceeds* DataGrip (production guard rails, server a
 | Schema tooling | Create/modify dialogs, SQL generator, diagrams, schema compare + migration | Parity | v0.7 |
 | Query performance | Explain plan tree/diagram, flame graph | Parity, plus plan comparison | v0.8 |
 | Administration | Roles in explorer, modify grants | Parity, plus server activity and locks (SaveSlot extra) | v0.8 |
-| Routine debugging | PL/pgSQL debugger | Stretch for v0.10 | v0.10 |
+| Routine debugging | PL/pgSQL debugger | Record a run, then step through it; no live pause | v0.10 |
 | Workspace | Projects, attached folders, scratches, local history, VCS integration | Projects, files, scratches, local history, Git status (no full VCS client) | v0.9 |
 | AI | AI assistant | Parked: opt-in, bring your own provider, schema-scoped consent, when scheduled | Not scheduled |
 | Customization | Keymaps, themes, code style, plugins | Keymaps, themes, code style, templates, external tools; no plugin API | v0.10 |
@@ -498,7 +498,7 @@ Each table lists features with an ID, the milestone that ships it, and notes. ID
 
 | ID | Feature | Milestone | Notes |
 |---|---|---|---|
-| DBG-1 | PL/pgSQL debugger: breakpoints, step in/over/out, variables, call stack, for functions and procedures, via the `pldbgapi` extension | v0.10 (stretch) | Requires the extension on the server; detected and explained if missing. May slip to a later milestone without blocking v0.10 |
+| DBG-1 | Record a run of a PL/pgSQL function, procedure or trigger function and replay it: breakpoints, step in/over/out/back, variables, call stack | v0.10 | PostgreSQL. No extension on the server; the run is undone (ADR-106). No live pause |
 | DBG-2 | Routine editor: edit source, compile (`CREATE OR REPLACE`) with diagnostics mapped to lines, run with parameter prompt | v0.7 | |
 | DBG-3 | Trigger and rule source editing with the same flow | v0.7 | |
 
@@ -682,7 +682,7 @@ Sizes are relative (S < M < L < XL), as in the v0.1 plan, not time estimates. Ea
 
 ### v0.10 "Release": the rest of Phase 17, then hardening (L)
 
-- **Scope:** first what v0.9 left (Phase 17f–17l): SC-11, CN-15, RUN-9, CU-2, 3, 5, 6; DBG-1 (stretch). Then feature freeze. Bug fixing, performance budget sign-off (§9), accessibility audit, signing and notarization, auto-update, package-manager submissions, docs site, stability promises (§11.4) frozen.
+- **Scope:** first what v0.9 left (Phase 17f–17l): SC-11, CN-15, RUN-9, CU-2, 3, 5, 6; DBG-1. Then feature freeze. Bug fixing, performance budget sign-off (§9), accessibility audit, signing and notarization, auto-update, package-manager submissions, docs site, stability promises (§11.4) frozen.
 - **Exit criteria:** DataGrip keymap covers every SaveSlot action that has a DataGrip equivalent; all milestones' acceptance criteria green on the full compatibility matrix; zero open release blockers; benchmark suite within budgets; two consecutive RCs without blockers; soak test flat.
 
 ```mermaid
@@ -713,7 +713,7 @@ The MySQL/MariaDB driver and dialect can start in parallel once the language eng
 | V3 | Abstractions leak when engines 3–5 arrive | Rework of model and UI | SQLite as the second engine early (v0.3); capability gating; conformance suite |
 | V4 | Typed-value layer causes lossy edits | Data corruption | Text stays the source of truth for writes (§6.3); property tests on round-trip per type |
 | V5 | Diff engine generates destructive or wrong migrations | Data loss | Never auto-run; destructive changes flagged and opt-in; live-database property tests (v0.7 exit criteria) |
-| V6 | Scope creep: 150+ features | v0.10 never ships | Milestone exit criteria are the contract; features without an exit-criteria owner move to after v0.10; DBG-1 already marked as slippable |
+| V6 | Scope creep: 150+ features | v0.10 never ships | Milestone exit criteria are the contract; features without an exit-criteria owner move to after v0.10; DBG-1 was marked as slippable from the start |
 | V7 | ER diagram canvas performance in GPUI | Poor UX on large schemas | Custom GPUI element with viewport culling; layout off the UI thread |
 | V8 | Windows signing cost/eligibility | Unsigned Windows v0.10 | Decide in v0.9; fallback is a signed MSI via an open-source signing program |
 | V9 | `tokio-postgres` gaps (GSSAPI, some COPY variants on CRDB) | Missing auth or slow import | GSSAPI after v0.10 (CN-16); COPY fallback to batched INSERT |

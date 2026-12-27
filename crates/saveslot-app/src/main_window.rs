@@ -22,10 +22,12 @@ use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, Context, DispatchPhase, Div, Entity, EventEmitter,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, Modifiers, MouseButton,
     MouseDownEvent, ParentElement as _, Render, ScrollEvent, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, canvas, div, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, canvas,
+    div, px,
 };
 use saveslot_core::{History, RelationRef};
 use saveslot_model::{ObjectId, relation_kind_of};
+use saveslot_pg::record::RecordRequest;
 use saveslot_store::DraftStore;
 
 use crate::actions::*;
@@ -53,6 +55,8 @@ use crate::profile_connections::{
 use crate::query_tab::FileState;
 use crate::query_tab::RunScope;
 use crate::query_tab::{QueryEvent, QueryTab};
+use crate::record_dialog::{self, Filled, RecordEvent, RecordStart};
+use crate::recording_tab::{Origin, RecordingEvent, RecordingTab};
 use crate::routine_tab::{RoutineTab, RoutineTabEvent, RoutineTarget};
 use crate::run_config_dialog::Start;
 use crate::run_configs::{self, RunConfigs};
@@ -100,6 +104,7 @@ pub enum TabView {
     Compare(Entity<SchemaCompareTab>),
     Diagram(Entity<DiagramTab>),
     Problems(Entity<DdlProblemsTab>),
+    Recording(Entity<RecordingTab>),
 }
 
 /// A tab as the Services window sees it.
@@ -134,7 +139,8 @@ impl MainTab {
             | TabView::Generate(_)
             | TabView::Compare(_)
             | TabView::Diagram(_)
-            | TabView::Problems(_) => None,
+            | TabView::Problems(_)
+            | TabView::Recording(_) => None,
         }
     }
 
@@ -151,7 +157,8 @@ impl MainTab {
             | TabView::Generate(_)
             | TabView::Compare(_)
             | TabView::Diagram(_)
-            | TabView::Problems(_) => None,
+            | TabView::Problems(_)
+            | TabView::Recording(_) => None,
         }
     }
 
@@ -168,7 +175,8 @@ impl MainTab {
             | TabView::Generate(_)
             | TabView::Compare(_)
             | TabView::Diagram(_)
-            | TabView::Problems(_) => None,
+            | TabView::Problems(_)
+            | TabView::Recording(_) => None,
         }
     }
 }
@@ -224,6 +232,10 @@ pub struct MainWindow {
     data_search: Option<Entity<crate::data_search_view::DataSearchView>>,
     /// The mouse was used while only Shift was down, so letting go of it is not a press of Shift.
     shift_click: bool,
+    /// Waits for the start of a recording, while its dialog is open.
+    record_started: Option<Subscription>,
+    #[cfg(test)]
+    pub record_dialog: Option<gpui_kit::WeakEntity<record_dialog::RecordDialog>>,
     _subs: Vec<Subscription>,
 }
 
@@ -637,6 +649,9 @@ impl MainWindow {
             nav: History::default(),
             recent: Vec::new(),
             shift_click: false,
+            record_started: None,
+            #[cfg(test)]
+            record_dialog: None,
             _subs: subs,
         };
         this.watch_shift_clicks(window, cx);
@@ -2229,6 +2244,10 @@ impl MainWindow {
                         q.update(cx, |q, cx| q.run(RunScope::All, window, cx));
                     }
                 }
+                RoutineTabEvent::Record(start) => {
+                    let editor = view.downgrade();
+                    this.open_record_dialog((**start).clone(), None, editor, window, cx);
+                }
                 RoutineTabEvent::OpenBeside(o) => {
                     // The tab being read stays in front.
                     let front = this.active.and_then(|a| this.tabs.get(a)).map(|t| t.id);
@@ -2260,6 +2279,122 @@ impl MainWindow {
         });
         self.set_active(self.tabs.len() - 1);
         cx.notify();
+    }
+
+    /// *Record run…* of the routine in front.
+    fn record_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_without_server(cx) {
+            return;
+        }
+        let routine = match self.active.and_then(|a| self.tabs.get(a)).map(|t| &t.view) {
+            Some(TabView::Routine(v)) => Some(v.clone()),
+            _ => None,
+        };
+        let asked = routine.map_or(Err(None), |v| v.update(cx, |v, cx| v.record(cx)));
+        if let Err(why) = asked {
+            Self::cannot_record(why, window, cx);
+        }
+    }
+
+    fn cannot_record(why: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let why = why.unwrap_or_else(|| t!("record-nothing-open-hint"));
+        let notice = Notice::new(Severity::Info, t!("record-nothing-open"), why);
+        notify(window, cx, notice);
+    }
+
+    fn open_record_dialog(
+        &mut self,
+        start: RecordStart,
+        last: Option<Filled>,
+        editor: WeakEntity<RoutineTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dialog = record_dialog::open(start.clone(), last, self.conns.clone(), window, cx);
+        self.record_started = Some(cx.subscribe_in(
+            &dialog,
+            window,
+            move |this, _, ev: &RecordEvent, window, cx| {
+                let RecordEvent::Start(ready) = ev;
+                let (request, filled) = (**ready).clone();
+                let origin = Origin {
+                    start: start.clone(),
+                    filled,
+                    editor: editor.clone(),
+                };
+                this.open_recording(origin, request, window, cx);
+            },
+        ));
+        #[cfg(test)]
+        {
+            self.record_dialog = Some(dialog.downgrade());
+        }
+    }
+
+    fn open_recording(
+        &mut self,
+        origin: Origin,
+        request: RecordRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = t!("recording-title", name = origin.start.name.clone());
+        let conns = self.conns.clone();
+        let view = cx.new(|cx| RecordingTab::new(origin, request, conns, window, cx));
+        self.show_recording(title, view, window, cx);
+    }
+
+    pub(crate) fn show_recording(
+        &mut self,
+        title: String,
+        view: Entity<RecordingTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self._subs.push(cx.subscribe_in(
+            &view,
+            window,
+            |this, view, ev: &RecordingEvent, window, cx| match ev {
+                RecordingEvent::Again => this.record_again(&view.clone(), window, cx),
+            },
+        ));
+        window.focus(&view.focus_handle(cx), cx);
+        self.tabs.push(MainTab {
+            id,
+            title,
+            view: TabView::Recording(view),
+            dirty: false,
+            draft_slot: None,
+        });
+        self.set_active(self.tabs.len() - 1);
+        cx.notify();
+    }
+
+    /// The dialog again, filled in as it was. What is recorded is the text of the editor as it is
+    /// now, or the last one if the editor was closed.
+    fn record_again(
+        &mut self,
+        view: &Entity<RecordingTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let origin = &view.read(cx).origin;
+        let (last, filled) = (origin.start.clone(), origin.filled.clone());
+        let editor = origin.editor.clone();
+        let still_open = editor.upgrade().filter(|v| {
+            let mut open = self.tabs.iter();
+            open.any(|t| matches!(&t.view, TabView::Routine(o) if o == v))
+        });
+        let start = match still_open {
+            Some(v) => v.read(cx).record_start(cx),
+            None => Ok(last),
+        };
+        match start {
+            Ok(start) => self.open_record_dialog(start, Some(filled), editor, window, cx),
+            Err(why) => Self::cannot_record(why, window, cx),
+        }
     }
 
     /// Open (or focus) the read-only source tab of a model object.
@@ -2567,7 +2702,8 @@ impl MainWindow {
             | TabView::Generate(_)
             | TabView::Compare(_)
             | TabView::Diagram(_)
-            | TabView::Problems(_) => None,
+            | TabView::Problems(_)
+            | TabView::Recording(_) => None,
         }
     }
 
@@ -2904,7 +3040,8 @@ impl MainWindow {
                 | TabView::Generate(_)
                 | TabView::Compare(_)
                 | TabView::Diagram(_)
-                | TabView::Problems(_) => false,
+                | TabView::Problems(_)
+                | TabView::Recording(_) => false,
             })
             .map(|t| t.id)
             .collect();
@@ -3406,6 +3543,7 @@ impl MainWindow {
             TabView::Compare(_) => IconName::GitCompare,
             TabView::Diagram(_) => IconName::Network,
             TabView::Problems(_) => IconName::TriangleAlert,
+            TabView::Recording(_) => IconName::Play,
         }
     }
 
@@ -3699,6 +3837,7 @@ impl Render for MainWindow {
                 TabView::Compare(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Diagram(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Problems(v) => AnyView::from(v.clone()).into_any_element(),
+                TabView::Recording(v) => AnyView::from(v.clone()).into_any_element(),
             },
             None => self.render_no_tab(window, cx),
         };
@@ -3770,6 +3909,7 @@ impl Render for MainWindow {
             .on_action(cx.listener(|this, _: &RunExternalTool, window, cx| {
                 this.open_search(PaletteTab::Tools, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &RecordRun, window, cx| this.record_run(window, cx)))
             .on_action(cx.listener(|this, _: &SaveAsRunConfiguration, window, cx| {
                 this.save_as_configuration(window, cx);
             }))
