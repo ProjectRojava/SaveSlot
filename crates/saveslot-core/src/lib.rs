@@ -5,6 +5,7 @@ pub mod archive;
 pub mod bookmarks;
 pub mod bulk;
 mod careful;
+pub use careful::with_hidden_shown;
 pub mod chart;
 pub mod column_format;
 pub mod copy;

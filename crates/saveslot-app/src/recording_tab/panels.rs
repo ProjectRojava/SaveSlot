@@ -4,7 +4,10 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::table::DataTable;
 use gpui_kit::component::{Selectable as _, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{SharedString, Stateful, StatefulInteractiveElement as _, relative, uniform_list};
+use gpui_kit::{
+    KeyDownEvent, Role, SharedString, Stateful, StatefulInteractiveElement as _, point, relative,
+    uniform_list,
+};
 
 use super::*;
 
@@ -25,6 +28,46 @@ impl RecordingTab {
             .child(ui::caption(text, cx))
     }
 
+    /// `list` in the place it fills, with the keys that scroll it.
+    fn scrolls(
+        id: &'static str,
+        label: String,
+        area: &ScrollArea,
+        list: impl IntoElement,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let (focus, handle) = (area.focus.clone(), area.handle());
+        let ring = cx.theme().ring;
+        div()
+            .id(id)
+            .role(Role::List)
+            .aria_label(label)
+            .track_focus(&area.focus)
+            .border_1()
+            .border_color(cx.theme().transparent)
+            .focus_visible(|s| s.border_color(ring))
+            .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                if !focus.contains_focused(window, cx) || ev.keystroke.modifiers.modified() {
+                    return;
+                }
+                let (now, most) = (handle.offset(), handle.max_offset().y);
+                let page = handle.bounds().size.height - px(ROW);
+                let y = match ev.keystroke.key.as_str() {
+                    "up" => now.y + px(ROW),
+                    "down" => now.y - px(ROW),
+                    "pageup" => now.y + page,
+                    "pagedown" => now.y - page,
+                    "home" => px(0.),
+                    "end" => -most,
+                    _ => return,
+                };
+                handle.set_offset(point(now.x, y.clamp(-most, px(0.))));
+                window.refresh();
+                cx.stop_propagation();
+            })
+            .child(list)
+    }
+
     pub(super) fn side(&self, r: &Recording, cx: &mut Context<Self>) -> Div {
         let border = cx.theme().border;
         v_flex()
@@ -32,7 +75,19 @@ impl RecordingTab {
             .border_l_1()
             .border_color(border)
             .child(Self::heading(t!("recording-variables"), cx))
-            .child(self.variables(cx))
+            .child(
+                Self::scrolls(
+                    "recording-variables",
+                    t!("recording-variables"),
+                    &self.variables_area,
+                    self.variables(cx),
+                    cx,
+                )
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0(),
+            )
             .child(
                 Self::heading(t!("recording-calls"), cx)
                     .border_t_1()
@@ -44,9 +99,10 @@ impl RecordingTab {
     fn variables(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let muted = cx.theme().muted_foreground;
         let list = v_flex()
-            .id("recording-variables")
+            .id("recording-variables-list")
             .flex_1()
             .min_h_0()
+            .track_scroll(&self.variables_area.handle())
             .overflow_y_scroll()
             .px(ui::space::SM)
             .children(
@@ -152,18 +208,21 @@ impl RecordingTab {
             }))
     }
 
-    fn calls(&self, r: &Recording, cx: &mut Context<Self>) -> Div {
+    fn calls(&self, r: &Recording, cx: &mut Context<Self>) -> Stateful<Div> {
         let count = r.moments.get(self.at).map_or(0, |m| m.stack.len());
-        div().h(relative(STACK_PART)).flex_shrink_0().child(
-            uniform_list(
-                "recording-calls",
-                count,
-                cx.processor(|this, range: Range<usize>, _, cx| {
-                    range.filter_map(|i| this.call(i, cx)).collect()
-                }),
-            )
-            .size_full(),
+        let list = uniform_list(
+            "recording-calls-list",
+            count,
+            cx.processor(|this, range: Range<usize>, _, cx| {
+                range.filter_map(|i| this.call(i, cx)).collect()
+            }),
         )
+        .track_scroll(&self.calls_area.list)
+        .size_full();
+        let label = t!("recording-calls");
+        Self::scrolls("recording-calls", label, &self.calls_area, list, cx)
+            .h(relative(STACK_PART))
+            .flex_shrink_0()
     }
 
     fn call(&self, i: usize, cx: &mut Context<Self>) -> Option<Button> {
@@ -209,15 +268,26 @@ impl RecordingTab {
             Below::Messages if r.messages.is_empty() => {
                 Self::heading(t!("recording-no-messages"), cx).into_any_element()
             }
-            Below::Messages => uniform_list(
-                "recording-messages",
-                r.messages.len(),
-                cx.processor(|this, range: Range<usize>, _, cx| {
-                    range.filter_map(|i| this.message(i, cx)).collect()
-                }),
-            )
-            .size_full()
-            .into_any_element(),
+            Below::Messages => {
+                let list = uniform_list(
+                    "recording-messages-list",
+                    r.messages.len(),
+                    cx.processor(|this, range: Range<usize>, _, cx| {
+                        range.filter_map(|i| this.message(i, cx)).collect()
+                    }),
+                )
+                .track_scroll(&self.messages_area.list)
+                .size_full();
+                Self::scrolls(
+                    "recording-messages",
+                    messages.clone(),
+                    &self.messages_area,
+                    list,
+                    cx,
+                )
+                .size_full()
+                .into_any_element()
+            }
             Below::Result => self.result(r, cx),
         };
         v_flex()

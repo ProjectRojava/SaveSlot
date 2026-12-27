@@ -237,6 +237,36 @@ fn careful() -> ConnectionProfile {
 }
 
 #[test]
+fn what_is_asked_about_cannot_hide_anything() {
+    let command = |args: &[&str]| {
+        let mut p = at("Shop", "db");
+        p.auth_source = AuthSource::Command {
+            program: "op".into(),
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+        };
+        CarefulPart::PasswordSource.shown(&p)
+    };
+    // One argument with quotes, and two.
+    assert_eq!(command(&["a b\" \"c d"]), r#"op "a b\" \"c d""#);
+    assert_eq!(command(&["a b", "c d"]), r#"op "a b" "c d""#);
+    assert_eq!(command(&["a\nb", "a\\nb c"]), r#"op "a\nb" "a\\nb c""#);
+    assert_eq!(
+        command(&["\u{202e}gpj", "a\u{200b}b", "\u{7}", "it's", "C:\\x"]),
+        r#"op "\u{202e}gpj" "a\u{200b}b" "\u{7}" "it's" C:\x"#
+    );
+    let mut p = careful();
+    p.session.startup_script = "SELECT 1;\r\n\t-- \u{202e}x\n".into();
+    p.session.extra_sets[0].value = "c\nd = e".into();
+    p.options.insert("options".into(), "-c x=\u{2066}y".into());
+    assert_eq!(
+        CarefulPart::StartupScript.shown(&p),
+        "SELECT 1;\r\n\t-- \\u{202e}x\n"
+    );
+    assert_eq!(CarefulPart::SessionSets.shown(&p), "a.b = c\\nd = e");
+    assert_eq!(CarefulPart::Options.shown(&p), "options = -c x=\\u{2066}y");
+}
+
+#[test]
 fn parts_without_a_tick_are_left_out() {
     let theirs = [careful()];
     let incoming = match_connections(&theirs, &[], &[], &[], &GuardRules::default());

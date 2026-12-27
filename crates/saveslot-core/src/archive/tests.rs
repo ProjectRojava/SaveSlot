@@ -236,6 +236,51 @@ fn unknown_keys_are_named() {
 }
 
 #[test]
+fn unknown_keys_inside_a_connection_are_named() {
+    let mut a = Archive::default();
+    let mut p = ConnectionProfile::new("c");
+    p.session.extra_sets.push(crate::SetOption {
+        key: "a.b".into(),
+        value: "c".into(),
+    });
+    p.options.insert("anything".into(), "x".into());
+    p.auth_source = crate::AuthSource::EnvVar { name: "PW".into() };
+    a.connections.push(p);
+    let (_, notes) = read(&a.to_text()).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    let mut doc: toml::Table = toml::from_str(&a.to_text()).unwrap();
+    let c = doc["connection"][0].as_table_mut().unwrap();
+    let mut put = |path: &[&str], value: toml::Value| {
+        let (last, tables) = path.split_last().unwrap();
+        let mut at = &mut *c;
+        for t in tables {
+            let empty = || toml::Value::Table(toml::Table::new());
+            at = at.entry(*t).or_insert_with(empty).as_table_mut().unwrap();
+        }
+        at.insert((*last).into(), value);
+    };
+    put(&["tls", "pin"], 1.into());
+    put(
+        &["session", "more"],
+        toml::Table::from_iter([("x".into(), 1.into())]).into(),
+    );
+    put(&["auth_source", "vault"], "v".into());
+    let set = c["session"]["extra_sets"][0].as_table_mut().unwrap();
+    set.insert("odd".into(), true.into());
+    let (archive, mut notes) = read(&doc.to_string()).unwrap();
+    assert_eq!(archive.connections, a.connections);
+    notes.sort();
+    let expected = [
+        "auth_source.vault",
+        "session.extra_sets.odd",
+        "session.more",
+        "tls.pin",
+    ]
+    .map(|key| format!("c: SaveSlot does not know `{key}`."));
+    assert_eq!(notes, expected);
+}
+
+#[test]
 fn sections_are_counted() {
     let mut a = Archive::default();
     a.files.insert(file("themes/a.json"), String::new());

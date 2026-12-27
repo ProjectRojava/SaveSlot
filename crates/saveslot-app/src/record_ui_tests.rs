@@ -11,7 +11,7 @@ use gpui_kit::{
     App, AppContext as _, ElementId, Entity, Focusable as _, Subscription, TestAppContext, Window,
 };
 use saveslot_core::recording::{
-    Call, Frame, Moment, RecordedRoutine, Recording, RunEnd, Step, StepKind, Value,
+    Call, Frame, Moment, OwnMessage, RecordedRoutine, Recording, RunEnd, Step, StepKind, Value,
 };
 use saveslot_core::{Capabilities, ConnectionProfile, EnvTag, SqliteOpenMode, SqliteSettings};
 use saveslot_model::ObjectKind;
@@ -652,12 +652,17 @@ fn place(cx: &mut TestAppContext, tab: &Entity<RecordingTab>) -> (String, u32) {
 
 /// A recording of one step, shown without a server.
 pub(crate) fn open_made_up(cx: &mut TestAppContext, c: &Connected) -> Entity<RecordingTab> {
+    open_made_up_of(cx, c, 1)
+}
+
+/// The same with `count` variables, calls and messages.
+fn open_made_up_of(cx: &mut TestAppContext, c: &Connected, count: usize) -> Entity<RecordingTab> {
     let text = "CREATE FUNCTION f() ...\nRETURN 1";
     let step = Step {
         range: 24..32,
         line: 2,
         body_line: 1,
-        variables: vec!["n".into()],
+        variables: (0..count).map(|i| format!("n{i}")).collect(),
         kind: StepKind::Statement,
     };
     let recording = Recording {
@@ -667,24 +672,37 @@ pub(crate) fn open_made_up(cx: &mut TestAppContext, c: &Connected) -> Entity<Rec
             text: text.into(),
             steps: vec![step],
         }],
-        calls: vec![Call {
-            routine: 0,
-            caller: None,
-        }],
+        calls: (0..count)
+            .map(|i| Call {
+                routine: 0,
+                caller: i.checked_sub(1),
+            })
+            .collect(),
         moments: vec![Moment {
-            call: 0,
+            call: count - 1,
             step: 0,
-            stack: vec![Frame {
-                call: 0,
-                moment: Some(0),
-                line: None,
-            }],
-            values: vec![Value {
-                text: Some("1".into()),
-                cut: false,
-            }],
+            stack: (0..count)
+                .rev()
+                .map(|call| Frame {
+                    call,
+                    moment: (call + 1 == count).then_some(0),
+                    line: None,
+                })
+                .collect(),
+            values: (0..count)
+                .map(|_| Value {
+                    text: Some("1".into()),
+                    cut: false,
+                })
+                .collect(),
         }],
-        messages: Vec::new(),
+        messages: (1..count)
+            .map(|i| OwnMessage {
+                severity: "NOTICE".into(),
+                text: format!("message {i}"),
+                after: Some(0),
+            })
+            .collect(),
         end: RunEnd::Cancelled,
         limit: None,
         error_at: None,
@@ -1254,6 +1272,40 @@ fn rows_start_at_the_left(cx: &mut TestAppContext) {
     let mut window = gpui_kit::VisualTestContext::from_window(case.c.window, cx);
     let row = window.debug_bounds("recording-row").expect("a call");
     assert!(row.size.width > gpui_kit::px(200.), "{row:?}");
+    case.drop_schema(cx);
+}
+
+#[gpui_kit::test]
+fn long_lists_scroll_with_the_keyboard(cx: &mut TestAppContext) {
+    let Some(case) = Case::new(cx, "scroll") else {
+        return;
+    };
+    let tab = open_made_up_of(cx, &case.c, 60);
+    let areas =
+        |cx: &mut TestAppContext| case.with_window(cx, |w, cx| tab.read(cx).areas_for_test(w));
+    for i in 0..3 {
+        let mut presses = 0;
+        while !areas(cx)[i].0 {
+            presses += 1;
+            assert!(presses < 60, "Tab does not reach list {i}");
+            case.press(cx, "tab");
+        }
+        assert_eq!(areas(cx)[i].1, 0., "list {i}");
+        case.press(cx, "down");
+        let line = areas(cx)[i].1;
+        assert!(line > 0., "list {i}");
+        case.press(cx, "pagedown");
+        assert!(areas(cx)[i].1 > line, "list {i}");
+        case.press(cx, "end");
+        let (_, at, most) = areas(cx)[i];
+        assert!(most > 0. && at == most, "list {i}: {at} of {most}");
+        case.press(cx, "pageup");
+        assert!(areas(cx)[i].1 < most, "list {i}");
+        case.press(cx, "home");
+        assert_eq!(areas(cx)[i].1, 0., "list {i}");
+        case.press(cx, "up");
+        assert_eq!(areas(cx)[i].1, 0., "list {i}");
+    }
     case.drop_schema(cx);
 }
 

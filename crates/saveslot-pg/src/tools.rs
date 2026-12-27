@@ -798,11 +798,7 @@ pub fn find_program(program: &str, path: &[PathBuf]) -> Option<PathBuf> {
     }
     let name = program.file_name().filter(|n| *n == program.as_os_str())?;
     let usual = USUAL_PLACES.map(PathBuf::from);
-    let endings: &[&str] = if cfg!(windows) && program.extension().is_none() {
-        &[".exe", ".cmd", ".bat"]
-    } else {
-        &[""]
-    };
+    let endings = endings(program, cfg!(windows));
     search_dirs(None, path, &usual)
         .into_iter()
         .filter(|dir| dir.is_absolute())
@@ -814,6 +810,22 @@ pub fn find_program(program: &str, path: &[PathBuf]) -> Option<PathBuf> {
             })
         })
         .find(|file| is_program(file))
+}
+
+/// What a name can have after it on disk. Windows runs files by their ending, and people leave it
+/// out: also of a name with a dot in it, such as `python3.11`.
+fn endings(program: &Path, windows: bool) -> &'static [&'static str] {
+    let ending = program.extension().and_then(|e| e.to_str());
+    let runs = |e: &str| {
+        ["exe", "com", "cmd", "bat"]
+            .iter()
+            .any(|r| e.eq_ignore_ascii_case(r))
+    };
+    match ending {
+        _ if !windows => &[""],
+        Some(e) if runs(e) => &[""],
+        _ => &[".exe", ".cmd", ".bat"],
+    }
 }
 
 #[cfg(windows)]
@@ -998,6 +1010,20 @@ async fn forward(listener: tokio::net::TcpListener, dial: ProxyDial) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_finds_a_name_without_its_ending() {
+        const ANY: &[&str] = &[".exe", ".cmd", ".bat"];
+        for (name, expected) in [
+            ("tidy", ANY),
+            ("python3.11", ANY),
+            ("tidy.exe", &[""]),
+            ("Tidy.CMD", &[""]),
+        ] {
+            assert_eq!(endings(Path::new(name), true), expected, "{name}");
+            assert_eq!(endings(Path::new(name), false), [""], "{name}");
+        }
+    }
 
     #[test]
     fn a_star_matches_one_directory_level() {

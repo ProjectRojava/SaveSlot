@@ -9,7 +9,7 @@ use toml_edit::{DocumentMut, Item, Table};
 use super::{Archive, ConfigFile};
 use crate::external_tool::{ExternalTool, ToolOutput, ToolsDoc};
 use crate::folders::normalize_path;
-use crate::workspace::{FormatError, read_source};
+use crate::workspace::{FormatError, read_entry, read_source, source_entry};
 use crate::{ConnectionProfile, FolderMeta, SavedProfile};
 
 pub const ARCHIVE_VERSION: u32 = 1;
@@ -43,6 +43,8 @@ const CONNECTION_KEYS: [&str; 21] = [
     "expected_flavor",
     "visibility",
 ];
+/// More unknown keys than this in one connection are not named.
+const MOST_UNKNOWN: usize = 20;
 const TOOL_KEYS: [&str; 5] = ["name", "program", "arguments", "folder", "output"];
 const FOLDER_KEYS: [&str; 2] = ["path", "color"];
 
@@ -333,6 +335,9 @@ fn read_connections(item: &Item, archive: &mut Archive, notes: &mut Vec<String>)
         match connection(table) {
             Ok(profile) => {
                 unknown_keys(table, &CONNECTION_KEYS, name, notes);
+                notes.extend(unknown_inside(table).into_iter().map(|key| {
+                    format!("{}: SaveSlot does not know `{}`.", shown(name), shown(&key))
+                }));
                 archive.connections.push(profile);
             }
             Err(why) => notes.push(format!(
@@ -343,6 +348,92 @@ fn read_connections(item: &Item, archive: &mut Archive, notes: &mut Vec<String>)
         }
     }
     true
+}
+
+/// A step into a value: a table's key, or a place in a list.
+#[derive(Clone, Copy)]
+enum Step<'a> {
+    Key(&'a str),
+    At(usize),
+}
+
+/// The keys inside the tables of a connection that SaveSlot does not read, such as `tls.odd`, each
+/// once. There are many, and some go with one kind of a thing only, so no list of them is kept: the
+/// reader itself is asked. It does not mind what an unknown key holds, and refuses a number or a
+/// text in the place of any other.
+fn unknown_inside(table: &Table) -> Vec<String> {
+    let mut found = Vec::new();
+    let Ok(entry) = source_entry(table) else {
+        return found;
+    };
+    for (key, value) in &entry {
+        // The names in `options` are the user's.
+        let is_ours = CONNECTION_KEYS.contains(&key.as_str()) && key != "options";
+        let mut path = vec![Step::Key(key)];
+        // Some parts are not read at all, such as the server's of a DDL folder.
+        if is_ours && matches!(value, toml::Value::Table(_)) && !is_ignored(&entry, &path) {
+            look_inside(&entry, value, &mut path, &mut found);
+        }
+    }
+    found
+}
+
+fn look_inside<'a>(
+    entry: &toml::Table,
+    value: &'a toml::Value,
+    path: &mut Vec<Step<'a>>,
+    found: &mut Vec<String>,
+) {
+    match value {
+        toml::Value::Table(table) => {
+            for (key, value) in table {
+                if found.len() >= MOST_UNKNOWN {
+                    return;
+                }
+                path.push(Step::Key(key));
+                if is_ignored(entry, path) {
+                    let keys = path.iter().filter_map(|step| match step {
+                        Step::Key(key) => Some(*key),
+                        Step::At(_) => None,
+                    });
+                    let name = keys.collect::<Vec<_>>().join(".");
+                    if !found.contains(&name) {
+                        found.push(name);
+                    }
+                } else {
+                    look_inside(entry, value, path, found);
+                }
+                path.pop();
+            }
+        }
+        toml::Value::Array(all) => {
+            for (at, value) in all.iter().enumerate() {
+                path.push(Step::At(at));
+                look_inside(entry, value, path, found);
+                path.pop();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether the reader does not look at what is at `path`.
+fn is_ignored(entry: &toml::Table, path: &[Step<'_>]) -> bool {
+    let reads_with = |value: toml::Value| {
+        let mut entry = toml::Value::Table(entry.clone());
+        let place = path.iter().try_fold(&mut entry, |at, step| match step {
+            Step::Key(key) => at.get_mut(*key),
+            Step::At(index) => at.get_mut(*index),
+        });
+        let Some(place) = place else {
+            return false;
+        };
+        *place = value;
+        entry
+            .try_into::<toml::Table>()
+            .is_ok_and(|entry| read_entry(entry).is_ok())
+    };
+    reads_with(i64::MIN.into()) && reads_with("\0".into())
 }
 
 fn connection(table: &Table) -> Result<ConnectionProfile, String> {

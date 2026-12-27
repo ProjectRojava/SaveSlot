@@ -92,10 +92,12 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Your own themes: buttons can be read when the theme names no colour for their text.
 - Your own themes: a theme without a name is now listed as a mistake instead of shown without one.
 - Settings shows long theme names on two lines instead of cutting them off.
+- When SaveSlot cannot save a settings file, for example because the disk is full, it no longer leaves an empty `.tmp` file behind.
 
 ### Internal
 
 - Recorded runs: the decision (ADR-106), the copy in `saveslot-lang::recording`, the stepping in `saveslot-core::recording`, the run in `saveslot-pg::record`. The weekly check runs them on PostgreSQL 14 to 18.
+- Small points from the reviews of phases 17k and 17l: exact text in an import's "Look at these first", unknown keys inside a connection are named, Windows finds tools with a dot in their name and has tests that run one, breakpoints beside blank lines, scrolling a recording's lists by keyboard, and a speed test for long routines.
 - Design and build plan for recording a PL/pgSQL run and stepping through it, instead of a debugger that needs a server extension (`docs/superpowers/specs/2026-12-27-routine-recording-design.md`, `docs/superpowers/plans/2026-12-27-routine-recording.md`).
 - Design, build plan and decisions (ADR-104, ADR-105) for external tools and the settings archive (`docs/superpowers/specs/2026-12-26-external-tools-and-settings-archive-design.md`).
 - External tools and the archive are in `saveslot-core::external_tool` and `saveslot-core::archive`; `saveslot-store::archive` compares and writes. Workspaces and the archive share one list of what a foreign connection may not bring unseen (`saveslot-core::careful`).

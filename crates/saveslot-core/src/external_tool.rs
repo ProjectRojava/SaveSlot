@@ -8,6 +8,7 @@ use std::fmt;
 
 pub use file::{TOOLS_NEEDS, TOOLS_VERSION, ToolsDoc};
 
+use crate::careful::{is_hidden, with_hidden_shown};
 use crate::workspace::{holds_secret, is_secret_name};
 
 /// How much of the selection the log shows.
@@ -342,13 +343,15 @@ fn cut(text: &str) -> String {
     }
 }
 
+/// One word of a line to be read. Within quotes `"` and `\` have a `\` before them, so no word
+/// looks like two, and characters that are not seen are written out.
 fn quoted(text: &str) -> String {
-    let one_line = text.replace(char::is_control, " ");
-    if one_line.is_empty() || one_line.contains(char::is_whitespace) {
-        format!("\"{one_line}\"")
-    } else {
-        one_line
+    let plain = |c: char| c != ' ' && c != '"' && c != '\'' && !is_hidden(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        return text.to_owned();
     }
+    let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{}\"", with_hidden_shown(&escaped))
 }
 
 #[cfg(test)]

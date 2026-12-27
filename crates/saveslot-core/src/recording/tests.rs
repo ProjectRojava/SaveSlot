@@ -508,6 +508,9 @@ fn a_breakpoint_moves_to_the_next_statement() {
     assert_eq!(b.toggle(&r, 1, 8), Some(8));
     assert_eq!((b.lines(&r, 0), b.lines(&r, 1)), (vec![7], vec![8]));
     assert_eq!(b.toggle(&r, 0, 11), None);
+    // Beside a line without a statement it only ever sets one.
+    assert_eq!(b.toggle(&r, 0, 1), Some(7));
+    assert_eq!(b.lines(&r, 0), [7]);
     assert_eq!(b.toggle(&r, 0, 7), Some(7));
     assert!(b.lines(&r, 0).is_empty());
 }

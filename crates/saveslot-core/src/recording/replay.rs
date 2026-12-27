@@ -17,10 +17,12 @@ fn first_on_line(routine: &RecordedRoutine, line: u32) -> Option<usize> {
 }
 
 impl Breakpoints {
-    /// Sets or removes the breakpoint of `line`, or of the next line with a statement. The line
-    /// it is on, or `None` when the routine has no statement from there on.
+    /// Sets or removes the breakpoint of `line`. On a line without a statement it sets the one of
+    /// the next line that has one, and never removes it. The line it is on, or `None` when the
+    /// routine has no statement from there on.
     pub fn toggle(&mut self, r: &Recording, routine: usize, line: u32) -> Option<u32> {
         let text = r.routines.get(routine)?;
+        let wanted = line;
         let line = text
             .steps
             .iter()
@@ -28,7 +30,7 @@ impl Breakpoints {
             .filter(|l| *l >= line)
             .min()?;
         let key = (routine, first_on_line(text, line)?);
-        if !self.steps.remove(&key) {
+        if line != wanted || !self.steps.remove(&key) {
             self.steps.insert(key);
         }
         Some(line)

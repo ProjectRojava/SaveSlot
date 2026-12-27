@@ -197,7 +197,7 @@ fn what_is_shown_can_be_read_and_is_not_endless() {
         .expand(|_| Ok("a\nb".into()))
         .unwrap()
         .shown;
-    assert_eq!(lines, "lint \"a b\"", "the log has it on one line");
+    assert_eq!(lines, r#"lint "a\nb""#, "the log has it on one line");
 }
 
 proptest! {

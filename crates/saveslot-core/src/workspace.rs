@@ -220,12 +220,21 @@ fn confine(mut p: ConnectionProfile) -> Result<ConnectionProfile, String> {
 
 /// A table as a profile, unsanitised.
 pub(crate) fn read_source(t: &Table) -> Result<ConnectionProfile, String> {
+    read_entry(source_entry(t)?)
+}
+
+/// The entry as plain values.
+pub(crate) fn source_entry(t: &Table) -> Result<toml::Table, String> {
     let mut doc = DocumentMut::new();
     *doc.as_table_mut() = t.clone();
-    let message = |e: toml::de::Error| e.message().to_string();
-    let mut entry: toml::Table = toml::from_str(&doc.to_string()).map_err(message)?;
+    toml::from_str(&doc.to_string()).map_err(|e: toml::de::Error| e.message().to_string())
+}
+
+pub(crate) fn read_entry(mut entry: toml::Table) -> Result<ConnectionProfile, String> {
     complete_saved_profile(&mut entry);
-    entry.try_into().map_err(message)
+    entry
+        .try_into()
+        .map_err(|e: toml::de::Error| e.message().to_string())
 }
 
 fn source_table(p: &ConnectionProfile) -> Option<Table> {

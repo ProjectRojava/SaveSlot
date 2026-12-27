@@ -172,7 +172,7 @@ Not in the file: query history, consoles, scratches, bookmarks, run configuratio
 **Settings → Advanced → Import settings…** shows what each part would add and change. Nothing changes until you click **Import**.
 
 - An import adds and updates. It never deletes anything of yours.
-- **Look at these first** lists what starts programs, runs SQL, reads passwords from elsewhere or allows more than now. Tick only what you know. A connection without its tick still comes in, asks for its password and has no script.
+- **Look at these first** lists what starts programs, runs SQL, reads passwords from elsewhere or allows more than now. Tick only what you know. Quotes, line breaks and invisible characters are written out there, such as `\n` or `\u{202e}`, so nothing can hide. A connection without its tick still comes in, asks for its password and has no script.
 - A connection you already have (same server, database and user) gets the new name, folder, colour, time limits and shown schemas. Its password, TLS, read-only and production tag stay. Its folder and colour stay too if your rules for risky statements ask for more there.
 - Every other connection is new and asks for its password when you connect. If it goes through a proxy, the preview says which one.
 - Themes, shortcuts and settings apply at once. An open connection changes when you connect again.

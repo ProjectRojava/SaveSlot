@@ -9,7 +9,7 @@ use saveslot_core::archive::{
 };
 use saveslot_core::external_tool::{ExternalTool, ToolsDoc, same_name};
 use saveslot_core::keymap::{Entry, Preset, read, write};
-use saveslot_core::{ConnectionProfile, EnvTag, GuardRules, TlsMode};
+use saveslot_core::{ConnectionProfile, EnvTag, GuardRules, TlsMode, with_hidden_shown};
 use toml_edit::{DocumentMut, Item as TomlItem, TableLike};
 
 use super::setup::{CONNECTIONS, KEYMAP, PLACES, SETTINGS, Setup, TOOLS, limit};
@@ -307,7 +307,7 @@ impl Run<'_> {
             }
             let from = now.map(shown);
             if new_map && MAP.contains(&key.as_str()) {
-                map.push(format!("{key} = {}", shown(value)));
+                map.push(with_hidden_shown(&format!("{key} = {}", shown(value))));
                 continue;
             }
             let guard = |s: &UserSettings| GuardRules::from_settings(&s.guard);
@@ -723,7 +723,7 @@ impl Run<'_> {
 fn described(tool: &ExternalTool) -> String {
     let mut line = tool.command_line();
     if !tool.folder.is_empty() {
-        line.push_str(&format!(" (in {})", tool.folder));
+        line.push_str(&format!(" (in {})", with_hidden_shown(&tool.folder)));
     }
     if tool.output == saveslot_core::external_tool::ToolOutput::Console {
         line.push_str(" (output to a new console)");

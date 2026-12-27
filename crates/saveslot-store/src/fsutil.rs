@@ -57,16 +57,35 @@ fn write(path: &Path, bytes: &[u8], keep_backup: bool, private: bool) -> std::io
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = std::path::PathBuf::from(tmp);
-    {
-        let mut f = create_file(&tmp, private)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
+    let mut file = create_file(&tmp, private)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    // Windows does not rename or remove a file that is open.
+    drop(file);
+    if let Err(e) = written.and_then(|()| fs::rename(&tmp, path)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
     }
-    fs::rename(&tmp, path)?;
     // Best effort: fsync the directory so the rename itself is durable (not possible on Windows).
     #[cfg(unix)]
     if let Ok(d) = File::open(dir) {
         let _ = d.sync_all();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_write_leaves_no_file_behind() {
+        let d = tempfile::tempdir().unwrap();
+        // A folder that is not empty cannot be replaced by a file.
+        let there = d.path().join("there");
+        fs::create_dir(&there).unwrap();
+        fs::write(there.join("x"), "").unwrap();
+        assert!(atomic_write(&there, b"text", false).is_err());
+        assert!(!d.path().join("there.tmp").exists());
+        assert!(there.join("x").exists());
+    }
 }

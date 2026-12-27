@@ -27,7 +27,8 @@ use gpui_kit::component::{
 use gpui_kit::{
     Action, AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, EventEmitter,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, Render, Styled as _, Subscription, Task, WeakEntity, Window, div, px,
+    ParentElement as _, Render, ScrollHandle, Styled as _, Subscription, Task,
+    UniformListScrollHandle, WeakEntity, Window, div, px,
 };
 use saveslot_core::recording::{
     Breakpoints, Limit, Limits, Recording, RunEnd, VALUE_CHARS, Value, fields,
@@ -143,6 +144,26 @@ struct Variable {
     fields: Vec<(String, Option<String>)>,
 }
 
+/// A list that Tab reaches and the arrow keys scroll: its rows may have nothing to focus, and Tab
+/// only goes to rows that are in sight.
+struct ScrollArea {
+    focus: FocusHandle,
+    list: UniformListScrollHandle,
+}
+
+impl ScrollArea {
+    fn new(cx: &App) -> Self {
+        Self {
+            focus: cx.focus_handle().tab_stop(true),
+            list: UniformListScrollHandle::new(),
+        }
+    }
+
+    fn handle(&self) -> ScrollHandle {
+        self.list.0.borrow().base_handle.clone()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Below {
     Messages,
@@ -180,6 +201,9 @@ pub struct RecordingTab {
     below: Below,
     result: Option<Entity<TableState<ResultSetDelegate>>>,
     focus: FocusHandle,
+    variables_area: ScrollArea,
+    calls_area: ScrollArea,
+    messages_area: ScrollArea,
     _keys: Option<Subscription>,
     /// Dropping it ends the run.
     _run: Task<()>,
@@ -227,6 +251,9 @@ impl RecordingTab {
             below: Below::Messages,
             result: None,
             focus: cx.focus_handle(),
+            variables_area: ScrollArea::new(cx),
+            calls_area: ScrollArea::new(cx),
+            messages_area: ScrollArea::new(cx),
             _keys: None,
             _run: Task::ready(()),
         }
@@ -865,6 +892,19 @@ pub const GUTTER_ICONS: [&str; 3] = [BREAKPOINT, FAILED, CURRENT];
 
 #[cfg(test)]
 impl RecordingTab {
+    /// Of the variables, the calls and the messages: whether it has the focus, how far it is
+    /// scrolled, and how far it can be.
+    pub fn areas_for_test(&self, window: &Window) -> [(bool, f32, f32); 3] {
+        [&self.variables_area, &self.calls_area, &self.messages_area].map(|a| {
+            let handle = a.handle();
+            (
+                a.focus.is_focused(window),
+                -f32::from(handle.offset().y),
+                f32::from(handle.max_offset().y),
+            )
+        })
+    }
+
     /// As if `recording` had just been made.
     pub fn of_for_test(
         origin: Origin,

@@ -45,11 +45,20 @@ pub struct Recordable {
     expressions: Vec<Vec<String>>,
 }
 
-fn line_of(text: &str, at: usize) -> u32 {
-    let newlines = text.get(..at).map_or(0, |t| t.matches('\n').count());
-    u32::try_from(newlines)
-        .unwrap_or(u32::MAX)
-        .saturating_add(1)
+/// Where the lines of a text end. Counting them anew for each step is slow in a long body.
+struct Lines(Vec<usize>);
+
+impl Lines {
+    fn of(text: &str) -> Self {
+        Self(text.match_indices('\n').map(|(at, _)| at).collect())
+    }
+
+    /// The line of the byte `at`, from 1.
+    fn line(&self, at: usize) -> u32 {
+        u32::try_from(self.0.partition_point(|end| *end < at))
+            .unwrap_or(u32::MAX)
+            .saturating_add(1)
+    }
 }
 
 /// Whether people write the name without quotes.
@@ -266,18 +275,19 @@ pub fn recordable(text: &str) -> Result<Recordable, NotRecordable> {
         .find(|(b, _)| b.name.is_some())
         .ok_or(NotRecordable::NotPlpgsql)?;
     let source = &body.value.text;
-    let place = |at: usize| line_of(text, body.value.offset(at));
+    let (lines, body_lines) = (Lines::of(text), Lines::of(source));
+    let place = |at: usize| lines.line(body.value.offset(at));
     let not_understood = |line: u32| NotRecordable::NotUnderstood { line };
 
     if text.get(body.literal.clone()).is_some_and(numbered_escapes) {
-        return Err(not_understood(line_of(text, body.literal.start)));
+        return Err(not_understood(lines.line(body.literal.start)));
     }
     if let Some(&at) = parsed.ends_transaction.first() {
         return Err(NotRecordable::EndsTransaction { line: place(at) });
     }
     let syntax = parsed.issues.iter().filter(|i| i.kind == Problem::Syntax);
     let wrong = syntax
-        .map(|i| line_of(text, i.range.start))
+        .map(|i| lines.line(i.range.start))
         .chain(parsed.unknown.iter().map(|&at| place(at)))
         .min();
     if let Some(line) = wrong {
@@ -288,13 +298,13 @@ pub fn recordable(text: &str) -> Result<Recordable, NotRecordable> {
     let mut expressions = Vec::new();
     let mut places = Vec::new();
     for (i, p) in parsed.steps.iter().enumerate() {
-        let found = variables(&body, &parsed, p).map_err(|at| not_understood(line_of(text, at)))?;
+        let found = variables(&body, &parsed, p).map_err(|at| not_understood(lines.line(at)))?;
         let (names, values): (Vec<String>, Vec<String>) = found.into_iter().unzip();
         let range = body.value.range(p.range.clone());
         steps.push(Step {
-            line: line_of(text, range.start),
+            line: lines.line(range.start),
             range,
-            body_line: line_of(source, p.range.start),
+            body_line: body_lines.line(p.range.start),
             variables: names,
             kind: p.kind,
         });
