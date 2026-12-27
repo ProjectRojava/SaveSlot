@@ -37,4 +37,4 @@ pub use saveslot_sqlite::RestoreReport;
 pub use session::BackupProgress;
 pub use session::{RowStream, SessionHandle, SessionState, parse_crdb_version, parse_pg_version};
 pub use timing::TimingSink;
-pub use tls::client_config;
+pub use tls::{client_config, crypto_provider};

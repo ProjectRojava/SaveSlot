@@ -27,6 +27,12 @@ if [ -f crates/saveslot-transfer/Cargo.toml ] && grep -Eq '^\s*tokio(-postgres)?
   echo "ERROR: saveslot-transfer must not depend on tokio runtime crates directly (ADR-049)"; fail=1
 fi
 
+# One crypto backend for rustls (`ring`, ADR-005). With a second one built in, rustls cannot choose
+# between them, and a library that leaves the choice to it panics on its first TLS connection.
+if grep -q '^name = "aws-lc-rs"' Cargo.lock; then
+  echo "ERROR: aws-lc-rs is in Cargo.lock; rustls must have ring alone (cargo tree -i aws-lc-rs)"; fail=1
+fi
+
 # Engine kinds are profile data in the connection form (and its error hints) and in tests; any
 # other UI code asks `Capabilities` (or the dialect), so a new engine needs no UI branches.
 allowed='crates/saveslot-app/src/((form_model|connection_form|connect)|[a-z_]*_tests)\.rs'

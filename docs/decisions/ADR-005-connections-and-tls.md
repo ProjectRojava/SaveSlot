@@ -8,6 +8,10 @@
   `tokio-postgres-rustls`, so we can (a) implement libpq's `verify-ca` (chain verified, host name ignored) and `require`
   (no verification) verifiers and (b) record whether a handshake really happened (`ServerInfo.tls`).
   An explicit CA file replaces the root store; otherwise native roots, falling back to bundled `webpki-roots`.
+  *2026-12-27:* rustls 0.23.48 deprecates its `ring` provider, because it has no post-quantum key exchange. It stays for
+  v0.10; the move to `aws-lc-rs` is a candidate for v0.11 (every library that uses rustls has to move at once). Only one
+  backend may be built in: with two, rustls cannot choose, and a library that leaves the choice to it (`mysql_async`) panics on
+  its first TLS connection. `ureq` 3.6 would have added the second one. `scripts/check-deps.sh` keeps it out.
 - **`prefer`:** `tokio-postgres` `SslMode::Prefer` (try TLS, plain only when the server answers `N`). Handshake failures are errors.
 - **Errors:** classified in `saveslot-pg::classify` from the error chain (`io::Error::get_ref` must be inspected explicitly because
   `io::Error::source()` skips the wrapped error), SQLSTATE `28P01/28000`, `3D000`, `53300`, `57P01-03`.

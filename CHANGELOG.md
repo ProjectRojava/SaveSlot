@@ -103,6 +103,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Internal
 
+- Updated dependencies. SaveSlot is built with one TLS library (`ring`) only, map tiles included. RUSTSEC-2026-0724 (`zbus`, Linux) has no fix for the version GPUI needs and is listed as an exception.
 - Reworked after a look at every v0.10 screen: problems of a DDL folder, the Keymap page and its box, the **Run** menu, connection import, settings export and import, recorded runs, edited cells in high contrast and the quit question. `ui.rs` has the shared pieces: `panel`, `rows`, `message`, `segments`, `key_caps`.
 - Recorded runs: the decision (ADR-106), the copy in `saveslot-lang::recording`, the stepping in `saveslot-core::recording`, the run in `saveslot-pg::record`. The weekly check runs them on PostgreSQL 14 to 18.
 - Small points from the reviews of phases 17k and 17l: exact text in an import's "Look at these first", unknown keys inside a connection are named, Windows finds tools with a dot in their name and has tests that run one, breakpoints beside blank lines, scrolling a recording's lists by keyboard, and a speed test for long routines.

@@ -20,7 +20,10 @@ use saveslot_core::{CoreError, TlsConfig, TlsMode};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_postgres::tls::{ChannelBinding, MakeTlsConnect, TlsConnect, TlsStream};
 
-fn provider() -> Arc<CryptoProvider> {
+/// The crypto backend of every TLS connection SaveSlot sets up itself.
+// Deprecated for its missing post-quantum key exchange, not for a weakness (ADR-005).
+#[allow(deprecated)]
+pub fn crypto_provider() -> Arc<CryptoProvider> {
     Arc::new(ring::default_provider())
 }
 
@@ -152,7 +155,7 @@ impl ServerCertVerifier for NoHostname {
 
 /// Build the rustls client config for a TLS configuration (not used for `disable`).
 pub fn client_config(tls: &TlsConfig) -> Result<ClientConfig, CoreError> {
-    let provider = provider();
+    let provider = crypto_provider();
     let builder = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(|e| invalid(format!("TLS setup failed: {e}")))?;
