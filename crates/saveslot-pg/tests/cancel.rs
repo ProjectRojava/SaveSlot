@@ -4,7 +4,7 @@ use std::future::Future;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
@@ -119,6 +119,10 @@ fn late_cancel_session() -> Option<(DriverRuntime, SessionHandle)> {
     p.host = "127.0.0.1".into();
     p.tls.mode = TlsMode::Disable;
     let rt = DriverRuntime::with_defaults().unwrap();
+    // CockroachDB can give sessions opened at the same instant the same cancel key (ADR-099), and
+    // then the cancel of one test stops the statement of another.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let s = block_on(SessionHandle::connect(&rt, &p, pw)).unwrap();
     Some((rt, s))
 }

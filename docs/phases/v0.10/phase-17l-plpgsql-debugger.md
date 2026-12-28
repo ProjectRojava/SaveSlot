@@ -16,12 +16,12 @@ Record one run of a PL/pgSQL function, procedure or trigger function on PostgreS
 
 ## Work
 
-- [ ] **The recorded copy:** the steps of a body and the variables in reach at each; a report in front of every statement, on its own line. A body that is not understood is not recorded, with the reason.
-- [ ] **The recording:** steps, calls, values, messages and the end of the run; into, over, out, back and breakpoints; limits.
-- [ ] **The routines a run reaches,** by name and by trigger, and which of them the user may replace.
-- [ ] **The run** on a connection of its own that can only roll back; cancel, limits and a lost connection keep what was recorded.
-- [ ] **Start dialog:** the statement and its values, the routines to record, what is not undone; read-only refused, production and guard rules asked.
-- [ ] **Recording tab:** the source with the current line and breakpoints, stepping by button and key, variables, call stack, messages, result, record again.
+- [x] **The recorded copy:** the steps of a body and the variables in reach at each; a report in front of every statement, on its own line. A body that is not understood is not recorded, with the reason.
+- [x] **The recording:** steps, calls, values, messages and the end of the run; into, over, out, back and breakpoints; limits.
+- [x] **The routines a run reaches,** by name and by trigger, and which of them the user may replace.
+- [x] **The run** on a connection of its own that can only roll back; cancel, limits and a lost connection keep what was recorded.
+- [x] **Start dialog:** the statement and its values, the routines to record, what is not undone; read-only refused, production and guard rules asked.
+- [x] **Recording tab:** the source with the current line and breakpoints, stepping by button and key, variables, call stack, messages, result, record again.
 
 ## Tests
 
@@ -36,3 +36,7 @@ A breakpoint in a PL/pgSQL function stops the replay; stepping, variables and th
 ## Docs
 
 `docs/user/routines.md`: "Record a run".
+
+## Checked at the v0.10 freeze (2026-12-27)
+
+Property tests: `without_its_reports_the_copy_is_the_original`, `stepping_keeps_its_rules`. Server: `saveslot-conformance/tests/record.rs`. UI: `saveslot-app/src/record_ui_tests.rs`. Acceptance met on PostgreSQL 15 and 18; 14, 16, 17 and 19 wait for the weekly run of 18.3.

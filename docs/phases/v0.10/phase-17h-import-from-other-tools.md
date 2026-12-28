@@ -16,10 +16,10 @@ People moving from DBeaver, DataGrip or Beekeeper Studio bring their connections
 
 ## Work
 
-- [ ] **Readers** (pure, `saveslot-core`; finding and reading the files in `saveslot-store`): DBeaver `data-sources.json`; DataGrip `dataSources.xml` and `dataSources.local.xml`; Beekeeper Studio's `app.db`. Hosts, ports, databases, users, proxy settings, TLS settings, folders and colours where they map. A connection through SSH is listed but not ticked until SSH tunnels exist. Engines SaveSlot does not support are listed, not imported.
-- [ ] **Never passwords:** saved or encrypted passwords in the source files are not read into memory beyond parsing past them, never decrypted, never stored. DBeaver encrypts user names with them, so those are typed in the preview.
-- [ ] **Import dialog:** pick the file (or the tool's default location), preview the profiles with a tick each, choose global or workspace scope, import. A report lists every skipped item and why.
-- [ ] Names that collide with existing profiles get a number; nothing existing is overwritten. A target the user already has is listed, not imported: the connection list never holds two entries for one target.
+- [x] **Readers** (pure, `saveslot-core`; finding and reading the files in `saveslot-store`): DBeaver `data-sources.json`; DataGrip `dataSources.xml` and `dataSources.local.xml`; Beekeeper Studio's `app.db`. Hosts, ports, databases, users, proxy settings, TLS settings, folders and colours where they map. A connection through SSH is listed but not ticked until SSH tunnels exist. Engines SaveSlot does not support are listed, not imported.
+- [x] **Never passwords:** saved or encrypted passwords in the source files are not read into memory beyond parsing past them, never decrypted, never stored. DBeaver encrypts user names with them, so those are typed in the preview.
+- [x] **Import dialog:** pick the file (or the tool's default location), preview the profiles with a tick each, choose global or workspace scope, import. A report lists every skipped item and why.
+- [x] Names that collide with existing profiles get a number; nothing existing is overwritten. A target the user already has is listed, not imported: the connection list never holds two entries for one target.
 
 ## Tests
 
@@ -33,3 +33,7 @@ Parent criterion 7, adjusted for SSH not existing yet: importing a DBeaver, a Da
 ## Docs
 
 `docs/user/connections.md`: importing from DBeaver, DataGrip and Beekeeper Studio.
+
+## Checked at the v0.10 freeze (2026-12-27)
+
+Readers: `saveslot-core/src/foreign/*_tests.rs`, whose examples are written in the tests and not taken from installed tools. Dialog: `saveslot-app/src/import_connections_ui_tests.rs`. Acceptance met, SSH settings in the report only.

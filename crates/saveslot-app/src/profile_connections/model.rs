@@ -360,6 +360,7 @@ impl ProfileConnections {
             ..PipelineOptions::default()
         };
         let store = ModelStore::new(cx.global::<AppState>().db.clone());
+        let started = std::time::Instant::now();
         let task = cx.spawn(async move |this, cx| {
             let mut have_model = prior.is_some();
             let mut prior = prior;
@@ -382,6 +383,7 @@ impl ProfileConnections {
                         t.set_model(&db, model.clone(), Arc::new(index), cx)
                     })
                     .ok();
+                    crate::perf::since("saved_tree", started);
                     have_model = true;
                     prior = Some(model);
                 }
@@ -449,6 +451,7 @@ impl ProfileConnections {
                         cx.notify();
                     })
                     .ok();
+                    crate::perf::since("tree_load", started);
                 }
                 Err(CoreError::Cancelled) => {
                     this.update(cx, |t, cx| {

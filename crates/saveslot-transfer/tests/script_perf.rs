@@ -11,21 +11,10 @@ use std::io::{BufWriter, Write as _};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use saveslot_conformance::block_on;
+use saveslot_conformance::{block_on, rss_mb};
 use saveslot_core::{ConnectionProfile, SqliteOpenMode, SqliteSettings};
 use saveslot_pg::{DriverRuntime, SessionHandle};
 use saveslot_transfer::script::{ScriptControl, ScriptOptions, run_script};
-
-fn rss_mb() -> f64 {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .find(|l| l.starts_with("VmRSS:"))
-                .and_then(|l| l.split_whitespace().nth(1)?.parse::<f64>().ok())
-        })
-        .map_or(0.0, |kb| kb / 1024.0)
-}
 
 #[test]
 #[ignore = "benchmark: writes and runs a 2 GB SQL file"]

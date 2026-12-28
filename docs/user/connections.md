@@ -30,7 +30,7 @@ A connection list never holds two entries for the same target: the same user on 
 
 **Import…** (toolbar) brings over connections from **DBeaver**, **DataGrip** and **Beekeeper Studio**. SaveSlot looks in the usual places and lists what it finds. **Choose file…** reads a file from somewhere else: `data-sources.json` (DBeaver), `dataSources.xml` (DataGrip) or `app.db` (Beekeeper Studio). Nothing is saved before you press **Import**, and the files of the other tool are never changed.
 
-Each row shows where the connection goes, whether it can be imported, and what does not come along. Tick the ones you want. With a workspace open, choose whether to save them on this computer or in the workspace.
+Each row shows where the connection goes (and the proxy it goes through, if it has one), whether it can be imported, and what does not come along. Tick the ones you want. With a workspace open, choose whether to save them on this computer or in the workspace.
 
 - **Passwords are not imported.** SaveSlot asks for each on the first connect.
 - **DBeaver keeps user names encrypted together with the passwords,** so SaveSlot does not read them. Type them in the list, or type one and press **Use for all ticked**.
@@ -112,20 +112,17 @@ SaveSlot 0.10 writes `connections.toml` in a new form. If you go back to 0.9, it
 
 A corrupt `connections.toml` is renamed `connections.toml.corrupt-<timestamp>` and SaveSlot starts with an empty list.
 
-## Hiding databases and schemas
+## Hiding schemas
 
-A profile in `connections.toml` can list which databases and schemas SaveSlot loads, with patterns where `*` matches any text and `?` one character (case does not matter). An *exclude* match always wins, and an empty *include* list admits every name. Excluded schemas are never read from the server, which keeps very large databases quick.
+A connection in `connections.toml` can list which schemas SaveSlot loads, with patterns where `*` matches any text and `?` one character (case does not matter). An *exclude* match always wins, and an empty *include* list admits every name. Other schemas are never read from the server, which keeps very large databases quick.
 
 ```toml
 [connections.visibility.schemas]
 include = ["app_*", "public"]
 exclude = ["app_tmp_*"]
-
-[connections.visibility.databases]
-exclude = ["template*"]
 ```
 
-There is no settings screen for this yet. The explorer that uses it arrives in a later release.
+There is no settings screen for this: quit SaveSlot, edit the file, and start it again.
 
 ## Errors
 

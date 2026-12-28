@@ -262,6 +262,14 @@ fn import_lists_what_was_found(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_proxy_is_shown_with_the_address(cx: &mut TestAppContext) {
+    let proxy = json!({ "user": "u", "handlers": { "socks_proxy": { "enabled": true,
+        "properties": { "socks-host": "elsewhere", "socks-port": "1081" } } } });
+    let import = preview(cx, &[], &[connection("a", "h", proxy)]);
+    import.sees(cx, "through the SOCKS5 proxy elsewhere:1081");
+}
+
+#[gpui_kit::test]
 fn a_missing_user_is_typed_once_for_all(cx: &mut TestAppContext) {
     let i = preview(
         cx,

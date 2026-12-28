@@ -31,6 +31,7 @@ fn parsing_fifty_thousand_lines_stays_under_a_second() {
         })
         .collect();
     let slowest = p95(samples);
+    println!("p95 {slowest:.1?}");
     assert!(slowest < Duration::from_millis(750), "{slowest:?}");
 }
 
@@ -46,6 +47,7 @@ fn analysing_a_long_statement_against_ten_thousand_tables_stays_under_fifty_mill
         })
         .collect();
     let slowest = p95(samples);
+    println!("p95 {slowest:.1?}");
     assert!(slowest < COMPLETION_BUDGET, "{slowest:?}");
 }
 
@@ -66,6 +68,7 @@ fn the_steps_of_twenty_thousand_statements_are_found_in_half_a_second() {
         })
         .collect();
     let slowest = p95(samples);
+    println!("p95 {slowest:.1?}");
     assert!(slowest < Duration::from_millis(500), "{slowest:?}");
 }
 
@@ -80,6 +83,7 @@ fn completion_p95_stays_inside_the_fifty_millisecond_budget() {
         })
         .collect();
     let slowest = p95(samples);
+    println!("p95 {slowest:.1?}");
     assert!(slowest < COMPLETION_BUDGET, "{slowest:?}");
 }
 
@@ -118,6 +122,7 @@ fn completion_on_a_thousand_mysql_tables_meets_the_postgres_budget() {
         views: 500,
         functions: 200,
     });
+    println!("p95 {slowest:.1?}");
     assert!(slowest < COMPLETION_BUDGET, "{slowest:?}");
 }
 
@@ -125,5 +130,6 @@ fn completion_on_a_thousand_mysql_tables_meets_the_postgres_budget() {
 #[ignore = "builds the 10,000-table model; run with --release -- --ignored"]
 fn completion_on_ten_thousand_mysql_tables_meets_the_postgres_budget() {
     let slowest = mysql_completion_p95(saveslot_model::synthetic::Shape::LARGE);
+    println!("p95 {slowest:.1?}");
     assert!(slowest < COMPLETION_BUDGET, "{slowest:?}");
 }

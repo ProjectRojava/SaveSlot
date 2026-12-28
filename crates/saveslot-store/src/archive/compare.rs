@@ -232,13 +232,52 @@ fn run(
         }
         run.preview.sections.push(part);
     }
+    show_hidden(&mut run.preview);
     Ok((run.preview, run.files))
+}
+
+/// Names and values come from a file somebody else may have made.
+fn show_hidden(preview: &mut Preview) {
+    let show = |text: &mut String| *text = with_hidden_shown(text);
+    preview.careful.iter_mut().for_each(|c| show(&mut c.title));
+    for part in &mut preview.sections {
+        for item in &mut part.items {
+            show(&mut item.title);
+            item.note.iter_mut().for_each(show);
+            match &mut item.change {
+                Change::New(text) => show(text),
+                Change::Value { from, to } => [from, to].into_iter().for_each(show),
+                Change::Fields(fields) => fields
+                    .iter_mut()
+                    .flat_map(|f| [&mut f.from, &mut f.to])
+                    .for_each(show),
+                // Shown side by side, line by line.
+                Change::Text { .. } => {}
+            }
+        }
+        for (name, why) in &mut part.left_out {
+            show(name);
+            show(why);
+        }
+    }
 }
 
 fn shown(value: &toml::Value) -> String {
     match value {
         toml::Value::String(s) => s.clone(),
         other => other.to_string(),
+    }
+}
+
+/// Whether the history of this computer would lose what it keeps now. 0 days keep it for ever.
+fn keeps_less(key: &str, now: Option<&toml::Value>, then: &toml::Value) -> bool {
+    let (Some(now), Some(then)) = (now.and_then(toml::Value::as_integer), then.as_integer()) else {
+        return false;
+    };
+    match key {
+        "history.max_entries" | "history.snapshot_max_mb" => then < now,
+        "history.max_age_days" | "history.snapshot_days" => then != 0 && (now == 0 || then < now),
+        _ => false,
     }
 }
 
@@ -273,10 +312,14 @@ impl Run<'_> {
         let ours = settings::flat_with_colors(&self.setup.settings);
         let known = settings::flat_with_colors(&UserSettings::default());
         let theirs = &self.archive.settings;
-        let new_map = theirs
+        // Where the user looks at a map goes to its server.
+        let map_now = &self.setup.settings.map;
+        let other_server = theirs
             .get("map.tile_url")
             .and_then(toml::Value::as_str)
-            .is_some_and(|url| !url.is_empty() && url != self.setup.settings.map.tile_url);
+            .is_some_and(|url| url != map_now.tile_url);
+        let turned_on = theirs.get("map.tiles").and_then(toml::Value::as_bool) == Some(true);
+        let new_map = other_server || (turned_on && !map_now.tiles);
         let mut chosen: Vec<(&str, toml::Value)> = Vec::new();
         let (mut looser, mut map) = (Vec::new(), Vec::new());
         for (key, value) in theirs {
@@ -305,9 +348,17 @@ impl Run<'_> {
                 part.same += 1;
                 continue;
             }
+            if keeps_less(key, now, value) {
+                leave("it would delete older history on this computer");
+                continue;
+            }
             let from = now.map(shown);
             if new_map && MAP.contains(&key.as_str()) {
-                map.push(with_hidden_shown(&format!("{key} = {}", shown(value))));
+                let to = match value.as_str() {
+                    Some("") => "(SaveSlot's own choice)".into(),
+                    _ => shown(value),
+                };
+                map.push(with_hidden_shown(&format!("{key} = {to}")));
                 continue;
             }
             let guard = |s: &UserSettings| GuardRules::from_settings(&s.guard);

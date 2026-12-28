@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Run SaveSlot from a terminal with `saveslot --verbose` to see what it logs; logs are also written to the log folder (Settings → Open log folder). `SAVESLOT_LOG=debug` sets the filter explicitly. The Windows release has no console, so a terminal shows nothing on its own: read the log folder, or pipe the output (`saveslot.exe --verbose 2>&1 | more`).
+Run SaveSlot from a terminal with `saveslot --verbose` to see what it logs; logs are also written to the log folder (Settings → Open log folder). `SAVESLOT_LOG=debug` sets the filter explicitly. That leaves out your statements and their values. `SAVESLOT_LOG=tokio_postgres=debug` writes them, for PostgreSQL and CockroachDB, so do not send such a log to anyone. The Windows release has no console, so a terminal shows nothing on its own: read the log folder, or pipe the output (`saveslot.exe --verbose 2>&1 | more`).
 
 ## The window does not open (Linux)
 

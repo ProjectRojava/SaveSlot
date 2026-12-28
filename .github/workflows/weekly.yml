@@ -6,6 +6,10 @@ on:
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:
+    inputs:
+      fuzz_minutes:
+        description: Minutes for each fuzz target
+        default: "5"
 
 env:
   CARGO_TERM_COLOR: always
@@ -17,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ["15", "16", "17", "18"]
+        pg: ["15", "16", "17", "18", "19"]
     services:
       postgres:
         image: postgres:${{ matrix.pg }}
@@ -47,8 +51,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 14 is the oldest version SaveSlot supports.
-        pg: ["14", "15", "16", "17", "18"]
+        # 14 is no longer in the promised versions; a recording there still has to be undone.
+        pg: ["14", "15", "16", "17", "18", "19"]
     services:
       postgres:
         image: postgres:${{ matrix.pg }}
@@ -100,7 +104,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        server: ["mysql:8.0", "mysql:8.4", "mysql:9", "mariadb:10.11", "mariadb:11.8"]
+        server: ["mysql:8.0", "mysql:8.4", "mysql:9", "mariadb:10.11", "mariadb:11.8", "mariadb:12.3"]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -130,8 +134,12 @@ jobs:
         run: cargo test --locked -p saveslot-conformance -p saveslot-mysql -- --nocapture
 
   fuzz:
-    name: fuzz smoke (SQL lexer, parser, formatter)
+    name: fuzz ${{ matrix.target }}
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [lexer, parser, formatter, keymap, imports]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@nightly
@@ -139,15 +147,25 @@ jobs:
         with:
           workspaces: fuzz
       - run: cargo install cargo-fuzz --locked
-      - name: Run each target for five minutes
+      - name: Fuzz
         working-directory: fuzz
+        env:
+          TARGET: ${{ matrix.target }}
+          MINUTES: ${{ inputs.fuzz_minutes || '5' }}
         run: |
+          # The first folder takes what is found; the others only give files to start from.
+          kept=../crates/saveslot-store/tests/fixtures/v0.10
+          case "$TARGET" in
+            keymap) seeds="$kept/config" ;;
+            imports) seeds="seeds/imports $kept" ;;
+            *) seeds="../dev/fixtures" ;;
+          esac
+          mkdir -p "corpus/$TARGET"
           # `+nightly`: the repository's rust-toolchain.toml would select stable, which cannot fuzz.
-          for t in lexer parser formatter; do
-            cargo +nightly fuzz run "$t" -- -max_total_time=300 -max_len=65536
-          done
+          cargo +nightly fuzz run "$TARGET" "corpus/$TARGET" $seeds -- \
+            -max_total_time=$((MINUTES * 60)) -max_len=65536
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
-          name: fuzz-artifacts
+          name: fuzz-${{ matrix.target }}
           path: fuzz/artifacts

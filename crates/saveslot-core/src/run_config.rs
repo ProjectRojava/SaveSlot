@@ -122,5 +122,11 @@ pub fn run_mode(chosen: Option<TxMode>, place: Place, production: bool) -> (TxMo
     }
 }
 
+/// Whether the run stops at the first error. A shared configuration cannot turn that off on
+/// production.
+pub fn stops_on_error(chosen: bool, place: Place, production: bool) -> bool {
+    chosen || (place == Place::Workspace && production)
+}
+
 #[cfg(test)]
 mod tests;

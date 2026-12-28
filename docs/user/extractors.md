@@ -2,7 +2,7 @@
 
 An extractor is a small text template that turns rows into any text format you need: a PHP array, a Python list, a wiki table, test fixtures. Use one from **Export** and from **Copy as** in the grid, just like the built-in formats.
 
-> The template context and helpers described here are a preview in 0.6 and become stable from v0.10. Until then they may still change between releases.
+> The names and helpers described here are stable from v0.10: a template you write today keeps working. Later versions may add more.
 
 ## Where
 
@@ -41,9 +41,9 @@ Output is written exactly as the macros produce it: mind Jinja's whitespace rule
 
 | Name | What it is |
 |---|---|
-| `columns` | A list of `{name, type, category, nullable}`. `type` is the database's type name, `category` one of `bool`, `integer`, `numeric`, `float`, `text`, `bytes`, `uuid`, `date`, `time`, `timestamp`, `interval`, `json`, `inet`, `geometry`, `array`, `range`, `other`. `nullable` is `none` (not known) in 0.6. |
+| `columns` | A list of `{name, type, category, nullable}`. `type` is the database's type name, `category` one of `bool`, `integer`, `numeric`, `float`, `text`, `bytes`, `uuid`, `date`, `time`, `timestamp`, `interval`, `json`, `inet`, `geometry`, `array`, `range`, `other`. `nullable` is `none` (not known) for now. |
 | `row` | The row's values in column order. Booleans, integers and floats are typed values; NULL is `none`; everything else is the text the server sent, including exact decimals (`numeric`), so no digit is lost. |
-| `source` | `{kind, name, dialect}`: `kind` is `table`, `query` or `selection`; `dialect` is `PostgreSQL`, `CockroachDB` or `SQLite`. |
+| `source` | `{kind, name, dialect}`: `kind` is `table`, `query` or `selection`; `dialect` is `PostgreSQL`, `CockroachDB`, `SQLite`, `MySQL` or `MariaDB`. |
 
 `{{ value }}` writes booleans as `true`/`false` and `none` as nothing.
 
@@ -53,7 +53,7 @@ Each helper can be called as a function or used as a filter (`{{ v | json }}` is
 
 | Helper | Result |
 |---|---|
-| `quote_ident(name)` | An identifier quoted for the source's dialect (`"Order Date"`). |
+| `quote_ident(name)` | An identifier quoted for the source's dialect: `"Order Date"`, or `` `Order Date` `` on MySQL and MariaDB. |
 | `quote_literal(v)` | An SQL literal for the source's dialect: `NULL`, `TRUE`/`FALSE`, numbers bare, text quoted (`'it''s'`). |
 | `json(v)` | The value as JSON. |
 | `csv_escape(v, delimiter=",")` | Quoted only when needed, as the CSV export writes it. |

@@ -22,7 +22,7 @@ use gpui_kit::{
 };
 use saveslot_core::run_config::{Place, RunConfig, Script, SourceRef, Unfit, script_file_names};
 use saveslot_core::{EngineKind, TxMode, dialect_for};
-use saveslot_lang::{ParamKind, SqlDialect, find_params, is_secret_name};
+use saveslot_lang::{ParamKind, SqlDialect, find_params, is_secret_parameter};
 use saveslot_store::FileError;
 use uuid::Uuid;
 
@@ -623,7 +623,7 @@ impl RunConfigDialog {
                     None => (self.value_input(window, cx), false),
                 };
                 rows.push(ValueRow {
-                    secret: is_secret_name(&p.name),
+                    secret: is_secret_parameter(&p.name),
                     name: p.name,
                     kind: p.kind,
                     used: true,

@@ -7,21 +7,9 @@ use std::io::Write;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use saveslot_conformance::{block_on, targets};
+use saveslot_conformance::{block_on, rss_mb, targets};
 use saveslot_core::EngineKind;
 use saveslot_transfer::{BATCH_ROWS, Compression, Control, ExportOptions, FileSink, export_stream};
-
-/// Resident set size of this process in MB (Linux).
-fn rss_mb() -> f64 {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .find(|l| l.starts_with("VmRSS:"))
-                .and_then(|l| l.split_whitespace().nth(1)?.parse::<f64>().ok())
-        })
-        .map_or(0.0, |kb| kb / 1024.0)
-}
 
 #[test]
 #[ignore = "measurement, run by hand"]

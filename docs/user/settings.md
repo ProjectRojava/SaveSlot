@@ -125,7 +125,7 @@ Press **F1** (or Ctrl/Cmd+`/`) for the list of every shortcut, grouped by where 
 
 **Settings → Keymap** has keymaps in the style of DataGrip and VS Code, and changes single shortcuts. See [Keymaps](customization.md).
 
-`saveslot --perf` prints a timing summary (connect, tree load, describe, page fetch, query, export) when the app quits.
+`saveslot --perf` prints a timing summary (start, connect, object tree from the last time and from the server, describe, page fetch, query, export) when the app quits.
 
 ## Query parameters
 
@@ -133,7 +133,7 @@ Press **F1** (or Ctrl/Cmd+`/`) for the list of every shortcut, grouped by where 
 
 ## Files for the SQL editor
 
-All of these are read the same way, from the config folder (a project-level folder will be able to override them later, key by key):
+All of these are in the config folder. A workspace can have its own, which come first; see [Shared settings](workspaces.md#shared-settings).
 
 | File | What it holds |
 |---|---|

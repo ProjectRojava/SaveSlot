@@ -9,6 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+saveslot-core = { path = "../crates/saveslot-core" }
 saveslot-sql = { path = "../crates/saveslot-sql" }
 saveslot-lang = { path = "../crates/saveslot-lang", features = ["testing"] }
 
@@ -27,6 +28,18 @@ doc = false
 [[bin]]
 name = "formatter"
 path = "fuzz_targets/formatter.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "keymap"
+path = "fuzz_targets/keymap.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "imports"
+path = "fuzz_targets/imports.rs"
 test = false
 doc = false
 

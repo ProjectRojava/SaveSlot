@@ -14,10 +14,10 @@ Users coming from DataGrip or VS Code keep their muscle memory: preset keymaps, 
 
 ## Work
 
-- [ ] **Presets** as TOML shipped with the app: SaveSlot default (today's table in `keymap.rs`), IntelliJ/DataGrip-style, VS Code-style. Each maps every SaveSlot action that has an equivalent; the rest keep the default binding.
-- [ ] **User overrides** in `keymap.toml` (replacing today's `[keybindings]` table in `settings.toml`, migrated once with the settings version bump).
-- [ ] **Keymap settings page:** search by action name or by shortcut (press keys to search), rebind, remove, reset; conflicts shown per key context with a choice of which binding wins.
-- [ ] **Stable action names:** the action list is frozen as API for Phase 18; renames go through an alias table so old `keymap.toml` files keep working.
+- [x] **Presets** as TOML shipped with the app: SaveSlot default (today's table in `keymap.rs`), IntelliJ/DataGrip-style, VS Code-style. Each maps every SaveSlot action that has an equivalent; the rest keep the default binding.
+- [x] **User overrides** in `keymap.toml` (replacing today's `[keybindings]` table in `settings.toml`, migrated once with the settings version bump).
+- [x] **Keymap settings page:** search by action name or by shortcut (press keys to search), rebind, remove, reset; conflicts shown per key context with a choice of which binding wins.
+- [x] **Stable action names:** the action list is frozen as API for Phase 18; renames go through an alias table so old `keymap.toml` files keep working.
 
 ## Tests
 
@@ -32,3 +32,7 @@ Parent criterion 6: the DataGrip-style keymap maps every SaveSlot action that ha
 ## Docs
 
 `docs/user/customization.md` started: keymaps.
+
+## Checked at the v0.10 freeze (2026-12-27)
+
+`saveslot-app/src/keymap/tests.rs` (`datagrip_has_every_shortcut_with_an_equivalent`) and `saveslot-app/src/keymap_ui_tests.rs`. Acceptance met. The test that holds the action names comes with 18.2.

@@ -91,7 +91,12 @@ fn the_info_tab_reads_sizes_from_the_server(cx: &mut TestAppContext) {
     let Some(c) = connect_with_tables(cx) else {
         return;
     };
-    let db = c.conns.read_with(cx, |p, _| p.primary_database());
+    let (db, session) = c
+        .conns
+        .read_with(cx, |p, _| (p.primary_database(), p.session.clone()));
+    // A server that has just started does not know how many rows a table has.
+    let sql = "ANALYZE public.types_demo";
+    assert!(crate::table_dialog_ui_tests::run_sql(cx, &session, sql));
     let target = RelationRef {
         database: db,
         schema: "public".into(),

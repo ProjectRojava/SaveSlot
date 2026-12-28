@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use saveslot_lang::{
     BoundStatement, FileContext, ModelSnapshot, Param, ParamError, ParamKind, ParamPatterns,
-    SqlDialect, bind, find_params, infer_types, is_secret_name,
+    SqlDialect, bind, find_params, infer_types, is_secret_parameter,
 };
 use saveslot_store::ParamStore;
 
@@ -244,7 +244,7 @@ impl QueryTab {
                 }
                 continue;
             }
-            let secret = is_secret_name(&p.name);
+            let secret = is_secret_parameter(&p.name);
             let mut recent = match (secret, self.param_slot) {
                 (false, Some(slot)) => store.recent(&profile, slot, &p.name),
                 _ => Vec::new(),

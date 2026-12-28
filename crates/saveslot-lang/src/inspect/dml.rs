@@ -285,6 +285,18 @@ const ANY_VALUE: Needs = Needs {
     what: "any_value()",
     engine: "PostgreSQL",
 };
+const ON_CONFLICT_SELECT: Needs = Needs {
+    dialect: Dialect::Postgres,
+    version: (19, 0),
+    what: "ON CONFLICT DO SELECT",
+    engine: "PostgreSQL",
+};
+const NULL_TREATMENT: Needs = Needs {
+    dialect: Dialect::Postgres,
+    version: (19, 0),
+    what: "IGNORE NULLS and RESPECT NULLS",
+    engine: "PostgreSQL",
+};
 const UPSERT: Needs = Needs {
     dialect: Dialect::Sqlite,
     version: (3, 24),
@@ -353,6 +365,9 @@ impl Inspection for UnsupportedSyntax {
                 {
                     report(&UPSERT, range(&n));
                 }
+                SyntaxKind::ON_CONFLICT_CLAUSE if has_word(&n, "select") => {
+                    report(&ON_CONFLICT_SELECT, range(&n));
+                }
                 SyntaxKind::RETURNING_CLAUSE => report(&RETURNING, range(&n)),
                 SyntaxKind::JOIN_CLAUSE if has_word(&n, "right") || has_word(&n, "full") => {
                     report(&RIGHT_JOIN, range(&n));
@@ -376,6 +391,12 @@ impl Inspection for UnsupportedSyntax {
                 {
                     report(&NULLS_NOT_DISTINCT, at);
                 }
+                "ignore" | "respect"
+                    if next(1).as_deref() == Some("nulls")
+                        && next(2).as_deref() == Some("over") =>
+                {
+                    report(&NULL_TREATMENT, at);
+                }
                 "any_value" if next(1).as_deref() == Some("(") => report(&ANY_VALUE, at),
                 _ => {}
             }
@@ -391,12 +412,15 @@ impl Inspection for UnsupportedSyntax {
             "SELECT any_value(email) FROM users",
             "ALTER TABLE users ADD CONSTRAINT u UNIQUE NULLS NOT DISTINCT (email)",
             "CREATE TABLE t (a int, UNIQUE NULLS NOT DISTINCT (a))",
+            "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO SELECT RETURNING id",
+            "SELECT lag(id) IGNORE NULLS OVER (ORDER BY id) FROM users",
         ]
     }
     fn negatives(&self) -> &'static [&'static str] {
         &[
             "SELECT 1",
             "INSERT INTO users (id) VALUES (1) ON CONFLICT DO NOTHING",
+            "CREATE RULE r AS ON INSERT TO users DO SELECT 1",
             "CREATE UNIQUE INDEX i ON users (email)",
             "SELECT max(email) FROM users",
             "UPDATE users SET name = 'x' WHERE id = 1 RETURNING id",

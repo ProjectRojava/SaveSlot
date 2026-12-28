@@ -1,0 +1,16 @@
+version = 1
+needs = "0.10.0"
+preset = "datagrip"          # saveslot, datagrip or vscode
+
+[sql-editor]
+RunStatement = ["secondary-enter", "f9"]
+DuplicateLine = []           # no shortcut
+
+[macos.main-window]
+NavigateBack = ["ctrl-["]
+
+[linux.main-window]
+NavigateBack = ["ctrl-["]
+
+[windows.main-window]
+NavigateBack = ["ctrl-["]

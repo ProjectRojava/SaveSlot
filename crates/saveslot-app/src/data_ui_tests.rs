@@ -73,7 +73,10 @@ pub(crate) fn open_relation_no_wait(
             .clone()
     });
     wait_for(cx, "table ready", |cx| {
-        data.read_with(cx, |d, _| d.is_ready())
+        data.read_with(cx, |d, _| {
+            assert_eq!(d.failure_for_test(), None, "{name} did not open");
+            d.is_ready()
+        })
     });
     let table = data.read_with(cx, |d, _| d.table_for_test().unwrap());
     (data, table)

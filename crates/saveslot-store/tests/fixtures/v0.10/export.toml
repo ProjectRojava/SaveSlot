@@ -1,0 +1,374 @@
+version = 1
+needs = "0.10.0"
+made_by = "0.9.0"
+
+[settings.advanced]
+log_level = "warn"
+
+[settings.connections]
+idle_transaction_warning_minutes = 7
+max_sessions = 6
+schema_refresh_minutes = 10
+statement_timeout_secs = 30
+
+[settings.data]
+fk_open_in_new_tab = true
+max_result_rows = 2000
+null_text = "(none)"
+page_size = 250
+timezone = "Europe/Berlin"
+
+[settings.editor]
+font_family = "Menlo"
+font_size = 15
+ligatures = true
+line_height_percent = 170
+
+[settings.editor.colors.dark]
+alias = "#c8d203"
+column = "#c8d202"
+comment = "#c8d207"
+error = "#c8d209"
+function = "#c8d204"
+keyword = "#c8d200"
+number = "#c8d206"
+parameter = "#c8d208"
+string = "#c8d205"
+table = "#c8d201"
+
+[settings.editor.colors.light]
+alias = "#141e03"
+column = "#141e02"
+comment = "#141e07"
+error = "#141e09"
+function = "#141e04"
+keyword = "#141e00"
+number = "#141e06"
+parameter = "#141e08"
+string = "#141e05"
+table = "#141e01"
+
+[settings.general]
+dark_theme = "SaveSlot High Contrast Dark"
+light_theme = "Kept Light"
+pastel_hue = 120
+reduce_motion = true
+regular_label_font = true
+splash_screen = false
+theme = "system"
+ui_font_percent = 110
+
+[settings.guard]
+prod-ddl = "allow"
+
+[settings.history]
+max_age_days = 90
+max_entries = 5000
+snapshot_days = 60
+snapshot_max_mb = 300
+snapshot_minutes = 10
+
+[settings.map]
+tile_attribution = "Example"
+tile_url = "https://tiles.example/{z}/{x}/{y}.png"
+tiles = true
+
+[settings.parameters]
+sqlite-question-mark = true
+
+[files]
+"code-style.toml" = """
+# mine
+keyword_case = "lower"
+identifier_case = "lower"
+function_case = "upper"
+indent_size = 2
+comma_position = "leading"
+boolean_operator_position = "trailing"
+max_line_width = 80
+align_aliases = true
+align_set_equals = true
+blank_lines_between_statements = 2
+
+[wrap]
+select_list = "always"
+where = "never"
+join = "always"
+values = "never"
+"""
+"extractors/Promised.jinja" = """
+{%- set extension = "promise" -%}
+{%- macro header() -%}
+{{ source.kind }} {{ source.name }} {{ source.dialect }}
+{% for c in columns %}{{ c.name }}: {{ c.type }}, {{ c.category }}, {{ "not known" if c.nullable is none else c.nullable }}
+{% endfor %}
+{%- endmacro -%}
+{%- macro row(row, row_index) -%}
+{{ row_index }} plain: {{ row[0] }} {{ row[1] }} {{ row[2] }} {{ row[3] }} {{ row[4] }} {{ row[5] }}|
+{{ row_index }} quote_ident: {{ quote_ident(columns[4].name) }}|
+{{ row_index }} quote_literal: {{ row[0] | quote_literal }} {{ row[1] | quote_literal }} {{ row[4] | quote_literal }}|
+{{ row_index }} json: {{ row[0] | json }} {{ row[1] | json }} {{ row[2] | json }} {{ json(row[4]) }}|
+{{ row_index }} csv_escape: {{ row[4] | csv_escape }} {{ csv_escape(row[4], delimiter=";") }}|
+{{ row_index }} xml_escape: {{ row[4] | xml_escape }}|
+{{ row_index }} md_escape: {{ row[4] | md_escape }}|
+{{ row_index }} format_number: {{ row[2] | format_number(1, true) }} {{ format_number(row[4], 1, false) }}|
+{{ row_index }} format_date: {{ row[5] | format_date("%d.%m.%Y") }} {{ format_date(row[4], "%Y") }}|
+{% endmacro -%}
+{%- macro footer() -%}
+end
+{% endmacro -%}
+"""
+"inspections.toml" = """
+# Every inspection of v0.10.
+[inspections]
+delete-without-where = "off"
+null-comparison = "error"
+type-mismatch = "warning"
+not-in-nullable = "weak-warning"
+unused-cte = "off"
+unused-alias = "error"
+order-by-in-subquery = "warning"
+implicit-cross-join = "weak-warning"
+group-by-missing = "off"
+non-sargable = "error"
+select-star-in-view = "warning"
+unsupported-syntax = "weak-warning"
+search-path-shadowing = "off"
+json-syntax = "error"
+jsonpath-syntax = "warning"
+plpgsql-syntax = "weak-warning"
+plpgsql-unresolved = "off"
+plpgsql-ambiguous-name = "error"
+plpgsql-unused-variable = "warning"
+plpgsql-cockroachdb-unsupported = "weak-warning"
+implicit-commit-in-transaction = "off"
+non-aggregated-column = "error"
+unsupported-syntax-for-version = "warning"
+"""
+"keymap.toml" = """
+version = 1
+needs = "0.10.0"
+preset = "datagrip"          # saveslot, datagrip or vscode
+
+[sql-editor]
+RunStatement = ["secondary-enter", "f9"]
+DuplicateLine = []           # no shortcut
+
+[macos.main-window]
+NavigateBack = ["ctrl-["]
+
+[linux.main-window]
+NavigateBack = ["ctrl-["]
+
+[windows.main-window]
+NavigateBack = ["ctrl-["]
+"""
+"templates/mine.toml" = """
+[[template]]
+abbreviation = "recent"
+description = "Newest rows"
+context = ["statement", "expression", "ddl"]
+body = "SELECT $COLUMNS$ FROM $TABLE$ WHERE day < $DAY$$END$"
+
+[template.variables.COLUMNS]
+default = "*"
+
+[template.variables.TABLE]
+placeholder = "table_name"
+
+[template.variables.DAY]
+expression = "date()"
+"""
+"themes/kept.json" = """
+{
+  "name": "Kept",
+  "themes": [
+    { "name": "Kept Light", "mode": "light", "colors": { "background": "#fdfdfd", "foreground": "#101010" } },
+    { "name": "Kept Dark", "mode": "dark", "colors": { "background": "#101010", "foreground": "#fdfdfd" } }
+  ]
+}
+"""
+
+[[tool]]
+name = "Format"
+program = "pg_format"
+arguments = [
+    "$FILE",
+    "--host=$DATASOURCE_HOST",
+]
+folder = "$FILE_DIR"
+output = "console"
+
+[[tool]]
+name = "Lint"
+program = "/usr/bin/lint"
+
+[[folder]]
+path = "Prod"
+
+[folder.color]
+kind = "prod"
+
+[[connection]]
+id = "6f1b0f9e-0000-4000-8000-000000000001"
+name = "Shop"
+folder = "Prod/EU"
+host = "shop.example"
+port = 10001
+database = "shop"
+user = "app"
+auth = "password"
+read_only = true
+connect_timeout = 20
+
+[connection.color]
+kind = "prod"
+
+[connection.transport]
+kind = "socks5"
+host = "proxy.example"
+port = 1080
+user = "app"
+
+[connection.session]
+app_name_suffix = ""
+startup_script = "SET search_path TO sales;"
+keepalive_secs = 0
+
+[[connection.session.extra_sets]]
+key = "work_mem"
+value = "64MB"
+
+[connection.auth_source]
+kind = "command"
+program = "op"
+args = [
+    "read",
+    "op://vault/shop",
+]
+
+[connection.tls]
+mode = "verify-full"
+ca_path = "/certs/ca.crt"
+client_cert = "/certs/client.crt"
+client_key = "/certs/client.key"
+
+[connection.options]
+"saveslot.timezone" = "UTC"
+
+[[connection]]
+id = "6f1b0f9e-0000-4000-8000-000000000002"
+name = "Ledger"
+engine = "cockroach"
+host = "ledger.example"
+port = 10002
+database = "shop"
+user = "app"
+auth = "password"
+read_only = false
+connect_timeout = 10
+
+[connection.color]
+kind = "custom"
+rgb = [
+    1,
+    2,
+    3,
+]
+
+[connection.auth_source]
+kind = "env-var"
+name = "LEDGER_ACCESS"
+
+[connection.tls]
+mode = "prefer"
+
+[connection.options]
+
+[[connection]]
+id = "6f1b0f9e-0000-4000-8000-000000000003"
+name = "Blog"
+engine = "mysql"
+host = "blog.example"
+port = 10003
+database = "shop"
+user = "app"
+auth = "password"
+read_only = false
+connect_timeout = 10
+
+[connection.color]
+kind = "none"
+
+[connection.transport]
+kind = "http-connect"
+host = "proxy.example"
+port = 3128
+
+[connection.auth_source]
+kind = "my-cnf"
+
+[connection.tls]
+mode = "prefer"
+
+[connection.options]
+
+[[connection]]
+id = "6f1b0f9e-0000-4000-8000-000000000004"
+name = "Wiki"
+engine = "mariadb"
+host = "wiki.example"
+port = 10004
+database = "shop"
+user = "app"
+auth = "password"
+read_only = false
+connect_timeout = 10
+
+[connection.color]
+kind = "none"
+
+[connection.auth_source]
+kind = "ask-every-time"
+
+[connection.tls]
+mode = "prefer"
+
+[connection.options]
+
+[[connection]]
+id = "6f1b0f9e-0000-4000-8000-000000000005"
+name = "Notes"
+engine = "sqlite"
+host = "localhost"
+port = 5432
+database = "main"
+user = "postgres"
+auth = "none"
+read_only = true
+connect_timeout = 10
+
+[connection.sqlite]
+path = "/data/notes.db"
+open_mode = "read-only"
+journal_mode = "wal"
+foreign_keys = true
+
+[connection.color]
+kind = "none"
+
+[connection.tls]
+mode = "prefer"
+
+[connection.options]
+
+[[connection]]
+id = "6f1b0f9e-0000-4000-8000-000000000006"
+name = "Schema files"
+engine = "postgres"
+database = "Schema files"
+
+[connection.ddl]
+path = "/work/schema"
+schema = "sales"
+read_first = ["types.sql"]

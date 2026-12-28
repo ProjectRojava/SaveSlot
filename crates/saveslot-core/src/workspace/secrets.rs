@@ -29,6 +29,28 @@ pub fn is_secret_name(name: &str) -> bool {
     SECRET_WORDS.iter().any(|w| name.contains(w))
 }
 
+/// The same for a parameter of a statement, whose name is the user's own and shorter: `:key`,
+/// `:pin`. Not for the keys of SaveSlot's files, where `key` can be a setting.
+pub fn is_secret_parameter(name: &str) -> bool {
+    const WHOLE_WORDS: [&str; 6] = ["pass", "passphrase", "passcode", "pw", "pin", "auth"];
+    const KEYS: [&str; 7] = [
+        "accesskey",
+        "aeskey",
+        "authkey",
+        "decryptionkey",
+        "encryptionkey",
+        "masterkey",
+        "signingkey",
+    ];
+    let name = name.to_ascii_lowercase();
+    let mut words = name.split(|c: char| !c.is_alphanumeric());
+    let joined: String = name.chars().filter(|c| c.is_alphanumeric()).collect();
+    is_secret_name(&name)
+        || joined == "key"
+        || words.any(|w| WHOLE_WORDS.contains(&w))
+        || KEYS.iter().any(|k| joined.ends_with(k))
+}
+
 /// Checks the text of the file `name` before it is written.
 pub fn check_secrets(name: &str, text: &str) -> Result<(), SecretFound> {
     if name.ends_with(".toml")
@@ -197,6 +219,40 @@ mod tests {
             assert!(check_secrets("a.toml", &format!("{name} = 1")).is_err());
         }
         assert!(!is_secret_name("user_id"));
+    }
+
+    #[test]
+    fn a_parameter_called_key_or_pin_holds_a_secret_and_a_primary_key_does_not() {
+        for name in [
+            "password",
+            "key",
+            "KEY",
+            "pass",
+            "db_pass",
+            "pw",
+            "pin",
+            "auth",
+            "passphrase",
+            "access_key",
+            "accessKey",
+            "encryption-key",
+            "aes_key",
+        ] {
+            assert!(is_secret_parameter(name), "{name}");
+        }
+        for name in [
+            "customer_key",
+            "primary_key",
+            "keyword",
+            "passenger_id",
+            "compass",
+            "author",
+            "pinned",
+        ] {
+            assert!(!is_secret_parameter(name), "{name}");
+        }
+        // Keys of SaveSlot's own files are not judged by these.
+        assert!(check_secrets("a.toml", "key = 1").is_ok());
     }
 
     #[test]

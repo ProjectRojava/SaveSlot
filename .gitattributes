@@ -8,8 +8,12 @@ crates/saveslot-pg/tests/golden/** text eol=lf
 dev/fixtures/** text eol=lf
 dev/seed/** text eol=lf
 crates/saveslot-transfer/src/template/examples/* text eol=lf
+crates/saveslot-transfer/src/template/promised.* text eol=lf
+crates/saveslot-app/src/keymap/kept_names.txt text eol=lf
 # Generated user pages are compared byte for byte with what the code generates.
 docs/user/inspections.md text eol=lf
 # Files as old releases wrote them; the databases are not text.
+crates/saveslot-store/tests/fixtures/v0.10/** text eol=lf
+crates/saveslot-store/tests/fixtures/v0.10/data/saveslot.db binary
 crates/saveslot-store/tests/fixtures/releases/**/*.toml text eol=lf
 crates/saveslot-store/tests/fixtures/releases/**/*.db binary

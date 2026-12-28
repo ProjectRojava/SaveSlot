@@ -21,7 +21,7 @@ use saveslot_core::timing::ActionTag;
 use saveslot_core::{Binds, EnvTag, GuardAction, GuardClass, GuardRules};
 use saveslot_lang::{
     FileContext, ModelSnapshot, NotRecordable, Param, ParamKind, ParamPatterns, Recordable,
-    SqlDialect, bind, find_params, infer_types, is_secret_name, recordable,
+    SqlDialect, bind, find_params, guard_statement, infer_types, is_secret_parameter, recordable,
 };
 use saveslot_model::ObjectId;
 use saveslot_pg::record::{
@@ -336,7 +336,7 @@ impl RecordDialog {
                 continue;
             }
             let before = self.typed.get(&param.name).cloned();
-            let secret = is_secret_name(&param.name);
+            let secret = is_secret_parameter(&param.name);
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(secret)
@@ -369,8 +369,19 @@ impl RecordDialog {
         if pasted {
             return Some((true, t!("record-no-pasted")));
         }
-        let why = check_statement(&sql).err()?;
-        Some((why != NotRun::Empty, why_not_run(why)))
+        if let Err(why) = check_statement(&sql) {
+            return Some((why != NotRun::Empty, why_not_run(why)));
+        }
+        // It really runs until it is undone. A rule that only asks is content with that.
+        let class = guard_statement(&sql, self.dialect).guard;
+        let rules = GuardRules::from_settings(&cx.global::<AppState>().settings.user.guard);
+        let is_blocked = rules.action(self.env, class) == GuardAction::Block;
+        is_blocked.then(|| {
+            (
+                true,
+                t!("record-statement-blocked", what = class.describe()),
+            )
+        })
     }
 
     fn request(&mut self, cx: &App) -> Option<(RecordRequest, Filled)> {

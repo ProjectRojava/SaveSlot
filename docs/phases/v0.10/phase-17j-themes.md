@@ -20,10 +20,10 @@ Already there (`saveslot-app::theme`, 15s): built-in pastel, pixel and classic t
 
 ## Work
 
-- [ ] **High-contrast** built-in theme (light and dark), checked by the existing contrast test at a higher ratio.
-- [ ] **Live reload** of the themes folder: a changed or new file is picked up without a restart (watcher shared with 17c where a workspace is open, its own otherwise); a broken file is reported by name and the last good version stays in use.
-- [ ] **Follow OS appearance while running:** switching the OS between light and dark switches the theme when the choice is System (if GPUI reports the change; otherwise a documented limitation).
-- [ ] **Editor colour scheme overrides** per SQL token kind (keywords, identifiers, strings, numbers, comments, parameters, errors), independent of the UI theme, in settings.
+- [x] **High-contrast** built-in theme (light and dark), checked by the existing contrast test at a higher ratio.
+- [x] **Live reload** of the themes folder: a changed or new file is picked up without a restart (watcher shared with 17c where a workspace is open, its own otherwise); a broken file is reported by name and the last good version stays in use.
+- [x] **Follow OS appearance while running:** switching the OS between light and dark switches the theme when the choice is System (if GPUI reports the change; otherwise a documented limitation).
+- [x] **Editor colour scheme overrides** per SQL token kind (keywords, identifiers, strings, numbers, comments, parameters, errors), independent of the UI theme, in settings.
 
 ## Tests
 
@@ -37,3 +37,7 @@ High-contrast themes ship; editing a user theme file applies live; token colours
 ## Docs
 
 `docs/user/settings.md` §Themes and `docs/user/customization.md`: user themes, live reload, token colours.
+
+## Checked at the v0.10 freeze (2026-12-27)
+
+Contrast: `saveslot-app/src/theme/palette.rs`. Live reload, following the system and own SQL colours: `saveslot-app/src/theme_ui_tests.rs`. Acceptance met. Following the system was tested with a simulated change only.

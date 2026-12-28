@@ -1128,6 +1128,9 @@ fn a_shared_auto_commit_is_smart_on_production_and_says_so(cx: &mut TestAppConte
                mode, not Auto-commit.";
     let mut auto = settings();
     auto.transactions = Some(TxMode::Auto);
+    auto.stop_on_error = false;
+    let stops = "This connection is tagged production, so this shared configuration stops at the \
+                 first error.";
     for (file, user, tagged_prod) in [
         (EnvTag::Prod, EnvTag::Prod, true),
         (EnvTag::Prod, EnvTag::Dev, true),
@@ -1147,8 +1150,11 @@ fn a_shared_auto_commit_is_smart_on_production_and_says_so(cx: &mut TestAppConte
         };
         assert_eq!(mode, want, "{file:?} {user:?}");
         assert_eq!(said(cx, &q, why), usize::from(tagged_prod));
+        assert_eq!(said(cx, &q, stops), usize::from(tagged_prod));
+        assert_eq!(q.read_with(cx, |q, _| q.stop_on_error), tagged_prod);
         // The user's own choice is theirs.
         run_in(cx, f.window, &q, Place::Computer, &auto);
+        assert!(!q.read_with(cx, |q, _| q.stop_on_error));
         assert_eq!(q.read_with(cx, |q, _| q.tx_mode), TxMode::Auto);
         // As the connection is what a tab by hand would have.
         run_in(cx, f.window, &q, Place::Workspace, &settings());

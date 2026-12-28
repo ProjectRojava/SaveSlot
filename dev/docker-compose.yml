@@ -158,6 +158,15 @@ services:
     ports: ["33118:3306"]
     healthcheck: *mariadb_health
 
+  mariadb123:
+    profiles: ["mysql-matrix"]
+    image: mariadb:12.3
+    environment: *mariadb_env
+    # Creating a stored function needs SUPER or this option while binary logging is on.
+    command: ["--log-bin-trust-function-creators=1"]
+    ports: ["33123:3306"]
+    healthcheck: *mariadb_health
+
   # TLS-only MySQL and MariaDB (server certificate signed by dev/certs/ca.crt). Run
   # dev/certs/generate.sh first. The key is copied because the servers read it as the `mysql` user.
   mysql84-tls:

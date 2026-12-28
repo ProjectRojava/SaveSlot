@@ -2,6 +2,7 @@ use super::*;
 use crate::profile::{DdlSettings, EnvTag, TlsMode};
 
 const ID: &str = "6f2c1a10-0000-4000-8000-000000000001";
+const OTHER: &str = "6f2c1a10-0000-4000-8000-000000000002";
 
 fn source(extra: &str) -> String {
     format!(
@@ -65,6 +66,48 @@ fn a_newer_format_is_read_and_marked_newer() {
     assert!(doc.is_newer());
     assert_eq!(doc.sources().0.len(), 1);
     assert!(!WorkspaceDoc::parse(&source("")).unwrap().is_newer());
+}
+
+/// What a later SaveSlot may write: another kind of database, in a format this one knows or not.
+#[test]
+fn a_data_source_of_an_unknown_kind_is_left_out_by_name() {
+    for format in ["format = 1", "format = 9"] {
+        let text = source(&format!(
+            "\n[[data_source]]\nid = \"{OTHER}\"\nname = \"Ledger\"\nengine = \"abacus\"\n\
+             beads = 10\n\n[data_source.abacus]\nrows = 3\n\n[mapping]\n\"old.sql\" = {{ source = \"{OTHER}\" }}\n"
+        ))
+        .replace("format = 1", format);
+        let mut doc = WorkspaceDoc::parse(&text).unwrap();
+        let (mut sources, warnings) = doc.sources();
+        let names: Vec<_> = sources.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Shop"], "{format}");
+        assert_eq!(
+            warnings,
+            [
+                "Ledger: left out, because this SaveSlot does not know the database type \"abacus\". \
+                 A newer SaveSlot may."
+            ],
+            "{format}"
+        );
+        // Changing another data source keeps every word of it.
+        sources[0].host = "elsewhere".into();
+        doc.set_source(&sources[0]);
+        let after = doc.to_text();
+        let ledger = &text[text.rfind("[[data_source]]").unwrap()..];
+        assert!(after.ends_with(ledger), "{after}");
+    }
+}
+
+#[test]
+fn a_data_source_that_cannot_be_read_is_named() {
+    let doc = WorkspaceDoc::parse(&source("").replace("port = 5432", "port = \"x\"")).unwrap();
+    let (sources, warnings) = doc.sources();
+    assert!(sources.is_empty());
+    assert_eq!(warnings.len(), 1);
+    assert!(
+        warnings[0].starts_with("Shop: left out, because it cannot be read: "),
+        "{warnings:?}"
+    );
 }
 
 #[test]

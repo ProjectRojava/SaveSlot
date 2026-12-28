@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use gpui_kit::{Context, Window};
 use saveslot_core::EnvTag;
-use saveslot_core::run_config::{Place, RunConfig, Script, SourceRef, run_mode};
+use saveslot_core::run_config::{Place, RunConfig, Script, SourceRef, run_mode, stops_on_error};
 use uuid::Uuid;
 
 use super::{QueryTab, Severity, UiNotice, notify};
@@ -93,18 +93,22 @@ impl QueryTab {
             // Also when it is the one shown: the last script may have chosen another.
             self.schema_unset = true;
         }
-        let (mode, made_safer) = {
+        let (mode, made_safer, stops) = {
             let profile = &self.conns.read(cx).profile;
             let tagged = profile.color == EnvTag::Prod;
+            let tagged_there = workspace_state::current(cx)
+                .is_some_and(|w| w.read(cx).tagged_production(profile.id));
             // Whose tag it is only counts for what somebody else chose.
-            let production = tagged
-                || config.transactions.is_some()
-                    && workspace_state::current(cx)
-                        .is_some_and(|w| w.read(cx).tagged_production(profile.id));
-            run_mode(config.transactions, place, production)
+            let production = tagged || config.transactions.is_some() && tagged_there;
+            let (mode, made_safer) = run_mode(config.transactions, place, production);
+            let stops = stops_on_error(config.stop_on_error, place, tagged || tagged_there);
+            (mode, made_safer, stops)
         };
         self.tx_mode = mode;
-        self.stop_on_error = config.stop_on_error;
+        self.stop_on_error = stops;
+        if stops != config.stop_on_error {
+            self.log(false, t!("run-config-stops-on-production"));
+        }
         if made_safer {
             self.log(false, t!("run-config-smart-on-production"));
         }

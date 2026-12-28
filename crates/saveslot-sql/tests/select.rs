@@ -1,6 +1,6 @@
 //! Query grammar: valid constructs parse without errors, and the trees have the expected shape.
 
-use saveslot_sql::{Dialect, SyntaxElement, SyntaxKind, SyntaxNode, parse};
+use saveslot_sql::{Dialect, MySqlSyntax, SyntaxElement, SyntaxKind, SyntaxNode, parse};
 
 /// `KIND(child child …)` with token text for leaves, trivia skipped: stable and readable.
 fn sexp(node: &SyntaxNode) -> String {
@@ -262,4 +262,32 @@ fn every_prefix_of_a_query_recovers_with_few_errors() {
         }
     }
     assert!(worst.0 <= 3, "{} errors for {:?}", worst.0, worst.1);
+}
+
+/// `IGNORE NULLS` came with PostgreSQL 19; MySQL has only the other one.
+#[test]
+fn window_functions_can_say_what_to_do_with_nulls() {
+    let mysql = Dialect::MySql(MySqlSyntax::default());
+    let mariadb = Dialect::MySql(MySqlSyntax {
+        mariadb: true,
+        ..MySqlSyntax::default()
+    });
+    for (how, on) in [
+        ("ignore", [Dialect::Postgres].as_slice()),
+        ("respect", &[Dialect::Postgres, mysql]),
+    ] {
+        let sql = format!("select lag(a, 2) {how} nulls over (order by b) as x from t");
+        for dialect in [
+            Dialect::Postgres,
+            Dialect::CockroachDb,
+            Dialect::Sqlite,
+            mysql,
+            mariadb,
+        ] {
+            let clean = parse(&sql, dialect).errors().is_empty();
+            assert_eq!(clean, on.contains(&dialect), "{dialect:?} {sql}");
+        }
+    }
+    // Neither is a keyword elsewhere.
+    clean("select f(a) ignore, respect from t");
 }

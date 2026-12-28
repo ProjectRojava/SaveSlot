@@ -59,7 +59,7 @@ The beta should be good enough to replace `psql`/`cockroach sql` plus a spreadsh
 
 ### 4.1 Supported versions
 
-- **PostgreSQL:** all community-supported major versions at release time (currently 15–18, plus 19 if it ships before the beta; see the [PostgreSQL versioning policy](https://www.postgresql.org/support/versioning/)).
+- **PostgreSQL:** all community-supported major versions at release time (15–19 for v0.10; see the [PostgreSQL versioning policy](https://www.postgresql.org/support/versioning/)).
 - **CockroachDB:** the two most recent major releases at beta time. CI runs both.
 
 The exact matrix is fixed in [Phase 8](phases/v0.1/phase-8-beta-release.md) and documented in the README.

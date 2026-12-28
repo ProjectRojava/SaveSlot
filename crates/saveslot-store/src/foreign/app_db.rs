@@ -66,6 +66,10 @@ pub(super) fn read(path: &Path) -> Result<(Vec<BeekeeperRow>, Vec<BeekeeperFolde
     }
     let rows = all(&conn, &query(&there), connection).map_err(|_| ForeignError::Damaged)?;
     // Older versions have none. The connections count more than the folders they are in.
+    let has_folders = columns(&conn, "connection_folder").is_ok_and(|c| !c.is_empty());
+    if !has_folders {
+        return Ok((rows, Vec::new()));
+    }
     let folders = all(
         &conn,
         "SELECT id, name, parentId FROM connection_folder",
@@ -89,10 +93,14 @@ fn all<T>(
     conn.prepare(query)?.query_map([], read)?.collect()
 }
 
+/// None for a view: the file may be anybody's, and a view can run for ever.
 fn columns(conn: &Connection, table: &str) -> rusqlite::Result<Vec<String>> {
-    conn.prepare("SELECT name FROM pragma_table_info(?1)")?
-        .query_map([table], |row| row.get(0))?
-        .collect()
+    conn.prepare(
+        "SELECT name FROM pragma_table_info(?1) WHERE EXISTS
+             (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+    )?
+    .query_map([table], |row| row.get(0))?
+    .collect()
 }
 
 /// SQLite keeps any value in any column, so one of another type counts as none.

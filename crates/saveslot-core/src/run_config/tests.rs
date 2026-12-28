@@ -111,12 +111,21 @@ fn a_change_keeps_comments_unknown_keys_and_other_entries() {
 #[test]
 fn a_secret_value_somebody_wrote_by_hand_is_not_used() {
     let text = entry(&format!(
-        "file = \"a.sql\"\nsource = \"{}\"\n[configuration.values]\napi_token = \"hush\"\nx = \"1\"\n",
+        "file = \"a.sql\"\nsource = \"{}\"\n[configuration.values]\napi_token = \"hush\"\nkey = \"hush\"\nx = \"1\"\n",
         Uuid::from_u128(2)
     ));
     let mut doc = RunConfigDoc::parse(&text, Place::Workspace).unwrap();
     let c = doc.configs().0.remove(0);
     assert_eq!(c.values.keys().collect::<Vec<_>>(), ["x"]);
+    doc.set(&c);
+    assert!(!doc.to_text().contains("hush"));
+}
+
+#[test]
+fn the_value_of_a_parameter_called_key_is_not_written() {
+    let mut c = shared();
+    c.values.insert("key".into(), Some("hush".into()));
+    let mut doc = RunConfigDoc::new(Place::Workspace);
     doc.set(&c);
     assert!(!doc.to_text().contains("hush"));
 }
@@ -342,6 +351,19 @@ fn auto_commit_becomes_smart_only_for_a_shared_one_on_production() {
     assert_eq!(run_mode(Some(Manual), Workspace, true), (Manual, false));
 }
 
+#[test]
+fn a_shared_one_cannot_go_on_after_an_error_on_production() {
+    use Place::{Computer, Workspace};
+    for (chosen, place, production, stops) in [
+        (false, Workspace, true, true),
+        (false, Workspace, false, false),
+        (false, Computer, true, false),
+        (true, Computer, false, true),
+    ] {
+        assert_eq!(stops_on_error(chosen, place, production), stops);
+    }
+}
+
 fn some_text() -> impl Strategy<Value = String> {
     prop_oneof!["[a-z?$:.\"' ={}\\[\\]#0-9_-]{1,8}", "\\PC{1,12}", ".{1,6}"]
 }
@@ -383,7 +405,7 @@ prop_compose! {
             stop_on_error,
             values: values
                 .into_iter()
-                .filter(|(n, _)| !crate::workspace::is_secret_name(n))
+                .filter(|(n, _)| !crate::workspace::is_secret_parameter(n))
                 .collect(),
         }
     }

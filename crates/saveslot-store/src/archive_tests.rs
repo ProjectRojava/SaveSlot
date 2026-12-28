@@ -463,6 +463,83 @@ fn a_map_from_elsewhere_does_not_keep_the_name_of_the_old_one() {
 }
 
 #[test]
+fn a_map_goes_to_another_server_or_on_only_when_ticked() {
+    let to = Computer::new();
+    let mut s = UserSettings::default();
+    s.map.tile_url = "https://own/{z}".into();
+    to.store.save_settings(&s).unwrap();
+    for (key, value, text) in [
+        (
+            "map.tile_url",
+            toml::Value::from(""),
+            "map.tile_url = (SaveSlot's own choice)",
+        ),
+        ("map.tiles", true.into(), "map.tiles = true"),
+    ] {
+        let mut archive = Archive::default();
+        archive.settings.insert(key.into(), value);
+        let preview = to.preview(&archive);
+        assert!(preview.sections.iter().all(|s| s.items.is_empty()), "{key}");
+        assert_eq!(preview.careful.len(), 1, "{key}");
+        assert_eq!(preview.careful[0].text, text);
+    }
+    // Turning it off is nothing to be careful about.
+    s.map.tiles = true;
+    to.store.save_settings(&s).unwrap();
+    let mut archive = Archive::default();
+    archive.settings.insert("map.tiles".into(), false.into());
+    assert!(to.preview(&archive).careful.is_empty());
+}
+
+#[test]
+fn an_import_does_not_shorten_the_history_kept_here() {
+    let to = Computer::new();
+    let mut archive = Archive::default();
+    let shorter = [
+        ("history.max_entries", 100),
+        ("history.max_age_days", 1),
+        ("history.snapshot_days", 1),
+        ("history.snapshot_max_mb", 10),
+    ];
+    for (key, value) in shorter {
+        archive.settings.insert(key.into(), value.into());
+    }
+    let before = to.setup().settings.history;
+    let left_out = &to.preview(&archive).sections[0].left_out;
+    assert_eq!(left_out.len(), 4);
+    let why = "it would delete older history on this computer";
+    assert!(left_out.iter().all(|(_, w)| w == why), "{left_out:?}");
+    to.import_all(&archive);
+    assert_eq!(to.setup().settings.history, before);
+
+    let mut archive = Archive::default();
+    archive
+        .settings
+        .insert("history.snapshot_days".into(), 0.into());
+    archive
+        .settings
+        .insert("history.max_entries".into(), 900_000.into());
+    to.import_all(&archive);
+    let after = to.setup().settings.history;
+    assert_eq!((after.snapshot_days, after.max_entries), (0, 900_000));
+}
+
+#[test]
+fn nothing_hides_in_a_name_or_an_address() {
+    let mut archive = Archive::default();
+    let mut p = at("Sh\u{202e}op", "db\u{200b}.example.com");
+    p.user = "app".into();
+    archive.connections.push(p);
+    let preview = Computer::new().preview(&archive);
+    let item = &preview.sections[0].items[0];
+    assert_eq!(item.title, "Sh\\u{202e}op");
+    let Change::New(address) = &item.change else {
+        panic!("{item:?}")
+    };
+    assert!(address.contains("db\\u{200b}.example.com"), "{address}");
+}
+
+#[test]
 fn comments_here_stay() {
     let from = Computer::new();
     from.put(

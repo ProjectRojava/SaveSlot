@@ -1,13 +1,20 @@
 //! Files as each tagged release wrote them (`fixtures/write_fixture.rs`) open in this version with
 //! nothing lost. 0.1 and 0.2 have no tag; the database format before 0.3 is covered by the
 //! migration tests in `db.rs`.
+//!
+//! `fixtures/v0.10` holds an example of every file SaveSlot keeps, with every setting changed
+//! (ADR-107). What this crate reads is checked here, the rest in `saveslot-app`.
 
 use std::fs;
 use std::path::Path;
 
 use saveslot_core::ConnectionProfile;
 use saveslot_core::keymap::{Catalogue, KeymapFile, Os};
-use saveslot_store::{Draft, DraftStore, HistoryEntry, HistoryQuery, LocalDb, Store};
+use saveslot_store::{
+    Draft, DraftStore, FileHistory, FilterHistory, HistoryEntry, HistoryQuery, LocalDb, ParamStore,
+    RoutineVersions, SnapshotReason, Store, open_workspace,
+};
+use toml::Value;
 
 const RELEASES: [&str; 7] = [
     "0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.7.0", "0.8.0", "0.9.0",
@@ -126,4 +133,156 @@ fn files_of_every_release_open_with_nothing_lost() {
             );
         }
     }
+}
+
+/// Whether everything in `old` is in `new` too. The format's own number and additions may differ.
+fn keeps(old: &Value, new: &Value, at: &str, lost: &mut Vec<String>) {
+    match (old, new) {
+        (Value::Table(old), Value::Table(new)) => {
+            for (key, value) in old {
+                let at = format!("{at}/{key}");
+                match new.get(key) {
+                    _ if at == "/version" || at == "/needs" => {}
+                    Some(new) => keeps(value, new, &at, lost),
+                    None => lost.push(at),
+                }
+            }
+        }
+        (Value::Array(old), Value::Array(new)) if old.len() == new.len() => {
+            for (i, (old, new)) in old.iter().zip(new).enumerate() {
+                keeps(old, new, &format!("{at}/{i}"), lost);
+            }
+        }
+        _ if old == new => {}
+        _ => lost.push(format!("{at}: {old} became {new}")),
+    }
+}
+
+/// A copy of the examples, so that opening them cannot change them.
+fn examples() -> (tempfile::TempDir, Store) {
+    fn copy(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let to = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &to);
+            } else {
+                fs::copy(entry.path(), to).unwrap();
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v0.10");
+    copy(&from, dir.path());
+    let store = Store::new(dir.path().join("config"), dir.path().join("data"));
+    (dir, store)
+}
+
+fn file(path: &Path) -> Value {
+    let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    Value::Table(text.parse().unwrap())
+}
+
+const SHOP: &str = "6f1b0f9e-0000-4000-8000-000000000001";
+const TEAM: &str = "6f1b0f9e-0000-4000-8000-000000000007";
+
+#[test]
+fn every_setting_and_connection_of_v0_10_is_read() {
+    let (dir, store) = examples();
+    let again = Store::new(dir.path().join("again"), dir.path().join("again-data"));
+    let mut lost = Vec::new();
+
+    let settings = store.load_settings();
+    assert_eq!(settings.notice, None);
+    again.save_settings(&settings.settings).unwrap();
+    let connections = store.load_connections();
+    assert_eq!(connections.notice, None);
+    assert_eq!(connections.profiles.len(), 6);
+    again
+        .save_connections(&connections.profiles, &connections.folders)
+        .unwrap();
+    for name in ["settings.toml", "connections.toml"] {
+        let old = file(&store.config_dir.join(name));
+        keeps(&old, &file(&again.config_dir.join(name)), "", &mut lost);
+    }
+    assert_eq!(lost, [""; 0]);
+}
+
+#[test]
+fn what_v0_10_keeps_beside_the_settings_is_read() {
+    let (_dir, store) = examples();
+    let tools = store.load_tools();
+    assert_eq!(tools.notes, [""; 0]);
+    let names: Vec<_> = tools.tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["Format", "Lint"]);
+    assert_eq!(tools.tools[0].arguments[1], "--host=$DATASOURCE_HOST");
+    assert_eq!(tools.tools[0].folder, "$FILE_DIR");
+
+    let runs = store.load_run_configs();
+    assert_eq!(runs.notes, [""; 0]);
+    let [run] = &runs.configs[..] else {
+        panic!("{:?}", runs.configs);
+    };
+    assert_eq!(run.values["month"].as_deref(), Some("2026-01"));
+    assert_eq!(run.values["region"], None);
+    assert!(run.stop_on_error);
+
+    let shop = SHOP.parse().unwrap();
+    let (keys, notice) = store.load_virtual(shop);
+    assert_eq!((keys.foreign_keys.len(), notice), (1, None));
+    let (diagram, notice) = store.load_diagram(shop, "shop/sales");
+    assert_eq!(notice, None);
+    assert_eq!((diagram.depth, diagram.positions.len()), (Some(2), 1));
+}
+
+#[test]
+fn a_workspace_of_v0_10_is_read() {
+    let (dir, _store) = examples();
+    let open = open_workspace(&dir.path().join("workspace")).unwrap();
+    assert_eq!(open.problem, None);
+    let (sources, notes) = open.doc.sources();
+    assert_eq!(notes, [""; 0]);
+    let names: Vec<_> = sources.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["Team", "Team schema"]);
+    let team = TEAM.parse().unwrap();
+    let [mapping] = &open.doc.mappings().into_values().collect::<Vec<_>>()[..] else {
+        panic!("one mapping");
+    };
+    assert_eq!(mapping.source, Some(team));
+    assert_eq!(mapping.schema.as_deref(), Some("sales"));
+    let (keys, notice) = open.load_virtual(team);
+    assert_eq!((keys.foreign_keys.len(), notice), (1, None));
+    let runs = open.load_run_configs();
+    assert_eq!((runs.configs.len(), runs.notes.len()), (1, 0));
+}
+
+#[test]
+fn the_database_of_v0_10_is_read() {
+    let (_dir, store) = examples();
+    let (db, note) = store.open_db();
+    assert_eq!(note, None);
+    let found = store.history(db.clone(), 1000).find(&HistoryQuery {
+        text: "orders".into(),
+        ..HistoryQuery::default()
+    });
+    assert_eq!(found.len(), 1);
+    assert_eq!(DraftStore::new(db.clone()).load(SHOP).unwrap().len(), 1);
+    assert_eq!(
+        ParamStore::new(db.clone()).recent(SHOP, 1, "month"),
+        [Some("2026-01".to_string())]
+    );
+    assert_eq!(
+        FilterHistory::new(db.clone()).recent("shop/sales.orders"),
+        ["total > 10"]
+    );
+    let versions = RoutineVersions::new(db.clone()).list("shop/sales.total()");
+    assert_eq!(versions.unwrap().len(), 1);
+    let history = FileHistory::new(db);
+    let [snapshot] = &history.list("file:/work/a.sql")[..] else {
+        panic!("one snapshot");
+    };
+    assert_eq!(snapshot.reason, SnapshotReason::Manual);
+    assert_eq!(snapshot.label.as_deref(), Some("Before the change"));
+    assert_eq!(history.text(snapshot.id).as_deref(), Some("SELECT 1;"));
 }

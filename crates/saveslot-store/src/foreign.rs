@@ -8,10 +8,10 @@ use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use saveslot_core::ConnectionProfile;
 use saveslot_core::foreign::{
     Found, Places, Refusal, State, Tool, Unreadable, read_beekeeper, read_datagrip, read_dbeaver,
 };
+use saveslot_core::{ConnectionProfile, is_network_path};
 
 use crate::files::{FileError, read_text};
 
@@ -126,7 +126,7 @@ fn missing_file(p: &ConnectionProfile) -> Option<PathBuf> {
     ]
     .into_iter()
     .flatten()
-    .find(|path| !path.is_absolute() || !path.is_file())
+    .find(|path| !path.is_absolute() || !(is_network_path(path) || path.is_file()))
     .cloned()
 }
 

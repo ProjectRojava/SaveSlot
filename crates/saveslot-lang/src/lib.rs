@@ -83,7 +83,7 @@ pub use refactor::{
     introduce_alias, rename, rename_target, render_ident,
 };
 pub use result_shape::query_shape;
-pub use saveslot_core::workspace::is_secret_name;
+pub use saveslot_core::workspace::{is_secret_name, is_secret_parameter};
 pub use saveslot_sql::Dialect as SqlDialect;
 pub use scope::{ColumnOwner, CteDef, RefKind, Reference, Resolved, Scope, Source, SourceKind};
 pub use snapshot::{ColumnInfo, ModelSnapshot};

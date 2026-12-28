@@ -49,6 +49,9 @@ everything at the end. The function on the server stays as it is.
    step over. Some cannot be recorded, and the list says why.
 4. Choose **Record**. On a production connection, tick the box first.
 
+A statement that your [guard rules](guard-rails.md) block cannot be recorded, because it really runs until
+it is undone. A rule that only asks does not stop it.
+
 | Button | Goes to |
 |---|---|
 | **Into** | the next step, also inside a function that is called |

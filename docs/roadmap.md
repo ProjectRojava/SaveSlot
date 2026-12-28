@@ -49,7 +49,7 @@ Where SaveSlot deliberately *exceeds* DataGrip (production guard rails, server a
 1. Every capability in the parity tables (§7) marked for a milestone up to and including v0.10 ships and passes its acceptance criteria.
 2. Tier 1 engines (PostgreSQL, CockroachDB) at full feature depth. Tier 2 engines (SQLite, MySQL, MariaDB) at the core feature set defined in §4.
 3. A SQL language engine with error-tolerant parsing and schema-aware analysis for every supported dialect (§6.5).
-4. Signed, notarized, auto-updating builds on macOS, Windows, and Linux, available through the platform package managers (§11).
+4. Builds for macOS, Windows and Linux on GitHub. Signing, automatic updates and package managers moved to a later version (§11.2).
 5. Stability promises from v0.10 onward: config and workspace formats, action names (for keymaps), and the extractor template API are versioned and migrated, never broken silently (§11.4).
 
 ### 3.2 Non-goals for v0.10
@@ -569,10 +569,12 @@ v0.1 budgets (design.md §14) stay. New ones:
 | Startup to usable explorer from persisted model (10k objects) | < 1 s |
 | Full introspection, 10k tables (Level 2) on LAN | < 30 s, in the background, UI responsive |
 | ER diagram: layout of 200 tables | < 2 s; pan/zoom at 60 fps |
-| Import CSV via `COPY` | limited by network and server, < 5% client CPU overhead vs `psql \copy` |
+| Import CSV via `COPY`, 10M rows | at most 3 times as long as `psql \copy`, constant memory (changed 2026-12-28, see [perf/v0.10.md](perf/v0.10.md#the-budget-that-changed)) |
 | Cross-source copy, 10M rows | constant memory |
 | Visual explain render, 500-node plan | < 300 ms |
 | Idle memory with 3 data sources, 20 tabs | < 500 MB |
+
+The numbers of v0.10 are in [perf/v0.10.md](perf/v0.10.md).
 
 Budgets are checked by a benchmark suite (`criterion` for engine code, scripted GPUI scenarios for UI) that runs on every release candidate on reference hardware; regressions > 10% block the release.
 
@@ -587,9 +589,9 @@ Extends design.md §15:
 | Property tests | Edit planner, diff engine (`apply(diff(a,b), a) == b` against a real database), type mapper round-trips | `proptest` |
 | Language snapshots | Completion lists, diagnostics, and refactoring outputs for fixture scripts | `insta` |
 | Driver conformance | One shared behavioral suite run against every engine and version in the matrix (§6.2) | Gate for "supported" |
-| Compatibility matrix | PostgreSQL 14–19 (all supported majors at release), CockroachDB latest two majors, SQLite (bundled + system), MySQL 8.0/8.4 LTS/latest, MariaDB LTS releases; managed services RDS, Cloud SQL, Azure in a scheduled (not per-PR) job | Matrix pinned at RC time |
+| Compatibility matrix | PostgreSQL 15–19 (all supported majors at release), CockroachDB latest two versions, SQLite (bundled), MySQL 8.0, 8.4 and 9, MariaDB 10.11, 11.8 and 12.3; managed services are not covered | Matrix pinned at RC time |
 | UI scenarios | GPUI test harness: scripted workflows for every milestone's acceptance criteria | |
-| Soak | 8-hour scripted session: open/close tabs, run queries, edit, export; memory and handle growth must be flat | Before each RC |
+| Soak | Two-hour scripted session: open/close tabs, run queries, edit, export; memory and handle growth must be flat | Before each RC |
 | Accessibility | Keyboard-only walkthrough of every workflow; screen reader pass on each OS | v0.10 RC gate |
 | Manual release checklist | Per OS, per engine | |
 
@@ -599,9 +601,11 @@ Extends design.md §15:
 
 - SaveSlot stays at **0.x** (beta) for as long as the project owner wishes. No 1.x version is planned; there is a 1.0 only when the owner explicitly decides so (ADR-046).
 - `0.N.0` per milestone, with `0.N.0-beta.K` pre-releases. Minor versions before v0.10 may change config formats, always with an automatic migration and a backup of the old file.
-- `0.10.0-rc.K` after feature freeze; `0.10.0` when the RC exit criteria (§12, v0.10) hold for two consecutive RCs with no release blockers.
+- `0.10.0-rc.K` after feature freeze; `0.10.0` when the RC exit criteria (§12, v0.10) hold for a candidate that brought no new release blocker.
 
 ### 11.2 Signing and updates
+
+Moved out of v0.10 ([phase 18](phases/v0.10/phase-18-release.md#moved-to-later)); signing comes first, because the others build on it. v0.10 ships unsigned: a zip for macOS and Windows, a tarball and a `.deb` for Linux. The aim stays:
 
 - **macOS:** Developer ID signed and notarized, universal binary, DMG.
 - **Windows:** Authenticode-signed MSI and portable ZIP (via a code-signing service for open-source projects or a purchased certificate; decision in v0.9).
@@ -610,18 +614,18 @@ Extends design.md §15:
 
 ### 11.3 Channels
 
-Stable and Preview (nightly from `main`). Preview uses a separate config directory so a broken nightly cannot damage stable settings.
+Stable only in v0.10. Later: Stable and Preview (nightly from `main`). Preview uses a separate config directory so a broken nightly cannot damage stable settings.
 
 ### 11.4 Stability promises from v0.10
 
 - `connections.toml`, `settings.toml`, `keymap.toml`, `code-style.toml`, and workspace `.saveslot/` files: versioned; from v0.10 on, every later version reads every earlier format.
 - Action names (used in keymaps): never removed after v0.10; renamed only with an alias.
 - Extractor template context (variable names and helper functions): additive only after v0.10.
-- Command-line flags (`saveslot [path] [--data-source name]`): additive only.
+- Command-line flags (`--verbose`, `--perf`): additive only ([ADR-107](decisions/ADR-107-what-stays-stable.md)).
 
 ### 11.5 Documentation
 
-A docs site (mdBook) with: getting started per engine, feature guides by area (matching §7), keyboard reference generated from the keymap, extractor template reference, security model, and a "coming from DataGrip/DBeaver/pgAdmin" migration guide.
+v0.10 keeps its pages on GitHub, with the migration guide. Later, a docs site (mdBook) with: getting started per engine, feature guides by area (matching §7), keyboard reference generated from the keymap, extractor template reference, security model, and a "coming from DataGrip/DBeaver/pgAdmin" migration guide.
 
 ## 12. Milestones
 
@@ -682,8 +686,8 @@ Sizes are relative (S < M < L < XL), as in the v0.1 plan, not time estimates. Ea
 
 ### v0.10 "Release": the rest of Phase 17, then hardening (L)
 
-- **Scope:** first what v0.9 left (Phase 17f–17l): SC-11, CN-15, RUN-9, CU-2, 3, 5, 6; DBG-1. Then feature freeze. Bug fixing, performance budget sign-off (§9), accessibility audit, signing and notarization, auto-update, package-manager submissions, docs site, stability promises (§11.4) frozen.
-- **Exit criteria:** DataGrip keymap covers every SaveSlot action that has a DataGrip equivalent; all milestones' acceptance criteria green on the full compatibility matrix; zero open release blockers; benchmark suite within budgets; two consecutive RCs without blockers; soak test flat.
+- **Scope:** first what v0.9 left (Phase 17f–17l): SC-11, CN-15, RUN-9, CU-2, 3, 5, 6; DBG-1. Then feature freeze. Bug fixing, performance budget sign-off (§9), security review, stability promises (§11.4) frozen. Signing, automatic updates, package managers and a docs site moved to a later version.
+- **Exit criteria:** DataGrip keymap covers every SaveSlot action that has a DataGrip equivalent; all milestones' acceptance criteria green on the full compatibility matrix; zero open release blockers; benchmark suite within budgets; one RC without new blockers; soak test flat.
 
 ```mermaid
 flowchart LR
@@ -743,7 +747,8 @@ A sketch, with draft phase files: [Phase 19: DuckDB](phases/v0.11/phase-19-duckd
 
 | Part | Scope | Notes |
 |---|---|---|
-| **Carry-over** | Whatever moved out of v0.10 at freeze: DBG-1, external tools and settings export if they slipped (phase 17), Pageant on Windows (phase 9) | Comes first; sizes the rest |
+| **Faster CSV imports** | 10 million rows take 2.5 times as long as with `psql \copy` in v0.10 ([phase 21.5](phases/v0.11/phase-21-carry-over-and-release.md#215-faster-csv-imports-priority)) | Priority: the first work after v0.10 |
+| **Carry-over** | What moved out of v0.10 at the freeze: signing, automatic updates, package managers, a documentation site ([phase 21.1](phases/v0.11/phase-21-carry-over-and-release.md#211-carry-over-from-v010)) | Comes next; sizes the rest |
 | **DuckDB at Tier 2** | Driver, dialect, object model, conformance suite, grid, language engine; query Parquet, CSV and JSON files in place | Embedded like SQLite: an engine on its own OS thread behind `SessionHandle` (ADR-018). Its types (`LIST`, `STRUCT`, `MAP`, `UNION`, `HUGEINT`) test `type_map` and the typed value layer |
 | **`saveslot-lsp`** | Completion, resolution, diagnostics and formatting for other editors (Zed, VS Code, Neovim), from the cached object model in `saveslot.db` | Read-only and offline: no live connection, no passwords. Needs a dependency rule for the new crate and a read-only store API |
 | **Field fixes** | Bugs, managed-cloud quirks and large-catalog performance reported after v0.10 | Held capacity (about a third): with no telemetry, user reports are the only signal |

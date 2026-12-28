@@ -62,6 +62,29 @@ fn a_beekeeper_database_is_read() {
     assert_eq!(found.profile.folder.as_deref(), Some("Prod/EU"));
 }
 
+/// A view can run for ever.
+#[test]
+fn a_view_in_place_of_a_table_is_not_read() {
+    let d = tempdir().unwrap();
+    let path = d.path().join("app.db");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE VIEW saved_connection AS SELECT 1 AS id, 'a' AS name,
+             'postgresql' AS connectionType, 'h' AS host",
+    )
+    .unwrap();
+    assert!(matches!(read(&path), Err(ForeignError::NotRecognised)));
+
+    let path = d.path().join("folders.db");
+    let conn = beekeeper(&path);
+    conn.execute_batch(
+        "DROP TABLE connection_folder;
+         CREATE VIEW connection_folder AS SELECT 2 AS id, 'View' AS name, NULL AS parentId",
+    )
+    .unwrap();
+    assert_eq!(one(&path).profile.folder, None);
+}
+
 #[test]
 fn encrypted_columns_are_not_asked_for() {
     let conn = Connection::open_in_memory().unwrap();

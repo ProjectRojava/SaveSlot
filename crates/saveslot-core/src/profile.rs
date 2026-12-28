@@ -99,6 +99,13 @@ impl Transport {
     }
 }
 
+/// A Windows path on another computer (`\\server\share\a.crt`). Looking whether it is there would
+/// already sign in to that computer, so a file from somebody else must not lead to it.
+pub fn is_network_path(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    text.starts_with("\\\\") || (cfg!(windows) && text.starts_with("//"))
+}
+
 /// Where the password comes from when `auth` is `Password`. Only the *reference* is saved (an
 /// environment variable name, a command line); the secret itself never is.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -767,7 +774,7 @@ impl ConnectionProfile {
         file.into_iter()
             .chain(tls.into_iter().flatten())
             .map(PathBuf::as_path)
-            .filter(|p| !p.is_file())
+            .filter(|p| !is_network_path(p) && !p.is_file())
             .collect()
     }
 
@@ -1009,6 +1016,13 @@ impl ConnectionProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_on_another_computer_is_known_by_its_start() {
+        assert!(is_network_path(Path::new(r"\\server\share\a.crt")));
+        assert!(!is_network_path(Path::new(r"C:\certs\a.crt")));
+        assert!(!is_network_path(Path::new("/certs/a.crt")));
+    }
 
     #[test]
     fn mysql_url_parses_user_password_and_default_port() {

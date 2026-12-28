@@ -158,7 +158,7 @@ confirmation on production work as always.
 - Renaming a configuration does not rename its file, and deleting it leaves the file.
 
 What somebody else shared can never make a run less safe. On a connection tagged production,
-Auto-commit becomes Smart, and values that are pasted into the SQL (`${name}`) are shown before they run.
+Auto-commit becomes Smart, the run stops at the first error, and values that are pasted into the SQL (`${name}`) are shown before they run.
 
 Files over 8 MiB cannot run this way; see [Run a SQL file](run-sql-file.md).
 

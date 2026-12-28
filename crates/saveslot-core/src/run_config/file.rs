@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::{Place, RunConfig, Script, SourceRef};
 use crate::tx_mode::TxMode;
-use crate::workspace::{FormatError, RelPath, is_secret_name, last_position, set_positions};
+use crate::workspace::{FormatError, RelPath, is_secret_parameter, last_position, set_positions};
 
 /// The version of the form, in both places.
 pub const RUN_CONFIG_VERSION: u32 = 1;
@@ -229,7 +229,7 @@ fn read(t: &Table, place: Place) -> Result<RunConfig, String> {
         .and_then(Item::as_table_like)
         .into_iter()
         .flat_map(|t| t.iter())
-        .filter(|(name, _)| !is_secret_name(name))
+        .filter(|(name, _)| !is_secret_parameter(name))
         .filter_map(|(name, item)| Some((name.to_string(), read_value(item)?)))
         .collect();
     Ok(RunConfig {
@@ -333,7 +333,7 @@ fn write(t: &mut Table, c: &RunConfig) {
 
 fn write_values(t: &mut Table, c: &RunConfig) {
     let kept = |name: &str, v: &Option<String>| {
-        !is_secret_name(name) && v.as_deref().is_none_or(|v| !v.is_empty())
+        !is_secret_parameter(name) && v.as_deref().is_none_or(|v| !v.is_empty())
     };
     if !t.get(VALUES).is_some_and(Item::is_table) {
         // Written on one line, or as something else: written anew as a table of its own.
@@ -349,7 +349,7 @@ fn write_values(t: &mut Table, c: &RunConfig) {
     let gone: Vec<String> = all
         .iter()
         // What cannot be read is not known to be unwanted.
-        .filter(|(name, item)| is_secret_name(name) || read_value(item).is_some())
+        .filter(|(name, item)| is_secret_parameter(name) || read_value(item).is_some())
         .map(|(name, _)| name.to_string())
         .filter(|name| c.values.get(name).is_none_or(|v| !kept(name, v)))
         .collect();

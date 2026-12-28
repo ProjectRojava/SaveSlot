@@ -18,24 +18,27 @@ A fast, native database client for **PostgreSQL**, **CockroachDB**, **MySQL**, *
 - **Control transactions:** Auto-commit, Manual or Smart mode per console (Smart by default for PROD), isolation levels, savepoints, and consoles that come back after a crash.
 - **Understand** tables: columns, keys, indexes, constraints, partitions and generated DDL.
 - **Change your schema** with the SQL in view before anything runs: create and modify tables and other objects, edit functions and triggers, drop with a list of what depends on it, compare schemas and build migration scripts, generate SQL, and draw ER diagrams ([schema tools](docs/user/schema-tools.md)).
-- **Work with files:** open a folder as a workspace with your SQL scripts, shared settings, local history and read-only Git status ([workspaces](docs/user/workspaces.md)).
+- **Work with files:** open a folder as a workspace with your SQL scripts, shared settings, run configurations, local history and read-only Git status ([workspaces](docs/user/workspaces.md)).
 - **Import and copy** data from files or between servers, dump and restore, and generate test data ([importing](docs/user/importing.md)).
+- **Bring what you have:** import connections from DBeaver, DataGrip and Beekeeper Studio, without their passwords ([coming from another tool](docs/user/coming-from-another-tool.md)); open a folder of `CREATE` statements as a data source and compare it with a database ([DDL folders](docs/user/schema-tools.md#ddl-folders)).
+- **Make it yours:** keymaps in the style of DataGrip and VS Code, shortcuts you change by pressing the keys, high-contrast and own themes, your own SQL colours, external tools, and your whole setup in one file for another computer ([customization](docs/user/customization.md)).
+- **Step through PL/pgSQL:** record a run of a function, then go through it forwards and backwards with breakpoints and variables; nothing to install on the server, and everything the run did is undone ([record a run](docs/user/routines.md#record-a-run)).
 - **Export** tables, query results or loaded rows to CSV, JSON or NDJSON without loading them into memory (a 10M-row export stayed within +4 MB in our measurement).
 
 ## Supported
 
 | | |
 |---|---|
-| PostgreSQL | 15, 16, 17, 18 (CI runs the driver tests on each) |
+| PostgreSQL | 15, 16, 17, 18, 19 (CI runs the driver tests on each) |
 | CockroachDB | latest (v26.4) and the previous major (v26.3) in CI |
 | MySQL | 8.0, 8.4 and 9; 8.4 on every pull request ([what works](docs/user/mysql-mariadb.md)) |
-| MariaDB | 10.11 and 11.8; 11.8 on every pull request |
+| MariaDB | 10.11, 11.8 and 12.3; 11.8 on every pull request |
 | SQLite | files opened through the bundled SQLite (see [docs/user/sqlite.md](docs/user/sqlite.md)) |
 | Linux | x86_64 and aarch64; needs a working **Vulkan** driver |
 | macOS | 15 or newer; Apple Silicon and Intel |
 | Windows | 10 or newer, x86_64 |
 
-Managed services (CockroachDB Cloud, RDS, Cloud SQL, Neon, Supabase) have **not** been verified yet. Connection poolers in transaction mode (PgBouncer) are not supported.
+Managed services (CockroachDB Cloud, Amazon RDS, Google Cloud SQL, Azure, Neon, Supabase) have **not** been verified yet. Connection poolers in transaction mode (PgBouncer) are not supported.
 
 ## Install
 
@@ -48,13 +51,13 @@ Download from the [Releases](https://github.com/ProjectRojava/SaveSlot/releases)
 3. Press **Ctrl/Cmd+T** for a query tab, **Ctrl/Cmd+Enter** to run the statement under the cursor.
 4. Press **F1** to see every keyboard shortcut.
 
-More: [the window](docs/user/interface.md) · [keymaps, external tools and moving your settings](docs/user/customization.md) · [connections](docs/user/connections.md) · [schema browser](docs/user/schema-browser.md) · [search & navigation](docs/user/search-and-navigation.md) · [workspaces and files](docs/user/workspaces.md) · [MySQL and MariaDB](docs/user/mysql-mariadb.md) · [data viewer](docs/user/data-viewer.md) · [SQL editor](docs/user/sql-editor.md) · [table structure](docs/user/table-structure.md) · [schema tools](docs/user/schema-tools.md) · [editing data](docs/user/editing-data.md) · [exporting](docs/user/exporting.md) · [importing](docs/user/importing.md) · [copying tables](docs/user/copying.md) · [dump & restore](docs/user/dump-restore.md) · [run a SQL file](docs/user/run-sql-file.md) · [search data](docs/user/data-search.md) · [test data](docs/user/test-data.md) · [extractors](docs/user/extractors.md) · [settings & shortcuts](docs/user/settings.md) · [troubleshooting](docs/user/troubleshooting.md)
+More: [coming from another tool](docs/user/coming-from-another-tool.md) · [the window](docs/user/interface.md) · [keymaps, external tools and moving your settings](docs/user/customization.md) · [connections](docs/user/connections.md) · [schema browser](docs/user/schema-browser.md) · [search & navigation](docs/user/search-and-navigation.md) · [workspaces and files](docs/user/workspaces.md) · [MySQL and MariaDB](docs/user/mysql-mariadb.md) · [data viewer](docs/user/data-viewer.md) · [SQL editor](docs/user/sql-editor.md) · [table structure](docs/user/table-structure.md) · [schema tools](docs/user/schema-tools.md) · [editing data](docs/user/editing-data.md) · [exporting](docs/user/exporting.md) · [importing](docs/user/importing.md) · [copying tables](docs/user/copying.md) · [dump & restore](docs/user/dump-restore.md) · [run a SQL file](docs/user/run-sql-file.md) · [search data](docs/user/data-search.md) · [test data](docs/user/test-data.md) · [extractors](docs/user/extractors.md) · [settings & shortcuts](docs/user/settings.md) · [troubleshooting](docs/user/troubleshooting.md)
 
 ## Known limitations (beta)
 
 Unsigned builds · `OFFSET` paging is slow deep into huge tables · no SSH tunnels, no built-in cloud IAM authentication (AWS RDS, Google Cloud SQL, Azure: generate the token with the provider's CLI and use the **Command** password source) · PostgreSQL tables without a primary key or a NOT NULL unique key are read-only · generated PostgreSQL DDL leaves out triggers, rules, policies, grants and ownership · some VMs and remote desktops lack Vulkan and will not start.
 
-**Accessibility: not verified.** The interface scales (Settings → Interface size) and the main flows have keyboard shortcuts, but screen-reader support (VoiceOver, Narrator/NVDA, Orca), focus order and contrast have not been checked on any platform.
+**Accessibility: not verified.** The interface scales (Settings → Interface size) and the main flows have keyboard shortcuts, and the two high-contrast themes are tested for their contrast. Screen-reader support (VoiceOver, Narrator/NVDA, Orca) and focus order have not been checked on any platform.
 
 ## Build from source
 

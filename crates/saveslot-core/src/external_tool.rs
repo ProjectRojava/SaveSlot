@@ -236,6 +236,16 @@ pub(crate) fn secret_argument(arguments: &[String]) -> Option<usize> {
     })
 }
 
+/// Whether a program could take the name for an option or, as `psql` does with a database, for a
+/// connection string. A workspace somebody shared can choose these names.
+pub fn could_be_misread(placeholder: Placeholder, value: &str) -> bool {
+    match placeholder {
+        Placeholder::Host | Placeholder::User => value.starts_with('-'),
+        Placeholder::Db => value.starts_with('-') || value.contains('=') || value.contains("://"),
+        _ => false,
+    }
+}
+
 impl ExternalTool {
     /// The program and its arguments as they are written, on one line to be read.
     pub fn command_line(&self) -> String {

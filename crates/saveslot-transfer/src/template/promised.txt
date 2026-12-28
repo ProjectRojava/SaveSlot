@@ -1,0 +1,26 @@
+table public.items PostgreSQL
+id: int8, integer, not known
+ok: bool, bool, not known
+price: numeric, numeric, not known
+half: float8, float, not known
+note: text, text, not known
+day: date, date, not known
+0 plain: 1 true 1234.50 0.5 a|b, <c> it's 2026-01-31|
+0 quote_ident: "note"|
+0 quote_literal: 1 TRUE 'a|b, <c> it''s'|
+0 json: 1 true "1234.50" "a|b, <c> it's"|
+0 csv_escape: "a|b, <c> it's" a|b, <c> it's|
+0 xml_escape: a|b, &lt;c&gt; it's|
+0 md_escape: a\|b, <c> it's|
+0 format_number: 1,234.5 a|b, <c> it's|
+0 format_date: 31.01.2026 a|b, <c> it's|
+1 plain: 2     |
+1 quote_ident: "note"|
+1 quote_literal: 2 NULL NULL|
+1 json: 2 null null null|
+1 csv_escape:  |
+1 xml_escape: |
+1 md_escape: |
+1 format_number:  |
+1 format_date:  |
+end

@@ -4,108 +4,80 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+SaveSlot 0.10 is about fitting in: bring your connections from another tool, keep its shortcuts, run your own programs, and take your setup to another computer. It also compares databases with folders of SQL files, steps through PL/pgSQL functions, and makes schema compare safer.
+
+**Before you update:** SaveSlot 0.9 cannot read connections saved by this version. If you go back, 0.9 renames the file, which is kept, and starts with an empty list. It also cannot open model snapshots saved by this version; this version opens those of 0.9.
+
+**Check old scripts:** a schema compare script made with 0.7.0 to 0.9.0 could delete things you had not ticked, such as a column or partition with its data, a constraint or a key. Check such scripts before you run them, or make them again.
+
 ### Added
 
-- DDL folders: open a folder of `.sql` files as a data source to browse it, write SQL against it and compare it with a database. Nothing in it runs.
-- When a newer version of SaveSlot saved your files, SaveSlot now stops and tells you which version you need. It changes nothing.
-- SaveSlot warns you when it cannot keep the text of your consoles and unsaved files for the next start. It asks before you quit or disconnect, so you can save the text first.
-- Settings has a **Keymap** page: choose shortcuts in the style of SaveSlot, DataGrip or VS Code, find a command by name or keys, and reset what you changed. F1 leads there too.
-- Settings → Keymap: change a shortcut by pressing the keys. SaveSlot tells you what else uses them and offers a way out. **Press keys** finds what a shortcut does.
-- **Run configurations:** save how you run a script (data source, database, schema, transaction mode and parameter values), then run it again from the title bar or search. Keep it on this computer or share it in the workspace; passwords and tokens are never saved.
 - **Import connections** from DBeaver, DataGrip and Beekeeper Studio. You see what was found and what does not come along before anything is saved. Passwords are never read; SaveSlot asks when you connect.
-- Run configurations made from a console keep their own copy of the script as a SQL file, so you can change or close the console. If that file is gone, SaveSlot offers to use another script, and it warns you before you move one to the trash.
-- Two themes with high contrast: SaveSlot High Contrast Light and SaveSlot High Contrast Dark.
-- Settings → Editor → **SQL colours**: choose your own colours for keywords, tables, strings and more, for dark and for light themes. They stay when you change the theme.
-- Your own theme files show as soon as you save them. If a file breaks, SaveSlot says what is wrong and keeps the last good version.
-- **External tools:** run your own programs on the file, selection or data source in front of you, from search. Set them up in Settings → External tools.
-- **Export and import settings:** take your settings, shortcuts, themes, templates, tools and connections to another computer in one file, without passwords. An import shows what it would change and never deletes anything of yours.
+- **Keymaps:** choose shortcuts in the style of SaveSlot, DataGrip or VS Code in Settings → Keymap, and change any of them by pressing the keys. SaveSlot tells you what else uses them.
+- **Run configurations:** save how you run a script (data source, database, schema, transaction mode and parameter values), then run it again from the title bar or search. Keep it on this computer or share it in the workspace; passwords and tokens are never saved.
+- **DDL folders:** open a folder of `.sql` files as a data source to browse it, write SQL against it and compare it with a database. Nothing in it runs.
 - **Record a PL/pgSQL run (PostgreSQL):** run a function once, then step through it forwards and backwards with breakpoints, variables and the call stack. Nothing to install on the server, and everything the run did is undone.
+- **External tools:** run your own programs on the file, selection or data source in front of you. Set them up in Settings → External tools.
+- **Export and import settings:** take your settings, shortcuts, themes, templates, tools and connections to another computer in one file, without passwords. An import shows what it would change and never deletes anything of yours.
+- Two themes with high contrast, and your own **SQL colours** in Settings → Editor. Your own theme files show as soon as you save them.
+- PostgreSQL 19 and MariaDB 12.3 are supported. The editor knows PostgreSQL's new `ON CONFLICT … DO SELECT` and `IGNORE NULLS`, and says so when your server is too old for them.
+- When a newer version of SaveSlot saved your files, SaveSlot now stops and tells you which version you need. It changes nothing.
+- SaveSlot warns you when it cannot keep the text of your consoles and unsaved files for the next start, so you can save it first.
 
 ### Changed
 
-- A query parameter named like a private key is hidden while you type and never remembered.
-- SaveSlot 0.9 can no longer read connections saved by this version: it renames the file, which is kept, and starts with an empty list.
-- SaveSlot 0.9 cannot open model snapshots saved by this version. This version still opens those saved with 0.9.
-- Schema compare: a file of a DDL folder that cannot be read is now listed, and the rest are compared. Links are listed too, and `.git` is left out.
-- Find action: some commands have clearer names, such as "Show file history" and "Toggle query history".
+- PostgreSQL: importing a file and copying rows into a table is more than twice as fast.
+- Large query results take less memory.
+- PostgreSQL and CockroachDB: with the log level `debug`, SaveSlot no longer writes the statements you run and their values to the log.
 - Your own shortcuts are now in `keymap.toml`, and SaveSlot moves the ones you have there. Each now works only where its command does, so it no longer takes a key away from typing.
-- Questions such as "Discard your changes?": Enter now presses the button that has the focus, which is Cancel at first. Press Tab, then Enter, to confirm.
 - Shortcuts: on macOS, Replace is now Cmd+Alt+F. On Windows and Linux, query history is now Ctrl+Alt+H, and Replace keeps Ctrl+H.
-- Theme set to System: SaveSlot now changes between light and dark when your system does. Ctrl/Cmd+Alt+T lasts until then and is not remembered for the next start.
-- Saving Settings no longer undoes a switch with Ctrl/Cmd+Alt+T.
-- SaveSlot tells you when the theme you chose is missing.
-- Schema compare is easier to read: it says which side the script changes, groups the changes by kind of object, and shows a view that is dropped and made again as one line.
-- The tabs of the search window stand out from the results and have icons.
-- The page without connections names MySQL and MariaDB too.
+- Questions such as "Discard your changes?": Enter now presses the button that has the focus, which is Cancel at first. Press Tab, then Enter, to confirm.
+- Schema compare is easier to read: it says which side the script changes, groups the changes by kind of object, and lists files it could not read.
+- Theme set to System: SaveSlot now changes between light and dark when your system does. It tells you when the theme you chose is missing.
+- Some commands in Find action have clearer names, such as "Show file history" and "Toggle query history".
+- Search no longer lists long names that only happen to have your letters somewhere: they now have to start at the beginning of a word.
 
 ### Fixed
 
-- PostgreSQL: the routine editor no longer underlines a function as wrong because of a `#variable_conflict` line, or because of a text in its settings or in a parameter's default.
+- **Schema compare makes only the changes you tick.** Ticking a change also ticks what it needs. If a script would delete something else, SaveSlot writes none and says what to tick.
+- Schema compare no longer loses triggers, indexes, privileges or comments when a view, a materialized view or a partition is replaced, and names tables in other schemas that would lose data.
+- Schema compare finds a changed constraint, key or unique index also when it has another name, and never drops it without its new version.
+- PostgreSQL: dropping a column no longer deletes it, with its data, from the tables that inherit from that table (`INHERITS`).
+- MySQL and MariaDB: schema compare scripts no longer stop halfway at foreign keys and their indexes.
+- SQLite: schema compare and the table dialog show whether a key column can hold NULL, keep triggers, and no longer replace NULLs in an `INTEGER PRIMARY KEY DESC` column. A snapshot from an older version can show this as a difference.
+- CockroachDB, MySQL and MariaDB: renaming a column of a unique key in the table dialog keeps the key's index as it was.
+- CockroachDB: SaveSlot tells you before running a change when the server cannot change a column's type, and what to do instead.
+- CockroachDB: stopping a statement no longer sometimes stops the next one too.
 - MySQL and MariaDB: choosing a schema in the SQL editor works, and a file mapped to a schema runs in it. Before, SaveSlot said it was set, but the file ran in the old one.
-- SQLite: the SQL editor no longer shows a schema list, which did nothing but fail.
 - A file mapped to a schema does not run when that schema cannot be set. SaveSlot shows why.
-- Button tooltips and the hints on an empty page show the shortcut of every command that has one.
-- macOS and Linux: Cmd/Ctrl+Shift+/ for a block comment and the shortcuts that fold and unfold everything work.
-- Workspaces: saving a second data source no longer damages the workspace file.
-- PostgreSQL: loading a schema no longer fails when someone drops a table at that moment.
-- CockroachDB: loading a schema no longer fails when someone drops a function at that moment.
-- PostgreSQL and CockroachDB: when a schema change replaces a view, privileges and comments the new view should not have are now removed.
-- SQLite: formatting no longer breaks a name in backticks right after an operator.
-- Formatting an unfinished `WITH` query no longer adds an empty line each time.
-- CockroachDB: SaveSlot now tells you before running a change when the server cannot change a column's type, and what to do instead.
-- MySQL, MariaDB and SQLite: editing a table no longer asks you to confirm again when only an unrelated table, view or trigger changed.
-- After you discard edits in a query result, disconnecting or closing a file's tab no longer asks about them again.
 - MySQL: schemas load again on the newest MySQL 9 releases.
-- PostgreSQL 15 and older: comparing schemas with a newer server no longer reports some identical views as different.
-- The notice of a failed refresh is now titled "Objects not refreshed", not "Session limit".
-- SQLite connections no longer show "Copy connection string", which did nothing there.
-- SQLite: schema compare, DDL and the table dialog now show whether a key column can hold NULL, which SQLite allows for most keys without `NOT NULL`. A snapshot from an older version can show this as a difference.
-- SQLite: changing a table with an `INTEGER PRIMARY KEY DESC` column no longer replaces the NULLs in it with numbers.
-- CockroachDB, MySQL and MariaDB: renaming a column of a unique key in the table dialog no longer replaces the key's index with a plain ascending one.
-- Schema compare: a script could delete things you had not ticked, even with the default ticks: a column or partition with its data, a constraint or a key. Check scripts made with 0.7.0 to 0.9.0 before you run them.
-- Schema compare: a script now makes only the changes you tick. If it cannot, SaveSlot writes no script and says what to tick.
-- Schema compare: a changed constraint, key or unique index is no longer dropped without its new version, also when that has another name.
-- Schema compare: ticking a change now also ticks what it uses, or what still uses the object it drops.
-- PostgreSQL: schema compare no longer loses triggers unnoticed when a partition is taken out of its table.
-- PostgreSQL and CockroachDB: schema compare no longer loses an index unnoticed when a materialized view is dropped and made again.
-- PostgreSQL and CockroachDB: in schema compare, a view or function that is only dropped and made again keeps its privileges and comment.
-- SQLite: schema compare and the table dialog no longer drop a trigger that writes the name of its table or view in other capitals.
-- MySQL and MariaDB: schema compare no longer takes a unique key on the start of a column for one on the whole column.
-- Schema compare: choosing the other direction while a comparison runs now changes the script too.
-- PostgreSQL: schema compare now names the partitions in other schemas that are deleted, or lose a column, with their partitioned table.
-- PostgreSQL: dropping a column in schema compare or the table dialog no longer deletes it, with its data, from the tables that inherit from that table (`INHERITS`).
-- MySQL and MariaDB: a schema compare script no longer stops halfway when it removes the only index that a foreign key uses. The foreign key gets an index of its own in the same step.
-- MySQL and MariaDB: a schema compare script no longer stops halfway when a foreign key moves to another column, or an index takes the name of a removed foreign key.
-- SQLite: comparing with DDL files now finds a table that an index, trigger, foreign key or `ALTER TABLE` writes in other capitals.
-- CockroachDB: comparing with DDL files now reads `INT` and `INTEGER`, and arrays of them, as 8 bytes.
-- `INSERT` statements no longer show a false "Column is ambiguous" problem.
-- The "Column is ambiguous" problem now suggests a name that works in your query: the alias, if the table has one.
+- PostgreSQL and CockroachDB: loading a schema no longer fails when someone drops a table or a function at that moment.
+- MySQL and MariaDB: connecting through a proxy works on a connection without TLS.
+- MySQL: importing or copying rows into a MyISAM table works on servers with GTID checks, which newer MySQL 9 releases have. Before, only the first row arrived.
+- Workspaces: saving a second data source no longer damages the workspace file, and one that this version cannot read is left out by name.
+- Workspaces: a web address with a key in it, such as `?apikey=…`, is refused like one with a password. A parameter named like a password or a key (`:key`, `:pin`, `:access_key`) is hidden while you type and never remembered or saved.
+- The editor no longer shows false problems for `INSERT` statements ("Column is ambiguous") and for some PL/pgSQL functions.
+- Formatting keeps a comment behind a comma or an opening bracket on its line, no longer adds empty lines to an unfinished query, and no longer changes minus signs before a comment (MySQL and MariaDB) or names in backticks (SQLite).
+- Extractor templates: `quote_ident` uses backticks on MySQL and MariaDB, and `csv_escape` accepts `delimiter=";"` as documented.
 - Dump and restore: a message with characters that are not valid text no longer stops the program halfway.
-- Side-by-side comparisons: the right side now lines up under its heading.
-- Search: an action that you choose with Enter now runs.
-- Workspaces and run configurations: a web address with a key in it, such as `?apikey=…`, is now refused like one with a password. A parameter with `pwd` in its name is no longer remembered.
-- Background Tasks: logs are shown in the code font, so their columns line up. The SQL preview when you copy a table is too.
-- Screen readers now read every field name in forms and dialogs, and every row of lists such as sessions, jobs and search results. Before, they could miss all but the first. The connection list and the explorer are not read yet.
-- CockroachDB: stopping a statement no longer sometimes stops the next one too, for example a filter applied right after stopping a slow sort.
-- Shortcuts in the SQL editor: "Go to file" now works there, and on macOS also Back, Forward and "Search sources".
-- Selecting twice with Shift and a click no longer opens the search.
-- Shortcuts keep working when the part of the window you were in goes away.
-- Hints, tooltips and the filter fields show the shortcuts that are really in use, on macOS with Cmd. A shortcut of two steps is shown whole.
-- Switching themes no longer leaves the SQL colours, fonts or shadows of the theme before.
-- Your own themes: buttons can be read when the theme names no colour for their text.
-- Your own themes: a theme without a name is now listed as a mistake instead of shown without one.
-- Settings shows long theme names on two lines instead of cutting them off.
-- When SaveSlot cannot save a settings file, for example because the disk is full, it no longer leaves an empty `.tmp` file behind.
-- Search no longer lists long names that only happen to have your letters somewhere: they now have to start at the beginning of a word.
-- Comparing two texts: long lines now wrap instead of running out of the window.
-- The hint in the explorer's filter field is no longer cut off when the explorer is narrow.
-- Background Tasks: the button beside a task is no longer cut off on the right.
+- MySQL, MariaDB and SQLite: editing a table no longer asks you to confirm again when only an unrelated table, view or trigger changed.
+- After you discard edits in a query result, disconnecting or closing the tab no longer asks about them again.
+- Shortcuts that did nothing now work: folding and unfolding everything and block comments (macOS and Linux), "Go to file" in the SQL editor, and an action you choose with Enter in the search. They keep working when the part of the window you were in goes away.
+- Tooltips, hints and filter fields show the shortcuts that are really in use.
+- Your own themes: buttons can be read when the theme names no colour for their text, and nothing of the theme before stays behind.
+- Screen readers now read every field name in forms and dialogs, and every row of lists such as sessions, jobs and search results. The connection list and the explorer are not read yet.
+- Comparing two texts: long lines wrap, and the right side lines up under its heading.
 
 ### Internal
 
+- Performance of v0.10 against every budget, with the two that led to a faster or smaller result, and a new budget for CSV imports: three times as long as `psql \copy` (`docs/perf/v0.10.md`). Making them faster is a priority for v0.11 (phase 21.5). `measure_tests.rs`, `soak_tests.rs` and `import_perf.rs` measure what had no number; `--perf` also times the start and the tree.
+- Security review of what is new in v0.10, with its findings fixed: secret parameter names, names a tool could take for an option, statements in debug logs, and what an import shows and leaves alone.
+- ADR-107: what stays stable from v0.10 (files, action names, extractor templates, flags). Example files of v0.10 of every kind and a list of action names are now tests.
 - Updated dependencies. SaveSlot is built with one TLS library (`ring`) only, map tiles included. RUSTSEC-2026-0724 (`zbus`, Linux) has no fix for the version GPUI needs and is listed as an exception.
+- The late-cancel tests open their sessions one at a time: CockroachDB can give sessions opened at the same instant the same cancel key (ADR-099).
+- The plan for the v0.10 release (phase 18) covers what exists today. Signing, automatic updates, package managers and the documentation site move to a later version.
 - Reworked after a look at every v0.10 screen: problems of a DDL folder, the Keymap page and its box, the **Run** menu, connection import, settings export and import, recorded runs, edited cells in high contrast and the quit question. `ui.rs` has the shared pieces: `panel`, `rows`, `message`, `segments`, `key_caps`.
-- Recorded runs: the decision (ADR-106), the copy in `saveslot-lang::recording`, the stepping in `saveslot-core::recording`, the run in `saveslot-pg::record`. The weekly check runs them on PostgreSQL 14 to 18.
+- Recorded runs: the decision (ADR-106), the copy in `saveslot-lang::recording`, the stepping in `saveslot-core::recording`, the run in `saveslot-pg::record`. The weekly check runs them on PostgreSQL 14 to 19.
 - Small points from the reviews of phases 17k and 17l: exact text in an import's "Look at these first", unknown keys inside a connection are named, Windows finds tools with a dot in their name and has tests that run one, breakpoints beside blank lines, scrolling a recording's lists by keyboard, and a speed test for long routines.
 - Design and build plan for recording a PL/pgSQL run and stepping through it, instead of a debugger that needs a server extension (`docs/superpowers/specs/2026-12-27-routine-recording-design.md`, `docs/superpowers/plans/2026-12-27-routine-recording.md`).
 - Design, build plan and decisions (ADR-104, ADR-105) for external tools and the settings archive (`docs/superpowers/specs/2026-12-26-external-tools-and-settings-archive-design.md`).
@@ -152,6 +124,9 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - The fuzz job runs again; it was built with stable Rust, which cannot fuzz.
 - The explain and search cancel tests no longer fail now and then.
 - ADR-068: every migration script is checked for what it would delete without a tick, and property tests run randomly ticked scripts on SQLite and PostgreSQL.
+- Integration and weekly tests: PostgreSQL 19 and MariaDB 12.3. The weekly fuzz run has a job per target, with new targets for the keymap and for files from other tools; the parser and formatter targets cover MySQL and MariaDB.
+- A scripted run of two hours checks that memory and open files stay flat (`soak_tests.rs`), and a property test reads any theme file.
+- User pages read against the app, with a new page for people who come from another tool. This section was shortened from 130 entries.
 
 ## [0.9.0] - 2026-12-24
 

@@ -929,7 +929,7 @@ fn fetch_clause(p: &mut Parser<'_>) {
     m.complete(p, FETCH_CLAUSE);
 }
 
-fn locking_clause(p: &mut Parser<'_>) {
+pub(super) fn locking_clause(p: &mut Parser<'_>) {
     let m = p.start();
     p.bump(); // FOR
     if p.eat_keyword("no") {

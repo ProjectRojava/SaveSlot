@@ -124,6 +124,60 @@ fn the_row_index_and_context_are_available() {
     assert!(out.ends_with("11999=11999\n"), "{}", &out[out.len() - 40..]);
 }
 
+/// Every name in `docs/user/extractors.md`, with its result. Templates people wrote for v0.10
+/// rely on them (ADR-107): more may come, but what this test expects does not change.
+#[test]
+fn what_the_documentation_promises_keeps_its_result() {
+    let t = Template::compile("promised", include_str!("promised.jinja")).unwrap();
+    assert_eq!(t.extension(), "promise");
+    let columns = pg_cols(&[
+        ("id", "int8"),
+        ("ok", "bool"),
+        ("price", "numeric"),
+        ("half", "float8"),
+        ("note", "text"),
+        ("day", "date"),
+    ]);
+    let rows = [
+        row(&[
+            Some("1"),
+            Some("t"),
+            Some("1234.50"),
+            Some("0.5"),
+            Some("a|b, <c> it's"),
+            Some("2026-01-31"),
+        ]),
+        row(&[Some("2"), None, None, None, None, None]),
+    ];
+    let mut out = Vec::new();
+    let mut w = TemplateWriter::new(&mut out, t, src());
+    w.begin(&columns).unwrap();
+    w.write_rows(&rows).unwrap();
+    w.finish().unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        include_str!("promised.txt")
+    );
+}
+
+/// The document and the test above name the same helpers.
+#[test]
+fn every_documented_helper_is_promised() {
+    let doc = include_str!("../../../../docs/user/extractors.md");
+    let helpers: Vec<&str> = doc
+        .lines()
+        .skip_while(|l| !l.starts_with("## Helpers"))
+        .filter_map(|l| l.strip_prefix("| `")?.split('(').next())
+        .collect();
+    assert_eq!(helpers.len(), 8, "{helpers:?}");
+    for helper in helpers {
+        assert!(
+            include_str!("promised.jinja").contains(helper),
+            "{helper} is documented and not in promised.jinja"
+        );
+    }
+}
+
 #[test]
 fn a_template_without_a_row_macro_says_what_it_needs() {
     let e = Template::compile("t", "hello").unwrap_err();

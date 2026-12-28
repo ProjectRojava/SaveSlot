@@ -1,0 +1,4 @@
+{"folders":{"Prod":{}},"connections":{
+"c1":{"provider":"postgresql","driver":"postgres-jdbc","name":"Shop","folder":"Prod/EU","read-only":true,"configuration":{"host":"h","port":"5432","database":"d","user":"app","url":"jdbc:postgresql://h:5432/d?sslmode=require","type":"prod","color":"200,30,30","handlers":{"postgre_ssl":{"type":"CONFIG","enabled":true,"properties":{"sslMode":"verify-full","ssl.ca.cert":"/certs/ca.crt"}},"ssh_tunnel":{"type":"TUNNEL","enabled":true,"properties":{"host":"jump","port":22}}}}},
+"c2":{"provider":"mysql","driver":"mysql8","name":"Blog","configuration":{"host":"m","port":3306,"database":"blog"}},
+"c3":{"provider":"sqlite","driver":"sqlite_jdbc","name":"Notes","configuration":{"database":"/tmp/app.db"}}}}

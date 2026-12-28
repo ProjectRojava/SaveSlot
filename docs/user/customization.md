@@ -122,7 +122,8 @@ An example for [pgFormatter](https://github.com/darold/pgFormatter), which shows
 | `$DATASOURCE_DB` | the database of the tab; for SQLite the path of the file |
 | `$DATASOURCE_USER` | the user |
 
-- A tool never gets the password. Let it ask, or let it read its own password file.
+- A tool never gets the password from SaveSlot. Let it ask, or let it read its own password file. It does see the environment variables SaveSlot was started with, so a password you keep in one is there for it too.
+- A server, user or database whose name starts with `-`, and a database with `=` or `://` in it, is not passed on: the program could read it as an option.
 - If a placeholder has no value, for example because nothing is selected, the program does not start and SaveSlot says why.
 - `${FILE}_old` is for text right behind a placeholder. `$$` is a dollar sign.
 - With a proxy, the server and port are the server's own. The tool does not use the proxy.
@@ -172,8 +173,8 @@ Not in the file: query history, consoles, scratches, bookmarks, run configuratio
 
 **Settings → Advanced → Import settings…** shows what each part would add and change. Nothing changes until you click **Import**.
 
-- An import adds and updates. It never deletes anything of yours.
-- **Look at these first** lists what starts programs, runs SQL, reads passwords from elsewhere or allows more than now. Tick only what you know. Quotes, line breaks and invisible characters are written out there, such as `\n` or `\u{202e}`, so nothing can hide. A connection without its tick still comes in, asks for its password and has no script.
+- An import adds and updates. It never deletes anything of yours, so limits that would shorten your history are left out.
+- **Look at these first** lists what starts programs, runs SQL, reads passwords from elsewhere, sends the places you look at to another map server or allows more than now. Tick only what you know. Quotes, line breaks and invisible characters are written out there, such as `\n` or `\u{202e}`, so nothing can hide. A connection without its tick still comes in, asks for its password and has no script.
 - A connection you already have (same server, database and user) gets the new name, folder, colour, time limits and shown schemas. Its password, TLS, read-only and production tag stay. Its folder and colour stay too if your rules for risky statements ask for more there.
 - Every other connection is new and asks for its password when you connect. If it goes through a proxy, the preview says which one.
 - Themes, shortcuts and settings apply at once. An open connection changes when you connect again.

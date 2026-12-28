@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ["15", "16", "17", "18"]
+        pg: ["15", "16", "17", "18", "19"]
         # CockroachDB N (latest) and N-1. Update both when a new major ships.
         crdb: ["latest", "latest-v26.3"]
     services:
@@ -69,15 +69,15 @@ jobs:
           SAVESLOT_TEST_CRDB_URL: postgresql://root@localhost:26258/defaultdb?sslmode=disable
         run: cargo test --locked -p saveslot-conformance --test ddl_property -- --nocapture
       - name: Dump and restore with the client tools (Phase 13g)
-        # The newest client reads every older server; Ubuntu's own is too old for PG 17 and 18.
+        # The newest client reads every older server; Ubuntu's own is too old for PG 17 and later.
         run: |
           sudo apt-get install -y postgresql-common
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-client-18
+          sudo apt-get install -y postgresql-client-19
           cargo test --locked -p saveslot-conformance --test dump_restore -- --nocapture
         env:
           SAVESLOT_TEST_PG_URL: postgresql://saveslot:saveslot@localhost:54320/saveslot
-          SAVESLOT_TEST_PG_BIN: /usr/lib/postgresql/18/bin
+          SAVESLOT_TEST_PG_BIN: /usr/lib/postgresql/19/bin
 
   mysql:
     name: MySQL or MariaDB ${{ matrix.server }}

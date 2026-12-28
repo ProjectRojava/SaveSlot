@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, AppContext as _, AsyncWindowContext, Context, Entity, WeakEntity, Window};
 use saveslot_core::external_tool::{
-    ExternalTool, NotExpanded, Placeholder, ToolOutput, ToolProblem,
+    ExternalTool, NotExpanded, Placeholder, ToolOutput, ToolProblem, could_be_misread,
 };
 use saveslot_core::tasks::{TaskKind, TaskState};
 use saveslot_pg::tools::{Program, ToolEvent, ToolExit, ToolKiller, find_program, run_program};
@@ -114,17 +114,22 @@ impl MainWindow {
 
     fn placeholder_value(&self, p: Placeholder, cx: &App) -> Result<String, String> {
         let profile = &self.conns.read(cx).profile;
+        let networked = profile.is_networked();
         let of_source = |value: Option<String>, what: String| {
             let value = value.filter(|v| !v.trim().is_empty());
-            value.ok_or_else(|| {
+            let value = value.ok_or_else(|| {
                 t!(
                     "tools-source-has-no",
                     source = profile.name.clone(),
                     what = what
                 )
-            })
+            })?;
+            // The path of a file is only a path.
+            if networked && could_be_misread(p, &value) {
+                return Err(t!("tools-value-misread", value = value));
+            }
+            Ok(value)
         };
-        let networked = profile.is_networked();
         let q = self.query_in_front().map(|q| q.read(cx));
         let file = q.and_then(QueryTab::file).map(|f| f.path.as_path());
         match p {

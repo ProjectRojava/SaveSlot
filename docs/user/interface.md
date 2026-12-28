@@ -54,4 +54,4 @@ Before it deletes, discards or disconnects, SaveSlot asks. **Cancel** has the fo
 
 ## Size and colours
 
-Settings → General picks the theme for light and dark mode, the pastel hue and the interface scale (100–200 %). The interface is sized for a dense desktop tool (14 px text at 100 %); raise the scale if you prefer larger text.
+Settings → Appearance picks the theme for light and dark mode, the pastel hue and the interface scale (100–200 %). The interface is sized for a dense desktop tool (14 px text at 100 %); raise the scale if you prefer larger text.

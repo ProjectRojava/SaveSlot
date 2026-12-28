@@ -8306,6 +8306,7 @@ dependencies = [
  "futures-channel",
  "gpui-kit",
  "lsp-types",
+ "proptest",
  "resvg",
  "saveslot-core",
  "saveslot-diagram",

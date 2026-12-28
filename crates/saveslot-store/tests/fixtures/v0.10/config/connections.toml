@@ -1,0 +1,172 @@
+version = 2
+needs = "0.10.0"
+
+[[connections]]
+id = "6f1b0f9e-0000-4000-8000-000000000001"
+name = "Shop"
+folder = "Prod/EU"
+host = "shop.example"
+port = 10001
+database = "shop"
+user = "app"
+auth = "password"
+read_only = true
+connect_timeout = 20
+
+[connections.color]
+kind = "prod"
+
+[connections.transport]
+kind = "socks5"
+host = "proxy.example"
+port = 1080
+user = "app"
+
+[connections.session]
+app_name_suffix = ""
+startup_script = "SET search_path TO sales;"
+keepalive_secs = 0
+
+[[connections.session.extra_sets]]
+key = "work_mem"
+value = "64MB"
+
+[connections.auth_source]
+kind = "command"
+program = "op"
+args = [
+    "read",
+    "op://vault/shop",
+]
+
+[connections.tls]
+mode = "verify-full"
+ca_path = "/certs/ca.crt"
+client_cert = "/certs/client.crt"
+client_key = "/certs/client.key"
+
+[connections.options]
+"saveslot.timezone" = "UTC"
+
+[[connections]]
+id = "6f1b0f9e-0000-4000-8000-000000000002"
+name = "Ledger"
+engine = "cockroach"
+host = "ledger.example"
+port = 10002
+database = "shop"
+user = "app"
+auth = "password"
+read_only = false
+connect_timeout = 10
+
+[connections.color]
+kind = "custom"
+rgb = [
+    1,
+    2,
+    3,
+]
+
+[connections.auth_source]
+kind = "env-var"
+name = "LEDGER_ACCESS"
+
+[connections.tls]
+mode = "prefer"
+
+[connections.options]
+
+[[connections]]
+id = "6f1b0f9e-0000-4000-8000-000000000003"
+name = "Blog"
+engine = "mysql"
+host = "blog.example"
+port = 10003
+database = "shop"
+user = "app"
+auth = "password"
+read_only = false
+connect_timeout = 10
+
+[connections.color]
+kind = "none"
+
+[connections.transport]
+kind = "http-connect"
+host = "proxy.example"
+port = 3128
+
+[connections.auth_source]
+kind = "my-cnf"
+
+[connections.tls]
+mode = "prefer"
+
+[connections.options]
+
+[[connections]]
+id = "6f1b0f9e-0000-4000-8000-000000000004"
+name = "Wiki"
+engine = "mariadb"
+host = "wiki.example"
+port = 10004
+database = "shop"
+user = "app"
+auth = "password"
+read_only = false
+connect_timeout = 10
+
+[connections.color]
+kind = "none"
+
+[connections.auth_source]
+kind = "ask-every-time"
+
+[connections.tls]
+mode = "prefer"
+
+[connections.options]
+
+[[connections]]
+id = "6f1b0f9e-0000-4000-8000-000000000005"
+name = "Notes"
+engine = "sqlite"
+host = "localhost"
+port = 5432
+database = "main"
+user = "postgres"
+auth = "none"
+read_only = true
+connect_timeout = 10
+
+[connections.sqlite]
+path = "/data/notes.db"
+open_mode = "read-only"
+journal_mode = "wal"
+foreign_keys = true
+
+[connections.color]
+kind = "none"
+
+[connections.tls]
+mode = "prefer"
+
+[connections.options]
+
+[[connections]]
+id = "6f1b0f9e-0000-4000-8000-000000000006"
+name = "Schema files"
+engine = "postgres"
+database = "Schema files"
+
+[connections.ddl]
+path = "/work/schema"
+schema = "sales"
+read_first = ["types.sql"]
+
+[[folders]]
+path = "Prod"
+
+[folders.color]
+kind = "prod"

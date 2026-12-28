@@ -9,12 +9,12 @@ use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 /// Keep the guard alive for the process lifetime so buffered log lines are flushed.
 pub fn init_logging(log_dir: &Path, verbose: bool, level: &str) -> Option<WorkerGuard> {
     let default = if verbose {
-        "info,saveslot_app=debug,saveslot_pg=debug".to_owned()
+        "info,saveslot=debug"
     } else {
-        level.to_owned()
+        level
     };
-    let filter =
-        EnvFilter::try_from_env("SAVESLOT_LOG").unwrap_or_else(|_| EnvFilter::new(&default));
+    let asked = std::env::var("SAVESLOT_LOG").ok();
+    let filter = filter_for(asked.as_deref().unwrap_or(default));
     let stderr = fmt::layer().with_writer(std::io::stderr);
     let (file_layer, guard) = match std::fs::create_dir_all(log_dir) {
         Ok(()) => {
@@ -33,6 +33,16 @@ pub fn init_logging(log_dir: &Path, verbose: bool, level: &str) -> Option<Worker
         .with(file_layer)
         .init();
     guard
+}
+
+/// At `debug` the PostgreSQL library writes every statement and its values. A log is something
+/// people send around, so that takes naming the library.
+fn filter_for(text: &str) -> EnvFilter {
+    if text.contains("tokio_postgres") {
+        EnvFilter::new(text)
+    } else {
+        EnvFilter::new(format!("tokio_postgres=info,{text}"))
+    }
 }
 
 /// Install a panic hook that logs the panic with a backtrace and writes `crash-<ts>.txt`.
@@ -71,6 +81,24 @@ pub fn write_crash_file(dir: &Path, report: &str) -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn statements_and_values_are_not_logged_unless_asked_for_by_name() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+        let logs = |filter: EnvFilter| {
+            let all = tracing_subscriber::registry().with(filter);
+            tracing::subscriber::with_default(all, || {
+                (
+                    tracing::enabled!(target: "tokio_postgres::query", tracing::Level::DEBUG),
+                    tracing::enabled!(target: "saveslot_pg", tracing::Level::DEBUG),
+                )
+            })
+        };
+        assert_eq!(logs(filter_for("debug")), (false, true));
+        assert_eq!(logs(filter_for("trace")), (false, true));
+        assert_eq!(logs(filter_for("error")), (false, false));
+        assert_eq!(logs(filter_for("debug,tokio_postgres=debug")), (true, true));
+    }
 
     #[test]
     fn crash_file_is_written_and_detected_by_store() {

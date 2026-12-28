@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Draft. Fill in 21.1 at v0.10 feature freeze |
+| **Status** | Draft. 21.1 filled in at the v0.10 freeze (2026-12-27) |
 | **Milestone** | v0.11.0 |
 | **Depends on** | Phase 18 (v0.10 released); Phases 19 and 20 for the release steps |
 | **Unblocks** | — |
@@ -12,10 +12,11 @@
 
 ## Goal
 
-Finish what v0.10 left at freeze, fix what users report after the first stable-promise release, and ship v0.11.0 with DuckDB and the language server without breaking anything v0.10 promised.
+Make CSV imports faster, finish what v0.10 left at freeze, fix what users report after the first stable-promise release, and ship v0.11.0 with DuckDB and the language server without breaking anything v0.10 promised.
 
 ## In scope
 
+- **Priority: faster CSV imports** ([21.5](#215-faster-csv-imports-priority)), the first work after v0.10
 - Work that moved out of v0.10 at feature freeze
 - Fixes for problems users report on v0.10 (held capacity)
 - Release of v0.11.0: quality gates, packaging for the new engine and the new binary, docs
@@ -27,14 +28,21 @@ Finish what v0.10 left at freeze, fix what users report after the first stable-p
 
 ## Work breakdown
 
+21.5 comes first: the owner made it a priority on 2026-12-28.
+
 ### 21.1 Carry-over from v0.10
 
-Filled in at v0.10 freeze from Phase 18's `later` label. Known candidates today:
+From [phase 18](../v0.10/phase-18-release.md#moved-to-later), at the v0.10 freeze. 17f–17l are all in v0.10. Signing comes first, because the others build on it.
 
-- [ ] DBG-1: recording PL/pgSQL runs, if it did not make v0.10 (Phase 17l).
-- [ ] CU-5 external tools and CU-6 settings export/import, if they moved out of v0.10 (Phase 17k, may slip).
-- [ ] Pageant support for SSH agents on Windows, if `russh` still lacks it (Phase 9 risks).
-- [ ] Features disabled behind a setting during the v0.10 RC cycle (Phase 18 risks): fix and turn back on, or remove.
+- [ ] Signed and notarized macOS builds with a disk image; signed Windows builds with an installer. Needs accounts in the owner's name.
+- [ ] Automatic updates, after signing.
+- [ ] Homebrew, winget, Flathub, AUR, `.rpm`, AppImage; a preview channel; a documentation site.
+- [ ] Two identical builds in CI, and a list of parts (SBOM) for each release.
+- [ ] Audits with NVDA and Orca; performance numbers from Windows and Linux machines.
+- [ ] `aws-lc-rs` instead of `ring` as the crypto backend of `rustls`, which deprecated `ring` (ADR-005).
+- [ ] `zbus` 6, when GPUI Kit and `keyring` allow it (RUSTSEC-2026-0724).
+- [ ] Pageant support for SSH agents on Windows, with SSH tunnels (v0.12).
+- [ ] Features disabled behind a setting during the v0.10 RC cycle: fix and turn back on, or remove.
 
 Each item keeps the acceptance criteria from its original phase.
 
@@ -46,18 +54,28 @@ Each item keeps the acceptance criteria from its original phase.
 
 ### 21.3 Stability promises
 
-- [ ] The v0.10 compatibility fixtures (Phase 18.6) load unchanged.
-- [ ] A new engine kind in `connections.toml` and workspace files is additive. v0.10 reads a file with a DuckDB profile, skips that profile with a message that names the version needed, and keeps the others.
+- [ ] The v0.10 compatibility fixtures (Phase 18.2) load unchanged.
+- [ ] A new engine kind in `connections.toml` and workspace files is additive. In a workspace, v0.10 leaves the DuckDB data source out, says so by name and keeps the others. In `connections.toml` it does not skip: SaveSlot stops and names the version needed (ADR-096).
 - [ ] New action names (open data file, DuckDB-specific actions) are additions only; no action is renamed.
 
 ### 21.4 Release
 
 - [ ] Compatibility matrix gains DuckDB on all three platforms and the `saveslot-lsp` protocol tests.
-- [ ] Packages ship the `saveslot-lsp` binary next to `saveslot` (macOS, Windows, Linux formats from Phase 18.4); auto-update replaces both.
+- [ ] Packages ship the `saveslot-lsp` binary next to `saveslot` in every format v0.10 ships in.
 - [ ] Publish the Zed and VS Code extensions from Phase 20.5, with the owner's go-ahead for each registry.
-- [ ] Release candidates as in Phase 18.1, shortened: `0.11.0-rc.K` until one RC has no new blockers.
+- [ ] Release candidates as in Phase 18.7: `0.11.0-rc.K` until one RC has no new blockers.
 - [ ] Benchmark suite within budgets, now including DuckDB and LSP completion.
-- [ ] Docs site gains the DuckDB and language server pages; release notes list what moved in from v0.10.
+- [ ] The user pages gain the DuckDB and language server pages; release notes list what moved in from v0.10.
+
+### 21.5 Faster CSV imports (priority)
+
+Where v0.10 stands ([numbers](../../perf/v0.10.md#the-budget-that-changed)): 10 million rows into PostgreSQL take 6.5 s and 4.3 s of processor time; `psql \copy` takes 2.6 s and about 0.1 s. The budget is three times as long as `psql`.
+
+- [ ] Find out where the time goes with `import_perf` and a profiler: reading, converting, writing the `COPY` text, waiting for the server. Every batch of 5,000 rows is a savepoint, a `COPY` and a release, sent one after the other.
+- [ ] Try, and keep only what the measurement proves: larger batches; preparing the next batch while the server loads the last; fewer round trips; passing values on without copying them.
+- [ ] Measure the other engines too, and a server with network delay, where each round trip costs more.
+- [ ] Agree on a new budget with the owner once the first numbers are in, and write it into roadmap §9. Proposal: at most 1.5 times as long as `psql \copy`.
+- [ ] Nothing is lost for it: a bad row is still named by row and line, a refused batch is still undone on its own (ADR-049), **Cancel** still works, and memory stays constant.
 
 ## Acceptance criteria
 
@@ -65,6 +83,7 @@ Each item keeps the acceptance criteria from its original phase.
 2. Zero open `release-blocker` and no open `0.11-field` issue labelled as a blocker.
 3. v0.10 compatibility fixtures pass; v0.10 opens a v0.11 `connections.toml` that holds a DuckDB profile and keeps working.
 4. Auto-update from 0.10.x to 0.11.0 works on all platforms and installs `saveslot-lsp`.
+5. CSV imports meet the budget agreed in 21.5, and the import tests pass unchanged on every engine.
 
 ## Risks
 

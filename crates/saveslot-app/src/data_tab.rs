@@ -570,7 +570,15 @@ impl DataTab {
 
     #[cfg(test)]
     pub fn is_failed(&self) -> bool {
-        matches!(self.phase, Phase::Failed(_))
+        self.failure_for_test().is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn failure_for_test(&self) -> Option<SharedString> {
+        match &self.phase {
+            Phase::Failed(why) => Some(why.clone()),
+            _ => None,
+        }
     }
 
     #[cfg(test)]

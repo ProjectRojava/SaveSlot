@@ -6,6 +6,7 @@ mod editing;
 
 pub use editing::ResultEditing;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui_kit::Focusable as _;
@@ -27,12 +28,17 @@ use super::cell::{
 };
 use super::selection::Selection;
 
+/// More than any window shows at once.
+const READY_ROWS: usize = 500;
+
 pub struct ResultSetDelegate {
     rs: Arc<ResultSet>,
     engine: EngineKind,
     classes: Vec<TypeClass>,
     categories: Vec<TypeCategory>,
-    cells: Vec<Vec<GridCell>>,
+    /// The rows shown lately, ready to draw, by their index in `rs.rows`. Not all of them: a
+    /// second copy of every value more than doubles what a large result takes.
+    ready: HashMap<usize, Vec<GridCell>>,
     /// Display order: indices into `rs.rows` that pass `filters`, sorted.
     order: Vec<usize>,
     sort: Option<(usize, ColumnSort)>,
@@ -60,18 +66,13 @@ impl ResultSetDelegate {
             .iter()
             .map(|c| TypeCategory::of_column(dialect, c))
             .collect();
-        let cells = rs
-            .rows
-            .iter()
-            .map(|r| build_cells(r, &classes, &[]))
-            .collect();
         let order = (0..rs.rows.len()).collect();
         Self {
             rs,
             engine,
             classes,
             categories,
-            cells,
+            ready: HashMap::new(),
             order,
             sort: None,
             filters: Vec::new(),
@@ -79,6 +80,21 @@ impl ResultSetDelegate {
             edit: None,
             copy_only: false,
         }
+    }
+
+    /// The cell at a display position, ready to draw. A row is made ready once, not on every
+    /// frame: one JSON value can be megabytes long.
+    fn shown_cell(&mut self, row: usize, col: usize) -> Option<GridCell> {
+        let src = *self.order.get(row)?;
+        let values = self.rs.rows.get(src)?;
+        if self.ready.len() >= READY_ROWS && !self.ready.contains_key(&src) {
+            self.ready.clear();
+        }
+        self.ready
+            .entry(src)
+            .or_insert_with(|| build_cells(values, &self.classes, &[]))
+            .get(col)
+            .cloned()
     }
 
     pub fn copy_only(self) -> Self {
@@ -455,14 +471,9 @@ impl TableDelegate for ResultSetDelegate {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        match self
-            .order
-            .get(row_ix)
-            .and_then(|src| self.cells.get(*src))
-            .and_then(|r| r.get(col_ix))
-        {
+        match self.shown_cell(row_ix, col_ix) {
             Some(base) => {
-                let (c, state) = self.edited_cell(row_ix, col_ix, base);
+                let (c, state) = self.edited_cell(row_ix, col_ix, &base);
                 let in_range = self
                     .selection
                     .range()
@@ -519,6 +530,32 @@ mod tests {
             truncated: true,
             command_tag: None,
         })
+    }
+
+    #[test]
+    fn only_rows_that_were_shown_lately_are_kept_ready_to_draw() {
+        let rows = 3 * READY_ROWS;
+        let many = Arc::new(ResultSet {
+            rows: (0..rows)
+                .map(|n| vec![Cell::text(n.to_string()), Cell::Null])
+                .collect(),
+            ..ResultSet::clone(&rs())
+        });
+        let mut d = ResultSetDelegate::new(many, &saveslot_core::dialect::PostgresDialect);
+        assert!(d.ready.is_empty());
+        for row in 0..rows {
+            let cell = d.shown_cell(row, 0).expect("the cell is there");
+            assert_eq!(cell.text, row.to_string());
+            assert!(d.shown_cell(row, 1).expect("the cell is there").is_null);
+            assert!(d.ready.len() <= READY_ROWS);
+        }
+        assert!(d.shown_cell(rows, 0).is_none());
+        assert!(d.shown_cell(0, 2).is_none());
+        // In the order on screen.
+        d.sort = Some((0, ColumnSort::Descending));
+        d.resort();
+        let first = d.shown_cell(0, 0).expect("the cell is there");
+        assert_eq!(first.text, (rows - 1).to_string());
     }
 
     #[test]

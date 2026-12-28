@@ -116,6 +116,7 @@ pub(crate) async fn run_load(
         dialect,
         target: &spec.target,
         statements: HashMap::new(),
+        copy_statement: None,
     };
     let (mut total, mut since_commit) = (0u64, 0u64);
     while let Some(msg) = rx.recv().await {
@@ -209,6 +210,8 @@ struct Load<'a> {
     target: &'a LoadTarget,
     /// Prepared `INSERT`s by row count.
     statements: HashMap<usize, Statement>,
+    /// Prepared once: a server far away answers thousands of batches.
+    copy_statement: Option<Statement>,
 }
 
 impl Load<'_> {
@@ -296,12 +299,20 @@ impl Load<'_> {
         }
     }
 
-    async fn copy(&self, rows: &[Vec<Cell>]) -> Result<(), CoreError> {
+    async fn copy(&mut self, rows: &[Vec<Cell>]) -> Result<(), CoreError> {
         let mut buf = Vec::new();
         copy_csv(rows, &mut buf);
+        let statement = match &self.copy_statement {
+            Some(s) => s.clone(),
+            None => {
+                let sql = copy_sql(self.target)?;
+                let s = self.client.prepare(&sql).await.map_err(|e| to_core(&e))?;
+                self.copy_statement.insert(s).clone()
+            }
+        };
         let sink = self
             .client
-            .copy_in::<_, Cursor<Vec<u8>>>(&copy_sql(self.target)?)
+            .copy_in::<_, Cursor<Vec<u8>>>(&statement)
             .await
             .map_err(|e| to_core(&e))?;
         let mut sink = std::pin::pin!(sink);

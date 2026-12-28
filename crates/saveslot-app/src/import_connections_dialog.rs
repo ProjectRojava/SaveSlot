@@ -529,7 +529,17 @@ impl ImportConnectionsDialog {
             _ => None,
         };
         // The notes are read out with the row they belong to.
-        let said = [name.clone(), found.address.clone()]
+        let address = match found.profile.transport.address() {
+            // Everything goes through it, and the file may be somebody else's.
+            Some(proxy) => t!(
+                "import-connections-proxy",
+                address = found.address.clone(),
+                kind = found.profile.transport.label(),
+                proxy = proxy
+            ),
+            None => found.address.clone(),
+        };
+        let said = [name.clone(), address.clone()]
             .into_iter()
             .chain(tag.iter().map(|(tag, _)| tag.clone()))
             .chain(notes.iter().cloned())
@@ -545,9 +555,9 @@ impl ImportConnectionsDialog {
                 .into_any_element(),
             false => EngineIcon::new(found.profile.engine, px(20.)).into_any_element(),
         };
-        let full: SharedString = match found.address.is_empty() {
+        let full: SharedString = match address.is_empty() {
             true => name.clone().into(),
-            false => format!("{name}\n{}", found.address).into(),
+            false => format!("{name}\n{address}").into(),
         };
         let what = v_flex()
             .flex_1()
@@ -564,7 +574,7 @@ impl ImportConnectionsDialog {
                     .children(tag.map(|(tag, color)| ui::badge(tag, color, cx))),
             )
             .child(
-                Label::new(found.address.clone())
+                Label::new(address)
                     .id(("import-connections-address", ix))
                     .truncate()
                     .text_size(ui::text::SM)

@@ -106,6 +106,24 @@ fn the_catalogue_names_everything_once_and_says_what_it_does() {
     }
 }
 
+/// `kept_names.txt` has every action of a release with its area, as people write them in
+/// `keymap.toml` (ADR-107). A release adds its new ones; no line is taken out. An action that gets
+/// another name needs an alias.
+#[test]
+fn an_action_of_a_release_keeps_its_name_and_area() {
+    let gone: Vec<&str> = include_str!("kept_names.txt")
+        .lines()
+        .filter(|line| {
+            let (area, name) = line.split_once(' ').unwrap();
+            let alias = CATALOGUE.aliases.iter().find(|(old, _)| *old == name);
+            let name = alias.map_or(name, |(_, new)| *new);
+            let command = CATALOGUE.commands.iter().find(|c| c.name == name);
+            !command.is_some_and(|c| c.places.iter().any(|(a, _)| a.name() == area))
+        })
+        .collect();
+    assert_eq!(gone, [""; 0]);
+}
+
 #[test]
 fn a_command_that_cannot_have_a_shortcut_or_had_none_says_how_it_is_reached() {
     let table = table_of(&KeymapFile::default());

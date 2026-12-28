@@ -29,8 +29,8 @@ use crate::ui_tests::{Connected, connect_main_window, connect_profile, profile_f
 
 const PG: &str = "SAVESLOT_TEST_PG_URL";
 
-struct Case {
-    c: Connected,
+pub(crate) struct Case {
+    pub(crate) c: Connected,
     schema: String,
 }
 
@@ -38,7 +38,7 @@ type Started = Rc<RefCell<Option<(RecordRequest, Filled)>>>;
 
 impl Case {
     /// `None` without the test server.
-    fn new(cx: &mut TestAppContext, name: &str) -> Option<Self> {
+    pub(crate) fn new(cx: &mut TestAppContext, name: &str) -> Option<Self> {
         Self::with(cx, name, |_| {}, |_| {})
     }
 
@@ -71,13 +71,13 @@ impl Case {
     }
 
     #[track_caller]
-    fn sql(&self, cx: &mut TestAppContext, sql: &str) {
+    pub(crate) fn sql(&self, cx: &mut TestAppContext, sql: &str) {
         let session = self.c.conns.read_with(cx, |p, _| p.session.clone());
         let sql = self.text(sql);
         assert!(run_sql(cx, &session, &sql), "{sql}");
     }
 
-    fn drop_schema(&self, cx: &mut TestAppContext) {
+    pub(crate) fn drop_schema(&self, cx: &mut TestAppContext) {
         self.sql(cx, "DROP SCHEMA IF EXISTS {s} CASCADE");
     }
 
@@ -152,7 +152,7 @@ impl Case {
         });
     }
 
-    fn press(&self, cx: &mut TestAppContext, key: &str) {
+    pub(crate) fn press(&self, cx: &mut TestAppContext, key: &str) {
         self.with_window(cx, |w, cx| w.press(key, cx));
     }
 
@@ -470,6 +470,25 @@ fn a_guard_rule_that_refuses_turns_it_off(cx: &mut TestAppContext) {
     case.drop_schema(cx);
 }
 
+/// The run is undone, but it empties the table and holds it until then.
+#[gpui_kit::test]
+fn a_statement_the_guard_rules_refuse_cannot_be_recorded(cx: &mut TestAppContext) {
+    let refuse = |s: &mut saveslot_store::UserSettings| {
+        s.guard.insert("dev-truncate".into(), "block".into());
+    };
+    let dev = |p: &mut ConnectionProfile| p.color = EnvTag::Dev;
+    let Some(case) = Case::with(cx, "blocked", dev, refuse) else {
+        return;
+    };
+    let d = case.dialog(cx, ADD);
+    set_statement(cx, &case, &d, "SELECT {s}.add(1, 2)");
+    assert!(can_record(cx, &d));
+    set_statement(cx, &case, &d, "TRUNCATE {s}.t");
+    assert!(!can_record(cx, &d));
+    case.sees(cx, "your guard rules do not allow that here");
+    case.drop_schema(cx);
+}
+
 #[gpui_kit::test]
 fn read_only_turns_it_off(cx: &mut TestAppContext) {
     let read_only = |p: &mut ConnectionProfile| p.read_only = true;
@@ -595,13 +614,13 @@ fn it_works_with_the_keyboard(cx: &mut TestAppContext) {
 
 // ---- the recording -----------------------------------------------------------------------------
 
-const TWICE: &str = "CREATE FUNCTION {s}.twice(n integer) RETURNS integer
+pub(crate) const TWICE: &str = "CREATE FUNCTION {s}.twice(n integer) RETURNS integer
 LANGUAGE plpgsql AS $$
 BEGIN
     RETURN n * 2;
 END $$";
 
-const TOTAL: &str = "CREATE FUNCTION {s}.total(up_to integer) RETURNS integer
+pub(crate) const TOTAL: &str = "CREATE FUNCTION {s}.total(up_to integer) RETURNS integer
 LANGUAGE plpgsql AS $$
 DECLARE
     r record;
@@ -632,7 +651,12 @@ impl Case {
     }
 
     /// The finished recording.
-    fn record(&self, cx: &mut TestAppContext, text: &str, statement: &str) -> Entity<RecordingTab> {
+    pub(crate) fn record(
+        &self,
+        cx: &mut TestAppContext,
+        text: &str,
+        statement: &str,
+    ) -> Entity<RecordingTab> {
         let tab = self.start(cx, text, statement);
         self.wait(cx, &tab);
         tab

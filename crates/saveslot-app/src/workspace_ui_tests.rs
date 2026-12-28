@@ -267,6 +267,29 @@ fn a_folder_with_a_broken_workspace_file_says_so_and_leaves_it(cx: &mut TestAppC
     assert_eq!(file_text(dir.path()), broken);
 }
 
+/// As a team mate's newer SaveSlot would share it (ADR-107).
+#[gpui_kit::test]
+fn a_data_source_of_an_unknown_kind_is_left_out_and_the_others_work(cx: &mut TestAppContext) {
+    let mut abacus = own_profile("Abacus");
+    abacus.engine = EngineKind::MySql;
+    let dir = folder(&[own_profile("Shop"), abacus]);
+    let text = file_text(dir.path()).replace("\"mysql\"", "\"abacus\"");
+    fs::write(dir.path().join(".saveslot/workspace.toml"), &text).unwrap();
+
+    let a = app(cx, &[]);
+    a.open_folder(cx, dir.path());
+    assert_eq!(a.names(cx), [("Shop".to_string(), true)]);
+    let notice = a
+        .manager
+        .read_with(cx, |m, _| m.workspace_notice.clone())
+        .expect("a notice");
+    assert!(
+        notice.contains("Abacus") && notice.contains("\"abacus\""),
+        "{notice}"
+    );
+    assert_eq!(file_text(dir.path()), text);
+}
+
 fn folder_source(path: &Path) -> ConnectionProfile {
     ConnectionProfile::ddl_folder(
         "Schema",

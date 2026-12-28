@@ -8,12 +8,15 @@ mod secrets;
 
 use std::collections::BTreeMap;
 
+use serde::Deserialize as _;
+use serde::de::IntoDeserializer as _;
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
 use uuid::Uuid;
 
 pub(crate) use secrets::holds_secret;
-pub use secrets::{SecretFound, check_secrets, is_secret_name};
+pub use secrets::{SecretFound, check_secrets, is_secret_name, is_secret_parameter};
 
+use crate::EngineKind;
 use crate::careful::CarefulPart;
 use crate::profile::{
     AuthSource, ConnectionProfile, DdlSettings, SavedProfile, Transport, complete_saved_profile,
@@ -223,6 +226,13 @@ pub(crate) fn read_source(t: &Table) -> Result<ConnectionProfile, String> {
     read_entry(source_entry(t)?)
 }
 
+/// The database type of an entry, if this version has none of that name.
+fn unknown_kind(t: &Table) -> Option<&str> {
+    let kind = t.get("engine")?.as_str()?;
+    let known = EngineKind::deserialize(kind.into_deserializer());
+    known.map_err(|_: serde::de::value::Error| kind).err()
+}
+
 /// The entry as plain values.
 pub(crate) fn source_entry(t: &Table) -> Result<toml::Table, String> {
     let mut doc = DocumentMut::new();
@@ -348,8 +358,8 @@ impl WorkspaceDoc {
         let mut out: Vec<ConnectionProfile> = Vec::new();
         let mut warnings = Vec::new();
         for table in self.source_tables() {
+            let name = table.get("name").and_then(Item::as_str).unwrap_or("?");
             if let Err(found) = check_secrets("workspace.toml", &table.to_string()) {
-                let name = table.get("name").and_then(Item::as_str).unwrap_or("?");
                 warnings.push(format!(
                     "{name}: {} looks like {}. Take it out of the file.",
                     found.key, found.what
@@ -368,7 +378,13 @@ impl WorkspaceDoc {
                     out.push(p);
                     warnings.extend(w);
                 }
-                Err(e) => warnings.push(format!("A data source could not be read: {e}")),
+                Err(e) => warnings.push(match unknown_kind(table) {
+                    Some(kind) => format!(
+                        "{name}: left out, because this SaveSlot does not know the database type \
+                         \"{kind}\". A newer SaveSlot may."
+                    ),
+                    None => format!("{name}: left out, because it cannot be read: {e}"),
+                }),
             }
         }
         (out, warnings)

@@ -12,7 +12,7 @@ use crate::sidebar::SidebarEvent;
 use crate::table_dialog_ui_tests::run_sql;
 use crate::ui_tests::{Connected, connect_main_window, connect_profile, wait_for};
 
-fn open(
+pub(crate) fn open(
     cx: &mut TestAppContext,
     c: &Connected,
     schema: &str,

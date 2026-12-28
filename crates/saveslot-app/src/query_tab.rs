@@ -724,6 +724,12 @@ impl QueryTab {
         self.tx.is_open()
     }
 
+    /// The lines of **Output**.
+    #[cfg(test)]
+    pub(crate) fn said_for_test(&self) -> Vec<SharedString> {
+        self.messages.iter().map(|m| m.text.clone()).collect()
+    }
+
     fn log(&mut self, error: bool, text: impl Into<SharedString>) {
         self.log_at(error, text, None);
     }

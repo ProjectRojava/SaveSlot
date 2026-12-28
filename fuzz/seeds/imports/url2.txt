@@ -1,0 +1,1 @@
+sqlite:///work/notes.db?mode=ro

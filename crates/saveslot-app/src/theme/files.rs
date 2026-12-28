@@ -319,6 +319,39 @@ mod tests {
         }
     }
 
+    proptest::proptest! {
+        /// A file being typed, or from someone else, holds anything at all.
+        #[test]
+        fn any_file_is_refused_or_can_be_shown(
+            colors in proptest::collection::vec(
+                (
+                    proptest::sample::select(vec![
+                        "background", "foreground", "primary.background", "danger.background",
+                        "border", "table.head.background", "nonsense",
+                    ]),
+                    "#?[0-9a-fA-Fé]{0,9}|[a-z]{1,8}(-[0-9]{1,5})?(/[0-9]{0,4})?|.{0,6}",
+                ),
+                0..6,
+            ),
+            cut in proptest::option::weighted(0.2, 0usize..400),
+        ) {
+            let colors: serde_json::Map<_, _> = colors
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.into()))
+                .collect();
+            let text = serde_json::json!({
+                "themes": [{"name": "M", "mode": "dark", "colors": colors}]
+            })
+            .to_string();
+            let text: String = text.chars().take(cut.unwrap_or(usize::MAX)).collect();
+            if let Ok(themes) = parse(&text) {
+                for theme in &themes {
+                    super::super::own_colors::applied(theme);
+                }
+            }
+        }
+    }
+
     /// The only theme of a file with these colours.
     fn colored(colors: &str) -> gpui_kit::component::theme::Theme {
         let text = format!(r##"{{"themes":[{{"name":"M","mode":"dark","colors":{colors}}}]}}"##);

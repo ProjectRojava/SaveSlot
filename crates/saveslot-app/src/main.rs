@@ -110,6 +110,8 @@ mod import_ui_tests;
 mod info_tab;
 mod inspector;
 mod jobs_tab;
+#[cfg(test)]
+mod kept_files_tests;
 mod keymap;
 mod keymap_page;
 #[cfg(test)]
@@ -124,6 +126,8 @@ mod maintenance_ui_tests;
 mod mapping_dialog;
 #[cfg(test)]
 mod mapping_ui_tests;
+#[cfg(test)]
+mod measure_tests;
 #[cfg(test)]
 mod navigation_ui_tests;
 mod newer_files;
@@ -175,6 +179,8 @@ mod services;
 mod settings_ui_tests;
 mod settings_view;
 mod sidebar;
+#[cfg(test)]
+mod soak_tests;
 mod source_tab;
 #[cfg(test)]
 mod sql_colors_ui_tests;
@@ -237,6 +243,7 @@ use crate::notify::{Notice, Severity, notify};
 use crate::state::{AppState, Settings};
 
 fn main() {
+    let started = std::time::Instant::now();
     let verbose = std::env::args().any(|a| a == "--verbose" || a == "-v");
     if std::env::args().any(|a| a == "--perf") {
         perf::enable();
@@ -330,6 +337,7 @@ fn main() {
             );
             theme::apply_ui_scale(cx, user_settings.general.ui_font_percent);
             let view = cx.new(|cx| AppView::new(window, cx));
+            window.on_next_frame(move |_, _| perf::since("start", started));
             // The splash is an animation: with reduce motion on it is not played at all.
             if user_settings.general.splash_screen && !user_settings.general.reduce_motion {
                 view.update(cx, |v, cx| v.show_splash(window, cx));

@@ -10,7 +10,7 @@ use gpui_kit::{AppContext as _, TestAppContext};
 use saveslot_core::external_tool::{ExternalTool, ToolOutput};
 use saveslot_core::tasks::{TaskKind, TaskRecord, TaskState};
 
-use crate::files_ui_tests::{Files, project};
+use crate::files_ui_tests::{Files, files_app, project};
 use crate::keymap_ui_tests::say_yes;
 use crate::notify::{said_for_test, titles_for_test};
 use crate::palette::{PaletteTab, Target};
@@ -294,6 +294,30 @@ fn each_missing_value_is_named(cx: &mut TestAppContext) {
     start(cx, &f, &tool(&root(&dir), "", &["$FILE"]));
     let why = "It uses $FILE, but a.sql is not there any more.";
     assert_eq!(said(cx).lines().last(), Some(why));
+    assert!(tasks(cx).is_empty());
+}
+
+/// The names can come from a file somebody else shared.
+#[gpui_kit::test]
+fn a_name_the_program_could_take_for_an_option_stops_the_run(cx: &mut TestAppContext) {
+    let dir = project();
+    let f = files_app(cx, Some(&root(&dir)));
+    f.main
+        .read_with(cx, |m, _| m.conns.clone())
+        .update(cx, |c, _| c.profile.host = "-h".into());
+    new_console(cx, &f);
+    f.tab(cx)
+        .update(cx, |q, _| q.database = "x host=evil".into());
+    for (argument, value) in [
+        ("$DATASOURCE_HOST", "-h"),
+        ("$DATASOURCE_DB", "x host=evil"),
+    ] {
+        start(cx, &f, &tool(&root(&dir), "", &[argument]));
+        let why = format!(
+            "It uses {argument}, but \u{201c}{value}\u{201d} could be read as an option by the program."
+        );
+        assert_eq!(said(cx).lines().last(), Some(&*why));
+    }
     assert!(tasks(cx).is_empty());
 }
 

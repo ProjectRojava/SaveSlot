@@ -30,6 +30,7 @@ PostgreSQL, SQLite, MySQL and MariaDB keep ADR-092 as it is. `KILL QUERY` answer
 
 - After a cancel that stopped its statement, or on an idle session, no statement sent later can be hit. Statements queued before the cancel are not held back, as in ADR-092.
 - In the case of point 3 this is a limit of the server: a cancel that takes effect more than 500 ms after the close can still stop the next statement. That statement then fails as cancelled. SaveSlot does not run it again, because it may have written data.
+- CockroachDB can give two sessions opened at the same instant the same cancel key (v26.4.3, measured 2026-12-27: 6 pairs in 12,000 sessions opened 48 or 100 at a time, none in 1,200 opened up to 16 at a time). A cancel of one then stops the statement of the other. The client cannot tell and cannot ask for another key.
 
 ## Rejected
 
