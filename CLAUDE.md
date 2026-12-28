@@ -10,7 +10,10 @@ cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace            # needs the test servers (env vars below)
 ./scripts/check-deps.sh           # enforces the dependency rules
+./scripts/trim-target.sh          # caps the size of target/
 ```
+
+Run `./scripts/trim-target.sh` after finishing each task: `target/` otherwise grows to hundreds of GB. Claude Code also runs it from a Stop hook (`.claude/settings.json`). The limit is 40 GB (`SAVESLOT_TARGET_LIMIT_GB` overrides it). Build into the default `target/`, so that one limit covers every build.
 
 Integration and UI tests read `SAVESLOT_TEST_PG_URL`, `SAVESLOT_TEST_PG_TLS_URL`, `SAVESLOT_TEST_CRDB_URL`, `SAVESLOT_TEST_CRDB_TLS_URL`, `SAVESLOT_TEST_POSTGIS_URL` (PostGIS, for the geo viewer), `SAVESLOT_TEST_SEED_URL` (the seeded PostgreSQL image, `dev/seed/README.md`), and for MySQL and MariaDB `SAVESLOT_TEST_MYSQL_URL`, `SAVESLOT_TEST_MYSQL_TLS_URL`, `SAVESLOT_TEST_MARIADB_URL` and `SAVESLOT_TEST_MARIADB_TLS_URL` (`dev/mysql/README.md`). A test whose variable is unset skips itself.
 Everything that touches the database must pass on **both** PostgreSQL and CockroachDB, on SQLite where the feature applies, and on MySQL and MariaDB wherever the feature's capability is set for them (the conformance suite runs on every engine whose server is available).
