@@ -40,9 +40,10 @@ const CLASS_TYPE: u32 = 1247;
 const CLASS_PROC: u32 = 1255;
 const CLASS_NAMESPACE: u32 = 2615;
 
-/// How often a model query is sent when objects keep being dropped under it (ADR-095). Each new
-/// attempt no longer lists what the last one failed on, so more than one retry is already rare.
-const MODEL_QUERY_ATTEMPTS: u32 = 5;
+/// How often a model query is sent when objects keep being dropped under it (ADR-095). CockroachDB
+/// goes on listing a function until its drop is on disk, so the pauses between the attempts add up
+/// to more than a second.
+const MODEL_QUERY_ATTEMPTS: u32 = 8;
 
 /// Separates the elements of an aggregated list inside one text cell (never part of a name).
 const LIST_SEPARATOR: char = '\u{1f}';
@@ -688,6 +689,9 @@ impl SessionHandle {
                         && e.is_dropped_meanwhile()
                         && self.tx_status() == TxStatus::Idle =>
                 {
+                    // The server waits: this future may run without the driver's timer.
+                    let pause = saveslot_core::retry_backoff(attempt).as_secs_f64();
+                    self.query(&format!("SELECT pg_sleep({pause})"), 1).await?;
                     attempt += 1;
                 }
                 other => return other,

@@ -120,6 +120,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Design and build plan for importing connections from DBeaver, DataGrip and Beekeeper Studio (`docs/superpowers/specs/2026-12-26-import-connections-design.md`).
 - ADR-102: how connections of other tools are imported. `saveslot-core::foreign` reads the formats, `saveslot-store::foreign` finds the files. `saveslot-core` now depends on `roxmltree`, which was already built.
 - Windows: a test of the DataGrip import compares paths as paths.
+- CockroachDB: a schema read that meets a function being dropped now pauses between its attempts (ADR-095). On a slow disk, five quick ones were not enough, which failed CI once.
 - Git ignores the `.DS_Store` files that Finder writes on macOS.
 - Run button in the title bar: a double-click no longer also resizes the window.
 - Run configurations dialog: Enter presses the button that has the focus. The dialog took it for Save, so **Cancel** saved and **Save and run** did not run.
