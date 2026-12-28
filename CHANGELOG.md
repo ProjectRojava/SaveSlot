@@ -73,7 +73,7 @@ SaveSlot 0.10 is about fitting in: bring your connections from another tool, kee
 - `scripts/trim-target.sh` caps `target/` at 40 GB, and runs when a Claude Code agent finishes.
 - Performance of v0.10 against every budget, with the two that led to a faster or smaller result, and a new budget for CSV imports: three times as long as `psql \copy` (`docs/perf/v0.10.md`). Making them faster is a priority for v0.11 (phase 21.5). `measure_tests.rs`, `soak_tests.rs` and `import_perf.rs` measure what had no number; `--perf` also times the start and the tree.
 - Security review of what is new in v0.10, with its findings fixed: secret parameter names, names a tool could take for an option, statements in debug logs, and what an import shows and leaves alone.
-- ADR-107: what stays stable from v0.10 (files, action names, extractor templates, flags). Example files of v0.10 of every kind and a list of action names are now tests.
+- ADR-107: what stays stable from v0.10 (files, action names, extractor templates, flags). Example files of v0.10 of every kind and a list of action names are now tests. On Windows the test gives the example run a path with a drive.
 - Updated dependencies. SaveSlot is built with one TLS library (`ring`) only, map tiles included. RUSTSEC-2026-0724 (`zbus`, Linux) has no fix for the version GPUI needs and is listed as an exception.
 - The late-cancel tests open their sessions one at a time: CockroachDB can give sessions opened at the same instant the same cancel key (ADR-099).
 - The plan for the v0.10 release (phase 18) covers what exists today. Signing, automatic updates, package managers and the documentation site move to a later version.

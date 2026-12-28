@@ -175,6 +175,14 @@ fn examples() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v0.10");
     copy(&from, dir.path());
+    if cfg!(windows) {
+        // Written on a Mac. A path without a drive is no full path here, so the run would rightly
+        // be left out; v0.10 on Windows writes one with a drive.
+        let run = dir.path().join("config/run.toml");
+        let text = fs::read_to_string(&run).unwrap();
+        assert!(text.contains("\"/work/"), "{text}");
+        fs::write(&run, text.replace("\"/work/", "\"C:/work/")).unwrap();
+    }
     let store = Store::new(dir.path().join("config"), dir.path().join("data"));
     (dir, store)
 }
