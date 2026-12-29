@@ -39,7 +39,7 @@ One phase per milestone in the [roadmap](roadmap.md#12-milestones). Feature IDs 
 | 16 | [MySQL and MariaDB](phases/v0.9/phase-16-mysql-mariadb.md) | v0.9 | L | 11 | Tier 2 support across every feature area |
 | 17a–17e | [Workspace](phases/v0.9/phase-17-workspace.md) | v0.9 | L | 15 | Workspaces, files, search and bookmarks, local history, Git status |
 | 17f–17l | [Workspace, continued](phases/v0.10/phase-18-release.md#before-the-freeze-phase-17f17l) | v0.10 | L | 17a–17e | DDL folders, run configurations, imports from other tools, keymaps, themes, external tools, recorded PL/pgSQL runs |
-| 18 | [v0.10 release](phases/v0.10/phase-18-release.md) | v0.10 | M | all | Freeze, formats kept from here on, new server versions, performance and security checks, release candidate |
+| 18 | [v0.10 release](phases/v0.10/phase-18-release.md) | v0.10 | M | all | Freeze, formats kept from here on, new server versions, performance and security checks, release |
 
 Phase 16 can start once Phase 11 lands and run alongside Phases 12–15. It enables each MySQL/MariaDB feature area as the matching phase merges.
 

@@ -601,7 +601,7 @@ Extends design.md §15:
 
 - SaveSlot stays at **0.x** (beta) for as long as the project owner wishes. No 1.x version is planned; there is a 1.0 only when the owner explicitly decides so (ADR-046).
 - `0.N.0` per milestone, with `0.N.0-beta.K` pre-releases. Minor versions before v0.10 may change config formats, always with an automatic migration and a backup of the old file.
-- `0.10.0-rc.K` after feature freeze; `0.10.0` when the RC exit criteria (§12, v0.10) hold for a candidate that brought no new release blocker.
+- `0.10.0` after the feature freeze, without release candidates (owner, 2026-12-29), when the exit criteria (§12, v0.10) hold and no release blocker is open.
 
 ### 11.2 Signing and updates
 

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Approved 2026-12-27. 18.1 to 18.6 are built; 18.7 waits for the owner's word |
+| **Status** | Approved 2026-12-27. 18.1 to 18.6 are built; 18.7 waits for the owner's word. The owner decided on 2026-12-29 to release without a candidate |
 | **Milestone** | v0.10.0 |
 | **Depends on** | Phases 9–17, including [17f–17l](#before-the-freeze-phase-17f17l), which are built and on the `v0.10` branch |
 | **Unblocks** | v0.11 |
@@ -29,7 +29,7 @@ The first version of this plan also promised signing, automatic updates, five pa
 
 - The promises that later versions depend on, and tests that keep them
 - Servers and slow tests; performance numbers; a security review
-- Documents, a release candidate, the release
+- Documents, the last checks, the release
 
 ## Out of scope
 
@@ -92,15 +92,15 @@ Later versions must read what v0.10 writes, and v0.10 must behave when it meets 
 - [x] A page **Coming from another tool**: DataGrip, DBeaver, pgAdmin and Beekeeper Studio, with what is called differently, the keymap to choose and how to import connections.
 - [x] Changelog: the `Unreleased` section has over 130 entries. Shorten it to what a user of v0.9 will notice, put related fixes together, and begin with two sentences on the release. A file from v0.10 that v0.9 cannot read stays a clear warning.
 
-### 18.7 Release candidate
+### 18.7 Last checks
 
-- [ ] Version `0.10.0-rc.1`. First the release workflow as a rehearsal (it builds, and publishes nothing), then the tag. That makes a draft on GitHub, which the owner publishes as a pre-release.
+- [ ] The release workflow as a rehearsal: it builds, and publishes nothing. There is no release candidate (owner, 2026-12-29).
 - [ ] The downloaded files, not a local build: checksums, the app starts, version and icon are right. On this Mac in a real window: the workflows of the [test plan](../../testing/beta-test-plan.md), every feature of 17f–17l, all 34 reworked screens, light and dark.
 - [ ] Upgrade on a **copy** of real v0.9 folders, through `SAVESLOT_CONFIG_DIR` and `SAVESLOT_DATA_DIR`. Never on the owner's own files.
-- [ ] Windows and Linux: CI runs the tests there. If the owner or a tester can start the candidate, the result is written down; if not, it is listed as "not run".
+- [ ] Windows and Linux: CI runs the tests there. If the owner or a tester can start the build, the result is written down; if not, it is listed as "not run".
 - [ ] By keyboard only: connect, browse, query, edit, export, and the new screens. VoiceOver on the same path. The README's accessibility note then says what was checked.
 - [ ] `docs/testing/results-0.10.0.md` holds the result of each point, with "not run" where that is so.
-- [ ] A blocker means a fix and another candidate. **v0.10.0 follows the first candidate without a new blocker.**
+- [ ] A blocker means a fix and another rehearsal. **v0.10.0 follows when no blocker is open.**
 
 ### 18.8 Release
 
@@ -116,7 +116,7 @@ Later versions must read what v0.10 writes, and v0.10 must behave when it meets 
 
 ## Acceptance criteria
 
-1. No open `release-blocker`, and one candidate that brought no new one.
+1. No open `release-blocker`.
 2. CI, Integration and one complete weekly run are green on the released code, PostgreSQL 19 and MariaDB 12.3 included.
 3. Files of every release from 0.3 to 0.9 open with nothing lost. The v0.10 example files are tests. A workspace with an unknown kind of data source keeps the others.
 4. Each performance budget has a number or a stated reason why not; none is missed by more than 10%.

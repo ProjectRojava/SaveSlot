@@ -4,6 +4,8 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-29
+
 SaveSlot 0.10 is about fitting in: bring your connections from another tool, keep its shortcuts, run your own programs, and take your setup to another computer. It also compares databases with folders of SQL files, steps through PL/pgSQL functions, and makes schema compare safer.
 
 **Before you update:** SaveSlot 0.9 cannot read connections saved by this version. If you go back, 0.9 renames the file, which is kept, and starts with an empty list. It also cannot open model snapshots saved by this version; this version opens those of 0.9.
@@ -72,6 +74,7 @@ SaveSlot 0.10 is about fitting in: bring your connections from another tool, kee
 
 ### Internal
 
+- Version 0.10.0, without a release candidate before it (`docs/phases/v0.10/phase-18-release.md`).
 - The README says when paging is slow: far jumps, and tables and views without a key.
 - The test of default privileges cleans up after a run that was interrupted.
 - Design and build plan for loading more rows of a query result, planned for v0.11 (`docs/superpowers/specs/2026-12-29-load-more-results-design.md`).
@@ -653,6 +656,7 @@ First public beta. SaveSlot is a native desktop client for PostgreSQL and Cockro
 - Screen reader support has **not** been verified on any platform.
 - Several design §14 performance targets have not been measured yet (see `docs/perf/beta-baseline.md`).
 
+[0.10.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.10.0
 [0.9.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.9.0
 [0.8.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.8.0
 [0.7.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.7.0

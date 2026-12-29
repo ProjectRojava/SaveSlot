@@ -245,7 +245,7 @@ fn the_preview_changes_nothing(cx: &mut TestAppContext) {
     let before = c.files();
     c.import(cx, &path);
     assert!(c.sees(cx, "saveslot-settings.toml"));
-    assert!(c.sees(cx, "Made by SaveSlot 0.9.0"));
+    assert!(c.sees(cx, concat!("Made by SaveSlot ", env!("CARGO_PKG_VERSION"))));
     assert!(c.sees(cx, "Nothing of yours is deleted."));
     c.click(cx, "archive-tick-all");
     c.click(cx, "archive-close");
