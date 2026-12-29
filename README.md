@@ -55,7 +55,7 @@ More: [coming from another tool](docs/user/coming-from-another-tool.md) · [the 
 
 ## Known limitations (beta)
 
-Unsigned builds · `OFFSET` paging is slow deep into huge tables · no SSH tunnels, no built-in cloud IAM authentication (AWS RDS, Google Cloud SQL, Azure: generate the token with the provider's CLI and use the **Command** password source) · PostgreSQL tables without a primary key or a NOT NULL unique key are read-only · generated PostgreSQL DDL leaves out triggers, rules, policies, grants and ownership · some VMs and remote desktops lack Vulkan and will not start.
+Unsigned builds · jumping far into a huge table is slow, as is paging through views and tables without a key · no SSH tunnels, no built-in cloud IAM authentication (AWS RDS, Google Cloud SQL, Azure: generate the token with the provider's CLI and use the **Command** password source) · PostgreSQL tables without a primary key or a NOT NULL unique key are read-only · generated PostgreSQL DDL leaves out triggers, rules, policies, grants and ownership · some VMs and remote desktops lack Vulkan and will not start.
 
 **Accessibility: not verified.** The interface scales (Settings → Interface size) and the main flows have keyboard shortcuts, and the two high-contrast themes are tested for their contrast. Screen-reader support (VoiceOver, Narrator/NVDA, Orca) and focus order have not been checked on any platform.
 

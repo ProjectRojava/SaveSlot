@@ -243,6 +243,20 @@ fn the_shipped_page_is_the_generated_one() {
 }
 
 #[test]
+fn every_link_within_the_page_has_its_target() {
+    let page = user_docs();
+    let links: Vec<&str> = page
+        .split("](#")
+        .skip(1)
+        .filter_map(|rest| rest.split(')').next())
+        .collect();
+    assert_eq!(links.len(), registry().len());
+    for link in links {
+        assert!(page.contains(&format!("<a id=\"{link}\"></a>")), "{link}");
+    }
+}
+
+#[test]
 fn an_unbounded_write_is_an_error_on_a_production_connection_and_a_warning_elsewhere() {
     let sql = "DELETE FROM users";
     let at = |production| {

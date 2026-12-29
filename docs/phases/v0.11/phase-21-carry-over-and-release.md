@@ -41,7 +41,6 @@ From [phase 18](../v0.10/phase-18-release.md#moved-to-later), at the v0.10 freez
 - [ ] Two identical builds in CI, and a list of parts (SBOM) for each release.
 - [ ] Audits with NVDA and Orca; performance numbers from Windows and Linux machines.
 - [ ] `aws-lc-rs` instead of `ring` as the crypto backend of `rustls`, which deprecated `ring` (ADR-005).
-- [ ] `zbus` 6, when GPUI Kit and `keyring` allow it (RUSTSEC-2026-0724).
 - [ ] Pageant support for SSH agents on Windows, with SSH tunnels (v0.12).
 - [ ] Features disabled behind a setting during the v0.10 RC cycle: fix and turn back on, or remove.
 

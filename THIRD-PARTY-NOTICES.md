@@ -1208,12 +1208,12 @@ The build graph (all platforms) contains 1061 third-party crates; a single platf
 | yeslogic-fontconfig-sys | 6.0.2 | MIT |
 | yoke | 0.8.4 | Unicode-3.0 |
 | yoke-derive | 0.8.4 | Unicode-3.0 |
-| zbus | 5.19.0 | MIT |
+| zbus | 5.19.1 | MIT |
 | zbus | 6.9.0 | MIT |
 | zbus-lockstep | 0.5.2 | MIT |
 | zbus-lockstep-macros | 0.5.2 | MIT |
 | zbus-secret-service-keyring-store | 1.0.1 | MIT OR Apache-2.0 |
-| zbus_macros | 5.19.0 | MIT |
+| zbus_macros | 5.19.1 | MIT |
 | zbus_macros | 6.9.0 | MIT |
 | zbus_names | 4.3.5 | MIT |
 | zbus_utils | 6.2.0 | MIT |

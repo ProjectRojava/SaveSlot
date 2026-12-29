@@ -67,9 +67,13 @@ SaveSlot 0.10 is about fitting in: bring your connections from another tool, kee
 - Your own themes: buttons can be read when the theme names no colour for their text, and nothing of the theme before stays behind.
 - Screen readers now read every field name in forms and dialogs, and every row of lists such as sessions, jobs and search results. The connection list and the explorer are not read yet.
 - Comparing two texts: long lines wrap, and the right side lines up under its heading.
+- Linux: another program can no longer cut SaveSlot off from the keychain and file dialogs until a restart.
+- Docs: the rule names in the table on the Inspections page now lead to their descriptions.
 
 ### Internal
 
+- The README says when paging is slow: far jumps, and tables and views without a key.
+- The test of default privileges cleans up after a run that was interrupted.
 - Design and build plan for loading more rows of a query result, planned for v0.11 (`docs/superpowers/specs/2026-12-29-load-more-results-design.md`).
 - Design, mockup and build plan for the website, planned for v0.11: a landing page with a table to try, and the user docs built with mdBook (`docs/superpowers/specs/2026-12-28-website-design.md`).
 - CI tests macOS on an Intel runner, because jobs for Apple silicon runners were often cancelled before they started. Release builds stay on Apple silicon.
@@ -77,7 +81,7 @@ SaveSlot 0.10 is about fitting in: bring your connections from another tool, kee
 - Performance of v0.10 against every budget, with the two that led to a faster or smaller result, and a new budget for CSV imports: three times as long as `psql \copy` (`docs/perf/v0.10.md`). Making them faster is a priority for v0.11 (phase 21.5). `measure_tests.rs`, `soak_tests.rs` and `import_perf.rs` measure what had no number; `--perf` also times the start and the tree.
 - Security review of what is new in v0.10, with its findings fixed: secret parameter names, names a tool could take for an option, statements in debug logs, and what an import shows and leaves alone.
 - ADR-107: what stays stable from v0.10 (files, action names, extractor templates, flags). Example files of v0.10 of every kind and a list of action names are now tests. On Windows the test gives the example run a path with a drive.
-- Updated dependencies. SaveSlot is built with one TLS library (`ring`) only, map tiles included. RUSTSEC-2026-0724 (`zbus`, Linux) has no fix for the version GPUI needs and is listed as an exception.
+- Updated dependencies. SaveSlot is built with one TLS library (`ring`) only, map tiles included. `zbus` 5.19.1 fixes RUSTSEC-2026-0724 (Linux).
 - The late-cancel tests open their sessions one at a time: CockroachDB can give sessions opened at the same instant the same cancel key (ADR-099).
 - The plan for the v0.10 release (phase 18) covers what exists today. Signing, automatic updates, package managers and the documentation site move to a later version.
 - Reworked after a look at every v0.10 screen: problems of a DDL folder, the Keymap page and its box, the **Run** menu, connection import, settings export and import, recorded runs, edited cells in high contrast and the quit question. `ui.rs` has the shared pieces: `panel`, `rows`, `message`, `segments`, `key_caps`.

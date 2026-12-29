@@ -39,10 +39,6 @@ ignore = [
   # Reached only through mysql_async's `client_ed25519` feature (MariaDB ed25519 login, ADR-082). The advisory
   # concerns AVX-512 code generation (nightly with a --cfg, or target-cpu=native); SaveSlot builds neither.
   { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend only; not built by SaveSlot (ADR-082)" },
-  # Linux only: another program of the same user can cut SaveSlot off from the desktop's message bus, so the keychain
-  # and file dialogs stop until a restart. Nothing can be read or changed. Fixed in zbus 6.9.0; there is no fixed 5.x,
-  # and gpui-kit =0.12.0 and keyring 4 need 5.x. Revisit at every lock file refresh.
-  { id = "RUSTSEC-2026-0724", reason = "zbus 5 loses the D-Bus connection (denial of service by the same user); required by pinned GPUI and keyring, no fixed 5.x" },
 ]
 
 [bans]
