@@ -12,12 +12,15 @@ use crate::Engine;
 
 impl Engine {
     /// The change detector of one schema: SQLite bumps `schema_version` on every schema change.
+    /// The prefix is bumped when a model of the same schema gets another meaning, so that one an
+    /// older version cached is read again: since `2:` a key column is `NOT NULL` only if declared.
     pub fn schema_fingerprint(&self, schema: &str) -> Result<String, CoreError> {
         // A statement, not `pragma_schema_version(…)`: that function takes no schema argument.
         let quoted = self.check_schema(schema)?;
         let rows = self.rows(&format!("PRAGMA {quoted}.schema_version"), &[])?;
         rows.first()
             .and_then(|r| r.first().cloned().flatten())
+            .map(|version| format!("2:{version}"))
             .ok_or_else(|| CoreError::Invalid(format!("no schema named {schema}")))
     }
 
@@ -125,6 +128,13 @@ impl Engine {
             return Ok(());
         };
         let quoted = self.check_schema(schema)?;
+        // `describe` calls every key column NOT NULL, because the grid never offers NULL for one.
+        // The model has what the table says.
+        for raw in self.raw_columns(schema, name)?.iter().filter(|c| c.pk > 0) {
+            if let Some(column) = t.columns.iter_mut().find(|c| c.name == raw.name) {
+                column.nullable = !raw.not_null;
+            }
+        }
         let stored = |kind: &str, name: &str| -> Result<Option<String>, CoreError> {
             let rows = self.rows(
                 &format!("SELECT sql FROM {quoted}.sqlite_schema WHERE type = $1 AND name = $2"),
@@ -155,6 +165,21 @@ impl Engine {
         t.strict = parsed.strict;
         t.without_rowid = parsed.without_rowid;
         t.autoincrement = parsed.autoincrement;
+        // A lone INTEGER key is the rowid and has no index, unless it was declared
+        // `INTEGER PRIMARY KEY DESC`.
+        let integer = |name: &str| {
+            t.columns
+                .iter()
+                .any(|c| c.name == name && c.type_name.eq_ignore_ascii_case("integer"))
+        };
+        for index in t.indexes.iter_mut().filter(|i| i.primary) {
+            if let [key] = index.keys.as_mut_slice()
+                && !t.without_rowid
+                && integer(&key.expr)
+            {
+                key.descending = true;
+            }
+        }
         for column in &mut t.columns {
             let Some(found) = parsed
                 .columns

@@ -10,7 +10,7 @@ Small pixel-art animations show what SaveSlot is doing: the cursor stepping thro
 
 ## Connections
 
-The first screen lists your saved connections, grouped in folders. Type in **Search connections** to filter by name, address, file or folder; Up and Down move through the list. Each row shows which server it reached last time (*CockroachDB v26.2.11*) and how long ago you last connected, with that database's icon in its brand colours: an elephant for PostgreSQL, a cockroach for CockroachDB, a feather for SQLite, a dolphin for MySQL and a seal for MariaDB. The same icons appear in the connection form, the explorer and the status bar. A line under the list reminds you how to connect: double-click a row or press Enter.
+The first screen lists your saved connections, grouped in folders. Type in **Search connections** to filter by name, address, file or folder; Up and Down move through the list. Each row shows which server it reached last time (*CockroachDB v26.2.11*) and how long ago you last connected, with that database's icon in its brand colours: an elephant for PostgreSQL, a cockroach for CockroachDB, a feather for SQLite, a dolphin for MySQL and a seal for MariaDB. The same icons appear in the connection form, the explorer and the status bar. A line under the list reminds you how to connect: double-click a row or press Enter. **Import…** brings over connections from DBeaver, DataGrip and Beekeeper Studio; see [Connections](connections.md#importing-connections-from-another-tool).
 
 The panel on the right shows the selected connection, wider on large windows. Under its name and server version, a production connection notes that SaveSlot asks you to confirm before it writes there, and a read-only one that writes are refused. Its buttons are **Connect** (or double-click the row, or press Enter) and **Edit**, then icons for **Duplicate**, **Copy connection string** and **Delete**. The details below are grouped: **Server** (host, port, database), **Access** (user, how it signs in, TLS mode, route: direct or a proxy) and **Activity** (when you last connected, folder); a SQLite connection shows its **File** instead. The shortcuts are listed at the bottom. Right-click a row for the same actions plus Move to folder. **New connection** and **Edit** open the form in a dialog over the list (see [Connections](connections.md#creating-a-connection)); the folder-plus button creates a folder.
 
@@ -22,7 +22,7 @@ A coloured stripe and badge mark the environment (dev, staging, prod); a lock ma
 
 Red marks what takes something away: close, delete, remove, discard, roll back, clear and stop buttons, and the confirm button of a prompt that throws work away.
 
-- **Title bar:** the connection (with its environment colour and a *Read-only* badge when it is one), the database picker, then buttons for **Search everywhere**, **New query console**, **Keyboard shortcuts**, **Light / dark mode**, **Settings** and **Disconnect** (in red; it asks before closing the connection). Hover any button to see what it does and its shortcut.
+- **Title bar:** the connection (with its environment colour and a *Read-only* badge when it is one), the database picker, then **Run** with the [run configurations](workspaces.md#run-configurations) and buttons for **Search everywhere**, **New query console**, **Keyboard shortcuts**, **Light / dark mode**, **Settings** and **Disconnect** (in red; it asks before closing the connection). Hover any button to see what it does and its shortcut.
 - **Explorer** (left): the databases, schemas and objects. The filter box narrows the tree; next to it, **View options** shows all databases, system objects and empty groups and sorts by name or kind, **Collapse all** closes everything but the databases, and the last button reloads. See [Schema browser](schema-browser.md).
 - **Tabs:** tables open with a grid icon, consoles with a terminal icon. A dot on a tab means unapplied edits or an open transaction. With no tab open, the middle shows the main shortcuts.
 - **Status bar** (bottom): its background has a tint of the database's brand colour, so you can tell a MySQL window from a PostgreSQL one. Hover any part for what it means. From the left:
@@ -38,6 +38,8 @@ Red marks what takes something away: close, delete, remove, discard, roll back, 
   - **CPU and memory:** how much of the processor (as a share of the whole machine) and memory SaveSlot itself is using, updated every 2 seconds. The database server's use is not included. Hover for the number of cores.
   - Then **Background tasks** (with progress, and the moving-data animation, while something runs) and the number of **sessions** (click for Services).
 
+Notices appear in the lower right corner. Warnings and errors stay until you close them, or until you disconnect.
+
 ## Query consoles
 
 The toolbar reads left to right: **Run** (the statement at the caret), run the whole script, cancel · database and schema · the **transaction** button (mode and isolation level, see [Transactions](transactions.md)) and, while a transaction is open, **Commit**, **Roll back** and savepoints · on the right **Run options** (rows to fetch, *Stop on error*, hints under the editor), **Format SQL** and **Query history**.
@@ -48,6 +50,10 @@ Under the editor, the results strip holds one tab per result, then **Output**, *
 
 A table tab has **Data**, **Structure**, **DDL** and **Info** tabs. In Data, the filter box takes a `WHERE` condition; the clock button shows recent filters. The second row adds and deletes rows and, once you have edits, shows how many are pending with **Discard** and **Review & apply**. The footer shows the total rows, how many are loaded and being fetched, the rows on screen and the time of the last fetch, and has buttons to count rows exactly and show hidden columns. See [Data viewer](data-viewer.md) and [Editing data](editing-data.md).
 
+## Questions
+
+Before it deletes, discards or disconnects, SaveSlot asks. **Cancel** has the focus, so Enter cancels, as Escape does. To confirm with the keyboard, press Tab and then Enter. In a question with a text field, Enter in the field confirms.
+
 ## Size and colours
 
-Settings → General picks the theme for light and dark mode, the pastel hue and the interface scale (100–200 %). The interface is sized for a dense desktop tool (14 px text at 100 %); raise the scale if you prefer larger text.
+Settings → Appearance picks the theme for light and dark mode, the pastel hue and the interface scale (100–200 %). The interface is sized for a dense desktop tool (14 px text at 100 %); raise the scale if you prefer larger text.

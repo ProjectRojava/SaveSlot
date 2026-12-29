@@ -73,7 +73,10 @@ pub(crate) fn open_relation_no_wait(
             .clone()
     });
     wait_for(cx, "table ready", |cx| {
-        data.read_with(cx, |d, _| d.is_ready())
+        data.read_with(cx, |d, _| {
+            assert_eq!(d.failure_for_test(), None, "{name} did not open");
+            d.is_ready()
+        })
     });
     let table = data.read_with(cx, |d, _| d.table_for_test().unwrap());
     (data, table)
@@ -459,6 +462,37 @@ fn exact_count_honours_the_filter(cx: &mut TestAppContext) {
         table.read_with(cx, |t, _| t.delegate().status().rows_label_for_test()),
         "100,000 rows"
     );
+}
+
+#[gpui_kit::test]
+fn the_row_estimate_is_hidden_by_a_filter_and_returns_when_it_is_cleared(cx: &mut TestAppContext) {
+    use crate::grid::TotalRows;
+    use saveslot_core::ValueOp;
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let (data, table) = open_table(cx, &c, "big");
+    let total = |cx: &mut TestAppContext| table.read_with(cx, |t, _| t.delegate().status().total);
+    let before = total(cx);
+    assert!(matches!(before, TotalRows::Estimate(_)), "{before:?}");
+
+    data.update(cx, |d, cx| d.set_filter("id > 5".into(), cx));
+    wait_for(cx, "filtered", |cx| {
+        val(cx, &table, 0, 0) == Some(Some("6".into()))
+    });
+    assert!(matches!(total(cx), TotalRows::Unknown), "{:?}", total(cx));
+    data.update(cx, |d, cx| d.set_filter(String::new(), cx));
+    wait_for(cx, "cleared", |cx| {
+        val(cx, &table, 0, 0) == Some(Some("1".into()))
+    });
+    assert_eq!(format!("{:?}", total(cx)), format!("{before:?}"));
+
+    // A filter by value narrows the rows just the same.
+    filter_by_value(cx, &c, &data, &table, ((4, 0), (4, 0)), ValueOp::Gt);
+    wait_for(cx, "id > 5 by value", |cx| {
+        val(cx, &table, 0, 0) == Some(Some("6".into()))
+    });
+    assert!(matches!(total(cx), TotalRows::Unknown), "{:?}", total(cx));
 }
 
 #[gpui_kit::test]
@@ -1595,8 +1629,6 @@ fn a_space_typed_in_the_filter_bar_is_text_not_a_grid_shortcut(cx: &mut TestAppC
     })
     .unwrap();
     frame(cx, &c);
-    // The app's own bindings are what swallowed it.
-    cx.update(crate::keymap::bind_keys);
     cx.simulate_keystrokes(c.window, "a n d space i d");
     cx.run_until_parked();
     assert_eq!(

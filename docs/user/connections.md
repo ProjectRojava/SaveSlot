@@ -1,11 +1,11 @@
 # Connections
 
 SaveSlot connects to **PostgreSQL** and **CockroachDB** (stub: expanded before the beta release), to **MySQL** and **MariaDB** (see [MySQL and MariaDB](#mysql-and-mariadb)), and opens
-**SQLite** files: see [SQLite files](sqlite.md).
+**SQLite** files: see [SQLite files](sqlite.md). It also opens a folder of `.sql` files that describe a database: see [DDL folders](#ddl-folders).
 
 ## Creating a connection
 
-1. **New connection** (Ctrl+N, or ⌘N on macOS) opens the form in a dialog. Pick what you connect to: **Server** (PostgreSQL or CockroachDB; which one is detected when you connect), **MySQL** (MySQL or MariaDB, detected the same way) or **SQLite file** (see [SQLite files](sqlite.md)).
+1. **New connection** (Ctrl+N, or ⌘N on macOS) opens the form in a dialog. Pick what you connect to: **Server** (PostgreSQL or CockroachDB; which one is detected when you connect), **MySQL** (MySQL or MariaDB, detected the same way), **SQLite file** (see [SQLite files](sqlite.md)) or **DDL folder** (see [DDL folders](#ddl-folders)).
 2. For a server, paste a `postgresql://` URL into the box under the *Server* / *SQLite file* switch and every field fills at once (a URL you type is applied when you press Enter);
    the password moves to the password field and is never kept in the URL or the config file. A URL with no password makes a connection that signs in without one: connecting does not ask. If the server does want a password, type it in the password field, or choose **Ask every time** under **Password from**. The URL then takes the box's place, coloured by part (user, password, host, port, database, TLS settings), with the password shown as dots; each field it filled has a dot in the same colour beside its label until you change that field, and the *Security* tab's dot takes the TLS colour when the URL set TLS. The **×** beside it gives you an empty box to paste another URL. A URL for this machine (`localhost`, `*.localhost`, `127.0.0.1` or `::1`) sets the environment to *Dev* if you have not picked one; change it under *Organise* if that is wrong. Or fill in the fields yourself:
    the **Connection** tab has the host and port, database and user, where the password comes from, and how the connection is organised (folder, environment, read-only).
@@ -25,6 +25,25 @@ Esc, **Cancel**, the close button or a click outside closes the dialog. If you c
 Double-click a row (or press Enter, or **Connect** in the panel beside the list) to connect. The panel also shows the connection's settings, the server it reached last time and when; see [Interface](interface.md#connections). Right-click for Edit, Duplicate, Copy connection string and Delete. **Duplicate** opens *New connection* prefilled from the selected one (named “… (copy)”, with its saved password) so you can make a variant, for example another database or user on the same server.
 
 A connection list never holds two entries for the same target: the same user on the same host, port, database and route, or the same SQLite file. Saving one (new, copied or edited) that matches another is refused with a message naming the existing connection; change the address or user, or edit the existing one instead. Name, folder, environment and session settings do not make a connection different. *Copy connection string* (also a button in the panel) copies a `postgresql://` URL with `<password>` where the password goes; the saved password is never copied. It is not offered for SQLite files. While SaveSlot connects, a bar above the list shows *Connecting to…* with signal bars filling beside the slots; **Cancel** or Esc stops the attempt.
+
+## Importing connections from another tool
+
+**Import…** (toolbar) brings over connections from **DBeaver**, **DataGrip** and **Beekeeper Studio**. SaveSlot looks in the usual places and lists what it finds. **Choose file…** reads a file from somewhere else: `data-sources.json` (DBeaver), `dataSources.xml` (DataGrip) or `app.db` (Beekeeper Studio). Nothing is saved before you press **Import**, and the files of the other tool are never changed.
+
+Each row shows where the connection goes (and the proxy it goes through, if it has one), whether it can be imported, and what does not come along. Tick the ones you want. With a workspace open, choose whether to save them on this computer or in the workspace.
+
+- **Passwords are not imported.** SaveSlot asks for each on the first connect.
+- **DBeaver keeps user names encrypted together with the passwords,** so SaveSlot does not read them. Type them in the list, or type one and press **Use for all ticked**.
+- **Connections with an SSH tunnel are not ticked at first.** SaveSlot has no SSH tunnels. Without one, the same address may be a different database, for example one on your own computer. The same goes for other tunnels, and for driver settings that connect in another way, such as a Cloud SQL socket factory.
+- **DataGrip keeps SSH and TLS settings in a second file,** `dataSources.local.xml`, which is usually not in Git. If it is not beside the file you chose, SaveSlot cannot know these settings, says so and does not tick the connections.
+- A connection you already have cannot be imported again. A name that is taken gets a number.
+- TLS is never less strict than what SaveSlot reads in the files, including the driver properties. Where the other tool had it off, SaveSlot uses `prefer`.
+- Folders, read-only and colours come along. DBeaver's type *Production* becomes the Prod environment and *Test* becomes Staging. DBeaver gives every connection the type *Development*, so SaveSlot leaves that out.
+- Start-up SQL, shell commands, the user of a proxy and other driver parameters do not come along.
+
+If something was left out, SaveSlot lists it after the import, and **Copy report** copies the list.
+
+Only PostgreSQL, CockroachDB, TimescaleDB, MySQL, MariaDB and SQLite connections can be imported. Projects that DBeaver encrypts as a whole, and Beekeeper Studio's cloud workspaces, cannot.
 
 ## Folders
 
@@ -55,6 +74,33 @@ A read-only profile sets `default_transaction_read_only = on` for the session; i
 This stops accidental writes, **but it is not a security boundary**: a user can still run `SET default_transaction_read_only = off`
 or `BEGIN READ WRITE`. Use a database role without write privileges when that matters.
 
+## DDL folders
+
+A DDL folder is a data source made of `.sql` files, such as the `CREATE TABLE` statements your team keeps in Git. There is no server. You can browse it, write SQL against it and compare it with a database, but nothing runs. For example:
+
+```
+shop/db/
+  types.sql
+  tables/
+    customers.sql
+    orders.sql
+  views/
+    open_orders.sql
+```
+
+To add it, choose **New connection**, then **DDL folder**:
+
+- **Folder**: the folder with the files. Type a full path, or use **Choose…**. A leading `~` is your home folder. A path such as `db` or `./db` is refused.
+- **Dialect**: the database the files are written for: PostgreSQL, CockroachDB, SQLite, MySQL or MariaDB.
+- **Schema**: where names written without a schema belong. It starts as `public` (PostgreSQL, CockroachDB) or `main` (SQLite). MySQL and MariaDB have no such default, so you must fill it in.
+- **Read first** (optional): files or subfolders inside the folder, one per line, read in that order. The rest are read in name order. In the example, write `types.sql` and `tables/`, because the tables use the types and the views use the tables. An entry that does not exist is listed as a problem.
+
+If you leave **Name** empty, it is the folder's name. **Test connection** reads the folder and says what it found, for example "42 objects in 2 schemas, 3 statements not read". Then choose **Save connection**. In a workspace you can share it with your team: see [Workspaces](workspaces.md#sharing-a-ddl-folder).
+
+What you can do once it is open is in [Schema tools](schema-tools.md#ddl-folders).
+
+SaveSlot 0.10 writes `connections.toml` in a new form. If you go back to 0.9, it renames that file and starts with an empty list; the file is kept.
+
 ## Where things are stored
 
 | What | Where |
@@ -66,20 +112,17 @@ or `BEGIN READ WRITE`. Use a database role without write privileges when that ma
 
 A corrupt `connections.toml` is renamed `connections.toml.corrupt-<timestamp>` and SaveSlot starts with an empty list.
 
-## Hiding databases and schemas
+## Hiding schemas
 
-A profile in `connections.toml` can list which databases and schemas SaveSlot loads, with patterns where `*` matches any text and `?` one character (case does not matter). An *exclude* match always wins, and an empty *include* list admits every name. Excluded schemas are never read from the server, which keeps very large databases quick.
+A connection in `connections.toml` can list which schemas SaveSlot loads, with patterns where `*` matches any text and `?` one character (case does not matter). An *exclude* match always wins, and an empty *include* list admits every name. Other schemas are never read from the server, which keeps very large databases quick.
 
 ```toml
 [connections.visibility.schemas]
 include = ["app_*", "public"]
 exclude = ["app_tmp_*"]
-
-[connections.visibility.databases]
-exclude = ["template*"]
 ```
 
-There is no settings screen for this yet. The explorer that uses it arrives in a later release.
+There is no settings screen for this: quit SaveSlot, edit the file, and start it again.
 
 ## Errors
 

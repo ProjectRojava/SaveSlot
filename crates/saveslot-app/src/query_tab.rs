@@ -31,6 +31,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
     Window, div, px, uniform_list,
 };
+use saveslot_core::keymap::Area;
 use saveslot_core::sql::{
     TokenKind, error_offset_in_document, is_ddl_keyword, split, split_dialect,
     statement_at_dialect, tokenize,
@@ -52,14 +53,15 @@ use crate::grid::{
 };
 use crate::i18n::t;
 use crate::inspector::Inspector;
-use crate::keymap::{CTX_DATA_GRID, CTX_SQL_EDITOR};
+use crate::keymap::{CTX_DATA_GRID, CTX_SQL_EDITOR, context_of, shown};
 use crate::notify::{Notice as UiNotice, Severity, notify};
-use crate::profile_connections::ProfileConnections;
+use crate::profile_connections::{DatabaseChoice, ProfileConnections};
 use crate::state::AppState;
 use crate::ui;
 use saveslot_core::timing::ActionTag;
 
 mod compare;
+mod configured;
 mod file;
 pub use file::FileState;
 pub(crate) use file::leads_out;
@@ -79,6 +81,7 @@ mod result_edit;
 pub use result_edit::EditStatus;
 mod schema;
 pub use params::ParamEntry;
+pub(crate) use params::patterns_for;
 
 /// Paints a subtle band behind the rows of the statement under the cursor.
 struct StatementBand {
@@ -119,6 +122,8 @@ pub enum QueryEvent {
     FileBound,
     /// The toolbar's *Local history*.
     ShowHistory,
+    /// The `COMMIT` of *Commit and close* succeeded: the tab with this id can go.
+    CommittedForClose(u64),
     /// Connect to the data source a file is mapped to, and open it there.
     SwitchSource {
         profile: uuid::Uuid,
@@ -160,6 +165,8 @@ pub enum ResultBody {
     Command {
         tag: String,
         rows_affected: u64,
+        /// From a run that was rolled back at the end: the rows were not changed.
+        rolled_back: bool,
     },
     Error {
         error: Box<DbError>,
@@ -210,6 +217,21 @@ pub struct Message {
 pub struct Source {
     pub stmt_start: usize,
     pub error: Option<DbError>,
+}
+
+/// The statements of `text`, which starts at `offset` in the editor. They are framed as the server
+/// reads them (MySQL: its quotes, comments and `DELIMITER`), and a client `DELIMITER x` line is
+/// never sent.
+pub(crate) fn statements_in(
+    text: &str,
+    offset: usize,
+    dialect: saveslot_core::script::SqlDialect,
+) -> Vec<(String, usize)> {
+    split_dialect(text, dialect)
+        .iter()
+        .filter(|s| s.delimiter.is_none())
+        .map(|s| (s.text(text).to_owned(), offset + s.byte_range.start))
+        .collect()
 }
 
 fn clock() -> SharedString {
@@ -277,6 +299,11 @@ pub struct QueryTab {
     file: Option<file::FileBinding>,
     /// A mapped schema the console's session has not been told yet.
     schema_unset: bool,
+    /// The schema of the run configuration run last, until the user chooses another. It comes
+    /// before the file's own.
+    configured_schema: Option<String>,
+    /// The parameter values of the run that is starting.
+    given: Option<configured::Given>,
     /// Typed in since the last history snapshot, and when that was.
     edited: bool,
     edit_seen: SharedString,
@@ -306,6 +333,8 @@ pub struct QueryTab {
     pub savepoints: Savepoints,
     tx_opened: Option<Instant>,
     tx_statements: usize,
+    /// Set while *Commit and close* runs; true once the server has confirmed the `COMMIT`.
+    commit_then_close: Option<bool>,
     tx_idle_warned: bool,
     tx_tick: Option<Task<()>>,
     pub max_rows: usize,
@@ -324,7 +353,7 @@ pub struct QueryTab {
     explain_task: Option<Task<()>>,
     /// The result tab being renamed, and its input.
     renaming: Option<(usize, Entity<InputState>)>,
-    /// The schema chosen for this console (`SET search_path`), if any.
+    /// The schema chosen for this console (`SET search_path`, `USE`), if any.
     pub schema: Option<String>,
     schema_select: Entity<SelectState<Vec<String>>>,
     /// What the schema selector currently lists.
@@ -335,14 +364,14 @@ pub struct QueryTab {
     pub param_slot: Option<i64>,
     /// The running script executes inside a transaction that is always rolled back.
     dry_run: bool,
-    /// A `SET search_path` ran: unqualified DDL targets are no longer in the default schema.
+    /// A `SET search_path` or `USE` ran: unqualified DDL targets are no longer in the default schema.
     search_path_changed: bool,
     history_query: Entity<InputState>,
     history_this_profile: bool,
     /// `None` shows every outcome; otherwise `ok`, `error` or `cancelled`.
     history_outcome: Option<&'static str>,
     history_scroll: UniformListScrollHandle,
-    db_select: Entity<SelectState<Vec<String>>>,
+    db_select: Entity<SelectState<Vec<DatabaseChoice>>>,
     split_state: Entity<ResizableState>,
     selected_cell: Option<(usize, usize, usize)>,
     /// The open quick filter bar: result tab, bar and its subscription. Its conditions are
@@ -391,20 +420,20 @@ impl QueryTab {
         let history_query = cx.new(|cx| InputState::new(window, cx).placeholder("Search history"));
         let db_names = {
             let c = conns.read(cx);
-            let mut names: Vec<String> = c
+            let mut names: Vec<DatabaseChoice> = c
                 .cache
                 .databases
                 .data()
-                .map(|d| d.iter().map(|d| d.name.clone()).collect())
+                .map(|d| d.iter().map(|d| c.database_choice(&d.name)).collect())
                 .unwrap_or_default();
-            if !names.contains(&database) {
-                names.insert(0, database.clone());
+            if !names.iter().any(|n| n.name == database) {
+                names.insert(0, c.database_choice(&database));
             }
             names
         };
         let ix = db_names
             .iter()
-            .position(|n| *n == database)
+            .position(|n| n.name == database)
             .map(IndexPath::new);
         let db_select = cx.new(|cx| SelectState::new(db_names, ix, window, cx));
         let schema_select = cx.new(|cx| SelectState::new(Vec::new(), None, window, cx));
@@ -427,7 +456,7 @@ impl QueryTab {
             cx.subscribe_in(
                 &db_select,
                 window,
-                |this, _, ev: &SelectEvent<Vec<String>>, window, cx| {
+                |this, _, ev: &SelectEvent<Vec<DatabaseChoice>>, window, cx| {
                     if let SelectEvent::Confirm(Some(db)) = ev {
                         this.rebind(db.clone(), window, cx);
                     }
@@ -509,6 +538,8 @@ impl QueryTab {
         let mut this = Self {
             file: None,
             schema_unset: false,
+            configured_schema: None,
+            given: None,
             edited: false,
             edit_seen: editor.read(cx).value(),
             marks: marks::Marks::default(),
@@ -548,6 +579,7 @@ impl QueryTab {
             search_path_changed: false,
             tx_opened: None,
             tx_statements: 0,
+            commit_then_close: None,
             tx_idle_warned: false,
             tx_tick: None,
             max_rows: cx.global::<AppState>().settings.user.data.max_result_rows,
@@ -582,7 +614,19 @@ impl QueryTab {
                 this.refresh_schema_items(window, cx);
             }));
         this.refresh_schema_items(window, cx);
-        this.log(false, "Ready. Ctrl+Enter runs the statement under the cursor, Ctrl+Shift+Enter runs everything.");
+        let ready = if !this.conns.read(cx).runs_statements() {
+            t!("ddl-folder-ready")
+        } else {
+            let mut text = t!("query-ready");
+            if let Some(keys) = shown("RunStatement", Area::SqlEditor, cx) {
+                text = format!("{text} {}", t!("query-ready-statement", keys = keys));
+            }
+            if let Some(keys) = shown("RunAll", Area::SqlEditor, cx) {
+                text = format!("{text} {}", t!("query-ready-all", keys = keys));
+            }
+            text
+        };
+        this.log(false, ready);
         this
     }
 
@@ -687,6 +731,12 @@ impl QueryTab {
         self.tx.is_open()
     }
 
+    /// The lines of **Output**.
+    #[cfg(test)]
+    pub(crate) fn said_for_test(&self) -> Vec<SharedString> {
+        self.messages.iter().map(|m| m.text.clone()).collect()
+    }
+
     fn log(&mut self, error: bool, text: impl Into<SharedString>) {
         self.log_at(error, text, None);
     }
@@ -710,28 +760,16 @@ impl QueryTab {
         let ed = self.editor.read(cx);
         let text = ed.value().to_string();
         let sel = ed.selected_range();
-        // Statements are framed as the server reads them (MySQL: its quotes, comments and
-        // `DELIMITER`), and a client `DELIMITER x` line is never sent.
         let dialect = self.conns.read(cx).session.info().sql_dialect();
-        let sent = |s: &&saveslot_core::sql::StatementSpan| s.delimiter.is_none();
         if !sel.is_empty()
             && sel.end <= text.len()
             && text.is_char_boundary(sel.start)
             && text.is_char_boundary(sel.end)
         {
-            let part = &text[sel.clone()];
-            return split_dialect(part, dialect)
-                .iter()
-                .filter(sent)
-                .map(|s| (s.text(part).to_owned(), sel.start + s.byte_range.start))
-                .collect();
+            return statements_in(&text[sel.clone()], sel.start, dialect);
         }
         match scope {
-            RunScope::All => split_dialect(&text, dialect)
-                .iter()
-                .filter(sent)
-                .map(|s| (s.text(&text).to_owned(), s.byte_range.start))
-                .collect(),
+            RunScope::All => self.all_statements(cx),
             RunScope::Statement => statement_at_dialect(&text, ed.cursor(), dialect)
                 .filter(|s| s.delimiter.is_none())
                 .map(|s| vec![(s.text(&text).to_owned(), s.byte_range.start)])
@@ -739,8 +777,14 @@ impl QueryTab {
         }
     }
 
+    /// The whole script, whatever is selected.
+    fn all_statements(&self, cx: &gpui_kit::App) -> Vec<(String, usize)> {
+        let dialect = self.conns.read(cx).session.info().sql_dialect();
+        statements_in(&self.text(cx), 0, dialect)
+    }
+
     pub fn run(&mut self, scope: RunScope, window: &mut Window, cx: &mut Context<Self>) {
-        if self.run.is_some() {
+        if self.run.is_some() || self.refuse_without_server(window, cx) {
             return;
         }
         let statements = self.statements_for(scope, cx);
@@ -768,7 +812,7 @@ impl QueryTab {
 
     /// Run inside a transaction that is rolled back, and report what each statement did.
     pub fn dry_run(&mut self, scope: RunScope, window: &mut Window, cx: &mut Context<Self>) {
-        if self.run.is_some() {
+        if self.run.is_some() || self.refuse_without_server(window, cx) {
             return;
         }
         let statements = self.statements_for(scope, cx);
@@ -943,6 +987,10 @@ impl QueryTab {
     fn refuse(&mut self, why: String, window: &mut Window, cx: &mut Context<Self>) {
         self.log(true, why.clone());
         self.active = None;
+        self.say_not_run(why, window, cx);
+    }
+
+    fn say_not_run(&self, why: String, window: &mut Window, cx: &mut Context<Self>) {
         notify(window, cx, UiNotice::new(Severity::Warning, "Not run", why));
         cx.notify();
     }
@@ -1061,17 +1109,20 @@ impl QueryTab {
             // Every statement of the run is a step of one action (ADR-080).
             let session = session.in_action(&tag);
             if let Some((schema, set)) = mapped {
-                match session.execute(&set, ExecOptions::default()).await {
-                    Ok(_) => {
-                        this.update(cx, |t, _| t.schema_was_set(&schema)).ok();
-                    }
-                    Err(e) => {
-                        let msg = error_text(&e);
-                        this.update_in(cx, |t, window, cx| t.finish_run(Some(msg), window, cx))
-                            .ok();
-                        return;
-                    }
+                // In another schema than the one asked for, the script would be another script.
+                let failure = match session.execute(&set, ExecOptions::default()).await {
+                    Ok(done) => match done.outcome {
+                        StatementOutcome::Error(e) => Some(e.to_string()),
+                        _ => None,
+                    },
+                    Err(e) => Some(error_text(&e)),
+                };
+                if failure.is_some() {
+                    this.update_in(cx, |t, window, cx| t.finish_run(failure, window, cx))
+                        .ok();
+                    return;
                 }
+                this.update(cx, |t, _| t.schema_was_set(&schema)).ok();
             }
             if dry_run {
                 let r = session.execute("BEGIN", ExecOptions::default()).await;
@@ -1446,8 +1497,10 @@ impl QueryTab {
                 );
                 let (table, aggregates) = self.result_table(rs, window, cx);
                 let title = format!(
-                    "Result {n} ({count} rows{})",
-                    if trunc { ", truncated" } else { "" }
+                    "Result {n} ({count} {}{}{})",
+                    if count == 1 { "row" } else { "rows" },
+                    if trunc { ", truncated" } else { "" },
+                    if self.dry_run { ", rolled back" } else { "" }
                 );
                 self.results.push(ResultTab {
                     pinned: false,
@@ -1469,6 +1522,12 @@ impl QueryTab {
                 });
             }
             StatementOutcome::Command { tag, rows_affected } => {
+                // `COMMIT` of a failed transaction answers `ROLLBACK`.
+                if tag == "COMMIT"
+                    && let Some(confirmed) = self.commit_then_close.as_mut()
+                {
+                    *confirmed = true;
+                }
                 let dry = if self.dry_run {
                     " (dry run: rolled back)"
                 } else {
@@ -1484,8 +1543,17 @@ impl QueryTab {
                 );
                 self.results.push(ResultTab {
                     pinned: false,
-                    title: format!("Result {n} ({tag})").into(),
-                    body: ResultBody::Command { tag, rows_affected },
+                    title: if self.dry_run {
+                        format!("Result {n} ({tag}, rolled back)")
+                    } else {
+                        format!("Result {n} ({tag})")
+                    }
+                    .into(),
+                    body: ResultBody::Command {
+                        tag,
+                        rows_affected,
+                        rolled_back: self.dry_run,
+                    },
                     elapsed: res.elapsed,
                 });
             }
@@ -1523,7 +1591,9 @@ impl QueryTab {
         // Show the newest result (or the error), like most SQL clients.
         self.active = Some(self.results.len() - 1);
         if ok && !self.dry_run {
-            if sql.to_ascii_lowercase().contains("search_path") {
+            if sql.to_ascii_lowercase().contains("search_path")
+                || first_kw.eq_ignore_ascii_case("use")
+            {
                 self.search_path_changed = true;
             }
             if is_ddl_keyword(&first_kw) {
@@ -1567,6 +1637,20 @@ impl QueryTab {
         }
         self.note_tx_state(window, cx);
         self.check_editable(window, cx);
+        match self.commit_then_close.take() {
+            Some(true) => cx.emit(QueryEvent::CommittedForClose(self.tab_id)),
+            Some(false) => notify(
+                window,
+                cx,
+                UiNotice::new(
+                    Severity::Error,
+                    "Commit not confirmed",
+                    "The tab stays open. Output says what the server answered; check the data \
+                     before running it again.",
+                ),
+            ),
+            None => {}
+        }
         cx.notify();
     }
 
@@ -1773,16 +1857,7 @@ impl QueryTab {
         let ResultBody::Rows { table, .. } = &self.results.get(self.active?)?.body else {
             return None;
         };
-        let d = table.read(cx).delegate();
-        let range = d.selection().range().filter(|r| r.cell_count() > 1)?;
-        // Rows past the end (the range was dragged below the grid) are left out.
-        let first_col = *range.col_range().start();
-        let rows: Vec<Vec<Option<String>>> = range
-            .row_range()
-            .filter(|r| d.raw(*r, first_col).is_some())
-            .map(|r| range.col_range().map(|c| d.raw(r, c).flatten()).collect())
-            .collect();
-        Some(saveslot_core::format_tsv(None, &rows))
+        table.read(cx).delegate().range_text()
     }
 
     fn record_history(
@@ -1919,6 +1994,28 @@ impl QueryTab {
 
     pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.run_statements(vec![("COMMIT".into(), 0)], window, cx);
+    }
+
+    /// Commit, and emit [`QueryEvent::CommittedForClose`] only if the server confirms it. A commit
+    /// that fails, or whose answer never comes, leaves the tab open.
+    pub fn commit_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.run.is_some() {
+            notify(
+                window,
+                cx,
+                UiNotice::new(
+                    Severity::Warning,
+                    "A statement is still running",
+                    "Wait for it to finish, or cancel it, then close the tab.",
+                ),
+            );
+            return;
+        }
+        self.commit_then_close = Some(false);
+        self.commit(window, cx);
+        if self.run.is_none() {
+            self.commit_then_close = None;
+        }
     }
 
     pub fn rollback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2423,7 +2520,7 @@ fn tx_badge(
         div()
             .px_2()
             .py_px()
-            .bg(color.opacity(0.2))
+            .bg(crate::theme::tint(color, 0.2, cx))
             .child(Label::new(text).text_color(color))
             .into_any_element(),
     )
@@ -2443,47 +2540,65 @@ impl Render for QueryTab {
         let me = cx.entity().downgrade();
         let caps = self.conns.read(cx).session.info().capabilities;
         let tx_open = self.tx_open();
-        let mut toolbar = ui::toolbar(cx)
-            .child(
-                Button::new("run")
-                    .primary()
-                    .small()
-                    .icon(IconName::Play)
-                    .map(|b| ui::label_font(b, cx))
-                    .label(t!("query-run"))
-                    .tooltip_with_action(t!("query-run-tip"), &RunStatement, None)
-                    .disabled(running.is_some())
-                    .on_click(cx.listener(|this, _, w, cx| this.run(RunScope::Statement, w, cx))),
-            )
-            .child(
-                ui::action_button("run-all", IconName::ListVideo, t!("query-run-all"), &RunAll)
-                    .disabled(running.is_some())
-                    .on_click(cx.listener(|this, _, w, cx| this.run(RunScope::All, w, cx))),
-            )
-            .child(
-                ui::action_button(
-                    "cancel",
-                    IconName::CircleStop,
-                    t!("query-cancel"),
-                    &CancelQuery,
+        // Without a server nothing runs, so what is about running is not there.
+        let runs = self.conns.read(cx).runs_statements();
+        let mut toolbar = ui::toolbar(cx);
+        if runs {
+            toolbar = toolbar
+                .child(
+                    Button::new("run")
+                        .primary()
+                        .small()
+                        .icon(IconName::Play)
+                        .map(|b| ui::label_font(b, cx))
+                        .label(t!("query-run"))
+                        .debug_selector(|| "query-run".into())
+                        .tooltip_with_action(
+                            t!("query-run-tip"),
+                            &RunStatement,
+                            context_of(&RunStatement),
+                        )
+                        .disabled(running.is_some())
+                        .on_click(
+                            cx.listener(|this, _, w, cx| this.run(RunScope::Statement, w, cx)),
+                        ),
                 )
-                .disabled(running.is_none())
-                .with_variant(crate::ui::destructive(cx))
-                .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
-            )
-            .child(ui::separator(cx))
-            .child(
-                div()
-                    .w(px(170.))
-                    .child(Select::new(&self.db_select).small()),
-            );
+                .child(
+                    ui::action_button("run-all", IconName::ListVideo, t!("query-run-all"), &RunAll)
+                        .debug_selector(|| "query-run-all".into())
+                        .disabled(running.is_some())
+                        .on_click(cx.listener(|this, _, w, cx| this.run(RunScope::All, w, cx))),
+                )
+                .child(
+                    ui::action_button(
+                        "cancel",
+                        IconName::CircleStop,
+                        t!("query-cancel"),
+                        &CancelQuery,
+                    )
+                    .debug_selector(|| "query-cancel".into())
+                    .disabled(running.is_none())
+                    .with_variant(crate::ui::destructive(cx))
+                    .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
+                )
+                .child(ui::separator(cx))
+                .child(
+                    div()
+                        .w(px(170.))
+                        .debug_selector(|| "query-database".into())
+                        .child(Select::new(&self.db_select).small()),
+                );
+        }
         if self.has_schemas(cx) {
             toolbar = toolbar.child(
-                div().w(px(150.)).child(
-                    Select::new(&self.schema_select)
-                        .small()
-                        .placeholder(t!("query-schema")),
-                ),
+                div()
+                    .w(px(150.))
+                    .debug_selector(|| "query-schema".into())
+                    .child(
+                        Select::new(&self.schema_select)
+                            .small()
+                            .placeholder(t!("query-schema")),
+                    ),
             );
         }
         if let Some(mapping) = self.mapping_button(cx) {
@@ -2510,45 +2625,48 @@ impl Render for QueryTab {
         // Transaction mode and isolation share one menu: both decide how the next BEGIN looks.
         let (mode, isolation) = (self.tx_mode, self.isolation);
         let levels = Isolation::available(caps);
-        toolbar = toolbar.child(ui::separator(cx)).child(
-            Button::new("tx-mode")
-                .ghost()
-                .small()
-                .icon(IconName::ArrowRightLeft)
-                .map(|b| ui::label_font(b, cx))
-                .label(mode.label())
-                .dropdown_caret(true)
-                .tooltip(t!("query-transaction-tip"))
-                .dropdown_menu({
-                    let me = me.clone();
-                    move |menu, _, _| {
-                        let mut menu = menu.label(t!("query-transaction-mode"));
-                        for m in TxMode::ALL {
-                            let me = me.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(m.label()).checked(m == mode).on_click(
-                                    move |_, _, cx| {
-                                        me.update(cx, |q, cx| q.set_tx_mode(m, cx)).ok();
-                                    },
-                                ),
-                            );
+        if runs {
+            toolbar = toolbar.child(ui::separator(cx)).child(
+                Button::new("tx-mode")
+                    .debug_selector(|| "query-tx-mode".into())
+                    .ghost()
+                    .small()
+                    .icon(IconName::ArrowRightLeft)
+                    .map(|b| ui::label_font(b, cx))
+                    .label(mode.label())
+                    .dropdown_caret(true)
+                    .tooltip(t!("query-transaction-tip"))
+                    .dropdown_menu({
+                        let me = me.clone();
+                        move |menu, _, _| {
+                            let mut menu = menu.label(t!("query-transaction-mode"));
+                            for m in TxMode::ALL {
+                                let me = me.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(m.label()).checked(m == mode).on_click(
+                                        move |_, _, cx| {
+                                            me.update(cx, |q, cx| q.set_tx_mode(m, cx)).ok();
+                                        },
+                                    ),
+                                );
+                            }
+                            menu = menu.separator().label(t!("query-isolation"));
+                            for l in levels.iter().copied() {
+                                let me = me.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(l.label())
+                                        .checked(l == isolation)
+                                        .disabled(tx_open)
+                                        .on_click(move |_, _, cx| {
+                                            me.update(cx, |q, cx| q.set_isolation(l, cx)).ok();
+                                        }),
+                                );
+                            }
+                            menu
                         }
-                        menu = menu.separator().label(t!("query-isolation"));
-                        for l in levels.iter().copied() {
-                            let me = me.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(l.label())
-                                    .checked(l == isolation)
-                                    .disabled(tx_open)
-                                    .on_click(move |_, _, cx| {
-                                        me.update(cx, |q, cx| q.set_isolation(l, cx)).ok();
-                                    }),
-                            );
-                        }
-                        menu
-                    }
-                }),
-        );
+                    }),
+            );
+        }
         if tx_open && running.is_none() {
             // Only while a transaction is open: what can end it, and the savepoints inside it.
             let names: Vec<String> = self.savepoints.names().to_vec();
@@ -2560,7 +2678,11 @@ impl Render for QueryTab {
                         .icon(IconName::Check)
                         .map(|b| ui::label_font(b, cx))
                         .label(t!("query-commit"))
-                        .tooltip_with_action(t!("query-commit"), &CommitTransaction, None)
+                        .tooltip_with_action(
+                            t!("query-commit"),
+                            &CommitTransaction,
+                            context_of(&CommitTransaction),
+                        )
                         .on_click(cx.listener(|this, _, w, cx| this.commit(w, cx))),
                 )
                 .child(
@@ -2569,7 +2691,11 @@ impl Render for QueryTab {
                         .icon(IconName::Undo2)
                         .map(|b| ui::label_font(b, cx))
                         .label(t!("query-rollback"))
-                        .tooltip_with_action(t!("query-rollback"), &RollbackTransaction, None)
+                        .tooltip_with_action(
+                            t!("query-rollback"),
+                            &RollbackTransaction,
+                            context_of(&RollbackTransaction),
+                        )
                         .with_variant(crate::ui::destructive(cx))
                         .on_click(cx.listener(|this, _, w, cx| this.rollback(w, cx))),
                 )
@@ -2652,11 +2778,24 @@ impl Render for QueryTab {
                 ui::icon_button(
                     "run-options",
                     IconName::SlidersHorizontal,
-                    t!("query-options"),
+                    if runs {
+                        t!("query-options")
+                    } else {
+                        t!("query-editor-options")
+                    },
                 )
                 .dropdown_menu({
                     let me = me.clone();
                     move |menu, _, _| {
+                        let me2 = me.clone();
+                        let hints = PopupMenuItem::new(t!("query-hints"))
+                            .checked(hints)
+                            .on_click(move |_, _, cx| {
+                                me2.update(cx, |q, cx| q.toggle_hints(cx)).ok();
+                            });
+                        if !runs {
+                            return menu.item(hints);
+                        }
                         let mut menu = menu.label(t!("query-max-rows"));
                         for n in MAX_ROWS_CHOICES {
                             let me = me.clone();
@@ -2672,7 +2811,7 @@ impl Render for QueryTab {
                                     }),
                             );
                         }
-                        let (me1, me2) = (me.clone(), me.clone());
+                        let me1 = me.clone();
                         menu.separator()
                             .item(
                                 PopupMenuItem::new(t!("query-stop-on-error"))
@@ -2685,13 +2824,7 @@ impl Render for QueryTab {
                                         .ok();
                                     }),
                             )
-                            .item(
-                                PopupMenuItem::new(t!("query-hints"))
-                                    .checked(hints)
-                                    .on_click(move |_, _, cx| {
-                                        me2.update(cx, |q, cx| q.toggle_hints(cx)).ok();
-                                    }),
-                            )
+                            .item(hints)
                     }
                 }),
             )
@@ -2702,6 +2835,7 @@ impl Render for QueryTab {
                     t!("query-format"),
                     &FormatSql,
                 )
+                .debug_selector(|| "query-format".into())
                 .on_click(cx.listener(|this, _, w, cx| this.format_sql(w, cx))),
             )
             .child(
@@ -2709,7 +2843,7 @@ impl Render for QueryTab {
                     "history",
                     IconName::ClockArrowLeft,
                     t!("query-history"),
-                    &ToggleHistory,
+                    &ToggleQueryHistory,
                 )
                 .selected(self.show_history)
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -2727,6 +2861,9 @@ impl Render for QueryTab {
         for (i, r) in self.results.iter().enumerate() {
             let (icon, color) = match &r.body {
                 ResultBody::Rows { .. } => (IconName::Table, None),
+                ResultBody::Command {
+                    rolled_back: true, ..
+                } => (IconName::Undo2, Some(cx.theme().warning)),
                 ResultBody::Command { .. } => (IconName::Check, Some(cx.theme().success)),
                 ResultBody::Error { .. } => (IconName::CircleX, Some(danger)),
                 ResultBody::Diff { .. } => (IconName::GitCompare, None),
@@ -2793,15 +2930,20 @@ impl Render for QueryTab {
                 0,
                 editing::Panel::Structure,
                 cx,
-            ))
-            .child(panel_tab(
-                "plan-tab",
-                IconName::ListTree,
-                "Plan".to_string(),
-                0,
-                editing::Panel::Plan,
-                cx,
             ));
+        if runs {
+            tabs = tabs.child(
+                panel_tab(
+                    "plan-tab",
+                    IconName::ListTree,
+                    "Plan".to_string(),
+                    0,
+                    editing::Panel::Plan,
+                    cx,
+                )
+                .debug_selector(|| "query-plan".into()),
+            );
+        }
         let mut strip = h_flex()
             .flex_shrink_0()
             .h(ui::TAB_HEIGHT)
@@ -3135,18 +3277,30 @@ impl Render for QueryTab {
                     v.into_any_element()
                 }
                 ResultBody::Diff { view } => view.clone().into_any_element(),
-                ResultBody::Command { tag, rows_affected } => v_flex()
-                    .p_4()
-                    .gap_1()
-                    .child(Label::new(tag.clone()))
-                    .child(
-                        Label::new(format!(
-                            "{rows_affected} row(s) affected · {} ms",
-                            r.elapsed.as_millis()
-                        ))
-                        .text_color(muted),
-                    )
-                    .into_any_element(),
+                ResultBody::Command {
+                    tag,
+                    rows_affected,
+                    rolled_back,
+                } => {
+                    let ms = r.elapsed.as_millis();
+                    let (outcome, color) = if *rolled_back {
+                        (
+                            format!(
+                                "Rolled back: nothing was changed. {rows_affected} row(s) would be \
+                                 affected · {ms} ms"
+                            ),
+                            cx.theme().warning,
+                        )
+                    } else {
+                        (format!("{rows_affected} row(s) affected · {ms} ms"), muted)
+                    };
+                    v_flex()
+                        .p_4()
+                        .gap_1()
+                        .child(Label::new(tag.clone()))
+                        .child(Label::new(outcome).text_color(color))
+                        .into_any_element()
+                }
                 ResultBody::Error { error, stmt_start } => {
                     let (e1, e2, start) = (error.clone(), error.clone(), *stmt_start);
                     let mut v = v_flex()
@@ -3158,8 +3312,16 @@ impl Render for QueryTab {
                     v = v.child(
                         h_flex()
                             .gap_2()
+                            .items_start()
                             .child(Icon::new(IconName::TriangleAlert).text_color(danger))
-                            .child(Label::new(error.message.clone()).text_color(danger)),
+                            .child(
+                                div()
+                                    // A long message wraps instead of running off the edge.
+                                    .flex_1()
+                                    .min_w_0()
+                                    .debug_selector(|| "error-message".into())
+                                    .child(Label::new(error.message.clone()).text_color(danger)),
+                            ),
                     );
                     v = v.child(
                         Label::new(format!("SQLSTATE {} · {}", error.sqlstate, error.severity))
@@ -3171,7 +3333,7 @@ impl Render for QueryTab {
                         ("Where", &error.context),
                     ] {
                         if let Some(val) = val {
-                            v = v.child(Label::new(format!("{label}: {val}")));
+                            v = v.child(Label::new(format!("{label}: {val}")).id(label));
                         }
                     }
                     if error.sqlstate == "40001" {
@@ -3261,9 +3423,9 @@ impl Render for QueryTab {
             .on_action(cx.listener(|this, _: &FilterIsNotNull, _, cx| {
                 this.filter_result_by_value(saveslot_core::ValueOp::IsNotNull, cx)
             }))
-            .on_action(cx.listener(|this, _: &QuickFilterColumn, w, cx| {
-                this.open_result_quick_filter(w, cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &FilterColumn, w, cx| this.open_result_quick_filter(w, cx)),
+            )
             .on_action(cx.listener(|this, _: &ClearValueFilters, _, cx| {
                 if let Some((tab, _, _)) = this.selected_cell {
                     this.change_result_filters(tab, cx, ResultSetDelegate::clear_value_filters);
@@ -3326,9 +3488,11 @@ impl Render for QueryTab {
             .key_context(CTX_SQL_EDITOR)
             .size_full()
             .on_action(cx.listener(|this, _: &SaveFile, w, cx| this.save_file(w, cx)))
-            .on_action(cx.listener(|this, _: &ShowHistory, _, cx| this.show_history(cx)))
+            .on_action(cx.listener(|this, _: &ShowFileHistory, _, cx| this.show_history(cx)))
             .on_action(
-                cx.listener(|this, _: &DiffWithHead, window, cx| this.diff_with_head(window, cx)),
+                cx.listener(|this, _: &CompareWithHead, window, cx| {
+                    this.diff_with_head(window, cx)
+                }),
             )
             .on_action(cx.listener(|this, _: &ToggleBookmark, _, cx| this.toggle_bookmark(cx)))
             .on_action(cx.listener(|this, _: &ToggleMnemonicBookmark, window, cx| {
@@ -3392,7 +3556,7 @@ impl Render for QueryTab {
             .on_action(cx.listener(|this, _: &FoldAll, _, cx| this.fold_all(cx)))
             .on_action(cx.listener(|this, _: &UnfoldAll, _, cx| this.unfold_all(cx)))
             .on_action(
-                cx.listener(|this, _: &QuickDocumentation, w, cx| this.quick_documentation(w, cx)),
+                cx.listener(|this, _: &ShowDocumentation, w, cx| this.quick_documentation(w, cx)),
             )
             .on_action(
                 cx.listener(|this, _: &TriggerCompletion, w, cx| this.trigger_completion(w, cx)),
@@ -3400,7 +3564,7 @@ impl Render for QueryTab {
             .on_action(
                 cx.listener(|this, _: &ShowCodeActions, w, cx| this.show_code_actions(w, cx)),
             )
-            .on_action(cx.listener(|this, _: &ToggleHistory, _, cx| {
+            .on_action(cx.listener(|this, _: &ToggleQueryHistory, _, cx| {
                 this.show_history = !this.show_history;
                 cx.notify();
             }))

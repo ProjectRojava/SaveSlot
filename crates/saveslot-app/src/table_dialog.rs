@@ -243,7 +243,7 @@ fn grid_row(id: impl Into<gpui_kit::ElementId>, cx: &App) -> gpui_kit::Stateful<
         .px(ui::space::SM)
         .py(px(4.))
         .border_t_1()
-        .border_color(theme.border.opacity(0.6))
+        .border_color(crate::theme::edge(theme.border, 0.6, cx))
         .hover(|s| s.bg(theme.list_hover))
 }
 
@@ -253,11 +253,12 @@ fn grid_empty(text: &'static str, cx: &App) -> Div {
         .px(ui::space::MD)
         .py(ui::space::MD)
         .border_t_1()
-        .border_color(cx.theme().border.opacity(0.6))
+        .border_color(crate::theme::edge(cx.theme().border, 0.6, cx))
         .child(ui::caption(text, cx))
 }
 
 /// A labelled field of a column's details.
+#[track_caller]
 fn labelled(label: &'static str, field: AnyElement, cx: &App) -> Div {
     v_flex()
         .gap(px(3.))
@@ -1285,9 +1286,10 @@ impl TableDialog {
                 } else {
                     (i + 1).to_string()
                 });
+            let fixed = in_key && !r.draft.key_takes_null(c);
             let not_null = Checkbox::new(SharedString::from(format!("null-{i}")))
-                .checked(!column.nullable || in_key)
-                .disabled(in_key)
+                .checked(!column.nullable || fixed)
+                .disabled(fixed)
                 .on_click(cx.listener(move |this, v: &bool, _, cx| {
                     let v = *v;
                     this.edit(

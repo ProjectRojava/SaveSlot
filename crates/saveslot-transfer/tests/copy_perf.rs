@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{Target, block_on, exec, ok, rss_mb, targets};
 use saveslot_core::EngineKind;
 use saveslot_core::load::LoadSpec;
 use saveslot_core::table_copy::{
@@ -19,17 +19,6 @@ use saveslot_transfer::copy::copy_stream;
 use saveslot_transfer::{BATCH_ROWS, Control, ErrorPolicy};
 
 const TABLE: &str = "phase13f_perf";
-
-fn rss_mb() -> f64 {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .find(|l| l.starts_with("VmRSS:"))
-                .and_then(|l| l.split_whitespace().nth(1)?.parse::<f64>().ok())
-        })
-        .map_or(0.0, |kb| kb / 1024.0)
-}
 
 fn rows() -> u64 {
     std::env::var("SAVESLOT_PERF_ROWS")

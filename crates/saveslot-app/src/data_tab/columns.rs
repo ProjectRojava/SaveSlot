@@ -12,13 +12,14 @@ use gpui_kit::component::{
     Disableable as _, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, px,
+    App, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, px,
 };
 use saveslot_core::column_format::valid_pattern;
 use saveslot_core::extract::{CopyAs, ExtractColumn, ExtractInput, literal_class};
 use saveslot_core::filter::search_filter;
+use saveslot_core::keymap::Area;
 use saveslot_core::{
     BinaryDisplay, BoolDisplay, ColumnFormat, ColumnLayout, TypeClass, ZoneDisplay, dialect_for,
 };
@@ -33,7 +34,7 @@ type TemplateRows = (
 );
 use crate::actions::{CloseFind, FindNext, FindPrevious};
 use crate::i18n::t;
-use crate::keymap::CTX_FIND_BAR;
+use crate::keymap::{CTX_FIND_BAR, with_keys};
 use crate::notify::{Notice, Severity, notify};
 use crate::state::AppState;
 use crate::ui;
@@ -475,13 +476,6 @@ impl DataTab {
         self.find.as_ref().map(|b| b.input.clone())
     }
 
-    /// Whether the find bar's input has the focus (typing there must not start a cell edit).
-    pub(super) fn find_focused(&self, window: &Window, cx: &App) -> bool {
-        self.find
-            .as_ref()
-            .is_some_and(|b| b.input.read(cx).focus_handle(cx).is_focused(window))
-    }
-
     pub(super) fn render_find_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let bar = self.find.as_ref()?;
         let d = self.table()?.read(cx).delegate();
@@ -521,7 +515,7 @@ impl DataTab {
                     ui::icon_button(
                         "find-prev",
                         gpui_kit::assets::IconName::ChevronUp,
-                        t!("find-previous"),
+                        with_keys(t!("find-previous"), "FindPrevious", Area::DataGrid, cx),
                     )
                     .disabled(count == 0)
                     .on_click(cx.listener(|this, _, w, cx| this.find_step(false, w, cx))),
@@ -530,7 +524,7 @@ impl DataTab {
                     ui::icon_button(
                         "find-next",
                         gpui_kit::assets::IconName::ChevronDown,
-                        t!("find-next"),
+                        with_keys(t!("find-next"), "FindNext", Area::DataGrid, cx),
                     )
                     .disabled(count == 0)
                     .on_click(cx.listener(|this, _, w, cx| this.find_step(true, w, cx))),
@@ -549,7 +543,7 @@ impl DataTab {
                     ui::icon_button(
                         "find-close",
                         gpui_kit::assets::IconName::Close,
-                        t!("find-close"),
+                        with_keys(t!("find-close"), "CloseFind", Area::FindBar, cx),
                     )
                     .with_variant(crate::ui::destructive(cx))
                     .on_click(cx.listener(|this, _, w, cx| this.close_find(w, cx))),

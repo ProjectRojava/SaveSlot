@@ -8,7 +8,8 @@ use gpui_kit::{AsyncApp, Context, EventEmitter, SharedString, Task, WeakEntity};
 use saveslot_core::VirtualSchema;
 use saveslot_core::timing::ActionTag;
 use saveslot_core::{
-    Capabilities, ConnectionProfile, CoreError, Load, PoolEntry, SchemaCache, Secret, pick_eviction,
+    Capabilities, ConnectionProfile, CoreError, Load, PoolEntry, SchemaCache, Secret,
+    nothing_runs_here, pick_eviction,
 };
 use saveslot_model::{ObjectId, ObjectKind};
 use saveslot_pg::{SessionHandle, SessionState};
@@ -18,16 +19,22 @@ use crate::connect::describe_failure;
 use crate::i18n::t;
 use crate::state::AppState;
 
+mod ddl;
 mod model;
+pub(crate) use ddl::{confined, ddl_files, default_schema, read_source, report_file, test_folder};
 pub(crate) use model::unix_now;
 
+pub use ddl::{DatabaseChoice, DdlState};
 pub use model::{DbModelState, ModelPhase};
 
 pub enum ProfileEvent {
     ConnectionLost,
     Reconnected,
     /// A notice for the user (e.g. the session cap was reached).
-    Notice(SharedString),
+    Notice {
+        title: SharedString,
+        text: SharedString,
+    },
     /// These objects no longer exist, so whatever shows them should close.
     Dropped {
         database: String,
@@ -92,6 +99,8 @@ pub struct ProfileConnections {
     tick: u64,
     pub max_sessions: usize,
     pub cache: SchemaCache,
+    /// Set for a folder of DDL files, which has no server.
+    pub ddl: Option<DdlState>,
     /// The object model of every database opened in the explorer (ADR-019).
     pub models: HashMap<String, DbModelState>,
     /// The explorer shows system objects: models include the engine's own schemas.
@@ -137,9 +146,12 @@ impl ProfileConnections {
         let (virtual_schema, virtual_notice) = crate::workspace_state::current(cx)
             .and_then(|w| w.read(cx).load_virtual(profile.id))
             .unwrap_or_else(|| cx.global::<AppState>().store.load_virtual(profile.id));
+        let workspace = crate::workspace_state::current(cx)
+            .and_then(|w| w.read(cx).root_of(profile.id).map(Into::into));
         let mut this = Self {
             virtual_schema: Arc::new(virtual_schema),
             virtual_notice,
+            ddl: DdlState::new(&profile, workspace),
             profile,
             password,
             session,
@@ -171,7 +183,10 @@ impl ProfileConnections {
         };
         this.load_level_overrides(cx);
         this.watch(cx);
-        this.start_refresh_timer(cx);
+        // A folder is followed as it changes instead.
+        if this.ddl.is_none() {
+            this.start_refresh_timer(cx);
+        }
         this.check_latency(cx);
         this
     }
@@ -180,6 +195,31 @@ impl ProfileConnections {
     pub fn adopt_action(&mut self, tag: ActionTag) {
         self.pending_list_action = Some(tag.clone());
         self.pending_action = Some(tag);
+    }
+
+    /// Whether statements can be sent: a data source without a server only knows structure.
+    pub fn runs_statements(&self) -> bool {
+        self.session
+            .info()
+            .capabilities
+            .contains(Capabilities::RUNS_STATEMENTS)
+    }
+
+    /// Why nothing runs here; `None` with a server.
+    pub fn refusal(&self) -> Option<String> {
+        (!self.runs_statements()).then(|| nothing_runs_here(&self.profile.name))
+    }
+
+    /// Refuse, with a notice, what needs a server. `false` with one: go on.
+    pub fn refuse_without_server(&self, cx: &mut Context<Self>) -> bool {
+        let Some(why) = self.refusal() else {
+            return false;
+        };
+        cx.emit(ProfileEvent::Notice {
+            title: t!("needs-server").into(),
+            text: why.into(),
+        });
+        true
     }
 
     pub fn primary_database(&self) -> String {
@@ -389,6 +429,7 @@ impl ProfileConnections {
                                 last_used: 0,
                             },
                         );
+                        this.hand_structure_to(&s);
                         this.session = s;
                         this.lost = false;
                         this.cache.mark_all_stale();
@@ -414,6 +455,9 @@ impl ProfileConnections {
 
     pub fn close(&mut self) {
         self.cancel_models();
+        if let Some(ddl) = &mut self.ddl {
+            ddl.stop();
+        }
         for p in self.sessions.values() {
             p.handle.close();
         }
@@ -510,6 +554,10 @@ impl ProfileConnections {
         action: Option<&ActionTag>,
     ) -> Result<SessionHandle, CoreError> {
         let step = this.update(cx, |t, cx| {
+            // It has one session, and another would not know its structure.
+            if t.ddl.is_some() {
+                return Ok(Ok(t.session.clone()));
+            }
             if let Some(s) = t.existing_session(db) {
                 return Ok(Ok(s));
             }
@@ -521,7 +569,10 @@ impl ProfileConnections {
                     Ok(Err((p, t.password.clone(), rt)))
                 }
                 Err(msg) => {
-                    cx.emit(ProfileEvent::Notice(msg.clone().into()));
+                    cx.emit(ProfileEvent::Notice {
+                        title: t!("session-limit").into(),
+                        text: msg.clone().into(),
+                    });
                     Err(CoreError::Invalid(msg))
                 }
             }

@@ -187,7 +187,7 @@ fn nullable(c: &Check<'_>, col: &SyntaxNode) -> Option<(bool, String)> {
         .columns
         .iter()
         .find(|k| k.name.eq_ignore_ascii_case(name))?;
-    Some((column.nullable, object.meta.name.clone()))
+    Some((t.takes_null(column), object.meta.name.clone()))
 }
 
 /// The one column a `NOT IN` subquery selects, when it is that simple.

@@ -109,8 +109,43 @@ fn two_hundred_cases_report_exactly_what_is_wrong() {
     }
     cases.push((
         "SELECT id FROM users u JOIN orders o ON o.user_id = u.id".into(),
-        vec!["ambiguous-column: Column id is ambiguous: it exists in users and orders. Qualify it, for example users.id.".into()],
+        vec!["ambiguous-column: Column id is ambiguous: it exists in u and o. Qualify it, for example u.id.".into()],
     ));
+    // The hint uses the names the query can use: an alias hides the table's own name.
+    for (sql, owners, example) in [
+        (
+            "SELECT id FROM users JOIN orders ON orders.user_id = users.id",
+            "users and orders",
+            "users.id",
+        ),
+        (
+            "SELECT id FROM users a JOIN users b ON a.id = b.id",
+            "a and b",
+            "a.id",
+        ),
+        (
+            "WITH w AS (SELECT id FROM users) SELECT id FROM w x JOIN users ON x.id = users.id",
+            "x and users",
+            "x.id",
+        ),
+        (
+            "SELECT 1 FROM users a WHERE EXISTS (SELECT id FROM users b JOIN users c ON b.id = c.id)",
+            "b and c",
+            "b.id",
+        ),
+        (
+            "SELECT id FROM users a JOIN users b USING (id) JOIN users c ON c.id = a.id",
+            "a and c",
+            "a.id",
+        ),
+    ] {
+        cases.push((
+            sql.into(),
+            vec![format!(
+                "ambiguous-column: Column id is ambiguous: it exists in {owners}. Qualify it, for example {example}."
+            )],
+        ));
+    }
     cases.push((
         "SELECT u.id FROM users u JOIN orders o ON o.user_id = u.id".into(),
         vec![],

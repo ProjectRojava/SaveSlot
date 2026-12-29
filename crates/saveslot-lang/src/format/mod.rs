@@ -61,7 +61,12 @@ pub fn format_text(text: &str, dialect: Dialect, style: &FormatStyle) -> String 
                     && !matches!(children.get(i.wrapping_sub(1)),
                         Some(NodeOrToken::Token(w)) if w.kind() == K::WHITESPACE && w.text().contains('\n'));
                 if same_line {
-                    out.push(' ');
+                    // In MySQL a space would make `--` in front of the comment start one itself.
+                    let glued = !matches!(children.get(i.wrapping_sub(1)),
+                        Some(NodeOrToken::Token(w)) if w.kind() == K::WHITESPACE);
+                    if !(glued && out.ends_with('-')) {
+                        out.push(' ');
+                    }
                 } else {
                     separate(&mut out, prev, Item::Comment, gap(&children, i), style);
                 }

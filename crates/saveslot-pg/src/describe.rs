@@ -11,6 +11,7 @@ use saveslot_model::{Level, SchemaModel};
 
 use crate::catalog::QueryId;
 use crate::session::SessionHandle;
+use crate::session::ddl::schema_named;
 
 fn cell(row: &[saveslot_core::Cell], i: usize) -> Option<String> {
     row.get(i)
@@ -316,8 +317,12 @@ impl SessionHandle {
 
     /// What the DDL tab shows for the relation. CockroachDB: `SHOW CREATE` as is. SQLite: the
     /// statements it stored. PostgreSQL has no server-side function, so the schema is read for
-    /// `saveslot-schema` to write it.
+    /// `saveslot-schema` to write it. A DDL folder gives the schema its files define.
     pub async fn table_ddl(&self, d: &TableDescription) -> Result<TableDdl, CoreError> {
+        if let Some(structure) = self.structure() {
+            let schema = schema_named(&structure, &d.object.schema)?;
+            return Ok(TableDdl::Model(Box::new(schema.clone())));
+        }
         match self.info().engine {
             EngineKind::Sqlite => {
                 let (schema, table) = (d.object.schema.clone(), d.object.name.clone());

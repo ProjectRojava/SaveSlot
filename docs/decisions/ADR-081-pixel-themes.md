@@ -23,7 +23,7 @@ SaveSlot is retro in its name, its pixel logo and its pixel-art animations (ADR-
 
 ## Consequences
 
-- **Going back to an older SaveSlot.** SaveSlot 0.7 and earlier read a version-2 settings file as too new, set it aside as `settings.toml.corrupt-<timestamp>` and start from default settings. Anyone who goes back loses their settings in that version (the moved-aside file keeps them and can be copied back by hand, but its theme names will not exist in the old version). The user docs say so.
+- **Going back to an older SaveSlot.** SaveSlot 0.7 and earlier read a version-2 settings file as too new, set it aside as `settings.toml.corrupt-<timestamp>` and start from default settings. Anyone who goes back loses their settings in that version (the moved-aside file keeps them and can be copied back by hand, but its theme names will not exist in the old version). The user docs say so. From 0.10 on, an older SaveSlot stops instead of setting the file aside (ADR-096).
 - Text roles in both palettes, the syntax colours and the SQL keyword colour included, are tested for 4.5:1 contrast on the background.
 - Library controls differ slightly from SaveSlot's own surfaces up close (1 px square against 2 px notched). Approach 2 is the way out if that bothers users.
 - Pixel labels are crisp only at 11 and 22 px (interface scale 100 % and 200 %).

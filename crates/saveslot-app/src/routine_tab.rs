@@ -21,14 +21,14 @@ use gpui_kit::{
     Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use saveslot_core::routine::{Location, error_location, underline};
-use saveslot_core::{
-    EngineKind, EnvTag, GuardAction, GuardClass, GuardRules, SchemaError, SchemaStatement,
-};
+use saveslot_core::{Capabilities, EngineKind, EnvTag, GuardAction, SchemaError, SchemaStatement};
+use saveslot_lang::{NotRecordable, recordable};
 use saveslot_model::{Body, ObjectId, ObjectKind, SchemaModel, mentions};
 use saveslot_schema::routine;
 use saveslot_store::{HistoryEntry, RoutineVersion, RoutineVersions};
 
 use crate::profile_connections::ProfileConnections;
+use crate::record_dialog::{self, RecordStart};
 use crate::sidebar::ObjectRef;
 use crate::state::AppState;
 use crate::ui;
@@ -52,6 +52,8 @@ pub enum RoutineTabEvent {
     Run { database: String, sql: String },
     /// Open another routine beside this one (a trigger's function).
     OpenBeside(ObjectRef),
+    /// Record a run of it.
+    Record(Box<RecordStart>),
     /// Whether there are changes that are not compiled.
     Dirty(bool),
 }
@@ -86,6 +88,8 @@ pub struct RoutineTab {
     _editor_events: Option<Subscription>,
     /// The call a Run button opens.
     call: Option<String>,
+    /// Whether the text can be recorded as it is now.
+    recordable: Result<(), NotRecordable>,
     dirty: bool,
     running: bool,
     confirmed: bool,
@@ -155,6 +159,7 @@ impl RoutineTab {
             plpgsql_findings: Vec::new(),
             _editor_events: None,
             call: None,
+            recordable: Err(NotRecordable::NotPlpgsql),
             dirty: false,
             running: false,
             confirmed: false,
@@ -175,6 +180,7 @@ impl RoutineTab {
                 tab.header = format!("New {} in {}", tab.kind.label(), tab.schema);
                 tab.pending_text = Some(text);
                 tab.phase = Phase::Ready;
+                tab.check_recordable(cx);
                 // Nothing of it is on the server yet.
                 tab.dirty = true;
             }
@@ -331,6 +337,7 @@ impl RoutineTab {
                     self.compiled = text.clone();
                     self.pending_text = Some(text);
                     self.phase = Phase::Ready;
+                    self.check_recordable(cx);
                     // A trigger is read together with the function it calls.
                     if matches!(object.body, Body::Trigger(_)) {
                         let called = schema.objects.iter().find(|o| {
@@ -374,6 +381,7 @@ impl RoutineTab {
     fn edited(&mut self, cx: &mut Context<Self>) {
         let dirty = self.name.is_none() || self.text(cx) != self.compiled;
         self.set_dirty(dirty, cx);
+        self.check_recordable(cx);
         self.underline_plpgsql(cx);
         cx.notify();
     }
@@ -437,14 +445,66 @@ impl RoutineTab {
         });
     }
 
-    /// Whether the guard rules ask or refuse.
+    /// Whether the guard rules ask or refuse. Production always asks, whatever the rules say
+    /// (CLAUDE.md §5).
     fn guard(&self, cx: &gpui_kit::App) -> GuardAction {
-        let rules = GuardRules::from_settings(&cx.global::<AppState>().settings.user.guard);
-        match rules.action(self.env, GuardClass::Ddl) {
-            // Production always asks, whatever the rules say (CLAUDE.md §5).
-            GuardAction::Allow if self.env == EnvTag::Prod => GuardAction::Confirm,
-            action => action,
-        }
+        record_dialog::guard(self.env, cx)
+    }
+
+    fn check_recordable(&mut self, cx: &gpui_kit::App) {
+        self.recordable = recordable(&self.text(cx)).map(|_| ());
+    }
+
+    /// `None` where no run can be recorded at all; else why not of this text, if not.
+    fn record_state(&self, cx: &gpui_kit::App) -> Option<Result<(), String>> {
+        let needed = Capabilities::ROUTINES | Capabilities::TRANSACTIONAL_DDL;
+        let offered = matches!(self.kind, ObjectKind::Function | ObjectKind::Procedure)
+            && self
+                .conns
+                .read(cx)
+                .session
+                .info()
+                .capabilities
+                .contains(needed)
+            && self.recordable != Err(NotRecordable::NotPlpgsql);
+        offered.then(|| {
+            if self.read_only {
+                return Err(t!("record-read-only"));
+            }
+            if self.guard(cx) == GuardAction::Block {
+                return Err(t!("record-blocked"));
+            }
+            self.recordable
+                .as_ref()
+                .copied()
+                .map_err(record_dialog::why_not)
+        })
+    }
+
+    /// What *Record run…* would record. An error says why it cannot be recorded; without a text,
+    /// it is nothing that ever could.
+    pub fn record_start(&self, cx: &gpui_kit::App) -> Result<RecordStart, Option<String>> {
+        self.record_state(cx).ok_or(None)?.map_err(Some)?;
+        let text = self.text(cx);
+        let statements = self.statements(&text).map_err(Some)?;
+        let statement = statements.into_iter().next_back().ok_or(None)?;
+        let typed = routine::defined_name(self.engine, self.kind, &text);
+        let (schema, name) = typed.map_or((None, None), |(s, n)| (s, Some(n)));
+        Ok(RecordStart {
+            database: self.database.clone(),
+            id: self.id.clone(),
+            schema: schema.unwrap_or_else(|| self.schema.clone()),
+            name: name.or_else(|| self.name.clone()).unwrap_or_default(),
+            text: statement.sql,
+            call: self.call.clone(),
+        })
+    }
+
+    /// Ask for the dialog of *Record run…*, or say why not as [`Self::record_start`] does.
+    pub fn record(&mut self, cx: &mut Context<Self>) -> Result<(), Option<String>> {
+        let start = self.record_start(cx)?;
+        cx.emit(RoutineTabEvent::Record(Box::new(start)));
+        Ok(())
     }
 
     fn can_compile(&self, cx: &gpui_kit::App) -> bool {
@@ -713,6 +773,23 @@ impl RoutineTab {
                         .on_click(cx.listener(|this, _, _, cx| this.run_call(cx))),
                 )
             })
+            .children(self.record_state(cx).map(|state| {
+                let button = Button::new("routine-record")
+                    .small()
+                    .label(t!("record-run"))
+                    .disabled(state.is_err() || self.running)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        // The button is off for what is known before; this is about the text.
+                        if let Err(Some(why)) = this.record(cx) {
+                            this.error = Some((why, None));
+                            cx.notify();
+                        }
+                    }));
+                match state {
+                    Ok(()) => button,
+                    Err(why) => button.tooltip(why),
+                }
+            }))
             .child(
                 Button::new("routine-versions")
                     .small()
@@ -806,6 +883,11 @@ impl RoutineTab {
     #[cfg(test)]
     pub fn error_for_test(&self) -> Option<(String, Option<Location>)> {
         self.error.clone()
+    }
+
+    #[cfg(test)]
+    pub fn record_state_for_test(&self, cx: &gpui_kit::App) -> Option<Result<(), String>> {
+        self.record_state(cx)
     }
 
     #[cfg(test)]

@@ -6,7 +6,8 @@ use std::path::Path;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext};
-use saveslot_core::{ConnectionProfile, EnvTag, Secret};
+use saveslot_core::foreign::{Found, first_choices, read_dbeaver};
+use saveslot_core::{ConnectionProfile, DdlSettings, EngineKind, EnvTag, Secret};
 
 use crate::app_view::AppView;
 use crate::connection_manager::ConnectionManager;
@@ -266,6 +267,113 @@ fn a_folder_with_a_broken_workspace_file_says_so_and_leaves_it(cx: &mut TestAppC
     assert_eq!(file_text(dir.path()), broken);
 }
 
+/// As a team mate's newer SaveSlot would share it (ADR-107).
+#[gpui_kit::test]
+fn a_data_source_of_an_unknown_kind_is_left_out_and_the_others_work(cx: &mut TestAppContext) {
+    let mut abacus = own_profile("Abacus");
+    abacus.engine = EngineKind::MySql;
+    let dir = folder(&[own_profile("Shop"), abacus]);
+    let text = file_text(dir.path()).replace("\"mysql\"", "\"abacus\"");
+    fs::write(dir.path().join(".saveslot/workspace.toml"), &text).unwrap();
+
+    let a = app(cx, &[]);
+    a.open_folder(cx, dir.path());
+    assert_eq!(a.names(cx), [("Shop".to_string(), true)]);
+    let notice = a
+        .manager
+        .read_with(cx, |m, _| m.workspace_notice.clone())
+        .expect("a notice");
+    assert!(
+        notice.contains("Abacus") && notice.contains("\"abacus\""),
+        "{notice}"
+    );
+    assert_eq!(file_text(dir.path()), text);
+}
+
+fn folder_source(path: &Path) -> ConnectionProfile {
+    ConnectionProfile::ddl_folder(
+        "Schema",
+        EngineKind::Postgres,
+        DdlSettings {
+            path: path.to_path_buf(),
+            schema: None,
+            read_first: Vec::new(),
+        },
+    )
+}
+
+#[gpui_kit::test]
+fn a_shared_ddl_folder_is_saved_relative_and_known_by_its_full_path(cx: &mut TestAppContext) {
+    let dir = folder(&[]);
+    let root = fs::canonicalize(dir.path()).unwrap();
+    fs::create_dir(root.join("db")).unwrap();
+    let a = app(cx, &[]);
+    a.open_folder(cx, &root);
+    a.save(cx, folder_source(&root.join("db")), None, true)
+        .unwrap();
+    let text = file_text(&root);
+    assert!(text.contains("path = \"db\""), "{text}");
+    let shown = a.profile(cx, "Schema");
+    assert_eq!(shown.ddl.as_ref().unwrap().path, root.join("db"));
+
+    // The workspace folder itself.
+    let mut moved = shown;
+    moved.ddl.as_mut().unwrap().path = root.clone();
+    a.save(cx, moved, None, true).unwrap();
+    let text = file_text(&root);
+    assert!(text.contains("path = \".\""), "{text}");
+    assert_eq!(
+        a.profile(cx, "Schema").ddl.unwrap().path.as_os_str(),
+        root.as_os_str()
+    );
+}
+
+#[gpui_kit::test]
+fn a_ddl_folder_outside_the_workspace_cannot_be_shared(cx: &mut TestAppContext) {
+    let dir = folder(&[]);
+    let outside = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let a = app(cx, &[]);
+    a.open_folder(cx, &root);
+    let before = file_text(&root);
+    for path in [outside.path().to_path_buf(), root.join("../elsewhere")] {
+        let e = a.save(cx, folder_source(&path), None, true).unwrap_err();
+        assert_eq!(
+            e,
+            "A workspace data source can only use a folder inside the workspace."
+        );
+    }
+    assert_eq!(file_text(&root), before);
+    assert!(a.names(cx).is_empty());
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_shared_ddl_folder_that_is_a_link_out_is_left_out(cx: &mut TestAppContext) {
+    let dir = folder(&[folder_source(Path::new("db"))]);
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("db")).unwrap();
+    let a = app(cx, &[]);
+    a.open_folder(cx, dir.path());
+    assert!(a.names(cx).is_empty());
+    let notice = a
+        .manager
+        .read_with(cx, |m, _| m.workspace_notice.clone())
+        .expect("a notice");
+    assert!(
+        notice.contains("Schema") && notice.contains("outside the workspace"),
+        "{notice}"
+    );
+    // Saving such a folder is refused too.
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let before = file_text(&root);
+    assert!(
+        a.save(cx, folder_source(&root.join("db")), None, true)
+            .is_err()
+    );
+    assert_eq!(file_text(&root), before);
+}
+
 #[gpui_kit::test]
 fn the_form_offers_to_save_in_the_workspace_when_one_is_open(cx: &mut TestAppContext) {
     let dir = folder(&[]);
@@ -297,4 +405,140 @@ fn the_form_offers_to_save_in_the_workspace_when_one_is_open(cx: &mut TestAppCon
     .unwrap();
     cx.run_until_parked();
     assert_eq!(a.names(cx), [("Shop".into(), true)]);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_ddl_folder_reached_through_a_link_to_the_workspace_can_be_shared(cx: &mut TestAppContext) {
+    let dir = folder(&[]);
+    fs::create_dir(dir.path().join("db")).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let link = elsewhere.path().join("project");
+    std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+    let a = app(cx, &[]);
+    a.open_folder(cx, &link);
+    a.save(cx, folder_source(&link.join("db")), None, true)
+        .unwrap();
+    let text = file_text(dir.path());
+    assert!(text.contains("path = \"db\""), "{text}");
+}
+
+/// Connections another tool has, on the hosts `names`.
+fn found(names: &[&str]) -> Vec<Found> {
+    let connections: serde_json::Map<_, _> = names
+        .iter()
+        .map(|name| {
+            let connection = serde_json::json!({
+                "name": name, "driver": "postgres-jdbc", "folder": "Imported",
+                "configuration": { "host": name, "database": "d", "user": "u", "type": "prod" },
+            });
+            (name.to_string(), connection)
+        })
+        .collect();
+    read_dbeaver(&serde_json::json!({ "connections": connections }).to_string()).unwrap()
+}
+
+impl App {
+    fn import(
+        &self,
+        cx: &mut TestAppContext,
+        found: &[Found],
+        in_workspace: bool,
+    ) -> Result<usize, String> {
+        let choices = first_choices(found);
+        self.manager
+            .update(cx, |m, cx| m.import(found, &choices, in_workspace, cx))
+    }
+
+    fn selected(&self, cx: &mut TestAppContext) -> Option<String> {
+        self.manager
+            .read_with(cx, |m, _| m.selected_profile().map(|p| p.name.clone()))
+    }
+}
+
+fn own(name: &str) -> (String, bool) {
+    (name.into(), false)
+}
+
+fn shared(name: &str) -> (String, bool) {
+    (name.into(), true)
+}
+
+#[gpui_kit::test]
+fn an_import_is_written_once_and_selected(cx: &mut TestAppContext) {
+    let app = app(cx, &[own_profile("Mine")]);
+    assert_eq!(app.import(cx, &found(&["A", "B"]), false), Ok(2));
+    assert_eq!(app.names(cx), [own("A"), own("B"), own("Mine")]);
+    assert_eq!(app.selected(cx).as_deref(), Some("A"));
+    let saved = app.store.load_connections().profiles;
+    let names: Vec<_> = saved.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["A", "B", "Mine"]);
+    assert_eq!(saved[0].folder.as_deref(), Some("Imported"));
+    assert_eq!(saved[0].color, EnvTag::Prod);
+    assert_eq!(app.import(cx, &found(&["A", "B"]), false), Ok(0));
+    assert_eq!(app.names(cx).len(), 3);
+}
+
+#[gpui_kit::test]
+fn a_failed_import_changes_nothing(cx: &mut TestAppContext) {
+    let app = app(cx, &[own_profile("Mine")]);
+    let file = app.store.config_dir.join("connections.toml");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    fs::write(file.join("x"), "").unwrap();
+    assert!(app.import(cx, &found(&["A"]), false).is_err());
+    assert_eq!(app.names(cx), [own("Mine")]);
+    assert_eq!(app.selected(cx).as_deref(), Some("Mine"));
+}
+
+#[gpui_kit::test]
+fn an_import_into_the_workspace_is_read_back(cx: &mut TestAppContext) {
+    let dir = folder(&[own_profile("Theirs")]);
+    let app = app(cx, &[own_profile("Mine")]);
+    app.open_folder(cx, dir.path());
+    assert_eq!(app.import(cx, &found(&["A", "B"]), true), Ok(2));
+    let all = [shared("A"), shared("B"), own("Mine"), shared("Theirs")];
+    assert_eq!(app.names(cx), all);
+    assert_eq!(app.selected(cx).as_deref(), Some("A"));
+    assert_eq!(app.profile(cx, "A").color, EnvTag::Prod);
+    assert_eq!(app.store.load_connections().profiles.len(), 1);
+    app.close_folder(cx);
+    app.open_folder(cx, dir.path());
+    assert_eq!(app.names(cx), all);
+}
+
+#[gpui_kit::test]
+fn a_failed_workspace_import_changes_nothing(cx: &mut TestAppContext) {
+    let dir = folder(&[own_profile("Theirs")]);
+    let app = app(cx, &[]);
+    app.open_folder(cx, dir.path());
+    let file = dir.path().join(".saveslot/workspace.toml");
+    let aside = dir.path().join("aside.toml");
+    fs::rename(&file, &aside).unwrap();
+    fs::create_dir(&file).unwrap();
+    fs::write(file.join("x"), "").unwrap();
+    assert!(app.import(cx, &found(&["A"]), true).is_err());
+    assert_eq!(app.names(cx), [shared("Theirs")]);
+    fs::remove_dir_all(&file).unwrap();
+    fs::rename(&aside, &file).unwrap();
+    // Nothing of the failed one is left to be written with the next.
+    assert_eq!(app.import(cx, &found(&["B"]), true), Ok(1));
+    assert_eq!(app.names(cx), [shared("B"), shared("Theirs")]);
+}
+
+#[gpui_kit::test]
+fn a_list_that_changed_is_judged_again(cx: &mut TestAppContext) {
+    let dir = folder(&[]);
+    let app = app(cx, &[]);
+    app.open_folder(cx, dir.path());
+    let found = found(&["A", "B"]);
+    // Saved while the preview was open.
+    let mut same = found[0].profile.clone();
+    same.name = "Same".into();
+    app.save(cx, same, None, false).unwrap();
+    assert_eq!(app.import(cx, &found, false), Ok(1));
+    assert_eq!(app.names(cx), [own("B"), own("Same")]);
+    app.close_folder(cx);
+    assert!(app.import(cx, &found, true).is_err());
+    assert_eq!(app.names(cx), [own("B"), own("Same")]);
 }

@@ -3,16 +3,20 @@
 use saveslot_core::VirtualSchema;
 use uuid::Uuid;
 
+use crate::newer::Format;
 use crate::profile_file::ProfileFile;
 use crate::{Store, StoreError};
 
-const FILE: &str = "virtual.toml";
-const VERSION: u32 = 1;
+pub(crate) const FORMAT: Format = Format {
+    file: "virtual.toml",
+    version: 1,
+    needs: "0.7.0",
+};
 
 impl Store {
     /// The profile's virtual keys and columns, and a notice when the file could not be used.
     pub fn load_virtual(&self, profile: Uuid) -> (VirtualSchema, Option<String>) {
-        match self.read_profile_file::<VirtualSchema>(FILE, VERSION) {
+        match self.read_profile_file::<VirtualSchema>(&FORMAT) {
             Ok((mut file, notice)) => (
                 file.profiles
                     .remove(&profile.to_string())
@@ -28,15 +32,13 @@ impl Store {
 
     pub fn save_virtual(&self, profile: Uuid, schema: &VirtualSchema) -> Result<(), StoreError> {
         // A file that cannot be read is not overwritten.
-        let (mut file, _): (ProfileFile<VirtualSchema>, _) =
-            self.read_profile_file(FILE, VERSION)?;
-        file.version = VERSION;
+        let (mut file, _): (ProfileFile<VirtualSchema>, _) = self.read_profile_file(&FORMAT)?;
         if schema.is_empty() {
             file.profiles.remove(&profile.to_string());
         } else {
             file.profiles.insert(profile.to_string(), schema.clone());
         }
-        self.write_profile_file(FILE, &file)
+        self.write_profile_file(&FORMAT, file)
     }
 }
 

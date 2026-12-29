@@ -33,7 +33,7 @@ fn engines(i: &dyn Inspection) -> String {
 /// `docs/user/inspections.md`. A test compares it with the committed file.
 pub fn user_docs() -> String {
     let mut out = String::from(
-        "<!-- Generated from the inspection registry by `saveslot-lang`; do not edit. Run `UPDATE_DOCS=1 cargo test -p saveslot-lang inspections_page` to regenerate. -->\n\n\
+        "<!-- Generated from the inspection registry by `saveslot-lang`; do not edit. Run `UPDATE_DOCS=1 cargo test -p saveslot-lang the_shipped_page` to regenerate. -->\n\n\
 # Inspections\n\n\
 Inspections find mistakes that the server would accept (or that it would reject late) while you type: a `DELETE` with no `WHERE`, a comparison with `NULL`, a `NOT IN` over a column that can be empty. They show as underlines in the editor and in the **Problems** tab, and many have a fix on `Alt+Enter`.\n\n\
 An inspection says nothing next to a syntax error, and nothing about a name or type SaveSlot has not loaded yet.\n\n\
@@ -63,7 +63,8 @@ Several names are separated by commas. `-- saveslot:ignore-file <name>` hides an
     }
     for i in registry() {
         out.push_str(&format!(
-            "\n### {}\n\n**`{}`**. {}\n\n{}\n",
+            "\n<a id=\"{}\"></a>\n\n### {}\n\n**`{}`**. {}\n\n{}\n",
+            i.id(),
             i.title(),
             i.id(),
             match i.default_enabled() {

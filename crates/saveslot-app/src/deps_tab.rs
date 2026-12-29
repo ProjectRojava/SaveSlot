@@ -8,7 +8,7 @@ use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use saveslot_model::{DepDirection, DepRow};
 
@@ -103,13 +103,14 @@ impl DepsTab {
     fn list(&self, title: &str, rows: &[DepRow], cx: &Context<Self>) -> impl IntoElement + use<> {
         let muted = cx.theme().muted_foreground;
         let mut col = v_flex()
+            .id(SharedString::from(title.to_owned()))
             .flex_1()
             .gap_1()
             .child(Label::new(title.to_owned()));
         if rows.is_empty() {
             col = col.child(Label::new("Nothing.").text_color(muted));
         }
-        for r in rows {
+        for (i, r) in rows.iter().enumerate() {
             let mut text = r.label.clone();
             if let Some(k) = r.kind {
                 text.push_str(&format!("  ({})", k.label()));
@@ -120,7 +121,11 @@ impl DepsTab {
             if r.cycle {
                 text.push_str("  ↻ already shown above");
             }
-            col = col.child(div().pl(px(r.depth as f32 * 16.)).child(Label::new(text)));
+            col = col.child(
+                div()
+                    .pl(px(r.depth as f32 * 16.))
+                    .child(Label::new(text).id(("dep", i))),
+            );
         }
         col
     }
@@ -131,13 +136,17 @@ impl DepsTab {
         let border = cx.theme().border;
         let accent = cx.theme().accent;
         let column = |title: String, labels: Vec<String>, highlight: bool| {
-            let mut c = v_flex().gap_1().w(px(190.)).child(Label::new(title));
+            let mut c = v_flex()
+                .id(SharedString::from(title.clone()))
+                .gap_1()
+                .w(px(190.))
+                .child(Label::new(title));
             for l in labels {
                 let mut chip = div()
                     .p_1()
                     .border_1()
                     .border_color(border)
-                    .child(Label::new(l));
+                    .child(crate::ui::named_label(l));
                 if highlight {
                     chip = chip.bg(accent);
                 }
@@ -217,9 +226,12 @@ impl Render for DepsTab {
         let mut declared = v_flex().gap_1();
         if !self.virtual_keys.is_empty() {
             declared = declared.child(Label::new("Virtual keys (only in SaveSlot)"));
-            for k in &self.virtual_keys {
-                declared =
-                    declared.child(Label::new(k.clone()).text_color(cx.theme().muted_foreground));
+            for (i, k) in self.virtual_keys.iter().enumerate() {
+                declared = declared.child(
+                    Label::new(k.clone())
+                        .id(("virtual-key", i))
+                        .text_color(cx.theme().muted_foreground),
+                );
             }
         }
         v_flex()

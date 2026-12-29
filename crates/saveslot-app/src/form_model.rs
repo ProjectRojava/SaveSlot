@@ -1,11 +1,11 @@
 //! Plain-data model of the connection form (no GPUI): conversion to/from profiles and URL paste.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use saveslot_core::{
     AuthMethod, AuthSource, Capabilities, ConnectionProfile, CoreError, DEFAULT_CRDB_PORT,
-    DEFAULT_MYSQL_PORT, DEFAULT_PG_PORT, EngineKind, EnvTag, SqliteOpenMode, SqliteSettings,
-    TlsMode, is_local_host, is_socket_path,
+    DEFAULT_MYSQL_PORT, DEFAULT_PG_PORT, DdlSettings, EngineKind, EnvTag, SqliteOpenMode,
+    SqliteSettings, TlsMode, dialect_for, is_local_host, is_socket_path,
 };
 
 /// How a SQLite file is opened, in the order the form lists them.
@@ -141,6 +141,8 @@ pub struct FormLayout {
     pub auth_sources: Vec<&'static str>,
     /// The TLS modes the engine can honour.
     pub tls_modes: Vec<TlsMode>,
+    /// The folder, dialect, schema and "read first" of a DDL folder, which has nothing else.
+    pub ddl_fields: bool,
 }
 
 impl FormLayout {
@@ -165,6 +167,21 @@ impl FormLayout {
                 .into_iter()
                 .filter(|m| *m != TlsMode::VerifyCa || caps.contains(Capabilities::TLS_VERIFY_CA))
                 .collect(),
+            ddl_fields: false,
+        }
+    }
+
+    /// A DDL folder's dialect is one of the engines, so no capability tells it apart.
+    pub fn for_ddl_folder() -> Self {
+        Self {
+            server_fields: false,
+            file_field: false,
+            socket_field: false,
+            pg_session_fields: false,
+            statement_timeout: false,
+            auth_sources: Vec::new(),
+            tls_modes: Vec::new(),
+            ddl_fields: true,
         }
     }
 }
@@ -215,8 +232,42 @@ pub struct Customised {
     pub session: bool,
 }
 
+/// The schema to show after the dialect choice changes: the old dialect's own follows to the new
+/// one's, a schema the user typed stays.
+pub fn schema_after_dialect_change(from: EngineKind, to: EngineKind, schema: &str) -> String {
+    if schema.trim().is_empty() || schema.trim() == dialect_for(from).default_schema() {
+        dialect_for(to).default_schema().to_owned()
+    } else {
+        schema.to_owned()
+    }
+}
+
+/// `path` with a leading `~` as the home folder. `~name` is left alone: whose home that is, only
+/// a shell knows.
+fn expand_home(path: &str) -> PathBuf {
+    let typed = Path::new(path);
+    match (typed.strip_prefix("~"), std::env::home_dir()) {
+        (Ok(rest), Some(home)) if rest.as_os_str().is_empty() => home,
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => typed.to_owned(),
+    }
+}
+
+/// What the form holds for a DDL folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DdlForm {
+    pub path: String,
+    pub dialect: EngineKind,
+    /// The schema of names written without one.
+    pub schema: String,
+    /// Files and subfolders to read first, one per line.
+    pub read_first: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormValues {
+    /// Set when the type is DDL folder. The fields of the other types are then not used.
+    pub ddl: Option<DdlForm>,
     /// Postgres stands for both PostgreSQL-wire engines (CockroachDB is detected on connect) and
     /// MySql for MySQL and MariaDB (the flavour is read from the server's version).
     pub engine: EngineKind,
@@ -281,12 +332,33 @@ impl FormValues {
     }
 
     pub fn from_profile(p: &ConnectionProfile) -> Self {
+        let Some(d) = &p.ddl else {
+            return Self::from_connection(p);
+        };
+        // A folder has nothing for the other types' fields: they start as a new connection's.
+        Self {
+            ddl: Some(DdlForm {
+                path: d.path.to_string_lossy().into_owned(),
+                dialect: p.engine,
+                schema: d.default_schema(p.engine),
+                read_first: d.read_first.join("\n"),
+            }),
+            name: p.name.clone(),
+            folder: p.folder.clone().unwrap_or_default(),
+            color: p.color,
+            ..Self::from_connection(&ConnectionProfile::new(""))
+        }
+    }
+
+    /// The fields of a server or file connection.
+    fn from_connection(p: &ConnectionProfile) -> Self {
         let s = |o: &Option<PathBuf>| {
             o.as_ref()
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default()
         };
         Self {
+            ddl: None,
             engine: match p.engine {
                 EngineKind::Postgres | EngineKind::Cockroach => EngineKind::Postgres,
                 EngineKind::MySql | EngineKind::MariaDb => EngineKind::MySql,
@@ -405,6 +477,9 @@ impl FormValues {
 
     /// Build a profile, starting from `base` (keeps id, options, timeout, ...).
     pub fn to_profile(&self, base: &ConnectionProfile) -> Result<ConnectionProfile, CoreError> {
+        if let Some(ddl) = &self.ddl {
+            return self.to_ddl_profile(ddl, base);
+        }
         if !self.engine.is_networked() {
             return self.to_file_profile(base);
         }
@@ -489,6 +564,61 @@ impl FormValues {
             p.expected_flavor = Some(saveslot_core::ServerFlavor::Cockroach);
         }
         p.sqlite = None;
+        p.ddl = None;
+        p.validate()?;
+        Ok(p)
+    }
+
+    /// A DDL folder: the folder and how to read it, with name, folder in the list and colour.
+    fn to_ddl_profile(
+        &self,
+        ddl: &DdlForm,
+        base: &ConnectionProfile,
+    ) -> Result<ConnectionProfile, CoreError> {
+        let path = expand_home(ddl.path.trim());
+        let name = match self.name.trim() {
+            // `.` and `/` have no last part, and the refusal must be about the path.
+            "" => path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
+            n => n.to_owned(),
+        };
+        // The dialect's own schema is left out, unless the profile already spelled it out.
+        let schema = ddl.schema.trim();
+        let spelled_out = base.ddl.as_ref().and_then(|d| d.schema.as_deref()) == Some(schema);
+        let settings = DdlSettings {
+            path,
+            schema: (!schema.is_empty()
+                && (schema != dialect_for(ddl.dialect).default_schema() || spelled_out))
+                .then(|| schema.to_owned()),
+            read_first: ddl
+                .read_first
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        };
+        let mut p = if base.ddl.is_some() {
+            base.clone()
+        } else {
+            // Nothing of a server or file connection comes along.
+            let mut p = ConnectionProfile::ddl_folder(&name, ddl.dialect, settings.clone());
+            p.id = base.id;
+            p
+        };
+        // Set once: virtual keys, mappings and drafts are stored under it.
+        if p.database.is_empty() {
+            p.database = name.clone();
+        }
+        p.name = name;
+        p.engine = ddl.dialect;
+        p.ddl = Some(settings);
+        p.folder =
+            saveslot_core::folders::normalize_path(&self.folder).map_err(CoreError::Invalid)?;
+        p.color = self.color;
         p.validate()?;
         Ok(p)
     }
@@ -516,6 +646,7 @@ impl FormValues {
             saveslot_core::folders::normalize_path(&self.folder).map_err(CoreError::Invalid)?;
         p.engine = self.engine;
         p.sqlite = Some(settings);
+        p.ddl = None;
         p.database = "main".into();
         p.auth = AuthMethod::None;
         p.read_only = self.read_only || self.open_mode == SqliteOpenMode::ReadOnly;
@@ -1069,5 +1200,155 @@ mod tests {
             port_after_engine_change(Postgres, EngineKind::Sqlite, "5432"),
             "5432"
         );
+    }
+    /// A DDL folder as it is loaded from a file.
+    fn ddl_profile(dir: &std::path::Path, schema: Option<&str>) -> ConnectionProfile {
+        let mut p = ConnectionProfile::ddl_folder(
+            "Shop schema",
+            EngineKind::Postgres,
+            DdlSettings {
+                path: dir.to_owned(),
+                schema: schema.map(str::to_owned),
+                read_first: vec!["types.sql".into(), "tables/".into()],
+            },
+        );
+        p.folder = Some("Work/Shop".into());
+        p.color = EnvTag::Dev;
+        p
+    }
+
+    #[test]
+    fn a_ddl_folder_goes_through_the_form_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        // The dialect's own schema is left out, unless the file already spelled it out.
+        for schema in [None, Some("public"), Some("shop")] {
+            let p = ddl_profile(dir.path(), schema);
+            let mut f = FormValues::from_profile(&p);
+            let ddl = f.ddl.as_mut().expect("a DDL folder");
+            assert_eq!(ddl.schema, schema.unwrap_or("public"));
+            assert_eq!(ddl.read_first, "types.sql\ntables/");
+            ddl.read_first = "\n types.sql \n\n\ntables/\n".into();
+            assert_eq!(f.to_profile(&p).unwrap(), p, "{schema:?}");
+        }
+        let p = ddl_profile(dir.path(), None);
+        let mut f = FormValues::from_profile(&p);
+        f.ddl.as_mut().unwrap().schema = " ".into();
+        assert_eq!(f.to_profile(&p).unwrap(), p);
+        // MySQL has no schema of its own to fall back on.
+        f.ddl.as_mut().unwrap().dialect = EngineKind::MySql;
+        assert!(f.to_profile(&p).is_err());
+    }
+
+    #[test]
+    fn an_unnamed_ddl_folder_is_named_after_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("db");
+        std::fs::create_dir(&folder).unwrap();
+        let base = ConnectionProfile::new("");
+        let mut f = FormValues::from_profile(&base);
+        // What was typed for a server must not come along.
+        f.host = "db.example.com".into();
+        f.password = "pw".into();
+        f.route = ROUTES[1].into();
+        f.ddl = Some(DdlForm {
+            path: format!(" {} ", folder.display()),
+            dialect: EngineKind::Sqlite,
+            schema: "main".into(),
+            read_first: String::new(),
+        });
+        let p = f.to_profile(&base).unwrap();
+        assert_eq!(
+            (p.id, p.name.as_str(), p.database.as_str()),
+            (base.id, "db", "db")
+        );
+        assert_eq!(p.engine, EngineKind::Sqlite);
+        let ddl = p.ddl.as_ref().unwrap();
+        assert_eq!((&ddl.path, &ddl.schema), (&folder, &None));
+        assert!(p.sqlite.is_none() && p.read_only && p.auth == AuthMethod::None);
+        assert_eq!(p.host, ConnectionProfile::new("").host);
+        assert!(p.transport.is_default());
+    }
+
+    #[test]
+    fn renaming_a_ddl_folder_keeps_its_database_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = ddl_profile(dir.path(), None);
+        let mut f = FormValues::from_profile(&p);
+        f.name = "Shop".into();
+        let renamed = f.to_profile(&p).unwrap();
+        assert_eq!(
+            (renamed.name.as_str(), renamed.database.as_str()),
+            ("Shop", "Shop schema")
+        );
+        // A copy has no database name yet, so it gets its own.
+        let mut copy = p.clone();
+        copy.database.clear();
+        assert_eq!(f.to_profile(&copy).unwrap().database, "Shop");
+    }
+
+    /// A new DDL folder typed as `path`.
+    fn typed_folder(path: &str) -> Result<ConnectionProfile, String> {
+        let base = ConnectionProfile::new("");
+        let mut f = FormValues::from_profile(&base);
+        f.ddl = Some(DdlForm {
+            path: path.into(),
+            dialect: EngineKind::Postgres,
+            schema: String::new(),
+            read_first: String::new(),
+        });
+        f.to_profile(&base).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn a_leading_tilde_in_a_ddl_folder_is_the_home_folder() {
+        let home = std::env::home_dir().expect("a home folder");
+        for typed in ["~", " ~/ "] {
+            let p = typed_folder(typed).unwrap();
+            assert_eq!(p.ddl.unwrap().path, home, "{typed}");
+        }
+        // Not there, and the refusal shows where it was looked for.
+        let why = typed_folder("~/saveslot-no-such-folder").unwrap_err();
+        let there = home.join("saveslot-no-such-folder");
+        assert!(why.contains(&there.display().to_string()), "{why}");
+    }
+
+    #[test]
+    fn a_ddl_folder_needs_a_full_path() {
+        for typed in [".", "db", "src", "~someone/db"] {
+            let why = typed_folder(typed).unwrap_err();
+            assert!(why.contains("full path"), "{typed}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_ddl_folder_has_no_server_fields() {
+        let l = FormLayout::for_ddl_folder();
+        assert!(l.ddl_fields);
+        assert!(!l.server_fields && !l.file_field && !l.socket_field);
+        assert!(!l.pg_session_fields && !l.statement_timeout);
+        assert!(l.auth_sources.is_empty() && l.tls_modes.is_empty());
+        for e in EngineKind::ALL {
+            assert!(!FormLayout::for_capabilities(e.capabilities()).ddl_fields);
+        }
+    }
+
+    #[test]
+    fn a_ddl_folder_becomes_a_server_or_a_url_without_a_mix() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = ddl_profile(dir.path(), None);
+        let mut f = FormValues::from_profile(&p);
+        // The type is switched: nothing of the folder stays in the profile.
+        f.ddl = None;
+        let server = f.to_profile(&p).unwrap();
+        assert!(server.ddl.is_none() && !server.read_only);
+        assert_eq!(server.database, "postgres");
+
+        let mut pasted = FormValues::from_profile(&p);
+        pasted.apply_url("mysql://app@h/d").unwrap();
+        assert_eq!(
+            (pasted.ddl.as_ref(), pasted.engine),
+            (None, EngineKind::MySql)
+        );
+        assert_eq!(pasted.name, "Shop schema");
     }
 }

@@ -31,6 +31,7 @@ fn parsing_fifty_thousand_lines_stays_under_a_second() {
         })
         .collect();
     let slowest = p95(samples);
+    println!("p95 {slowest:.1?}");
     assert!(slowest < Duration::from_millis(750), "{slowest:?}");
 }
 
@@ -46,7 +47,29 @@ fn analysing_a_long_statement_against_ten_thousand_tables_stays_under_fifty_mill
         })
         .collect();
     let slowest = p95(samples);
+    println!("p95 {slowest:.1?}");
     assert!(slowest < COMPLETION_BUDGET, "{slowest:?}");
+}
+
+/// The routine tab asks this at every key press. Counting lines from the top for each step took
+/// seconds here.
+#[test]
+fn the_steps_of_twenty_thousand_statements_are_found_in_half_a_second() {
+    let body = "    total := total + f(1, p_a) * 2;\n".repeat(20_000);
+    let text = format!(
+        "CREATE FUNCTION f(p_a int) RETURNS int LANGUAGE plpgsql AS $$\n\
+         DECLARE total int := 0;\nBEGIN\n{body}    RETURN total;\nEND $$"
+    );
+    let samples = (0..3)
+        .map(|_| {
+            let t = Instant::now();
+            assert_eq!(crate::recordable(&text).map(|r| r.steps.len()), Ok(20_002));
+            t.elapsed()
+        })
+        .collect();
+    let slowest = p95(samples);
+    println!("p95 {slowest:.1?}");
+    assert!(slowest < Duration::from_millis(500), "{slowest:?}");
 }
 
 #[test]
@@ -60,6 +83,7 @@ fn completion_p95_stays_inside_the_fifty_millisecond_budget() {
         })
         .collect();
     let slowest = p95(samples);
+    println!("p95 {slowest:.1?}");
     assert!(slowest < COMPLETION_BUDGET, "{slowest:?}");
 }
 
@@ -98,6 +122,7 @@ fn completion_on_a_thousand_mysql_tables_meets_the_postgres_budget() {
         views: 500,
         functions: 200,
     });
+    println!("p95 {slowest:.1?}");
     assert!(slowest < COMPLETION_BUDGET, "{slowest:?}");
 }
 
@@ -105,5 +130,6 @@ fn completion_on_a_thousand_mysql_tables_meets_the_postgres_budget() {
 #[ignore = "builds the 10,000-table model; run with --release -- --ignored"]
 fn completion_on_ten_thousand_mysql_tables_meets_the_postgres_budget() {
     let slowest = mysql_completion_p95(saveslot_model::synthetic::Shape::LARGE);
+    println!("p95 {slowest:.1?}");
     assert!(slowest < COMPLETION_BUDGET, "{slowest:?}");
 }

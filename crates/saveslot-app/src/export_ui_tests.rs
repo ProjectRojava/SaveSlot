@@ -57,6 +57,14 @@ fn finish(cx: &mut TestAppContext, t: &Entity<ExportTasks>, id: u64) -> ExportSt
     t.read_with(cx, |t, _| t.get(id).unwrap().status.clone())
 }
 
+/// Exports to a file that is gone again afterwards.
+pub(crate) fn to_temp_file(cx: &mut TestAppContext, var: &str, sql: &str, options: ExportOptions) {
+    let dir = temp_dir();
+    let (t, id) = start(cx, var, job(sql, &dir.join("out.csv"), options)).unwrap();
+    assert_eq!(finish(cx, &t, id), ExportStatus::Done, "{var}");
+    std::fs::remove_dir_all(dir).ok();
+}
+
 fn servers() -> [&'static str; 2] {
     ["SAVESLOT_TEST_PG_URL", "SAVESLOT_TEST_CRDB_URL"]
 }

@@ -30,6 +30,7 @@ mod literal;
 mod names;
 mod params;
 mod plpgsql;
+mod recording;
 mod refactor;
 mod result_shape;
 mod routines;
@@ -73,14 +74,16 @@ pub use layers::{Layer, load_layers, merge_named};
 pub use names::Name;
 pub use params::{
     BoundStatement, Param, ParamError, ParamKind, ParamPatterns, bind, find_params, infer_types,
-    is_secret_name, mask_params, param_ranges,
+    mask_params, param_ranges,
 };
+pub use recording::{NotRecordable, Recordable, reached, recordable};
 pub use refactor::{
     Entry as RefactorEntry, Outcome as RefactorOutcome, Refusal, RenameKind, RenameTarget,
     available as refactorings, collapse_to_star, expand_star, extract_to_cte, inline_cte,
     introduce_alias, rename, rename_target, render_ident,
 };
 pub use result_shape::query_shape;
+pub use saveslot_core::workspace::{is_secret_name, is_secret_parameter};
 pub use saveslot_sql::Dialect as SqlDialect;
 pub use scope::{ColumnOwner, CteDef, RefKind, Reference, Resolved, Scope, Source, SourceKind};
 pub use snapshot::{ColumnInfo, ModelSnapshot};
@@ -127,6 +130,8 @@ mod params_tests;
 mod perf_gates;
 #[cfg(test)]
 mod plpgsql_tests;
+#[cfg(test)]
+mod recording_tests;
 #[cfg(test)]
 mod refactor_tests;
 #[cfg(test)]

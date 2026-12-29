@@ -11,7 +11,8 @@ use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    Render, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
+    px,
 };
 use saveslot_core::tasks::TaskState;
 
@@ -54,6 +55,8 @@ impl Render for TaskList {
             .id("task-list")
             .gap_2()
             .w_full()
+            // Room for the outline of a button that has the focus, which the list would cut off.
+            .p(px(4.))
             .max_h(px(420.))
             .overflow_y_scroll();
         if manager.tasks().is_empty() {
@@ -101,7 +104,7 @@ impl Render for TaskList {
                     ));
                 }
             }
-            let mut row = h_flex().gap_2().child(
+            let mut row = h_flex().id(("task", id)).gap_2().child(
                 div().flex_1().child(
                     v_flex()
                         .gap_px()
@@ -165,9 +168,9 @@ impl Render for TaskList {
                         .p_2()
                         .border_1()
                         .border_color(cx.theme().border)
-                        .font_family("monospace")
+                        .font_family(cx.theme().mono_font_family.clone())
                         .text_size(px(11.))
-                        .child(t.log[from..].join("\n")),
+                        .child(crate::ui::named_label(t.log[from..].join("\n"))),
                 );
             }
         }
@@ -189,7 +192,6 @@ impl Render for TaskList {
                         .small()
                         .primary()
                         .label(t!("tasks-close"))
-                        .with_variant(crate::ui::destructive(cx))
                         .on_click(|_, window, cx| window.close_dialog(cx)),
                 ),
         )
@@ -199,6 +201,23 @@ impl Render for TaskList {
 pub fn open_task_list(window: &mut Window, cx: &mut gpui_kit::App) {
     let manager = TaskManager::global(cx);
     let list = cx.new(|cx| TaskList::new(manager, cx));
+    open(list, window, cx);
+}
+
+/// The list with the log of the task `id` shown. What is returned is gone once it is closed.
+pub fn open_task_log(id: u64, window: &mut Window, cx: &mut gpui_kit::App) -> WeakEntity<TaskList> {
+    let manager = TaskManager::global(cx);
+    let list = cx.new(|cx| {
+        let mut list = TaskList::new(manager, cx);
+        list.open_logs.insert(id);
+        list
+    });
+    let shown = list.downgrade();
+    open(list, window, cx);
+    shown
+}
+
+fn open(list: Entity<TaskList>, window: &mut Window, cx: &mut gpui_kit::App) {
     window.open_dialog(cx, move |d, _, _| {
         d.title(t!("tasks-title"))
             .width(px(720.))

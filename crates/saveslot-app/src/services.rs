@@ -128,7 +128,7 @@ impl Render for Services {
                     .collect::<Vec<_>>()
                     .join(" + "),
             };
-            let mut line = h_flex().gap_2().child(
+            let mut line = h_flex().id(("service", i)).gap_2().child(
                 div().flex_1().child(
                     v_flex()
                         .gap_px()

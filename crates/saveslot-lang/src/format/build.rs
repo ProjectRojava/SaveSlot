@@ -225,6 +225,26 @@ fn needs_space(last: &Last, role: Role) -> bool {
     )
 }
 
+/// Takes away the breaks at the end, where an item that is not written yet would follow. A forced
+/// one stays: it ends a line comment.
+fn trim_end(doc: &mut Doc) {
+    match doc {
+        Doc::Concat(items) => {
+            while let Some(last) = items.last_mut() {
+                trim_end(last);
+                match last {
+                    Doc::Line | Doc::FillLine | Doc::Soft => {}
+                    Doc::Concat(inner) if inner.is_empty() => {}
+                    _ => break,
+                }
+                items.pop();
+            }
+        }
+        Doc::Group(inner, _) | Doc::Indent(inner) => trim_end(inner),
+        _ => {}
+    }
+}
+
 impl<'s> Builder<'s> {
     pub fn new(style: &'s FormatStyle) -> Self {
         Builder {
@@ -260,7 +280,9 @@ impl<'s> Builder<'s> {
             self.close();
         }
         let root = self.frames.pop().map(|f| f.items).unwrap_or_default();
-        Doc::Concat(root)
+        let mut doc = Doc::Concat(root);
+        trim_end(&mut doc);
+        doc
     }
 
     // ---- sink ----
@@ -296,9 +318,14 @@ impl<'s> Builder<'s> {
         if self.frames.len() < 2 {
             return;
         }
-        let Some(frame) = self.frames.pop() else {
+        let Some(mut frame) = self.frames.pop() else {
             return;
         };
+        // The break that ends a comment belongs outside, or what follows would be indented too.
+        let ends_line = matches!(frame.items.last(), Some(Doc::Hard));
+        if ends_line {
+            frame.items.pop();
+        }
         let body = Doc::Concat(frame.items);
         let doc = match frame.kind {
             FrameKind::Concat => body,
@@ -306,6 +333,9 @@ impl<'s> Builder<'s> {
             FrameKind::Indent => Doc::Indent(Box::new(body)),
         };
         self.push(doc);
+        if ends_line {
+            self.push(Doc::Hard);
+        }
     }
 
     fn line(&mut self) {
@@ -434,16 +464,24 @@ impl<'s> Builder<'s> {
             Doc::Text(text.clone())
         };
         let end = usize::from(tok.text_range().end());
-        if own_line {
+        let newline_after = tok
+            .next_token()
+            .is_none_or(|n| n.kind() == K::WHITESPACE && n.text().contains('\n'));
+        // The break after a comma or bracket is there already, but this belongs in front of it.
+        let ends_line = !own_line && self.at_line_start && (is_line || newline_after);
+        if ends_line && matches!(self.top().items.last(), Some(Doc::Hard)) {
+            self.top().items.pop();
+            self.push(Doc::text(" "));
+            self.push(doc);
+            self.at_line_start = false;
+            self.hard();
+        } else if own_line {
             self.pending = Pending::None;
             if !self.at_line_start {
                 self.hard();
             }
             self.push(doc);
             self.at_line_start = false;
-            let newline_after = tok
-                .next_token()
-                .is_none_or(|n| n.kind() == K::WHITESPACE && n.text().contains('\n'));
             if is_line || newline_after {
                 self.hard();
             } else {
@@ -455,7 +493,9 @@ impl<'s> Builder<'s> {
             }
         } else {
             let pending = std::mem::replace(&mut self.pending, Pending::None);
-            self.push(Doc::text(" "));
+            if !self.at_line_start {
+                self.push(Doc::text(" "));
+            }
             self.push(doc);
             self.at_line_start = false;
             if is_line {

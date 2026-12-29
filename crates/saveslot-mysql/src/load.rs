@@ -158,10 +158,19 @@ impl Loading {
                 self.target.table
             )));
         }
-        run(conn, "START TRANSACTION").await?;
+        self.begin(conn).await?;
         if spec.truncate {
             let sql = truncate_sql(self.dialect, &self.target)?;
             run(conn, &sql).await?;
+        }
+        Ok(())
+    }
+
+    /// A table that cannot roll back gets no transaction: it would undo nothing, and a server that
+    /// keeps GTIDs consistent refuses the second write to such a table inside one.
+    async fn begin(&self, conn: &mut Connection) -> Result<(), CoreError> {
+        if self.transactional {
+            run(conn, "START TRANSACTION").await?;
         }
         Ok(())
     }
@@ -271,15 +280,21 @@ impl Loading {
     ) -> Result<BatchReport, CoreError> {
         let mut report = BatchReport::default();
         for (index, row) in rows.iter().enumerate() {
-            run(conn, "SAVEPOINT saveslot_row").await?;
+            if self.transactional {
+                run(conn, "SAVEPOINT saveslot_row").await?;
+            }
             match self.insert(conn, std::slice::from_ref(row)).await {
                 Ok(()) => {
-                    run(conn, "RELEASE SAVEPOINT saveslot_row").await?;
+                    if self.transactional {
+                        run(conn, "RELEASE SAVEPOINT saveslot_row").await?;
+                    }
                     report.loaded += 1;
                 }
                 Err(e) => {
                     let error = server_error(e, "INSERT")?;
-                    run(conn, "ROLLBACK TO SAVEPOINT saveslot_row").await?;
+                    if self.transactional {
+                        run(conn, "ROLLBACK TO SAVEPOINT saveslot_row").await?;
+                    }
                     report.failed.push(RowFailure { index, error });
                     if stop_at_first {
                         break;
@@ -328,7 +343,7 @@ impl Loading {
     pub async fn commit_part(&mut self, conn: &mut Connection) -> Result<(), CoreError> {
         run(conn, "COMMIT").await?;
         self.keep(conn).await?;
-        run(conn, "START TRANSACTION").await.map(drop)
+        self.begin(conn).await
     }
 
     /// Run what comes after the last row and commit.

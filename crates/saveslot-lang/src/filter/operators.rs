@@ -410,6 +410,7 @@ mod tests {
                 "{text}: {offered:?}"
             );
         }
-        assert!(labels(Clause::OrderBy, "id l").contains(&"LIMIT".to_owned()));
+        // Nor in the sort bar, which takes columns and directions only.
+        assert!(!labels(Clause::OrderBy, "id l").contains(&"LIMIT".to_owned()));
     }
 }

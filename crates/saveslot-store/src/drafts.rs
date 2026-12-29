@@ -124,8 +124,30 @@ impl DraftStore {
             .unwrap_or_default()
     }
 
-    /// The profile's drafts, in the order the consoles were opened.
-    pub fn load(&self, profile_id: &str) -> Vec<Draft> {
+    /// The number for the next new console: one that no console of this profile ever had. `kept`
+    /// is what [`Self::load`] gave.
+    pub fn next_slot(&self, profile_id: &str, kept: Option<&[Draft]>) -> i64 {
+        let Some(kept) = kept else {
+            // Which there are is not known, but none has the time as its number.
+            return now();
+        };
+        let last = self.db.kv_get(&last_slot_key(profile_id));
+        let last = last.and_then(|n| n.parse().ok()).unwrap_or(0);
+        kept.iter().map(|d| d.slot).fold(last, i64::max) + 1
+    }
+
+    /// A new console has this number.
+    pub fn note_slot(&self, profile_id: &str, slot: i64) -> Result<(), StoreError> {
+        self.db
+            .kv_set(&last_slot_key(profile_id), &slot.to_string())
+    }
+
+    /// The profile's drafts, in the order the consoles were opened; `None` when they cannot be
+    /// read.
+    pub fn load(&self, profile_id: &str) -> Option<Vec<Draft>> {
+        if self.db.stands_in() {
+            return None;
+        }
         self.db
             .with(|c| {
                 let mut st = c.prepare(
@@ -143,8 +165,13 @@ impl DraftStore {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()
             })
-            .unwrap_or_default()
+            .inspect_err(|e| tracing::warn!(error = %e, "could not read the console drafts"))
+            .ok()
     }
+}
+
+fn last_slot_key(profile_id: &str) -> String {
+    format!("last-console:{profile_id}")
 }
 
 #[cfg(test)]
@@ -169,22 +196,39 @@ mod tests {
     }
 
     #[test]
+    fn a_console_number_is_not_given_twice() {
+        let (d, s) = store();
+        assert_eq!(s.next_slot("p", Some(&[])), 1);
+        s.note_slot("p", 3).unwrap();
+        assert_eq!(s.next_slot("p", Some(&[])), 4, "no draft is left");
+        assert_eq!(s.next_slot("p", Some(&[draft("p", 7, "x")])), 8);
+        assert_eq!(s.next_slot("other", Some(&[])), 1);
+        // The file cannot be used: neither the consoles nor their numbers are known.
+        std::fs::write(d.path().join("a-file"), "").unwrap();
+        let (db, said) = LocalDb::open(&d.path().join("a-file/saveslot.db"));
+        assert!(said.is_some());
+        let s = DraftStore::new(Arc::new(db));
+        assert_eq!(s.load("p"), None);
+        assert!(s.next_slot("p", None) > 1_000_000);
+    }
+
+    #[test]
     fn drafts_are_saved_replaced_and_listed_per_profile_in_order() {
         let (d, s) = store();
         s.save(&draft("p1", 2, "select 2")).unwrap();
         s.save(&draft("p1", 1, "select é表😀 1")).unwrap();
         s.save(&draft("p2", 1, "other profile")).unwrap();
         s.save(&draft("p1", 2, "select 2 -- edited")).unwrap();
-        let got = s.load("p1");
+        let got = s.load("p1").unwrap();
         assert_eq!(got.iter().map(|d| d.slot).collect::<Vec<_>>(), [1, 2]);
         assert_eq!(got[1].text, "select 2 -- edited");
         assert_eq!(got[0].text, "select é表😀 1");
-        assert_eq!(s.load("p2").len(), 1);
-        assert!(s.load("nobody").is_empty());
+        assert_eq!(s.load("p2").unwrap().len(), 1);
+        assert!(s.load("nobody").unwrap().is_empty());
         // A restart sees them.
         drop(s);
         let (db, _) = LocalDb::open(&d.path().join("saveslot.db"));
-        assert_eq!(DraftStore::new(Arc::new(db)).load("p1").len(), 2);
+        assert_eq!(DraftStore::new(Arc::new(db)).load("p1").unwrap().len(), 2);
     }
 
     #[test]
@@ -193,7 +237,14 @@ mod tests {
         s.save(&draft("p", 1, "a")).unwrap();
         s.save(&draft("p", 2, "b")).unwrap();
         s.delete("p", 1).unwrap();
-        assert_eq!(s.load("p").iter().map(|d| d.slot).collect::<Vec<_>>(), [2]);
+        assert_eq!(
+            s.load("p")
+                .unwrap()
+                .iter()
+                .map(|d| d.slot)
+                .collect::<Vec<_>>(),
+            [2]
+        );
         s.delete("p", 99).unwrap();
     }
 
@@ -204,7 +255,7 @@ mod tests {
         s.save(&draft("p", 1, &"x".repeat(MAX_DRAFT_CHARS + 1)))
             .unwrap();
         assert!(
-            s.load("p").is_empty(),
+            s.load("p").unwrap().is_empty(),
             "the old draft is dropped rather than left stale"
         );
     }

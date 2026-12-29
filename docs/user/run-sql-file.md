@@ -2,6 +2,8 @@
 
 Run a `.sql` file of any size against a database: a migration, a seed file, or a plain-SQL dump. SaveSlot reads the file a piece at a time, so a file of several gigabytes runs with little memory. It runs in the background with its progress in **Background tasks**.
 
+For a script you run often, a [run configuration](workspaces.md#run-configurations) is usually the better choice: it runs in the editor, shows results, asks for parameters and has transaction modes, for files up to 8 MiB. Use **Run SQL script…** for larger files, or to go on working meanwhile.
+
 ## Where
 
 **Schema tree → right-click a database → Run SQL script…**

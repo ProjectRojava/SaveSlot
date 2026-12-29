@@ -1,0 +1,15 @@
+format = 1
+
+[[configuration]]
+id = "6f1b0f9e-0000-4000-8000-000000000009"
+name = "Monthly report"
+file = "reports/monthly.sql"
+source = "6f1b0f9e-0000-4000-8000-000000000007"
+database = "shop"
+schema = "sales"
+transactions = "manual"
+stop-on-error = true
+
+[configuration.values]
+month = "2026-01"
+region = { null = true }

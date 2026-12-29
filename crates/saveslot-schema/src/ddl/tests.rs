@@ -78,6 +78,8 @@ fn object(name: &str, kind: ObjectKind, body: Body) -> Object {
 
 fn model(objects: Vec<Object>) -> DatabaseModel {
     let mut schema = SchemaModel::new("s", Level::Sources);
+    // As a server says it when nothing is.
+    schema.below = Some(Vec::new());
     schema.objects = objects;
     DatabaseModel {
         name: "db".into(),
@@ -418,4 +420,65 @@ fn what_an_engine_cannot_do_is_refused_with_the_reason() {
         matches!(&error, DdlError::Unsupported { object, .. } if object == "s.child"),
         "{error}"
     );
+}
+
+/// `s.t (id, code, note)` with the primary key `id`, and `indexes`.
+fn retyped(code: &str, id: &str, indexes: Vec<Index>) -> DatabaseModel {
+    let mut t = TableBody {
+        columns: vec![
+            column("id", id),
+            column("code", code),
+            column("note", "text"),
+        ],
+        constraints: vec![key("t_pkey", ConstraintKind::PrimaryKey, &["id"])],
+        indexes,
+        ..TableBody::default()
+    };
+    t.columns[0].nullable = false;
+    model(vec![object("t", ObjectKind::Table, Body::Table(t))])
+}
+
+#[test]
+fn an_older_cockroachdb_does_not_change_the_type_of_a_column_that_stays_in_an_index() {
+    let engine = EngineKind::Cockroach;
+    let old_server = DdlOptions {
+        fixed_indexed_types: true,
+        ..DdlOptions::default()
+    };
+    let by_code = || vec![index("t_code", &["code"])];
+    let old = retyped("bigint", "bigint", by_code());
+    let new = retyped("text", "bigint", by_code());
+    let error = run(engine, &old, &new, old_server).expect_err("the server refuses it");
+    let text = error.to_string();
+    assert!(text.contains("code") && text.contains("t_code"), "{text}");
+    // Newer servers take it, and so does an older one when the index is not there meanwhile.
+    run(engine, &old, &new, DdlOptions::default()).expect("a newer server");
+    for (what, indexes) in [
+        ("the index is dropped", vec![]),
+        (
+            "the index is made again",
+            vec![index("t_code", &["code", "note"])],
+        ),
+    ] {
+        let new = retyped("text", "bigint", indexes);
+        run(engine, &old, &new, old_server).unwrap_or_else(|e| panic!("{what}: {e}"));
+    }
+    let elsewhere = || vec![index("t_note", &["note"])];
+    let (old, new) = (
+        retyped("bigint", "bigint", elsewhere()),
+        retyped("text", "bigint", elsewhere()),
+    );
+    run(engine, &old, &new, old_server).expect("an index on another column");
+}
+
+#[test]
+fn cockroachdb_never_changes_the_type_of_a_primary_key_column() {
+    let (old, new) = (
+        retyped("bigint", "bigint", vec![]),
+        retyped("bigint", "text", vec![]),
+    );
+    let error = run(EngineKind::Cockroach, &old, &new, DdlOptions::default())
+        .expect_err("the server refuses it");
+    assert!(error.to_string().contains("primary key"), "{error}");
+    run(EngineKind::Postgres, &old, &new, DdlOptions::default()).expect("PostgreSQL does");
 }

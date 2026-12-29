@@ -321,6 +321,41 @@ fn dml_resolves_against_its_target() {
 }
 
 #[test]
+fn an_insert_sees_its_table_once_and_excluded_only_in_do_update() {
+    // The column list, the conflict target, a `SET` target and `RETURNING` name the table's own
+    // columns.
+    let sql = "insert into users (id, email) values (1, 'x') on conflict (id) where id > 0 do update set email = excluded.email where users.id > 0 returning id, email";
+    for dialect in [Dialect::Postgres, Dialect::CockroachDb, Dialect::Sqlite] {
+        let got = shown(&run(sql, dialect, shop(EngineKind::Postgres)), sql);
+        assert!(
+            got.iter()
+                .all(|r| !r.contains("ambiguous") && !r.ends_with("=> !")),
+            "{dialect:?}: {got:?}"
+        );
+    }
+    // PostgreSQL and CockroachDB refuse a bare name in the new value or the condition; SQLite
+    // takes it as the table's column.
+    let sql =
+        "insert into users (id) values (1) on conflict (id) do update set id = id + 1 where id > 0";
+    for (dialect, wanted) in [
+        (Dialect::Postgres, 2),
+        (Dialect::CockroachDb, 2),
+        (Dialect::Sqlite, 0),
+    ] {
+        let got = shown(&run(sql, dialect, shop(EngineKind::Postgres)), sql);
+        let ambiguous = got.iter().filter(|r| r.contains("ambiguous")).count();
+        assert_eq!(ambiguous, wanted, "{dialect:?}: {got:?}");
+    }
+    // `excluded` means nothing outside `DO UPDATE`.
+    let sql = "insert into users (id) values (1) returning excluded.id";
+    let got = shown(&pg(sql), sql);
+    assert!(
+        !got.contains(&"excluded.id => users.id:Int".to_string()),
+        "{got:?}"
+    );
+}
+
+#[test]
 fn search_path_changes_what_unqualified_names_mean() {
     let sql = "select * from log; set search_path = audit, public; select * from log; reset search_path; select * from log";
     let got = shown(&pg(sql), sql);

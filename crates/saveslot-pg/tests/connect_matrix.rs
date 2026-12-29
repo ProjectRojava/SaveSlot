@@ -140,10 +140,7 @@ fn pg_prefer_falls_back_to_plain_when_server_has_no_tls() {
     // ...but `require` against a non-TLS server must fail.
     p.tls.mode = TlsMode::Require;
     let (_, pw) = common::profile(&url);
-    assert!(matches!(
-        connect_err(&rt, &p, pw),
-        ConnectErrorKind::TlsHandshake(_) | ConnectErrorKind::Other
-    ));
+    assert_eq!(connect_err(&rt, &p, pw), ConnectErrorKind::TlsNotOffered);
 }
 
 #[test]

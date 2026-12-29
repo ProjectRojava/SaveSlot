@@ -77,13 +77,7 @@ fn cancelling_the_question_runs_nothing(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn names_that_look_like_secrets_are_never_remembered(cx: &mut TestAppContext) {
     let (window, _ws, q) = fake_main_window(cx);
-    set_text(
-        cx,
-        window,
-        &q,
-        "select * from t where token = :api_token",
-        0,
-    );
+    set_text(cx, window, &q, "select * from t where token = :key", 0);
     run(cx, window, &q, RunScope::All);
     assert!(entry(cx, &q).secret);
     confirm(cx, window, &q, &[Some("hunter2")]);
@@ -177,7 +171,7 @@ fn a_value_that_looks_like_sql_is_only_ever_a_value_on_a_real_server(cx: &mut Te
                 .collect::<Vec<_>>()
         });
         assert!(
-            titles[0].starts_with("Result 1 (1 rows"),
+            titles[0].starts_with("Result 1 (1 row)"),
             "{var}: {titles:?}"
         );
 

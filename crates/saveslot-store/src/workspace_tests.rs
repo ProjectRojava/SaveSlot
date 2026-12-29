@@ -1,6 +1,7 @@
 use std::fs;
 
-use saveslot_core::workspace::{Mapping, RelPath};
+use saveslot_core::workspace::{Mapping, RelPath, WorkspaceDoc};
+use saveslot_core::{ConnectionProfile, DdlSettings, EngineKind};
 
 use super::*;
 
@@ -166,4 +167,65 @@ fn a_linked_workspace_file_is_not_followed() {
     fs::create_dir(dir.path().join(".saveslot")).unwrap();
     std::os::unix::fs::symlink(&real, dir.path().join(".saveslot/workspace.toml")).unwrap();
     assert!(open_workspace(dir.path()).unwrap().problem.is_some());
+}
+
+/// Files of a workspace are shared, and only `version` guards them (ADR-085).
+#[test]
+fn a_shared_file_does_not_say_which_release_it_needs() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = open_workspace(dir.path()).unwrap();
+    w.save_virtual(Uuid::nil(), &VirtualSchema::default())
+        .unwrap();
+    let text = read(dir.path(), "virtual.toml").unwrap();
+    assert!(
+        text.contains("version = 1") && !text.contains("needs"),
+        "{text}"
+    );
+}
+
+/// Format 2 is `workspace.toml` holding a DDL folder; the other files of a workspace stay at 1.
+#[test]
+fn only_the_workspace_file_is_written_over_at_format_2() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = open_workspace(dir.path()).unwrap();
+    w.write("workspace.toml", "").unwrap();
+    let folder = ConnectionProfile::ddl_folder(
+        "Shop",
+        EngineKind::Postgres,
+        DdlSettings {
+            path: "db".into(),
+            schema: None,
+            read_first: Vec::new(),
+        },
+    );
+    let mut doc = WorkspaceDoc::new(w.doc.id());
+    doc.set_source(&folder);
+    let two = doc.to_text();
+    assert!(two.contains("format = 2"), "{two}");
+    fs::write(w.root.join(".saveslot/workspace.toml"), &two).unwrap();
+
+    let mut w = open_workspace(dir.path()).unwrap();
+    assert!(w.problem.is_none(), "{:?}", w.problem);
+    w.save().unwrap();
+    w.save().unwrap();
+    assert_eq!(read(&w.root, "workspace.toml").unwrap(), two);
+    let again = open_workspace(dir.path()).unwrap();
+    assert_eq!(again.doc.to_text(), two);
+
+    let three = two.replace("format = 2", "format = 3");
+    fs::write(w.root.join(".saveslot/workspace.toml"), &three).unwrap();
+    let mut newer = open_workspace(dir.path()).unwrap();
+    assert!(matches!(newer.save(), Err(WorkspaceError::Newer { .. })));
+    assert!(matches!(
+        newer.write("workspace.toml", &two),
+        Err(WorkspaceError::Newer { .. })
+    ));
+    assert_eq!(read(&w.root, "workspace.toml").unwrap(), three);
+
+    fs::write(w.root.join(".saveslot/code-style.toml"), "format = 2\n").unwrap();
+    assert!(matches!(
+        w.write("code-style.toml", "indent = 2\n"),
+        Err(WorkspaceError::Newer { .. })
+    ));
+    assert_eq!(read(&w.root, "code-style.toml").unwrap(), "format = 2\n");
 }

@@ -2,14 +2,38 @@
 //! what ticking one pulls in, and the script of what is ticked. Pure: no I/O.
 
 use saveslot_core::{EngineKind, SchemaStatement};
+use saveslot_model::{ObjectKey, ObjectKind};
 
+use crate::ddl::written;
 use crate::diff::{AlterOp, Change, ChangeKind, ColumnChange, Side, Subject};
-use crate::{DdlError, DdlOptions, script};
+use crate::names::aligned;
+use crate::{DdlError, DdlOptions, losses};
 
 #[derive(Debug, Clone, Default)]
 pub struct Migration {
     changes: Vec<Change>,
     ticked: Vec<bool>,
+}
+
+/// Where the object of an [`Entry`] is before the script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presence {
+    /// Only on the side that is changed.
+    Dropped,
+    /// Only on the side that is matched.
+    Created,
+    Different,
+}
+
+/// What a list of the changes shows as one: a single change, or the two halves of something that
+/// is dropped and created again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// The indexes of its changes. They are only ticked together.
+    pub changes: Vec<usize>,
+    pub presence: Presence,
+    /// What differs, in words; nothing where only one side has the object.
+    pub what: String,
 }
 
 impl Migration {
@@ -31,6 +55,48 @@ impl Migration {
         &self.changes
     }
 
+    /// The changes as a list for people, in order.
+    pub fn entries(&self) -> Vec<Entry> {
+        let has = |object: &Subject, kind: &ChangeKind| {
+            self.changes
+                .iter()
+                .any(|c| c.object == *object && c.kind == *kind)
+        };
+        let mut entries: Vec<Entry> = Vec::new();
+        for (i, change) in self.changes.iter().enumerate() {
+            let half = entries.iter_mut().find(|e| {
+                e.changes.iter().any(|&k| {
+                    change.together.contains(&k) && self.changes[k].object == change.object
+                })
+            });
+            if let Some(entry) = half {
+                entry.changes.push(i);
+                entry.presence = Presence::Different;
+                entry.what = "dropped and created again".to_owned();
+                continue;
+            }
+            let (presence, what) = match &change.kind {
+                ChangeKind::Drop => (Presence::Dropped, String::new()),
+                ChangeKind::Create => (Presence::Created, String::new()),
+                ChangeKind::Alter(ops) => {
+                    let is_new = has(&change.object, &ChangeKind::Create)
+                        && !has(&change.object, &ChangeKind::Drop);
+                    let presence = match is_new {
+                        true => Presence::Created,
+                        false => Presence::Different,
+                    };
+                    (presence, describe_ops(ops))
+                }
+            };
+            entries.push(Entry {
+                changes: vec![i],
+                presence,
+                what,
+            });
+        }
+        entries
+    }
+
     pub fn is_ticked(&self, i: usize) -> bool {
         self.ticked.get(i) == Some(&true)
     }
@@ -40,7 +106,9 @@ impl Migration {
     }
 
     /// Ticking also ticks what the change depends on, destructive or not; unticking also
-    /// unticks what depends on it. The script never runs a change without what it needs.
+    /// unticks what depends on it. The script never runs a change without what it needs. Both take
+    /// along the other half of something that is replaced: what exists on both sides is never
+    /// dropped without being made again.
     pub fn set(&mut self, i: usize, on: bool) {
         let mut todo = vec![i];
         while let Some(i) = todo.pop() {
@@ -48,8 +116,9 @@ impl Migration {
                 continue;
             }
             self.ticked[i] = on;
+            todo.extend(&self.changes[i].together);
             if on {
-                todo.extend(self.changes[i].depends_on.iter().copied());
+                todo.extend(&self.changes[i].depends_on);
             } else {
                 todo.extend(
                     (0..self.changes.len()).filter(|&k| self.changes[k].depends_on.contains(&i)),
@@ -66,24 +135,40 @@ impl Migration {
         kept.iter()
             .filter_map(|&i| self.changes.get(i).cloned())
             .map(|mut change| {
-                change.depends_on = change
-                    .depends_on
-                    .iter()
-                    .filter_map(|d| kept.iter().position(|k| k == d))
-                    .collect();
+                for list in [&mut change.depends_on, &mut change.together] {
+                    *list = list
+                        .iter()
+                        .filter_map(|d| kept.iter().position(|k| k == d))
+                        .collect();
+                }
                 change
             })
             .collect()
     }
 
     /// The statements that make the ticked changes to `from`, reading what is new from `to`.
+    /// Refused when they would delete something that is not ticked, whatever the dependencies say.
     pub fn script(
         &self,
         from: Side<'_>,
         to: Side<'_>,
         options: &DdlOptions,
     ) -> Result<Vec<SchemaStatement>, DdlError> {
-        script(&self.ticked_changes(), from, to, options)
+        let ticked = self.ticked_changes();
+        let (left, right) = aligned(from, to);
+        let (from, to) = (
+            Side {
+                model: &left,
+                ..from
+            },
+            Side {
+                model: &right,
+                ..to
+            },
+        );
+        let script = written(&ticked, from, to, options)?;
+        losses::check(&self.changes, &ticked, from, to, options, Some(&script))?;
+        Ok(script.statements)
     }
 }
 
@@ -116,20 +201,33 @@ pub fn migration_text(
     out
 }
 
+/// An object in words. Triggers, rules and policies have a name only together with their table.
+pub(crate) fn object_words(key: &ObjectKey) -> String {
+    let on = match key.kind {
+        ObjectKind::Trigger | ObjectKind::Rule | ObjectKind::Policy => {
+            format!(" on {}", key.qualifier)
+        }
+        _ => String::new(),
+    };
+    format!("{} {}{on}", key.kind.label(), key.name)
+}
+
 /// What one change does, in words.
 pub fn describe(change: &Change) -> String {
     let what = match &change.object {
         Subject::Schema(name) => format!("schema {name}"),
-        Subject::Object(k) => format!("{} {}", k.kind.label(), k.name),
+        Subject::Object(k) => object_words(k),
     };
     match &change.kind {
         ChangeKind::Create => format!("Create {what}"),
         ChangeKind::Drop => format!("Drop {what}"),
-        ChangeKind::Alter(ops) => {
-            let ops: Vec<String> = ops.iter().map(describe_op).collect();
-            format!("Change {what}: {}", ops.join(", "))
-        }
+        ChangeKind::Alter(ops) => format!("Change {what}: {}", describe_ops(ops)),
     }
+}
+
+fn describe_ops(ops: &[AlterOp]) -> String {
+    let ops: Vec<String> = ops.iter().map(describe_op).collect();
+    ops.join(", ")
 }
 
 fn describe_op(op: &AlterOp) -> String {
@@ -159,6 +257,7 @@ fn describe_op(op: &AlterOp) -> String {
         AlterOp::DropIndex(n) => format!("drop index {n}"),
         AlterOp::TableOptions => "table options".into(),
         AlterOp::SequenceOptions => "sequence options".into(),
+        AlterOp::ReleaseSequence => "release from its column".into(),
         AlterOp::AddValue { label, .. } => format!("add value {label}"),
         AlterOp::Attributes => "attributes".into(),
         AlterOp::Domain => "default and checks".into(),
@@ -175,6 +274,9 @@ fn describe_op(op: &AlterOp) -> String {
 }
 
 #[cfg(test)]
+mod property;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -184,6 +286,7 @@ mod tests {
             object: Subject::Schema("s".into()),
             destructive: destructive.then(|| "data is lost".into()),
             depends_on: depends_on.to_vec(),
+            together: Vec::new(),
         }
     }
 
@@ -217,6 +320,33 @@ mod tests {
     }
 
     #[test]
+    fn the_two_halves_of_a_replacement_are_ticked_together() {
+        // 0 and 3 replace something: 1 needs the drop, and the create needs 2, which is risky.
+        let changes = || {
+            let mut changes = vec![
+                change(false, &[]),
+                change(false, &[0]),
+                change(true, &[]),
+                change(false, &[0, 2]),
+                change(false, &[]),
+            ];
+            changes[0].together = vec![3];
+            changes[3].together = vec![0];
+            changes
+        };
+        let mut m = Migration::new(changes());
+        assert_eq!(ticks(&m), [false, false, false, false, true]);
+        m.set(1, true);
+        assert_eq!(ticks(&m), [true; 5]);
+        m.set(3, false);
+        assert_eq!(ticks(&m), [false, false, true, false, true]);
+        m.set(0, true);
+        assert_eq!(ticks(&m), [true, false, true, true, true]);
+        m.set(2, false);
+        assert_eq!(ticks(&m), [false, false, false, false, true]);
+    }
+
+    #[test]
     fn ticking_follows_dependencies_in_either_order() {
         let mut m = Migration::new(vec![change(false, &[1]), change(true, &[])]);
         assert_eq!(ticks(&m), [false, false]);
@@ -237,6 +367,40 @@ mod tests {
         let ticked = m.ticked_changes();
         assert_eq!(ticked.len(), 2);
         assert_eq!(ticked[1].depends_on, [0]);
+    }
+
+    #[test]
+    fn what_is_dropped_and_made_again_is_one_entry() {
+        let named = |name: &str, kind: ChangeKind| Change {
+            kind,
+            object: Subject::Schema(name.into()),
+            ..change(false, &[])
+        };
+        let mut changes = vec![
+            named("seen", ChangeKind::Drop),
+            named("gone", ChangeKind::Drop),
+            named("new", ChangeKind::Create),
+            named("seen", ChangeKind::Create),
+            named("orders", ChangeKind::Alter(vec![AlterOp::Comment])),
+            named("new", ChangeKind::Alter(vec![AlterOp::Comment])),
+        ];
+        changes[0].together = vec![3];
+        changes[3].together = vec![0];
+        let m = Migration::new(changes);
+        let entries = m.entries();
+        let of = |group: Presence| -> Vec<&[usize]> {
+            let all = entries.iter().filter(|e| e.presence == group);
+            all.map(|e| e.changes.as_slice()).collect()
+        };
+        assert_eq!(of(Presence::Dropped), [[1]]);
+        // What is added to something new is on the same side as it.
+        assert_eq!(of(Presence::Created), [[2], [5]]);
+        assert_eq!(of(Presence::Different), [&[0, 3][..], &[4]]);
+        let what: Vec<&str> = entries.iter().map(|e| e.what.as_str()).collect();
+        assert_eq!(
+            what,
+            ["dropped and created again", "", "", "comment", "comment"]
+        );
     }
 
     #[test]

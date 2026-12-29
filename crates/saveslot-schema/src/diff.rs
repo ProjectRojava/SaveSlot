@@ -4,23 +4,34 @@
 //! changes, after both tables exist, which also breaks cycles. A dropped table loses its foreign
 //! keys first for the same reason.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use saveslot_core::type_map::{canonical_type, widens};
 use saveslot_core::{EngineKind, dialect_for};
 use saveslot_model::{
     Body, Column, Constraint, ConstraintKind, DatabaseModel, DependencyKind, Index, Level,
-    ModelIndex, Object, ObjectKey, ObjectKind, SchemaModel, TableBody, ViewBody, mentions,
+    ModelIndex, Object, ObjectId, ObjectKey, ObjectKind, SchemaModel, TableBody, ViewBody,
+    mentions,
 };
 
+use crate::names::{aligned, folded};
 use crate::normalize::{normalize_expression as norm, normalize_view};
 use mysql::mysql_aware;
 
+mod below;
 mod code;
+mod halves;
 mod mysql;
+mod needs;
+mod partitions;
 mod types;
 
+pub(crate) use below::may_have_heirs;
 pub(crate) use code::{attached_to, grant_set, is_routine};
+pub(crate) use halves::lost_with_parent;
+pub(crate) use needs::index_reads;
+pub(crate) use partitions::dropped_along;
 pub(crate) use types::{columns_using, made_of, uses_type};
 
 /// One of the two databases being compared.
@@ -105,6 +116,9 @@ pub enum AlterOp {
     /// Unlogged, row security, partitioning, families, `STRICT`, `WITHOUT ROWID`, …
     TableOptions,
     SequenceOptions,
+    /// The column that owns the sequence goes, and the sequence stays: it is taken from the column
+    /// first, or it would go along.
+    ReleaseSequence,
     /// A new enum value, before an existing one or at the end.
     AddValue {
         label: String,
@@ -143,6 +157,9 @@ pub struct Change {
     pub destructive: Option<String>,
     /// Indexes (all smaller) of the changes that must run before this one.
     pub depends_on: Vec<usize>,
+    /// The other half of what is replaced by a drop and a create: made with this change or not
+    /// at all, so that nothing that exists on both sides is lost.
+    pub together: Vec<usize>,
 }
 
 /// A drop and a create (or add) that look like one rename. Never applied by itself.
@@ -210,13 +227,21 @@ impl Plan {
                 object,
                 destructive,
                 depends_on: Vec::new(),
+                together: Vec::new(),
             },
         });
     }
 
     /// Topological order, taking the earliest phase among what is ready. `edges` are
     /// `(before, after)`. A cycle (views that read each other cannot exist) falls back to phase.
-    fn ordered(self, edges: &BTreeSet<(usize, usize)>) -> Vec<Change> {
+    /// `halves` are `(drop, create)` of one thing. What is in `unchanged` is made again as it was,
+    /// so its create half comes after the others but does not need them.
+    fn ordered(
+        self,
+        edges: &BTreeSet<(usize, usize)>,
+        halves: &BTreeSet<(usize, usize)>,
+        unchanged: &HashSet<ObjectKey>,
+    ) -> Vec<Change> {
         let n = self.changes.len();
         let mut waiting = vec![0usize; n];
         let mut next: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -260,12 +285,23 @@ impl Plan {
             .filter_map(|&old| {
                 let mut c = changes[old].take()?;
                 let new = position[old];
+                let as_it_was = c.kind == ChangeKind::Create
+                    && matches!(&c.object, Subject::Object(k) if unchanged.contains(k));
                 c.depends_on = edges
                     .iter()
                     .filter(|&&(a, b)| b == old && position[a] < new)
+                    .filter(|edge| !as_it_was || halves.contains(edge))
                     .map(|&(a, _)| position[a])
                     .collect();
                 c.depends_on.sort_unstable();
+                c.together = halves
+                    .iter()
+                    .filter_map(|&(a, b)| match old {
+                        _ if a == old => Some(position[b]),
+                        _ if b == old => Some(position[a]),
+                        _ => None,
+                    })
+                    .collect();
                 Some(c)
             })
             .collect()
@@ -274,11 +310,12 @@ impl Plan {
 
 // ---- comparing -----------------------------------------------------------------------------------
 
+fn is_table_kind(kind: ObjectKind) -> bool {
+    matches!(kind, ObjectKind::Table | ObjectKind::PartitionedTable)
+}
+
 fn is_table(o: &Object) -> bool {
-    matches!(
-        o.meta.kind,
-        ObjectKind::Table | ObjectKind::PartitionedTable
-    )
+    is_table_kind(o.meta.kind)
 }
 
 fn is_view(o: &Object) -> bool {
@@ -286,7 +323,7 @@ fn is_view(o: &Object) -> bool {
 }
 
 /// The sequence behind an identity column belongs to the column, not to the schema.
-fn identity_sequence(schema: &SchemaModel, o: &Object) -> bool {
+pub(crate) fn identity_sequence(schema: &SchemaModel, o: &Object) -> bool {
     let Body::Sequence(q) = &o.body else {
         return false;
     };
@@ -301,20 +338,16 @@ fn identity_sequence(schema: &SchemaModel, o: &Object) -> bool {
     })
 }
 
-/// The compared objects of a schema, by key.
-fn objects(schema: Option<&SchemaModel>) -> BTreeMap<ObjectKey, &Object> {
-    let Some(schema) = schema else {
-        return BTreeMap::new();
-    };
-    // What an extension brought comes and goes with it, and so do the constructor functions a
-    // range type brings.
+/// What an extension brought, which comes and goes with it, and the constructor functions a range
+/// type brings.
+pub(crate) fn members(schema: &SchemaModel) -> HashSet<&ObjectId> {
     let routine = |id: &_| {
         schema
             .objects
             .iter()
             .any(|o| o.meta.id == *id && code::is_routine(o.meta.kind))
     };
-    let member: HashSet<_> = schema
+    schema
         .dependencies
         .iter()
         .filter(|d| {
@@ -322,7 +355,15 @@ fn objects(schema: Option<&SchemaModel>) -> BTreeMap<ObjectKey, &Object> {
                 || (d.kind == DependencyKind::Internal && routine(&d.from))
         })
         .map(|d| &d.from)
-        .collect();
+        .collect()
+}
+
+/// The compared objects of a schema, by key.
+fn objects(schema: Option<&SchemaModel>) -> BTreeMap<ObjectKey, &Object> {
+    let Some(schema) = schema else {
+        return BTreeMap::new();
+    };
+    let member = members(schema);
     schema
         .objects
         .iter()
@@ -344,7 +385,7 @@ fn visible(columns: &[Column]) -> impl Iterator<Item = &Column> {
 }
 
 /// Names SaveSlot or SQLite made up, which say nothing about which constraint is which.
-fn generated_name(name: &str) -> bool {
+pub(crate) fn generated_name(name: &str) -> bool {
     let numbered = |mark: &str| {
         name.rsplit_once(mark)
             .is_some_and(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
@@ -471,15 +512,21 @@ pub(crate) fn constraints(t: &TableBody, fold_unique: bool) -> Vec<&Constraint> 
 }
 
 /// Indexes that exist without a constraint of the same name.
-pub(crate) fn plain_indexes(t: &TableBody, fold_unique: bool) -> Vec<&Index> {
+pub(crate) fn plain_indexes(t: &TableBody, fold_unique: bool, engine: EngineKind) -> Vec<&Index> {
     let declared = constraints(t, fold_unique);
+    // A foreign key or check has none, though one can be called like it. Only MySQL and MariaDB
+    // make one for a foreign key, with its name. In SQLite a key's can be another one's name too.
+    let has_index = |c: &Constraint, i: &Index| match c.kind {
+        ConstraintKind::ForeignKey | ConstraintKind::Check => engine.is_mysql_family(),
+        _ => engine != EngineKind::Sqlite || i.keys.iter().map(|k| &k.expr).eq(&c.columns),
+    };
     t.indexes
         .iter()
         .filter(|i| {
             // SQLite's automatic indexes belong to a constraint but never share its name.
             !i.primary
                 && !i.name.starts_with("sqlite_autoindex_")
-                && !declared.iter().any(|c| c.name == i.name)
+                && !declared.iter().any(|c| c.name == i.name && has_index(c, i))
         })
         .collect()
 }
@@ -495,10 +542,11 @@ fn unmatched<'a, T, S: PartialEq>(
     let mut used = vec![false; right.len()];
     let mut only_left = Vec::new();
     for &l in left {
+        // Its name is needed if something else has it on the right.
+        let renamed = right.iter().any(|r| name(l) == name(r));
         let found = right.iter().enumerate().position(|(i, r)| {
-            !used[i]
-                && shape(l) == shape(r)
-                && (name(l) == name(r) || generated_name(name(l)) || generated_name(name(r)))
+            let unnamed = generated_name(name(l)) || generated_name(name(r)) && !renamed;
+            !used[i] && shape(l) == shape(r) && (name(l) == name(r) || unnamed)
         });
         match found {
             Some(i) => used[i] = true,
@@ -521,6 +569,12 @@ struct Compare<'a> {
     plan: Plan,
     /// Relations whose columns change type or disappear: views over them are recreated.
     reshaped: HashSet<(String, String)>,
+    /// What is the same on both sides and only dropped and created because of something else.
+    unchanged: HashSet<ObjectKey>,
+    /// Relations made again as another kind (a table that is partitioned now, or a view of its
+    /// name), and the views only made again for one of those: `(schema, name)`. What is on them
+    /// waits for them: until they are made again, it can stay as it is.
+    replaced: HashSet<(String, String)>,
 }
 
 impl<'a> Compare<'a> {
@@ -557,7 +611,8 @@ impl<'a> Compare<'a> {
         if !self.same_type(&local(&a.type_name), &local(&b.type_name)) {
             out.push(ColumnChange::Type);
         }
-        if a.nullable != b.nullable {
+        // What each side allows, not how it is written.
+        if tables.0.takes_null(a) != tables.1.takes_null(b) {
             out.push(ColumnChange::Nullability);
         }
         let identity = a.identity.is_some() || b.identity.is_some();
@@ -600,7 +655,15 @@ impl<'a> Compare<'a> {
         out
     }
 
-    fn column_risk(&self, a: &Column, b: &Column, changes: &[ColumnChange]) -> Option<String> {
+    /// `on` is the table on the left, and `takes_null` is about `b`.
+    fn column_risk(
+        &self,
+        on: (&ObjectKey, &TableBody),
+        a: &Column,
+        b: &Column,
+        takes_null: bool,
+        changes: &[ColumnChange],
+    ) -> Option<String> {
         let mut why = Vec::new();
         if changes.contains(&ColumnChange::Type)
             && !widens(
@@ -609,15 +672,19 @@ impl<'a> Compare<'a> {
             )
         {
             why.push(format!(
-                "changing {} from {} to {} can fail or lose data",
-                a.name, a.type_name, b.type_name
+                "changing {} from {} to {} can fail or lose data{}",
+                a.name,
+                a.type_name,
+                b.type_name,
+                self.also_in(on.0, on.1)
             ));
         }
-        if a.nullable && !b.nullable {
+        if changes.contains(&ColumnChange::Nullability) && !takes_null {
             why.push(format!("NOT NULL on {} fails if it holds NULLs", a.name));
         }
         if changes.contains(&ColumnChange::Generated) && b.generated.is_some() {
-            why.push(format!("the values of {} are replaced", a.name));
+            let also = self.also_in(on.0, on.1);
+            why.push(format!("the values of {} are replaced{also}", a.name));
         }
         (!why.is_empty()).then(|| why.join("; "))
     }
@@ -700,11 +767,12 @@ impl<'a> Compare<'a> {
                 self.drop_constraint(key, c);
             }
         }
+        let risk = self.drop_table_risk(key, t);
         self.plan.push(
             Phase::DropTable,
             Subject::Object(key.clone()),
             ChangeKind::Drop,
-            Some("the table and all its rows are deleted".into()),
+            Some(risk),
         );
     }
 
@@ -731,18 +799,19 @@ impl<'a> Compare<'a> {
         for c in visible(&a.columns).filter(|_| !stays) {
             if !visible(&b.columns).any(|d| d.name == c.name) {
                 self.reshaped.insert(relation.clone());
-                self.alter(
-                    Phase::AlterTable,
-                    key,
-                    AlterOp::DropColumn(c.name.clone()),
-                    Some(format!("column {} and its data are deleted", c.name)),
-                );
+                let risk = Some(self.drop_column_risk(key, a, &c.name));
+                let op = AlterOp::DropColumn(c.name.clone());
+                self.alter(Phase::AlterTable, key, op, risk);
             }
         }
         for d in visible(&b.columns).filter(|_| !stays) {
             match visible(&a.columns).find(|c| c.name == d.name) {
                 None => {
-                    let required = !d.nullable
+                    // SQLite numbers the rows itself for a column that is the rowid.
+                    let numbered =
+                        self.left.engine == EngineKind::Sqlite && b.rowid_column() == Some(&d.name);
+                    let required = !b.takes_null(d)
+                        && !numbered
                         && d.default.is_none()
                         && d.identity.is_none()
                         && d.generated.is_none();
@@ -769,7 +838,7 @@ impl<'a> Compare<'a> {
                     {
                         self.reshaped.insert(relation.clone());
                     }
-                    let risk = self.column_risk(c, d, &changes);
+                    let risk = self.column_risk((key, a), c, d, b.takes_null(d), &changes);
                     self.alter(
                         Phase::AlterTable,
                         key,
@@ -800,13 +869,18 @@ impl<'a> Compare<'a> {
         let own = |t: &TableBody, name: &str, filter: bool| {
             !filter || !t.inherited.iter().any(|n| n == name)
         };
+        // A check is the exception: a table is only attached if it has those of its parent.
+        let joins = from != to && to.is_some();
         let own_constraints = |t: &'b TableBody, filter: bool| {
             let mut list = constraints(t, fold);
-            list.retain(|c| own(t, &c.name, filter));
+            list.retain(|c| {
+                own(t, &c.name, filter) || joins && !stays && c.kind == ConstraintKind::Check
+            });
             list
         };
+        let engine = self.left.engine;
         let own_indexes = |t: &'b TableBody, filter: bool| {
-            let mut list = plain_indexes(t, fold);
+            let mut list = plain_indexes(t, fold, engine);
             list.retain(|i| own(t, &i.name, filter));
             list
         };
@@ -868,8 +942,80 @@ impl<'a> Compare<'a> {
         }
     }
 
+    /// The names of relations that are dropped as one kind and created as another.
+    fn replaced_relations(&self) -> HashSet<(String, String)> {
+        let of_kind = |kind: ChangeKind| -> HashSet<(String, String)> {
+            let changes = self.plan.changes.iter().map(|p| &p.change);
+            changes
+                .filter(|c| c.kind == kind)
+                .filter_map(|c| match &c.object {
+                    Subject::Object(k) if k.kind.is_relation() => {
+                        Some((k.schema.clone(), k.name.clone()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let dropped = of_kind(ChangeKind::Drop);
+        &dropped & &of_kind(ChangeKind::Create)
+    }
+
+    /// A sequence goes with the column that owns it. One that both sides have is released before
+    /// that, and gets its owner after.
+    fn release_sequences(&mut self) {
+        let mut released = Vec::new();
+        for schema in &self.left.model.schemas {
+            for o in &schema.objects {
+                let Body::Sequence(old) = &o.body else {
+                    continue;
+                };
+                let Some((owner_schema, table, column)) = &old.owned_by else {
+                    continue;
+                };
+                let goes = self.plan.changes.iter().any(|p| {
+                    let Subject::Object(k) = &p.change.object else {
+                        return false;
+                    };
+                    k.schema == *owner_schema
+                        && k.name == *table
+                        && match &p.change.kind {
+                            ChangeKind::Drop => k.kind.is_relation(),
+                            ChangeKind::Alter(ops) => {
+                                ops.contains(&AlterOp::DropColumn(column.clone()))
+                            }
+                            ChangeKind::Create => false,
+                        }
+                });
+                let key = ObjectKey::of(&schema.name, o);
+                let kept = objects(self.right.model.schema(&schema.name)).remove(&key);
+                let Some(Body::Sequence(new)) = kept.map(|o| &o.body).filter(|_| goes) else {
+                    continue;
+                };
+                // An owner the new side does not have goes, and the sequence with it.
+                let owner_is_there = new.owned_by.as_ref().is_none_or(|(schema, name, column)| {
+                    table_columns(self.right.model, schema, name)
+                        .iter()
+                        .any(|c| c.name == *column)
+                });
+                if owner_is_there && !identity_sequence(schema, o) {
+                    released.push(key);
+                }
+            }
+        }
+        for key in released {
+            self.alter(Phase::DropForeignKey, &key, AlterOp::ReleaseSequence, None);
+            let options = ChangeKind::Alter(vec![AlterOp::SequenceOptions]);
+            let subject = Subject::Object(key.clone());
+            let changes = self.plan.changes.iter().map(|p| &p.change);
+            if !{ changes }.any(|c| c.object == subject && c.kind == options) {
+                self.alter(Phase::AlterOther, &key, AlterOp::SequenceOptions, None);
+            }
+        }
+    }
+
     /// A key that is dropped and added again (or just dropped) cannot keep the foreign keys that
-    /// point at it: those that stay are dropped before it and added back after.
+    /// point at it: those that stay are dropped before it and added back after. So are those that
+    /// point at a table that is made again.
     fn rekey(&mut self) {
         let mysql = self.mysql();
         let mut gone: HashSet<(String, String, Vec<String>)> = HashSet::new();
@@ -907,7 +1053,7 @@ impl<'a> Compare<'a> {
                 }
             }
         }
-        if gone.is_empty() {
+        if gone.is_empty() && self.replaced.is_empty() {
             return;
         }
         let mut again = Vec::new();
@@ -915,6 +1061,13 @@ impl<'a> Compare<'a> {
             for o in &schema.objects {
                 let Body::Table(t) = &o.body else { continue };
                 let key = ObjectKey::of(&schema.name, o);
+                // One that is made again gets its foreign keys with that.
+                if self
+                    .replaced
+                    .contains(&(key.schema.clone(), key.name.clone()))
+                {
+                    continue;
+                }
                 let Some(kept) = table(self.right.model, &schema.name, &o.meta.name) else {
                     continue;
                 };
@@ -925,8 +1078,10 @@ impl<'a> Compare<'a> {
                     let stays = kept.constraints.iter().find(|d| {
                         constraint_shape(d, mysql) == constraint_shape(c, mysql) && d.name == c.name
                     });
+                    let target = (f.schema.clone(), f.table.clone());
                     if let Some(d) = stays
-                        && gone.contains(&(f.schema.clone(), f.table.clone(), columns))
+                        && (self.replaced.contains(&target)
+                            || gone.contains(&(target.0, target.1, columns)))
                     {
                         again.push((key.clone(), c.clone(), d.clone()));
                     }
@@ -939,17 +1094,34 @@ impl<'a> Compare<'a> {
         }
     }
 
+    /// The indexes of a materialized view, which are made and dropped by themselves.
+    fn view_indexes(&mut self, key: &ObjectKey, a: &ViewBody, b: &ViewBody) {
+        let (old, new): (Vec<&Index>, Vec<&Index>) =
+            (a.indexes.iter().collect(), b.indexes.iter().collect());
+        let (gone, new) = unmatched(
+            &old,
+            &new,
+            |i: &Index| &i.name,
+            |i: &Index| index_shape(i, false),
+        );
+        for i in gone {
+            let op = AlterOp::DropIndex(i.name.clone());
+            self.alter(Phase::DropConstraint, key, op, None);
+        }
+        for i in new {
+            let risk = i
+                .unique
+                .then(|| format!("unique index {} fails if values repeat", i.name));
+            let op = AlterOp::AddIndex(i.name.clone());
+            self.alter(Phase::AlterOther, key, op, risk);
+        }
+    }
+
     fn view_changed(&self, schema: &str, a: &ViewBody, b: &ViewBody) -> bool {
         let text = |v: &ViewBody, side: &Side<'_>| {
             v.definition
                 .as_deref()
                 .map(|d| normalize_view(d, &side.model.name, schema))
-        };
-        let indexes = |v: &ViewBody| {
-            v.indexes
-                .iter()
-                .map(|i| index_shape(i, false))
-                .collect::<Vec<_>>()
         };
         // The query is compared without its `CREATE VIEW` head, so the column names it may
         // have declared are compared as columns.
@@ -966,7 +1138,6 @@ impl<'a> Compare<'a> {
             || a.security_barrier != b.security_barrier
             || a.storage != b.storage
             || a.tablespace != b.tablespace
-            || indexes(a) != indexes(b)
     }
 }
 
@@ -981,17 +1152,50 @@ fn table<'a>(model: &'a DatabaseModel, schema: &str, name: &str) -> Option<&'a T
         })
 }
 
-/// A sequence owned by a column that is going away goes with it.
-fn dropped_with_owner(o: &Object, new: Option<&SchemaModel>) -> bool {
+/// The columns, constraints and indexes of a table, or the columns and indexes of a materialized
+/// view.
+fn table_or_view<'a>(
+    model: &'a DatabaseModel,
+    schema: &str,
+    name: &str,
+) -> Option<Cow<'a, TableBody>> {
+    let objects = &model.schema(schema)?.objects;
+    objects.iter().find_map(|o| match &o.body {
+        Body::Table(t) if o.meta.name == name => Some(Cow::Borrowed(t)),
+        Body::View(v) if o.meta.name == name => Some(Cow::Owned(TableBody {
+            columns: v.columns.clone(),
+            indexes: v.indexes.clone(),
+            ..TableBody::default()
+        })),
+        _ => None,
+    })
+}
+
+fn table_columns<'a>(model: &'a DatabaseModel, schema: &str, name: &str) -> &'a [Column] {
+    table(model, schema, name).map_or(&[], |t| &t.columns)
+}
+
+/// A sequence owned by a column that is going away goes with it, also when the table is made
+/// again as another kind.
+fn dropped_with_owner(o: &Object, old: Option<&SchemaModel>, new: Option<&SchemaModel>) -> bool {
     let Body::Sequence(q) = &o.body else {
         return false;
     };
     let Some((_, owner, column)) = &q.owned_by else {
         return false;
     };
+    let kind = |s: &SchemaModel| {
+        let found = s
+            .objects
+            .iter()
+            .find(|t| t.meta.name == *owner && is_table(t));
+        found.map(|t| t.meta.kind)
+    };
+    let kind = old.and_then(kind);
     !new.is_some_and(|s| {
         s.objects.iter().any(|t| {
             t.meta.name == *owner
+                && kind.is_none_or(|kind| kind == t.meta.kind)
                 && matches!(&t.body, Body::Table(b) if b.columns.iter().any(|c| c.name == *column))
         })
     })
@@ -1045,16 +1249,34 @@ fn loaded(schema: &SchemaModel) -> Result<(), DiffError> {
     Ok(())
 }
 
+/// Whether schemas of these two engines can be compared.
+pub fn comparable(left: EngineKind, right: EngineKind) -> Result<(), DiffError> {
+    let server = |e| matches!(e, EngineKind::Postgres | EngineKind::Cockroach);
+    if left == right || (server(left) && server(right)) {
+        Ok(())
+    } else {
+        Err(DiffError::Engines(left, right))
+    }
+}
+
 /// The changes that turn `left` into `right`.
 pub fn diff(
     left: Side<'_>,
     right: Side<'_>,
     options: &DiffOptions,
 ) -> Result<Vec<Change>, DiffError> {
-    let server = |e| matches!(e, EngineKind::Postgres | EngineKind::Cockroach);
-    if left.engine != right.engine && !(server(left.engine) && server(right.engine)) {
-        return Err(DiffError::Engines(left.engine, right.engine));
-    }
+    comparable(left.engine, right.engine)?;
+    let (old, new) = aligned(left, right);
+    let (left, right) = (
+        Side {
+            model: &old,
+            ..left
+        },
+        Side {
+            model: &new,
+            ..right
+        },
+    );
     let names: BTreeSet<&str> = left
         .model
         .schemas
@@ -1074,6 +1296,8 @@ pub fn diff(
         options,
         plan: Plan::default(),
         reshaped: HashSet::new(),
+        unchanged: HashSet::new(),
+        replaced: HashSet::new(),
     };
     let mut recreated_routines: HashSet<(String, String)> = HashSet::new();
     // Views present on both sides are decided last, once it is known which tables change shape.
@@ -1101,7 +1325,7 @@ pub fn diff(
         }
         let (old, new) = (objects(a), objects(b));
         for (key, o) in &old {
-            if new.contains_key(key) || dropped_with_owner(o, b) {
+            if new.contains_key(key) || dropped_with_owner(o, a, b) {
                 continue;
             }
             let stays = attached_to(o).is_some_and(|t| {
@@ -1168,12 +1392,8 @@ pub fn diff(
                     }
                 }
                 _ if code::is_code(key.kind) => {
-                    // A recreated object gets its comment, owner and grants with it.
-                    if c.code(key, o, n) {
-                        if code::is_routine(key.kind) {
-                            recreated_routines.insert((key.schema.clone(), key.name.clone()));
-                        }
-                        continue;
+                    if c.code(key, o, n) && code::is_routine(key.kind) {
+                        recreated_routines.insert((key.schema.clone(), key.name.clone()));
                     }
                 }
                 _ => c.types(key, o, n),
@@ -1184,7 +1404,9 @@ pub fn diff(
         }
     }
 
+    c.replaced = c.replaced_relations();
     c.rekey();
+    c.release_sequences();
 
     // A view is recreated when its text changed, or when what it reads changes shape (directly
     // or through another recreated view).
@@ -1207,7 +1429,7 @@ pub fn diff(
         .map(|(k, a, _)| view_reads(left.model, &left_index, &k.schema, a))
         .collect();
     let mut changed = true;
-    let mut shaky = c.reshaped.clone();
+    let mut shaky = &c.reshaped | &c.replaced;
     for (i, (key, ..)) in views.iter().enumerate() {
         if recreate[i] {
             shaky.insert((key.schema.clone(), key.name.clone()));
@@ -1223,31 +1445,62 @@ pub fn diff(
             }
         }
     }
+    loop {
+        let more: Vec<_> = (views.iter().zip(&recreate).zip(&reads))
+            .filter(|((_, again), reads)| **again && !reads.is_disjoint(&c.replaced))
+            .map(|(((key, ..), _), _)| (key.schema.clone(), key.name.clone()))
+            .filter(|name| !c.replaced.contains(name))
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        c.replaced.extend(more);
+    }
     for (i, (key, a, b)) in views.iter().enumerate() {
         if recreate[i] {
+            if let (Body::View(x), Body::View(y)) = (&a.body, &b.body)
+                && !c.view_changed(&key.schema, x, y)
+                && !c.replaced.contains(&(key.schema.clone(), key.name.clone()))
+            {
+                c.unchanged.insert(key.clone());
+            }
             for (phase, kind) in [
                 (Phase::DropView, ChangeKind::Drop),
                 (Phase::CreateView, ChangeKind::Create),
             ] {
                 c.plan.push(phase, Subject::Object(key.clone()), kind, None);
             }
-        } else {
-            c.meta_changes(key, a, b);
         }
+        if let (Body::View(x), Body::View(y)) = (&a.body, &b.body) {
+            c.view_indexes(key, x, y);
+        }
+        c.meta_changes(key, a, b);
     }
 
     c.carry_along(&shaky, &recreated_routines);
+    c.partition_triggers();
 
-    let edges = edges(
+    let mut edges = edges(
+        left.engine,
         &c.plan,
         (left.model, &left_index),
         (right.model, &right_index),
     );
-    Ok(c.plan.ordered(&edges))
+    needs::table_edges(
+        &c.plan,
+        (left, &left_index),
+        (right, &right_index),
+        &mut edges,
+    );
+    let mut halves = halves::halves(&c.plan, left, right);
+    partitions::ties(&c.plan, left, right, &mut edges, &mut halves);
+    view_index_edges(&c.plan, left.model, right.model, &mut edges);
+    Ok(c.plan.ordered(&edges, &halves, &c.unchanged))
 }
 
 /// What must come before what, beyond the phases.
 fn edges(
+    engine: EngineKind,
     plan: &Plan,
     left: (&DatabaseModel, &ModelIndex),
     right: (&DatabaseModel, &ModelIndex),
@@ -1278,14 +1531,28 @@ fn edges(
     }
     let mut out = BTreeSet::new();
     // A name is free before something else takes it.
+    let place = |(schema, name): &(String, String)| (folded(engine, schema), folded(engine, name));
+    let new: BTreeMap<_, usize> = creates.iter().map(|(name, &c)| (place(name), c)).collect();
     for (name, &d) in &drops {
-        if let Some(&c) = creates.get(name) {
-            out.insert((d, c));
-        }
+        out.extend(new.get(&place(name)).map(|&c| (d, c)));
     }
     let object =
         |side: (&DatabaseModel, &ModelIndex), key: &ObjectKey| side.1.by_key(side.0, key).cloned();
     code_edges(plan, right.0, &mut out);
+    // The old type is only there to drop once the new one has taken its place.
+    let mut replaced: BTreeMap<&Subject, usize> = BTreeMap::new();
+    for (i, p) in plan.changes.iter().enumerate() {
+        let ChangeKind::Alter(ops) = &p.change.kind else {
+            continue;
+        };
+        if ops.contains(&AlterOp::ReplaceType) {
+            replaced.insert(&p.change.object, i);
+        } else if ops.contains(&AlterOp::DropReplaced)
+            && let Some(&r) = replaced.get(&p.change.object)
+        {
+            out.insert((r, i));
+        }
+    }
     // A type exists before what is made of it, and outlives it.
     for (i, p) in plan.changes.iter().enumerate() {
         let (side, names) = match (&p.change.kind, p.phase) {
@@ -1309,6 +1576,33 @@ fn edges(
             }
         }
     }
+    // What a partitioned table loses, its partitions lose with it: one that is no partition of it on
+    // the right leaves it first.
+    let leaves_first = |i: usize, from: &(String, String), out: &mut BTreeSet<(usize, usize)>| {
+        let triggers = partitions::row_triggers(left.0, from);
+        let takes = |c: &Change| {
+            let Subject::Object(k) = &c.object else {
+                return false;
+            };
+            if k.kind == ObjectKind::Trigger {
+                let of_parent = k.schema == from.0 && k.qualifier == from.1;
+                return of_parent && c.kind == ChangeKind::Drop && triggers.contains(&k.name);
+            }
+            let of_parent = is_table_kind(k.kind) && k.schema == from.0 && k.name == from.1;
+            of_parent
+                && match &c.kind {
+                    ChangeKind::Drop => true,
+                    ChangeKind::Alter(ops) => ops.iter().any(reaches_partitions),
+                    ChangeKind::Create => false,
+                }
+        };
+        let others = plan.changes.iter().map(|p| &p.change).enumerate();
+        out.extend(
+            others
+                .filter(|(_, c)| takes(c))
+                .map(|(other, _)| (i, other)),
+        );
+    };
     for (i, p) in plan.changes.iter().enumerate() {
         let Subject::Object(k) = &p.change.object else {
             continue;
@@ -1325,8 +1619,15 @@ fn edges(
                 }
             }
             (ChangeKind::Drop, Phase::DropTable) => {
-                if let Some(&d) = parent(left).and_then(|p| drops.get(&p)) {
+                let from = parent(left);
+                if let Some(&d) = from.as_ref().and_then(|p| drops.get(p)) {
                     out.insert((i, d));
+                }
+                // Made again as another kind of table.
+                if let (Some(from), Some(new)) = (from, table(right.0, &k.schema, &k.name))
+                    && new.partition.as_ref().and_then(|p| p.parent.as_ref()) != Some(&from)
+                {
+                    leaves_first(i, &from, &mut out);
                 }
             }
             // A view goes before what it reads is dropped, and comes after what it reads exists.
@@ -1350,6 +1651,16 @@ fn edges(
                     {
                         out.insert((c, i));
                     }
+                }
+            }
+            (ChangeKind::Alter(ops), _) if ops.contains(&AlterOp::AttachPartition) => {
+                if let Some(&c) = parent(right).and_then(|p| creates.get(&p)) {
+                    out.insert((c, i));
+                }
+            }
+            (ChangeKind::Alter(ops), _) if ops.contains(&AlterOp::DetachPartition) => {
+                if let Some(from) = parent(left) {
+                    leaves_first(i, &from, &mut out);
                 }
             }
             (ChangeKind::Alter(ops), Phase::AddForeignKey) => {
@@ -1387,6 +1698,74 @@ fn edges(
         }
     }
     out
+}
+
+/// A materialized view that is made again gets the indexes it had. One that reads a column which
+/// the new view does not have goes first, and one on a new column needs the new view.
+fn view_index_edges(
+    plan: &Plan,
+    left: &DatabaseModel,
+    right: &DatabaseModel,
+    out: &mut BTreeSet<(usize, usize)>,
+) {
+    let of_views = |p: &Pending| matches!(&p.change.object, Subject::Object(k) if k.kind == ObjectKind::MaterializedView);
+    let views: Vec<usize> = (0..plan.changes.len())
+        .filter(|&i| of_views(&plan.changes[i]))
+        .collect();
+    for &i in &views {
+        let change = &plan.changes[i].change;
+        let (Subject::Object(k), ChangeKind::Alter(ops)) = (&change.object, &change.kind) else {
+            continue;
+        };
+        let (Some(a), Some(b)) = (
+            table_or_view(left, &k.schema, &k.name),
+            table_or_view(right, &k.schema, &k.name),
+        ) else {
+            continue;
+        };
+        let of_same = |kind: &ChangeKind| {
+            let same = |j: &&usize| {
+                let other = &plan.changes[**j].change;
+                other.object == change.object && other.kind == *kind
+            };
+            views.iter().find(same).copied()
+        };
+        let made = of_same(&ChangeKind::Create);
+        // Files do not say which columns a view has.
+        let reads_one_of = |i: Option<&Index>, t: &TableBody, other: &TableBody| {
+            let mut only = t.columns.iter().filter(|c| {
+                !other.columns.is_empty() && !other.columns.iter().any(|d| d.name == c.name)
+            });
+            i.is_some_and(|i| only.any(|c| index_reads(i, &c.name)))
+        };
+        let find = |t: &TableBody, name: &str| t.indexes.iter().find(|i| i.name == *name).cloned();
+        for op in ops {
+            match op {
+                AlterOp::DropIndex(n) => {
+                    if reads_one_of(find(&a, n).as_ref(), &a, &b) {
+                        out.extend(made.map(|made| (i, made)));
+                    }
+                    let again = ChangeKind::Alter(vec![AlterOp::AddIndex(n.clone())]);
+                    out.extend(of_same(&again).map(|add| (i, add)));
+                }
+                AlterOp::AddIndex(n) if reads_one_of(find(&b, n).as_ref(), &b, &a) => {
+                    out.extend(made.map(|made| (made, i)));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Whether a partitioned table hands the loss of something, or a conversion, on to its partitions.
+fn reaches_partitions(op: &AlterOp) -> bool {
+    match op {
+        AlterOp::DropColumn(_) | AlterOp::DropConstraint(_) | AlterOp::DropIndex(_) => true,
+        AlterOp::AlterColumn { changes, .. } => {
+            changes.contains(&ColumnChange::Type) || changes.contains(&ColumnChange::Generated)
+        }
+        _ => false,
+    }
 }
 
 /// A routine, trigger or policy is gone before it is made again, and a new routine comes after

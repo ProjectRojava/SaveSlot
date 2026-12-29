@@ -21,12 +21,18 @@ use gpui_kit::{
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, px,
 };
-use saveslot_store::{ThemeChoice, UserSettings};
+use saveslot_store::{SqlPart, ThemeChoice, UserSettings};
 
+use crate::actions::{ExportSettings, ImportSettings};
 use crate::i18n::t;
+use crate::keymap_page::KeymapPage;
 use crate::notify::{Notice, Severity, notify};
 use crate::state::AppState;
-use crate::theme;
+use crate::tools_page::ToolsPage;
+use crate::{theme, theme_watch, ui};
+
+mod sql_colors;
+use sql_colors::{SqlColors, part_label};
 
 const FONT_STEPS: [u32; 5] = [100, 125, 150, 175, 200];
 const LOG_LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
@@ -44,16 +50,20 @@ pub(crate) enum Page {
     Data,
     Connections,
     History,
+    Keymap,
+    Tools,
     Advanced,
 }
 
 impl Page {
-    const ALL: [Page; 6] = [
+    const ALL: [Page; 8] = [
         Page::Appearance,
         Page::Editor,
         Page::Data,
         Page::Connections,
         Page::History,
+        Page::Keymap,
+        Page::Tools,
         Page::Advanced,
     ];
 
@@ -64,6 +74,8 @@ impl Page {
             Page::Data => "settings-cat-data",
             Page::Connections => "settings-cat-connections",
             Page::History => "settings-cat-history",
+            Page::Keymap => "settings-cat-keymap",
+            Page::Tools => "settings-cat-tools",
             Page::Advanced => "settings-cat-advanced",
         })
     }
@@ -75,7 +87,11 @@ impl Page {
             Page::Data => "How table data and query results are fetched and shown.",
             Page::Connections => "Sessions, timeouts and checks for every connection.",
             Page::History => "The statements SaveSlot remembers for you.",
-            Page::Advanced => "Logging, external tools and where SaveSlot keeps its files.",
+            Page::Keymap => "Find a command and click it to change its shortcut.",
+            Page::Tools => {
+                "Your own programs, to run on the file, selection or data source in front of you."
+            }
+            Page::Advanced => "Logging, client tools and where SaveSlot keeps its files.",
         }
     }
 
@@ -86,6 +102,8 @@ impl Page {
             Page::Data => IconName::Table,
             Page::Connections => IconName::Plug,
             Page::History => IconName::RotateCcwClock,
+            Page::Keymap => IconName::Keyboard,
+            Page::Tools => IconName::Play,
             Page::Advanced => IconName::Wrench,
         }
     }
@@ -134,9 +152,13 @@ const fn action(
 
 // Labels of the action rows, matched in `control`.
 const THEME_FILES: &str = "Theme files";
+/// The key of the row whose parts the search looks at too.
+const SQL_COLORS: &str = "editor.colors";
 const CLEAR_HISTORY: &str = "Clear history";
 const FOLDERS: &str = "Configuration and logs";
 const SHORTCUTS: &str = "Keyboard shortcuts";
+const EXTERNAL_TOOLS: &str = "External tools";
+const ARCHIVE: &str = "Export and import";
 const ABOUT: &str = "About SaveSlot";
 
 /// Every row, in display order (grouped by page, then by group).
@@ -173,7 +195,7 @@ pub(crate) const SETTINGS: &[Setting] = &[
         Page::Appearance,
         "Theme",
         THEME_FILES,
-        "Add .json theme files to the themes folder, then reopen Settings to pick them.",
+        "Add .json theme files to the themes folder. Changes show as soon as you save a file.",
     ),
     row(
         "general.ui_font_percent",
@@ -230,6 +252,13 @@ pub(crate) const SETTINGS: &[Setting] = &[
         "Font",
         "Font ligatures",
         "Draw pairs such as != and => as one symbol, when the font has them.",
+    ),
+    row(
+        SQL_COLORS,
+        Page::Editor,
+        "SQL colours",
+        "SQL colours",
+        "Your colours replace the theme's wherever SaveSlot shows code, and stay when you change the theme.",
     ),
     row(
         "data.page_size",
@@ -379,6 +408,12 @@ pub(crate) const SETTINGS: &[Setting] = &[
     ),
     action(
         Page::Advanced,
+        "Tools",
+        EXTERNAL_TOOLS,
+        "Run your own programs from the search. They are kept in tools.toml.",
+    ),
+    action(
+        Page::Advanced,
         "Files",
         FOLDERS,
         "settings.toml lives in the configuration folder.",
@@ -387,7 +422,13 @@ pub(crate) const SETTINGS: &[Setting] = &[
         Page::Advanced,
         "Files",
         SHORTCUTS,
-        "Override shortcuts in settings.toml under [keybindings].",
+        "Choose a keymap and change single shortcuts. They are kept in keymap.toml.",
+    ),
+    action(
+        Page::Advanced,
+        "Files",
+        ARCHIVE,
+        "Take your settings, files, tools and connections to another computer in one file, without passwords.",
     ),
     action(
         Page::Advanced,
@@ -405,15 +446,16 @@ impl Setting {
                 .any(|s| s.to_lowercase().contains(query))
             || self.key.is_some_and(|k| k.contains(query))
             || self.page.label().to_lowercase().contains(query)
+            || (self.key == Some(SQL_COLORS)
+                && SqlPart::ALL
+                    .iter()
+                    .any(|p| part_label(*p).to_lowercase().contains(query)))
     }
 }
 
 pub struct SettingsView {
     draft: UserSettings,
-    /// Theme names per mode (light, dark) and the theme files that could not be used, read when the
-    /// dialog opens so newly added files show up.
-    theme_names: [Vec<SharedString>; 2],
-    theme_problems: Vec<String>,
+    sql_colors: SqlColors,
     page_size: Entity<InputState>,
     max_rows: Entity<InputState>,
     null_text: Entity<InputState>,
@@ -436,6 +478,9 @@ pub struct SettingsView {
     mysql_tools_dir: Entity<InputState>,
     tile_attribution: Entity<InputState>,
     search: Entity<InputState>,
+    keymap: Entity<KeymapPage>,
+    tools: Entity<ToolsPage>,
+    save_focus: gpui_kit::FocusHandle,
     page: Page,
     modified_only: bool,
     /// The form's scroll position; a new page or search starts at the top.
@@ -470,10 +515,18 @@ fn number(
 impl SettingsView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let draft = cx.global::<AppState>().settings.user.clone();
-        let theme_problems = theme::reload_catalog(cx);
-        let catalog = cx.global::<theme::ThemeCatalog>();
-        let theme_names = [catalog.names(false), catalog.names(true)];
+        // A file that is a link to another folder changes without a report: look again now.
+        let read = cx.global::<AppState>().store.read_theme_files();
+        theme_watch::take(read, true, window, cx);
+        theme_watch::ensure(window, cx);
+        let mut subs = vec![
+            cx.observe_global_in::<theme::ThemeCatalog>(window, |this, window, cx| {
+                this.sync_colors(&[], window, cx)
+            }),
+        ];
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("settings-search")));
+        let keymap = cx.new(|cx| KeymapPage::new(window, cx));
+        let tools = cx.new(|cx| ToolsPage::new(window, cx));
         let c = &draft.connections;
         let mut this = Self {
             font_family: cx.new(|cx| {
@@ -506,8 +559,7 @@ impl SettingsView {
                 1_440.,
                 1.,
             ),
-            theme_names,
-            theme_problems,
+            sql_colors: SqlColors::new(window, &mut subs, cx),
             page_size: number(
                 window,
                 cx,
@@ -596,13 +648,21 @@ impl SettingsView {
             }),
             tile_attribution: input(window, cx, draft.map.tile_attribution.clone()),
             search,
+            keymap,
+            tools,
+            save_focus: cx.focus_handle(),
             page: Page::Appearance,
             modified_only: false,
             scroll: gpui_kit::ScrollHandle::new(),
-            _subs: Vec::new(),
+            _subs: subs,
             _tasks: Vec::new(),
             draft,
         };
+        this.sync_colors(&SqlPart::ALL, window, cx);
+        this._subs
+            .push(cx.observe(&this.keymap, |_, _, cx| cx.notify()));
+        this._subs
+            .push(cx.observe(&this.tools, |_, _, cx| cx.notify()));
         // Any typed change can alter the modified markers and the unsaved count.
         let inputs = this.inputs().map(|(e, _)| e.clone());
         this._subs.push(cx.subscribe(
@@ -709,6 +769,12 @@ impl SettingsView {
         s.sanitized()
     }
 
+    fn unsaved(&self, collected: &UserSettings, cx: &gpui_kit::App) -> usize {
+        self.unsaved_keys(collected, cx).len()
+            + self.keymap.read(cx).changed()
+            + self.tools.read(cx).changed()
+    }
+
     /// Keys whose value differs from what is saved now.
     fn unsaved_keys(&self, collected: &UserSettings, cx: &gpui_kit::App) -> Vec<String> {
         let saved = cx.global::<AppState>().settings.user.flat();
@@ -759,6 +825,21 @@ impl SettingsView {
     }
 
     #[cfg(test)]
+    pub fn save_focused_for_test(&self, window: &Window) -> bool {
+        self.save_focus.is_focused(window)
+    }
+
+    #[cfg(test)]
+    pub fn keymap_for_test(&self) -> Entity<KeymapPage> {
+        self.keymap.clone()
+    }
+
+    #[cfg(test)]
+    pub fn tools_for_test(&self) -> Entity<ToolsPage> {
+        self.tools.clone()
+    }
+
+    #[cfg(test)]
     pub fn save_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save(window, cx);
     }
@@ -796,6 +877,11 @@ impl SettingsView {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Looked at before anything is written.
+        if self.tools.update(cx, |t, cx| t.show_problem(window, cx)) {
+            self.search.update(cx, |s, cx| s.set_value("", window, cx));
+            return self.show_page(Page::Tools, cx);
+        }
         let new = self.collect(cx);
         let store = cx.global::<AppState>().store.clone();
         if let Err(e) = store.save_settings(&new) {
@@ -806,8 +892,19 @@ impl SettingsView {
             );
             return;
         }
-        cx.global_mut::<AppState>().settings.user = new.clone();
-        apply(&new, window, cx);
+        let user = &mut cx.global_mut::<AppState>().settings.user;
+        let before = std::mem::replace(user, new.clone()).general.theme;
+        apply(&new, before, window, cx);
+        if let Err(e) = self.keymap.update(cx, |k, cx| k.save(cx)) {
+            let notice = Notice::new(Severity::Error, t!("keymap-not-saved"), e.to_string());
+            notify(window, cx, notice);
+            return;
+        }
+        if let Err(e) = self.tools.update(cx, |t, cx| t.save(cx)) {
+            let notice = Notice::new(Severity::Error, t!("tools-not-saved"), e.to_string());
+            notify(window, cx, notice);
+            return;
+        }
         window.close_dialog(cx);
         notify(
             window,
@@ -837,7 +934,12 @@ impl SettingsView {
         }
         self.load_inputs(&d, window, cx);
         self.draft = d;
-        cx.notify();
+        let all: &[SqlPart] = if keys.contains(&SQL_COLORS) {
+            &SqlPart::ALL
+        } else {
+            &[]
+        };
+        self.sync_colors(all, window, cx);
     }
 
     fn reset(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -868,6 +970,7 @@ impl SettingsView {
     fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
         self.modified_only = false;
+        self.keymap.update(cx, |k, _| k.stop_listening());
         self.scroll_to_top();
         cx.notify();
     }
@@ -923,6 +1026,21 @@ impl SettingsView {
         });
     }
 
+    /// Close Settings and run `action`, unless there are changes that would be lost or left out.
+    fn leave_for(
+        &mut self,
+        action: Box<dyn gpui_kit::Action>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.unsaved(&self.collect(cx), cx) > 0 {
+            let notice = Notice::new(Severity::Warning, t!("archive-save-first"), "");
+            return notify(window, cx, notice);
+        }
+        window.close_dialog(cx);
+        window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
+    }
+
     /// Choose the folder of the PostgreSQL client tools, or with `mysql` of MySQL's.
     fn browse_tools(&mut self, mysql: bool, window: &mut Window, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
@@ -951,23 +1069,23 @@ impl SettingsView {
     }
 }
 
-/// Apply the settings that take effect without a restart.
-fn apply(s: &UserSettings, window: &mut Window, cx: &mut gpui_kit::App) {
+/// Apply the settings that take effect without a restart. `before` is the theme choice they replace.
+pub(crate) fn apply(
+    s: &UserSettings,
+    before: ThemeChoice,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) {
     cx.set_reduce_motion(s.general.reduce_motion);
     // The label font is read at render time; the setting is already in `AppState` by now.
     cx.refresh_windows();
-    match s.general.theme {
-        ThemeChoice::Light | ThemeChoice::Dark => {
-            let dark = s.general.theme == ThemeChoice::Dark;
-            cx.global_mut::<AppState>().remember_dark(dark);
-            theme::set_dark(dark, cx);
-        }
-        ThemeChoice::System => {
-            // Forget the remembered toggle and follow the OS again.
-            cx.global_mut::<AppState>().settings.state.dark_mode = None;
-            theme::init_theme(window, None, cx);
-        }
+    if s.general.theme == ThemeChoice::System && before == ThemeChoice::System {
+        // Follows it already: a switch by the shortcut lasts until the system changes.
+        theme::set_dark(theme::is_dark(cx), cx);
+    } else {
+        theme::init_theme(window, theme::initial_dark(s.general.theme), cx);
     }
+    theme_watch::tell(window, cx);
 }
 
 /// A colour from a theme file (`#rrggbb[aa]`), or `fallback` when it is missing or unreadable.
@@ -982,7 +1100,7 @@ fn segmented(
     labels: Vec<(SharedString, Option<IconName>)>,
     selected: usize,
     cx: &mut Context<SettingsView>,
-    on_pick: fn(&mut SettingsView, usize),
+    on_pick: fn(&mut SettingsView, usize, &mut Window, &mut Context<SettingsView>),
 ) -> ButtonGroup {
     let me = cx.entity().downgrade();
     // The chosen segment is filled; the outline style alone does not show a selection.
@@ -999,10 +1117,10 @@ fn segmented(
                 b.outline()
             }
         }))
-        .on_click(move |picked: &Vec<usize>, _, cx| {
+        .on_click(move |picked: &Vec<usize>, window, cx| {
             if let Some(&i) = picked.first() {
                 me.update(cx, |v, cx| {
-                    on_pick(v, i);
+                    on_pick(v, i, window, cx);
                     cx.notify();
                 })
                 .ok();
@@ -1043,6 +1161,22 @@ impl SettingsView {
             .into_any_element()
     }
 
+    pub(crate) fn pick_theme(
+        &mut self,
+        dark: bool,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let general = &mut self.draft.general;
+        if dark {
+            general.dark_theme = name;
+        } else {
+            general.light_theme = name;
+        }
+        self.sync_colors(&[], window, cx);
+    }
+
     /// The themes of one mode as small previews: background, text and accent of each.
     fn theme_tiles(&self, dark: bool, cx: &mut Context<Self>) -> AnyElement {
         let current = if dark {
@@ -1062,7 +1196,8 @@ impl SettingsView {
             )
         };
         let (ring, muted) = (cx.theme().primary, cx.theme().muted_foreground);
-        let tiles: Vec<AnyElement> = self.theme_names[usize::from(dark)]
+        let names = cx.global::<theme::ThemeCatalog>().names(dark);
+        let tiles: Vec<AnyElement> = names
             .iter()
             .enumerate()
             .map(|(i, name)| {
@@ -1131,33 +1266,28 @@ impl SettingsView {
                             .items_center()
                             .px(px(2.))
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_xs()
-                                    .when(selected, |d| d.font_medium())
-                                    .when(!selected, |d| d.text_color(muted))
-                                    .child(name.clone()),
+                                div().flex_1().min_w_0().child(
+                                    ui::named_label(name.clone())
+                                        .line_clamp(2)
+                                        .text_xs()
+                                        .when(selected, |d| d.font_medium())
+                                        .when(!selected, |d| d.text_color(muted)),
+                                ),
                             )
                             .when(selected, |d| {
                                 d.child(Icon::new(IconName::Check).size_3().text_color(ring))
                             }),
                     )
                     .hover(|s| s.opacity(0.85))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if dark {
-                            this.draft.general.dark_theme = pick.clone();
-                        } else {
-                            this.draft.general.light_theme = pick.clone();
-                        }
-                        cx.notify();
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.pick_theme(dark, pick.clone(), window, cx);
                     }))
                     .into_any_element()
             })
             .collect();
         h_flex()
             .flex_wrap()
+            .items_start()
             .gap_x_3()
             .gap_y_3()
             .children(tiles)
@@ -1222,7 +1352,7 @@ impl SettingsView {
                         ],
                         selected,
                         cx,
-                        |v, i| {
+                        |v, i, _, _| {
                             v.draft.general.theme =
                                 [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark]
                                     [i.min(2)];
@@ -1248,7 +1378,7 @@ impl SettingsView {
                             .collect(),
                         selected,
                         cx,
-                        |v, i| {
+                        |v, i, _, _| {
                             if let Some(p) = FONT_STEPS.get(i) {
                                 v.draft.general.ui_font_percent = *p;
                             }
@@ -1285,6 +1415,7 @@ impl SettingsView {
                     d.editor.ligatures = v
                 }))
             }
+            (Some(SQL_COLORS), _) => (self.render_sql_colors(cx), true),
             (Some("data.page_size"), _) => line(Self::number_field(&self.page_size, "rows", cx)),
             (Some("data.null_text"), _) => line(Self::text_field(&self.null_text, 140.)),
             (Some("data.fk_open_in_new_tab"), _) => line(Self::switch(
@@ -1345,7 +1476,7 @@ impl SettingsView {
                             .collect(),
                         selected,
                         cx,
-                        |v, i| {
+                        |v, i, _, _| {
                             if let Some(l) = LOG_LEVELS.get(i) {
                                 v.draft.advanced.log_level = (*l).to_owned();
                             }
@@ -1397,11 +1528,7 @@ impl SettingsView {
             (None, THEME_FILES) => {
                 let themes_dir = cx.global::<AppState>().store.themes_dir();
                 let danger = cx.theme().danger;
-                let problems: Vec<String> = self
-                    .theme_problems
-                    .iter()
-                    .map(|p| format!("Not used: {p}"))
-                    .collect();
+                let problems = cx.global::<theme::ThemeCatalog>().problems.clone();
                 line(
                     v_flex()
                         .items_end()
@@ -1412,17 +1539,18 @@ impl SettingsView {
                                 .outline()
                                 .icon(IconName::FolderOpen)
                                 .label("Open themes folder")
-                                .on_click(move |_, _, cx| {
+                                .on_click(move |_, window, cx| {
                                     // The folder may not exist yet; revealing it is still the
                                     // useful thing.
                                     let _ = std::fs::create_dir_all(&themes_dir);
+                                    theme_watch::ensure(window, cx);
                                     cx.reveal_path(&themes_dir)
                                 }),
                         )
                         .children(
                             problems
                                 .into_iter()
-                                .map(|p| div().text_xs().text_color(danger).child(p)),
+                                .map(|p| ui::named_label(p).text_xs().text_color(danger)),
                         )
                         .into_any_element(),
                 )
@@ -1463,12 +1591,53 @@ impl SettingsView {
                 )
             }
             (None, SHORTCUTS) => line(
-                Button::new("show-shortcuts")
+                Button::new("change-shortcuts")
                     .small()
                     .outline()
                     .icon(IconName::Keyboard)
-                    .label("Show shortcuts")
-                    .on_click(|_, window, cx| crate::help::open_shortcuts(window, cx))
+                    .label(t!("keymap-change"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.search.update(cx, |s, cx| s.set_value("", window, cx));
+                        this.show_page(Page::Keymap, cx);
+                    }))
+                    .into_any_element(),
+            ),
+            (None, EXTERNAL_TOOLS) => line(
+                Button::new("open-external-tools")
+                    .debug_selector(|| "open-external-tools".into())
+                    .small()
+                    .outline()
+                    .icon(IconName::Wrench)
+                    .label(t!("tools-edit"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.search.update(cx, |s, cx| s.set_value("", window, cx));
+                        this.show_page(Page::Tools, cx);
+                    }))
+                    .into_any_element(),
+            ),
+            (None, ARCHIVE) => line(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("export-settings")
+                            .debug_selector(|| "export-settings".into())
+                            .small()
+                            .outline()
+                            .label(t!("archive-export-settings"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.leave_for(Box::new(ExportSettings), window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("import-settings")
+                            .debug_selector(|| "import-settings".into())
+                            .small()
+                            .outline()
+                            .label(t!("archive-import-settings"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.leave_for(Box::new(ImportSettings), window, cx)
+                            })),
+                    )
                     .into_any_element(),
             ),
             (None, ABOUT) => line(
@@ -1551,7 +1720,11 @@ impl SettingsView {
             theme.sidebar_accent_foreground,
             theme.sidebar_accent.opacity(0.6),
         );
+        let own_keys = self.keymap.read(cx).draft().entries.len();
         let count = |p: Page| {
+            if p == Page::Keymap {
+                return own_keys;
+            }
             SETTINGS
                 .iter()
                 .filter(|s| s.page == p)
@@ -1644,9 +1817,10 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sql_colors.find_focus(window, cx);
         let collected = self.collect(cx);
         let modified = collected.modified_keys();
-        let unsaved = self.unsaved_keys(&collected, cx).len();
+        let unsaved = self.unsaved(&collected, cx);
         let searching = self.searching(cx);
         let shown = self.shown(cx);
         let page = self.page;
@@ -1816,6 +1990,7 @@ impl Render for SettingsView {
             .child(
                 Button::new("settings-save")
                     .primary()
+                    .track_focus(&self.save_focus)
                     .label(t!("settings-save"))
                     .disabled(unsaved == 0)
                     .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
@@ -1825,6 +2000,7 @@ impl Render for SettingsView {
         let sidebar = self.render_sidebar(searching, &modified, cx);
         h_flex()
             .id("settings")
+            .key_context(crate::keymap::CTX_SETTINGS)
             .w_full()
             .h(px(DIALOG_HEIGHT))
             .max_h(max_h)
@@ -1837,18 +2013,50 @@ impl Render for SettingsView {
                     .h_full()
                     .bg(theme.secondary.opacity(0.35))
                     .child(header)
-                    .child(
+                    .child(if page == Page::Keymap && !searching {
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .child(self.keymap.clone())
+                            .into_any_element()
+                    } else if page == Page::Tools && !searching {
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .child(self.tools.clone())
+                            .into_any_element()
+                    } else {
                         div()
                             .id("settings-form")
                             .track_scroll(&self.scroll)
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .child(body),
-                    )
+                            .child(body)
+                            .into_any_element()
+                    })
                     .child(footer.bg(theme.background)),
             )
     }
+}
+
+/// What a key of `settings.toml` is called here; the key itself if it has no row.
+pub(crate) fn label_of(key: &str) -> String {
+    if let Some(color) = key.strip_prefix("editor.colors.")
+        && let Some((mode, part)) = color.split_once('.')
+        && let Some(part) = SqlPart::ALL.into_iter().find(|p| p.key() == part)
+    {
+        let part = part_label(part);
+        return match mode {
+            "dark" => t!("archive-color-dark", part = part),
+            _ => t!("archive-color-light", part = part),
+        };
+    }
+    if let Some(rule) = key.strip_prefix("guard.") {
+        return t!("archive-rule", rule = rule);
+    }
+    let row = SETTINGS.iter().find(|s| s.key == Some(key));
+    row.map_or(key, |s| s.label).to_string()
 }
 
 /// Open the settings dialog with `query` typed into its search box.
@@ -1859,6 +2067,17 @@ pub fn open_settings_for(query: &str, window: &mut Window, cx: &mut gpui_kit::Ap
         v.search.update(cx, |s, cx| s.set_value(q, window, cx));
     });
     open(view, window, cx);
+}
+
+pub fn open_settings_page(
+    page: Page,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) -> Entity<SettingsView> {
+    let view = cx.new(|cx| SettingsView::new(window, cx));
+    view.update(cx, |v, cx| v.show_page(page, cx));
+    open(view.clone(), window, cx);
+    view
 }
 
 pub fn open_settings(window: &mut Window, cx: &mut gpui_kit::App) {

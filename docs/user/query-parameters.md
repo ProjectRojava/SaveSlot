@@ -35,7 +35,7 @@ Keys are `<dialect>-<notation>` with dialect `postgres`, `cockroachdb` or `sqlit
 
 Running a script that has parameters opens a dialog with one row per parameter: its notation, its type, the value and a **NULL** box. The type is guessed from what the parameter is compared with (`id = :id` takes the type of `id`); when SaveSlot cannot tell it says `text` and the server converts the value if it can. Enter runs.
 
-The values you used before appear as buttons ("Before: 42"), and the last one is filled in. They are remembered per console, the last ten per name, and are forgotten when you close the console. Names containing `password`, `secret`, `token`, `apikey` or `credential` are masked and never remembered.
+The values you used before appear as buttons ("Before: 42"), and the last one is filled in. They are remembered per console, the last ten per name, and are forgotten when you close the console. Names that say password, secret, token, key or PIN, such as `:db_password`, `:key` or `:access_key`, are masked and never remembered. An ordinary `:customer_key` is remembered.
 
 History records the statement as you wrote it, with `:id`, not the value.
 

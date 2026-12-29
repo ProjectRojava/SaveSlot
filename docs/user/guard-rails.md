@@ -17,7 +17,7 @@ A `SELECT` that calls a function is a read to SaveSlot, even if the function cha
 
 ## Dry run
 
-**Run in transaction and roll back** (Ctrl+Alt+Shift+Enter, Cmd+Alt+Shift+Enter on macOS) runs the statements inside a transaction and always rolls it back, so you see the row counts and any errors but the data stays as it was. It is also available without a question on any connection.
+**Run in transaction and roll back** (Ctrl+Alt+Shift+Enter, Cmd+Alt+Shift+Enter on macOS) runs the statements inside a transaction and always rolls it back, so you see the row counts and any errors but the data stays as it was. Each result is marked **rolled back**. It is also available without a question on any connection.
 
 A dry run is refused when the script contains `BEGIN`, `COMMIT` or `ROLLBACK`, or when the console already has a transaction open. Be aware that it cannot undo everything:
 

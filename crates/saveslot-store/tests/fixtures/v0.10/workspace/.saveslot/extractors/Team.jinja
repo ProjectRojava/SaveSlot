@@ -1,0 +1,20 @@
+{%- set extension = "promise" -%}
+{%- macro header() -%}
+{{ source.kind }} {{ source.name }} {{ source.dialect }}
+{% for c in columns %}{{ c.name }}: {{ c.type }}, {{ c.category }}, {{ "not known" if c.nullable is none else c.nullable }}
+{% endfor %}
+{%- endmacro -%}
+{%- macro row(row, row_index) -%}
+{{ row_index }} plain: {{ row[0] }} {{ row[1] }} {{ row[2] }} {{ row[3] }} {{ row[4] }} {{ row[5] }}|
+{{ row_index }} quote_ident: {{ quote_ident(columns[4].name) }}|
+{{ row_index }} quote_literal: {{ row[0] | quote_literal }} {{ row[1] | quote_literal }} {{ row[4] | quote_literal }}|
+{{ row_index }} json: {{ row[0] | json }} {{ row[1] | json }} {{ row[2] | json }} {{ json(row[4]) }}|
+{{ row_index }} csv_escape: {{ row[4] | csv_escape }} {{ csv_escape(row[4], delimiter=";") }}|
+{{ row_index }} xml_escape: {{ row[4] | xml_escape }}|
+{{ row_index }} md_escape: {{ row[4] | md_escape }}|
+{{ row_index }} format_number: {{ row[2] | format_number(1, true) }} {{ format_number(row[4], 1, false) }}|
+{{ row_index }} format_date: {{ row[5] | format_date("%d.%m.%Y") }} {{ format_date(row[4], "%Y") }}|
+{% endmacro -%}
+{%- macro footer() -%}
+end
+{% endmacro -%}

@@ -1,0 +1,17 @@
+version = 1
+needs = "0.7.0"
+
+[profiles.6f1b0f9e-0000-4000-8000-000000000001."shop/sales"]
+detail = "keys"
+depth = 2
+removed = []
+
+[[profiles.6f1b0f9e-0000-4000-8000-000000000001."shop/sales".added]]
+schema = "sales"
+name = "orders"
+
+[[profiles.6f1b0f9e-0000-4000-8000-000000000001."shop/sales".positions]]
+schema = "sales"
+name = "orders"
+x = 10.0
+y = 20.0

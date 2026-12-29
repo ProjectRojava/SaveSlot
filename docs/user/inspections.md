@@ -1,4 +1,4 @@
-<!-- Generated from the inspection registry by `saveslot-lang`; do not edit. Run `UPDATE_DOCS=1 cargo test -p saveslot-lang inspections_page` to regenerate. -->
+<!-- Generated from the inspection registry by `saveslot-lang`; do not edit. Run `UPDATE_DOCS=1 cargo test -p saveslot-lang the_shipped_page` to regenerate. -->
 
 # Inspections
 
@@ -57,6 +57,8 @@ Several names are separated by commas. `-- saveslot:ignore-file <name>` hides an
 | [`non-aggregated-column`](#non-aggregated-column) | warning | MySQL, MariaDB |
 | [`unsupported-syntax-for-version`](#unsupported-syntax-for-version) | warning | MySQL, MariaDB |
 
+<a id="delete-without-where"></a>
+
 ### UPDATE or DELETE that affects every row
 
 **`delete-without-where`**. Default: warning.
@@ -66,6 +68,8 @@ An UPDATE or DELETE with no WHERE clause, or with one that is always true (`WHER
 ```sql
 DELETE FROM users
 ```
+
+<a id="null-comparison"></a>
 
 ### Comparison with NULL using = or <>
 
@@ -77,6 +81,8 @@ DELETE FROM users
 SELECT * FROM users WHERE email = NULL
 ```
 
+<a id="type-mismatch"></a>
+
 ### Comparison between types the server cannot compare
 
 **`type-mismatch`**. Default: warning.
@@ -86,6 +92,8 @@ PostgreSQL and CockroachDB have no `=` between, for example, text and a number o
 ```sql
 SELECT * FROM users WHERE email = 1
 ```
+
+<a id="not-in-nullable"></a>
 
 ### NOT IN over a column that can be NULL
 
@@ -97,6 +105,8 @@ SELECT * FROM users WHERE email = 1
 SELECT * FROM users WHERE id NOT IN (SELECT user_id FROM orders)
 ```
 
+<a id="unused-cte"></a>
+
 ### Unused WITH query
 
 **`unused-cte`**. Default: warning.
@@ -106,6 +116,8 @@ A WITH query that nothing reads is dead code. A WITH query that changes data (IN
 ```sql
 WITH w AS (SELECT id FROM users) SELECT 1
 ```
+
+<a id="unused-alias"></a>
 
 ### Unused table alias
 
@@ -117,6 +129,8 @@ A table alias that no column is qualified with only adds noise. Aliases that SQL
 SELECT id FROM users u
 ```
 
+<a id="order-by-in-subquery"></a>
+
 ### ORDER BY in a subquery without LIMIT
 
 **`order-by-in-subquery`**. Default: weak warning.
@@ -126,6 +140,8 @@ The order of a subquery or WITH query is not kept unless the query has LIMIT, OF
 ```sql
 SELECT * FROM (SELECT id FROM users ORDER BY id) t
 ```
+
+<a id="implicit-cross-join"></a>
 
 ### Tables joined without a condition
 
@@ -137,6 +153,8 @@ Tables listed with commas in FROM and not tied together by a condition in WHERE 
 SELECT * FROM users, orders
 ```
 
+<a id="group-by-missing"></a>
+
 ### Column missing from GROUP BY
 
 **`group-by-missing`**. Default: error.
@@ -146,6 +164,8 @@ A column in the select list that is neither grouped nor inside an aggregate make
 ```sql
 SELECT user_id, status, count(*) FROM orders GROUP BY user_id
 ```
+
+<a id="non-sargable"></a>
 
 ### Function on an indexed column in a condition
 
@@ -157,6 +177,8 @@ Applying a function or a cast to a column that starts an index stops the server 
 SELECT * FROM users WHERE lower(email) = 'a'
 ```
 
+<a id="select-star-in-view"></a>
+
 ### SELECT * in a view or INSERT … SELECT
 
 **`select-star-in-view`**. Default: warning.
@@ -166,6 +188,8 @@ A view defined with `SELECT *` keeps the columns the table had when it was creat
 ```sql
 CREATE VIEW v AS SELECT * FROM users
 ```
+
+<a id="unsupported-syntax"></a>
 
 ### Syntax the connected server version does not have
 
@@ -177,6 +201,8 @@ The statement uses a feature that was added in a later version than the one the 
 MERGE INTO users u USING orders o ON u.id = o.user_id WHEN MATCHED THEN DELETE
 ```
 
+<a id="search-path-shadowing"></a>
+
 ### Name found in a later schema of the search path
 
 **`search-path-shadowing`**. Off by default; weak warning when turned on.
@@ -186,6 +212,8 @@ An unqualified table that is found in the second or a later schema of the search
 ```sql
 SET search_path TO public, audit; SELECT * FROM log
 ```
+
+<a id="json-syntax"></a>
 
 ### Malformed JSON in a string
 
@@ -197,6 +225,8 @@ A string that is cast to json or jsonb, stored in a json column or passed to a J
 SELECT '{"a": }'::jsonb
 ```
 
+<a id="jsonpath-syntax"></a>
+
 ### Malformed JSONPath in a string
 
 **`jsonpath-syntax`**. Default: error.
@@ -206,6 +236,8 @@ A string used as a jsonpath (a cast to jsonpath, the right side of @? or @@, or 
 ```sql
 SELECT jsonb_path_query(payload, '$.a[') FROM events
 ```
+
+<a id="plpgsql-syntax"></a>
 
 ### PL/pgSQL block structure
 
@@ -217,6 +249,8 @@ The body of a PL/pgSQL function, procedure or DO block is missing a BEGIN, END, 
 DO $$ BEGIN IF true THEN NULL; END $$
 ```
 
+<a id="plpgsql-unresolved"></a>
+
 ### Name that is neither a variable nor a column
 
 **`plpgsql-unresolved`**. Default: error.
@@ -226,6 +260,8 @@ A name in a PL/pgSQL body is not a parameter, a declared or loop variable, a tri
 ```sql
 DO $$ BEGIN x := 1; PERFORM y; END $$
 ```
+
+<a id="plpgsql-ambiguous-name"></a>
 
 ### Name that is both a variable and a column
 
@@ -237,6 +273,8 @@ A name in a query inside a PL/pgSQL body is a variable and also a column of a ta
 DO $$ DECLARE email text := 'a'; BEGIN PERFORM 1 FROM users WHERE email = email; END $$
 ```
 
+<a id="plpgsql-unused-variable"></a>
+
 ### Variable or parameter that is never used
 
 **`plpgsql-unused-variable`**. Default: weak warning.
@@ -246,6 +284,8 @@ A variable or parameter of a PL/pgSQL function is declared and never read or ass
 ```sql
 DO $$ DECLARE x int; BEGIN NULL; END $$
 ```
+
+<a id="plpgsql-cockroachdb-unsupported"></a>
 
 ### PL/pgSQL construct CockroachDB does not run
 
@@ -257,6 +297,8 @@ CockroachDB runs a subset of PL/pgSQL. Measured on v26.4: PERFORM, EXECUTE, FORE
 DO $$ BEGIN PERFORM 1; END $$
 ```
 
+<a id="implicit-commit-in-transaction"></a>
+
 ### Statement that commits the open transaction
 
 **`implicit-commit-in-transaction`**. Default: warning.
@@ -267,6 +309,8 @@ On MySQL and MariaDB, DDL, `LOCK TABLES`, account statements and a second `BEGIN
 BEGIN; UPDATE users SET name = 'x' WHERE id = 1; CREATE TABLE t (a int)
 ```
 
+<a id="non-aggregated-column"></a>
+
 ### Column that is neither grouped nor aggregated
 
 **`non-aggregated-column`**. Default: warning.
@@ -276,6 +320,8 @@ With `ONLY_FULL_GROUP_BY` off, MySQL and MariaDB accept a select list column tha
 ```sql
 SELECT user_id, status, count(*) FROM orders GROUP BY user_id
 ```
+
+<a id="unsupported-syntax-for-version"></a>
 
 ### MySQL or MariaDB syntax newer than the connected server
 

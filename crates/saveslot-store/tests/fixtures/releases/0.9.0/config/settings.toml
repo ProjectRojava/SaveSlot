@@ -1,0 +1,53 @@
+version = 2
+
+[advanced]
+log_level = "info"
+mysql_tools_dir = ""
+pg_tools_dir = ""
+
+[connections]
+idle_transaction_warning_minutes = 5
+max_sessions = 8
+schema_refresh_minutes = 0
+statement_timeout_secs = 0
+
+[data]
+fk_open_in_new_tab = false
+max_result_rows = 1000
+null_text = "(none)"
+page_size = 250
+timezone = "Europe/Berlin"
+
+[editor]
+font_family = ""
+font_size = 13
+ligatures = false
+line_height_percent = 150
+
+[general]
+dark_theme = "SaveSlot Pixel Dark"
+light_theme = "SaveSlot Pixel Light"
+pastel_hue = 250
+reduce_motion = false
+regular_label_font = false
+splash_screen = true
+theme = "dark"
+ui_font_percent = 100
+
+[guard]
+
+[history]
+max_age_days = 0
+max_entries = 10000
+snapshot_days = 30
+snapshot_max_mb = 200
+snapshot_minutes = 5
+
+[keybindings]
+
+[map]
+tile_attribution = ""
+tile_url = ""
+tiles = false
+
+[parameters]

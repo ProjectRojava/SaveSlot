@@ -360,8 +360,19 @@ async fn run_bound(
     binds: &Binds,
     max_rows: Option<usize>,
 ) -> StatementOutcome {
+    let casts = placeholder_casts(client, sql, binds).await;
+    run_cast(client, sql, binds, &casts, max_rows, false).await
+}
+
+/// The type each placeholder of `sql` is cast to. Inside a transaction this can end it: the server
+/// may refuse the statement as it is.
+pub(crate) async fn placeholder_casts(
+    client: &Client,
+    sql: &str,
+    binds: &Binds,
+) -> Vec<Option<String>> {
     let n = binds.values.len();
-    let casts: Vec<Option<String>> = match client.prepare(sql).await {
+    match client.prepare(sql).await {
         Ok(st) if st.params().len() == n => st
             .params()
             .iter()
@@ -370,8 +381,21 @@ async fn run_bound(
         _ => (0..n)
             .map(|i| binds.hints.get(i).cloned().flatten())
             .collect(),
-    };
-    let body = saveslot_core::cast_placeholders(sql, &casts);
+    }
+}
+
+/// The rest of [`run_bound`], which refuses two kinds of statements. `lenient` runs them: one with
+/// two result columns of one name, and one whose result cannot be cast to text, such as `CALL`; of
+/// that it says only that it ran.
+pub(crate) async fn run_cast(
+    client: &Client,
+    sql: &str,
+    binds: &Binds,
+    casts: &[Option<String>],
+    max_rows: Option<usize>,
+    lenient: bool,
+) -> StatementOutcome {
+    let body = saveslot_core::cast_placeholders(sql, casts);
     let no_position = |mut o: StatementOutcome| {
         if let StatementOutcome::Error(d) = &mut o {
             d.position = None;
@@ -418,7 +442,7 @@ async fn run_bound(
     let all_text = st.columns().iter().all(|c| is_text_like(c.type_()));
     let run_st = if wrappable {
         let mut seen = std::collections::HashSet::new();
-        if let Some(dup) = columns.iter().find(|c| !seen.insert(c.name.as_str())) {
+        if !lenient && let Some(dup) = columns.iter().find(|c| !seen.insert(c.name.as_str())) {
             return plain_error(
                 "42701",
                 format!(
@@ -427,21 +451,15 @@ async fn run_bound(
                 ),
             );
         }
-        let list: Result<Vec<String>, _> = columns
-            .iter()
-            .map(|c| saveslot_core::sql::quote_ident(&c.name).map(|q| format!("{q}::text")))
-            .collect();
-        let Ok(list) = list else {
-            return plain_error(
-                "42601",
-                "A result column has a name that cannot be quoted.".into(),
-            );
-        };
+        // By number, so that a name never has to be quoted, nor be there once.
+        let names: Vec<String> = (1..=columns.len()).map(|i| format!("c{i}")).collect();
+        let list: Vec<String> = names.iter().map(|n| format!("{n}::text")).collect();
         let limit = max_rows
             .map(|m| format!(" LIMIT {}", m.saturating_add(1)))
             .unwrap_or_default();
         let wrapped = format!(
-            "WITH saveslot_t AS (\n{}\n) SELECT {} FROM saveslot_t{limit}",
+            "WITH saveslot_t ({}) AS (\n{}\n) SELECT {} FROM saveslot_t{limit}",
+            names.join(", "),
             body.trim().trim_end_matches(';').trim_end(),
             list.join(", ")
         );
@@ -451,6 +469,14 @@ async fn run_bound(
         }
     } else if all_text {
         st
+    } else if lenient {
+        return match client.query(&st, &refs).await {
+            Ok(rows) => StatementOutcome::Command {
+                tag: command_tag(sql, rows.len() as u64),
+                rows_affected: rows.len() as u64,
+            },
+            Err(e) => no_position(error_outcome(&e, &body)),
+        };
     } else {
         return plain_error(
             "0A000",

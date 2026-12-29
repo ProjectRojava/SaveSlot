@@ -1,0 +1,1 @@
+postgresql://app@db.example:5432/shop?sslmode=verify-full&application_name=x%20y

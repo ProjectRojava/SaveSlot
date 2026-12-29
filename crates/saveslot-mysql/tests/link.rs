@@ -390,6 +390,23 @@ async fn session_and_cancel_work_through_the_socks5_proxy() {
 }
 
 #[tokio::test]
+async fn a_link_without_tls_works_through_a_proxy() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    // MySQL's own password plugin is refused on such a link.
+    for t in plain_targets()
+        .into_iter()
+        .filter(|t| t.flavor == MySqlFlavor::MariaDb)
+    {
+        let proxy = socks5_server(None, Behavior::Allow).await;
+        let (mut profile, password) = with_tls(&t.url, TlsMode::Disable, None);
+        profile = through(profile, true, proxy.port());
+        let mut conn = open(&profile, &password).await;
+        assert_eq!(conn.info().tls, TlsState::Off, "{}", t.var);
+        conn.query("SELECT 1").await.expect("query");
+    }
+}
+
+#[tokio::test]
 async fn a_refusing_proxy_is_reported_as_a_proxy_problem() {
     let _one = ONE_AT_A_TIME.lock().await;
     for t in plain_targets() {

@@ -19,18 +19,21 @@ use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, ModifiersChangedEvent, MouseButton,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, Window, div, px,
+    AnyElement, AnyView, App, AppContext as _, Context, DispatchPhase, Div, Entity, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, Modifiers, MouseButton,
+    MouseDownEvent, ParentElement as _, Render, ScrollEvent, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, canvas,
+    div, px,
 };
-use saveslot_core::{History, RelationRef};
+use saveslot_core::{History, RelationRef, TxStatus};
 use saveslot_model::{ObjectId, relation_kind_of};
+use saveslot_pg::record::RecordRequest;
 use saveslot_store::DraftStore;
 
 use crate::actions::*;
 use crate::admin_tab::{AdminEvent, AdminTab};
 use crate::bookmarks_panel::{self, BookmarksEvent, BookmarksView};
+use crate::ddl_problems_tab::{DdlProblemsTab, ProblemsEvent};
 use crate::deps_tab::DepsTab;
 use crate::diagram_tab::{DiagramEvent, DiagramTab};
 use crate::export::{ExportEvent, ExportStatus, ExportTasks, human_bytes};
@@ -40,17 +43,23 @@ use crate::history_view::{self, HistoryEvent, HistoryView};
 use crate::i18n::t;
 use crate::import::{ImportEvent, ImportStatus, ImportTasks};
 use crate::jobs_tab::JobsTab;
-use crate::keymap::CTX_MAIN_WINDOW;
+use crate::keymap::{CTX_MAIN_WINDOW, context_of};
 use crate::notify::{Notice, Severity, notify};
 use crate::object_dialog::ObjectTarget;
 use crate::palette::{
-    PaletteEvent, PaletteTab, SearchPalette, Target, close_palette, open_palette,
+    PaletteEvent, PaletteTab, SearchPalette, Target, ToRun, close_palette, open_palette,
 };
-use crate::profile_connections::{Gone, ProfileConnections, ProfileEvent};
+use crate::profile_connections::{
+    DatabaseChoice, Gone, ProfileConnections, ProfileEvent, report_file,
+};
 use crate::query_tab::FileState;
 use crate::query_tab::RunScope;
 use crate::query_tab::{QueryEvent, QueryTab};
+use crate::record_dialog::{self, Filled, RecordEvent, RecordStart};
+use crate::recording_tab::{Origin, RecordingEvent, RecordingTab};
 use crate::routine_tab::{RoutineTab, RoutineTabEvent, RoutineTarget};
+use crate::run_config_dialog::Start;
+use crate::run_configs::{self, RunConfigs};
 use crate::schema_compare_tab::{SchemaCompareEvent, SchemaCompareTab};
 use crate::settings_view::open_settings_for;
 use crate::sidebar::{ObjectRef, SchemaSidebar, SidebarEvent};
@@ -67,13 +76,17 @@ use gpui_kit::component::notification::Notification;
 use saveslot_model::ObjectKind;
 use std::path::PathBuf;
 
+mod external_tool;
+pub(crate) mod run_config;
 mod status_bar;
+
+pub use run_config::After;
 
 pub enum MainWindowEvent {
     /// The user disconnected; return to the connection manager.
     Closed,
-    /// Disconnected to connect to `profile` and open the file `path` there.
-    SwitchTo { profile: uuid::Uuid, path: PathBuf },
+    /// Disconnected to connect to `profile` and show `after` there.
+    SwitchTo { profile: uuid::Uuid, after: After },
 }
 
 impl EventEmitter<MainWindowEvent> for MainWindow {}
@@ -90,6 +103,8 @@ pub enum TabView {
     Generate(Entity<GenerateTab>),
     Compare(Entity<SchemaCompareTab>),
     Diagram(Entity<DiagramTab>),
+    Problems(Entity<DdlProblemsTab>),
+    Recording(Entity<RecordingTab>),
 }
 
 /// A tab as the Services window sees it.
@@ -123,7 +138,9 @@ impl MainTab {
             | TabView::Routine(_)
             | TabView::Generate(_)
             | TabView::Compare(_)
-            | TabView::Diagram(_) => None,
+            | TabView::Diagram(_)
+            | TabView::Problems(_)
+            | TabView::Recording(_) => None,
         }
     }
 
@@ -139,7 +156,9 @@ impl MainTab {
             | TabView::Routine(_)
             | TabView::Generate(_)
             | TabView::Compare(_)
-            | TabView::Diagram(_) => None,
+            | TabView::Diagram(_)
+            | TabView::Problems(_)
+            | TabView::Recording(_) => None,
         }
     }
 
@@ -155,15 +174,29 @@ impl MainTab {
             | TabView::Routine(_)
             | TabView::Generate(_)
             | TabView::Compare(_)
-            | TabView::Diagram(_) => None,
+            | TabView::Diagram(_)
+            | TabView::Problems(_)
+            | TabView::Recording(_) => None,
         }
     }
+}
+
+/// Where to put the caret in a tab's text.
+#[derive(Clone, Copy)]
+enum Caret {
+    /// A byte offset.
+    Offset(usize),
+    /// The start of a line, from 1.
+    Line(u64),
 }
 
 pub struct MainWindow {
     pub conns: Entity<ProfileConnections>,
     pub sidebar: Entity<SchemaSidebar>,
     pub files: Entity<FilesPanel>,
+    pub run_configs: Entity<RunConfigs>,
+    /// The script of a run configuration is being read, to be run.
+    opening_configuration: bool,
     /// The left side shows the Files window instead of the database explorer.
     show_files: bool,
     pub tabs: Vec<MainTab>,
@@ -174,8 +207,8 @@ pub struct MainWindow {
     virtual_dialog: Option<Entity<VirtualDialog>>,
     query_counter: usize,
     /// Database switcher: expands + scrolls to the database in the tree.
-    db_select: Entity<SelectState<Vec<String>>>,
-    db_names: Vec<String>,
+    db_select: Entity<SelectState<Vec<DatabaseChoice>>>,
+    db_names: Vec<DatabaseChoice>,
     panel_state: Entity<ResizableState>,
     focus: FocusHandle,
     drafts: DraftStore,
@@ -183,6 +216,8 @@ pub struct MainWindow {
     saved_drafts: HashMap<i64, u64>,
     /// Hash of the unsaved text last kept for each open file.
     saved_recovery: HashMap<PathBuf, u64>,
+    /// Why the last [`Self::save_drafts`] could not keep some text.
+    unkept: Option<String>,
     next_draft_slot: i64,
     draft_task: Option<Task<()>>,
     /// How many consoles the last start restored (shown once).
@@ -193,9 +228,14 @@ pub struct MainWindow {
     nav: History<u64>,
     /// Objects chosen in the palette or opened from the explorer, newest first.
     recent: Vec<ObjectId>,
-    last_shift: Option<std::time::Instant>,
     /// The last data search, kept so its results are still there after opening a hit.
     data_search: Option<Entity<crate::data_search_view::DataSearchView>>,
+    /// The mouse was used while only Shift was down, so letting go of it is not a press of Shift.
+    shift_click: bool,
+    /// Waits for the start of a recording, while its dialog is open.
+    record_started: Option<Subscription>,
+    #[cfg(test)]
+    pub record_dialog: Option<gpui_kit::WeakEntity<record_dialog::RecordDialog>>,
     _subs: Vec<Subscription>,
 }
 
@@ -206,10 +246,12 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let primary = conns.read(cx).primary_database();
+        let choice = conns.read(cx).database_choice(&primary);
         let db_select = cx
-            .new(|cx| SelectState::new(vec![primary.clone()], Some(IndexPath::new(0)), window, cx));
+            .new(|cx| SelectState::new(vec![choice.clone()], Some(IndexPath::new(0)), window, cx));
         let sidebar = cx.new(|cx| SchemaSidebar::new(conns.clone(), window, cx));
         let files = cx.new(FilesPanel::new);
+        let run_configs = cx.new(RunConfigs::new);
         let panel_state = cx.new(|_| ResizableState::default());
 
         let mut subs = Vec::new();
@@ -234,6 +276,10 @@ impl MainWindow {
             &sidebar,
             window,
             |this, _, ev: &SidebarEvent, window, cx| match ev {
+                ev if ev.needs_server() && this.refuse_without_server(cx) => {}
+                SidebarEvent::OpenPlace { object, part } => {
+                    this.open_place(Some(&object.id), &object.name, part.as_deref(), window, cx);
+                }
                 SidebarEvent::Open { target, sub } => {
                     this.open_relation(target.clone(), *sub, window, cx)
                 }
@@ -555,7 +601,7 @@ impl MainWindow {
         subs.push(cx.subscribe_in(
             &db_select,
             window,
-            |this, _, ev: &SelectEvent<Vec<String>>, _, cx| {
+            |this, _, ev: &SelectEvent<Vec<DatabaseChoice>>, _, cx| {
                 let SelectEvent::Confirm(Some(db)) = ev else {
                     return;
                 };
@@ -578,6 +624,8 @@ impl MainWindow {
             conns,
             sidebar,
             files,
+            run_configs,
+            opening_configuration: false,
             show_files: false,
             tabs: Vec::new(),
             active: None,
@@ -587,25 +635,30 @@ impl MainWindow {
             data_search: None,
             query_counter: 0,
             db_select,
-            db_names: vec![primary],
+            db_names: vec![choice],
             panel_state,
             focus,
             drafts: DraftStore::new(cx.global::<AppState>().db.clone()),
             saved_drafts: HashMap::new(),
             saved_recovery: HashMap::new(),
+            unkept: None,
             next_draft_slot: 1,
             draft_task: None,
             restored_consoles: 0,
             last_title: String::new(),
             nav: History::default(),
             recent: Vec::new(),
-            last_shift: None,
+            shift_click: false,
+            record_started: None,
+            #[cfg(test)]
+            record_dialog: None,
             _subs: subs,
         };
+        this.watch_shift_clicks(window, cx);
         this.sync_database_list(window, cx);
         this.restore_consoles(window, cx);
         this.restore_files(window, cx);
-        this.start_draft_saver(cx);
+        this.start_draft_saver(window, cx);
         this.prune_history(cx);
         this.say_watch_fallback(window, cx);
         // Git run elsewhere (a commit, a checkout) shows when the window is used again.
@@ -673,6 +726,7 @@ impl MainWindow {
             FilesEvent::Moved { from, to } => {
                 self.files_moved(from, to, cx);
                 self.move_mappings(from, to, window, cx);
+                self.move_run_configs(from, to, window, cx);
             }
             FilesEvent::Removed(path) => self.files_removed(path, cx),
         }
@@ -684,11 +738,18 @@ impl MainWindow {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let files = self.files.clone();
-        let body = if self.unsaved_under(&path, cx) {
+        let mut body = if self.unsaved_under(&path, cx) {
             t!("files-delete-unsaved")
         } else {
             t!("files-delete-body")
         };
+        let used = self.run_configs.update(cx, |all, cx| {
+            all.refresh(cx);
+            all.using(&path)
+        });
+        if let Some(broken) = run_config::will_break(&used) {
+            body = format!("{body} {broken}");
+        }
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (files, path) = (files.clone(), path.clone());
             alert
@@ -813,7 +874,8 @@ impl MainWindow {
                     .map(|q| q.read(cx).draft_text(cx).0);
                 if let (Some(ix), Some(text)) = (tab, text) {
                     self.select_tab(ix, cx);
-                    self.place_caret(ix, Some(line_start(&text, *line as usize)), window, cx);
+                    let at = Caret::Offset(line_start(&text, *line as usize));
+                    self.place_caret(ix, Some(at), window, cx);
                 } else if let Some(path) = history_view::key_path(key) {
                     let at = saveslot_store::read_text(&path)
                         .map(|f| line_start(&f.text, *line as usize))
@@ -1005,6 +1067,66 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_file_caret(path, at.map(Caret::Offset), window, cx);
+    }
+
+    /// Open a file with the caret at the start of `line` (from 1) of the text that is there.
+    pub fn open_file_line(
+        &mut self,
+        path: PathBuf,
+        line: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_file_caret(path, Some(Caret::Line(line)), window, cx);
+    }
+
+    /// A data source without a server has no tab for an object: show the statement that made it
+    /// (or its index `part`) instead. Whether that was so, and the request is handled.
+    fn open_place(
+        &mut self,
+        id: Option<&ObjectId>,
+        name: &str,
+        part: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let conns = self.conns.read(cx);
+        if conns.runs_statements() {
+            return false;
+        }
+        match id.and_then(|id| conns.place_of(id, part)) {
+            Some((path, line)) => self.open_file_line(path, line, window, cx),
+            None => notify(
+                window,
+                cx,
+                Notice::new(
+                    Severity::Info,
+                    t!("ddl-folder-nothing-to-open"),
+                    t!("ddl-folder-no-place", name = name.to_owned()),
+                ),
+            ),
+        }
+        true
+    }
+
+    /// The model's id of an open request's table or view.
+    fn relation_id(&self, r: &RelationRef, cx: &gpui_kit::App) -> Option<ObjectId> {
+        let conns = self.conns.read(cx);
+        let model = conns.models.get(&r.database)?.model.as_deref()?;
+        let found = model.schema(&r.schema)?.objects.iter().find(|o| {
+            o.meta.name == r.name && saveslot_model::relation_kind_of(o.meta.kind) == Some(r.kind)
+        })?;
+        Some(found.meta.id.clone())
+    }
+
+    fn open_file_caret(
+        &mut self,
+        path: PathBuf,
+        at: Option<Caret>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some((ix, q, _)) = self.file_tabs(cx).into_iter().find(|(_, _, p)| *p == path) {
             self.select_tab(ix, cx);
             let focus = q.read(cx).focus_handle(cx);
@@ -1025,27 +1147,7 @@ impl MainWindow {
                     this.select_tab(ix, cx);
                     return this.place_caret(ix, at, window, cx);
                 }
-                let kept = this
-                    .drafts
-                    .recoveries()
-                    .into_iter()
-                    .find(|r| r.path == path);
-                match (read, kept) {
-                    (read, Some(kept)) => this.open_recovered(kept, read, window, cx),
-                    (Ok(disk), None) => {
-                        let text = disk.text.clone();
-                        this.open_file_tab(path.clone(), text, disk, false, false, window, cx);
-                    }
-                    (Err(e), None) => notify(
-                        window,
-                        cx,
-                        Notice::new(
-                            Severity::Error,
-                            t!("file-not-opened"),
-                            format!("{}: {e}", path.display()),
-                        ),
-                    ),
-                }
+                this.open_read_file(path.clone(), read, window, cx);
                 if let Some(ix) = this.tab_of_file(&path, cx) {
                     this.place_caret(ix, at, window, cx);
                 }
@@ -1055,10 +1157,41 @@ impl MainWindow {
         .detach();
     }
 
+    /// A tab for the file `path`, just read, with its unsaved text if some was kept.
+    fn open_read_file(
+        &mut self,
+        path: PathBuf,
+        read: Result<saveslot_store::TextFile, saveslot_store::FileError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let kept = self
+            .drafts
+            .recoveries()
+            .into_iter()
+            .find(|r| r.path == path);
+        match (read, kept) {
+            (read, Some(kept)) => self.open_recovered(kept, read, window, cx),
+            (Ok(disk), None) => {
+                let text = disk.text.clone();
+                self.open_file_tab(path, text, disk, false, false, window, cx);
+            }
+            (Err(e), None) => notify(
+                window,
+                cx,
+                Notice::new(
+                    Severity::Error,
+                    t!("file-not-opened"),
+                    format!("{}: {e}", path.display()),
+                ),
+            ),
+        }
+    }
+
     fn place_caret(
         &mut self,
         ix: usize,
-        at: Option<usize>,
+        at: Option<Caret>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1071,7 +1204,12 @@ impl MainWindow {
             q.update(cx, |q, cx| {
                 // The text may have changed since `at` was found.
                 let text = q.draft_text(cx).0;
-                let mut at = at.min(text.len());
+                let mut at = match at {
+                    Caret::Offset(at) => at.min(text.len()),
+                    Caret::Line(line) => {
+                        line_start(&text, usize::try_from(line).unwrap_or(usize::MAX))
+                    }
+                };
                 while !text.is_char_boundary(at) {
                     at -= 1;
                 }
@@ -1181,10 +1319,8 @@ impl MainWindow {
         else {
             return;
         };
-        if let Some(name) = tab
-            .query_view()
-            .and_then(|q| q.read(cx).file().map(|f| f.name()))
-        {
+        let file = tab.query_view().and_then(|q| q.read(cx).file());
+        if let Some(name) = file.map(|f| f.name()) {
             tab.title = name;
         }
         if let Some(slot) = tab.draft_slot.take() {
@@ -1205,13 +1341,8 @@ impl MainWindow {
         let key = |p: &std::path::Path| format!("file:{}", p.display());
         bookmarks_panel::change(cx, |marks| marks.rename(&key(from), &key(to)));
         for (ix, q, path) in self.file_tabs(cx) {
-            let Ok(rest) = path.strip_prefix(from) else {
+            let Some(new) = run_configs::moved(&path, from, to) else {
                 continue;
-            };
-            let new = if rest.as_os_str().is_empty() {
-                to.to_path_buf()
-            } else {
-                to.join(rest)
             };
             self.drop_recovery(&path);
             q.update(cx, |q, cx| q.file_moved(new.clone(), cx));
@@ -1241,6 +1372,25 @@ impl MainWindow {
                 window,
                 cx,
                 Notice::new(Severity::Warning, t!("mapping-not-saved"), why),
+            );
+        }
+    }
+
+    fn move_run_configs(
+        &mut self,
+        from: &std::path::Path,
+        to: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let moved = self
+            .run_configs
+            .update(cx, |c, cx| c.script_moved(from, to, cx));
+        if let Err(why) = moved {
+            notify(
+                window,
+                cx,
+                Notice::new(Severity::Warning, t!("run-config-not-moved"), why),
             );
         }
     }
@@ -1286,7 +1436,9 @@ impl MainWindow {
     }
 
     /// Keep the unsaved text of open files, so a crash or a quit does not lose it.
-    fn save_recoveries(&mut self, cx: &App) {
+    /// The error, if one could not be kept.
+    fn save_recoveries(&mut self, cx: &App) -> Option<String> {
+        let mut unkept = None;
         for (_, q, path) in self.file_tabs(cx) {
             match q.read(cx).unsaved_file(cx) {
                 Some(kept) => {
@@ -1297,7 +1449,8 @@ impl MainWindow {
                                 self.saved_recovery.insert(path, hash);
                             }
                             Err(e) => {
-                                tracing::warn!(error = %e, "could not keep a file's unsaved text")
+                                self.warn_unkept(&e);
+                                unkept = Some(e.to_string());
                             }
                         }
                     }
@@ -1305,6 +1458,22 @@ impl MainWindow {
                 None if self.saved_recovery.contains_key(&path) => self.drop_recovery(&path),
                 None => {}
             }
+        }
+        unkept
+    }
+
+    /// The notice about text that is not kept goes when a question is about to say the same.
+    pub fn dismiss_unkept(&self, window: &mut Window, cx: &mut App) {
+        if let Some(why) = self.unkept() {
+            let body = t!("unkept-body", why = why);
+            crate::notify::dismiss(window, cx, &t!("unkept-title"), &body);
+        }
+    }
+
+    /// Log it once, not every two seconds.
+    fn warn_unkept(&self, e: &saveslot_store::StoreError) {
+        if self.unkept.is_none() {
+            tracing::warn!(error = %e, "could not keep typed text for the next start");
         }
     }
 
@@ -1361,28 +1530,38 @@ impl MainWindow {
         }
     }
 
-    /// Two presses of Shift within 400 ms open Search Everywhere.
-    fn shift_pressed(
-        &mut self,
-        ev: &ModifiersChangedEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let m = ev.modifiers;
-        let only_shift = m.shift && !m.control && !m.alt && !m.platform && !m.function;
-        if !only_shift {
-            if m.modified() {
-                self.last_shift = None;
-            }
-            return;
-        }
-        let now = std::time::Instant::now();
-        match self.last_shift.take() {
-            Some(t) if now.duration_since(t) < std::time::Duration::from_millis(400) => {
-                self.open_search(PaletteTab::All, window, cx);
-            }
-            _ => self.last_shift = Some(now),
-        }
+    /// Shift twice is a shortcut, and GPUI takes selecting with Shift and a click for a press of
+    /// Shift: two such selections would open the search.
+    fn watch_shift_clicks(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let (here, this) = (window.window_handle(), cx.weak_entity());
+        self._subs
+            .push(cx.intercept_keystrokes(move |ev, window, cx| {
+                if window.window_handle() != here {
+                    return;
+                }
+                let clicked = this.update(cx, |this, _| std::mem::take(&mut this.shift_click));
+                if ev.keystroke.key == "shift" && clicked.unwrap_or_default() {
+                    cx.stop_propagation();
+                }
+            }));
+    }
+
+    /// The same for scrolling sideways with Shift. A grid keeps the event to itself, so it is
+    /// caught on its way in.
+    fn watch_shift_scrolls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.weak_entity();
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                window.on_mouse_event(move |ev: &ScrollEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && ev.modifiers == Modifiers::shift() {
+                        this.update(cx, |this, _| this.shift_click = true).ok();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
     }
 
     #[cfg(test)]
@@ -1403,7 +1582,16 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> Entity<SearchPalette> {
         let favorites = self.sidebar.read(cx).favorites.clone();
-        let palette = open_palette(&self.conns, tab, favorites, self.recent.clone(), window, cx);
+        let configurations = self.run_configs.update(cx, |c, cx| {
+            c.refresh(cx);
+            c.listed().to_vec()
+        });
+        let to_run = ToRun {
+            configurations,
+            tools: cx.global::<AppState>().store.load_tools(),
+        };
+        let recent = self.recent.clone();
+        let palette = open_palette(&self.conns, tab, favorites, recent, to_run, window, cx);
         self._subs.push(cx.subscribe_in(
             &palette,
             window,
@@ -1427,6 +1615,19 @@ impl MainWindow {
             Target::Setting(label) => open_settings_for(label, window, cx),
             Target::File(path) => self.open_file(path, window, cx),
             Target::Symbol { path, offset } => self.open_file_at(path, Some(offset), window, cx),
+            Target::RunConfiguration(chosen) => {
+                let me = cx.entity();
+                // Once the palette is gone: this may ask something in a dialog of its own.
+                window.defer(cx, move |window, cx| {
+                    me.update(cx, |w, cx| w.run_configuration(&chosen, window, cx))
+                });
+            }
+            Target::ExternalTool(tool) => {
+                let me = cx.entity();
+                window.defer(cx, move |window, cx| {
+                    me.update(cx, |w, cx| w.run_external_tool(&tool, window, cx))
+                });
+            }
         }
     }
 
@@ -1441,6 +1642,10 @@ impl MainWindow {
     ) {
         self.remember_object(&o.id);
         self.sidebar.update(cx, |s, cx| s.reveal_object(o, cx));
+        // A `line` counts within the object's source, which is not where a file has it.
+        if self.open_place(Some(&o.id), &o.name, None, window, cx) {
+            return;
+        }
         match (line, relation_kind_of(o.kind)) {
             (None, Some(kind)) => {
                 let target = RelationRef {
@@ -1470,12 +1675,15 @@ impl MainWindow {
     /// Reopen the consoles (with their text and cursor) that were open when SaveSlot last ended,
     /// whether it quit, crashed or was killed.
     fn restore_consoles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let drafts = self.drafts.load(&self.profile_key(cx));
+        let profile = self.profile_key(cx);
+        let drafts = self.drafts.load(&profile);
+        self.next_draft_slot = self.drafts.next_slot(&profile, drafts.as_deref());
+        // Not read, they may all be there still.
+        let Some(drafts) = drafts else {
+            return;
+        };
         if drafts.is_empty() {
             return;
-        }
-        for d in &drafts {
-            self.next_draft_slot = self.next_draft_slot.max(d.slot + 1);
         }
         for d in drafts {
             self.open_console(
@@ -1497,10 +1705,15 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// Why typed text could not be kept for the next start, if any could not: leaving now loses it.
+    pub fn unkept(&self) -> Option<&str> {
+        self.unkept.as_deref()
+    }
+
     /// Write the text of every console that changed (every 2 s, and when SaveSlot quits). An empty
     /// console has nothing to restore, so its draft is removed.
     pub fn save_drafts(&mut self, cx: &mut Context<Self>) {
-        self.save_recoveries(cx);
+        let mut unkept = self.save_recoveries(cx);
         let minutes = cx
             .global::<AppState>()
             .settings
@@ -1529,7 +1742,8 @@ impl MainWindow {
             if self.saved_drafts.get(&slot) == Some(&h) {
                 continue;
             }
-            let result = if text.trim().is_empty() {
+            let empty = text.trim().is_empty();
+            let result = if empty {
                 self.drafts.delete(&profile, slot)
             } else {
                 self.drafts.save(&saveslot_store::Draft {
@@ -1545,9 +1759,15 @@ impl MainWindow {
                 Ok(()) => {
                     self.saved_drafts.insert(slot, h);
                 }
-                Err(e) => tracing::warn!(error = %e, "could not save a console draft"),
+                // An emptied console has no text to lose.
+                Err(e) if empty => tracing::debug!(error = %e, "could not remove a console draft"),
+                Err(e) => {
+                    self.warn_unkept(&e);
+                    unkept = Some(e.to_string());
+                }
             }
         }
+        self.unkept = unkept;
     }
 
     /// Apply the history's age and size limits, off the UI thread.
@@ -1563,15 +1783,31 @@ impl MainWindow {
         .detach();
     }
 
-    fn start_draft_saver(&mut self, cx: &mut Context<Self>) {
-        self.draft_task = Some(cx.spawn(async move |this, cx| {
+    fn start_draft_saver(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.draft_task = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
-                if this.update(cx, |w, cx| w.save_drafts(cx)).is_err() {
+                let saved = this.update_in(cx, |w, window, cx| {
+                    let told = w.unkept.is_some();
+                    w.save_drafts(cx);
+                    if let Some(why) = w.unkept.as_ref().filter(|_| !told) {
+                        let body = t!("unkept-body", why = why.as_str());
+                        let notice = Notice::new(Severity::Warning, t!("unkept-title"), body);
+                        notify(window, cx, notice);
+                    }
+                });
+                if saved.is_err() {
                     break;
                 }
             }
         }));
+    }
+
+    #[cfg(test)]
+    pub fn set_sidebar_width_for_test(&mut self, w: f32, cx: &mut Context<Self>) {
+        self.remember_sidebar_width(w, cx);
+        self.panel_state = cx.new(|_| ResizableState::default());
+        cx.notify();
     }
 
     fn remember_sidebar_width(&mut self, w: f32, cx: &mut Context<Self>) {
@@ -1582,24 +1818,36 @@ impl MainWindow {
 
     /// Keep the switcher's items in step with the loaded database list.
     fn sync_database_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let names: Vec<String> = self
-            .conns
-            .read(cx)
+        let conns = self.conns.read(cx);
+        let names: Vec<DatabaseChoice> = conns
             .cache
             .databases
             .data()
-            .map(|d| d.iter().map(|d| d.name.clone()).collect())
+            .map(|d| d.iter().map(|d| conns.database_choice(&d.name)).collect())
             .unwrap_or_default();
         if names.is_empty() || names == self.db_names {
             return;
         }
         let primary = self.conns.read(cx).primary_database();
-        let ix = names.iter().position(|n| *n == primary).map(IndexPath::new);
+        let ix = names
+            .iter()
+            .position(|n| n.name == primary)
+            .map(IndexPath::new);
         self.db_names = names.clone();
         self.db_select.update(cx, |s, cx| {
             s.set_items(names, window, cx);
             s.set_selected_index(ix, window, cx);
         });
+    }
+
+    /// What the database switcher shows, and the name it stands for.
+    #[cfg(test)]
+    pub fn database_choice_for_test(&self, cx: &App) -> (String, String) {
+        use gpui_kit::component::select::SelectItem as _;
+        let name = self.db_select.read(cx).selected_value().cloned();
+        let name = name.expect("a chosen database");
+        let choice = self.db_names.iter().find(|c| c.name == name);
+        (choice.expect("one of the choices").title().into(), name)
     }
 
     // ---- tabs ------------------------------------------------------------------------------
@@ -1612,6 +1860,15 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Looked up for a folder only: it goes through the whole schema.
+        let id = if self.conns.read(cx).runs_statements() {
+            None
+        } else {
+            self.relation_id(&target, cx)
+        };
+        if self.open_place(id.as_ref(), &target.name, None, window, cx) {
+            return;
+        }
         if let Some(ix) = self.tabs.iter().position(|t| t.object() == Some(&target)) {
             if let Some(v) = self.tabs[ix].table_view() {
                 v.update(cx, |t, cx| {
@@ -1974,6 +2231,11 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         if let RoutineTarget::Existing(o) = &target
+            && self.open_place(Some(&o.id), &o.name, None, window, cx)
+        {
+            return;
+        }
+        if let RoutineTarget::Existing(o) = &target
             && let Some(ix) = self
                 .tabs
                 .iter()
@@ -1996,6 +2258,10 @@ impl MainWindow {
                     if let Some(q) = this.active_console() {
                         q.update(cx, |q, cx| q.run(RunScope::All, window, cx));
                     }
+                }
+                RoutineTabEvent::Record(start) => {
+                    let editor = view.downgrade();
+                    this.open_record_dialog((**start).clone(), None, editor, window, cx);
                 }
                 RoutineTabEvent::OpenBeside(o) => {
                     // The tab being read stays in front.
@@ -2030,8 +2296,138 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// *Record run…* of the routine in front.
+    fn record_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_without_server(cx) {
+            return;
+        }
+        let routine = match self.active.and_then(|a| self.tabs.get(a)).map(|t| &t.view) {
+            Some(TabView::Routine(v)) => Some(v.clone()),
+            _ => None,
+        };
+        let asked = routine.map_or(Err(None), |v| v.update(cx, |v, cx| v.record(cx)));
+        if let Err(why) = asked {
+            Self::cannot_record(why, window, cx);
+        }
+    }
+
+    fn cannot_record(why: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let why = why.unwrap_or_else(|| t!("record-nothing-open-hint"));
+        let notice = Notice::new(Severity::Info, t!("record-nothing-open"), why);
+        notify(window, cx, notice);
+    }
+
+    fn open_record_dialog(
+        &mut self,
+        start: RecordStart,
+        last: Option<Filled>,
+        editor: WeakEntity<RoutineTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dialog = record_dialog::open(start.clone(), last, self.conns.clone(), window, cx);
+        self.record_started = Some(cx.subscribe_in(
+            &dialog,
+            window,
+            move |this, _, ev: &RecordEvent, window, cx| {
+                let RecordEvent::Start(ready) = ev;
+                let (request, filled) = (**ready).clone();
+                let origin = Origin {
+                    start: start.clone(),
+                    filled,
+                    editor: editor.clone(),
+                };
+                this.open_recording(origin, request, window, cx);
+            },
+        ));
+        #[cfg(test)]
+        {
+            self.record_dialog = Some(dialog.downgrade());
+        }
+    }
+
+    fn open_recording(
+        &mut self,
+        origin: Origin,
+        request: RecordRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = self.recording_title(&origin.start.name);
+        let conns = self.conns.clone();
+        let view = cx.new(|cx| RecordingTab::new(origin, request, conns, window, cx));
+        self.show_recording(title, view, window, cx);
+    }
+
+    /// With a number when a tab has the name already: two runs side by side are told apart by it.
+    fn recording_title(&self, name: &str) -> String {
+        let mut title = t!("recording-title", name = name);
+        let mut n = 1;
+        while self.tabs.iter().any(|t| t.title == title) {
+            n += 1;
+            title = t!("recording-title-again", name = name, n = n);
+        }
+        title
+    }
+
+    pub(crate) fn show_recording(
+        &mut self,
+        title: String,
+        view: Entity<RecordingTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self._subs.push(cx.subscribe_in(
+            &view,
+            window,
+            |this, view, ev: &RecordingEvent, window, cx| match ev {
+                RecordingEvent::Again => this.record_again(&view.clone(), window, cx),
+            },
+        ));
+        window.focus(&view.focus_handle(cx), cx);
+        self.tabs.push(MainTab {
+            id,
+            title,
+            view: TabView::Recording(view),
+            dirty: false,
+            draft_slot: None,
+        });
+        self.set_active(self.tabs.len() - 1);
+        cx.notify();
+    }
+
+    /// The dialog again, filled in as it was. What is recorded is the text of the editor as it is
+    /// now, or the last one if the editor was closed.
+    fn record_again(
+        &mut self,
+        view: &Entity<RecordingTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let origin = &view.read(cx).origin;
+        let (last, filled) = (origin.start.clone(), origin.filled.clone());
+        let editor = origin.editor.clone();
+        let still_open = editor.upgrade().filter(|v| {
+            let mut open = self.tabs.iter();
+            open.any(|t| matches!(&t.view, TabView::Routine(o) if o == v))
+        });
+        let start = match still_open {
+            Some(v) => v.read(cx).record_start(cx),
+            None => Ok(last),
+        };
+        match start {
+            Ok(start) => self.open_record_dialog(start, Some(filled), editor, window, cx),
+            Err(why) => Self::cannot_record(why, window, cx),
+        }
+    }
+
     /// Open (or focus) the read-only source tab of a model object.
     fn open_source(&mut self, object: ObjectRef, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_place(Some(&object.id), &object.name, None, window, cx) {
+            return;
+        }
         let title = format!("{} (source)", object.name);
         if let Some(ix) = self.tabs.iter().position(|t| {
             t.title == title && matches!(&t.view, TabView::Source(v) if v.read(cx).is_for(&object))
@@ -2048,6 +2444,9 @@ impl MainWindow {
             &view,
             window,
             |this, _, ev: &SourceTabEvent, window, cx| match ev {
+                SourceTabEvent::Edit(o) => {
+                    this.open_routine(RoutineTarget::Existing(o.clone()), window, cx)
+                }
                 SourceTabEvent::OpenQuery { database, sql } => {
                     this.new_query_tab(database.clone(), Some(sql.clone()), window, cx)
                 }
@@ -2076,6 +2475,75 @@ impl MainWindow {
         });
         self.set_active(self.tabs.len() - 1);
         cx.notify();
+    }
+
+    /// Open (or focus) what could not be read from a DDL folder. A data source with a server has
+    /// no such thing.
+    pub fn open_problems(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.conns.read(cx).runs_statements() {
+            return;
+        }
+        let existing = self
+            .tabs
+            .iter()
+            .enumerate()
+            .find_map(|(ix, t)| match &t.view {
+                TabView::Problems(v) => Some((ix, v.clone())),
+                _ => None,
+            });
+        let view = match existing {
+            Some((ix, view)) => {
+                self.set_active(ix);
+                view
+            }
+            None => {
+                let conns = self.conns.clone();
+                let view = cx.new(|cx| DdlProblemsTab::new(conns, cx));
+                self._subs.push(cx.subscribe_in(
+                    &view,
+                    window,
+                    |this, _, ProblemsEvent::Open { path, line }, window, cx| {
+                        this.open_report(path.clone(), *line, window, cx);
+                    },
+                ));
+                self.push_tab(
+                    t!("ddl-problems-title"),
+                    TabView::Problems(view.clone()),
+                    cx,
+                );
+                view
+            }
+        };
+        window.focus(&view.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Show the line a report of a DDL folder is about.
+    fn open_report(
+        &mut self,
+        path: PathBuf,
+        line: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.conns.read(cx).folder_root().map(PathBuf::from) else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let file = cx
+                .background_spawn(async move { report_file(&root, path) })
+                .await;
+            this.update_in(cx, |this, window, cx| match file {
+                Ok(path) => this.open_file_line(path, line, window, cx),
+                Err(why) => notify(
+                    window,
+                    cx,
+                    Notice::new(Severity::Error, t!("file-not-opened"), why),
+                ),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Open (or focus) the dependencies view of a model object.
@@ -2262,7 +2730,9 @@ impl MainWindow {
             | TabView::Routine(_)
             | TabView::Generate(_)
             | TabView::Compare(_)
-            | TabView::Diagram(_) => None,
+            | TabView::Diagram(_)
+            | TabView::Problems(_)
+            | TabView::Recording(_) => None,
         }
     }
 
@@ -2292,6 +2762,10 @@ impl MainWindow {
     ) {
         let slot = self.next_draft_slot;
         self.next_draft_slot += 1;
+        // Never given again: a run configuration may still name it.
+        if let Err(e) = self.drafts.note_slot(&self.profile_key(cx), slot) {
+            tracing::warn!(error = %e, "could not note a console's number");
+        }
         self.open_console(database, sql, Some(slot), None, window, cx);
     }
 
@@ -2305,6 +2779,16 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A kept draft can name a database of the server its profile was for before. A folder is
+        // one database, and offers no other choice.
+        let database = {
+            let c = self.conns.read(cx);
+            if c.runs_statements() {
+                database
+            } else {
+                c.primary_database()
+            }
+        };
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         // Only consoles are numbered; a file tab is named after its file.
@@ -2318,6 +2802,7 @@ impl MainWindow {
                 &view,
                 window,
                 |this, q, ev: &QueryEvent, window, cx| match ev {
+                    QueryEvent::CommittedForClose(id) => this.close_tab_by_id(*id, cx),
                     QueryEvent::FileSaved(path) => this.drop_recovery(path),
                     QueryEvent::FileBound => this.became_file(q.entity_id(), cx),
                     QueryEvent::ShowHistory => {
@@ -2325,9 +2810,12 @@ impl MainWindow {
                             this.show_history(key, window, cx);
                         }
                     }
-                    QueryEvent::SwitchSource { profile, path } => {
-                        this.disconnect_to(Some((*profile, path.clone())), window, cx)
-                    }
+                    QueryEvent::SwitchSource { profile, path } => this.disconnect_to(
+                        Some((*profile, After::File(path.clone()))),
+                        false,
+                        window,
+                        cx,
+                    ),
                     QueryEvent::DdlExecuted { database, schemas } => {
                         // The sidebar reloads the expanded stale nodes; collapsed ones load when opened.
                         this.conns
@@ -2335,7 +2823,9 @@ impl MainWindow {
                     }
                     QueryEvent::OpenObject(o) => this.go_to_object(o, None, window, cx),
                     QueryEvent::OpenTableDialog(target) => {
-                        this.table_dialog(target.clone(), window, cx)
+                        if !this.refuse_without_server(cx) {
+                            this.table_dialog(target.clone(), window, cx)
+                        }
                     }
                     QueryEvent::OpenInNewTab { database, sql } => {
                         this.new_query_tab(database.clone(), Some(sql.clone()), window, cx)
@@ -2355,6 +2845,11 @@ impl MainWindow {
         });
         self.set_active(self.tabs.len() - 1);
         cx.notify();
+    }
+
+    /// See [`ProfileConnections::refuse_without_server`].
+    fn refuse_without_server(&self, cx: &mut Context<Self>) -> bool {
+        self.conns.update(cx, |c, cx| c.refuse_without_server(cx))
     }
 
     /// New query tab on the primary database (toolbar button / `Ctrl+T`).
@@ -2492,40 +2987,53 @@ impl MainWindow {
             return self.close_tab(ix, cx);
         }
         let (me, id) = (cx.entity(), self.tabs[ix].id);
-        let (q_rollback, q_commit, me_commit) = (q.clone(), q.clone(), me.clone());
+        // A failed transaction can only be rolled back.
+        let failed = q.read(cx).tx == TxStatus::Failed;
         window.open_alert_dialog(cx, move |alert, _, _| {
-            let (me, q, q_commit, me_commit) = (me.clone(), q_rollback.clone(), q_commit.clone(), me_commit.clone());
+            let (me, q, q_commit) = (me.clone(), q.clone(), q.clone());
+            // Cancel comes first, so it has the focus; the key context leaves Enter to whichever
+            // button has it (ADR-013).
+            let footer = h_flex()
+                .key_context("AlertDialogButtons")
+                .flex_wrap()
+                .justify_end()
+                .gap(crate::ui::space::SM)
+                .child(
+                    Button::new("tx-close-cancel")
+                        .debug_selector(|| "tx-close-cancel".into())
+                        .label("Cancel")
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                )
+                .child(
+                    Button::new("tx-close-rollback")
+                        .debug_selector(|| "tx-close-rollback".into())
+                        .label("Rollback")
+                        .danger()
+                        .on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            q.update(cx, |q, cx| q.rollback_and_close_session(cx));
+                            me.update(cx, |w, cx| w.close_tab_by_id(id, cx));
+                        }),
+                )
+                .when(!failed, |footer| {
+                    footer.child(
+                        Button::new("tx-close-commit")
+                            .debug_selector(|| "tx-close-commit".into())
+                            .label("Commit and close")
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                q_commit.update(cx, |q, cx| q.commit_and_close(window, cx));
+                            }),
+                    )
+                });
             alert
                 .title("Open transaction")
-                .description(
-                    v_flex()
-                        .gap_2()
-                        .child(Label::new("This tab has an open transaction. Roll it back, or commit it, before closing."))
-                        .child(Button::new("commit-and-close").small().label("Commit and close").on_click(move |_, window, cx| {
-                            let (q, me) = (q_commit.clone(), me_commit.clone());
-                            q.update(cx, |q, cx| q.commit(window, cx));
-                            // Close once the commit has finished (the tab reports it through its transaction state).
-                            window.close_dialog(cx);
-                            cx.spawn(async move |cx| {
-                                for _ in 0..100 {
-                                    cx.background_executor().timer(Duration::from_millis(50)).await;
-                                    if q.read_with(cx, |q, _| !q.is_running() && !q.tx_open()) {
-                                        break;
-                                    }
-                                }
-                                me.update(cx, |w, cx| w.close_tab_by_id(id, cx));
-                            })
-                            .detach();
-                        })),
-                )
-                .ok_text("Rollback")
-                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    q.update(cx, |q, cx| q.rollback_and_close_session(cx));
-                    me.update(cx, |w, cx| w.close_tab_by_id(id, cx));
-                    true
+                .description(if failed {
+                    "This tab's transaction has failed. Roll it back before closing."
+                } else {
+                    "This tab has an open transaction. Roll it back, or commit it, before closing."
                 })
+                .footer(footer)
         });
     }
 
@@ -2574,7 +3082,9 @@ impl MainWindow {
                 | TabView::Template(_)
                 | TabView::Generate(_)
                 | TabView::Compare(_)
-                | TabView::Diagram(_) => false,
+                | TabView::Diagram(_)
+                | TabView::Problems(_)
+                | TabView::Recording(_) => false,
             })
             .map(|t| t.id)
             .collect();
@@ -2825,13 +3335,15 @@ impl MainWindow {
     }
 
     pub fn disconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.disconnect_to(None, window, cx);
+        self.disconnect_to(None, false, window, cx);
     }
 
-    /// Disconnect, then connect to `next`'s data source and open its file.
+    /// Disconnect, then connect to `next`'s data source and show what is to be shown there. With
+    /// `agreed` the user has said yes to it, and is only asked about what would be lost.
     fn disconnect_to(
         &mut self,
-        next: Option<(uuid::Uuid, PathBuf)>,
+        next: Option<(uuid::Uuid, After)>,
+        agreed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2841,7 +3353,7 @@ impl MainWindow {
             return guard_result_changes(window, cx, n, move |window, cx| {
                 me.update(cx, |w, cx| {
                     w.discard_all_result_changes(cx);
-                    w.disconnect_to(next.clone(), window, cx);
+                    w.disconnect_to(next.clone(), agreed, window, cx);
                 });
             });
         }
@@ -2862,24 +3374,38 @@ impl MainWindow {
             .tabs
             .iter()
             .any(|t| t.query_view().is_some_and(|q| q.read(cx).tx_open()));
-        // Always asked: the button sits next to harmless view buttons and closes every tab.
+        self.save_drafts(cx);
+        let nothing_to_lose = self.unkept().is_none()
+            && self.uncompiled(cx) == 0
+            && self.table_edits(cx) == 0
+            && !tx_open
+            && !self.conns.read(cx).busy();
+        if agreed && nothing_to_lose {
+            return self.do_disconnect(next, cx);
+        }
+        self.dismiss_unkept(window, cx);
+        // Asked otherwise: the button sits next to harmless view buttons and closes every tab.
         let conns = self.conns.read(cx);
         let title = format!("Disconnect from {}?", conns.profile.name);
-        let description = if self.uncompiled(cx) > 0 {
-            "Changes in a routine editor are not compiled. Disconnecting discards them."
+        let description = if let Some(why) = self.unkept() {
+            t!("unkept-disconnect", why = why)
+        } else if self.uncompiled(cx) > 0 {
+            "Changes in a routine editor are not compiled. Disconnecting discards them.".to_owned()
         } else if self.table_edits(cx) > 0 {
-            "Changes to a table have not been run. Disconnecting discards them."
+            "Changes to a table have not been run. Disconnecting discards them.".to_owned()
         } else if conns.busy() || tx_open {
             "A query is running or a transaction is open. Disconnecting will stop and roll it back."
+                .to_owned()
         } else {
             "All tabs of this connection close. Query consoles are saved and reopen when you connect again."
+                .to_owned()
         };
         let me = cx.entity();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (me, next) = (me.clone(), next.clone());
             alert
                 .title(title.clone())
-                .description(description)
+                .description(description.clone())
                 .ok_text("Disconnect")
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
@@ -2896,12 +3422,12 @@ impl MainWindow {
         self.do_disconnect(None, cx);
     }
 
-    fn do_disconnect(&mut self, next: Option<(uuid::Uuid, PathBuf)>, cx: &mut Context<Self>) {
+    fn do_disconnect(&mut self, next: Option<(uuid::Uuid, After)>, cx: &mut Context<Self>) {
         self.save_drafts(cx);
         self.conns.update(cx, |c, _| c.close());
         cx.emit(match next {
             None => MainWindowEvent::Closed,
-            Some((profile, path)) => MainWindowEvent::SwitchTo { profile, path },
+            Some((profile, after)) => MainWindowEvent::SwitchTo { profile, after },
         });
     }
 }
@@ -2958,14 +3484,15 @@ impl MainWindow {
 impl MainWindow {
     /// What the window's title bar shows while connected (ADR-032): the connection with its
     /// environment colour, the database picker, then the main window and app commands as icon buttons.
-    pub fn title_bar_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub fn title_bar_content(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         // The badges' pixel corners must match the bar they sit on, not the window background.
         let title_bar = cx.theme().title_bar;
         let c = self.conns.read(cx);
         let (profile, info) = (c.profile.clone(), c.session.info().clone());
-        let dark = is_dark(cx);
-        let env = env_color(profile.color, dark);
+        // Without a server there is nothing that could be written to.
+        let runs = c.runs_statements();
+        let env = env_color(profile.color, cx);
         h_flex()
             .size_full()
             .gap(ui::space::SM)
@@ -2976,7 +3503,7 @@ impl MainWindow {
                         div()
                             .size(px(8.))
                             .rounded_full()
-                            .bg(env.unwrap_or(muted.opacity(0.5))),
+                            .bg(env.unwrap_or(crate::theme::edge(muted, 0.5, cx))),
                     )
                     .child(
                         Label::new(profile.name.clone())
@@ -2984,13 +3511,14 @@ impl MainWindow {
                             .font_semibold(),
                     )
                     .children(env.map(|c| ui::badge_on(env_label(profile.color), c, title_bar, cx)))
-                    .children(info.read_only.then(|| {
+                    .children((info.read_only && runs).then(|| {
                         ui::badge_on(
                             t!("main-window-read-only"),
                             cx.theme().warning,
                             title_bar,
                             cx,
                         )
+                        .debug_selector(|| "title-read-only".into())
                     })),
             )
             .child(Icon::new(IconName::ChevronRight).size_3().text_color(muted))
@@ -3000,6 +3528,7 @@ impl MainWindow {
                     .child(Select::new(&self.db_select).small()),
             )
             .child(ui::spacer())
+            .children(self.run_configuration_button(window, cx))
             .child(
                 ui::action_button(
                     "tb-search",
@@ -3032,6 +3561,7 @@ impl MainWindow {
                     t!("main-window-disconnect"),
                     &Disconnect,
                 )
+                .debug_selector(|| "title-disconnect".into())
                 // Red so it does not read as one of the harmless view buttons beside it.
                 .with_variant(ui::destructive(cx))
                 .on_click(cx.listener(|this, _, window, cx| this.disconnect(window, cx))),
@@ -3056,6 +3586,8 @@ impl MainWindow {
             TabView::Generate(_) => IconName::FileCode,
             TabView::Compare(_) => IconName::GitCompare,
             TabView::Diagram(_) => IconName::Network,
+            TabView::Problems(_) => IconName::TriangleAlert,
+            TabView::Recording(_) => IconName::Play,
         }
     }
 
@@ -3094,7 +3626,15 @@ impl MainWindow {
                         Button::new(("close-tab", t.id))
                             .xsmall()
                             .icon(IconName::X)
-                            .tooltip_with_action(t!("main-window-close-tab"), &CloseTab, None)
+                            .accessibility_label(t!(
+                                "main-window-close-named",
+                                name = t.title.to_string()
+                            ))
+                            .tooltip_with_action(
+                                t!("main-window-close-tab"),
+                                &CloseTab,
+                                context_of(&CloseTab),
+                            )
                             .with_variant(crate::ui::destructive(cx))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.request_close_tab(ix, window, cx)
@@ -3287,9 +3827,9 @@ impl Render for MainWindow {
                     .gap(ui::space::SM)
                     .px(ui::space::LG)
                     .py(ui::space::SM)
-                    .bg(danger.opacity(0.12))
+                    .bg(crate::theme::tint(danger, 0.12, cx))
                     .border_b_1()
-                    .border_color(danger.opacity(0.4))
+                    .border_color(crate::theme::edge(danger, 0.4, cx))
                     .child(if reconnecting {
                         crate::anim::art("reconnecting-art", crate::anim::Art::Connecting, 1)
                             .into_any_element()
@@ -3344,6 +3884,8 @@ impl Render for MainWindow {
                 TabView::Generate(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Compare(v) => AnyView::from(v.clone()).into_any_element(),
                 TabView::Diagram(v) => AnyView::from(v.clone()).into_any_element(),
+                TabView::Problems(v) => AnyView::from(v.clone()).into_any_element(),
+                TabView::Recording(v) => AnyView::from(v.clone()).into_any_element(),
             },
             None => self.render_no_tab(window, cx),
         };
@@ -3357,7 +3899,7 @@ impl Render for MainWindow {
                 .and_then(|i| self.tabs.get(i))
                 .map_or("No tab open", |t| t.title.as_str()),
             profile.name,
-            info.current_database
+            self.conns.read(cx).database_label(&info.current_database)
         );
         if self.last_title != title {
             window.set_window_title(&title);
@@ -3376,13 +3918,18 @@ impl Render for MainWindow {
                 cx.listener(|this, _: &BackToConnections, window, cx| this.disconnect(window, cx)),
             )
             .on_action(cx.listener(|this, _: &Reconnect, _, cx| {
-                this.conns.update(cx, |c, cx| c.reconnect(cx));
+                if !this.refuse_without_server(cx) {
+                    this.conns.update(cx, |c, cx| c.reconnect(cx));
+                }
             }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.request_close_active_tab(window, cx)
             }))
             .on_action(
                 cx.listener(|this, _: &EditTemplates, window, cx| this.open_templates(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowProblems, window, cx| this.open_problems(window, cx)),
             )
             .on_action(cx.listener(|this, _: &NewQueryTab, window, cx| {
                 this.new_default_query_tab(window, cx)
@@ -3401,11 +3948,28 @@ impl Render for MainWindow {
             .on_action(cx.listener(|this, _: &SearchSources, window, cx| {
                 this.open_search(PaletteTab::Sources, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &RunLastConfiguration, window, cx| {
+                this.run_last_configuration(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ChooseRunConfiguration, window, cx| {
+                this.open_search(PaletteTab::Configurations, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RunExternalTool, window, cx| {
+                this.open_search(PaletteTab::Tools, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RecordRun, window, cx| this.record_run(window, cx)))
+            .on_action(cx.listener(|this, _: &SaveAsRunConfiguration, window, cx| {
+                this.save_as_configuration(window, cx);
+            }))
+            .on_action(cx.listener(|_, _: &EditRunConfigurations, window, cx| {
+                run_config::edit(Start::List, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &NavigateBack, _, cx| this.navigate(true, cx)))
             .on_action(cx.listener(|this, _: &NavigateForward, _, cx| this.navigate(false, cx)))
-            .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, window, cx| {
-                this.shift_pressed(ev, window, cx)
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                this.shift_click = ev.modifiers == Modifiers::shift();
             }))
+            .child(self.watch_shift_scrolls(cx))
             .on_action(cx.listener(|this, _: &FocusSidebarFilter, window, cx| {
                 this.show_side(false, window, cx);
                 this.sidebar.update(cx, |s, cx| s.focus_filter(window, cx));
@@ -3454,7 +4018,9 @@ fn hash_text(s: &str) -> u64 {
     h.finish()
 }
 
-/// Ask before unapplied edits in query results are lost; `discard_and_continue` runs on OK.
+/// Ask before unapplied edits in query results are lost; `discard_and_continue` runs on OK, once
+/// this dialog is closed. The dialog closes the topmost one after its button, so a question asked
+/// by `discard_and_continue` must not be open before that.
 pub fn guard_result_changes(
     window: &mut Window,
     cx: &mut gpui_kit::App,
@@ -3471,7 +4037,8 @@ pub fn guard_result_changes(
             .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
             .show_cancel(true)
             .on_ok(move |_, window, cx| {
-                proceed(window, cx);
+                let proceed = proceed.clone();
+                window.defer(cx, move |window, cx| proceed(window, cx));
                 true
             })
     });

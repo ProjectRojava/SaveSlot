@@ -15,9 +15,9 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, px,
+    AppContext as _, ClipboardItem, Context, Div, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use saveslot_core::{
     Capabilities, EnvTag, ExecOptions, GuardAction, SchemaError, SchemaStatement, StatementOutcome,
@@ -249,6 +249,7 @@ async fn load(
             fingerprint: None,
             objects: Vec::new(),
             dependencies: Vec::new(),
+            below: None,
         }
     } else {
         ProfileConnections::read_table_schema(conns, cx, database, schema, &tag)
@@ -269,6 +270,7 @@ async fn load(
     let context = DraftContext {
         extensions,
         concurrent_index: caps.contains(Capabilities::CONCURRENT_INDEX),
+        fixed_indexed_types: !caps.contains(Capabilities::RETYPE_INDEXED_COLUMN),
     };
     let draft = match name {
         Some(name) => ObjectDraft::modify(engine, database, read, kind, name, context)
@@ -598,12 +600,13 @@ impl ObjectDialog {
         window.close_dialog(cx);
     }
 
-    fn field(&self, at: usize, field: &FormField, cx: &mut Context<Self>) -> gpui_kit::Div {
+    fn field(&self, at: usize, field: &FormField, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = ("object-field", at);
         let muted = cx.theme().muted_foreground;
         let label = Label::new(field.label).text_color(muted);
         let control: gpui_kit::AnyElement = match (&field.value, self.inputs.get(at)) {
             (FieldValue::Flag(on), _) => {
-                return h_flex().child(
+                return h_flex().id(id).child(
                     Checkbox::new(SharedString::from(field.label))
                         .label(field.label)
                         .checked(*on)
@@ -648,7 +651,7 @@ impl ObjectDialog {
                 _,
             ) => Label::new(v.clone()).into_any_element(),
         };
-        v_flex().gap_1().child(label).child(control)
+        v_flex().id(id).gap_1().child(label).child(control)
     }
 
     fn preview(&self, r: &Ready, cx: &mut Context<Self>) -> gpui_kit::Div {
@@ -682,10 +685,14 @@ impl ObjectDialog {
         }
         col = col.child(Label::new("These statements will run:").text_color(muted));
         let mut list = v_flex().gap_1();
-        for s in statements {
-            list = list.child(Label::new(s.sql.clone()));
+        for (n, s) in statements.iter().enumerate() {
+            list = list.child(Label::new(s.sql.clone()).id(("statement", n)));
             if let Some(why) = &s.destructive {
-                list = list.child(Label::new(format!("Careful: {why}.")).text_color(warning));
+                list = list.child(
+                    Label::new(format!("Careful: {why}."))
+                        .id(("statement-warning", n))
+                        .text_color(warning),
+                );
             }
         }
         col.child(

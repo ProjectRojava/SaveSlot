@@ -21,6 +21,7 @@ use gpui_kit::{
 };
 use gpui_kit::{Focusable as _, MouseDownEvent};
 use saveslot_core::find::Needle;
+use saveslot_core::keymap::Area;
 use saveslot_core::timing::ActionTag;
 use saveslot_core::{
     CellRange, ColumnFormat, ColumnLayout, CopyValue, CoreError, DEFAULT_PAGE_SIZE, Dir,
@@ -40,6 +41,7 @@ use super::cell::{
 };
 use crate::actions::*;
 use crate::i18n::t;
+use crate::keymap::with_keys;
 pub use editing::EditBuffer;
 
 struct Page {
@@ -176,7 +178,8 @@ pub struct PagedTableDelegate {
     loading: HashMap<usize, Task<()>>,
     generation: u64,
     staged: Option<Staged>,
-    estimate: Option<i64>,
+    /// The server's estimate for the whole table; [`estimate`](Self::estimate) says when it applies.
+    table_estimate: Option<i64>,
     pub exact_count: Option<i64>,
     end_row: Option<usize>,
     pub last_elapsed: Option<Duration>,
@@ -250,7 +253,7 @@ impl PagedTableDelegate {
             loading: HashMap::new(),
             generation: 0,
             staged: None,
-            estimate,
+            table_estimate: estimate,
             exact_count: None,
             end_row: None,
             last_elapsed: None,
@@ -773,10 +776,6 @@ impl PagedTableDelegate {
                     self.loading.clear();
                     self.end_row = None;
                     self.exact_count = None;
-                    if self.filter.is_some() {
-                        // The table-wide estimate says nothing about a filtered result.
-                        self.estimate = None;
-                    }
                 } else {
                     self.loading.remove(&page);
                 }
@@ -955,12 +954,18 @@ impl PagedTableDelegate {
             .unwrap_or(0)
     }
 
+    /// The row estimate, unless a filter is on: the table-wide one says nothing about its result.
+    fn estimate(&self) -> Option<i64> {
+        self.table_estimate
+            .filter(|_| self.filter.is_none() && self.value_filters.is_empty())
+    }
+
     pub(super) fn total_rows(&self) -> usize {
         if let Some(e) = self.end_row {
             return e;
         }
         let lower = self.loaded_end();
-        match self.estimate {
+        match self.estimate() {
             Some(est) if (est as usize) > lower => est as usize,
             // Unknown or underestimated: keep one more page scrollable until a short page shows the end.
             _ => {
@@ -981,10 +986,9 @@ impl PagedTableDelegate {
 
     pub fn status(&self) -> StatusInfo {
         let end = self.end_row;
-        let total = match (self.exact_count, end, self.estimate) {
+        let total = match (self.exact_count, end, self.estimate()) {
             (Some(n), _, _) => TotalRows::Exact(usize::try_from(n).unwrap_or(0)),
             (None, Some(n), _) => TotalRows::Exact(n),
-            // A filter makes the table-wide estimate meaningless (it is cleared then).
             (None, None, Some(e)) => TotalRows::Estimate(usize::try_from(e).unwrap_or(0)),
             _ => TotalRows::Unknown,
         };
@@ -1167,7 +1171,12 @@ fn render_editor(input: &Entity<InputState>, cx: &App) -> AnyElement {
         .xsmall()
         .ghost()
         .icon(IconName::Maximize)
-        .tooltip(t!("data-open-cell-editor"))
+        .tooltip(with_keys(
+            t!("data-open-cell-editor"),
+            "OpenCellEditor",
+            Area::DataGrid,
+            cx,
+        ))
         .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenCellEditor), cx));
     gpui_kit::div()
         .size_full()
@@ -1518,7 +1527,7 @@ impl TableDelegate for PagedTableDelegate {
                     "Filter: any of the selected values",
                     Box::new(FilterInSelection),
                 )
-                .menu("Quick filter on this column…", Box::new(QuickFilterColumn));
+                .menu("Quick filter on this column…", Box::new(FilterColumn));
         }
         if let Some(d) = self.description() {
             let focused = self

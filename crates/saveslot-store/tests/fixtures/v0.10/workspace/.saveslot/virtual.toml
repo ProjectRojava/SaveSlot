@@ -1,0 +1,10 @@
+version = 1
+
+[[profiles.6f1b0f9e-0000-4000-8000-000000000007.foreign_keys]]
+database = "shop"
+schema = "sales"
+table = "orders"
+columns = ["customer"]
+ref_schema = "sales"
+ref_table = "customers"
+ref_columns = ["id"]

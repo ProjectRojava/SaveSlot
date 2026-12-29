@@ -2,6 +2,8 @@
 //! check or view compare equal. It errs towards "different": anything it does not equate shows as
 //! a change rather than being hidden.
 
+use std::collections::BTreeSet;
+
 use saveslot_core::sql::tokenize;
 
 /// Words a type name can continue with (`timestamp with time zone`, `character varying`).
@@ -66,7 +68,7 @@ fn without_operand_parentheses(tokens: &mut Vec<String>) {
 /// Comments, spacing, the case of unquoted words, casts on literals and redundant parentheses
 /// removed; `!=` written as `<>`.
 pub fn normalize_expression(expression: &str) -> String {
-    normalize(expression, &[])
+    normalize(words(expression))
 }
 
 /// The query of a view's definition, without the `CREATE VIEW … AS` some sources put before it
@@ -96,12 +98,188 @@ pub(crate) fn view_query(definition: &str) -> &str {
 }
 
 /// [`normalize_expression`] for a view's text, without the names of its own database and schema
-/// in front of what it reads: servers differ in whether they write them.
+/// in front of what it reads, and without its only table's name in front of the columns: servers
+/// differ in whether they write them.
 pub(crate) fn normalize_view(definition: &str, database: &str, schema: &str) -> String {
-    normalize(view_query(definition), &[database, schema])
+    let mut tokens = words(view_query(definition));
+    without_qualifiers(&mut tokens, &[database, schema]);
+    without_only_table(&mut tokens);
+    normalize(tokens)
 }
 
-fn normalize(expression: &str, qualifiers: &[&str]) -> String {
+/// Removes the name of the only table a query reads from in front of its columns. PostgreSQL
+/// before 16 writes a view of one table as `SELECT t.id FROM t`, later versions as `SELECT id`.
+/// With a second table or a subquery the name can carry meaning, so nothing is removed, and with
+/// one it stays wherever it can mean something else. In doubt two views differ.
+fn without_only_table(tokens: &mut Vec<String>) {
+    let word = |i: usize| tokens.get(i).map(String::as_str);
+    let ends = |t: Option<&str>| {
+        t.is_none_or(|t| {
+            matches!(
+                t,
+                "where"
+                    | "group"
+                    | "order"
+                    | "having"
+                    | "limit"
+                    | "offset"
+                    | "fetch"
+                    | "window"
+                    | "for"
+                    | ";"
+            )
+        })
+    };
+    if tokens.iter().filter(|t| *t == "select").count() != 1 {
+        return;
+    }
+    let mut depth = 0usize;
+    let mut clauses = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        match t.as_str() {
+            "(" => depth += 1,
+            ")" => depth = depth.saturating_sub(1),
+            // `IS DISTINCT FROM` is a comparison.
+            "from" if depth == 0 && (i == 0 || tokens[i - 1] != "distinct") => clauses.push(i),
+            _ => {}
+        }
+    }
+    let [from] = clauses[..] else { return };
+    let mut name = from + 1;
+    if word(name) == Some("only") {
+        name += 1;
+    }
+    while word(name + 1) == Some(".") {
+        name += 2;
+    }
+    // An alias replaces the table's name. A word that is no alias (`JOIN`, `TABLESAMPLE`) or a
+    // `,` or `(` is not followed by the end of the clause, and stops this below.
+    let mut next = name + 1;
+    if word(next) == Some("as") {
+        next += 1;
+    }
+    if !ends(word(next)) {
+        name = next;
+        next += 1;
+    }
+    let Some(name) = tokens.get(name).cloned() else {
+        return;
+    };
+    if !ends(word(next)) {
+        return;
+    }
+    let aliases = output_aliases(tokens, from);
+    let sorting = order_by(tokens, next);
+    let distinct_on = distinct_on(tokens);
+    let removable = |i: usize| {
+        // What the query reads from: a schema can have the table's name.
+        if (from..next).contains(&i) || word(i) != Some(name.as_str()) || word(i + 1) != Some(".") {
+            return false;
+        }
+        let before = i.checked_sub(1).and_then(word);
+        // `x::t.kind`, `CAST(x AS t.kind)`, `COLLATE t.de`: a schema again.
+        if matches!(before, Some("." | "::" | "as" | "collate")) {
+            return false;
+        }
+        // Not a name (`t.*`, `OPERATOR(t.+)`), a function, or the type of a literal.
+        let is_name = |t: &str| t.starts_with(|c: char| c.is_alphabetic() || "_\"`".contains(c));
+        let Some(column) = word(i + 2).filter(|t| is_name(t)) else {
+            return false;
+        };
+        if word(i + 3).is_some_and(|t| t == "(" || t.starts_with('\'')) {
+            return false;
+        }
+        // Without the table's name these two mean the output column of that name.
+        !(aliases.contains(column) && (i >= sorting || distinct_on.contains(&i)))
+    };
+    let names: BTreeSet<usize> = (0..tokens.len()).filter(|i| removable(*i)).collect();
+    let mut i = 0;
+    tokens.retain(|_| {
+        let gone = names.contains(&i) || (i > 0 && names.contains(&(i - 1)));
+        i += 1;
+        !gone
+    });
+}
+
+/// The names the query up to `from` gives to something other than the column of that name.
+fn output_aliases(tokens: &[String], from: usize) -> BTreeSet<String> {
+    let start = tokens
+        .iter()
+        .position(|t| t == "select")
+        .map_or(0, |i| i + 1);
+    let mut aliases = BTreeSet::new();
+    let mut item: Vec<&str> = Vec::new();
+    let mut depth = 0usize;
+    let end = std::iter::once(",");
+    for t in tokens[start.min(from)..from]
+        .iter()
+        .map(String::as_str)
+        .chain(end)
+    {
+        match t {
+            "(" | "[" => depth += 1,
+            ")" | "]" => depth = depth.saturating_sub(1),
+            "," if depth == 0 => {
+                let item_only = match item[..] {
+                    ["distinct" | "all", ref rest @ ..] => rest,
+                    ref all => all,
+                };
+                match item_only {
+                    // A column, with or without its table and under its own name.
+                    [] | [_] | [.., ".", _] => {}
+                    [a, "as", b] | [_, ".", a, "as", b] if a == b => {}
+                    [.., alias] => {
+                        aliases.insert((*alias).to_owned());
+                    }
+                }
+                item.clear();
+                continue;
+            }
+            _ => {}
+        }
+        item.push(t);
+    }
+    aliases
+}
+
+/// Where the query's own `ORDER BY` starts, after its `FROM` item; the end if it has none.
+fn order_by(tokens: &[String], after: usize) -> usize {
+    let mut depth = 0usize;
+    for (i, t) in tokens.iter().enumerate().skip(after) {
+        match t.as_str() {
+            "(" => depth += 1,
+            ")" => depth = depth.saturating_sub(1),
+            "order" if depth == 0 => return i,
+            _ => {}
+        }
+    }
+    tokens.len()
+}
+
+/// The list of a `SELECT DISTINCT ON (…)`.
+fn distinct_on(tokens: &[String]) -> std::ops::Range<usize> {
+    let start = tokens
+        .windows(4)
+        .position(|w| w[0] == "select" && w[1] == "distinct" && w[2] == "on" && w[3] == "(");
+    let Some(start) = start.map(|i| i + 4) else {
+        return 0..0;
+    };
+    let mut depth = 1usize;
+    for (i, t) in tokens.iter().enumerate().skip(start) {
+        match t.as_str() {
+            "(" => depth += 1,
+            ")" => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return start..i;
+        }
+    }
+    start..tokens.len()
+}
+
+/// The tokens of `expression`: no comments or spacing, unquoted words in lower case.
+fn words(expression: &str) -> Vec<String> {
     let mut tokens: Vec<String> = Vec::new();
     for t in tokenize(expression) {
         let text = &expression[t.range];
@@ -118,6 +296,11 @@ fn normalize(expression: &str, qualifiers: &[&str]) -> String {
             tokens.push(text.to_ascii_lowercase());
         }
     }
+    tokens
+}
+
+/// Removes `name .` for each of `qualifiers`.
+fn without_qualifiers(tokens: &mut Vec<String>, qualifiers: &[&str]) {
     let own = |t: &str| {
         qualifiers.iter().any(|q| {
             t.strip_prefix('"')
@@ -133,6 +316,9 @@ fn normalize(expression: &str, qualifiers: &[&str]) -> String {
             i += 1;
         }
     }
+}
+
+fn normalize(tokens: Vec<String>) -> String {
     // `'x'::text`, CockroachDB's `'x':::STRING`.
     let mut out: Vec<String> = Vec::with_capacity(tokens.len());
     let mut i = 0;
@@ -228,6 +414,90 @@ mod tests {
             normalize_view("SELECT a FROM elsewhere.t", "db", "s"),
             normalize_view("SELECT a FROM t", "db", "s")
         );
+    }
+
+    #[test]
+    fn a_view_of_one_table_is_equal_with_and_without_its_name_on_columns() {
+        let n = |sql: &str| normalize_view(sql, "db", "s");
+        for (a, b) in [
+            ("SELECT t2.id FROM t2", "SELECT id FROM t2"),
+            ("SELECT t2.id FROM s.t2;", "SELECT id FROM t2"),
+            (
+                "SELECT x.id FROM t2 x WHERE x.id > 0",
+                "SELECT id FROM t2 x WHERE id > 0",
+            ),
+            ("SELECT \"T\".id FROM \"T\"", "SELECT id FROM \"T\""),
+            (
+                "SELECT t.a FROM t WHERE t.a IS DISTINCT FROM t.b",
+                "SELECT a FROM t WHERE a IS DISTINCT FROM b",
+            ),
+            (
+                "SELECT t.id AS id, -t.a AS a FROM t ORDER BY t.id, t.b",
+                "SELECT id AS id, -a AS a FROM t ORDER BY id, b",
+            ),
+            // Newer servers write the name exactly where it carries meaning.
+            (
+                "SELECT -t.a AS a FROM t ORDER BY t.a",
+                "SELECT -a AS a FROM t ORDER BY t.a",
+            ),
+        ] {
+            assert_eq!(n(a), n(b), "{a} vs {b}");
+        }
+        for (a, b) in [
+            (
+                "SELECT a.id FROM a JOIN b ON a.id = b.id",
+                "SELECT id FROM a JOIN b ON a.id = b.id",
+            ),
+            ("SELECT t.id FROM t, u", "SELECT id FROM t, u"),
+            (
+                "SELECT t.id FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.id = t.id)",
+                "SELECT t.id FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.id = id)",
+            ),
+            ("SELECT t.f(id) FROM t", "SELECT f(id) FROM t"),
+            ("SELECT id FROM t", "SELECT id FROM u"),
+            ("SELECT t.id FROM t", "SELECT t.qty FROM t"),
+            // The table's name is also a schema's.
+            ("SELECT id FROM audit.audit", "SELECT id FROM s.audit"),
+            (
+                "SELECT audit.id FROM audit.log audit",
+                "SELECT audit.id FROM s.log audit",
+            ),
+            (
+                "SELECT kind::audit.kind FROM audit",
+                "SELECT kind::s.kind FROM audit",
+            ),
+            (
+                "SELECT CAST(kind AS audit.kind) FROM audit",
+                "SELECT CAST(kind AS s.kind) FROM audit",
+            ),
+            (
+                "SELECT audit.kind 'x' FROM audit",
+                "SELECT s.kind 'x' FROM audit",
+            ),
+            (
+                "SELECT id FROM audit ORDER BY id COLLATE audit.de",
+                "SELECT id FROM audit ORDER BY id COLLATE s.de",
+            ),
+            (
+                "SELECT a OPERATOR(audit.+) b FROM audit",
+                "SELECT a OPERATOR(s.+) b FROM audit",
+            ),
+            // A bare name here means the output column, a qualified one the table's.
+            (
+                "SELECT -a AS a FROM t ORDER BY a LIMIT 1",
+                "SELECT -a AS a FROM t ORDER BY t.a LIMIT 1",
+            ),
+            (
+                "SELECT -a a FROM t ORDER BY a LIMIT 1",
+                "SELECT -a a FROM t ORDER BY t.a LIMIT 1",
+            ),
+            (
+                "SELECT DISTINCT ON (a) b AS a FROM t",
+                "SELECT DISTINCT ON (t.a) b AS a FROM t",
+            ),
+        ] {
+            assert_ne!(n(a), n(b), "{a} vs {b}");
+        }
     }
 
     #[test]

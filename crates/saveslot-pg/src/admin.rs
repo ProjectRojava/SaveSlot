@@ -43,7 +43,7 @@ impl SessionHandle {
     }
 
     fn mysql_family(&self) -> bool {
-        matches!(self.admin_engine(), EngineKind::MySql | EngineKind::MariaDb)
+        self.is_mysql_family()
     }
 
     /// What a refused [`signal_session`](Self::signal_session) lacks.

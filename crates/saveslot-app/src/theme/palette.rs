@@ -9,12 +9,14 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::theme::ThemeConfig;
+use gpui_kit::component::theme::{ThemeConfig, try_parse_color};
 use serde_json::{Map, Value, json};
 
+use super::Shade;
+
 use saveslot_store::{
-    PASTEL_DARK_THEME as PASTEL_DARK, PASTEL_LIGHT_THEME as PASTEL_LIGHT, PIXEL_DARK_THEME,
-    PIXEL_LIGHT_THEME,
+    HIGH_CONTRAST_DARK_THEME, HIGH_CONTRAST_LIGHT_THEME, PASTEL_DARK_THEME as PASTEL_DARK,
+    PASTEL_LIGHT_THEME as PASTEL_LIGHT, PIXEL_DARK_THEME, PIXEL_LIGHT_THEME, Rgb,
 };
 
 /// Corner radius of controls in px (ADR-032); the window itself stays square.
@@ -64,6 +66,8 @@ pub struct Palette {
     pub keyword: String,
     /// The SaveSlot Pixel family: square controls (radius 0) instead of [`CONTROL_RADIUS`].
     pub pixel: bool,
+    /// Text reads at 7:1 on everything it can sit on (ADR-103): selections are tinted less.
+    pub high_contrast: bool,
 }
 
 impl Palette {
@@ -109,10 +113,17 @@ impl Palette {
         let (s, a) = (&self.status, self);
         let alpha = |c: &str, aa: &str| format!("{c}{aa}");
         let stripe = alpha(&self.fg, "08");
+        // Selected text, and an active row or a drop target.
+        let (selected, active) = match (self.high_contrast, self.dark) {
+            (false, _) => ("55", "33"),
+            // 18 % and 15 %: the most at which all text still reads at 7:1.
+            (true, true) => ("2e", "2e"),
+            (true, false) => ("26", "26"),
+        };
         // Grid rows alternate; a touch stronger than lists so long rows stay easy to follow.
         let table_stripe = alpha(&self.fg, "0d");
         let overlay = if self.dark { "#00000066" } else { "#0000001a" };
-        let pairs: Vec<(&str, String)> = vec![
+        let mut pairs: Vec<(&str, String)> = vec![
             ("background", a.bg.clone()),
             ("foreground", a.fg.clone()),
             ("caret", a.fg.clone()),
@@ -152,13 +163,13 @@ impl Palette {
             ("link.hover", a.primary.clone()),
             ("link.active", a.primary.clone()),
             ("drag_border", a.primary.clone()),
-            ("drop_target.background", alpha(&a.primary, "33")),
-            ("selection.background", alpha(&a.primary, "55")),
+            ("drop_target.background", alpha(&a.primary, active)),
+            ("selection.background", alpha(&a.primary, selected)),
             ("list.background", a.bg.clone()),
             ("list.even.background", stripe.clone()),
             ("list.head.background", a.surface.clone()),
             ("list.hover.background", a.raised_hover.clone()),
-            ("list.active.background", alpha(&a.primary, "33")),
+            ("list.active.background", alpha(&a.primary, active)),
             ("list.active.border", a.primary.clone()),
             ("list.highlight.foreground", s.blue.clone()),
             ("table.background", a.bg.clone()),
@@ -166,7 +177,7 @@ impl Palette {
             ("table.head.background", a.surface.clone()),
             ("table.head.foreground", a.muted.clone()),
             ("table.hover.background", a.raised_hover.clone()),
-            ("table.active.background", alpha(&a.primary, "33")),
+            ("table.active.background", alpha(&a.primary, active)),
             ("table.active.border", a.primary.clone()),
             ("table.row.border", a.border.clone()),
             ("progress_bar.background", a.primary.clone()),
@@ -215,6 +226,25 @@ impl Palette {
             ("base.cyan", s.cyan.clone()),
             ("base.cyan.light", s.cyan.clone()),
         ];
+        if self.high_contrast {
+            // The library draws these on a tint of their own colour, which costs them contrast.
+            pairs.extend([
+                ("button.danger.background", a.surface.clone()),
+                ("button.danger.hover.background", a.raised.clone()),
+                ("button.danger.active.background", a.raised_active.clone()),
+                ("button.warning.background", a.surface.clone()),
+                ("button.warning.hover.background", a.raised.clone()),
+                ("button.warning.active.background", a.raised_active.clone()),
+                ("button.success.background", a.surface.clone()),
+                ("button.success.hover.background", a.raised.clone()),
+                ("button.success.active.background", a.raised_active.clone()),
+                ("button.info.background", a.surface.clone()),
+                ("button.info.hover.background", a.raised.clone()),
+                ("button.info.active.background", a.raised_active.clone()),
+                // Off, it would be hard to see.
+                ("switch.background", a.border.clone()),
+            ]);
+        }
         pairs
             .into_iter()
             .map(|(k, v)| (k.into(), json!(v)))
@@ -223,7 +253,7 @@ impl Palette {
 
     fn highlight(&self) -> Map<String, Value> {
         let s = &self.status;
-        [
+        let mut pairs = vec![
             ("editor.foreground", &self.fg),
             ("editor.background", &self.bg),
             ("editor.active_line.background", &self.surface),
@@ -234,10 +264,39 @@ impl Palette {
             ("modified", &s.yellow),
             ("hint", &self.primary),
             ("conflict", &s.orange),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.into(), json!(v)))
-        .collect()
+        ];
+        if self.high_contrast {
+            pairs.extend([
+                ("error", &s.red),
+                ("warning", &s.yellow),
+                ("info", &s.blue),
+                ("success", &s.green),
+            ]);
+        }
+        let mut all: Map<String, Value> = pairs
+            .into_iter()
+            .map(|(k, v)| (k.into(), json!(v)))
+            .collect();
+        if self.high_contrast {
+            // The library's own tint is too strong for the text of the message on it.
+            let shade = if self.dark {
+                Shade::HighDark
+            } else {
+                Shade::HighLight
+            };
+            for (name, color) in [
+                ("error.background", &s.red),
+                ("warning.background", &s.yellow),
+                ("info.background", &s.blue),
+                ("hint.background", &self.primary),
+            ] {
+                if let (Ok(bg), Ok(color)) = (try_parse_color(&self.bg), try_parse_color(color)) {
+                    let tint = super::tint_on(bg, color, 1.0, shade);
+                    all.insert(name.into(), json!(super::over(tint, bg).to_string()));
+                }
+            }
+        }
+        all
     }
 
     fn syntax_colors(&self) -> Vec<(&'static str, String)> {
@@ -266,7 +325,6 @@ impl Palette {
             ("property", self.fg.clone()),
             ("embedded", self.fg.clone()),
             ("comment", self.muted.clone()),
-            ("comment.doc", self.muted.clone()),
         ]
     }
 }
@@ -345,6 +403,7 @@ pub fn pastel(hue: u16, dark: bool) -> Palette {
             syntax: set(0.70, 0.79),
             keyword: c(0.75, 0.81),
             pixel: false,
+            high_contrast: false,
             bg,
         }
     } else {
@@ -369,15 +428,14 @@ pub fn pastel(hue: u16, dark: bool) -> Palette {
             syntax: set(0.55, 0.38),
             keyword: c(0.50, 0.45),
             pixel: false,
+            high_contrast: false,
             fg,
         }
     }
 }
 
-/// The SaveSlot Pixel theme: the logo's cream, near-black and orange, with square controls. Status
-/// and syntax colours keep fixed hues (they are used as text, so each reads on `bg`).
-pub fn pixel(dark: bool) -> Palette {
-    let accents = |[blue, cyan, green, orange, magenta, yellow, red]: [&str; 7]| Accents {
+fn accents([blue, cyan, green, orange, magenta, yellow, red]: [&str; 7]) -> Accents {
+    Accents {
         blue: blue.into(),
         cyan: cyan.into(),
         green: green.into(),
@@ -385,7 +443,12 @@ pub fn pixel(dark: bool) -> Palette {
         magenta: magenta.into(),
         yellow: yellow.into(),
         red: red.into(),
-    };
+    }
+}
+
+/// The SaveSlot Pixel theme: the logo's cream, near-black and orange, with square controls. Status
+/// and syntax colours keep fixed hues (they are used as text, so each reads on `bg`).
+pub fn pixel(dark: bool) -> Palette {
     let primary = "#ff6b3d";
     if dark {
         let a = accents([
@@ -412,6 +475,7 @@ pub fn pixel(dark: bool) -> Palette {
             syntax: a,
             keyword: primary.into(),
             pixel: true,
+            high_contrast: false,
         }
     } else {
         let a = accents([
@@ -438,6 +502,66 @@ pub fn pixel(dark: bool) -> Palette {
             syntax: a,
             keyword: "#b5381b".into(),
             pixel: true,
+            high_contrast: false,
+        }
+    }
+}
+
+/// The high-contrast themes: text on black or white at 7:1 or more, borders at 3:1.
+pub fn high_contrast(dark: bool) -> Palette {
+    if dark {
+        let a = accents([
+            "#8cc8ff", "#7ff0ea", "#8ff08f", "#ffb87a", "#ffa3e4", "#ffe066", "#ffa8a8",
+        ]);
+        Palette {
+            name: HIGH_CONTRAST_DARK_THEME,
+            dark: true,
+            bg: "#000000".into(),
+            surface: "#101010".into(),
+            raised: "#242424".into(),
+            raised_hover: "#303030".into(),
+            raised_active: "#303030".into(),
+            border: "#949494".into(),
+            fg: "#ffffff".into(),
+            muted: "#d4d4d4".into(),
+            chrome: "#101010".into(),
+            primary: "#8cc8ff".into(),
+            primary_hover: "#a8d6ff".into(),
+            primary_active: "#c4e3ff".into(),
+            on_primary: "#000000".into(),
+            on_status: "#000000".into(),
+            status: a.clone(),
+            syntax: a,
+            keyword: "#ffa3e4".into(),
+            pixel: false,
+            high_contrast: true,
+        }
+    } else {
+        let a = accents([
+            "#0a3a9c", "#00454b", "#0a4a18", "#6b2a00", "#7a0068", "#4d3a00", "#850010",
+        ]);
+        Palette {
+            name: HIGH_CONTRAST_LIGHT_THEME,
+            dark: false,
+            bg: "#ffffff".into(),
+            surface: "#f5f5f5".into(),
+            raised: "#e6e6e6".into(),
+            raised_hover: "#dcdcdc".into(),
+            raised_active: "#dcdcdc".into(),
+            border: "#595959".into(),
+            fg: "#000000".into(),
+            muted: "#363636".into(),
+            chrome: "#f5f5f5".into(),
+            primary: "#0a3a9c".into(),
+            primary_hover: "#082f80".into(),
+            primary_active: "#062464".into(),
+            on_primary: "#ffffff".into(),
+            on_status: "#ffffff".into(),
+            status: a.clone(),
+            syntax: a,
+            keyword: "#7a0068".into(),
+            pixel: false,
+            high_contrast: true,
         }
     }
 }
@@ -659,13 +783,31 @@ pub fn classics() -> Vec<Palette> {
                 syntax: accents,
                 keyword: p.keyword.into(),
                 pixel: false,
+                high_contrast: false,
             }
         })
         .collect()
 }
 
+/// WCAG contrast ratio of two colours.
+pub(crate) fn contrast(a: Rgb, b: Rgb) -> f64 {
+    let lum = |c: Rgb| {
+        let [r, g, b] = c.0.map(|v| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    };
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -694,21 +836,12 @@ mod tests {
         }
     }
 
-    /// WCAG contrast ratio of two `#rrggbb` colours.
-    fn contrast(a: &str, b: &str) -> f64 {
-        let lum = |c: &str| {
-            let ch = |i: usize| {
-                let v = f64::from(u8::from_str_radix(&c[i..i + 2], 16).unwrap()) / 255.0;
-                if v <= 0.03928 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * ch(1) + 0.7152 * ch(3) + 0.0722 * ch(5)
-        };
-        let (x, y) = (lum(a), lum(b));
-        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    fn rgb(hex: &str) -> Rgb {
+        hex.parse().unwrap()
+    }
+
+    fn ratio(a: &str, b: &str) -> f64 {
+        contrast(rgb(a), rgb(b))
     }
 
     #[test]
@@ -746,7 +879,7 @@ mod tests {
                 ("keyword", &p.keyword, &p.bg),
             ];
             for (role, fg, bg) in pairs {
-                let r = contrast(fg, bg);
+                let r = ratio(fg, bg);
                 assert!(r >= 4.5, "{} {role}: {r:.2}", p.name);
             }
         }
@@ -759,6 +892,7 @@ mod tests {
         let mut themes = classics();
         for dark in [false, true] {
             themes.push(pixel(dark));
+            themes.push(high_contrast(dark));
             themes.extend((0..360).step_by(30).map(|hue| pastel(hue, dark)));
         }
         let mut low = Vec::new();
@@ -766,7 +900,7 @@ mod tests {
             for l in crate::engine_icon::LAYERS {
                 let fg = format!("#{:06x}", if p.dark { l.on_dark } else { l.on_light });
                 for bg in [&p.bg, &p.surface, &p.chrome, &p.raised] {
-                    let r = contrast(&fg, bg);
+                    let r = ratio(&fg, bg);
                     if r < 3.0 {
                         low.push(format!("{} {} {fg} on {bg}: {r:.2}", p.name, l.stem));
                     }
@@ -804,7 +938,7 @@ mod tests {
                 );
                 let (bar, text) = (hex(bar), hex(text));
                 assert_ne!(bar, p.chrome, "{} {}: no tint", p.name, brand.stem);
-                let (r, before) = (contrast(&text, &bar), contrast(&p.muted, &p.chrome));
+                let (r, before) = (ratio(&text, &bar), ratio(&p.muted, &p.chrome));
                 if r < before.min(4.5) {
                     low.push(format!(
                         "{} {} text: {before:.2} to {r:.2}",
@@ -815,7 +949,7 @@ mod tests {
                 let own = |l: &&crate::engine_icon::Layer| l.stem.starts_with(brand.stem);
                 for l in crate::engine_icon::LAYERS.iter().filter(own) {
                     let icon = format!("#{:06x}", if p.dark { l.on_dark } else { l.on_light });
-                    let r = contrast(&icon, &bar);
+                    let r = ratio(&icon, &bar);
                     if r < 3.0 {
                         low.push(format!("{} {}: {r:.2}", p.name, l.stem));
                     }
@@ -823,6 +957,291 @@ mod tests {
             }
         }
         assert!(low.is_empty(), "{low:#?}");
+    }
+
+    use crate::theme::own_colors::{applied, over, part_color};
+    use crate::theme::{Shade, env_shade, folder_shade, tint_on};
+    use gpui_kit::component::theme::{Theme, ThemeRegistry};
+    use gpui_kit::{Hsla, black, white};
+    use saveslot_core::EnvTag;
+
+    /// A high-contrast theme as the app draws it.
+    pub(crate) fn high(dark: bool) -> Theme {
+        let cx = gpui_kit::TestAppContext::single();
+        cx.update(|cx| {
+            gpui_kit::component::init(cx);
+            let r = ThemeRegistry::global(cx);
+            let base = if dark {
+                r.default_dark_theme()
+            } else {
+                r.default_light_theme()
+            };
+            applied(&high_contrast(dark).to_config(base).unwrap())
+        })
+    }
+
+    /// Everything drawn as text on the background, panels, rows and tints.
+    fn texts(t: &Theme) -> Vec<(String, Hsla)> {
+        let mut all: Vec<(String, Hsla)> = [
+            ("foreground", t.foreground),
+            ("muted", t.muted_foreground),
+            ("primary", t.primary),
+            ("link", t.link),
+            ("link hover", t.link_hover),
+            ("link pressed", t.link_active),
+            ("list match", t.list_highlight_foreground),
+            ("danger", t.danger),
+            ("warning", t.warning),
+            ("success", t.success),
+            ("info", t.info),
+            ("red", t.red),
+            ("orange", t.chart_4),
+            ("yellow", t.yellow),
+            ("green", t.green),
+            ("cyan", t.cyan),
+            ("blue", t.blue),
+            ("magenta", t.magenta),
+            ("tab", t.tab_foreground),
+            ("table head", t.table_head_foreground),
+            ("popover", t.popover_foreground),
+            ("sidebar", t.sidebar_foreground),
+        ]
+        .map(|(n, c)| (n.to_owned(), c))
+        .into();
+        let style = &t.highlight_theme.style;
+        all.extend(style.editor_foreground.map(|c| ("editor".to_owned(), c)));
+        all.extend(style.editor_line_number.map(|c| ("line".to_owned(), c)));
+        let syntax = serde_json::to_value(&style.syntax).unwrap();
+        for name in syntax.as_object().unwrap().keys() {
+            let color = style.syntax.style(name).and_then(|s| s.color);
+            all.extend(color.map(|c| (format!("syntax {name}"), c)));
+        }
+        let status = serde_json::to_value(&style.status).unwrap();
+        for (name, v) in status.as_object().unwrap() {
+            // The backgrounds and borders of messages in the editor.
+            if !name.contains('.') && !v.is_null() {
+                let c = serde_json::from_value(v.clone()).unwrap();
+                all.push((format!("status {name}"), c));
+            }
+        }
+        all
+    }
+
+    /// Lists every text that is below `least` on one of the grounds.
+    #[track_caller]
+    fn all_read(texts: &[(String, Hsla)], grounds: &[(String, Hsla)], least: f64) {
+        let mut low = Vec::new();
+        for (on, ground) in grounds {
+            for (text, color) in texts {
+                let r = contrast(over(*color, *ground), over(*ground, *ground));
+                if r < least {
+                    low.push(format!("{text} on {on}: {r:.2}"));
+                }
+            }
+        }
+        assert!(low.is_empty(), "{low:#?}");
+    }
+
+    /// The grounds of a theme that are not tinted by a status.
+    fn grounds(t: &Theme) -> Vec<(String, Hsla)> {
+        let mut out = Vec::new();
+        for (name, base) in [
+            ("background", t.background),
+            ("panel", t.popover),
+            ("bar", t.status_bar),
+        ] {
+            out.push((name.to_owned(), base));
+            for (what, tint) in [
+                ("selection", t.selection),
+                ("active row", t.list_active),
+                ("active grid row", t.table_active),
+                ("list stripe", t.list_even),
+                ("grid stripe", t.table_even),
+            ] {
+                out.push((format!("{what} on {name}"), base.blend(tint)));
+            }
+        }
+        for (name, c) in [
+            ("raised", t.secondary),
+            ("raised hover", t.secondary_hover),
+            ("raised pressed", t.secondary_active),
+            ("accent", t.accent),
+            ("row hover", t.list_hover),
+            ("grid hover", t.table_hover),
+            ("muted", t.muted),
+            ("sidebar accent", t.sidebar_accent),
+        ] {
+            out.push((name.to_owned(), c));
+        }
+        out
+    }
+
+    #[test]
+    fn high_contrast_text_passes_everywhere() {
+        for dark in [false, true] {
+            let t = high(dark);
+            all_read(&texts(&t), &grounds(&t), 7.0);
+            for part in saveslot_store::SqlPart::ALL {
+                let r = contrast(part_color(&t, part), over(t.background, t.background));
+                assert!(r >= 7.0, "{part:?}: {r:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn high_contrast_tints_keep_text_readable() {
+        for dark in [false, true] {
+            let t = high(dark);
+            let shade = if dark {
+                Shade::HighDark
+            } else {
+                Shade::HighLight
+            };
+            let tints: Vec<_> = texts(&t)
+                .into_iter()
+                .map(|(n, c)| (format!("tint {n}"), tint_on(t.background, c, 1.0, shade)))
+                .collect();
+            all_read(&texts(&t), &tints, 7.0);
+        }
+    }
+
+    #[test]
+    fn high_contrast_messages_can_be_read() {
+        for dark in [false, true] {
+            let t = high(dark);
+            let status = serde_json::to_value(&t.highlight_theme.style.status).unwrap();
+            let color = |name: &str| -> Option<Hsla> {
+                serde_json::from_value(status[name].clone()).unwrap()
+            };
+            for name in ["error", "warning", "info", "hint"] {
+                let text = color(name).unwrap();
+                // What the library takes when a theme names none.
+                let ground = color(&format!("{name}.background"))
+                    .unwrap_or_else(|| t.background.blend(text.opacity(0.2)));
+                assert_eq!(ground.a, 1.0, "{name} lets the code show through");
+                all_read(
+                    &[(name.to_owned(), text)],
+                    &[(name.to_owned(), ground)],
+                    7.0,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn high_contrast_buttons_can_be_read() {
+        for dark in [false, true] {
+            let t = high(dark);
+            for (name, text, grounds) in [
+                (
+                    "primary",
+                    t.primary_foreground,
+                    [t.primary, t.primary_hover, t.primary_active],
+                ),
+                (
+                    "primary button",
+                    t.button_primary_foreground,
+                    [
+                        t.button_primary,
+                        t.button_primary_hover,
+                        t.button_primary_active,
+                    ],
+                ),
+                (
+                    "danger button",
+                    t.button_danger_foreground,
+                    [
+                        t.button_danger,
+                        t.button_danger_hover,
+                        t.button_danger_active,
+                    ],
+                ),
+                (
+                    "warning button",
+                    t.button_warning_foreground,
+                    [
+                        t.button_warning,
+                        t.button_warning_hover,
+                        t.button_warning_active,
+                    ],
+                ),
+                (
+                    "success button",
+                    t.button_success_foreground,
+                    [
+                        t.button_success,
+                        t.button_success_hover,
+                        t.button_success_active,
+                    ],
+                ),
+                (
+                    "info button",
+                    t.button_info_foreground,
+                    [t.button_info, t.button_info_hover, t.button_info_active],
+                ),
+                (
+                    "status",
+                    t.danger_foreground,
+                    [t.danger, t.warning, t.success],
+                ),
+            ] {
+                let grounds = grounds.map(|g| (name.to_owned(), t.background.blend(g)));
+                all_read(&[(name.to_owned(), text)], &grounds, 7.0);
+            }
+        }
+    }
+
+    #[test]
+    fn high_contrast_edges_pass() {
+        for dark in [false, true] {
+            let t = high(dark);
+            let edges = [
+                ("border".to_owned(), t.border),
+                ("input".to_owned(), t.input),
+                ("row".to_owned(), t.table_row_border),
+                ("primary".to_owned(), t.primary),
+                ("ring".to_owned(), t.ring),
+                ("switch".to_owned(), t.switch),
+            ];
+            let grounds = [t.background, t.popover, t.secondary].map(|c| ("ground".to_owned(), c));
+            all_read(&edges, &grounds, 3.0);
+            let thumb = [("thumb".to_owned(), t.switch_thumb)];
+            let tracks = [t.switch, t.primary].map(|c| ("track".to_owned(), c));
+            all_read(&thumb, &tracks, 3.0);
+        }
+    }
+
+    #[test]
+    fn high_contrast_tags_and_folders_pass() {
+        for (shade, dark) in [(Shade::HighLight, false), (Shade::HighDark, true)] {
+            let t = high(dark);
+            let mut colors: Vec<_> = [EnvTag::Dev, EnvTag::Staging, EnvTag::Prod]
+                .map(|tag| (format!("{tag:?}"), env_shade(tag, shade).unwrap()))
+                .into();
+            colors.extend((0..5).map(|i| (format!("folder {i}"), folder_shade(i, shade))));
+            all_read(
+                &colors,
+                &[
+                    ("background".to_owned(), t.background),
+                    ("panel".to_owned(), t.popover),
+                ],
+                7.0,
+            );
+            for (name, c) in &colors {
+                let tint = tint_on(t.background, *c, 1.0, shade);
+                let on = [(name.clone(), tint)];
+                all_read(&[(name.clone(), *c)], &on, 7.0);
+                all_read(&[("text".to_owned(), t.foreground)], &on, 7.0);
+            }
+        }
+    }
+
+    #[test]
+    fn contrast_is_the_one_of_the_guidelines() {
+        let (b, w) = (over(black(), black()), over(white(), white()));
+        assert!((contrast(b, w) - 21.0).abs() < 0.01);
+        assert!((contrast(w, w) - 1.0).abs() < 0.01);
+        assert!((ratio("#767676", "#ffffff") - 4.54).abs() < 0.01);
     }
 
     #[test]

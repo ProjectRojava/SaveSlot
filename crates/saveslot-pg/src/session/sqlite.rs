@@ -54,6 +54,7 @@ impl SessionHandle {
             tx_status,
             cancels: Default::default(),
             timing: Default::default(),
+            folder: None,
         })
     }
 
@@ -63,6 +64,7 @@ impl SessionHandle {
         &self,
         f: impl FnOnce(&mut Engine) -> Result<T, CoreError> + Send + 'static,
     ) -> Result<T, CoreError> {
+        self.check_runs_statements()?;
         self.timed(
             OpKind::EngineCall,
             None,
@@ -125,6 +127,7 @@ impl SessionHandle {
     }
 
     fn require_sqlite(&self) -> Result<(), CoreError> {
+        self.check_runs_statements()?;
         if self.info().engine == saveslot_core::EngineKind::Sqlite {
             Ok(())
         } else {

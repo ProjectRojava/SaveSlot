@@ -25,7 +25,7 @@ Use **`mysql_async` 0.37.1**, pinned exactly, with `default-features = false` an
 | Neither driver accepts a caller-supplied stream, so `saveslot-net` proxies cannot hand over a connected socket. | A local forwarder on `127.0.0.1:0` that pipes through the proxy, as `saveslot-pg::tools` does for `pg_dump`; the TLS host name stays the real one through `with_danger_tls_hostname_override`. Tested in 16c with the SOCKS5 and HTTP test proxies. |
 | `client_ed25519` pulls `curve25519-dalek` 4.1.3, which carries RUSTSEC-2026-0620 (wrong results on the AVX-512 backend: nightly with `--cfg`, or `target-cpu=native` on AVX-512 hardware). `mysql_common` requires `^4.1.3`, so it cannot be raised. | An entry in `deny.toml` with that reason, added with the dependency. Release builds use neither condition. If a release build ever sets `target-cpu=native`, the entry must be revisited. |
 | `max_execution_time` (MySQL) applies to `SELECT` only. | The statement timeout for other statements is the client-side per-request timeout plus `KILL QUERY`; the conformance suite records the difference (16b). |
-| `mysql_native_password` is off by default on MySQL 8.4. | The nightly matrix covers it on 8.0; the TLS tests on 8.4 use `caching_sha2_password`. |
+| `mysql_native_password` is off by default on MySQL 8.4. | The weekly matrix covers it on 8.0; the TLS tests on 8.4 use `caching_sha2_password`. |
 | The probes did not cover the proxy forwarder, socket files and named pipes. | Proven in 16c with tests that name the driver call they use. |
 
 ## Where the driver lives

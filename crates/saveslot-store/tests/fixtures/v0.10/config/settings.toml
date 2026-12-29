@@ -1,0 +1,78 @@
+version = 2
+needs = "0.8.0"
+
+[advanced]
+log_level = "warn"
+mysql_tools_dir = "/opt/mysql/bin"
+pg_tools_dir = "/opt/pg/bin"
+
+[connections]
+idle_transaction_warning_minutes = 7
+max_sessions = 6
+schema_refresh_minutes = 10
+statement_timeout_secs = 30
+
+[data]
+fk_open_in_new_tab = true
+max_result_rows = 2000
+null_text = "(none)"
+page_size = 250
+timezone = "Europe/Berlin"
+
+[editor]
+font_family = "Menlo"
+font_size = 15
+ligatures = true
+line_height_percent = 170
+
+[editor.colors.dark]
+keyword = "#c8d200"
+table = "#c8d201"
+column = "#c8d202"
+alias = "#c8d203"
+function = "#c8d204"
+string = "#c8d205"
+number = "#c8d206"
+comment = "#c8d207"
+parameter = "#c8d208"
+error = "#c8d209"
+
+[editor.colors.light]
+keyword = "#141e00"
+table = "#141e01"
+column = "#141e02"
+alias = "#141e03"
+function = "#141e04"
+string = "#141e05"
+number = "#141e06"
+comment = "#141e07"
+parameter = "#141e08"
+error = "#141e09"
+
+[general]
+dark_theme = "SaveSlot High Contrast Dark"
+light_theme = "Kept Light"
+pastel_hue = 120
+reduce_motion = true
+regular_label_font = true
+splash_screen = false
+theme = "system"
+ui_font_percent = 110
+
+[guard]
+prod-ddl = "allow"
+
+[history]
+max_age_days = 90
+max_entries = 5000
+snapshot_days = 60
+snapshot_max_mb = 300
+snapshot_minutes = 10
+
+[map]
+tile_attribution = "Example"
+tile_url = "https://tiles.example/{z}/{x}/{y}.png"
+tiles = true
+
+[parameters]
+sqlite-question-mark = true

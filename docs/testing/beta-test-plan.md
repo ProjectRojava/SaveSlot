@@ -10,7 +10,7 @@ Fixtures: `dev/fixtures/` (`just db-up && just db-seed`). Secure variants: `dev/
 - [ ] `cargo test --workspace` with PG and CRDB plain **and** TLS servers up (all four `SAVESLOT_TEST_*_URL` set)
 - [ ] CI integration matrix green: PG 15, 16, 17, 18 × CockroachDB latest and previous major
 - [ ] `cargo deny check` and `cargo audit` clean or documented (see SECURITY.md)
-- [ ] Nightly: 10M-row export keeps memory within +150 MB (`export_perf`)
+- [ ] Weekly: 10M-row export keeps memory within +150 MB (`export_perf`)
 
 ## Workflows (design §3)
 

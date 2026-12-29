@@ -192,44 +192,47 @@ impl Render for ReviewDialog {
                     cx.notify();
                 }))
             };
-        let body: gpui_kit::AnyElement =
-            match self.tab {
-                Tab::Changes => v_flex()
-                    .id("review-changes")
-                    .overflow_y_scroll()
-                    .max_h(px(360.))
-                    .gap_2()
-                    .children(self.lines.iter().map(|l| {
-                        let color = match l.kind {
-                            "Delete" => danger,
-                            "Insert" => ok,
-                            _ => warn,
-                        };
-                        v_flex()
-                            .gap_px()
-                            .p_2()
-                            .border_l_2()
-                            .border_color(color)
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(Label::new(l.kind).text_color(color))
-                                    .child(Label::new(l.target.clone())),
-                            )
-                            .children(l.details.iter().map(|d| {
-                                Label::new(d.clone()).text_color(muted).text_size(px(12.))
-                            }))
-                    }))
-                    .into_any_element(),
-                Tab::Sql => div()
-                    .h(px(320.))
-                    .child(
-                        Editor::new(&self.sql)
-                            .readonly(true)
-                            .h(gpui_kit::relative(1.)),
-                    )
-                    .into_any_element(),
-            };
+        let body: gpui_kit::AnyElement = match self.tab {
+            Tab::Changes => v_flex()
+                .id("review-changes")
+                .overflow_y_scroll()
+                .max_h(px(360.))
+                .gap_2()
+                .children(self.lines.iter().enumerate().map(|(i, l)| {
+                    let color = match l.kind {
+                        "Delete" => danger,
+                        "Insert" => ok,
+                        _ => warn,
+                    };
+                    v_flex()
+                        .id(("review-line", i))
+                        .gap_px()
+                        .p_2()
+                        .border_l_2()
+                        .border_color(color)
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(Label::new(l.kind).text_color(color))
+                                .child(Label::new(l.target.clone())),
+                        )
+                        .children(l.details.iter().enumerate().map(|(n, d)| {
+                            Label::new(d.clone())
+                                .id(("review-detail", n))
+                                .text_color(muted)
+                                .text_size(px(12.))
+                        }))
+                }))
+                .into_any_element(),
+            Tab::Sql => div()
+                .h(px(320.))
+                .child(
+                    Editor::new(&self.sql)
+                        .readonly(true)
+                        .h(gpui_kit::relative(1.)),
+                )
+                .into_any_element(),
+        };
         let script = self.script.clone();
         let mut footer = h_flex().gap_2().items_center();
         if self.needs_confirm {

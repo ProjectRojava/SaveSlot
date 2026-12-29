@@ -38,7 +38,7 @@ pub(super) fn script(
     for change in changes {
         g.change(change)?;
     }
-    g.finish_alters();
+    g.finish_alters(changes)?;
     Ok(g.w.out)
 }
 

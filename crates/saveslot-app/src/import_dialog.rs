@@ -695,11 +695,12 @@ impl ImportDialog {
     }
 }
 
+#[track_caller]
 fn row(label: &'static str) -> gpui_kit::Div {
     h_flex()
         .gap_2()
         .items_start()
-        .child(div().w(px(120.)).child(Label::new(label)))
+        .child(div().w(px(120.)).child(crate::ui::named_label(label)))
 }
 
 fn choice(
@@ -939,8 +940,9 @@ impl ImportDialog {
         }
         if !self.read_errors.is_empty() {
             let danger = cx.theme().danger;
-            body = body.children(self.read_errors.iter().take(5).map(|e| {
+            body = body.children(self.read_errors.iter().take(5).enumerate().map(|(n, e)| {
                 Label::new(e.to_string())
+                    .id(("read-error", n))
                     .text_color(danger)
                     .text_size(px(12.))
             }));

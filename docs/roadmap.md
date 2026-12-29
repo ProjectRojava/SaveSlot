@@ -49,7 +49,7 @@ Where SaveSlot deliberately *exceeds* DataGrip (production guard rails, server a
 1. Every capability in the parity tables (§7) marked for a milestone up to and including v0.10 ships and passes its acceptance criteria.
 2. Tier 1 engines (PostgreSQL, CockroachDB) at full feature depth. Tier 2 engines (SQLite, MySQL, MariaDB) at the core feature set defined in §4.
 3. A SQL language engine with error-tolerant parsing and schema-aware analysis for every supported dialect (§6.5).
-4. Signed, notarized, auto-updating builds on macOS, Windows, and Linux, available through the platform package managers (§11).
+4. Builds for macOS, Windows and Linux on GitHub. Signing, automatic updates and package managers moved to a later version (§11.2).
 5. Stability promises from v0.10 onward: config and workspace formats, action names (for keymaps), and the extractor template API are versioned and migrated, never broken silently (§11.4).
 
 ### 3.2 Non-goals for v0.10
@@ -57,7 +57,7 @@ Where SaveSlot deliberately *exceeds* DataGrip (production guard rails, server a
 - **Engine count parity.** SQL Server, Oracle, ClickHouse, DuckDB, Redshift, Snowflake, BigQuery, and NoSQL stores (MongoDB, Redis, Cassandra) come after v0.10 (§14).
 - **A full version-control client.** SaveSlot shows Git status in the file tree and change markers in the editor gutter. Commits, branches, and merges stay in the user's Git tool.
 - **A general plugin API.** v0.10 has *declarative* extension points (extractor templates, live templates, external tools, themes, keymaps). A WASM plugin API is after v0.10.
-- **Routine debugging on Tier 2 engines.** The PL/pgSQL debugger is a v0.10 stretch goal for PostgreSQL only (DBG-1).
+- **Routine debugging on Tier 2 engines.** Recording and replaying a PL/pgSQL run is for PostgreSQL only (DBG-1, v0.10).
 - **Team or cloud features.** No shared server, accounts, or settings-sync service. Settings export/import to a file is supported.
 - **Localization.** UI strings are externalized (Fluent) from v0.2 so translation is possible later, but v0.10 ships English only.
 - **An AI assistant.** Parked and not scheduled (§7.14, §14); the plan is kept in [Parked: AI assistant](phases/later/ai-assistant.md).
@@ -78,7 +78,7 @@ Where SaveSlot deliberately *exceeds* DataGrip (production guard rails, server a
 | Visual explain | Yes | MySQL/MariaDB `EXPLAIN FORMAT=JSON`; SQLite `EXPLAIN QUERY PLAN` |
 | Roles and grants | Yes | MySQL/MariaDB only |
 | Server activity, locks, cancel/kill | Yes | MySQL/MariaDB only |
-| Routine debugger | PostgreSQL (stretch) | No |
+| Recorded routine runs | PostgreSQL | No |
 
 **PostgreSQL-compatible services** (Neon, Supabase, Amazon RDS/Aurora PostgreSQL, Google Cloud SQL and AlloyDB, Azure Database for PostgreSQL, YugabyteDB YSQL, Timescale) connect through the PostgreSQL driver. The ones with cloud IAM auth get dedicated auth options (CN-9). Compatibility is "best effort, bugs fixed" except RDS/Aurora, Cloud SQL, and Azure, which join the CI matrix (§10).
 
@@ -98,10 +98,10 @@ Where SaveSlot deliberately *exceeds* DataGrip (production guard rails, server a
 | Schema tooling | Create/modify dialogs, SQL generator, diagrams, schema compare + migration | Parity | v0.7 |
 | Query performance | Explain plan tree/diagram, flame graph | Parity, plus plan comparison | v0.8 |
 | Administration | Roles in explorer, modify grants | Parity, plus server activity and locks (SaveSlot extra) | v0.8 |
-| Routine debugging | PL/pgSQL debugger | Stretch for v0.10 | v0.9 |
+| Routine debugging | PL/pgSQL debugger | Record a run, then step through it; no live pause | v0.10 |
 | Workspace | Projects, attached folders, scratches, local history, VCS integration | Projects, files, scratches, local history, Git status (no full VCS client) | v0.9 |
 | AI | AI assistant | Parked: opt-in, bring your own provider, schema-scoped consent, when scheduled | Not scheduled |
-| Customization | Keymaps, themes, code style, plugins | Keymaps, themes, code style, templates, external tools; no plugin API | v0.9 |
+| Customization | Keymaps, themes, code style, plugins | Keymaps, themes, code style, templates, external tools; no plugin API | v0.10 |
 
 ## 6. Architecture evolution
 
@@ -322,19 +322,19 @@ Each table lists features with an ID, the milestone that ships it, and notes. ID
 |---|---|---|---|
 | CN-1 | Data source folders/groups, drag to reorder, per-group color | v0.2 | Folders in the explorer and the connection manager |
 | CN-2 | Global vs workspace data sources | v0.9 | Workspace data sources live in `.saveslot/` and can be committed (no secrets) |
-| CN-3 | SSH tunnels: password, key, agent, jump hosts, `~/.ssh/config` aliases | v0.2 | §6.8; strict host-key verification |
+| CN-3 | SSH tunnels: password, key, agent, jump hosts, `~/.ssh/config` aliases | v0.12 | §6.8; strict host-key verification. Planned for v0.2, not built then |
 | CN-4 | SOCKS5 / HTTP proxy | v0.2 | |
 | CN-5 | TLS: all v0.1 modes + client certs + CRL; cert pickers with expiry warnings | v0.2 | Extends design.md §12.3 |
 | CN-6 | Auth: password, `.pgpass`, `~/.my.cnf`, environment variables, external command (e.g. `op read …`, `vault kv get …`) | v0.2 | Command output used once, never stored |
 | CN-7 | "Ask for password every time" and "remember until restart" modes | v0.2 | |
 | CN-8 | Connection URL import/export; import data sources from `pg_service.conf` | v0.2 | |
-| CN-9 | Cloud IAM auth: AWS RDS/Aurora, GCP Cloud SQL/AlloyDB, Azure Entra ID | v0.2 | Token providers in `saveslot-net` |
+| CN-9 | Cloud IAM auth: AWS RDS/Aurora, GCP Cloud SQL/AlloyDB, Azure Entra ID | v0.12 | Planned for v0.2, not built then. Phase 22 proposes the clouds' own tools instead of token providers in `saveslot-net` |
 | CN-10 | Per-data-source startup script (SQL run on every new session) | v0.2 | e.g. `SET search_path`, `SET role` |
 | CN-11 | Keep-alive and automatic disconnect after idle | v0.2 | Configurable per data source |
 | CN-12 | Driver/session options: statement timeout, lock timeout, `application_name`, arbitrary session parameters | v0.2 | |
 | CN-13 | Schema/database visibility patterns ("show only `public`, `app_*`") | v0.3 | Drives introspection scope |
 | CN-14 | Introspection level per schema (§6.4) | v0.3 | |
-| CN-15 | Import data sources from DBeaver and DataGrip config files | v0.9 | One-way import; passwords not imported |
+| CN-15 | Import data sources from DBeaver, DataGrip and Beekeeper Studio | v0.10 | One-way import; passwords not imported |
 | CN-16 | Kerberos / GSSAPI | After v0.10 | `tokio-postgres` lacks GSSAPI; needs upstream work |
 | CN-17 | Production guard rails per environment tag: confirm unbounded DML, DDL, and `TRUNCATE`; optional "dry run in transaction then roll back" | v0.4 | **SaveSlot extra**; needs the parser |
 
@@ -415,7 +415,7 @@ Each table lists features with an ID, the milestone that ships it, and notes. ID
 | RUN-6 | Query history: searchable (FTS), filter by data source/outcome/date, re-run, open in console | v0.2 | §6.7 |
 | RUN-7 | Run SQL file against a data source without opening it (streamed, for large scripts) with progress and error policy | v0.6 | Background task |
 | RUN-8 | Execution limits: max rows, statement timeout, fetch size per console | v0.2 | Extends design.md §8.2 |
-| RUN-9 | Run configurations: named "file + data source + parameters" presets, runnable from Search Everywhere | v0.9 | |
+| RUN-9 | Run configurations: named "file + data source + parameters" presets, runnable from Search Everywhere | v0.10 | |
 | RUN-10 | Query profiling: `EXPLAIN ANALYZE` run in a rolled-back transaction for DML, so analyzing an `UPDATE` never changes data | v0.8 | **SaveSlot extra** safety default |
 
 ### 7.7 Data editor (GR)
@@ -464,7 +464,7 @@ Each table lists features with an ID, the milestone that ships it, and notes. ID
 | SC-8 | Migration script generation from a comparison, with per-change opt-in and destructive changes flagged | v0.7 | Never auto-run; opens in a console for review |
 | SC-9 | ER diagrams: from selected objects or a whole schema; auto-layout; manual arrange saved per workspace; show columns/keys only/names only; FK and virtual FK edges | v0.7 | `saveslot-diagram` + GPUI canvas element |
 | SC-10 | Diagram export: SVG, PNG, Mermaid, PlantUML, DBML | v0.7 | |
-| SC-11 | DDL data source: a folder of `.sql` files treated as a data source (browse, complete against, compare with a live database) | v0.9 | Parses DDL into the model |
+| SC-11 | DDL data source: a folder of `.sql` files treated as a data source (browse, complete against, compare with a live database) | v0.10 | Parses DDL into the model |
 | SC-12 | Table copy-structure: create a table like another, across schemas or data sources (with type mapping) | v0.6 | Uses IO type mapping |
 
 ### 7.10 Import, export, and data movement (IO)
@@ -492,12 +492,13 @@ Each table lists features with an ID, the milestone that ships it, and notes. ID
 | AD-5 | Server settings browser (`pg_settings`, cluster settings), with "changed from default" filter | v0.8 | **SaveSlot extra** |
 | AD-6 | Top statements from `pg_stat_statements` / CRDB statement statistics when available, with click-to-explain | v0.8 | **SaveSlot extra** |
 | AD-7 | Maintenance actions with preview: `VACUUM`, `ANALYZE`, `REINDEX`, `REFRESH MATERIALIZED VIEW`, CRDB `ALTER TABLE … SPLIT/SCATTER` | v0.8 | |
+| AD-8 | Live server overview: connections, throughput, lock waits, longest statement and more over time, with a way to the cause | v0.12 | **SaveSlot extra**; read only while the overview is open |
 
 ### 7.12 Routine development and debugging (DBG)
 
 | ID | Feature | Milestone | Notes |
 |---|---|---|---|
-| DBG-1 | PL/pgSQL debugger: breakpoints, step in/over/out, variables, call stack, for functions and procedures, via the `pldbgapi` extension | v0.9 (stretch) | Requires the extension on the server; detected and explained if missing. May slip to a later milestone without blocking v0.10 |
+| DBG-1 | Record a run of a PL/pgSQL function, procedure or trigger function and replay it: breakpoints, step in/over/out/back, variables, call stack | v0.10 | PostgreSQL. No extension on the server; the run is undone (ADR-106). No live pause |
 | DBG-2 | Routine editor: edit source, compile (`CREATE OR REPLACE`) with diagnostics mapped to lines, run with parameter prompt | v0.7 | |
 | DBG-3 | Trigger and rule source editing with the same flow | v0.7 | |
 
@@ -532,11 +533,11 @@ Each table lists features with an ID, the milestone that ships it, and notes. ID
 | ID | Feature | Milestone | Notes |
 |---|---|---|---|
 | CU-1 | Settings UI with search, covering every setting in `settings.toml` | v0.2 | |
-| CU-2 | Keymaps: SaveSlot default, IntelliJ/DataGrip-style, VS Code-style; user overrides; conflict detection | v0.9 | Action names are a stable API from v0.10 |
-| CU-3 | Themes: light/dark/high-contrast built in; user themes (GPUI Kit theme JSON); follow OS appearance | v0.9 | |
+| CU-2 | Keymaps: SaveSlot default, IntelliJ/DataGrip-style, VS Code-style; user overrides; conflict detection | v0.10 | Action names are a stable API from v0.10 |
+| CU-3 | Themes: light/dark/high-contrast built in; user themes (GPUI Kit theme JSON); follow OS appearance | v0.10 | |
 | CU-4 | Editor fonts, ligatures, line height, UI scale | v0.2 | |
-| CU-5 | External tools: run a configured command with placeholders (`$FILE`, `$DATASOURCE_URL` without password, `$SELECTION`) | v0.9 | |
-| CU-6 | Settings export/import (single file, secrets excluded) | v0.9 | |
+| CU-5 | External tools: run a configured program with placeholders (`$FILE`, `$FILE_DIR`, `$SELECTION`, `$DATASOURCE_HOST`, `$DATASOURCE_PORT`, `$DATASOURCE_DB`, `$DATASOURCE_USER`; never the password) | v0.10 | |
+| CU-6 | Settings export/import (single file, secrets excluded) | v0.10 | |
 | CU-7 | Code style, inspection profiles, live templates, extractors stored per user or per workspace | v0.8 | |
 | CU-8 | WASM plugin API | After v0.10 | §14 |
 
@@ -568,10 +569,12 @@ v0.1 budgets (design.md §14) stay. New ones:
 | Startup to usable explorer from persisted model (10k objects) | < 1 s |
 | Full introspection, 10k tables (Level 2) on LAN | < 30 s, in the background, UI responsive |
 | ER diagram: layout of 200 tables | < 2 s; pan/zoom at 60 fps |
-| Import CSV via `COPY` | limited by network and server, < 5% client CPU overhead vs `psql \copy` |
+| Import CSV via `COPY`, 10M rows | at most 3 times as long as `psql \copy`, constant memory (changed 2026-12-28, see [perf/v0.10.md](perf/v0.10.md#the-budget-that-changed)) |
 | Cross-source copy, 10M rows | constant memory |
 | Visual explain render, 500-node plan | < 300 ms |
 | Idle memory with 3 data sources, 20 tabs | < 500 MB |
+
+The numbers of v0.10 are in [perf/v0.10.md](perf/v0.10.md).
 
 Budgets are checked by a benchmark suite (`criterion` for engine code, scripted GPUI scenarios for UI) that runs on every release candidate on reference hardware; regressions > 10% block the release.
 
@@ -582,13 +585,13 @@ Extends design.md §15:
 | Level | What | Notes |
 |---|---|---|
 | Parser corpus | PostgreSQL regression SQL, CockroachDB logic-test SQL, SQLite test SQL, MySQL test suite SQL; compared to `pg_query` for PostgreSQL | Thresholds per dialect; tracked over time |
-| Fuzzing | Parser, lexer, formatter (idempotence: `fmt(fmt(x)) == fmt(x)`; semantics: token stream preserved), URL and config parsers | `cargo-fuzz` nightly; crash = release blocker |
+| Fuzzing | Parser, lexer, formatter (idempotence: `fmt(fmt(x)) == fmt(x)`; semantics: token stream preserved), URL and config parsers | `cargo-fuzz` weekly in CI; crash = release blocker |
 | Property tests | Edit planner, diff engine (`apply(diff(a,b), a) == b` against a real database), type mapper round-trips | `proptest` |
 | Language snapshots | Completion lists, diagnostics, and refactoring outputs for fixture scripts | `insta` |
 | Driver conformance | One shared behavioral suite run against every engine and version in the matrix (§6.2) | Gate for "supported" |
-| Compatibility matrix | PostgreSQL 14–19 (all supported majors at release), CockroachDB latest two majors, SQLite (bundled + system), MySQL 8.0/8.4 LTS/latest, MariaDB LTS releases; managed services RDS, Cloud SQL, Azure in a scheduled (not per-PR) job | Matrix pinned at RC time |
+| Compatibility matrix | PostgreSQL 15–19 (all supported majors at release), CockroachDB latest two versions, SQLite (bundled), MySQL 8.0, 8.4 and 9, MariaDB 10.11, 11.8 and 12.3; managed services are not covered | Matrix pinned at RC time |
 | UI scenarios | GPUI test harness: scripted workflows for every milestone's acceptance criteria | |
-| Soak | 8-hour scripted session: open/close tabs, run queries, edit, export; memory and handle growth must be flat | Before each RC |
+| Soak | Two-hour scripted session: open/close tabs, run queries, edit, export; memory and handle growth must be flat | Before each RC |
 | Accessibility | Keyboard-only walkthrough of every workflow; screen reader pass on each OS | v0.10 RC gate |
 | Manual release checklist | Per OS, per engine | |
 
@@ -598,9 +601,11 @@ Extends design.md §15:
 
 - SaveSlot stays at **0.x** (beta) for as long as the project owner wishes. No 1.x version is planned; there is a 1.0 only when the owner explicitly decides so (ADR-046).
 - `0.N.0` per milestone, with `0.N.0-beta.K` pre-releases. Minor versions before v0.10 may change config formats, always with an automatic migration and a backup of the old file.
-- `0.10.0-rc.K` after feature freeze; `0.10.0` when the RC exit criteria (§12, v0.10) hold for two consecutive RCs with no release blockers.
+- `0.10.0` after the feature freeze, without release candidates (owner, 2026-12-29), when the exit criteria (§12, v0.10) hold and no release blocker is open.
 
 ### 11.2 Signing and updates
+
+Moved out of v0.10 ([phase 18](phases/v0.10/phase-18-release.md#moved-to-later)); signing comes first, because the others build on it. v0.10 ships unsigned: a zip for macOS and Windows, a tarball and a `.deb` for Linux. The aim stays:
 
 - **macOS:** Developer ID signed and notarized, universal binary, DMG.
 - **Windows:** Authenticode-signed MSI and portable ZIP (via a code-signing service for open-source projects or a purchased certificate; decision in v0.9).
@@ -609,18 +614,18 @@ Extends design.md §15:
 
 ### 11.3 Channels
 
-Stable and Preview (nightly from `main`). Preview uses a separate config directory so a broken nightly cannot damage stable settings.
+Stable only in v0.10. Later: Stable and Preview (nightly from `main`). Preview uses a separate config directory so a broken nightly cannot damage stable settings.
 
 ### 11.4 Stability promises from v0.10
 
 - `connections.toml`, `settings.toml`, `keymap.toml`, `code-style.toml`, and workspace `.saveslot/` files: versioned; from v0.10 on, every later version reads every earlier format.
 - Action names (used in keymaps): never removed after v0.10; renamed only with an alias.
 - Extractor template context (variable names and helper functions): additive only after v0.10.
-- Command-line flags (`saveslot [path] [--data-source name]`): additive only.
+- Command-line flags (`--verbose`, `--perf`): additive only ([ADR-107](decisions/ADR-107-what-stays-stable.md)).
 
 ### 11.5 Documentation
 
-A docs site (mdBook) with: getting started per engine, feature guides by area (matching §7), keyboard reference generated from the keymap, extractor template reference, security model, and a "coming from DataGrip/DBeaver/pgAdmin" migration guide.
+v0.10 keeps its pages on GitHub, with the migration guide. In v0.11, a website with a landing page and the docs in mdBook ([design](superpowers/specs/2026-12-28-website-design.md)). It starts with the user pages as they are; later it gains: getting started per engine, feature guides by area (matching §7), keyboard reference generated from the keymap, extractor template reference, security model, and a "coming from DataGrip/DBeaver/pgAdmin" migration guide.
 
 ## 12. Milestones
 
@@ -636,11 +641,11 @@ Sizes are relative (S < M < L < XL), as in the v0.1 plan, not time estimates. Ea
 | v0.7 | [Phase 14: Schema tooling](phases/v0.7/phase-14-schema-tooling.md) |
 | v0.8 | [Phase 15: Insight](phases/v0.8/phase-15-insight.md) |
 | v0.9 | [Phase 16: MySQL and MariaDB](phases/v0.9/phase-16-mysql-mariadb.md) + [Phase 17: Workspace](phases/v0.9/phase-17-workspace.md) |
-| v0.10 | [Phase 18: v0.10 release](phases/v0.10/phase-18-release.md) |
+| v0.10 | [Phase 17f–17l](phases/v0.10/phase-18-release.md#before-the-freeze-phase-17f17l) (moved from v0.9) + [Phase 18: v0.10 release](phases/v0.10/phase-18-release.md) |
 
 ### v0.2 "Connected": connectivity, sessions, shell (L)
 
-- **Scope:** CN-1, 3–12; TX-1–6; RUN-6, RUN-8; WS-7; CU-1, CU-4. Background task system (§6.6). Local SQLite store and history migration (§6.7). `DockArea` shell with tool windows (§6.9) and Fluent string externalization.
+- **Scope:** CN-1, 3–12 (CN-3 and CN-9 were not built and moved to v0.12, §14.2); TX-1–6; RUN-6, RUN-8; WS-7; CU-1, CU-4. Background task system (§6.6). Local SQLite store and history migration (§6.7). `DockArea` shell with tool windows (§6.9) and Fluent string externalization.
 - **Exit criteria:** connect through a two-hop SSH jump host and an AWS RDS IAM token; Smart commit mode works on PG and CRDB; a long export runs in Background Tasks while the user keeps browsing; restart restores every tab and unsaved console.
 
 ### v0.3 "Model": object model, explorer, second engine (XL)
@@ -676,13 +681,13 @@ Sizes are relative (S < M < L < XL), as in the v0.1 plan, not time estimates. Ea
 
 ### v0.9 "Workspace": more engines, workspace, customization (XL)
 
-- **Scope:** MySQL/MariaDB driver and dialects (to Tier 2 per §4); WS-1–5; SC-11; CN-2, CN-15; NAV-1 (files, symbols), NAV-6; RUN-9; CU-2, 3, 5, 6; DBG-1 (stretch).
-- **Exit criteria:** MySQL 8.4 and MariaDB LTS pass the conformance suite and the language corpus thresholds; a workspace with committed `.saveslot/` opens on another machine with only passwords missing; DataGrip keymap covers every SaveSlot action that has a DataGrip equivalent.
+- **Scope:** MySQL/MariaDB driver and dialects (to Tier 2 per §4); WS-1–5; CN-2; NAV-1 (files, symbols), NAV-6. The rest of Phase 17 (SC-11, CN-15, RUN-9, CU-2, 3, 5, 6, DBG-1) moved to v0.10.
+- **Exit criteria:** MySQL 8.4 and MariaDB LTS pass the conformance suite and the language corpus thresholds; a workspace with committed `.saveslot/` opens on another machine with only passwords missing.
 
-### v0.10 "Release": hardening (M)
+### v0.10 "Release": the rest of Phase 17, then hardening (L)
 
-- **Scope:** feature freeze. Bug fixing, performance budget sign-off (§9), accessibility audit, signing and notarization, auto-update, package-manager submissions, docs site, stability promises (§11.4) frozen.
-- **Exit criteria:** all milestones' acceptance criteria green on the full compatibility matrix; zero open release blockers; benchmark suite within budgets; two consecutive RCs without blockers; soak test flat.
+- **Scope:** first what v0.9 left (Phase 17f–17l): SC-11, CN-15, RUN-9, CU-2, 3, 5, 6; DBG-1. Then feature freeze. Bug fixing, performance budget sign-off (§9), security review, stability promises (§11.4) frozen. Signing, automatic updates, package managers and a docs site moved to a later version.
+- **Exit criteria:** DataGrip keymap covers every SaveSlot action that has a DataGrip equivalent; all milestones' acceptance criteria green on the full compatibility matrix; zero open release blockers; benchmark suite within budgets; one RC without new blockers; soak test flat.
 
 ```mermaid
 flowchart LR
@@ -712,7 +717,7 @@ The MySQL/MariaDB driver and dialect can start in parallel once the language eng
 | V3 | Abstractions leak when engines 3–5 arrive | Rework of model and UI | SQLite as the second engine early (v0.3); capability gating; conformance suite |
 | V4 | Typed-value layer causes lossy edits | Data corruption | Text stays the source of truth for writes (§6.3); property tests on round-trip per type |
 | V5 | Diff engine generates destructive or wrong migrations | Data loss | Never auto-run; destructive changes flagged and opt-in; live-database property tests (v0.7 exit criteria) |
-| V6 | Scope creep: 150+ features | v0.10 never ships | Milestone exit criteria are the contract; features without an exit-criteria owner move to after v0.10; DBG-1 already marked as slippable |
+| V6 | Scope creep: 150+ features | v0.10 never ships | Milestone exit criteria are the contract; features without an exit-criteria owner move to after v0.10; DBG-1 was marked as slippable from the start |
 | V7 | ER diagram canvas performance in GPUI | Poor UX on large schemas | Custom GPUI element with viewport culling; layout off the UI thread |
 | V8 | Windows signing cost/eligibility | Unsigned Windows v0.10 | Decide in v0.9; fallback is a signed MSI via an open-source signing program |
 | V9 | `tokio-postgres` gaps (GSSAPI, some COPY variants on CRDB) | Missing auth or slow import | GSSAPI after v0.10 (CN-16); COPY fallback to batched INSERT |
@@ -742,11 +747,26 @@ A sketch, with draft phase files: [Phase 19: DuckDB](phases/v0.11/phase-19-duckd
 
 | Part | Scope | Notes |
 |---|---|---|
-| **Carry-over** | Whatever moved out of v0.10 at freeze: DBG-1, external tools and settings export if they slipped (phase 17), Pageant on Windows (phase 9) | Comes first; sizes the rest |
+| **Faster CSV imports** | 10 million rows take 2.5 times as long as with `psql \copy` in v0.10 ([phase 21.5](phases/v0.11/phase-21-carry-over-and-release.md#215-faster-csv-imports-priority)) | Priority: the first work after v0.10 |
+| **Carry-over** | What moved out of v0.10 at the freeze: signing, automatic updates, package managers, a documentation site ([phase 21.1](phases/v0.11/phase-21-carry-over-and-release.md#211-carry-over-from-v010)) | Comes next; sizes the rest |
 | **DuckDB at Tier 2** | Driver, dialect, object model, conformance suite, grid, language engine; query Parquet, CSV and JSON files in place | Embedded like SQLite: an engine on its own OS thread behind `SessionHandle` (ADR-018). Its types (`LIST`, `STRUCT`, `MAP`, `UNION`, `HUGEINT`) test `type_map` and the typed value layer |
 | **`saveslot-lsp`** | Completion, resolution, diagnostics and formatting for other editors (Zed, VS Code, Neovim), from the cached object model in `saveslot.db` | Read-only and offline: no live connection, no passwords. Needs a dependency rule for the new crate and a read-only store API |
 | **Field fixes** | Bugs, managed-cloud quirks and large-catalog performance reported after v0.10 | Held capacity (about a third): with no telemetry, user reports are the only signal |
 
 - **Spikes first:** the `duckdb` crate's bundled C++ build (binary size, compile time, cross-platform CI), with an ADR on how it is built and linked; the LSP's server crate and how it finds and reads a workspace's cached models.
 - **Exit criteria (draft):** DuckDB passes the conformance suite and the language corpus thresholds at Tier 2; a Parquet file browses and filters without being imported; `saveslot-lsp` serves completion within the §9 budget on the 10k-table fixture in at least two other editors, without opening a connection.
-- **Not in v0.11:** the WASM plugin API (CU-8) waits for extension requests the declarative extension points cannot meet, because a plugin interface adds a second stability surface right after the first is frozen. Notebook documents and MySQL/MariaDB to Tier 1 are v0.12 candidates. The AI assistant stays parked.
+- **Not in v0.11:** the WASM plugin API (CU-8) waits for extension requests the declarative extension points cannot meet, because a plugin interface adds a second stability surface right after the first is frozen. Notebook documents and MySQL/MariaDB to Tier 1 are v0.13 candidates (§14.2). The AI assistant stays parked.
+
+### 14.2 v0.12 "Real servers" (sketch)
+
+A sketch for after v0.11, with draft phase files: [Phase 22: real servers](phases/v0.12/phase-22-real-servers.md). It is revised at v0.11 feature freeze. The theme is working with the servers people actually run, for developers and for those who run them.
+
+| Part | Scope | Notes |
+|---|---|---|
+| **SSH tunnels** (CN-3) | One or more SSH servers, agent, keys, one-time codes, `~/.ssh/config`, strict host keys; every engine, cancel and dump tools included | Left over from v0.2. Can move up to v0.11 if there is room |
+| **Cloud sign-in** (CN-9) | AWS, Google Cloud and Azure through their own command-line tools, with tokens renewed as needed | Left over from v0.2. Only over TLS that checks the server |
+| **Live overview** (AD-8) | Vital figures over time on PostgreSQL, CockroachDB, MySQL and MariaDB, kept on this computer for 7 days | An exception to ADR-055: reads only while the overview is open |
+| **Field fixes** | Reports about v0.11 | About a third of the release |
+
+- **Not in v0.12:** alerts and watching servers while SaveSlot is closed; figures of the machine. Notebook documents and MySQL/MariaDB to Tier 1 become v0.13 candidates.
+- **Redis** and similar stores were considered for v0.12 on 2026-12-26 and dropped by the owner.

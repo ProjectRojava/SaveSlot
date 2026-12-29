@@ -26,3 +26,7 @@ Schema compare and the modify dialogs both compute "model B minus model A". The 
 ## Note (14d)
 
 Comparing a live PostgreSQL schema with its CockroachDB copy needed three more rules: `!=` is `<>`; in view text, the view's own database and schema names in front of a relation are dropped; and parentheses around a single operand of `AND`/`OR` are dropped. Casts on literals are ignored even where they change the result (`1::numeric / 3`).
+
+## Note (SQLite key columns)
+
+SQLite lets a primary key column hold NULL unless `NOT NULL` is declared. It never does when the table is `STRICT` or `WITHOUT ROWID`, or when the column is the rowid (the only key column, declared `INTEGER`, but not `INTEGER PRIMARY KEY DESC`). The SQLite model has what the table declares (`pragma_table_xinfo`), and `TableBody::takes_null` says what it allows. Nullability is compared by the second, and the generated DDL writes the first. Models from before this rule have every key column as `NOT NULL`: cached ones are read again (the schema fingerprint has a new prefix), while a saved snapshot can show a difference in a key column.

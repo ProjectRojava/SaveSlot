@@ -68,7 +68,8 @@ impl SessionHandle {
         cancel: &CancelFlag,
         on_progress: &mut dyn FnMut(Progress),
     ) -> Result<PipelineResult, CoreError> {
-        let quiet = self.untimed();
+        // A DDL folder can get a new structure while this reads one schema after the other.
+        let quiet = self.untimed().with_structure_as_it_is();
         self.as_one(
             saveslot_core::timing::OpKind::SchemaLoad,
             Some(database),
