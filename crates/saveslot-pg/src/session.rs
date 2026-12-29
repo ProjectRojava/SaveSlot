@@ -828,6 +828,9 @@ impl SessionHandle {
         let tx_status = Arc::new(AtomicU8::new(0));
         let (fake_cancelled, fake_tx) = (cancelled.clone(), tx_status.clone());
         rt.spawn(async move {
+            // A transaction that has run "fail_at_commit" is refused at COMMIT, as a deferred
+            // constraint would.
+            let mut doomed = false;
             while let Some(envelope) = rx.recv().await {
                 match envelope.open() {
                     Command::Apply { plan, reply, .. } => {
@@ -842,6 +845,7 @@ impl SessionHandle {
                         let lower = sql.to_lowercase();
                         fake_cancelled.store(false, Ordering::SeqCst);
                         // "sleep 300" waits (cancellable); "error" fails; begin/commit/rollback move the tx state.
+                        doomed |= lower.contains("fail_at_commit");
                         let ms: u64 = lower
                             .split("sleep ")
                             .nth(1)
@@ -884,10 +888,26 @@ impl SessionHandle {
                                         rows_affected: 0,
                                     }
                                 }
+                                "commit" if doomed && tx.is_open() => {
+                                    doomed = false;
+                                    tx = TxStatus::Idle;
+                                    saveslot_core::StatementOutcome::Error(fake_error(
+                                        "23503",
+                                        "insert violates foreign key constraint",
+                                        None,
+                                    ))
+                                }
                                 "commit" | "rollback" => {
+                                    // As the server does: COMMIT of a failed transaction rolls back.
+                                    let tag = if tx == TxStatus::Failed {
+                                        "ROLLBACK".into()
+                                    } else {
+                                        first.to_uppercase()
+                                    };
+                                    doomed = false;
                                     tx = TxStatus::Idle;
                                     saveslot_core::StatementOutcome::Command {
-                                        tag: first.to_uppercase(),
+                                        tag,
                                         rows_affected: 0,
                                     }
                                 }

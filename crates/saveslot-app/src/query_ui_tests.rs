@@ -114,7 +114,7 @@ fn run_statement_runs_the_one_under_the_cursor_and_run_all_runs_everything(
         "one result tab per statement: {:?}",
         titles(cx, &q)
     );
-    assert!(titles(cx, &q)[0].starts_with("Result 1 (1 rows"));
+    assert!(titles(cx, &q)[0].starts_with("Result 1 (1 row)"));
     assert_eq!(titles(cx, &q)[2], "Result 3 (CREATE TABLE)");
     // The newest result is shown and the Messages tab logged all three.
     assert_eq!(q.read_with(cx, |q, _| q.active), Some(2));
@@ -143,7 +143,7 @@ fn errors_stop_the_script_unless_stop_on_error_is_off(cx: &mut TestAppContext) {
     set_text(cx, window, &q, sql, 0);
     run(cx, window, &q, RunScope::All);
     finished(cx, &q);
-    assert_eq!(titles(cx, &q), ["Result 1 (1 rows)", "Error"]);
+    assert_eq!(titles(cx, &q), ["Result 1 (1 row)", "Error"]);
     assert!(q.read_with(cx, |q, _| q.results[1].body_is_error()));
 
     q.update(cx, |q, _| q.stop_on_error = false);
@@ -368,7 +368,7 @@ fn dollar_quoted_functions_run_whole_and_errors_point_at_the_exact_character(
     finished(cx, &q);
     let t = titles(cx, &q);
     assert_eq!(t[0], "Result 1 (CREATE FUNCTION)", "{t:?}");
-    assert!(t[1].starts_with("Result 2 (1 rows"));
+    assert!(t[1].starts_with("Result 2 (1 row)"));
     assert_eq!(t[2], "Error");
     // "Go to position" lands on `from` (character-based position, multi-byte safe).
     let (err, start) = q.read_with(cx, |q, _| q.results[2].error_parts().unwrap());
@@ -988,4 +988,249 @@ fn the_first_loads_after_a_connect_count_towards_it(cx: &mut TestAppContext) {
             })
         })
     });
+}
+
+/// Runs `sql` in a console, then asks to close it: the question about the open transaction.
+fn close_with_transaction(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    ws: &Entity<MainWindow>,
+    q: &Entity<QueryTab>,
+    sql: &str,
+) -> usize {
+    set_text(cx, window, q, sql, 0);
+    q.update(cx, |q, _| q.stop_on_error = false);
+    run(cx, window, q, RunScope::All);
+    finished(cx, q);
+    let tabs = ws.read_with(cx, |w, _| w.tabs.len());
+    cx.update_window(window, |_, w, cx| {
+        ws.update(cx, |ws, cx| ws.request_close_tab(tabs - 1, w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    tabs
+}
+
+fn press_commit_and_close(cx: &mut TestAppContext, window: AnyWindowHandle, q: &Entity<QueryTab>) {
+    crate::ddl_folder_ui_tests::click(cx, window, "tx-close-commit", gpui_kit::MouseButton::Left);
+    finished(cx, q);
+    // Nothing may close the tab later either, whatever timer it waits on.
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn commit_and_close_closes_the_tab_once_the_commit_succeeds(cx: &mut TestAppContext) {
+    let (window, ws, q) = fake_main_window(cx);
+    let tabs = close_with_transaction(cx, window, &ws, &q, "begin;\nupdate t set a = 1;");
+    press_commit_and_close(cx, window, &q);
+    wait_for(cx, "tab closed", |cx| {
+        ws.read_with(cx, |w, _| w.tabs.len()) == tabs - 1
+    });
+}
+
+#[gpui_kit::test]
+fn commit_and_close_keeps_the_tab_when_the_commit_fails(cx: &mut TestAppContext) {
+    let (window, ws, q) = fake_main_window(cx);
+    let tabs = close_with_transaction(cx, window, &ws, &q, "begin;\ninsert fail_at_commit;");
+    press_commit_and_close(cx, window, &q);
+    assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), tabs);
+    assert!(q.read_with(cx, |q, _| matches!(
+        q.results.last().map(|r| &r.body),
+        Some(ResultBody::Error { .. })
+    )));
+}
+
+#[gpui_kit::test]
+fn a_failed_transaction_is_not_offered_a_commit(cx: &mut TestAppContext) {
+    let (window, ws, q) = fake_main_window(cx);
+    close_with_transaction(cx, window, &ws, &q, "begin;\nselect error;");
+    assert_eq!(q.read_with(cx, |q, _| q.tx), TxStatus::Failed);
+    assert!(
+        cx.update_window(window, |_, w, cx| {
+            gpui_kit::component::WindowExt::has_active_dialog(w, cx)
+        })
+        .unwrap()
+    );
+    assert_eq!(
+        crate::ddl_folder_ui_tests::drawn(cx, window, &["tx-close-rollback", "tx-close-commit"]),
+        ["tx-close-rollback"]
+    );
+}
+
+#[gpui_kit::test]
+fn enter_on_the_open_transaction_question_cancels_it(cx: &mut TestAppContext) {
+    let (window, ws, q) = fake_main_window(cx);
+    let tabs = close_with_transaction(cx, window, &ws, &q, "begin;\nupdate t set a = 1;");
+    // A button clicks on key up, so both halves of the key press are needed.
+    cx.update_window(window, |_, w, cx| {
+        gpui_kit::test::TestWindowExt::render_frame(w, cx);
+        gpui_kit::test::TestWindowExt::press(w, "enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    finished(cx, &q);
+    assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), tabs);
+    assert_eq!(q.read_with(cx, |q, _| q.tx), TxStatus::InTransaction);
+    assert!(
+        cx.update_window(window, |_, w, cx| {
+            !gpui_kit::component::WindowExt::has_active_dialog(w, cx)
+        })
+        .unwrap()
+    );
+}
+
+/// The failure as it happens: a deferred foreign key is only checked at COMMIT. CockroachDB has
+/// no deferrable constraints, so this is PostgreSQL only.
+#[gpui_kit::test]
+fn commit_and_close_keeps_the_tab_when_a_deferred_constraint_fails(cx: &mut TestAppContext) {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let q = new_query(cx, c.window, &c.ws, None);
+    let setup = "drop table if exists phase18_commit_child, phase18_commit_parent;\n\
+        create table phase18_commit_parent (id int primary key);\n\
+        create table phase18_commit_child (p int references phase18_commit_parent \
+        deferrable initially deferred);";
+    set_text(cx, c.window, &q, setup, 0);
+    run(cx, c.window, &q, RunScope::All);
+    finished(cx, &q);
+    let tabs = close_with_transaction(
+        cx,
+        c.window,
+        &c.ws,
+        &q,
+        "begin;\ninsert into phase18_commit_child values (1);",
+    );
+    press_commit_and_close(cx, c.window, &q);
+    assert_eq!(c.ws.read_with(cx, |w, _| w.tabs.len()), tabs);
+    let code = q.read_with(cx, |q, _| match q.results.last().map(|r| &r.body) {
+        Some(ResultBody::Error { error, .. }) => error.sqlstate.clone(),
+        _ => String::new(),
+    });
+    assert_eq!(code, "23503");
+    set_text(
+        cx,
+        c.window,
+        &q,
+        "drop table phase18_commit_child, phase18_commit_parent",
+        0,
+    );
+    run(cx, c.window, &q, RunScope::Statement);
+    finished(cx, &q);
+}
+
+#[gpui_kit::test]
+fn commit_and_close_does_not_close_while_a_statement_is_running(cx: &mut TestAppContext) {
+    let (window, ws, q) = fake_main_window(cx);
+    set_text(cx, window, &q, "begin;\nupdate t set a = 1;", 0);
+    run(cx, window, &q, RunScope::All);
+    finished(cx, &q);
+    set_text(cx, window, &q, "select sleep 300", 0);
+    run(cx, window, &q, RunScope::Statement);
+    let tabs = ws.read_with(cx, |w, _| w.tabs.len());
+    cx.update_window(window, |_, w, cx| {
+        ws.update(cx, |ws, cx| ws.request_close_tab(tabs - 1, w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    press_commit_and_close(cx, window, &q);
+    assert_eq!(ws.read_with(cx, |w, _| w.tabs.len()), tabs);
+    assert_eq!(q.read_with(cx, |q, _| q.tx), TxStatus::InTransaction);
+}
+
+fn open_notices(cx: &mut TestAppContext, window: AnyWindowHandle) -> usize {
+    cx.update_window(window, |_, w, cx| {
+        gpui_kit::component::WindowExt::notifications(w, cx).len()
+    })
+    .unwrap()
+}
+
+fn warn(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    cx.update_window(window, |_, w, cx| {
+        let notice = crate::notify::Notice::new(
+            crate::notify::Severity::Warning,
+            "Not run",
+            "This connection is read-only.",
+        )
+        .with_action("Look".into(), |_, _| {});
+        crate::notify::notify(w, cx, notice);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn disconnecting_takes_the_notices_of_that_connection_away(cx: &mut TestAppContext) {
+    let (window, ws, _q) = fake_main_window(cx);
+    warn(cx, window);
+    assert!(open_notices(cx, window) > 0);
+    ws.update(cx, |ws, cx| ws.disconnect_now(cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(open_notices(cx, window), 0);
+}
+
+#[gpui_kit::test]
+fn notices_appear_below_the_toolbar_and_tabs(cx: &mut TestAppContext) {
+    let (window, _ws, _q) = fake_main_window(cx);
+    // The theme as `main` sets it up.
+    cx.update_window(window, |_, w, cx| {
+        crate::theme::init_theme(w, Some(false), cx)
+    })
+    .unwrap();
+    warn(cx, window);
+    let button = crate::ui_tests::wait_for_notice(cx, window);
+    let mut vcx = gpui_kit::VisualTestContext::from_window(window, cx);
+    let height = vcx.update(|w, _| w.viewport_size().height);
+    assert!(button.top() > height / 2., "{button:?} in {height:?}");
+    // And clear of the status bar.
+    let margin = vcx.update(|_, cx| {
+        gpui_kit::component::theme::ActiveTheme::theme(cx)
+            .notification
+            .margins
+            .bottom
+    });
+    assert!(margin >= gpui_kit::px(40.), "{margin:?}");
+}
+
+#[gpui_kit::test]
+fn the_close_button_of_a_tab_names_the_tab(cx: &mut TestAppContext) {
+    let (window, ws, _q) = fake_main_window(cx);
+    let title = ws.read_with(cx, |w, _| w.tabs.last().unwrap().title.clone());
+    let named = cx
+        .update_window(window, |_, w, cx| {
+            gpui_kit::test::TestWindowExt::render_frame(w, cx);
+            gpui_kit::base::test_support::snapshots(w)
+                .into_iter()
+                .filter_map(|e| e.label().map(str::to_owned))
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert!(
+        named.contains(&format!("Close {title}")),
+        "{title}: {named:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_long_error_message_wraps_inside_the_window(cx: &mut TestAppContext) {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
+        return;
+    };
+    let q = new_query(cx, c.window, &c.ws, None);
+    // The server repeats the whole value in its message.
+    let sql = format!("select cast('{}' as integer)", "not a number ".repeat(60));
+    set_text(cx, c.window, &q, &sql, 0);
+    run(cx, c.window, &q, RunScope::Statement);
+    finished(cx, &q);
+    let mut vcx = gpui_kit::VisualTestContext::from_window(c.window, cx);
+    vcx.update(|w, _| w.refresh());
+    vcx.run_until_parked();
+    let message = vcx
+        .debug_bounds("error-message")
+        .expect("the error is drawn");
+    let width = vcx.update(|w, _| w.viewport_size().width);
+    assert!(message.right() <= width, "{message:?} in {width:?}");
 }

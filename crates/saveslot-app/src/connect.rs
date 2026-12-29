@@ -102,6 +102,17 @@ mod tests {
     }
 
     #[test]
+    fn a_server_without_tls_is_named_in_the_headline() {
+        let e = CoreError::Connect {
+            kind: ConnectErrorKind::TlsNotOffered,
+            details: String::new(),
+        };
+        let (title, hint, _) = describe_failure(&e, None);
+        assert_eq!(title, "The server does not offer TLS");
+        assert!(hint.contains("not be encrypted"), "{hint}");
+    }
+
+    #[test]
     fn failures_have_titles_and_hints() {
         let e = CoreError::Connect {
             kind: ConnectErrorKind::TlsVerify("UnknownIssuer".into()),

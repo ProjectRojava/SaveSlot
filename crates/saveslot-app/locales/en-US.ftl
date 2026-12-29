@@ -213,6 +213,7 @@ connections-new = New connection
 connections-new-folder = New folder
 connections-import = Import…
 connections-new-in-folder = New connection in this folder
+connections-folder-named = Folder { $name }
 connections-folder-count = { $n ->
     [one] 1 connection
    *[other] { $n } connections
@@ -407,6 +408,7 @@ main-window-go-to-object = Go to table or view
 main-window-new-query = New query console
 main-window-disconnect = Disconnect
 main-window-close-tab = Close tab
+main-window-close-named = Close { $name }
 main-window-tab-modified = Unsaved changes or an open transaction
 main-window-empty-title = Nothing open yet
 main-window-empty-body = Open a table or view from the explorer on the left, or start a query console.

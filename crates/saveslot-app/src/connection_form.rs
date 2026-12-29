@@ -1121,12 +1121,18 @@ impl ConnectionForm {
         tint: Option<Hsla>,
         cx: &mut Context<Self>,
     ) -> Div {
+        let name = label.clone();
         marked(
             label,
             tint,
             h_flex()
                 .gap(ui::space::SM)
-                .child(div().flex_1().min_w_0().child(Input::new(state)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(state).aria_label(name)),
+                )
                 .child(
                     Button::new(id)
                         .outline()
@@ -1468,7 +1474,7 @@ impl ConnectionForm {
         let layout = self.layout();
         let mut col = v_flex().gap(ui::space::MD).child(field(
             t!("connections-form-name"),
-            Input::new(&self.name),
+            Input::new(&self.name).aria_label(t!("connections-form-name")),
             cx,
         ));
         col = if layout.ddl_fields {
@@ -1510,7 +1516,11 @@ impl ConnectionForm {
             t!("connections-form-ddl-path"),
             h_flex()
                 .gap(ui::space::SM)
-                .child(div().flex_1().min_w_0().child(Input::new(&self.ddl_path)))
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Input::new(&self.ddl_path).aria_label(t!("connections-form-ddl-path")),
+                    ),
+                )
                 .child(
                     Button::new("choose-ddl-folder")
                         .outline()
@@ -1532,7 +1542,9 @@ impl ConnectionForm {
                     t!("connections-form-schema"),
                     v_flex()
                         .gap(ui::space::XS)
-                        .child(Input::new(&self.ddl_schema))
+                        .child(
+                            Input::new(&self.ddl_schema).aria_label(t!("connections-form-schema")),
+                        )
                         .child(note(t!("connections-form-schema-note"), muted)),
                     cx,
                 )),
@@ -1565,7 +1577,7 @@ impl ConnectionForm {
             sign_in = sign_in.child(marked(
                 t!("connections-form-password"),
                 tints.password,
-                Input::new(&self.password),
+                Input::new(&self.password).aria_label(t!("connections-form-password")),
                 cx,
             ));
             notes = notes.child(
@@ -1588,7 +1600,11 @@ impl ConnectionForm {
                 } else {
                     t!("connections-form-command")
                 },
-                Input::new(&self.auth_detail),
+                Input::new(&self.auth_detail).aria_label(if env {
+                    t!("connections-form-variable")
+                } else {
+                    t!("connections-form-command")
+                }),
                 cx,
             ));
             notes = notes.child(note(
@@ -1616,14 +1632,14 @@ impl ConnectionForm {
                 .child(marked(
                     t!("connections-form-host"),
                     tints.host,
-                    Input::new(&self.host),
+                    Input::new(&self.host).aria_label(t!("connections-form-host")),
                     cx,
                 ))
                 .child(
                     marked(
                         t!("connections-form-port"),
                         tints.port,
-                        Input::new(&self.port),
+                        Input::new(&self.port).aria_label(t!("connections-form-port")),
                         cx,
                     )
                     .flex_none()
@@ -1635,13 +1651,13 @@ impl ConnectionForm {
                 .child(marked(
                     t!("connections-form-database"),
                     tints.database,
-                    Input::new(&self.database),
+                    Input::new(&self.database).aria_label(t!("connections-form-database")),
                     cx,
                 ))
                 .child(marked(
                     t!("connections-form-user"),
                     tints.user,
-                    Input::new(&self.user),
+                    Input::new(&self.user).aria_label(t!("connections-form-user")),
                     cx,
                 )),
         )
@@ -1650,7 +1666,7 @@ impl ConnectionForm {
                 t!("connections-form-socket"),
                 v_flex()
                     .gap(ui::space::XS)
-                    .child(Input::new(&self.socket))
+                    .child(Input::new(&self.socket).aria_label(t!("connections-form-socket")))
                     .child(note(t!("connections-form-socket-note"), muted)),
                 cx,
             )
@@ -1785,19 +1801,20 @@ impl ConnectionForm {
         }
         col.child(field(
             t!("connections-form-proxy-address"),
-            Input::new(&self.proxy_addr),
+            Input::new(&self.proxy_addr).aria_label(t!("connections-form-proxy-address")),
             cx,
         ))
         .child(
             row()
                 .child(field(
                     t!("connections-form-proxy-user"),
-                    Input::new(&self.proxy_user),
+                    Input::new(&self.proxy_user).aria_label(t!("connections-form-proxy-user")),
                     cx,
                 ))
                 .child(field(
                     t!("connections-form-proxy-password"),
-                    Input::new(&self.proxy_password),
+                    Input::new(&self.proxy_password)
+                        .aria_label(t!("connections-form-proxy-password")),
                     cx,
                 )),
         )
@@ -1827,14 +1844,15 @@ impl ConnectionForm {
         if layout.statement_timeout {
             timeouts = timeouts.child(field(
                 t!("connections-form-statement-timeout"),
-                Input::new(&self.statement_timeout),
+                Input::new(&self.statement_timeout)
+                    .aria_label(t!("connections-form-statement-timeout")),
                 cx,
             ));
         }
         if layout.pg_session_fields {
             timeouts = timeouts.child(field(
                 t!("connections-form-lock-timeout"),
-                Input::new(&self.lock_timeout),
+                Input::new(&self.lock_timeout).aria_label(t!("connections-form-lock-timeout")),
                 cx,
             ));
         }
@@ -1843,14 +1861,14 @@ impl ConnectionForm {
         if layout.pg_session_fields {
             second = second.child(field(
                 t!("connections-form-idle-timeout"),
-                Input::new(&self.idle_tx_timeout),
+                Input::new(&self.idle_tx_timeout).aria_label(t!("connections-form-idle-timeout")),
                 cx,
             ));
         }
         col = col
             .child(second.child(field(
                 t!("connections-form-keepalive"),
-                Input::new(&self.keepalive),
+                Input::new(&self.keepalive).aria_label(t!("connections-form-keepalive")),
                 cx,
             )))
             .child(note(t!("connections-form-seconds-note"), muted));
@@ -1858,7 +1876,7 @@ impl ConnectionForm {
             col = col
                 .child(field(
                     t!("connections-form-app-suffix"),
-                    Input::new(&self.app_suffix),
+                    Input::new(&self.app_suffix).aria_label(t!("connections-form-app-suffix")),
                     cx,
                 ))
                 .child(field(

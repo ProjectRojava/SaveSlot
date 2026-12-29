@@ -120,6 +120,27 @@ pub(crate) fn wait_for(
     panic!("timed out waiting for: {what}");
 }
 
+/// A notice slides in from below the window's edge: wait until its button is inside, and can be
+/// clicked. Returns where it is then.
+pub(crate) fn wait_for_notice(
+    cx: &mut TestAppContext,
+    window: gpui_kit::AnyWindowHandle,
+) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    let mut at = None;
+    wait_for(cx, "the notice to slide in", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        let mut vcx = gpui_kit::VisualTestContext::from_window(window, cx);
+        vcx.update(|w, _| w.refresh());
+        vcx.run_until_parked();
+        let height = vcx.update(|w, _| w.viewport_size().height);
+        at = vcx
+            .debug_bounds("notice-action")
+            .filter(|b| b.bottom() <= height);
+        at.is_some()
+    });
+    at.expect("the wait ends only once the notice is inside")
+}
+
 fn pg_profile() -> Option<(ConnectionProfile, Option<Secret>)> {
     let url = std::env::var("SAVESLOT_TEST_PG_URL").ok()?;
     let (mut p, pw) = ConnectionProfile::from_url(&url).ok()?;
@@ -1799,4 +1820,77 @@ fn every_engine_has_its_own_icon_in_both_styles() {
         }
     }
     assert_eq!(drawings.len(), LAYERS.len() * 2, "every drawing is used");
+}
+
+/// Role and name of everything a screen reader is told about in `window`'s last frame.
+fn announced(
+    cx: &mut TestAppContext,
+    window: gpui_kit::AnyWindowHandle,
+) -> Vec<(Option<gpui_kit::Role>, String)> {
+    cx.update_window(window, |_, w, cx| {
+        gpui_kit::test::TestWindowExt::render_frame(w, cx);
+        gpui_kit::base::test_support::snapshots(w)
+            .into_iter()
+            .filter_map(|e| Some((e.role(), e.label()?.to_string())))
+            .collect()
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn the_connections_in_the_list_are_named_to_screen_readers(cx: &mut TestAppContext) {
+    let _store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    conns.update(cx, |m, cx| {
+        m.profiles.push(ConnectionProfile::new("Shop database"));
+        let mut filed = ConnectionProfile::new("Filed");
+        filed.folder = Some("Work".into());
+        m.profiles.push(filed);
+        cx.notify();
+    });
+    let heard = announced(cx, window);
+    assert!(
+        heard.iter().any(|(role, name)| {
+            *role == Some(gpui_kit::Role::ListItem) && name.starts_with("Shop database")
+        }),
+        "{heard:?}"
+    );
+    assert!(
+        heard.iter().any(|(_, name)| name == "Folder Work"),
+        "{heard:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_fields_of_the_connection_form_are_named_by_their_labels(cx: &mut TestAppContext) {
+    let _store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let heard = announced(cx, window);
+    for field in ["Name", "Host", "Port", "Database", "User", "Password"] {
+        assert!(
+            heard.iter().any(|(_, name)| name == field),
+            "{field} in {heard:?}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn quitting_leaves_nothing_behind_in_the_write_ahead_log(cx: &mut TestAppContext) {
+    let store = setup(cx);
+    // The logs folder is in the data folder, which holds the database.
+    let data = store.log_dir().parent().unwrap().to_owned();
+    let log = data.join("saveslot.db-wal");
+    cx.update(|cx| {
+        let state = cx.global::<AppState>();
+        state.db.kv_set("layout", "a").unwrap();
+        assert!(std::fs::metadata(&log).is_ok_and(|m| m.len() > 0));
+        state.shut_down();
+    });
+    assert_eq!(std::fs::metadata(&log).map_or(0, |m| m.len()), 0);
 }

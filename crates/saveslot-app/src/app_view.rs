@@ -552,6 +552,8 @@ impl AppView {
         self.set_menus(cx);
         self.main_subs.clear();
         self.screen = Screen::Connections;
+        // What was said about that connection must not stand over the next one.
+        window.clear_notifications(cx);
         window.set_window_title("SaveSlot");
         let f = self.connections.read(cx).focus_handle(cx);
         window.focus(&f, cx);

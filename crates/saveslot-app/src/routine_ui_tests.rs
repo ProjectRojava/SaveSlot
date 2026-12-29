@@ -378,3 +378,90 @@ fn an_unresolved_variable_in_a_body_is_flagged_at_its_place_for_both_quoting_sty
             .is_empty()
     );
 }
+
+#[gpui_kit::test]
+fn the_source_of_a_function_has_an_edit_button_that_opens_the_editor(cx: &mut TestAppContext) {
+    let Some(c) = connect_main_window(cx, "SAVESLOT_TEST_PG_URL") else {
+        eprintln!("SKIP: SAVESLOT_TEST_PG_URL not set");
+        return;
+    };
+    let session = c.conns.read_with(cx, |p, _| p.session.clone());
+    let database = c.conns.read_with(cx, |p, _| p.primary_database());
+    // A refresh asked for during the first load of the objects is dropped: let that finish.
+    wait_for(cx, "the first load", |cx| {
+        c.conns.read_with(cx, |p, _| {
+            p.models
+                .get(&database)
+                .is_some_and(|m| m.model.is_some() && m.progress.is_none())
+        })
+    });
+    for sql in [
+        "CREATE SCHEMA IF NOT EXISTS phase18_src",
+        "DROP TABLE IF EXISTS phase18_src.t",
+        "CREATE TABLE phase18_src.t (id int)",
+        "CREATE OR REPLACE FUNCTION phase18_src.phase18_fn() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+    ] {
+        assert!(run_sql(cx, &session, sql), "{sql}");
+    }
+    c.conns
+        .update(cx, |p, cx| p.ddl_executed(&database, None, cx));
+    let object = |cx: &mut TestAppContext, name: &str, kind: ObjectKind| {
+        wait_for(cx, "the object model", |cx| {
+            c.conns.read_with(cx, |p, _| {
+                p.models
+                    .get(&database)
+                    .and_then(|m| m.model.as_ref())
+                    .and_then(|m| m.schema("phase18_src"))
+                    .is_some_and(|s| s.objects.iter().any(|o| o.meta.name == name))
+            })
+        });
+        c.conns.read_with(cx, |p, _| {
+            let model = p.models[&database].model.clone().unwrap();
+            let o = model
+                .schema("phase18_src")
+                .unwrap()
+                .objects
+                .iter()
+                .find(|o| o.meta.name == name && o.meta.kind == kind)
+                .unwrap();
+            crate::sidebar::ObjectRef {
+                database: database.clone(),
+                schema: "phase18_src".into(),
+                name: name.into(),
+                kind,
+                id: o.meta.id.clone(),
+            }
+        })
+    };
+    let show = |cx: &mut TestAppContext, o: crate::sidebar::ObjectRef| {
+        c.sidebar
+            .update(cx, |_, cx| cx.emit(SidebarEvent::ShowSource(o)));
+        wait_for(cx, "the source", |cx| {
+            c.ws.read_with(cx, |w, cx| {
+                matches!(
+                    w.tabs.last().map(|t| &t.view),
+                    Some(TabView::Source(v)) if v.read(cx).text_for_test().is_some()
+                )
+            })
+        });
+    };
+    let drawn =
+        |cx: &mut TestAppContext| crate::ddl_folder_ui_tests::drawn(cx, c.window, &["source-edit"]);
+
+    // A table has no editor of its own, so no button.
+    let table = object(cx, "t", ObjectKind::Table);
+    show(cx, table);
+    assert!(drawn(cx).is_empty());
+
+    let function = object(cx, "phase18_fn", ObjectKind::Function);
+    show(cx, function);
+    crate::ddl_folder_ui_tests::click(cx, c.window, "source-edit", gpui_kit::MouseButton::Left);
+    let tab = editor(cx, &c);
+    wait_for(cx, "the definition", |cx| {
+        tab.read_with(cx, |t, _| !t.is_running_for_test())
+    });
+    assert!(c.ws.read_with(cx, |w, _| {
+        matches!(w.tabs.last().map(|t| &t.view), Some(TabView::Routine(_)))
+    }));
+    assert!(run_sql(cx, &session, "DROP SCHEMA phase18_src CASCADE"));
+}

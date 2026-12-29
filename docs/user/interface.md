@@ -38,6 +38,8 @@ Red marks what takes something away: close, delete, remove, discard, roll back, 
   - **CPU and memory:** how much of the processor (as a share of the whole machine) and memory SaveSlot itself is using, updated every 2 seconds. The database server's use is not included. Hover for the number of cores.
   - Then **Background tasks** (with progress, and the moving-data animation, while something runs) and the number of **sessions** (click for Services).
 
+Notices appear in the lower right corner. Warnings and errors stay until you close them, or until you disconnect.
+
 ## Query consoles
 
 The toolbar reads left to right: **Run** (the statement at the caret), run the whole script, cancel · database and schema · the **transaction** button (mode and isolation level, see [Transactions](transactions.md)) and, while a transaction is open, **Commit**, **Roll back** and savepoints · on the right **Run options** (rows to fetch, *Stop on error*, hints under the editor), **Format SQL** and **Query history**.

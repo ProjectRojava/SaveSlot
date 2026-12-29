@@ -39,5 +39,5 @@
 - Result grids support copying and inspecting the selected **cell** only (no range copy yet), and sort client-side.
 - The max-rows chooser is a cycling button (100 → 500 → 1,000 → 5,000 → 10,000), not a `Select`.
 - Saving/opening `.sql` files (stretch) and autocomplete are not implemented.
-- The close-with-transaction dialog is an alert dialog with *Rollback* (default) / *Cancel* and an extra *Commit and close* button.
+- The close-with-transaction dialog is an alert dialog with *Rollback* (default) / *Cancel* and an extra *Commit and close* button. (ADR-108 makes *Cancel* the default and changes when the tab closes.)
 - Nothing was looked at in a real window (no screenshot facility here).

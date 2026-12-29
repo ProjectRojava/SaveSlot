@@ -18,7 +18,7 @@ use crate::run_config_ui_tests::{
     at_shop, click, dispatch, is_drawn, new_console, palette, root, sees,
 };
 use crate::task_manager::TaskManager;
-use crate::ui_tests::wait_for;
+use crate::ui_tests::{wait_for, wait_for_notice};
 
 /// A tool that runs `script`, which gets `arguments` as `$1`, `$2`….
 fn tool(dir: &Path, script: &str, arguments: &[&str]) -> ExternalTool {
@@ -417,6 +417,7 @@ fn a_failed_program_opens_no_console_and_says_so(cx: &mut TestAppContext) {
     assert_eq!(f.tabs(cx), before);
     let titles = cx.update(titles_for_test);
     assert_eq!(titles.last().unwrap(), "Lint failed with exit code 3");
+    wait_for_notice(cx, f.window);
     click(cx, &f, "notice-action");
     assert!(f.dialog(cx));
     assert!(sees(cx, &f, &t.log.join("\n")));

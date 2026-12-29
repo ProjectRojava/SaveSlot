@@ -171,7 +171,7 @@ fn a_value_that_looks_like_sql_is_only_ever_a_value_on_a_real_server(cx: &mut Te
                 .collect::<Vec<_>>()
         });
         assert!(
-            titles[0].starts_with("Result 1 (1 rows"),
+            titles[0].starts_with("Result 1 (1 row)"),
             "{var}: {titles:?}"
         );
 

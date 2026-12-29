@@ -101,7 +101,11 @@ static COMMANDS: &[Command] = &[
     command("CloseTab", &[(Area::MainWindow, "Close tab")], ""),
     command("MoveTabLeft", &[(Area::MainWindow, "Move tab left")], ""),
     command("MoveTabRight", &[(Area::MainWindow, "Move tab right")], ""),
-    command("NewQueryTab", &[(Area::MainWindow, "New query tab")], ""),
+    command(
+        "NewQueryTab",
+        &[(Area::MainWindow, "New query console")],
+        "",
+    ),
     command("GoToObject", &[(Area::MainWindow, "Go to object")], ""),
     command(
         "ToggleBookmark",

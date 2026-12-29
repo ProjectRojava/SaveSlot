@@ -198,7 +198,23 @@ fn a_dry_run_executes_inside_a_transaction_that_is_rolled_back(cx: &mut TestAppC
     })
     .unwrap();
     finished(cx, &q);
-    assert_eq!(titles(cx, &q), ["Result 1 (DELETE 1)"]);
+    // The result must not read like a delete that happened.
+    assert_eq!(titles(cx, &q), ["Result 1 (DELETE 1, rolled back)"]);
+    let drawn = cx
+        .update_window(window, |_, w, cx| {
+            gpui_kit::test::TestWindowExt::render_frame(w, cx);
+            gpui_kit::base::test_support::texts(w)
+                .iter()
+                .map(|t| t.text().to_owned())
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert!(
+        drawn
+            .iter()
+            .any(|t| t.starts_with("Rolled back: nothing was changed. 1 row(s) would be affected")),
+        "{drawn:?}"
+    );
     let msgs = messages(cx, &q);
     assert!(
         msgs.iter()
@@ -231,7 +247,10 @@ fn a_dry_run_is_rolled_back_even_when_a_statement_fails(cx: &mut TestAppContext)
     })
     .unwrap();
     finished(cx, &q);
-    assert_eq!(titles(cx, &q), ["Result 1 (DELETE 1)", "Error"]);
+    assert_eq!(
+        titles(cx, &q),
+        ["Result 1 (DELETE 1, rolled back)", "Error"]
+    );
     assert!(!q.read_with(cx, |q, _| q.tx_open()));
     assert!(messages(cx, &q).iter().any(|m| m.contains("rolled back")));
 }
@@ -347,7 +366,11 @@ fn guard_flow(cx: &mut TestAppContext, c: crate::ui_tests::Connected, table: &st
     })
     .unwrap();
     finished(cx, &q);
-    assert_eq!(titles(cx, &q), ["Result 1 (DELETE 3)"], "{label}");
+    assert_eq!(
+        titles(cx, &q),
+        ["Result 1 (DELETE 3, rolled back)"],
+        "{label}"
+    );
     assert!(!q.read_with(cx, |q, _| q.tx_open()), "{label}");
     assert_eq!(count(cx, &q), "3", "{label}: the dry run was rolled back");
 
@@ -556,4 +579,16 @@ fn the_implicit_commit_warning_appears_in_manual_mode_with_an_open_transaction_a
         }
         ddl(cx, "DROP TABLE IF EXISTS phase16_implicit");
     }
+}
+
+#[gpui_kit::test]
+fn rows_from_a_dry_run_say_they_were_rolled_back(cx: &mut TestAppContext) {
+    let (window, q) = main_window(cx, EnvTag::None, false);
+    set_text(cx, window, &q, "select 1", 0);
+    cx.update_window(window, |_, w, cx| {
+        q.update(cx, |q, cx| q.dry_run(RunScope::All, w, cx))
+    })
+    .unwrap();
+    finished(cx, &q);
+    assert_eq!(titles(cx, &q), ["Result 1 (1 row, rolled back)"]);
 }

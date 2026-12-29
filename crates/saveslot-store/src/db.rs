@@ -285,6 +285,16 @@ impl LocalDb {
         }
     }
 
+    /// Move the write-ahead log into the database file, so that the file alone holds everything.
+    /// Called when the app quits, which closes no connection. A failure only leaves the log, which
+    /// the next start reads.
+    pub fn checkpoint(&self) {
+        let done = self.with(|c| c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())));
+        if let Err(e) = done {
+            tracing::warn!(error = %e, "could not checkpoint the local database");
+        }
+    }
+
     /// Whether this is an empty one in memory, because the file could not be used.
     pub fn stands_in(&self) -> bool {
         self.stands_in
@@ -372,6 +382,21 @@ mod tests {
         assert!(note.is_none());
         assert_eq!(db.kv_get("layout").as_deref(), Some("b"));
         assert_eq!(db.kv_get("missing"), None);
+    }
+
+    #[test]
+    fn after_a_checkpoint_the_database_file_alone_holds_everything() {
+        let d = dir();
+        let p = d.path().join("saveslot.db");
+        let (db, _) = LocalDb::open(&p);
+        db.kv_set("layout", "a").unwrap();
+        db.checkpoint();
+        // Copy the main file only, with the database still open, as a backup would.
+        let copy = d.path().join("copy.db");
+        std::fs::copy(&p, &copy).unwrap();
+        let (copied, note) = LocalDb::open(&copy);
+        assert_eq!(note, None);
+        assert_eq!(copied.kv_get("layout").as_deref(), Some("a"));
     }
 
     #[test]

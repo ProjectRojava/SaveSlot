@@ -96,7 +96,10 @@ impl FilterContext {
         let items: Vec<CompletionItem> = completions(&analysis, shift + offset.min(filter.len()))
             .into_iter()
             .filter(|c| c.replace.start >= shift)
-            .filter(|c| self.clause != Clause::Where || operators::works_in_a_filter(c))
+            .filter(|c| match self.clause {
+                Clause::Where => operators::works_in_a_filter(c),
+                Clause::OrderBy => works_in_a_sort(c),
+            })
             .filter(|c| !exact || starts_with(&c.label, typed))
             .map(|mut c| {
                 c.replace = c.replace.start - shift..c.replace.end - shift;
@@ -388,6 +391,18 @@ fn last_identifier(text: &str) -> Option<Ident> {
     })
 }
 
+/// The sort bar takes columns, each with `ASC` or `DESC`, and nothing else
+/// (`saveslot_core::parse_order`), so nothing else is offered.
+fn works_in_a_sort(item: &CompletionItem) -> bool {
+    match item.kind {
+        CompletionKind::Column => true,
+        CompletionKind::Keyword => ["ASC", "DESC"]
+            .iter()
+            .any(|k| item.label.eq_ignore_ascii_case(k)),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -652,5 +667,33 @@ mod tests {
             d.first().map(|d| (d.code, d.range.clone())),
             Some(("unknown-column", 0..4))
         );
+    }
+
+    #[test]
+    fn the_sort_offers_only_what_it_accepts() {
+        let engine = EngineKind::Postgres;
+        let c = FilterContext::new(
+            Clause::OrderBy,
+            "public",
+            "users",
+            crate::sql_dialect(engine),
+            shop(engine),
+        );
+        let labels = |text: &str| -> Vec<String> {
+            let offered = c.completions(text, text.len());
+            offered
+                .into_iter()
+                .map(|i| i.label.to_ascii_uppercase())
+                .collect()
+        };
+        for text in ["id n", "id desc n", "id l", "id o", "l"] {
+            let refused: Vec<String> = labels(text)
+                .into_iter()
+                .filter(|l| l.starts_with("NULLS") || l == "LIMIT" || l == "OFFSET" || l == "LOWER")
+                .collect();
+            assert!(refused.is_empty(), "{text:?}: {refused:?}");
+        }
+        assert!(labels("id d").contains(&"DESC".to_owned()));
+        assert!(labels("na").contains(&"NAME".to_owned()));
     }
 }

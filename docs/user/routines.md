@@ -5,7 +5,7 @@ and triggers; PostgreSQL also has rules; SQLite has triggers.
 
 ## Open the editor
 
-- Right-click a function, procedure, trigger or rule and choose **Edit…**.
+- Right-click a function, procedure, trigger or rule and choose **Edit…**, or press **Edit…** above its source (which double-click, Enter and Search everywhere open).
 - Right-click a schema and choose **New function…** or **New procedure…**.
 - Right-click a table and choose **New trigger…** or **New rule…**.
 

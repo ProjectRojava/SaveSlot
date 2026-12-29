@@ -403,10 +403,7 @@ fn main() {
                 tracing::info!("performance summary\n{summary}");
                 eprintln!("{summary}");
             }
-            cx.global::<AppState>().flush();
-            cx.global::<AppState>()
-                .runtime
-                .shutdown(std::time::Duration::from_secs(2));
+            cx.global::<AppState>().shut_down();
             async {}
         })
         .detach();
@@ -424,7 +421,7 @@ pub(crate) fn menus(runs: bool) -> Vec<gpui_kit::Menu> {
         MenuItem::action("Open folder…", OpenFolder),
         MenuItem::action("Close workspace", CloseWorkspace),
         MenuItem::separator(),
-        MenuItem::action("New query tab", NewQueryTab),
+        MenuItem::action("New query console", NewQueryTab),
         MenuItem::action("Refresh", Refresh),
     ];
     if runs {
@@ -461,4 +458,20 @@ pub(crate) fn menus(runs: bool) -> Vec<gpui_kit::Menu> {
             disabled: false,
         },
     ]
+}
+
+#[cfg(test)]
+mod menu_tests {
+    #[test]
+    fn the_menu_and_the_button_call_a_new_console_the_same() {
+        let names: Vec<String> = super::menus(true)
+            .into_iter()
+            .flat_map(|m| m.items)
+            .filter_map(|item| match item {
+                gpui_kit::MenuItem::Action { name, .. } => Some(name.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(names.iter().any(|n| n == "New query console"), "{names:?}");
+    }
 }

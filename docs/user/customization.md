@@ -225,7 +225,7 @@ A file from a newer SaveSlot cannot be imported. SaveSlot says which version it 
 | Close tab | Ctrl/Cmd+W | Ctrl+F4, macOS Cmd+W | Ctrl+F4 or Ctrl+W, macOS Cmd+W, Linux Ctrl+W |
 | Move tab left | Ctrl/Cmd+Shift+PageUp | same | same |
 | Move tab right | Ctrl/Cmd+Shift+PageDown | same | same |
-| New query tab | Ctrl/Cmd+T | same | Ctrl/Cmd+N |
+| New query console | Ctrl/Cmd+T | same | Ctrl/Cmd+N |
 | Go to object | Ctrl/Cmd+N | Ctrl+N, macOS Cmd+O | Ctrl/Cmd+Shift+O |
 | Show bookmarks | Shift+F11 | Shift+F11, macOS Cmd+F3 | same |
 | Go to file | Ctrl/Cmd+Shift+N | Ctrl+Shift+N, macOS Cmd+Shift+O | same |

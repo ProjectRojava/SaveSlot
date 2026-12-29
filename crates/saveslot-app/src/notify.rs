@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::{App, InteractiveElement as _, SharedString, Window};
+use gpui_kit::{Anchor, App, InteractiveElement as _, SharedString, Window};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
@@ -91,6 +91,8 @@ pub fn notify(window: &mut Window, cx: &mut App, notice: Notice) {
     // The id is the text itself: the same notice shown twice is one notification, not a stack.
     .id1::<NoticeKey>(id(&notice.title, &notice.body))
     .title(notice.title)
+    // Below, so that a notice that stays does not cover the tabs and toolbar buttons.
+    .placement(Anchor::BottomRight)
     .autohide(!notice.severity.sticky());
     let n = match notice.action {
         None => n,

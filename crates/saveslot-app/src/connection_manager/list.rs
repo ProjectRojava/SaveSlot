@@ -2,6 +2,7 @@
 //! hold, connections under them, and drag and drop to move either into a folder. Which rows exist
 //! and how the lines run is decided in `saveslot_core::folders`.
 
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
@@ -197,6 +198,11 @@ impl ConnectionManager {
         let [click, select, add, sub, into] = std::array::from_fn(|_| path.clone());
         h_flex()
             .id(("folder", n))
+            .role(gpui_kit::Role::ListItem)
+            .aria_label(t!("connections-folder-named", name = folders::leaf(&path)))
+            .aria_selected(is_sel)
+            .aria_expanded(!collapsed)
+            .test_support()
             .flex_1()
             .min_w_0()
             .h(px(FOLDER_HEIGHT))
@@ -372,6 +378,11 @@ impl ConnectionManager {
         };
         let row = h_flex()
             .id(("conn", i))
+            // Without a role and a name a screen reader skips the whole row.
+            .role(gpui_kit::Role::ListItem)
+            .aria_label(format!("{}, {}", p.name, p.summary()))
+            .aria_selected(is_sel)
+            .test_support()
             .flex_1()
             .min_w_0()
             .h(px(PROFILE_HEIGHT))

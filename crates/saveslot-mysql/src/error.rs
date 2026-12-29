@@ -94,7 +94,7 @@ impl MySqlError {
             }
             mysql_async::Error::Driver(DriverError::NoClientSslFlagFromServer) => {
                 details = "the server does not offer TLS".into();
-                ConnectErrorKind::TlsHandshake(details.clone())
+                ConnectErrorKind::TlsNotOffered
             }
             mysql_async::Error::Driver(DriverError::UnknownAuthPlugin { name }) => {
                 details = format!(
@@ -265,7 +265,7 @@ mod tests {
         let MySqlError::Connect { kind, details } = MySqlError::from_connect(e) else {
             panic!("a connect error")
         };
-        assert!(matches!(kind, ConnectErrorKind::TlsHandshake(_)));
+        assert_eq!(kind, ConnectErrorKind::TlsNotOffered);
         assert!(details.contains("does not offer TLS"), "{details}");
     }
 

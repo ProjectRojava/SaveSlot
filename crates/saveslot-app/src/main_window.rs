@@ -25,7 +25,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, canvas,
     div, px,
 };
-use saveslot_core::{History, RelationRef};
+use saveslot_core::{History, RelationRef, TxStatus};
 use saveslot_model::{ObjectId, relation_kind_of};
 use saveslot_pg::record::RecordRequest;
 use saveslot_store::DraftStore;
@@ -2444,6 +2444,9 @@ impl MainWindow {
             &view,
             window,
             |this, _, ev: &SourceTabEvent, window, cx| match ev {
+                SourceTabEvent::Edit(o) => {
+                    this.open_routine(RoutineTarget::Existing(o.clone()), window, cx)
+                }
                 SourceTabEvent::OpenQuery { database, sql } => {
                     this.new_query_tab(database.clone(), Some(sql.clone()), window, cx)
                 }
@@ -2799,6 +2802,7 @@ impl MainWindow {
                 &view,
                 window,
                 |this, q, ev: &QueryEvent, window, cx| match ev {
+                    QueryEvent::CommittedForClose(id) => this.close_tab_by_id(*id, cx),
                     QueryEvent::FileSaved(path) => this.drop_recovery(path),
                     QueryEvent::FileBound => this.became_file(q.entity_id(), cx),
                     QueryEvent::ShowHistory => {
@@ -2983,40 +2987,53 @@ impl MainWindow {
             return self.close_tab(ix, cx);
         }
         let (me, id) = (cx.entity(), self.tabs[ix].id);
-        let (q_rollback, q_commit, me_commit) = (q.clone(), q.clone(), me.clone());
+        // A failed transaction can only be rolled back.
+        let failed = q.read(cx).tx == TxStatus::Failed;
         window.open_alert_dialog(cx, move |alert, _, _| {
-            let (me, q, q_commit, me_commit) = (me.clone(), q_rollback.clone(), q_commit.clone(), me_commit.clone());
+            let (me, q, q_commit) = (me.clone(), q.clone(), q.clone());
+            // Cancel comes first, so it has the focus; the key context leaves Enter to whichever
+            // button has it (ADR-013).
+            let footer = h_flex()
+                .key_context("AlertDialogButtons")
+                .flex_wrap()
+                .justify_end()
+                .gap(crate::ui::space::SM)
+                .child(
+                    Button::new("tx-close-cancel")
+                        .debug_selector(|| "tx-close-cancel".into())
+                        .label("Cancel")
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                )
+                .child(
+                    Button::new("tx-close-rollback")
+                        .debug_selector(|| "tx-close-rollback".into())
+                        .label("Rollback")
+                        .danger()
+                        .on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            q.update(cx, |q, cx| q.rollback_and_close_session(cx));
+                            me.update(cx, |w, cx| w.close_tab_by_id(id, cx));
+                        }),
+                )
+                .when(!failed, |footer| {
+                    footer.child(
+                        Button::new("tx-close-commit")
+                            .debug_selector(|| "tx-close-commit".into())
+                            .label("Commit and close")
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                q_commit.update(cx, |q, cx| q.commit_and_close(window, cx));
+                            }),
+                    )
+                });
             alert
                 .title("Open transaction")
-                .description(
-                    v_flex()
-                        .gap_2()
-                        .child(Label::new("This tab has an open transaction. Roll it back, or commit it, before closing."))
-                        .child(Button::new("commit-and-close").small().label("Commit and close").on_click(move |_, window, cx| {
-                            let (q, me) = (q_commit.clone(), me_commit.clone());
-                            q.update(cx, |q, cx| q.commit(window, cx));
-                            // Close once the commit has finished (the tab reports it through its transaction state).
-                            window.close_dialog(cx);
-                            cx.spawn(async move |cx| {
-                                for _ in 0..100 {
-                                    cx.background_executor().timer(Duration::from_millis(50)).await;
-                                    if q.read_with(cx, |q, _| !q.is_running() && !q.tx_open()) {
-                                        break;
-                                    }
-                                }
-                                me.update(cx, |w, cx| w.close_tab_by_id(id, cx));
-                            })
-                            .detach();
-                        })),
-                )
-                .ok_text("Rollback")
-                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    q.update(cx, |q, cx| q.rollback_and_close_session(cx));
-                    me.update(cx, |w, cx| w.close_tab_by_id(id, cx));
-                    true
+                .description(if failed {
+                    "This tab's transaction has failed. Roll it back before closing."
+                } else {
+                    "This tab has an open transaction. Roll it back, or commit it, before closing."
                 })
+                .footer(footer)
         });
     }
 
@@ -3609,6 +3626,10 @@ impl MainWindow {
                         Button::new(("close-tab", t.id))
                             .xsmall()
                             .icon(IconName::X)
+                            .accessibility_label(t!(
+                                "main-window-close-named",
+                                name = t.title.to_string()
+                            ))
                             .tooltip_with_action(
                                 t!("main-window-close-tab"),
                                 &CloseTab,

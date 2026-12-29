@@ -19,6 +19,10 @@ fn classify_chain(err: &(dyn Error + 'static)) -> Option<ConnectErrorKind> {
         {
             return Some(classify_sqlstate(db.code().code()));
         }
+        // `tokio-postgres` has no type of its own for this answer to its TLS request.
+        if e.to_string() == "server does not support TLS" {
+            return Some(ConnectErrorKind::TlsNotOffered);
+        }
         if let Some(r) = e.downcast_ref::<rustls::Error>() {
             let cause = r.to_string();
             return Some(match r {

@@ -526,6 +526,8 @@ pub fn set_dark(dark: bool, cx: &mut App) {
         t.radius = r;
         t.radius_lg = r;
         t.window_radius = px(0.);
+        // Room for the status bar under the notices, which stand in the lower right corner.
+        t.notification.margins.bottom = px(44.);
     });
     // Loading a theme resets the base font size: put the user's scale back.
     apply_ui_scale(cx, pct);

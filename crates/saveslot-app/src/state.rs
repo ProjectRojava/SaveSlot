@@ -90,6 +90,14 @@ impl AppState {
         }
     }
 
+    /// What quitting does, which closes no connection: save the state, stop the driver runtime
+    /// within 2 s (design §6.2), then move the local database's log into its file.
+    pub fn shut_down(&self) {
+        self.flush();
+        self.runtime.shutdown(std::time::Duration::from_secs(2));
+        self.db.checkpoint();
+    }
+
     /// Keychain entry for a profile's proxy password (derived from the profile id, so the proxy and
     /// the database passwords never overwrite each other).
     pub fn proxy_secret_id(profile_id: Uuid) -> Uuid {

@@ -592,6 +592,16 @@ impl DataTab {
     }
 
     #[cfg(test)]
+    pub fn focus_order_for_test(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.order_input.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    #[cfg(test)]
+    pub fn order_text_for_test(&self, cx: &gpui_kit::App) -> String {
+        self.order_input.read(cx).value().to_string()
+    }
+
+    #[cfg(test)]
     pub fn count_exact_for_test(&mut self, cx: &mut Context<Self>) {
         self.count_exact(cx);
     }
@@ -1558,12 +1568,12 @@ impl Render for DataTab {
             }))
             .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, w, cx| {
                 let k = &ev.keystroke;
-                if k.modifiers.control
-                    || k.modifiers.alt
-                    || k.modifiers.platform
-                    || this.filter.read(cx).focus_handle(cx).is_focused(w)
-                    || this.find_focused(w, cx)
-                {
+                // The text fields of this view are inside it, and their keys come by here too.
+                let on_grid = this.focus.is_focused(w)
+                    || this
+                        .table()
+                        .is_some_and(|t| t.read(cx).focus_handle(cx).is_focused(w));
+                if k.modifiers.control || k.modifiers.alt || k.modifiers.platform || !on_grid {
                     return;
                 }
                 if let Some(ch) = k

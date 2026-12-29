@@ -12,9 +12,9 @@ use gpui_kit::component::{
     Disableable as _, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, px,
+    App, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, px,
 };
 use saveslot_core::column_format::valid_pattern;
 use saveslot_core::extract::{CopyAs, ExtractColumn, ExtractInput, literal_class};
@@ -474,13 +474,6 @@ impl DataTab {
     #[cfg(test)]
     pub fn find_input_for_test(&self) -> Option<Entity<InputState>> {
         self.find.as_ref().map(|b| b.input.clone())
-    }
-
-    /// Whether the find bar's input has the focus (typing there must not start a cell edit).
-    pub(super) fn find_focused(&self, window: &Window, cx: &App) -> bool {
-        self.find
-            .as_ref()
-            .is_some_and(|b| b.input.read(cx).focus_handle(cx).is_focused(window))
     }
 
     pub(super) fn render_find_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {

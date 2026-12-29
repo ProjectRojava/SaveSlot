@@ -1460,6 +1460,14 @@ pub(crate) fn ddl_menu_items(kind: MenuKind) -> &'static [(&'static str, &'stati
     }
 }
 
+/// Whether an object of this kind has a source editor (*Edit…*).
+pub(crate) fn has_editor(kind: ObjectKind, caps: Capabilities) -> bool {
+    matches!(kind, ObjectKind::Function | ObjectKind::Procedure)
+        && caps.contains(Capabilities::ROUTINES)
+        || kind == ObjectKind::Trigger && caps.contains(Capabilities::TRIGGERS)
+        || kind == ObjectKind::Rule && caps.contains(Capabilities::RULES)
+}
+
 /// Whether an object dialog can change an object of this kind here.
 fn can_modify(kind: ObjectKind, caps: Capabilities) -> bool {
     match kind {
@@ -1723,14 +1731,7 @@ fn render_row(
         NodeKind::Object(k) | NodeKind::Shared(k) if k.is_relation() => MenuKind::Relation,
         NodeKind::Partition => MenuKind::Relation,
         NodeKind::Trigger if caps.contains(Capabilities::TRIGGERS) => MenuKind::Code,
-        NodeKind::Object(k) | NodeKind::Shared(k)
-            if matches!(k, ObjectKind::Function | ObjectKind::Procedure)
-                && caps.contains(Capabilities::ROUTINES)
-                || *k == ObjectKind::Trigger && caps.contains(Capabilities::TRIGGERS)
-                || *k == ObjectKind::Rule && caps.contains(Capabilities::RULES) =>
-        {
-            MenuKind::Code
-        }
+        NodeKind::Object(k) | NodeKind::Shared(k) if has_editor(*k, caps) => MenuKind::Code,
         NodeKind::Object(_) | NodeKind::Shared(_) | NodeKind::Trigger => MenuKind::Object,
         NodeKind::Column => MenuKind::Column,
         NodeKind::Index => MenuKind::Index,

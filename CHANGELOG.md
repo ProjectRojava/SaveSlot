@@ -4,6 +4,35 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- The source of a function, procedure, trigger or rule has an **Edit…** button, so the editor and **Record run…** are one click away.
+- Notices appear in the lower right, clear of the toolbar and tabs.
+- The menu and the shortcut list say **New query console**, as the button does.
+
+### Fixed
+
+- **Commit and close** keeps the tab open when the commit fails or is not confirmed, and says so. Before, the changes could be lost without a word.
+- When SaveSlot asks about an open transaction, Enter cancels instead of rolling back.
+- A transaction that has already failed is no longer offered **Commit and close**.
+- The results of **Run in transaction and roll back** say **rolled back**, instead of looking like a real change.
+- When a connection requires TLS and the server has none, the error's headline says so.
+- A table keeps its row estimate, and scrolls through all its rows, after you clear a filter.
+- Sorting with `NULLS FIRST` or `NULLS LAST` says these are not supported, instead of blaming `ASC` or `DESC`.
+- Notices about one connection go away when you disconnect.
+- Screen readers announce the connections and folders in the list, the fields of the connection form by their names, and the tab close buttons.
+- Query history and console drafts are written into `saveslot.db` when you quit, so a copy of that file holds them.
+- A long error message wraps instead of running off the window.
+- A result with one row is labelled "1 row", not "1 rows".
+- Typing in a table's **ORDER BY** field with a cell selected stays in the field, instead of jumping into the cell.
+- The **ORDER BY** field suggests only column names, `ASC` and `DESC`, which are all it accepts.
+
+### Internal
+
+- Tests for the findings of the 0.10.0 check.
+- ADR-108: when a tab with an open transaction closes.
+- Results of checking 0.10.0 in a real window, with what was not run (`docs/testing/results-0.10.0.md`).
+
 ## [0.10.0] - 2026-12-29
 
 SaveSlot 0.10 is about fitting in: bring your connections from another tool, keep its shortcuts, run your own programs, and take your setup to another computer. It also compares databases with folders of SQL files, steps through PL/pgSQL functions, and makes schema compare safer.

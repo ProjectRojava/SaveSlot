@@ -122,6 +122,8 @@ pub enum QueryEvent {
     FileBound,
     /// The toolbar's *Local history*.
     ShowHistory,
+    /// The `COMMIT` of *Commit and close* succeeded: the tab with this id can go.
+    CommittedForClose(u64),
     /// Connect to the data source a file is mapped to, and open it there.
     SwitchSource {
         profile: uuid::Uuid,
@@ -163,6 +165,8 @@ pub enum ResultBody {
     Command {
         tag: String,
         rows_affected: u64,
+        /// From a run that was rolled back at the end: the rows were not changed.
+        rolled_back: bool,
     },
     Error {
         error: Box<DbError>,
@@ -329,6 +333,8 @@ pub struct QueryTab {
     pub savepoints: Savepoints,
     tx_opened: Option<Instant>,
     tx_statements: usize,
+    /// Set while *Commit and close* runs; true once the server has confirmed the `COMMIT`.
+    commit_then_close: Option<bool>,
     tx_idle_warned: bool,
     tx_tick: Option<Task<()>>,
     pub max_rows: usize,
@@ -573,6 +579,7 @@ impl QueryTab {
             search_path_changed: false,
             tx_opened: None,
             tx_statements: 0,
+            commit_then_close: None,
             tx_idle_warned: false,
             tx_tick: None,
             max_rows: cx.global::<AppState>().settings.user.data.max_result_rows,
@@ -1490,8 +1497,10 @@ impl QueryTab {
                 );
                 let (table, aggregates) = self.result_table(rs, window, cx);
                 let title = format!(
-                    "Result {n} ({count} rows{})",
-                    if trunc { ", truncated" } else { "" }
+                    "Result {n} ({count} {}{}{})",
+                    if count == 1 { "row" } else { "rows" },
+                    if trunc { ", truncated" } else { "" },
+                    if self.dry_run { ", rolled back" } else { "" }
                 );
                 self.results.push(ResultTab {
                     pinned: false,
@@ -1513,6 +1522,12 @@ impl QueryTab {
                 });
             }
             StatementOutcome::Command { tag, rows_affected } => {
+                // `COMMIT` of a failed transaction answers `ROLLBACK`.
+                if tag == "COMMIT"
+                    && let Some(confirmed) = self.commit_then_close.as_mut()
+                {
+                    *confirmed = true;
+                }
                 let dry = if self.dry_run {
                     " (dry run: rolled back)"
                 } else {
@@ -1528,8 +1543,17 @@ impl QueryTab {
                 );
                 self.results.push(ResultTab {
                     pinned: false,
-                    title: format!("Result {n} ({tag})").into(),
-                    body: ResultBody::Command { tag, rows_affected },
+                    title: if self.dry_run {
+                        format!("Result {n} ({tag}, rolled back)")
+                    } else {
+                        format!("Result {n} ({tag})")
+                    }
+                    .into(),
+                    body: ResultBody::Command {
+                        tag,
+                        rows_affected,
+                        rolled_back: self.dry_run,
+                    },
                     elapsed: res.elapsed,
                 });
             }
@@ -1613,6 +1637,20 @@ impl QueryTab {
         }
         self.note_tx_state(window, cx);
         self.check_editable(window, cx);
+        match self.commit_then_close.take() {
+            Some(true) => cx.emit(QueryEvent::CommittedForClose(self.tab_id)),
+            Some(false) => notify(
+                window,
+                cx,
+                UiNotice::new(
+                    Severity::Error,
+                    "Commit not confirmed",
+                    "The tab stays open. Output says what the server answered; check the data \
+                     before running it again.",
+                ),
+            ),
+            None => {}
+        }
         cx.notify();
     }
 
@@ -1956,6 +1994,28 @@ impl QueryTab {
 
     pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.run_statements(vec![("COMMIT".into(), 0)], window, cx);
+    }
+
+    /// Commit, and emit [`QueryEvent::CommittedForClose`] only if the server confirms it. A commit
+    /// that fails, or whose answer never comes, leaves the tab open.
+    pub fn commit_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.run.is_some() {
+            notify(
+                window,
+                cx,
+                UiNotice::new(
+                    Severity::Warning,
+                    "A statement is still running",
+                    "Wait for it to finish, or cancel it, then close the tab.",
+                ),
+            );
+            return;
+        }
+        self.commit_then_close = Some(false);
+        self.commit(window, cx);
+        if self.run.is_none() {
+            self.commit_then_close = None;
+        }
     }
 
     pub fn rollback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2801,6 +2861,9 @@ impl Render for QueryTab {
         for (i, r) in self.results.iter().enumerate() {
             let (icon, color) = match &r.body {
                 ResultBody::Rows { .. } => (IconName::Table, None),
+                ResultBody::Command {
+                    rolled_back: true, ..
+                } => (IconName::Undo2, Some(cx.theme().warning)),
                 ResultBody::Command { .. } => (IconName::Check, Some(cx.theme().success)),
                 ResultBody::Error { .. } => (IconName::CircleX, Some(danger)),
                 ResultBody::Diff { .. } => (IconName::GitCompare, None),
@@ -3214,18 +3277,30 @@ impl Render for QueryTab {
                     v.into_any_element()
                 }
                 ResultBody::Diff { view } => view.clone().into_any_element(),
-                ResultBody::Command { tag, rows_affected } => v_flex()
-                    .p_4()
-                    .gap_1()
-                    .child(Label::new(tag.clone()))
-                    .child(
-                        Label::new(format!(
-                            "{rows_affected} row(s) affected · {} ms",
-                            r.elapsed.as_millis()
-                        ))
-                        .text_color(muted),
-                    )
-                    .into_any_element(),
+                ResultBody::Command {
+                    tag,
+                    rows_affected,
+                    rolled_back,
+                } => {
+                    let ms = r.elapsed.as_millis();
+                    let (outcome, color) = if *rolled_back {
+                        (
+                            format!(
+                                "Rolled back: nothing was changed. {rows_affected} row(s) would be \
+                                 affected · {ms} ms"
+                            ),
+                            cx.theme().warning,
+                        )
+                    } else {
+                        (format!("{rows_affected} row(s) affected · {ms} ms"), muted)
+                    };
+                    v_flex()
+                        .p_4()
+                        .gap_1()
+                        .child(Label::new(tag.clone()))
+                        .child(Label::new(outcome).text_color(color))
+                        .into_any_element()
+                }
                 ResultBody::Error { error, stmt_start } => {
                     let (e1, e2, start) = (error.clone(), error.clone(), *stmt_start);
                     let mut v = v_flex()
@@ -3237,8 +3312,16 @@ impl Render for QueryTab {
                     v = v.child(
                         h_flex()
                             .gap_2()
+                            .items_start()
                             .child(Icon::new(IconName::TriangleAlert).text_color(danger))
-                            .child(Label::new(error.message.clone()).text_color(danger)),
+                            .child(
+                                div()
+                                    // A long message wraps instead of running off the edge.
+                                    .flex_1()
+                                    .min_w_0()
+                                    .debug_selector(|| "error-message".into())
+                                    .child(Label::new(error.message.clone()).text_color(danger)),
+                            ),
                     );
                     v = v.child(
                         Label::new(format!("SQLSTATE {} · {}", error.sqlstate, error.severity))
